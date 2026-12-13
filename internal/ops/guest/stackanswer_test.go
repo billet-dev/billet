@@ -2,7 +2,6 @@ package guest
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,7 +57,7 @@ func TestTheServicesStackAnswerIsTheGuestsRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if line := answer(context.Background()); line != nil {
+	if line := answer(t.Context()); line != nil {
 		t.Fatalf("a record that does not read was answered %q, want nothing", line)
 	}
 

@@ -2373,6 +2373,29 @@ export interface components {
             share: components["schemas"]["apiwire.WorkspaceShare"];
             workspace: string;
         };
+        /** @description StackStart is what became of a stack's start command (#518): systemd's result and how its main process ended, where its guest still could say; whether its start stopped it at its bound, could not prove it stopped, or left it running; and the last lines it wrote (at most 20, 4 KiB), the guest's word, which may say anything its command printed. */
+        "apiwire.StackStart": {
+            exit?: string;
+            output?: string[] | null;
+            result?: string;
+            running?: boolean;
+            stop_unproved?: boolean;
+            stopped?: boolean;
+        };
+        /** @description StackState is what became of a workspace's application's stack, as its guest reports it (#518): State is not_started (its start has not begun, or its image records no stack), starting, healthy, unhealthy, failed or timed_out; Services each declared service's state (healthy, unhealthy or starting); Undeclared the services of the project's containers no service declares; Seconds how long its start took and Began when it began, by the guest's clock. For a stack that did not come up healthy, Start is what became of the declaration's start command. A stack that failed leaves the workspace running. Only a read the guest answered says any of them. */
+        "apiwire.StackState": {
+            began?: string;
+            read: string;
+            reported_by: string;
+            seconds?: number;
+            services?: {
+                [key: string]: string;
+            } | null;
+            start?: components["schemas"]["apiwire.StackStart"] | null;
+            state?: string;
+            undeclared?: string[] | null;
+            why?: string;
+        };
         /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. With NewConversation, its owner's alone (#1526), the agent begins a new conversation billet chooses and records as the workspace's, and the one it held stays resumable by a create (resume); a running agent's is asked with Restart. A body is optional. */
         "apiwire.StartAgentRequest": {
             new_conversation?: boolean;
@@ -2485,6 +2508,8 @@ export interface components {
             setup?: components["schemas"]["apiwire.SetupState"] | null;
             /** @description Shares is who its owner shares it with, shown to its owner alone; a person it is shared with sees only their own Role. */
             shares?: components["schemas"]["apiwire.WorkspaceShare"][] | null;
+            /** @description Stack is what became of its application's stack, AS ITS GUEST REPORTS IT (#518), read when one workspace from an application's golden is shown and it runs; absent otherwise. */
+            stack?: components["schemas"]["apiwire.StackState"] | null;
             /** @description StartWaiting is why its create's start, sent and its answer lost, is held while its VMM runs (#1428), or what its resume waits for, as its host keeps answering it not attempted (no room for its scratch, a host draining), once it has waited ten minutes (#1687's follow-up): asked again less often, never given up. Empty unless it is creating or resuming now. */
             start_waiting?: string;
             /** @description StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or its host's first not attempting a resume. */

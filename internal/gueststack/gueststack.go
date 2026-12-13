@@ -97,7 +97,7 @@ var (
 	// resultRule is a systemd result's word.
 	resultRule = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
 	// exitRule is how a main process ended, as the start says it.
-	exitRule = regexp.MustCompile(`^(?:status|signal) [0-9]{1,3}$`)
+	exitRule = regexp.MustCompile(`^(?:status|signal) \d{1,3}$`)
 )
 
 // Check refuses a record this package does not read: a state outside the closed set, a service
