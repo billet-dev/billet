@@ -242,15 +242,16 @@ describe("a workspace's screen with its asks", () => {
     // A TIMED READ HELD, then an action and its own read answered over it.
     const poll = cp.hold(`GET ${path}`);
     await act(async () => jest.advanceTimersByTime(runningEvery));
+    cp.set({ name: "fix-login-later" });
     await press("Suspend");
-    expect(screen.getByText("fix-login")).toBeTruthy();
+    expect(screen.getByText("fix-login-later")).toBeTruthy();
 
     // THE HELD READ ANSWERS 403 after the later one: the page is gone all the same.
     cp.stage(`GET ${path}`, 403, { error: { code: "forbidden", message: "you may no longer see it" } });
     await act(async () => {
       poll();
     });
-    expect(screen.queryByText("fix-login")).toBeNull();
+    expect(screen.queryByText("fix-login-later")).toBeNull();
     expect(screen.getByText(/you may no longer see it/)).toBeTruthy();
   });
 
@@ -284,10 +285,16 @@ describe("a workspace's screen with its asks", () => {
     expect(reads()).toBe(before + 1);
     expect(screen.getByRole("button", { name: "Read it again" })).toBeTruthy();
 
+    // ASKED AGAIN AND UNANSWERED, it says so, and shows nothing of the workspace it was denied.
+    cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "the workspace could not be read" } });
+    await press("Read it again");
+    expect(screen.getByText(/the workspace could not be read/)).toBeTruthy();
+    expect(screen.queryByText("fix-login")).toBeNull();
+
     // ASKED AGAIN AND ANSWERED, the page is back on that read's own answer.
     cp.unstage(`GET ${path}`);
-    await press("Read it again");
-    expect(reads()).toBe(before + 2);
+    await press("Try again");
+    expect(reads()).toBe(before + 3);
     expect(screen.getByText("fix-login")).toBeTruthy();
   });
 
@@ -299,15 +306,18 @@ describe("a workspace's screen with its asks", () => {
     const reads = () => cp.asked.filter((x) => x.method === "GET").length;
     const before = reads();
 
-    // THE DEADLINE PASSES AS THE SUSPEND IS SENT, before React has rendered it busy.
-    let during = -1;
+    // THE DEADLINE PASSES AS THE SUSPEND IS SENT, before React has rendered it busy; counted once all it
+    // began has drained, the suspend still unanswered.
+    let fired = false;
     cp.as(`POST ${path}/suspend`, () => {
       jest.advanceTimersByTime(runningEvery);
-      during = reads();
+      fired = true;
     });
     const sent = cp.hold(`POST ${path}/suspend`);
     await press("Suspend");
-    expect(during).toBe(before);
+    await act(async () => {});
+    expect(fired).toBe(true);
+    expect(reads()).toBe(before);
     await act(async () => {
       sent();
     });

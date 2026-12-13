@@ -32,20 +32,25 @@ const lostStatus = [401, 403, 404];
 // runningEvery is how often a running workspace's page is read again with nothing asked.
 export const runningEvery = 30_000;
 
-export function WorkspaceScreen({
-  id,
-  api,
-  ask,
-  open,
-  active = true,
-}: {
+type Props = {
   id: string;
   api: Api;
   ask: Ask;
   open: (workspace: string) => void;
   // active says the page is the one shown: one another screen covers asks nothing on its own.
   active?: boolean;
-}) {
+};
+
+// WorkspaceScreen is the page, mounted afresh each time the person asks again after a read said they may
+// no longer see the workspace: nothing of the page that was denied, its workspace, its reads or its
+// actions' answers, reaches the one that asks again.
+export function WorkspaceScreen(props: Props) {
+  const [attempt, setAttempt] = useState(0);
+
+  return <WorkspacePage key={attempt} {...props} again={() => setAttempt((n) => n + 1)} />;
+}
+
+function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { again: () => void }) {
   const mounted = useRef(true);
   // gone is a read that said its reader may no longer see the workspace (401, 403, 404): what was shown
   // is shown no longer, and nothing is read again until the person asks. EVERY READ'S DENIAL COUNTS, said
@@ -70,12 +75,13 @@ export function WorkspaceScreen({
   const [start, setStart] = useState<{ request: string; before: string } | null>(null);
   const [outcome, setOutcome] = useState("");
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   // AN ACTION'S OWN READ, after it is answered, counted so no timed read starts over it and takes its
   // place: the later of two reads is the one shown.
@@ -137,20 +143,9 @@ export function WorkspaceScreen({
     return () => clearTimeout(timer);
   }, [start]);
 
-  // A WORKSPACE ITS READER MAY NO LONGER SEE is shown no longer until the person asks again, and its page
-  // comes back only on that ask's own answer.
+  // A WORKSPACE ITS READER MAY NO LONGER SEE is shown no longer until the person asks again, which mounts
+  // the page afresh.
   if (gone) {
-    const again = () => {
-      goneNow.current = false;
-      following.current++;
-      void reload().finally(() => {
-        following.current--;
-        if (mounted.current && !goneNow.current) {
-          setGone(null);
-        }
-      });
-    };
-
     return (
       <Screen>
         <Refused refusal={gone} />
