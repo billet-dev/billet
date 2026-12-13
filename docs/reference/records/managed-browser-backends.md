@@ -249,7 +249,22 @@ Measured 2026-12-13 between 06:43 and 08:52 UTC in `us-west-2`, as the stage bef
 | Why the engine's account was denied its forwarder's socket | the agent's `/run` made its state with `MkdirAll("/run/billet/agent", 0o700)`, which made `/run/billet` 0700 before the session laid out `/run/billet/egress`; reproduced offline once the root test's stand-in made its state the agent's way |
 | The same, with the agent's state made under parents of 0755 and the session's way to its forwarder proved (#2035) | passed in 227 s: the listed host loaded through the gateway, an unlisted one refused there (`a name the session's rule does not admit`), the session released on AWS's `TERMINATED`; 194 packets (49,536 bytes) reached the gateway's port, and the session's log held only `a browser started` |
 
-So a golden's image is created by a principal of its own, a session's run names the deployment's connector without passing its image's build's egress, and its forwarder reaches the gateway. **One condition is inferred, not yet measured**: that a session whose MicroVM runs from an image built on Lambda's own egress (`INTERNET_EGRESS`, as the image builder builds it), its run naming the deployment's connector, reaches nothing but through that connector. Phase A measured that a run naming the connector got nothing directly (2026-12-05), but not that its image was built on Lambda's egress, which AWS describes as an image's connectors "available to the MicroVM at runtime". A probe measures it before the kind is in a release.
+So a golden's image is created by a principal of its own, a session's run names the deployment's connector without passing its image's build's egress, and its forwarder reaches the gateway. That such a session reaches nothing but through the connector was measured by the probe below.
+
+## A session's direct egress, probed (#1031's build)
+
+Measured 2026-12-13 between 09:40 and 09:53 UTC in `us-west-2`, in a deployment made as the run above was (DNS support off, the sessions' group letting out TCP to the gateway's /32 and port alone, the connector `ACTIVE` before anything ran on it), to settle what that run inferred: whether a session whose image was built on Lambda's own egress, its run naming the deployment's connector, reaches anything but through it. The node, the gateway and the test were main's at c5103882e, unmodified; the golden's own billet alone carried a probe, never committed, that once the session's forwarder served dialled every target below at once from the MicroVM's own network namespace (the one its connector serves; the session's address there was 169.254.0.2) and wrote each answer to the session's log, which the test read from its bridge.
+
+| Asked, directly from the session's MicroVM | Answered |
+|---|---|
+| TCP to `1.1.1.1:443` and `8.8.8.8:443` | no answer: each dial timed out at 5 s |
+| A DNS query over UDP to `8.8.8.8`, `1.1.1.1`, `169.254.169.253` and the VPC's base address plus two (`10.235.0.2`) | no answer from any, each read timing out at 4 s |
+| TCP to the gateway host's port 22, which the sessions' group does not let out | no answer: timed out at 5 s |
+| TCP to the gateway's port 3128, the control | connected |
+
+The test itself passed as the run above did (226.98 s: its listed host loaded through the gateway, an unlisted one refused there, the session released on AWS's `TERMINATED`). So a session reaches nothing but the gateway, its image built on Lambda's egress or not: the last condition the kind's refusal in a configuration waited on.
+
+
 
 ## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
 
@@ -368,3 +383,15 @@ The run that reached the gateway (2026-12-13) made its own, each named `woei282-
 | 06:43 | Network connector `woei282-g3` (`ACTIVE` after the first run had registered) | 08:51 |
 | 06:44 | Key pair, Elastic IP, and the t4g.small `woei282-g3-host` | 08:51 |
 | 06:46 to 08:48 | Three images `billet-<builder>` made by the test, one a run, and one MicroVM of each of the last two, each terminated by the test's cleanup | each by the test's cleanup, none left at 08:52 |
+
+The probe (2026-12-13) made its own, each named `woei282-g4-*` (or, made by the test, `billet-<builder>`), tagged `billet-session=woei282` where AWS takes a tag, recorded as made and deleted by exact id; the host's SSH was admitted from the operator's address alone. Afterwards Lambda listed no image or connector, EC2 no instance, volume, VPC, group, address or key of it, S3 no bucket, IAM no role or instance profile, and CloudWatch no log group of it, at 09:53 UTC; the tagging API listed the terminated instance, its volume and the connector a while longer.
+
+| Made (UTC, 2026-12-13) | What | Deleted (UTC) |
+|---|---|---|
+| 09:40 | VPC `woei282-g4` (DNS support off), its internet gateway, route table and three subnets | 09:52 |
+| 09:40 | Security groups `woei282-g4-host` and `woei282-g4-sess` | 09:52 |
+| 09:40 | S3 bucket `woei282-g4-art-<account>` (the golden's code artifacts) | 09:52 |
+| 09:40 to 09:45 | IAM roles `woei282-g4-connector-op`, `woei282-g4-build`, `woei282-g4-node` (with its instance profile) and `woei282-g4-builder` | 09:52 |
+| 09:40 | Network connector `woei282-g4` (`ACTIVE` by 09:44) | 09:52 |
+| 09:45 | Key pair, Elastic IP, and the t4g.small `woei282-g4-host` | 09:52 |
+| 09:47 to 09:50 | One image `billet-<builder>` made by the test, and one MicroVM of it, terminated by the test's cleanup | by the test's cleanup, none left at 09:53 |
