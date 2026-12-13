@@ -4,6 +4,8 @@ A deployment with no KVM host runs its applications' browser sessions in AWS Lam
 
 A node of this kind (`provider: lambda-microvm`) runs browser sessions and nothing else: no tier names it, since it runs no job.
 
+**One condition is inferred, not yet measured**: that a session whose MicroVM runs from an image built on Lambda's own egress (`INTERNET_EGRESS`, as the image builder builds it), its run naming the deployment's connector, reaches nothing but through that connector. Phase A measured that a run naming the connector got nothing directly (2026-12-05), but not that its image was built on Lambda's egress, which AWS describes as an image's connectors "available to the MicroVM at runtime". A probe measures it before the kind is in a release; until then, do not rely on a session's list of allowed hosts as a boundary on this backend.
+
 ## The shapes, and what they cost
 
 | | Beta, the smallest | Production |
