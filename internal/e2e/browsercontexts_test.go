@@ -48,7 +48,7 @@ func TestASignInSavedFromOneSessionIsPresentInTheNextOnAnotherHost(t *testing.T)
 		t.Fatalf("MintSealingKey: %v", err)
 	}
 
-	buildBrowserGolden(t, s)
+	golden := buildBrowserGolden(t, s)
 
 	// A SECOND HOST, the simulated backend's own on the same simulated machine, which its
 	// goldens are shared through.
@@ -105,6 +105,12 @@ func TestASignInSavedFromOneSessionIsPresentInTheNextOnAnotherHost(t *testing.T)
 
 		return false
 	})
+
+	// AND PLACEABLE THE GOLDEN, by what it recorded, so the next session may run on either host:
+	// running sessions is not yet having fingerprinted the golden's image, which the controller
+	// asks of it after its registration, and a start before that is refused for want of a host
+	// with its fingerprint (CI, 2026-12-13).
+	awaitBrowserGoldenOn(t, s, golden, hostB)
 
 	application := anApplication(t, s)
 
