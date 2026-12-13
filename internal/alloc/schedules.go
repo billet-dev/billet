@@ -19,6 +19,8 @@ import (
 var (
 	// ErrScheduleNotFound is a schedule the ledger does not hold.
 	ErrScheduleNotFound = errors.New("no such schedule")
+	// ErrScheduleUnreadable is a schedule whose row no longer parses (#1424).
+	ErrScheduleUnreadable = errors.New("alloc: the schedule's row cannot be read")
 	// ErrScheduleRunNotFound is a run the ledger does not hold.
 	ErrScheduleRunNotFound = errors.New("no such scheduled run")
 	// ErrScheduleRefused is a schedule, an edit or a run the ledger refuses, its words beside
@@ -240,7 +242,10 @@ type Firing struct {
 	Guard func(s schedule.Schedule) error
 }
 
-// FireSlot fires schedule id's due slot, once, in one transaction: a slot older than the
+// FireSlot fires schedule id's due slot, once, in one transaction. A schedule that would fail
+// every firing is paused instead (#1424): one whose row no longer parses, by its id, answered with
+// ErrScheduleUnreadable; one whose timezone or rule gives no next slot, its slot recorded refused
+// with schedule.ReasonScheduleUnreadable. Otherwise a slot older than the
 // grace is recorded missed and the schedule moves past every slot it missed; a slot within
 // it is recorded skipped while the schedule's last run is open, refused by its owner's
 // quotas or a home never proved, and otherwise firing. The schedule's next slot moves in
@@ -248,8 +253,9 @@ type Firing struct {
 // this missed. False is a schedule with no slot due (paused, deleted, or not yet).
 func (a *Allocator) FireSlot(ctx context.Context, id string, f Firing) (schedule.Run, bool, error) {
 	var (
-		run   schedule.Run
-		fired bool
+		run        schedule.Run
+		fired      bool
+		unreadable error
 	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -260,6 +266,20 @@ func (a *Allocator) FireSlot(ctx context.Context, id string, f Firing) (schedule
 		q := state.WriteQueries(tx)
 
 		s, err := readScheduleTx(ctx, q, id)
+		if errors.Is(err, ErrScheduleUnreadable) {
+			// A ROW THAT NO LONGER PARSES fires nothing, so it is paused by its id where it is due,
+			// in this transaction, rather than left at the head of every pass.
+			if _, perr := q.PauseUnreadableWorkspaceSchedule(ctx, ledgerdb.PauseUnreadableWorkspaceScheduleParams{
+				ID: id, PausedAt: ts(a.now()),
+			}); perr != nil {
+				return errors.Join(err, fmt.Errorf("alloc: pause schedule %s: %w", id, perr))
+			}
+
+			unreadable = err
+
+			return nil
+		}
+
 		if err != nil {
 			return err
 		}
@@ -270,6 +290,27 @@ func (a *Allocator) FireSlot(ctx context.Context, id string, f Firing) (schedule
 		}
 
 		slot := s.NextSlot
+
+		// ITS NEXT SLOT ASKED FIRST: a timezone or a rule that gives none fails every firing, so its
+		// slot is refused, said in a run of its own, and the schedule paused.
+		probe, after := s, slot
+		if now.Sub(slot) > f.Grace {
+			after = now.Add(-f.Grace - time.Nanosecond)
+		}
+
+		if err := nextSlotAfter(&probe, after); err != nil {
+			run = newRun(&s, slot, false, now)
+			run.State, run.Outcome, run.Reason, run.EndedAt = schedule.RunEnded, schedule.OutcomeRefused,
+				schedule.ReasonScheduleUnreadable, now
+
+			if err := insertRunTx(ctx, q, &run); err != nil {
+				return err
+			}
+
+			s.PausedAt, s.UpdatedAt, fired = now, now, true
+
+			return setScheduleTx(ctx, q, &s)
+		}
 
 		if now.Sub(slot) > f.Grace {
 			// MISSED, AS ONE RUN FOR THE STRETCH: the schedule moves to its first slot still
@@ -301,6 +342,9 @@ func (a *Allocator) FireSlot(ctx context.Context, id string, f Firing) (schedule
 
 		return setScheduleTx(ctx, q, &s)
 	})
+	if err == nil && unreadable != nil {
+		return schedule.Run{}, false, unreadable
+	}
 
 	return run, fired, err
 }
@@ -696,24 +740,38 @@ func (a *Allocator) SchedulesOf(ctx context.Context, ownerID int64, includeDelet
 	return out, err
 }
 
-// DueSchedules is every schedule whose next slot has come by now, earliest first, at most
-// limit.
-func (a *Allocator) DueSchedules(ctx context.Context, now time.Time, limit int) ([]schedule.Schedule, error) {
-	var out []schedule.Schedule
+// DueSchedules lists at most limit schedules whose next slot has come by now, earliest first, past
+// after: by id alone, so one whose row no longer parses is listed for its firing to pause, and a
+// pass reads past one whose firing failed (#1424).
+func (a *Allocator) DueSchedules(ctx context.Context, now time.Time, after DueSchedule, limit int) ([]DueSchedule,
+	error,
+) {
+	var out []DueSchedule
 
 	err := a.db.View(ctx, func(q querier) error {
-		rows, err := state.ReadQueries(q).ListDueWorkspaceSchedules(ctx,
-			ledgerdb.ListDueWorkspaceSchedulesParams{Now: ts(now), MaxRows: int64(limit)})
+		rows, err := state.ReadQueries(q).ListDueWorkspaceSchedules(ctx, ledgerdb.ListDueWorkspaceSchedulesParams{
+			Now: ts(now), AfterSlot: after.slot, AfterID: after.ID, MaxRows: int64(limit),
+		})
 		if err != nil {
 			return fmt.Errorf("alloc: list the due schedules: %w", err)
 		}
 
-		out, err = schedulesFrom(rows)
+		out = make([]DueSchedule, len(rows))
+		for i := range rows {
+			out[i] = DueSchedule{ID: rows[i].ID, slot: rows[i].NextSlot}
+		}
 
-		return err
+		return nil
 	})
 
 	return out, err
+}
+
+// DueSchedule is a schedule whose next slot has come, as DueSchedules lists it: its id, and where
+// the list goes on after it (#1424). The zero value lists from the start.
+type DueSchedule struct {
+	ID   string
+	slot string
 }
 
 // ScheduleRun is one run.
@@ -1013,7 +1071,12 @@ func readScheduleTx(ctx context.Context, q state.ReadOps, id string) (schedule.S
 		return schedule.Schedule{}, fmt.Errorf("alloc: read schedule %s: %w", id, err)
 	}
 
-	return scheduleFrom(&row)
+	s, err := scheduleFrom(&row)
+	if err != nil {
+		return schedule.Schedule{}, fmt.Errorf("%w: %w", ErrScheduleUnreadable, err)
+	}
+
+	return s, nil
 }
 
 func readRunTx(ctx context.Context, q state.ReadOps, id string) (schedule.Run, error) {

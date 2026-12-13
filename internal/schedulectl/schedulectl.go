@@ -106,12 +106,14 @@ type PullRequests interface {
 
 // Controller is the schedule controller.
 type Controller struct {
-	alloc    *alloc.Allocator
-	proofs   Proofs
-	removals Removals
-	agents   AgentStates
-	branches Branches
-	prs      PullRequests
+	alloc *alloc.Allocator
+	// dueAtOnce is how many due schedules a pass reads at once.
+	dueAtOnce int
+	proofs    Proofs
+	removals  Removals
+	agents    AgentStates
+	branches  Branches
+	prs       PullRequests
 	// publishes read and push a finished run's branch through its guest (#1321).
 	publishes Publishes
 	settings  config.ScheduleSettings
@@ -175,8 +177,10 @@ type Deps struct {
 const (
 	// defaultInterval is how often a pass runs.
 	defaultInterval = 10 * time.Second
-	// dueAtOnce bounds the schedules fired in one pass.
+	// dueAtOnce is how many due schedules a pass reads at once, and readPast how many reads of
+	// them it goes on to past schedules whose firing failed (#1424).
 	dueAtOnce = 100
+	readPast  = 10
 	// agentReadEvery is how often a running run's agent is read.
 	agentReadEvery = 30 * time.Second
 	// proveBound and githubBound bound a run's proof and its pull request's read.
@@ -208,7 +212,7 @@ func New(d Deps, opts ...Option) (*Controller, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	c := &Controller{alloc: d.Alloc, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
+	c := &Controller{alloc: d.Alloc, dueAtOnce: dueAtOnce, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
 		prs: d.PullRequests, publishes: d.Publishes, settings: d.Settings, homes: d.Homes, log: log, now: time.Now, every: defaultInterval,
 		reads: map[string]time.Time{}, asked: map[string]time.Time{}, restarted: map[string]bool{},
 		publishAsked: map[string]time.Time{}, publishing: map[string]*inflight{}, tooOld: map[string]bool{}, stale: map[string]bool{}}
@@ -341,17 +345,50 @@ func (c *Controller) firing() alloc.Firing {
 // fireDue fires every schedule whose slot has come, and answers the runs it fired that are
 // firing. A missed stretch is fired again at once, so the slot still within its grace after
 // it is fired in the same breath.
+//
+// A SCHEDULE WHOSE FIRING FAILED IS READ PAST (#1424), never left at the head of the list for every
+// pass: the list goes on after it, up to readPast reads, so one that fails every time starves no
+// other. One the allocator found would fail every time it paused.
 func (c *Controller) fireDue(ctx context.Context) ([]schedule.Run, error) {
-	due, err := c.alloc.DueSchedules(ctx, c.now(), dueAtOnce)
-	if err != nil {
-		return nil, fmt.Errorf("schedulectl: read the due schedules: %w", err)
+	var (
+		firing []schedule.Run
+		after  alloc.DueSchedule
+	)
+
+	for range readPast {
+		due, err := c.alloc.DueSchedules(ctx, c.now(), after, c.dueAtOnce)
+		if err != nil {
+			return firing, fmt.Errorf("schedulectl: read the due schedules: %w", err)
+		}
+
+		firing = append(firing, c.fireEach(ctx, due)...)
+
+		if len(due) < c.dueAtOnce {
+			break
+		}
+
+		after = due[len(due)-1]
 	}
 
+	return firing, nil
+}
+
+// fireEach fires each of due, and answers the runs it fired that are firing.
+func (c *Controller) fireEach(ctx context.Context, due []alloc.DueSchedule) []schedule.Run {
 	var firing []schedule.Run
 
 	for i := range due {
 		for {
 			run, fired, err := c.alloc.FireSlot(ctx, due[i].ID, c.firing())
+			if errors.Is(err, alloc.ErrScheduleUnreadable) {
+				// PAUSED FOR GOOD by its firing, its row no longer read: said here, since no run of it
+				// can be recorded.
+				c.log.Error("a schedule whose record no longer reads was paused; an operator removes or repairs "+
+					"it", "schedule", due[i].ID, "error", err)
+
+				break
+			}
+
 			if err != nil {
 				c.log.Warn("a schedule's slot was not fired; the next pass asks again", "schedule", due[i].ID,
 					"error", err)
@@ -376,7 +413,7 @@ func (c *Controller) fireDue(ctx context.Context) ([]schedule.Run, error) {
 		}
 	}
 
-	return firing, nil
+	return firing
 }
 
 // carry moves run one step.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
@@ -100,14 +101,15 @@ func (e *edgeSchedules) Edit(ctx context.Context, id string, epoch int64, by sch
 	edit func(*schedule.Schedule) error,
 ) (schedule.Schedule, error) {
 	// A RULE WRITTEN AGAIN IS READ IN THE DEPLOYMENT'S TIMEZONE NOW, which an operator may have
-	// changed since the schedule was made.
+	// changed since the schedule was made; AND SO IS ONE WHOSE ZONE NO LONGER LOADS (#1424), which
+	// billet paused, so its owner's save resumes it.
 	return e.a.EditSchedule(ctx, id, epoch, by, func(s *schedule.Schedule) error {
 		before := s.Rule
 		if err := edit(s); err != nil {
 			return err
 		}
 
-		if s.Rule != before {
+		if _, err := time.LoadLocation(s.Timezone); s.Rule != before || err != nil {
 			s.Timezone = e.settings.Timezone
 		}
 
