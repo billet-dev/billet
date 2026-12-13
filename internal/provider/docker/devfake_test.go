@@ -1,13 +1,18 @@
 package docker
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,9 +44,9 @@ version) answer version ;;
 info) case "$*" in *NCPU*) answer ncpu ;; *) answer daemon ;; esac ;;
 build) while [ ! -f "$D/release" ]; do sleep 0.02; done; exit "$(cat "$D/release")" ;;
 image) case "$2" in inspect) answer image ;; *) exit 0 ;; esac ;;
-container) answer container ;;
+container) if [ -f "$D/ran" ] && [ -f "$D/container.after" ]; then cat "$D/container.after"; exit 0; fi; answer container ;;
 ps) answer ps ;;
-run) echo 0123456789abcdef0123456789abcdef ;;
+run) : > "$D/ran"; echo 0123456789abcdef0123456789abcdef ;;
 exec) exit 0 ;;
 esac
 exit 0
@@ -401,7 +406,7 @@ func TestADevSessionsContainerIsLabelledAndPinned(t *testing.T) {
 	// A CONTAINER THAT HAS STOPPED is said at once too, ended and restarted afresh by the launch,
 	// whose container then never runs.
 	f.clear(t, "container.err")
-	f.set(t, "container", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+"\tfalse\n")
+	f.set(t, "container", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+"\tfalse\t\n")
 
 	began = time.Now()
 
@@ -489,5 +494,132 @@ func TestAnExecsConnectionHalfClosesAsASocketDoes(t *testing.T) {
 	got, err := io.ReadAll(c)
 	if err != nil || string(got) != "echo" {
 		t.Errorf("read after the half-close: %q, %v; want what the far end said, to its end", got, err)
+	}
+}
+
+// recordingGate is a SessionGate recording what it was asked, in order, refusing an Admit while
+// refuse is set: each ask with how many of the fake daemon's calls of a kind had run, an admission
+// the engine's dials and a forget the removals (counted, since the daemon's log of its calls is not
+// in the order they ran).
+type recordingGate struct {
+	mu     sync.Mutex
+	asked  []string
+	refuse error
+	ran    func(verb string) int
+}
+
+func (g *recordingGate) Admit(container string, addr netip.Addr, session string, hosts []string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.asked = append(g.asked, fmt.Sprintf("admit %s %s %v by %s with %d execs", addr, session, hosts, container,
+		g.ran("exec")))
+
+	return g.refuse
+}
+
+func (g *recordingGate) Forget(container string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.asked = append(g.asked, fmt.Sprintf("forget %s with %d rms", container, g.ran("rm")))
+}
+
+func (g *recordingGate) got() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return slices.Clone(g.asked)
+}
+
+// A GATED SESSION'S ONE WAY OUT IS THE GATEWAY (#1031): its container is started on the dev network
+// with Chrome told the gateway, its address admitted with its list before its engine is asked
+// anything; an address another session holds is refused and the container ended; and a destroy
+// forgets the session's address before the container leaves the network.
+func TestAGatedSessionsOneWayOutIsTheGateway(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	f := newFakeDaemon(t)
+	d := devBrowsersOn(t, f)
+	ctx := t.Context()
+	want := provider.SnapshotEvidence{Disk: "sha256:" + strings.Repeat("4", 64)}
+	gate := &recordingGate{ran: func(verb string) int { return len(f.called(t, verb)) }}
+
+	d.UseGate("billet-dev-browser-net", "http://172.18.0.1:8412", gate)
+
+	f.set(t, "image", want.Disk+"\tdev-deployment\trecord\n")
+
+	spec := devSessionSpec(t, []string{"example.com"})
+	spec.VCPU = 2
+
+	// NO CONTAINER YET; ONCE ONE IS RUN, the daemon describes it on the dev network at 172.18.0.5.
+	f.set(t, "container.after", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+"\ttrue\t172.18.0.5\n")
+
+	// ITS ENGINE NEVER ANSWERS HERE (the fake's exec says nothing), so the launch waits out its bound;
+	// what is asked of the gate before that is the test's.
+	launched := make(chan error, 1)
+
+	lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	go func() {
+		_, err := d.LaunchBrowser(lctx, spec, "", want)
+		launched <- err
+	}()
+
+	<-launched
+
+	runs := f.called(t, "run")
+	if len(runs) != 1 || !containsAll(runs[0], "--network", "billet-dev-browser-net", "--proxy", "http://172.18.0.1:8412") {
+		t.Fatalf("the gated session was run as %v", runs)
+	}
+
+	asked := gate.got()
+	if len(asked) == 0 || !strings.HasPrefix(asked[0], "admit 172.18.0.5 "+spec.Browser.SessionID+" [example.com]") {
+		t.Fatalf("the gate was asked %v, want the container's address admitted with its list", asked)
+	}
+
+	execs := f.called(t, "exec")
+	if len(execs) == 0 {
+		t.Fatal("the engine was never dialled")
+	}
+
+	// ADMITTED BEFORE ITS ENGINE WAS ASKED: the admission came while no exec had run.
+	if !strings.HasSuffix(asked[0], " by 0123456789abcdef with 0 execs") {
+		t.Errorf("the gate was asked %q, want the container admitted before its engine was dialled", asked[0])
+	}
+
+	// A DESTROY FORGETS FIRST, then the container goes.
+	if _, err := d.Destroy(ctx, "0123456789abcdef"); err != nil {
+		t.Fatal(err)
+	}
+
+	// FORGOTTEN BEFORE THE CONTAINER WENT: the forget came while no removal had run.
+	asked = gate.got()
+	if last := asked[len(asked)-1]; last != "forget 0123456789abcdef with 0 rms" {
+		t.Errorf("a destroy asked the gate %v, want the container's admission forgotten before its removal", asked)
+	}
+
+	rms := f.called(t, "rm")
+	if len(rms) == 0 {
+		t.Fatal("the container was not removed")
+	}
+
+	// AN ADDRESS ANOTHER SESSION HOLDS: refused, and the container it was started in goes.
+	gate.mu.Lock()
+	gate.refuse = errors.New("held")
+	gate.mu.Unlock()
+
+	f.clear(t, "calls")
+	f.clear(t, "ran")
+
+	if _, err := d.LaunchBrowser(ctx, spec, "", want); err == nil || !strings.Contains(err.Error(), "held") {
+		t.Errorf("a session whose address another holds: %v, want the gate's refusal", err)
+	}
+
+	if rms := f.called(t, "rm"); len(rms) != 1 || !containsAll(rms[0], "0123456789abcdef0123456789abcdef") {
+		t.Errorf("a refused session's container was left: removals %v", rms)
 	}
 }

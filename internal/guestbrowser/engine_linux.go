@@ -1012,6 +1012,12 @@ func (e *Engine) launchArgs(b *browser, add Addition) []string {
 		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
 	}
 
+	// A FRESH CONTAINER'S ONE WAY OUT is its deployment's gateway, where it names one: its container's
+	// network reaches nothing else (#1031).
+	if e.freshBoot && e.cfg.Launches == "" && e.cfg.Proxy != "" {
+		args = append(args, "--proxy-server="+e.cfg.Proxy)
+	}
+
 	args = append(args, add.Args...)
 
 	return append(args, "about:blank")

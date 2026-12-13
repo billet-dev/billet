@@ -58,6 +58,20 @@ func TestAFreshContainersEngineIsStartedWhole(t *testing.T) {
 
 	served = served[:1]
 
+	if err := run("serve", "--fresh-boot", "--proxy", "http://172.18.0.1:8412"); err != nil ||
+		served[len(served)-1].Proxy != "http://172.18.0.1:8412" {
+		t.Errorf("--fresh-boot --proxy served %+v, %v; want the engine given its proxy", served[len(served)-1], err)
+	}
+
+	for _, bad := range []string{"172.18.0.1:8412", "http://gateway:8412", "https://172.18.0.1:8412", "http://172.18.0.1:0",
+		"http://172.18.0.1"} {
+		if err := run("serve", "--fresh-boot", "--proxy", bad); !errors.Is(err, errFreshFlags) {
+			t.Errorf("--proxy %s: %v, want refused", bad, err)
+		}
+	}
+
+	served = served[:1]
+
 	for _, flag := range [][]string{
 		{"--microvm"}, {"--narrowed"}, {"--launches", "/sys/fs/cgroup/x"}, {"--browser-dir", "/var/lib/x"},
 		{"--devtools-port", "1"}, {"--egress-port", "1"}, {"--egress-socket", "/run/x"}, {"--microvm=false"},

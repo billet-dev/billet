@@ -2,21 +2,25 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/node"
@@ -225,6 +229,15 @@ func serveDev(ctx context.Context, o DevBrowsersOptions, cp *ControlPlane, dirs 
 	runner := NewNodeRunner(nc, devNodeName, backend, o.Log, node.WithBrowserProfiles(dirs.profiles))
 
 	group := supervise.New(ctx, o.Log)
+
+	// EVERY SESSION'S ONE WAY OUT IS THIS PROCESS'S GATEWAY, on the dev network's own address, before
+	// the node takes a session (#1031).
+	if gateway, l, err := devGateway(ctx, backend, o); err != nil {
+		fmt.Fprintf(o.Out, "The dev gateway is not served (%v): sessions run on Docker's own bridge, and a session "+
+			"naming allowed hosts is refused.\n", err)
+	} else {
+		group.Essential(func(ctx context.Context) error { return gateway.serve(ctx, l) })
+	}
 
 	group.Essential(scheduler.Run)
 	group.Essential(func(ctx context.Context) error {
@@ -576,4 +589,112 @@ func lockDevDir(dir string) (func(), error) {
 	}
 
 	return func() { _ = f.Close() }, nil
+}
+
+// devGatewayPort is the dev gateway's port on the dev network's host address.
+const devGatewayPort = 8412
+
+// devGateRegistrant is who registers the dev deployment's sessions at its gateway.
+const devGateRegistrant = "billet-dev-browsers"
+
+// devGate is the dev deployment's gateway (#1031): browsergateway's, judging what a session reaches
+// exactly as a deployment's does, its sessions named by their containers' addresses on the dev
+// network (browsergateway.Sources), which is the docker backend's SessionGate.
+type devGate struct {
+	gateway *browsergateway.Gateway
+	reg     *browsergateway.Registry
+	sources *browsergateway.Sources
+
+	mu       sync.Mutex
+	admitted map[string]devAdmission
+}
+
+// devAdmission is what a container was admitted as.
+type devAdmission struct {
+	addr   netip.Addr
+	digest browsergateway.Digest
+}
+
+// devGateway makes the dev network and serves its gateway on the host's own address on it, the one
+// address a session's container reaches, handing the backend the gate.
+func devGateway(ctx context.Context, backend *docker.DevBrowsers, o DevBrowsersOptions) (*devGate, net.Listener, error) {
+	network, host, prefix, err := backend.SessionNetwork(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// ONE PORT FOR GOOD: a container started before this process's restart was told it, and reaches
+	// the gateway there again.
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", netip.AddrPortFrom(host, devGatewayPort).String())
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen on the dev network's %s: %w", host, err)
+	}
+
+	g := &devGate{reg: browsergateway.NewRegistry(), sources: browsergateway.NewSources(),
+		admitted: map[string]devAdmission{}}
+
+	// THE DEV NETWORK ITSELF IS NO DESTINATION, beside every address that is not public.
+	if g.gateway, err = browsergateway.New(browsergateway.Config{Registry: g.reg, Resolver: net.DefaultResolver,
+		Deny: []netip.Prefix{prefix}, Log: o.Log}); err != nil {
+		return nil, nil, errors.Join(err, l.Close())
+	}
+
+	backend.UseGate(network, "http://"+l.Addr().String(), g)
+
+	return g, l, nil
+}
+
+// serve serves the gateway on l until ctx ends.
+func (g *devGate) serve(ctx context.Context, l net.Listener) error {
+	return g.gateway.ServeSources(ctx, l, g.sources)
+}
+
+// devSessionDigest is how the dev gateway knows a session: never a credential, since none is sent.
+func devSessionDigest(session string) browsergateway.Digest {
+	return sha256.Sum256([]byte("billet-dev-session:" + session))
+}
+
+// Admit names addr, container's, session's at the gateway with hosts (nil for every public host):
+// refused, never overwritten, while another session holds addr or container was admitted as
+// another.
+func (g *devGate) Admit(container string, addr netip.Addr, session string, hosts []string) error {
+	d := devSessionDigest(session)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if was, ok := g.admitted[container]; ok && (was.addr != addr || was.digest != d) {
+		return fmt.Errorf("%w: container %s was admitted as another", browsergateway.ErrSourceHeld, container)
+	}
+
+	if err := g.sources.Bind(addr, d); err != nil {
+		return err
+	}
+
+	if err := g.reg.Register(devGateRegistrant, d, browsergateway.Rule{Hosts: hosts}); err != nil {
+		if _, ok := g.admitted[container]; !ok {
+			g.sources.Unbind(addr, d)
+		}
+
+		return err
+	}
+
+	g.admitted[container] = devAdmission{addr: addr, digest: d}
+
+	return nil
+}
+
+// Forget unbinds what container was admitted as and forgets its session, ending what it holds.
+func (g *devGate) Forget(container string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	was, ok := g.admitted[container]
+	if !ok {
+		return
+	}
+
+	g.sources.Unbind(was.addr, was.digest)
+	g.reg.Forget(devGateRegistrant, was.digest)
+	delete(g.admitted, container)
 }
