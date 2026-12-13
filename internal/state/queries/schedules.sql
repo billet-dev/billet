@@ -9,19 +9,21 @@ INSERT INTO workspace_schedules
     golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
     rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
     next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch, made_by_client,
-    made_own_hand, changed_by_client, changed_own_hand)
+    made_own_hand, changed_by_client, changed_own_hand, made_by_credential, changed_by_credential)
 VALUES (@id, @owner, @organisation, @owner_id, @organisation_id, @repository, @repository_id,
         @name, @ref, @golden_id, @prompt, @agent, @permission_mode, @time_limit_s, @end_policy,
         @keep_hours, @rule_interval, @rule_unit, @rule_days, @rule_position, @rule_kind, @rule_at,
         @anchor, @timezone, @next_slot, @paused_at, '', @created_by, @created_at, @created_at, 0,
-        @made_by_client, @made_own_hand, @made_by_client, @made_own_hand);
+        @made_by_client, @made_own_hand, @made_by_client, @made_own_hand, @made_by_credential,
+        @made_by_credential);
 
 -- name: ReadWorkspaceSchedule :one
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
        next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
-       made_by_client, made_own_hand, changed_by_client, changed_own_hand
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand, made_by_credential,
+       changed_by_credential, paused_by_revocation
   FROM workspace_schedules WHERE id = @id;
 
 -- name: ListWorkspaceSchedulesOfOwner :many
@@ -30,7 +32,8 @@ SELECT id, owner, organisation, owner_id, organisation_id, repository, repositor
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
        next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
-       made_by_client, made_own_hand, changed_by_client, changed_own_hand
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand, made_by_credential,
+       changed_by_credential, paused_by_revocation
   FROM workspace_schedules
  WHERE owner_id = @owner_id AND (CAST(@include_deleted AS BIGINT) = 1 OR deleted_at = '')
  ORDER BY name, created_at
@@ -70,7 +73,8 @@ UPDATE workspace_schedules
        rule_position = @rule_position, rule_kind = @rule_kind, rule_at = @rule_at,
        anchor = @anchor, timezone = @timezone, next_slot = @next_slot, paused_at = @paused_at,
        deleted_at = @deleted_at, updated_at = @updated_at, changed_by_client = @changed_by_client,
-       changed_own_hand = @changed_own_hand, epoch = epoch + 1
+       changed_own_hand = @changed_own_hand, changed_by_credential = @changed_by_credential,
+       paused_by_revocation = @paused_by_revocation, epoch = epoch + 1
  WHERE id = @id AND epoch = @epoch;
 
 -- name: InsertWorkspaceScheduleRun :exec
@@ -214,3 +218,14 @@ UPDATE workspace_computes SET epoch = epoch + 1 WHERE id = @id AND phase = 'plac
 -- name: ReadWorkspaceTask :one
 SELECT workspace_id, prompt, permission_mode, created_at
   FROM workspace_tasks WHERE workspace_id = @workspace_id;
+
+-- name: PauseWorkspaceSchedulesOfCredential :execrows
+-- Pause every standing schedule made or last changed by @credential, which its revocation names
+-- in the revocation's own transaction (#1421): a schedule outlives the grant that made it, so a
+-- revoked credential's recurring request stops with it until its owner resumes it by their own
+-- hand.
+UPDATE workspace_schedules
+   SET paused_at = @paused_at, updated_at = @paused_at, paused_by_revocation = @credential,
+       epoch = epoch + 1
+ WHERE paused_at = '' AND deleted_at = '' AND @credential <> ''
+   AND (made_by_credential = @credential OR changed_by_credential = @credential);

@@ -189,7 +189,8 @@ func TestAnMCPChangeIsRecordedAsItsConnectors(t *testing.T) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.by != (schedule.Attribution{Client: connector}) {
+	// AND THE TOKEN IT CAME FROM, whose revocation pauses what it changed (#1421).
+	if b.by != (schedule.Attribution{Client: connector, Credential: schedule.TokenCredential(strings.Repeat("a", 32))}) {
 		t.Errorf("an MCP change handed the backend %+v; want the token's grant, not its owner's own hand", b.by)
 	}
 }

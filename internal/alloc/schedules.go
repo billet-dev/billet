@@ -179,7 +179,7 @@ func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by
 		if s.ID != before.ID || s.OwnerID != before.OwnerID || s.OrganisationID != before.OrganisationID ||
 			s.RepositoryID != before.RepositoryID || s.Repository != before.Repository || s.Name != before.Name ||
 			s.Owner != before.Owner || s.Organisation != before.Organisation || s.Agent != before.Agent ||
-			s.MadeBy != before.MadeBy || s.ChangedBy != before.ChangedBy {
+			s.MadeBy != before.MadeBy || s.ChangedBy != before.ChangedBy || s.PausedBy != before.PausedBy {
 			return fmt.Errorf("%w: a schedule's owner, repository, name, agent and attribution do not change",
 				ErrScheduleRefused)
 		}
@@ -192,6 +192,16 @@ func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by
 		}
 
 		s.ChangedBy = by
+
+		// PAUSED BY A REVOCATION, RESUMED ONLY BY ITS OWNER'S OWN HAND (#1421), which then clears it.
+		if before.PausedBy != "" && !s.Paused() {
+			if !by.OwnHand {
+				return fmt.Errorf("%w: schedule %s was paused when the credential that changed it was revoked; its "+
+					"owner resumes it by their own hand", ErrScheduleRefused, s.Name)
+			}
+
+			s.PausedBy = ""
+		}
 
 		if err := checkSchedule(&s); err != nil {
 			return fmt.Errorf("%w: %w", ErrScheduleRefused, err)
@@ -977,6 +987,7 @@ func insertScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedul
 		RuleKind: string(s.Rule.Kind), RuleAt: int64(s.Rule.At), Anchor: ts(s.Anchor), Timezone: s.Timezone,
 		NextSlot: stampOrEmpty(s.NextSlot), PausedAt: stampOrEmpty(s.PausedAt), CreatedBy: s.CreatedBy,
 		CreatedAt: ts(s.CreatedAt), MadeByClient: s.MadeBy.Client, MadeOwnHand: boolInt(s.MadeBy.OwnHand),
+		MadeByCredential: s.MadeBy.Credential,
 	}); err != nil {
 		return fmt.Errorf("alloc: record schedule %s: %w", s.Name, err)
 	}
@@ -994,7 +1005,8 @@ func setScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedule) 
 		RuleKind: string(s.Rule.Kind), RuleAt: int64(s.Rule.At), Anchor: ts(s.Anchor), Timezone: s.Timezone,
 		NextSlot: stampOrEmpty(s.NextSlot), PausedAt: stampOrEmpty(s.PausedAt),
 		DeletedAt: stampOrEmpty(s.DeletedAt), UpdatedAt: ts(s.UpdatedAt), ChangedByClient: s.ChangedBy.Client,
-		ChangedOwnHand: boolInt(s.ChangedBy.OwnHand),
+		ChangedOwnHand: boolInt(s.ChangedBy.OwnHand), ChangedByCredential: s.ChangedBy.Credential,
+		PausedByRevocation: s.PausedBy,
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write schedule %s: %w", s.Name, err)
@@ -1142,8 +1154,9 @@ func scheduleFrom(r *ledgerdb.WorkspaceSchedule) (schedule.Schedule, error) {
 		Anchor: p.at("anchor", r.Anchor), Timezone: r.Timezone, NextSlot: p.at("next slot", r.NextSlot),
 		PausedAt: p.at("pause", r.PausedAt), DeletedAt: p.at("deletion", r.DeletedAt), CreatedBy: r.CreatedBy,
 		CreatedAt: p.at("creation", r.CreatedAt), UpdatedAt: p.at("update", r.UpdatedAt), Epoch: r.Epoch,
-		MadeBy:    attributionFrom(r.MadeByClient, r.MadeOwnHand),
-		ChangedBy: attributionFrom(r.ChangedByClient, r.ChangedOwnHand),
+		MadeBy:    attributionFrom(r.MadeByClient, r.MadeOwnHand, r.MadeByCredential),
+		ChangedBy: attributionFrom(r.ChangedByClient, r.ChangedOwnHand, r.ChangedByCredential),
+		PausedBy:  r.PausedByRevocation,
 	}
 
 	return s, p.err
@@ -1155,12 +1168,26 @@ func storedTimeLimit(d time.Duration) time.Duration { return d.Truncate(time.Sec
 
 // attributionFrom is a recorded grant as the ledger holds it, none where no client is recorded,
 // whatever its own_hand reads.
-func attributionFrom(client string, ownHand int64) schedule.Attribution {
+func attributionFrom(client string, ownHand int64, credential string) schedule.Attribution {
 	if client == "" {
 		return schedule.Attribution{}
 	}
 
-	return schedule.Attribution{Client: client, OwnHand: ownHand == 1}
+	return schedule.Attribution{Client: client, OwnHand: ownHand == 1, Credential: credential}
+}
+
+// pauseSchedulesOf pauses every standing schedule made or last changed by each of credentials, in
+// the transaction that revokes them (#1421), each naming the credential that paused it.
+func pauseSchedulesOf(ctx context.Context, q state.WriteOps, now time.Time, credentials ...string) error {
+	for _, c := range credentials {
+		if _, err := q.PauseWorkspaceSchedulesOfCredential(ctx, ledgerdb.PauseWorkspaceSchedulesOfCredentialParams{
+			Credential: c, PausedAt: ts(now),
+		}); err != nil {
+			return fmt.Errorf("alloc: pause the schedules of %s: %w", c, err)
+		}
+	}
+
+	return nil
 }
 
 func runFrom(r *ledgerdb.WorkspaceScheduleRun) (schedule.Run, error) {

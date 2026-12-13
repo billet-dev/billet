@@ -88,14 +88,16 @@ UPDATE edge_tokens
        ended_by = CAST(@ended_by AS TEXT)
  WHERE token_id = @token_id AND ended_at = '';
 
--- name: EndEdgeTokensOfSubject :execrows
--- Ends every standing grant of one person, by their login as a session records it.
+-- name: EndEdgeTokensOfSubject :many
+-- Ends every standing grant of one person, by their login as a session records it, answering each
+-- it ended (#1421).
 UPDATE edge_tokens
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE subject = @subject AND ended_at = '';
+ WHERE subject = @subject AND ended_at = ''
+RETURNING token_id;
 
--- name: EndEdgeTokensOfSubjectID :execrows
+-- name: EndEdgeTokensOfSubjectID :many
 -- Ends every standing grant of one person made by @made_by, by GitHub's id for
 -- them: what ending a person's access asks, since a login can be renamed and
 -- taken. A grant made after it was proved by a later answer, which this end does
@@ -103,14 +105,16 @@ UPDATE edge_tokens
 UPDATE edge_tokens
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE subject_id = @subject_id AND ended_at = '' AND created_at <= CAST(@made_by AS TEXT);
+ WHERE subject_id = @subject_id AND ended_at = '' AND created_at <= CAST(@made_by AS TEXT)
+RETURNING token_id;
 
--- name: EndAllEdgeTokens :execrows
--- Ends every standing grant.
+-- name: EndAllEdgeTokens :many
+-- Ends every standing grant, answering each it ended (#1421).
 UPDATE edge_tokens
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE ended_at = '';
+ WHERE ended_at = ''
+RETURNING token_id;
 
 -- name: ListEdgeTokens :many
 -- The grants standing at @now (not ended, not expired), newest first, bounded:

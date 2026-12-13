@@ -27,10 +27,13 @@ func TestAScheduleIsMadeAndChangedByItsCallersGrant(t *testing.T) {
 		as   func(*testing.T) *webauth.Grant
 		want schedule.Attribution
 	}{
+		// AND THE CREDENTIAL IT CAME FROM, whose revocation pauses the schedule (#1421).
 		"billet's command line's token": {as: billetCLI, want: schedule.Attribution{Client: webauth.CLIClientID,
-			OwnHand: true}},
-		"a session":              {as: theOwner, want: schedule.Attribution{Client: webauth.ClientSession, OwnHand: true}},
-		"another client's token": {as: anotherClient, want: schedule.Attribution{Client: "billet-client.x"}},
+			OwnHand: true, Credential: schedule.TokenCredential("tok-" + webauth.CLIClientID)}},
+		"a session": {as: theOwner, want: schedule.Attribution{Client: webauth.ClientSession, OwnHand: true,
+			Credential: schedule.SessionCredential(lease(999))}},
+		"another client's token": {as: anotherClient, want: schedule.Attribution{Client: "billet-client.x",
+			Credential: schedule.TokenCredential("tok-billet-client.x")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -164,5 +167,49 @@ func TestATasksDecisionCarriesItsGrant(t *testing.T) {
 		if len(tc.got) != 1 || tc.got[0] != tc.want {
 			t.Errorf("a %s handed the backend %+v; want %+v", name, tc.got, tc.want)
 		}
+	}
+}
+
+// A SCHEDULE A REVOCATION PAUSED SAYS SO, NAMING THE CREDENTIAL (#1421), until its owner resumes it: a
+// schedule paused otherwise says nothing of it.
+func TestAScheduleARevocationPausedSaysWhich(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSchedules()
+	a := schedulesAPI(t, f)
+	g := theOwner(t)
+	mine := "/api/v1/schedules/" + scheduleID(1)
+
+	read := func() api.ScheduleResponse {
+		t.Helper()
+
+		code, body := send(t, a, g, http.MethodGet, "/api/v1/schedules/{id}", mine, "")
+
+		var out api.ScheduleResponse
+		if err := json.Unmarshal(body, &out); err != nil || code != http.StatusOK {
+			t.Fatalf("GET answered %d %s", code, body)
+		}
+
+		return out
+	}
+
+	f.mu.Lock()
+	s := f.rows[scheduleID(1)]
+	s.PausedAt = now
+	f.rows[scheduleID(1)] = s
+	f.mu.Unlock()
+
+	if got := read(); got.RevocationNote != "" {
+		t.Errorf("a schedule paused by its owner says %q, want nothing of a revocation", got.RevocationNote)
+	}
+
+	f.mu.Lock()
+	s.PausedBy = schedule.TokenCredential("tok-x")
+	f.rows[scheduleID(1)] = s
+	f.mu.Unlock()
+
+	if got := read(); got.RevocationNote != api.RevokedNote(s.Name, s.PausedBy) ||
+		!strings.Contains(got.RevocationNote, "token tok-x") {
+		t.Errorf("a schedule a revocation paused says %q, want the token named", got.RevocationNote)
 	}
 }

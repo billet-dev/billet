@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/billet-dev/billet/internal/schedule"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
@@ -378,15 +379,21 @@ func (a *Allocator) EndEdgeToken(ctx context.Context, id string, why EdgeTokenEn
 	var ended int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).EndEdgeToken(ctx, ledgerdb.EndEdgeTokenParams{
-			EndedAt: ts(a.now()), EndedReason: string(why), EndedBy: by, TokenID: id,
+		q, now := state.WriteQueries(tx), a.now()
+
+		n, err := q.EndEdgeToken(ctx, ledgerdb.EndEdgeTokenParams{
+			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, TokenID: id,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end token %s: %w", id, err)
 		}
 		ended = n
 
-		return nil
+		if n == 0 {
+			return nil
+		}
+
+		return pauseSchedulesOfTokens(ctx, q, now, why, []string{id})
 	})
 
 	return ended > 0, err
@@ -403,15 +410,17 @@ func (a *Allocator) EndEdgeTokensOf(ctx context.Context, subject string, why Edg
 	var ended int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).EndEdgeTokensOfSubject(ctx, ledgerdb.EndEdgeTokensOfSubjectParams{
-			EndedAt: ts(a.now()), EndedReason: string(why), EndedBy: by, Subject: subject,
+		q, now := state.WriteQueries(tx), a.now()
+
+		ids, err := q.EndEdgeTokensOfSubject(ctx, ledgerdb.EndEdgeTokensOfSubjectParams{
+			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, Subject: subject,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end the tokens of %s: %w", subject, err)
 		}
-		ended = n
+		ended = int64(len(ids))
 
-		return nil
+		return pauseSchedulesOfTokens(ctx, q, now, why, ids)
 	})
 
 	return ended, err
@@ -429,15 +438,17 @@ func (a *Allocator) EndEdgeTokensOfID(ctx context.Context, subjectID string, mad
 	var ended int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).EndEdgeTokensOfSubjectID(ctx, ledgerdb.EndEdgeTokensOfSubjectIDParams{
-			EndedAt: ts(a.now()), EndedReason: string(why), EndedBy: by, SubjectID: subjectID, MadeBy: ts(madeBy),
+		q, now := state.WriteQueries(tx), a.now()
+
+		ids, err := q.EndEdgeTokensOfSubjectID(ctx, ledgerdb.EndEdgeTokensOfSubjectIDParams{
+			EndedAt: ts(now), EndedReason: string(why), EndedBy: by, SubjectID: subjectID, MadeBy: ts(madeBy),
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end the tokens of GitHub user %s: %w", subjectID, err)
 		}
-		ended = n
+		ended = int64(len(ids))
 
-		return nil
+		return pauseSchedulesOfTokens(ctx, q, now, why, ids)
 	})
 
 	return ended, err
@@ -448,15 +459,17 @@ func (a *Allocator) EndAllEdgeTokens(ctx context.Context, why EdgeTokenEnd, by s
 	var ended int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		n, err := state.WriteQueries(tx).EndAllEdgeTokens(ctx, ledgerdb.EndAllEdgeTokensParams{
-			EndedAt: ts(a.now()), EndedReason: string(why), EndedBy: by,
+		q, now := state.WriteQueries(tx), a.now()
+
+		ids, err := q.EndAllEdgeTokens(ctx, ledgerdb.EndAllEdgeTokensParams{
+			EndedAt: ts(now), EndedReason: string(why), EndedBy: by,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end every token: %w", err)
 		}
-		ended = n
+		ended = int64(len(ids))
 
-		return nil
+		return pauseSchedulesOfTokens(ctx, q, now, why, ids)
 	})
 
 	return ended, err
@@ -568,4 +581,27 @@ func (a *Allocator) ForgetEdgeTokensBefore(ctx context.Context, before time.Time
 	})
 
 	return forgot, err
+}
+
+// pausesSchedules says an end of why is a revocation, or a reused refresh token's sign that it was
+// stolen, either of which pauses every schedule the token made or last changed (#1421): never an
+// expiry, its refreshes spent or its person's access lost, each a token's ordinary end.
+func (why EdgeTokenEnd) pausesSchedules() bool {
+	return why == EdgeTokenRevoked || why == EdgeTokenRefreshReused
+}
+
+// pauseSchedulesOfTokens pauses the schedules of each of the tokens ids, ended for why.
+func pauseSchedulesOfTokens(ctx context.Context, q state.WriteOps, now time.Time, why EdgeTokenEnd,
+	ids []string,
+) error {
+	if !why.pausesSchedules() {
+		return nil
+	}
+
+	credentials := make([]string, len(ids))
+	for i, id := range ids {
+		credentials[i] = schedule.TokenCredential(id)
+	}
+
+	return pauseSchedulesOf(ctx, q, now, credentials...)
 }

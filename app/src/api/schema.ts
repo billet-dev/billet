@@ -2298,6 +2298,8 @@ export interface components {
             prompt: string;
             ref?: string;
             repository: string;
+            /** @description RevocationNote is said beside a schedule billet paused when the session or token that made or last changed it was revoked (#1421), naming that credential: it runs nothing until its owner resumes it by their own hand. */
+            revocation_note?: string;
             rule: components["schemas"]["apiwire.ScheduleRule"];
             time_limit: string;
             /** @description Timezone is the zone the rule is read in, the deployment's. */

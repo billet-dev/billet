@@ -3,6 +3,7 @@ package schedule
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -29,9 +30,12 @@ type Schedule struct {
 	Timezone                string
 	NextSlot                time.Time
 	PausedAt, DeletedAt     time.Time
-	CreatedBy               string
-	CreatedAt, UpdatedAt    time.Time
-	Epoch                   int64
+	// PausedBy is the credential whose revocation paused the schedule (#1421), empty for one not
+	// paused so; its owner's own hand resumes it.
+	PausedBy             string
+	CreatedBy            string
+	CreatedAt, UpdatedAt time.Time
+	Epoch                int64
 	// MadeBy and ChangedBy are the grants that made the schedule and last changed it (#1656),
 	// billet's record, unrecorded for a schedule written before billet kept one.
 	MadeBy, ChangedBy Attribution
@@ -46,7 +50,25 @@ type Schedule struct {
 type Attribution struct {
 	Client  string
 	OwnHand bool
+	// Credential is the session or token the grant came from, by its ledger row (#1421):
+	// SessionCredential's or TokenCredential's, whose revocation pauses the schedule. Empty is a
+	// grant billet keeps no row of (an issuer's or a proxy's token), which no revocation reaches.
+	Credential string
 }
+
+// SessionCredential and TokenCredential name an edge session and a billet-minted token by their
+// ledger rows' ids, as a schedule records the credential that made or changed it (#1421).
+func SessionCredential(id string) string { return credentialSession + id }
+
+// TokenCredential is SessionCredential's for a token.
+func TokenCredential(id string) string { return credentialToken + id }
+
+const (
+	credentialSession = "session:"
+	credentialToken   = "token:"
+	// maxCredential bounds a recorded credential: a prefix and a row's id.
+	maxCredential = 256
+)
 
 // Recorded says billet's record names the grant.
 func (a Attribution) Recorded() bool { return a.Client != "" }
@@ -67,6 +89,31 @@ func (a Attribution) Check() error {
 	for i := range len(a.Client) {
 		if c := a.Client[i]; c < 0x21 || c > 0x7e {
 			return errors.New("the grant's client is not printable ASCII")
+		}
+	}
+
+	return checkCredential(a.Credential)
+}
+
+// checkCredential holds a recorded credential to its grammar: none, or a session's or a token's
+// row id after its prefix, printable ASCII within its bound.
+func checkCredential(c string) error {
+	if c == "" {
+		return nil
+	}
+
+	id, ok := strings.CutPrefix(c, credentialSession)
+	if !ok {
+		id, ok = strings.CutPrefix(c, credentialToken)
+	}
+
+	if !ok || id == "" || len(c) > maxCredential {
+		return errors.New("the grant's credential is not a session's or a token's")
+	}
+
+	for i := range len(id) {
+		if ch := id[i]; ch < 0x21 || ch > 0x7e || ch == ':' {
+			return errors.New("the grant's credential is not printable ASCII")
 		}
 	}
 

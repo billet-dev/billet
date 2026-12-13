@@ -35,19 +35,22 @@ UPDATE edge_sessions
        ended_by = CAST(@ended_by AS TEXT)
  WHERE session_id = @session_id AND ended_at = '';
 
--- name: EndEdgeSessionsOf :execrows
--- Ends every standing session of one subject of one issuer.
+-- name: EndEdgeSessionsOf :many
+-- Ends every standing session of one subject of one issuer, answering each it ended, whose
+-- schedules a revocation pauses (#1421).
 UPDATE edge_sessions
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE issuer = @issuer AND subject = @subject AND ended_at = '';
+ WHERE issuer = @issuer AND subject = @subject AND ended_at = ''
+RETURNING session_id;
 
--- name: EndAllEdgeSessions :execrows
--- Ends every standing session.
+-- name: EndAllEdgeSessions :many
+-- Ends every standing session, answering each it ended (#1421).
 UPDATE edge_sessions
    SET ended_at = CAST(@ended_at AS TEXT), ended_reason = CAST(@ended_reason AS TEXT),
        ended_by = CAST(@ended_by AS TEXT)
- WHERE ended_at = '';
+ WHERE ended_at = ''
+RETURNING session_id;
 
 -- name: ListEdgeSessions :many
 -- The sessions still standing at @now (not ended, not expired), newest first,

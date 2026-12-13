@@ -123,11 +123,12 @@ func (q *Queries) DeleteRetiredEdgeTokensOfNoGrant(ctx context.Context) (int64, 
 	return result.RowsAffected()
 }
 
-const endAllEdgeTokens = `-- name: EndAllEdgeTokens :execrows
+const endAllEdgeTokens = `-- name: EndAllEdgeTokens :many
 UPDATE edge_tokens
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE ended_at = ''
+RETURNING token_id
 `
 
 type EndAllEdgeTokensParams struct {
@@ -136,13 +137,28 @@ type EndAllEdgeTokensParams struct {
 	EndedBy     string
 }
 
-// Ends every standing grant.
-func (q *Queries) EndAllEdgeTokens(ctx context.Context, arg EndAllEdgeTokensParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, endAllEdgeTokens, arg.EndedAt, arg.EndedReason, arg.EndedBy)
+// Ends every standing grant, answering each it ended (#1421).
+func (q *Queries) EndAllEdgeTokens(ctx context.Context, arg EndAllEdgeTokensParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, endAllEdgeTokens, arg.EndedAt, arg.EndedReason, arg.EndedBy)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var token_id string
+		if err := rows.Scan(&token_id); err != nil {
+			return nil, err
+		}
+		items = append(items, token_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const endEdgeToken = `-- name: EndEdgeToken :execrows
@@ -174,11 +190,12 @@ func (q *Queries) EndEdgeToken(ctx context.Context, arg EndEdgeTokenParams) (int
 	return result.RowsAffected()
 }
 
-const endEdgeTokensOfSubject = `-- name: EndEdgeTokensOfSubject :execrows
+const endEdgeTokensOfSubject = `-- name: EndEdgeTokensOfSubject :many
 UPDATE edge_tokens
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE subject = $4 AND ended_at = ''
+RETURNING token_id
 `
 
 type EndEdgeTokensOfSubjectParams struct {
@@ -188,25 +205,42 @@ type EndEdgeTokensOfSubjectParams struct {
 	Subject     string
 }
 
-// Ends every standing grant of one person, by their login as a session records it.
-func (q *Queries) EndEdgeTokensOfSubject(ctx context.Context, arg EndEdgeTokensOfSubjectParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, endEdgeTokensOfSubject,
+// Ends every standing grant of one person, by their login as a session records it, answering each
+// it ended (#1421).
+func (q *Queries) EndEdgeTokensOfSubject(ctx context.Context, arg EndEdgeTokensOfSubjectParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, endEdgeTokensOfSubject,
 		arg.EndedAt,
 		arg.EndedReason,
 		arg.EndedBy,
 		arg.Subject,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var token_id string
+		if err := rows.Scan(&token_id); err != nil {
+			return nil, err
+		}
+		items = append(items, token_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const endEdgeTokensOfSubjectID = `-- name: EndEdgeTokensOfSubjectID :execrows
+const endEdgeTokensOfSubjectID = `-- name: EndEdgeTokensOfSubjectID :many
 UPDATE edge_tokens
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE subject_id = $4 AND ended_at = '' AND created_at <= CAST($5 AS TEXT)
+RETURNING token_id
 `
 
 type EndEdgeTokensOfSubjectIDParams struct {
@@ -221,8 +255,8 @@ type EndEdgeTokensOfSubjectIDParams struct {
 // them: what ending a person's access asks, since a login can be renamed and
 // taken. A grant made after it was proved by a later answer, which this end does
 // not undo.
-func (q *Queries) EndEdgeTokensOfSubjectID(ctx context.Context, arg EndEdgeTokensOfSubjectIDParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, endEdgeTokensOfSubjectID,
+func (q *Queries) EndEdgeTokensOfSubjectID(ctx context.Context, arg EndEdgeTokensOfSubjectIDParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, endEdgeTokensOfSubjectID,
 		arg.EndedAt,
 		arg.EndedReason,
 		arg.EndedBy,
@@ -230,9 +264,24 @@ func (q *Queries) EndEdgeTokensOfSubjectID(ctx context.Context, arg EndEdgeToken
 		arg.MadeBy,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var token_id string
+		if err := rows.Scan(&token_id); err != nil {
+			return nil, err
+		}
+		items = append(items, token_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEdgeTokens = `-- name: ListEdgeTokens :many

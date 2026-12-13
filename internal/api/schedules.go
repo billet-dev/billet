@@ -465,6 +465,11 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 		out.Confirmation = AwaitingConfirmation(s.Name)
 	}
 
+	// PAUSED BY A REVOCATION, said with the credential revoked, until its owner resumes it (#1421).
+	if s.PausedBy != "" && s.Paused() && !s.Deleted() {
+		out.RevocationNote = RevokedNote(s.Name, s.PausedBy)
+	}
+
 	// A GOLDEN RECORDED TOO OLD FOR A SCHEDULED RUN, said before its next run ends so (#1321).
 	if !s.Deleted() && o.s.GoldenTooOld(ctx, s) {
 		out.GoldenNote = schedule.GoldenTooOldNote
@@ -482,8 +487,19 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 }
 
 // attributionOf is g as a schedule records the grant that made or changed it (#1656).
+// Its credential is the session or token billet keeps a row of, whose revocation pauses the schedule
+// (#1421); an issuer's or a proxy's token names none.
 func attributionOf(g *webauth.Grant) schedule.Attribution {
-	return schedule.Attribution{Client: g.Client(), OwnHand: g.OwnHand()}
+	a := schedule.Attribution{Client: g.Client(), OwnHand: g.OwnHand()}
+
+	switch {
+	case g.Principal.TokenID != "":
+		a.Credential = schedule.TokenCredential(g.Principal.TokenID)
+	case g.Principal.SessionID != "":
+		a.Credential = schedule.SessionCredential(g.Principal.SessionID)
+	}
+
+	return a
 }
 
 // wireAttribution is billet's record a as the owner reads it, act ("made" or "changed") naming
@@ -884,6 +900,14 @@ func (a *API) listScheduleRuns(w http.ResponseWriter, r *http.Request, g *webaut
 func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	run, err := a.schedules.Run(r.Context(), g, r.PathValue("id"), r.PathValue("run"))
 	a.scheduleAnswer(w, http.StatusOK, run, err)
+}
+
+// RevokedNote is what a schedule paused by credential's revocation says (#1421): which credential, and
+// that only its owner's own hand resumes it.
+func RevokedNote(name, credential string) string {
+	return "billet paused this schedule when the " + strings.Replace(credential, ":", " ", 1) + " that made or " +
+		"last changed it was revoked: nothing runs until you resume it yourself, in billet's app or with " +
+		"`billet ws schedule resume " + name + "`, never through MCP or another client."
 }
 
 // AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing

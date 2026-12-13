@@ -97,11 +97,12 @@ func (q *Queries) EdgeSessionStands(ctx context.Context, arg EdgeSessionStandsPa
 	return column_1, err
 }
 
-const endAllEdgeSessions = `-- name: EndAllEdgeSessions :execrows
+const endAllEdgeSessions = `-- name: EndAllEdgeSessions :many
 UPDATE edge_sessions
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE ended_at = ''
+RETURNING session_id
 `
 
 type EndAllEdgeSessionsParams struct {
@@ -110,13 +111,28 @@ type EndAllEdgeSessionsParams struct {
 	EndedBy     string
 }
 
-// Ends every standing session.
-func (q *Queries) EndAllEdgeSessions(ctx context.Context, arg EndAllEdgeSessionsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, endAllEdgeSessions, arg.EndedAt, arg.EndedReason, arg.EndedBy)
+// Ends every standing session, answering each it ended (#1421).
+func (q *Queries) EndAllEdgeSessions(ctx context.Context, arg EndAllEdgeSessionsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, endAllEdgeSessions, arg.EndedAt, arg.EndedReason, arg.EndedBy)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const endEdgeSession = `-- name: EndEdgeSession :execrows
@@ -148,11 +164,12 @@ func (q *Queries) EndEdgeSession(ctx context.Context, arg EndEdgeSessionParams) 
 	return result.RowsAffected()
 }
 
-const endEdgeSessionsOf = `-- name: EndEdgeSessionsOf :execrows
+const endEdgeSessionsOf = `-- name: EndEdgeSessionsOf :many
 UPDATE edge_sessions
    SET ended_at = CAST($1 AS TEXT), ended_reason = CAST($2 AS TEXT),
        ended_by = CAST($3 AS TEXT)
  WHERE issuer = $4 AND subject = $5 AND ended_at = ''
+RETURNING session_id
 `
 
 type EndEdgeSessionsOfParams struct {
@@ -163,9 +180,10 @@ type EndEdgeSessionsOfParams struct {
 	Subject     string
 }
 
-// Ends every standing session of one subject of one issuer.
-func (q *Queries) EndEdgeSessionsOf(ctx context.Context, arg EndEdgeSessionsOfParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, endEdgeSessionsOf,
+// Ends every standing session of one subject of one issuer, answering each it ended, whose
+// schedules a revocation pauses (#1421).
+func (q *Queries) EndEdgeSessionsOf(ctx context.Context, arg EndEdgeSessionsOfParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, endEdgeSessionsOf,
 		arg.EndedAt,
 		arg.EndedReason,
 		arg.EndedBy,
@@ -173,9 +191,24 @@ func (q *Queries) EndEdgeSessionsOf(ctx context.Context, arg EndEdgeSessionsOfPa
 		arg.Subject,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEdgeSessions = `-- name: ListEdgeSessions :many
