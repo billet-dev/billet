@@ -512,6 +512,7 @@ type recordingGate struct {
 	// held is the one container it admitted under a name, which a forget lets go; holders the
 	// container a test says holds an address.
 	held    map[string]string
+	heldAt  netip.Addr
 	holders map[netip.Addr]string
 }
 
@@ -538,13 +539,13 @@ func (g *recordingGate) Holder(addr netip.Addr) (string, bool) {
 	return container, ok
 }
 
-func (g *recordingGate) Admitted(name string) (string, bool) {
+func (g *recordingGate) Admitted(name string) (string, netip.Addr, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	container, ok := g.held[name]
 
-	return container, ok
+	return container, g.heldAt, ok
 }
 
 func (g *recordingGate) Forget(container string) {
@@ -879,4 +880,66 @@ func TestADevContainerNotWhereItShouldBeIsStartedAfresh(t *testing.T) {
 			t.Errorf("another deployment's container was removed: %v", rms)
 		}
 	})
+}
+
+// WHAT THE GATE HOLDS UNDER A SESSION'S NAME FOR ANOTHER CONTAINER IS LET GO ONLY ONCE IT IS NOT THERE
+// (#1031): a launch finding its name's container under another id than the gate's keeps the gate's
+// while that one runs at the address it was admitted at, and lets it go once it runs elsewhere,
+// which a restart gives it; and a stopped container's address, which its network's entry renders
+// "invalid IP", is read as none, so its destroy goes ahead.
+func TestALaunchLetsGoOfItsNamesLastContainerOnlyOnceItIsNotThere(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+
+	other := "eeeeeeeeeeee" + strings.Repeat("0", 52)
+
+	for _, c := range []struct {
+		name   string
+		at     string
+		forget bool
+	}{
+		{"running where it was admitted", "172.18.0.9", false},
+		{"running elsewhere since a restart", "172.18.0.7", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeDaemon(t)
+			d := devBrowsersOn(t, f)
+			gate := &recordingGate{ran: func(verb string) int { return len(f.called(t, verb)) },
+				held:   map[string]string{"billet-cccccccccccccccccccccccccccccccc": other},
+				heldAt: netip.MustParseAddr("172.18.0.9")}
+
+			d.UseGate("billet-dev-browser-dev-deployment", "http://172.18.0.1:8412", gate)
+
+			want := provider.SnapshotEvidence{Disk: "sha256:" + strings.Repeat("4", 64)}
+			f.set(t, "image", want.Disk+"\tdev-deployment\trecord\n")
+
+			spec := devSessionSpec(t, nil)
+			spec.VCPU = 2
+
+			f.clear(t, "container.err")
+			f.set(t, "container", "0123456789abcdef\tdev-deployment\t"+spec.Browser.SessionID+"\tfalse\tinvalid IP\t1\n")
+			f.set(t, "container@"+other, other+"\tdev-deployment\tsession-x\ttrue\t"+c.at+"\t1\n")
+
+			lctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+
+			_, _ = d.LaunchBrowser(lctx, spec, "", want) //nolint:errcheck // its engine never answers here; the gate's asks are the test's
+
+			forgot := false
+
+			for _, ask := range gate.got() {
+				forgot = forgot || strings.HasPrefix(ask, "forget "+other+" ")
+			}
+
+			if forgot != c.forget {
+				t.Errorf("a name's last container %s: forgotten %v, want %v (%v)", c.name, forgot, c.forget, gate.got())
+			}
+
+			// THE STOPPED CONTAINER UNDER THE NAME, ITS ADDRESS "invalid IP", was ended for the fresh one.
+			if rms := f.called(t, "rm"); len(rms) == 0 {
+				t.Errorf("a stopped container whose address reads invalid IP was not ended: %v", f.calls(t))
+			}
+		})
+	}
 }

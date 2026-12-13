@@ -225,14 +225,14 @@ func TestARealDevSessionReachesOnlyItsListThroughTheCommandsGateway(t *testing.T
 		t.Errorf("the session's container drops %s (%v), want NET_RAW among them", caps, err)
 	}
 
-	addr, ok := gate.Admitted(name)
+	admitted, _, ok := gate.Admitted(name)
 	if !ok {
 		t.Fatal("the running session is not admitted under its name")
 	}
 
 	// DESTROYED AS A NODE DESTROYS IT: by the id its Find answers, the short one `docker ps` prints.
 	found, ok, err := d.Find(ctx, name)
-	if err != nil || !ok || len(found.ID) >= len(addr) {
+	if err != nil || !ok || len(found.ID) >= len(admitted) {
 		t.Fatalf("Find the session: %+v, %v, %v; want it by a short id", found, ok, err)
 	}
 
@@ -240,7 +240,7 @@ func TestARealDevSessionReachesOnlyItsListThroughTheCommandsGateway(t *testing.T
 		t.Fatalf("destroy the session by %s: %v, %v", found.ID, teardown, err)
 	}
 
-	if held, ok := gate.Admitted(name); ok {
+	if held, _, ok := gate.Admitted(name); ok {
 		t.Errorf("the destroyed session's container %s is still admitted", held)
 	}
 

@@ -278,7 +278,7 @@ func OpenControlPlane(
 			alloc.WithPlacement(cfg.Server.Placement), alloc.WithMemoryReadings(memory),
 			// THE RELEASE ITS POOL HOSTS ARE HELD TO (#1558), which their tokens record (#1591).
 			alloc.WithRelease(version.Build()),
-		}, append(append(placementPolicies(cfg), devPlacement(opts)...), steering.Allocator...)...)...)
+		}, append(append(placementPolicies(cfg), unenforcedOptions(devPlacement(opts))...), steering.Allocator...)...)...)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("capacity allocator: %w", err), db.UnclaimedMove(), db.Close())
 	}
@@ -1215,12 +1215,22 @@ func nodeRunner(plane, steered dispatch.Runner) dispatch.Runner {
 // ListenerTimings is where this controller's listeners report how long their loops take.
 func (c *Controller) ListenerTimings() *server.ListenerTimings { return c.cp.listenerTimings }
 
-// devPlacement is what a dev plane's allocator is told of its node: that it enforces no list, unless
+// devPlacement is the kinds of node a dev plane's allocator is told enforce no list: its own, unless
 // its gateway is served.
-func devPlacement(opts ControlPlaneOptions) []alloc.Option {
+func devPlacement(opts ControlPlaneOptions) []config.ProviderKind {
 	if opts.dev && !opts.devGated {
-		return []alloc.Option{alloc.WithHostsUnenforced(config.ProviderDevDocker)}
+		return []config.ProviderKind{config.ProviderDevDocker}
 	}
 
 	return nil
+}
+
+// unenforcedOptions tells an allocator each of kinds enforces no list.
+func unenforcedOptions(kinds []config.ProviderKind) []alloc.Option {
+	opts := make([]alloc.Option, 0, len(kinds))
+	for _, k := range kinds {
+		opts = append(opts, alloc.WithHostsUnenforced(k))
+	}
+
+	return opts
 }

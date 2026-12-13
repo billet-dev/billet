@@ -26,6 +26,7 @@ import (
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeclient"
+	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/docker"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/supervise"
@@ -253,7 +254,7 @@ func serveDev(ctx context.Context, o DevBrowsersOptions, cp *ControlPlane, dirs 
 		})
 	})
 	group.Essential(func(ctx context.Context) error {
-		ready, err := readyDev(ctx, o, ctl, scheduler, edge)
+		ready, err := readyDev(ctx, o, ctl, scheduler, edge, backend)
 		if err != nil {
 			return err
 		}
@@ -272,7 +273,7 @@ func serveDev(ctx context.Context, o DevBrowsersOptions, cp *ControlPlane, dirs 
 
 // readyDev stands the dev application and its golden up, and says how they are reached.
 func readyDev(ctx context.Context, o DevBrowsersOptions, ctl *Controller, scheduler *Scheduler,
-	edge *ServingEdge,
+	edge *ServingEdge, store devGoldenStore,
 ) (DevBrowsersReady, error) {
 	a := ctl.Allocator()
 	ready := DevBrowsersReady{Origin: "http://" + edge.Addr().String()}
@@ -298,7 +299,7 @@ func readyDev(ctx context.Context, o DevBrowsersOptions, ctl *Controller, schedu
 		return ready, fmt.Errorf("app: the billet a browser image carries: %w", err)
 	}
 
-	golden, err := devGolden(ctx, a, scheduler, docker.DevImageRecord(billet), o.Out)
+	golden, err := devGolden(ctx, a, scheduler, store, docker.DevImageRecord(billet), o.Out)
 	if err != nil {
 		return ready, err
 	}
@@ -310,15 +311,61 @@ func readyDev(ctx context.Context, o DevBrowsersOptions, ctl *Controller, schedu
 	return ready, nil
 }
 
-// devGoldenPlaceable is whether a session can be placed from g on the dev node: g is shared, and
-// the node's fingerprint for it is the one it was built with.
-func devGoldenPlaceable(ctx context.Context, a *alloc.Allocator, g workspace.Golden) (bool, error) {
-	known, err := a.NodeFingerprints(ctx, g.FingerprintKey())
+// devGoldenStore is what the dev golden is judged against: the daemon's images and its id.
+type devGoldenStore interface {
+	FetchGolden(ctx context.Context, store string, want provider.SnapshotEvidence) error
+	StoreID(ctx context.Context) (string, error)
+}
+
+// devGoldenVerdict is what a published dev golden is to this start.
+type devGoldenVerdict int
+
+const (
+	// devGoldenWaiting is a golden its node has not taken yet: shared or fingerprinted not yet.
+	devGoldenWaiting devGoldenVerdict = iota
+	// devGoldenUsable is one a session can be placed from now.
+	devGoldenUsable
+	// devGoldenSuperseded is one no session will ever be placed from: another daemon's, or one
+	// whose image this daemon no longer holds.
+	devGoldenSuperseded
+)
+
+// judgeDevGolden judges g, published from this start's billet, against the daemon it would run on:
+// another daemon's, or one whose image is gone, is superseded on the daemon's word; one shared and
+// fingerprinted by the node is usable; anything else is waited for. Could-not-tell is an error.
+func judgeDevGolden(ctx context.Context, a devGoldenFingerprints, store devGoldenStore, g workspace.Golden,
+) (devGoldenVerdict, error) {
+	id, err := store.StoreID(ctx)
 	if err != nil {
-		return false, err
+		return devGoldenWaiting, err
 	}
 
-	return g.Shared && known[devNodeName] == g.Evidence.Fingerprint, nil
+	if g.StoreID != id {
+		return devGoldenSuperseded, nil
+	}
+
+	switch err := store.FetchGolden(ctx, "", provider.SnapshotEvidence{Disk: g.Evidence.Disk}); {
+	case errors.Is(err, provider.ErrGoldenAbsent):
+		return devGoldenSuperseded, nil
+	case err != nil:
+		return devGoldenWaiting, err
+	}
+
+	known, err := a.NodeFingerprints(ctx, g.FingerprintKey())
+	if err != nil {
+		return devGoldenWaiting, err
+	}
+
+	if g.Shared && known[devNodeName] == g.Evidence.Fingerprint {
+		return devGoldenUsable, nil
+	}
+
+	return devGoldenWaiting, nil
+}
+
+// devGoldenFingerprints is the ledger's word on which nodes fingerprinted a golden.
+type devGoldenFingerprints interface {
+	NodeFingerprints(ctx context.Context, key string) (map[string]string, error)
 }
 
 // devApplication is the dev application, made owned by o.Owner's local name where none stands, and
@@ -380,16 +427,22 @@ func keyStands(k *alloc.ApplicationKey) bool {
 // devGolden is the dev browser golden, published, whose image was built from record (this billet and
 // this Dockerfile): one published where it stands, else one built now and waited for, so a billet
 // upgraded since a golden was built is never run in its stale image.
-func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, record string, out io.Writer) (string,
-	error,
-) {
+func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, store devGoldenStore, record string,
+	out io.Writer,
+) (string, error) {
 	scope := workspace.BrowserScope(DevGoldenImage)
 
-	var building, requested string
+	var building, requested, waiting string
+
+	// superseded are goldens this start judged it can never place from: another daemon's, or one
+	// whose image the daemon no longer holds. A new build is asked for in their place.
+	superseded := map[string]bool{}
 
 	// THE NODE REGISTERS BESIDE THIS: until it has, no host builds a golden. AND A BUILD ENDS WITHIN
 	// ITS BOUND, so a golden whose builder nothing resolves never holds the command for ever.
 	nodeBy, builtBy := time.Now().Add(devNodeWithin), time.Now().Add(devBuildWithin)
+
+	var placeBy time.Time
 
 	for said := false; ; {
 		if time.Now().After(builtBy) {
@@ -411,16 +464,35 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 			}
 
 			switch {
+			case superseded[g.ID]:
 			case g.State == workspace.GoldenPublished && g.Evidence.Record == record:
-				// SESSIONS CAN START ONCE IT IS PLACEABLE, never at its publication alone: shared, and
-				// fingerprinted by the node, which its next report says.
-				placeable, err := devGoldenPlaceable(ctx, a, *g)
-				if err != nil {
+				verdict, err := judgeDevGolden(ctx, a, store, *g)
+
+				switch {
+				case err != nil:
 					return "", err
+				case verdict == devGoldenUsable:
+					return g.ID, retireOtherDevGoldens(ctx, a, goldens, g.ID, out)
+				case verdict == devGoldenSuperseded:
+					superseded[g.ID] = true
+
+					continue
 				}
 
-				if placeable {
-					return g.ID, retireOtherDevGoldens(ctx, a, goldens, g.ID, out)
+				// SESSIONS CAN START ONCE IT IS PLACEABLE, never at its publication alone: shared,
+				// and fingerprinted by the node, which its next report says; within the node's
+				// bound, else it is built anew.
+				if waiting != g.ID {
+					waiting, building = g.ID, g.ID
+					placeBy = time.Now().Add(devNodeWithin)
+
+					fmt.Fprintf(out, "Waiting for the node to take browser golden %s.\n", g.ID)
+				}
+
+				if time.Now().After(placeBy) {
+					superseded[g.ID] = true
+
+					continue
 				}
 
 				building = g.ID
@@ -447,7 +519,7 @@ func devGolden(ctx context.Context, a *alloc.Allocator, scheduler *Scheduler, re
 			building, requested = g.ID, g.ID
 		}
 
-		if !said {
+		if !said && building != waiting {
 			fmt.Fprintf(out, "Building browser golden %s on the local Docker daemon; a first build takes a few "+
 				"minutes.\n", building)
 
@@ -789,12 +861,17 @@ func (g *devGate) Holder(addr netip.Addr) (string, bool) {
 	return "", false
 }
 
-// Admitted is the container admitted under name, if one is.
-func (g *devGate) Admitted(name string) (string, bool) {
+// Admitted is the container admitted under name, and its address, if one is.
+func (g *devGate) Admitted(name string) (string, netip.Addr, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return g.admittedAs(name)
+	container, ok := g.admittedAs(name)
+	if !ok {
+		return "", netip.Addr{}, false
+	}
+
+	return container, g.admitted[container].addr, true
 }
 
 // admittedAs is Admitted under g.mu.

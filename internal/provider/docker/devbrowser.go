@@ -73,8 +73,9 @@ type SessionGate interface {
 	// session's, with hosts its list of allowed hosts, or nil for every public host: refused while
 	// another container holds addr or name, or container was admitted as another.
 	Admit(name, container string, addr netip.Addr, session string, hosts []string) error
-	// Admitted is the container (its whole id) admitted under name, if one is.
-	Admitted(name string) (string, bool)
+	// Admitted is the container (its whole id) admitted under name, and the address it was admitted
+	// at, if one is.
+	Admitted(name string) (string, netip.Addr, bool)
 	// Holder is the container (its whole id) admitted at addr, if one is.
 	Holder(addr netip.Addr) (string, bool)
 	// Forget forgets what container was admitted as, ending what its session holds: its whole id,
@@ -940,8 +941,8 @@ func (d *DevBrowsers) LaunchBrowser(
 
 	// WHAT THE GATE HOLDS UNDER THE NAME FOR ANOTHER CONTAINER goes once that one is gone or stopped.
 	if gate != nil {
-		if held, ok := gate.Admitted(spec.Name); ok && (!found || held != c.id) {
-			if err := d.release(ctx, gate, held); err != nil {
+		if held, at, ok := gate.Admitted(spec.Name); ok && (!found || held != c.id) {
+			if err := d.release(ctx, gate, held, at); err != nil {
 				return nil, err
 			}
 		}
@@ -1068,7 +1069,7 @@ func (d *DevBrowsers) admit(
 	// AN ADDRESS DOCKER GAVE AGAIN, held for a container that has left the network (gone, or stopped,
 	// which frees it): that one is let go, and the admission asked once more.
 	if holder, ok := gate.Holder(c.addr); err != nil && ok && holder != c.id {
-		if rerr := d.release(ctx, gate, holder); rerr != nil {
+		if rerr := d.release(ctx, gate, holder, c.addr); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 
@@ -1082,15 +1083,17 @@ func (d *DevBrowsers) admit(
 	return nil
 }
 
-// release forgets container at the gate once the daemon says it has left the dev network: it is
-// gone, or stopped. A container still running is kept, and could-not-tell forgets nothing.
-func (d *DevBrowsers) release(ctx context.Context, gate SessionGate, container string) error {
+// release forgets container, admitted at at, once the daemon says it is no longer there: it is
+// gone, stopped (which gives its address to the next container, and a new one when it is started
+// again; Docker 29.9.2, 2026-12-13), or running at another address. A container running at at is
+// kept, and could-not-tell forgets nothing.
+func (d *DevBrowsers) release(ctx context.Context, gate SessionGate, container string, at netip.Addr) error {
 	held, found, err := d.container(ctx, container)
 
 	switch {
 	case err != nil:
 		return err
-	case found && held.running:
+	case found && held.running && held.addr == at.Unmap():
 		return nil
 	}
 
@@ -1153,7 +1156,7 @@ func (d *DevBrowsers) forgetGone(ctx context.Context, gate SessionGate, name str
 		return nil
 	}
 
-	admitted, ok := gate.Admitted(name)
+	admitted, _, ok := gate.Admitted(name)
 	if !ok {
 		return nil
 	}
@@ -1203,13 +1206,17 @@ func (d *DevBrowsers) container(ctx context.Context, name string) (devContainer,
 
 	c := devContainer{id: f[0], session: f[2], running: f[3] == "true", networks: networks}
 
+	// A STOPPED CONTAINER HAS NO ADDRESS, which its network's entry renders "invalid IP" (Docker
+	// 29.9.2, 2026-12-13): only a running one's unparsable address is could-not-tell.
 	if f[4] != "" {
 		addr, err := netip.ParseAddr(f[4])
-		if err != nil {
+
+		switch {
+		case err == nil:
+			c.addr = addr
+		case c.running:
 			return devContainer{}, false, fmt.Errorf("docker: %s's address on the dev network: %w", name, err)
 		}
-
-		c.addr = addr
 	}
 
 	return c, true, nil

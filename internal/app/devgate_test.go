@@ -1,12 +1,17 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/browsergateway"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // THE DEV GATE KEEPS AN ADDRESS ONE SESSION'S AT A TIME (#1031): a container's address is admitted as
@@ -29,8 +34,8 @@ func TestTheDevGateKeepsAnAddressOneSessionsAtATime(t *testing.T) {
 		t.Fatalf("admit a free address: %v", err)
 	}
 
-	if got, ok := g.Admitted("billet-1"); !ok || got != one {
-		t.Errorf("admitted under billet-1: %q, %v; want %s", got, ok, one)
+	if got, at, ok := g.Admitted("billet-1"); !ok || got != one || at != a {
+		t.Errorf("admitted under billet-1: %q at %s, %v; want %s at %s", got, at, ok, one, a)
 	}
 
 	if err := g.Admit("billet-2", two, a, "session-2", nil); !errors.Is(err, browsergateway.ErrSourceHeld) {
@@ -74,7 +79,7 @@ func TestTheDevGateKeepsAnAddressOneSessionsAtATime(t *testing.T) {
 		t.Errorf("a container forgotten by its short id leaves %d sessions, want 1", len(registered))
 	}
 
-	if _, ok := g.Admitted("billet-1"); ok {
+	if _, _, ok := g.Admitted("billet-1"); ok {
 		t.Error("a forgotten container's name is still admitted")
 	}
 
@@ -84,7 +89,7 @@ func TestTheDevGateKeepsAnAddressOneSessionsAtATime(t *testing.T) {
 
 	g.Forget(three)
 
-	if _, ok := g.Admitted("billet-3"); ok {
+	if _, _, ok := g.Admitted("billet-3"); ok {
 		t.Error("a container forgotten by its whole id is still admitted")
 	}
 }
@@ -156,15 +161,74 @@ func TestTheDevGatesFailedAdmissionBindsNothing(t *testing.T) {
 func TestADevPlanePlacesAListOnlyBehindItsGateway(t *testing.T) {
 	t.Parallel()
 
-	if got := devPlacement(ControlPlaneOptions{dev: true}); len(got) != 1 {
-		t.Errorf("a dev plane that does not say its gateway is served is given %d options, want 1", len(got))
+	if got := devPlacement(ControlPlaneOptions{dev: true}); !slices.Equal(got, []config.ProviderKind{config.ProviderDevDocker}) {
+		t.Errorf("a dev plane that does not say its gateway is served is told %v enforce none, want dev-docker", got)
 	}
 
 	if got := devPlacement(ControlPlaneOptions{dev: true, devGated: true}); len(got) != 0 {
-		t.Errorf("a dev plane whose gateway is served is given %d options, want none", len(got))
+		t.Errorf("a dev plane whose gateway is served is told %v enforce none, want none", got)
 	}
 
 	if got := devPlacement(ControlPlaneOptions{}); len(got) != 0 {
-		t.Errorf("a deployment's plane is given %d options, want none", len(got))
+		t.Errorf("a deployment's plane is told %v enforce none, want none", got)
+	}
+
+	if got := unenforcedOptions([]config.ProviderKind{config.ProviderDevDocker}); len(got) != 1 {
+		t.Errorf("one kind made %d allocator options, want 1", len(got))
+	}
+}
+
+// devStore is a daemon as a dev golden is judged against it.
+type devStore struct {
+	id       string
+	idErr    error
+	fetchErr error
+}
+
+func (s devStore) FetchGolden(context.Context, string, provider.SnapshotEvidence) error {
+	return s.fetchErr
+}
+func (s devStore) StoreID(context.Context) (string, error) { return s.id, s.idErr }
+
+// devFingerprints is the ledger's fingerprints of a golden, by node.
+type devFingerprints map[string]string
+
+func (f devFingerprints) NodeFingerprints(context.Context, string) (map[string]string, error) {
+	return f, nil
+}
+
+// A PUBLISHED DEV GOLDEN IS JUDGED AGAINST THE DAEMON IT WOULD RUN ON (#1031): another daemon's, or one
+// whose image is gone, is superseded on the daemon's word and built anew; one shared and
+// fingerprinted by the node is usable; one not yet shared or fingerprinted is waited for; and a
+// daemon that cannot say is an error, never superseded.
+func TestAPublishedDevGoldenIsJudgedAgainstItsDaemon(t *testing.T) {
+	t.Parallel()
+
+	g := workspace.Golden{ID: "g", StoreID: "dev-docker:one", Shared: true,
+		Evidence: workspace.GoldenEvidence{Disk: "sha256:aa", Fingerprint: "dev-docker/amd64"}}
+	taken := devFingerprints{devNodeName: "dev-docker/amd64"}
+	unshared := g
+	unshared.Shared = false
+
+	for _, c := range []struct {
+		name   string
+		store  devStore
+		golden workspace.Golden
+		prints devFingerprints
+		want   devGoldenVerdict
+		err    bool
+	}{
+		{"usable", devStore{id: "dev-docker:one"}, g, taken, devGoldenUsable, false},
+		{"another daemon's", devStore{id: "dev-docker:two"}, g, taken, devGoldenSuperseded, false},
+		{"its image gone", devStore{id: "dev-docker:one", fetchErr: provider.ErrGoldenAbsent}, g, taken, devGoldenSuperseded, false},
+		{"not yet shared", devStore{id: "dev-docker:one"}, unshared, taken, devGoldenWaiting, false},
+		{"not yet fingerprinted", devStore{id: "dev-docker:one"}, g, devFingerprints{}, devGoldenWaiting, false},
+		{"its image unreadable", devStore{id: "dev-docker:one", fetchErr: errors.New("daemon down")}, g, taken, devGoldenWaiting, true},
+		{"its daemon's id unreadable", devStore{idErr: errors.New("daemon down")}, g, taken, devGoldenWaiting, true},
+	} {
+		got, err := judgeDevGolden(t.Context(), c.prints, c.store, c.golden)
+		if got != c.want || (err != nil) != c.err {
+			t.Errorf("%s: judged %d, %v; want %d with error %v", c.name, got, err, c.want, c.err)
+		}
 	}
 }
