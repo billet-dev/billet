@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,9 @@ type ScheduleCreate struct {
 	End                                     schedule.EndPolicy
 	KeepHours                               int
 	Rule                                    schedule.Rule
+	// MaxSuspended is its cap of suspended workspaces (#1429), schedule.DefaultMaxSuspended where
+	// the request named none.
+	MaxSuspended int
 	// Paused records it paused, awaiting its owner's confirmation (CreatePaused, #1321).
 	Paused bool
 	// By is the grant that makes it (#1656), set from the caller's grant once any guard has
@@ -451,8 +455,9 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 	out := ScheduleResponse{
 		ID: s.ID, Name: s.Name, Repository: s.Repository, Ref: s.Ref, Golden: s.GoldenID, Prompt: s.Prompt,
 		Agent: string(s.Agent), PermissionMode: string(s.PermissionMode), TimeLimit: s.TimeLimit.String(),
-		End: string(s.End), KeepHours: s.KeepHours, Rule: wireRule(s.Rule), Description: s.Rule.Describe(),
-		Timezone: s.Timezone, Paused: s.Paused(), Deleted: s.Deleted(), CreatedAt: stampAt(s.CreatedAt),
+		End: string(s.End), KeepHours: s.KeepHours, MaxSuspended: s.MaxSuspended, Rule: wireRule(s.Rule),
+		Description: s.Rule.Describe(),
+		Timezone:    s.Timezone, Paused: s.Paused(), Deleted: s.Deleted(), CreatedAt: stampAt(s.CreatedAt),
 		UpdatedAt: stampAt(s.UpdatedAt), MadeBy: wireAttribution(s.MadeBy, "made"),
 		ChangedBy: wireAttribution(s.ChangedBy, "changed"),
 	}
@@ -657,7 +662,7 @@ func parseCreate(req ScheduleRequest) (ScheduleCreate, error) {
 
 	c := ScheduleCreate{Name: req.Name, Repository: req.Repository, Ref: req.Ref, GoldenID: req.Golden,
 		Prompt: req.Prompt, Agent: agent, PermissionMode: mode, TimeLimit: limit, End: end, KeepHours: req.KeepHours,
-		Rule: rule}
+		Rule: rule, MaxSuspended: cmp.Or(req.MaxSuspended, schedule.DefaultMaxSuspended)}
 
 	if err := checkCreate(&c); err != nil {
 		return ScheduleCreate{}, err
@@ -691,6 +696,10 @@ func checkCreate(c *ScheduleCreate) error {
 	}
 
 	if err := schedule.CheckPrompt(c.Prompt); err != nil {
+		return err
+	}
+
+	if err := schedule.CheckMaxSuspended(c.MaxSuspended, 0); err != nil {
 		return err
 	}
 
@@ -744,6 +753,14 @@ func applyEdit(s *schedule.Schedule, edit ScheduleEdit, now time.Time) error {
 
 	if edit.KeepHours != nil {
 		s.KeepHours = *edit.KeepHours
+	}
+
+	if edit.MaxSuspended != nil {
+		if err := schedule.CheckMaxSuspended(*edit.MaxSuspended, 0); err != nil {
+			return fmt.Errorf("%w: %w", alloc.ErrScheduleRefused, err)
+		}
+
+		s.MaxSuspended = *edit.MaxSuspended
 	}
 
 	if edit.Rule != nil {

@@ -37,6 +37,9 @@ type Schedule struct {
 	CreatedBy            string
 	CreatedAt, UpdatedAt time.Time
 	Epoch                int64
+	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
+	// nothing more (#1429), DefaultMaxSuspended until its owner sets it, within their workspace cap.
+	MaxSuspended int
 	// MadeBy and ChangedBy are the grants that made the schedule and last changed it (#1656),
 	// billet's record, unrecorded for a schedule written before billet kept one.
 	MadeBy, ChangedBy Attribution

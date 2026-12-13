@@ -60,10 +60,13 @@ type Reason string
 
 // The reasons.
 const (
-	ReasonOverlap           Reason = "overlap"
-	ReasonConcurrentRuns    Reason = "quota_concurrent_runs"
-	ReasonRunsPerDay        Reason = "quota_runs_per_day"
-	ReasonNoHome            Reason = "no_home"
+	ReasonOverlap        Reason = "overlap"
+	ReasonConcurrentRuns Reason = "quota_concurrent_runs"
+	ReasonRunsPerDay     Reason = "quota_runs_per_day"
+	ReasonNoHome         Reason = "no_home"
+	// ReasonSuspendedHeld is a run its schedule's cap of suspended workspaces refused (#1429): its
+	// runs hold that many suspended, which its owner resumes or removes.
+	ReasonSuspendedHeld     Reason = "suspended_held"
 	ReasonNoWriteAccess     Reason = "no_write_access"
 	ReasonGitHubUnanswered  Reason = "github_unanswered"
 	ReasonNoCapacity        Reason = "no_capacity"
@@ -129,7 +132,28 @@ const (
 	RemovalRefused Removal = "refused"
 	// RemovalUnread is a removal due on a workspace that no longer runs, left to its owner.
 	RemovalUnread Removal = "unread"
+	// RemovalKept is a removal due on the workspace the run's end suspended (#1429): kept for its
+	// owner, suspended, never resumed to be removed, since that would start its agent again.
+	RemovalKept Removal = "kept"
 )
+
+// DefaultMaxSuspended is how many of a schedule's runs' workspaces may be suspended at once
+// before it fires nothing more, until its owner sets another (#1429).
+const DefaultMaxSuspended = 2
+
+// CheckMaxSuspended holds a schedule's cap of suspended workspaces to at least one, and to at most
+// workspaces, its owner's workspace cap, where that is set (#1429).
+func CheckMaxSuspended(n, workspaces int) error {
+	switch {
+	case n < 1:
+		return fmt.Errorf("schedule: a schedule's runs may hold 1 or more suspended workspaces, not %d", n)
+	case workspaces > 0 && n > workspaces:
+		return fmt.Errorf("schedule: a schedule's runs may hold at most your %d workspaces suspended, not %d",
+			workspaces, n)
+	}
+
+	return nil
+}
 
 // Suspension is what became of the suspend that stops the agent of a run billet ended
 // before its agent finished, whose workspace stays: a closed set. A suspend stops the
@@ -213,7 +237,7 @@ var closed = struct {
 		ReasonGitHubUnanswered, ReasonNoCapacity, ReasonNoGolden, ReasonWorkspaceCap, ReasonStartWindowPassed,
 		ReasonStartTimeout, ReasonWorkspaceFailed, ReasonAgentNotStarted, ReasonAgentExited, ReasonScheduleDeleted,
 		ReasonSchedulePaused, ReasonGoldenNetwork, ReasonGoldenTooOld, ReasonNodeTooOld, ReasonModeUnsaved,
-		ReasonGoldenStale, ReasonScheduleUnreadable},
+		ReasonGoldenStale, ReasonScheduleUnreadable, ReasonSuspendedHeld},
 	policies: []EndPolicy{EndDestroy, EndKeepHours, EndKeep},
 	modes:    []PermissionMode{PermissionDefault, PermissionAcceptEdits, PermissionAuto, PermissionBypass},
 	agents:   []Agent{AgentClaudeCode},

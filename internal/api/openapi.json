@@ -4264,6 +4264,17 @@
               }
             ]
           },
+          "max_suspended": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "paused": {
             "anyOf": [
               {
@@ -4360,6 +4371,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "max_suspended": {
+            "description": "MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429), within the caller's workspace cap; absent, 2.",
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -4439,6 +4455,11 @@
             ],
             "description": "MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record."
           },
+          "max_suspended": {
+            "description": "MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429): a run past it is refused suspended_held.",
+            "format": "int64",
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -4494,6 +4515,7 @@
           "end",
           "id",
           "made_by",
+          "max_suspended",
           "name",
           "paused",
           "permission_mode",

@@ -31,6 +31,9 @@ type ScheduleRequest struct {
 	End            string       `json:"end,omitempty"`
 	KeepHours      int          `json:"keep_hours,omitempty"`
 	Rule           ScheduleRule `json:"rule"`
+	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
+	// nothing more (#1429), within the caller's workspace cap; absent, 2.
+	MaxSuspended int `json:"max_suspended,omitempty"`
 }
 
 // ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent
@@ -45,6 +48,7 @@ type ScheduleEdit struct {
 	KeepHours      *int          `json:"keep_hours,omitempty"`
 	Rule           *ScheduleRule `json:"rule,omitempty"`
 	Paused         *bool         `json:"paused,omitempty"`
+	MaxSuspended   *int          `json:"max_suspended,omitempty"`
 }
 
 // ScheduleResponse is one of the caller's schedules.
@@ -61,6 +65,9 @@ type ScheduleResponse struct {
 	End            string       `json:"end"`
 	KeepHours      int          `json:"keep_hours,omitempty"`
 	Rule           ScheduleRule `json:"rule"`
+	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
+	// nothing more (#1429): a run past it is refused suspended_held.
+	MaxSuspended int `json:"max_suspended"`
 	// Description is the rule as the editor's row reads.
 	Description string `json:"description"`
 	// Timezone is the zone the rule is read in, the deployment's.
