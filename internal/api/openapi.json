@@ -11526,7 +11526,7 @@
                 }
               }
             },
-            "description": "Fire one of the caller's schedules now; the run is recorded whatever its quotas say"
+            "description": "Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere"
           },
           "400": {
             "content": {
@@ -11568,6 +11568,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11589,7 +11599,7 @@
             "description": "who the caller is, what they may see, or what they asked for could not be read just now"
           }
         },
-        "summary": "Fire one of the caller's schedules now; the run is recorded whatever its quotas say"
+        "summary": "Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere"
       }
     },
     "/api/v1/schedules/{id}/runs": {
