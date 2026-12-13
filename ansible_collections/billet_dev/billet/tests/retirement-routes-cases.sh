@@ -41,7 +41,7 @@ expect_allowed "$name"
 expect_no_ordinary "$name"
 expect_no_play_task "$name" 'Ordinary convergence sentinel'
 expect_host_commands "$name" 'control-a retire-classify 1;control-a retire-request 1;'
-expect_ran "$name" "Collect the journal's survivor through its own prepared answerer"
+expect_ran "$name" "Collect the host's release inspection"
 r_reported "$name" continue
 "$python" - "$work/cases/$name/calls" "$here/fixtures/rollout-status/no-rollout.json" <<'PYUNPUBLISHED'
 import json, pathlib, sys
