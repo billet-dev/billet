@@ -288,12 +288,28 @@ func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 		}
 	}
 
-	if err := a.BeginConversation(ctx, holder.ID, held, "NOT-ONE", holder.CurrentCompute); err == nil {
-		t.Error("a conversation that is no lower-case UUID was begun")
+	if err := a.BeginConversation(ctx, holder.ID, held, "NOT-ONE", holder.CurrentCompute); err == nil ||
+		errors.Is(err, ErrConversationMoved) {
+		t.Errorf("a conversation that is no lower-case UUID answered %v, want refused for its name", err)
 	}
+
+	// ONLY WHILE IT RUNS.
+	setState(t, a, holder.ID, workspace.StateSuspended)
+
+	if err := a.BeginConversation(ctx, holder.ID, held, begun, holder.CurrentCompute); !errors.Is(err,
+		ErrConversationMoved) {
+		t.Errorf("a new conversation of a suspended workspace answered %v, want ErrConversationMoved", err)
+	}
+
+	setState(t, a, holder.ID, workspace.StateRunning)
 
 	if err := a.BeginConversation(ctx, holder.ID, held, begun, holder.CurrentCompute); err != nil {
 		t.Fatalf("BeginConversation: %v", err)
+	}
+
+	// THE BRANCH OF THEN, whatever its guest claims since.
+	if err := a.SetCheckoutBranch(ctx, holder.ID, "fix/new"); err != nil {
+		t.Fatal(err)
 	}
 
 	if got := wsOf(t, a, holder.ID); got.Conversation != begun || got.ConversationResumed || got.State != workspace.StateRunning {
@@ -368,12 +384,13 @@ func TestANewConversationPutBackRestoresTheOneHeld(t *testing.T) {
 		t.Fatalf("BeginConversation: %v", err)
 	}
 
-	if err := a.PutBackConversation(ctx, holder.ID, begun, held, holder.ConversationResumed); err != nil {
+	// AS IT HELD IT: a resumed one stays resumed.
+	if err := a.PutBackConversation(ctx, holder.ID, begun, held, true); err != nil {
 		t.Fatalf("PutBackConversation: %v", err)
 	}
 
-	if got := wsOf(t, a, holder.ID); got.Conversation != held || got.ConversationResumed != holder.ConversationResumed {
-		t.Fatalf("the workspace records %q (resumed %t), want %s as it held it", got.Conversation,
+	if got := wsOf(t, a, holder.ID); got.Conversation != held || !got.ConversationResumed {
+		t.Fatalf("the workspace records %q (resumed %t), want %s as the resumed one it held", got.Conversation,
 			got.ConversationResumed, held)
 	}
 
@@ -390,5 +407,66 @@ func TestANewConversationPutBackRestoresTheOneHeld(t *testing.T) {
 
 	if err := a.PutBackConversation(ctx, holder.ID, begun, held, false); !errors.Is(err, ErrConversationMoved) {
 		t.Fatalf("a second put-back answered %v, want ErrConversationMoved", err)
+	}
+}
+
+// THE NEWEST HOLDER OF A CONVERSATION IS BY TIME, A PAST ONE AMONG THEM (#1526): a workspace that held
+// it last, until it began another, is newer than one created on it before; one whose home never kept
+// it is no holder that kept it; and a workspace with no conversation of its own, or no owner by
+// GitHub's id, begins none.
+func TestTheNewestHolderOfAConversationIsByTime(t *testing.T) {
+	ctx := t.Context()
+
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	first, _ := runningWorkspace(t, a, g, "first")
+	held := first.Conversation
+
+	if err := a.SetConversationHome(ctx, first.ID, "efs"); err != nil {
+		t.Fatal(err)
+	}
+
+	setState(t, a, first.ID, workspace.StateDestroyed)
+
+	second, c, err := a.CreateWorkspace(ctx, CreateRequest{
+		Owner: "octocat", Organisation: "acme", OwnerID: first.OwnerID, OrganisationID: 9919, RepositoryID: 7777,
+		Repository: "acme/test", Name: "second", GoldenID: g.ID, CreatedBy: "test",
+		Conversation: held, ConversationResumed: true, ResumeHome: "efs",
+	})
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+
+	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.MarkComputeRunning(ctx, c.ID, launching); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishStart(ctx, second.ID, wsOf(t, a, second.ID).Epoch, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	second = wsOf(t, a, second.ID)
+
+	begun, err := workspace.NewConversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.BeginConversation(ctx, second.ID, held, begun, second.CurrentCompute); err != nil {
+		t.Fatalf("BeginConversation: %v", err)
+	}
+
+	// THE PAST HOLDER IS THE NEWER, though the first holds it on its row still; and its home never kept
+	// it, so the one that kept it is the first.
+	latest, kept, err := a.ConversationHolders(ctx, first.OwnerID, held)
+	if err != nil || latest == nil || latest.ID != second.ID || kept == nil || kept.ID != first.ID {
+		t.Fatalf("the holders are %+v and %+v (%v); want %s newest and %s the one that kept it", latest, kept, err,
+			second.ID, first.ID)
 	}
 }

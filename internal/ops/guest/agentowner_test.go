@@ -1301,7 +1301,7 @@ func TestAnOwnersNewConversationIsEveryLaterStarts(t *testing.T) {
 	t.Parallel()
 
 	roots := func(os.FileInfo) bool { return true }
-	request := agentStartConfig{conversation: conversation, resume: true, prompt: "Fix it.", task: "Fix it.",
+	request := agentStartConfig{conversation: conversation, prompt: "Fix it.", task: "Fix it.",
 		permissionMode: "auto", scheduled: true}
 
 	for name, c := range map[string]struct {
@@ -1325,6 +1325,7 @@ func TestAnOwnersNewConversationIsEveryLaterStarts(t *testing.T) {
 
 			cfg := request
 			cfg.conversationFile = filepath.Join(t.TempDir(), "agent-conversation")
+			cfg.checkout, cfg.name, cfg.claude = t.TempDir(), "w", installedAgent(t)
 
 			if c.record != "" {
 				if err := os.WriteFile(cfg.conversationFile, []byte(c.record), 0o600); err != nil {
@@ -1347,13 +1348,14 @@ func TestAnOwnersNewConversationIsEveryLaterStarts(t *testing.T) {
 			}
 
 			want := c.want
-			want.conversationFile = cfg.conversationFile
+			want.conversationFile, want.checkout, want.name, want.claude = cfg.conversationFile, cfg.checkout, cfg.name,
+				cfg.claude
 
 			if err != nil || cfg != want {
 				t.Errorf("took %+v (%v), want %+v", cfg, err, want)
 			}
 
-			if err := cfg.check(); err != nil && !strings.Contains(err.Error(), "checkout") {
+			if err := cfg.check(); err != nil {
 				t.Errorf("the start it takes is no start: %v", err)
 			}
 		})
@@ -1362,3 +1364,42 @@ func TestAnOwnersNewConversationIsEveryLaterStarts(t *testing.T) {
 
 // another is a conversation besides conversation: an owner's new one (#1526).
 const another = "7a1d3c5e-9b2f-4e6a-8c4d-1f3e5a7b9c2d"
+
+// THE SUPERVISOR READS THE REQUEST AS THE START DOES (#1526): an owner's new conversation over it,
+// which is no scheduled run's, so a run's request with one recorded is judged as the new
+// conversation's; a record that cannot be read is judged again.
+func TestTheSupervisorReadsAnOwnersNewConversation(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	s := &agentSupervisor{c: agentServeConfig{rootOnly: func(os.FileInfo) bool { return true }},
+		request: filepath.Join(dir, "agent-start.json"), conversationFile: filepath.Join(dir, "agent-conversation")}
+
+	raw := `{"checkout":"/work/acme/w","name":"w","conversation":"` + conversation + `","prompt":"Fix it.","permission_mode":"auto"}`
+	if err := os.WriteFile(s.request, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !s.scheduled() {
+		t.Fatal("a scheduled run's request read as no run's")
+	}
+
+	if err := writeRootRecord(s.conversationFile, agentConversation{Conversation: another}); err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := s.effectiveRequest()
+	if err != nil || req.Conversation != another || req.Prompt != "" || req.PermissionMode != "" || req.Resume ||
+		s.scheduled() {
+		t.Fatalf("with a new conversation the request reads %+v (%v, scheduled %t), want %s, no run's", req, err,
+			s.scheduled(), another)
+	}
+
+	if err := os.WriteFile(s.conversationFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.effectiveRequest(); err == nil {
+		t.Error("a new conversation's record that cannot be read was taken")
+	}
+}

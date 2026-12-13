@@ -37,15 +37,27 @@ func TestAnOwnersStartIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 
 	unsettled := func(why string) string { return `{"state":"unsettled","why":"` + why + `"}` + "\n" }
 
+	const conversation = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+
 	for name, tc := range map[string]struct {
-		ws      workspace.Workspace
-		restart bool
-		plane   *agentPlane
-		want    *api.Refusal
-		opens   int
-		took    time.Duration
+		ws           workspace.Workspace
+		restart      bool
+		conversation string
+		plane        *agentPlane
+		want         *api.Refusal
+		opens        int
+		took         time.Duration
 	}{
-		"accepted":   {ws: running, plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
+		"accepted": {ws: running, plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
+		// A NEW CONVERSATION (#1526): its id in the open, and an older node or golden said in its own words.
+		"a new conversation": {ws: running, restart: true, conversation: conversation,
+			plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
+		"a new conversation on an older node": {ws: running, conversation: conversation,
+			plane: &agentPlane{err: fmt.Errorf("x: %w", nodeplane.ErrChannelTooOld)}, want: refuseConversationNodeTooOld,
+			opens: 1},
+		"a new conversation on an older golden": {ws: running, conversation: conversation,
+			plane: &agentPlane{err: fmt.Errorf("x: %w", nodeplane.ErrStreamGoldenTooOld)},
+			want:  refuseConversationGuestTooOld, opens: 1},
 		"a restart":  {ws: running, restart: true, plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
 		"starting":   {ws: running, plane: &agentPlane{answer: unsettled("starting")}, want: refuseAgentStarting, opens: 1},
 		"settling":   {ws: running, plane: &agentPlane{answer: unsettled("settling")}, want: refuseAgentSettling, opens: 1},
@@ -93,7 +105,7 @@ func TestAnOwnersStartIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 					forget: func(compute string) { forgot = append(forgot, compute) }}
 
 				begun := time.Now()
-				got, err := s.start(t.Context(), tc.ws, tc.restart, "")
+				got, err := s.start(t.Context(), tc.ws, tc.restart, tc.conversation)
 
 				// A GUEST THAT NEVER ANSWERS IS LET GO AT THE ASK'S OWN BOUND, past the guest's own.
 				if took := time.Since(begun); took != tc.took {
@@ -131,7 +143,7 @@ func TestAnOwnersStartIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 				}
 
 				if tc.opens > 0 && (tc.plane.nodes[0] != "node-7" || tc.plane.opens[0] != (nodeapi.StreamOpen{
-					Kind: kind, Compute: "c1"})) {
+					Kind: kind, Compute: "c1", Conversation: tc.conversation})) {
 					t.Errorf("opened %+v on %s, want %s of c1 on node-7", tc.plane.opens[0], tc.plane.nodes[0], kind)
 				}
 
@@ -508,5 +520,96 @@ func TestEveryNewConversationIsOneTheGuestsStartTakes(t *testing.T) {
 				t.Fatalf("the guest's start refuses %q the plane chose: %v", id, err)
 			}
 		}
+	}
+}
+
+// A NEW CONVERSATION IS NEVER BEGUN UNDER A SCHEDULED RUN, ONE AT A TIME, AND ITS PUT-BACK OUTLIVES ITS
+// ASK (#1526): a run's workspace is refused before anything is recorded or asked; a second while one
+// is under way is refused as a start under way; and a start refused after its asker went still puts
+// back the one it held, as it held it, a resumed one among them.
+func TestANewConversationWaitsForARunOneAtATimeAndPutsBackPastItsAsk(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	plain := runningWorkspace(t, ctl, a)
+	held := scheduledWorkspace(t, a, plain)
+
+	asked := 0
+	e := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			asked++
+
+			return "r", nil
+		},
+	}
+
+	if _, err := e.StartAgent(t.Context(), held, true, true); !errors.Is(err, refuseConversationScheduled) {
+		t.Errorf("a new conversation on a scheduled run's workspace answered %v, want refused", err)
+	}
+
+	if got, err := a.Workspace(t.Context(), held.ID); err != nil || got.Conversation != held.Conversation || asked != 0 {
+		t.Errorf("a refused new conversation recorded %q (%v) and asked %d times", got.Conversation, err, asked)
+	}
+
+	// ONE AT A TIME: the second while the first waits on its guest.
+	ctl, a, _ = controllerOver(t)
+	ws := runningWorkspace(t, ctl, a)
+	waiting, release := make(chan struct{}), make(chan struct{})
+
+	one := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			close(waiting)
+			<-release
+
+			return "r", nil
+		},
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := one.StartAgent(t.Context(), ws, true, true)
+		done <- err
+	}()
+
+	<-waiting
+
+	if _, err := one.StartAgent(t.Context(), ws, true, true); !errors.Is(err, refuseAgentStarting) {
+		t.Errorf("a second new conversation while one is under way answered %v, want refused", err)
+	}
+
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("the first new conversation: %v", err)
+	}
+
+	// PUT BACK PAST ITS ASK, AS IT WAS HELD: the asker gone before the guest refused, the one it held a
+	// resumed one.
+	again, err := a.Workspace(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resumed := again
+	resumed.ConversationResumed = true
+
+	ctx, cancel := context.WithCancel(t.Context())
+	refusing := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			cancel()
+
+			return "", refuseAgentRunning
+		},
+	}
+
+	if _, err := refusing.StartAgent(ctx, resumed, true, true); !errors.Is(err, refuseAgentRunning) {
+		t.Fatalf("a refused new conversation answered %v", err)
+	}
+
+	if got, err := a.Workspace(t.Context(), ws.ID); err != nil || got.Conversation != again.Conversation ||
+		!got.ConversationResumed {
+		t.Errorf("after a refusal past its ask the workspace records %q (resumed %t, %v), want %q as resumed",
+			got.Conversation, got.ConversationResumed, err, again.Conversation)
 	}
 }

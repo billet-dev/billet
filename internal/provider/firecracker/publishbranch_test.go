@@ -137,7 +137,7 @@ func TestAnAgentStartNamingAConversationAsksItsLine(t *testing.T) {
 	}
 
 	h, g, _ = checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
-	if _, err := h.p.OpenAgentStart(t.Context(), theInstance, false, "NOT-A-UUID"); err == nil {
+	if _, err := h.p.OpenAgentStart(t.Context(), theInstance, false, "NOT-A-UUID"); err == nil || errors.Is(err, provider.ErrGuestCannotBeginConversation) {
 		t.Error("a conversation no start takes was asked")
 	}
 
