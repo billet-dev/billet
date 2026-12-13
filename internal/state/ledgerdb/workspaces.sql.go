@@ -209,6 +209,24 @@ func (q *Queries) EndLostWorkspaceStores(ctx context.Context, arg EndLostWorkspa
 	return result.RowsAffected()
 }
 
+const forgetPastWorkspaceConversation = `-- name: ForgetPastWorkspaceConversation :execrows
+DELETE FROM workspace_conversations WHERE workspace_id = $1 AND conversation = $2
+`
+
+type ForgetPastWorkspaceConversationParams struct {
+	WorkspaceID  string
+	Conversation string
+}
+
+// A past conversation the workspace holds again: its new one was put back (#1526).
+func (q *Queries) ForgetPastWorkspaceConversation(ctx context.Context, arg ForgetPastWorkspaceConversationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, forgetPastWorkspaceConversation, arg.WorkspaceID, arg.Conversation)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertLostWorkspaceStore = `-- name: InsertLostWorkspaceStore :exec
 INSERT INTO lost_workspace_stores (id, store_id, reason, acknowledged_by, acknowledged_at)
 VALUES ($1, $2, $3, $4, $5)
@@ -1573,6 +1591,57 @@ func (q *Queries) ReadOpenLostWorkspaceStore(ctx context.Context, storeID string
 	return i, err
 }
 
+const readPastHolderOfConversation = `-- name: ReadPastHolderOfConversation :many
+SELECT workspace_id, conversation_home, checkout_branch, ended_at FROM workspace_conversations
+ WHERE owner_id = $1 AND owner_id > 0 AND conversation = $2
+   AND (CAST($3 AS BIGINT) = 0 OR conversation_home <> '')
+ ORDER BY ended_at DESC, workspace_id
+ LIMIT 1
+`
+
+type ReadPastHolderOfConversationParams struct {
+	OwnerID      int64
+	Conversation string
+	KeptOnly     int64
+}
+
+type ReadPastHolderOfConversationRow struct {
+	WorkspaceID      string
+	ConversationHome string
+	CheckoutBranch   string
+	EndedAt          string
+}
+
+// The newest of one person's workspaces that held a conversation before beginning another (#1526),
+// by GitHub's id for them, or, with kept_only, the newest whose home was proved to keep it then.
+func (q *Queries) ReadPastHolderOfConversation(ctx context.Context, arg ReadPastHolderOfConversationParams) ([]ReadPastHolderOfConversationRow, error) {
+	rows, err := q.db.QueryContext(ctx, readPastHolderOfConversation, arg.OwnerID, arg.Conversation, arg.KeptOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadPastHolderOfConversationRow
+	for rows.Next() {
+		var i ReadPastHolderOfConversationRow
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.ConversationHome,
+			&i.CheckoutBranch,
+			&i.EndedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const readWorkspace = `-- name: ReadWorkspace :one
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
        epoch, current_compute, request, requested_by, requested_at, forked_from, fork_view,
@@ -1806,6 +1875,35 @@ func (q *Queries) RecordNodeWorkspaceCapability(ctx context.Context, arg RecordN
 	return err
 }
 
+const recordPastWorkspaceConversation = `-- name: RecordPastWorkspaceConversation :exec
+INSERT INTO workspace_conversations (workspace_id, owner_id, conversation, conversation_home, checkout_branch,
+    ended_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type RecordPastWorkspaceConversationParams struct {
+	WorkspaceID      string
+	OwnerID          int64
+	Conversation     string
+	ConversationHome string
+	CheckoutBranch   string
+	EndedAt          string
+}
+
+// The conversation a workspace held before its owner began another (#1526, migration 152), with the
+// home it was kept in and the branch its guest last claimed, then.
+func (q *Queries) RecordPastWorkspaceConversation(ctx context.Context, arg RecordPastWorkspaceConversationParams) error {
+	_, err := q.db.ExecContext(ctx, recordPastWorkspaceConversation,
+		arg.WorkspaceID,
+		arg.OwnerID,
+		arg.Conversation,
+		arg.ConversationHome,
+		arg.CheckoutBranch,
+		arg.EndedAt,
+	)
+	return err
+}
+
 const recordWorkspaceActivity = `-- name: RecordWorkspaceActivity :execrows
 UPDATE workspaces SET last_activity_at = $1
  WHERE id = $2 AND state = 'running' AND last_activity_at < $1
@@ -1917,6 +2015,34 @@ func (q *Queries) RequestWorkspace(ctx context.Context, arg RequestWorkspacePara
 		arg.RequestGuarded,
 		arg.RequestEndHolders,
 		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const restoreWorkspaceConversation = `-- name: RestoreWorkspaceConversation :execrows
+UPDATE workspaces SET conversation = $1, conversation_resumed = $2
+ WHERE id = $3 AND conversation = $4
+`
+
+type RestoreWorkspaceConversationParams struct {
+	ToConversation      string
+	ConversationResumed int64
+	ID                  string
+	FromConversation    string
+}
+
+// A new conversation put back (#1526): its start was refused before it reached the guest, or by
+// the guest, so the workspace holds again the conversation it held, as it held it, only while it
+// still records the new one. It moves no epoch.
+func (q *Queries) RestoreWorkspaceConversation(ctx context.Context, arg RestoreWorkspaceConversationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, restoreWorkspaceConversation,
+		arg.ToConversation,
+		arg.ConversationResumed,
+		arg.ID,
+		arg.FromConversation,
 	)
 	if err != nil {
 		return 0, err
@@ -2358,6 +2484,35 @@ func (q *Queries) SetWorkspaceViewState(ctx context.Context, arg SetWorkspaceVie
 		arg.ReleasedAt,
 		arg.ID,
 		arg.FromState,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const switchWorkspaceConversation = `-- name: SwitchWorkspaceConversation :execrows
+UPDATE workspaces SET conversation = $1, conversation_resumed = 0
+ WHERE id = $2 AND conversation = $3 AND conversation <> '' AND state = 'running'
+   AND current_compute = $4
+`
+
+type SwitchWorkspaceConversationParams struct {
+	ToConversation   string
+	ID               string
+	FromConversation string
+	Compute          string
+}
+
+// An owner's new conversation (#1526): the workspace's conversation moved from the one it held to
+// the one its owner's start begins, only while it is running on the compute that start is asked of
+// and still holds the one it held. A new conversation is never a resumed one. It moves no epoch.
+func (q *Queries) SwitchWorkspaceConversation(ctx context.Context, arg SwitchWorkspaceConversationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, switchWorkspaceConversation,
+		arg.ToConversation,
+		arg.ID,
+		arg.FromConversation,
+		arg.Compute,
 	)
 	if err != nil {
 		return 0, err
