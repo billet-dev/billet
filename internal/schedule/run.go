@@ -406,17 +406,21 @@ func (e *Exceeded) Error() string {
 	case QuotaRunsPerDay:
 		return "your schedules started " + strconv.Itoa(e.Limit) + " runs in the last day, your quota"
 	case QuotaRunsNow:
-		return "you asked " + strconv.Itoa(e.Limit) + " runs now in the last minute, as many as a minute takes; " +
-			"try again shortly"
+		return "you asked " + strconv.Itoa(e.Limit) + " runs now across your schedules in the last minute, as " +
+			"many as a minute takes; try again in " + strconv.Itoa(int((e.RetryAfter+time.Second-1)/time.Second)) + "s"
 	}
 
 	return "your " + e.Which + " quota refused the request"
 }
 
-// Reason is the run reason e's quota refuses a run with.
+// Reason is the run reason e's quota refuses a run with. The runs-now rate refuses before anything is
+// recorded (#1423), so no run is ever refused with it.
 func (e *Exceeded) Reason() Reason {
-	if e.Which == QuotaRunsPerDay {
+	switch e.Which {
+	case QuotaRunsPerDay:
 		return ReasonRunsPerDay
+	case QuotaConcurrentRuns:
+		return ReasonConcurrentRuns
 	}
 
 	return ReasonConcurrentRuns

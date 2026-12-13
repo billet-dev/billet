@@ -86,7 +86,8 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 				return answer(ops.EditGuarded(ctx, g, in.ID, in.Edit, api.ConsentGuard))
 			}),
 		add(sdk.Tool{Name: "run_schedule_now", Description: "Fire one of your schedules now; the run is recorded " +
-			"whatever your quotas say, and list_schedule_runs says what became of it. A schedule awaiting your " +
+			"whatever your quotas say, at most six a minute across your schedules (past that it is refused, says " +
+			"when to try again and is recorded nowhere), and list_schedule_runs says what became of it. A schedule awaiting your " +
 			"confirmation is fired only once you resume it, outside MCP.",
 			Annotations: &sdk.ToolAnnotations{Title: "Run a schedule now", DestructiveHint: boolPtr(false),
 				OpenWorldHint: boolPtr(false)}},
