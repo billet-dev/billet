@@ -631,6 +631,17 @@ func ownersAct(run schedule.Run, ws workspace.Workspace) bool {
 	return run.ComputeID != "" && ws.CurrentCompute != "" && ws.CurrentCompute != run.ComputeID
 }
 
+// startRefused says whether run's compute was refused, a start that never ran, an error where it
+// could not be read.
+func (c *Controller) startRefused(ctx context.Context, run schedule.Run) (bool, error) {
+	cmp, err := c.alloc.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		return false, err
+	}
+
+	return cmp.Phase == workspace.PhaseRefused, nil
+}
+
 // endedByBillet says a workspace being removed was ended by billet, not its owner: a start
 // that never ran, which the ledger records with why.
 func endedByBillet(ws workspace.Workspace) bool {
@@ -1098,9 +1109,16 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case ws.State == workspace.StateSuspending, ws.State == workspace.StateResuming:
 		// UNDER WAY ON THE RUN'S COMPUTE, whoever asked it: decided from what it leaves.
 		return
-	case endedByBillet(ws):
-		// BILLET IS DESTROYING A START THAT NEVER RAN (#1431): recorded removed once it is.
-		return
+	case ws.State == workspace.StateDestroying && endedByBillet(ws):
+		// BILLET IS DESTROYING A START OF THE RUN'S THAT NEVER RAN (#1431): recorded removed once it
+		// is. An owner's removal of a workspace a recovery left its reason on is not, which the run's
+		// compute tells, refused only where its start never ran; could-not-tell waits.
+		refused, err := c.startRefused(ctx, run)
+		if err != nil || refused {
+			return
+		}
+
+		removal = schedule.RemovalUnread
 	case ownersAct(run, ws):
 		removal = schedule.RemovalUnread
 	case ws.State == workspace.StateCreating, ws.State == workspace.StateRunning && ws.Request != workspace.RequestNone:

@@ -769,7 +769,7 @@ func (a *Allocator) MoveRun(ctx context.Context, id string, epoch int64, edit fu
 			}
 
 			if r.ComputeID != "" {
-				if err := a.refuseUnsentTx(ctx, q, r.ComputeID); err != nil {
+				if err := a.refuseUnsentTx(ctx, q, r.ComputeID, r.WorkspaceID); err != nil {
 					return fmt.Errorf("alloc: release run %s's compute: %w", id, err)
 				}
 			}
@@ -787,22 +787,69 @@ func (a *Allocator) MoveRun(ctx context.Context, id string, epoch int64, edit fu
 	return out, err
 }
 
-// unsentDetail is why a scheduled run's compute that was never sent is refused (#1431).
-const unsentDetail = "its scheduled run ended before its launch was sent"
+// UnsentRunDetail is why a scheduled run's compute that was never sent is refused (#1431), which
+// tells billet's own release of it from any other end of its workspace.
+const UnsentRunDetail = "its scheduled run ended before its launch was sent"
+
+// runEndedOfComputeTx says whether c is the compute of a scheduled run that has ended: its
+// workspace still creating on it, not a recovery, made by a schedule whose run on c is ending or
+// ended.
+func runEndedOfComputeTx(ctx context.Context, q state.ReadOps, c workspace.Compute) (bool, error) {
+	if c.Kind != workspace.KindWorkspace {
+		return false, nil
+	}
+
+	ws, err := readWorkspaceTx(ctx, q, c.WorkspaceID)
+	if errors.Is(err, ErrWorkspaceNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	scheduleID, scheduled := strings.CutPrefix(ws.CreatedBy, "schedule:")
+	if !scheduled || ws.State != workspace.StateCreating || ws.Recovering() || ws.CurrentCompute != c.ID {
+		return false, nil
+	}
+
+	st, err := q.ReadScheduleRunStateOfCompute(ctx, ledgerdb.ReadScheduleRunStateOfComputeParams{
+		ScheduleID: scheduleID, ComputeID: c.ID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("alloc: read the run on compute %s: %w", c.ID, err)
+	}
+
+	return st == string(schedule.RunEnding) || st == string(schedule.RunEnded), nil
+}
 
 // refuseUnsentTx refuses compute where it is still placed, never sent to a host, and carries what
-// its end decides; a compute a launch claimed is left as it is.
-func (a *Allocator) refuseUnsentTx(ctx context.Context, q state.WriteOps, compute string) error {
+// its end decides. A compute a launch claimed, or not workspaceID's own, is left as it is, and so
+// is one whose workspace carries its owner's guarded removal, which its own path answers first.
+func (a *Allocator) refuseUnsentTx(ctx context.Context, q state.WriteOps, compute, workspaceID string) error {
 	c, err := readComputeTx(ctx, q, compute)
 	if err != nil {
 		return err
 	}
 
-	if c.Phase != workspace.PhasePlaced {
+	if c.Phase != workspace.PhasePlaced || c.Kind != workspace.KindWorkspace || c.WorkspaceID != workspaceID {
 		return nil
 	}
 
-	c.Phase, c.Detail, c.GoneAt = workspace.PhaseRefused, unsentDetail, ts(a.now())
+	ws, err := readWorkspaceTx(ctx, q, workspaceID)
+	if err != nil {
+		return err
+	}
+
+	if ws.GuardedRemoval() {
+		return nil
+	}
+
+	c.Phase, c.Detail, c.GoneAt = workspace.PhaseRefused, UnsentRunDetail, ts(a.now())
 
 	if _, err := setComputeTx(ctx, q, c); err != nil {
 		return err
