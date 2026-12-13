@@ -285,6 +285,14 @@ func TestAnInteractiveSessionLivesWhileItsViewerWatches(t *testing.T) {
 	}
 	defer viewer.Close()
 
+	// THE EDGE'S OWN FRAME FIRST (#1587): this session records nothing, and the viewer is told so.
+	told := liveFrame('n', `{"records_hosts":false}`)
+	session := make([]byte, len(told))
+
+	if _, err := io.ReadFull(viewer, session); err != nil || !bytes.Equal(session, told) {
+		t.Fatalf("the viewer's first frame was %q (%v), want the edge's session frame", session, err)
+	}
+
 	// THE ENGINE'S FRAME REACHES THE VIEWER, and the viewer's reaches the engine.
 	first := make([]byte, len(liveFrame('i', `{"held":true}`)))
 	if _, err := io.ReadFull(viewer, first); err != nil || !bytes.Equal(first, liveFrame('i', `{"held":true}`)) {
