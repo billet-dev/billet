@@ -15,6 +15,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/cli"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/rollout"
@@ -65,6 +66,9 @@ type rolloutStatusReport struct {
 // rolloutStatusSealing is the keys the ledger registers as files, each with the
 // fingerprint of the file this host holds under its id: a string, null when no file
 // is there, or {"unknown": why} when it could not be read as this deployment's key.
+// Beside it, as the ledger records them (#1599), whether values wait on the key and the
+// fingerprint the ledger recorded for it, so every controller's report put together
+// says which keys values wait on that no controller holds.
 type rolloutStatusSealing struct {
 	Keys []rolloutStatusSealingKey `json:"keys"`
 }
@@ -72,6 +76,8 @@ type rolloutStatusSealing struct {
 type rolloutStatusSealingKey struct {
 	ID          string `json:"id"`
 	Fingerprint any    `json:"fingerprint"`
+	WaitedOn    bool   `json:"waited_on"`
+	Recorded    string `json:"recorded"`
 }
 
 // rolloutStatusRetirement is the ledger's retirement row as the report carries
@@ -284,8 +290,14 @@ func statusSealing(ctx context.Context, db *state.DB, cfg *config.Config, deploy
 
 	out := &rolloutStatusSealing{Keys: []rolloutStatusSealingKey{}}
 
+	byID := map[string]alloc.SealingKey{}
+	for _, k := range app.KeysOfRecords(records) {
+		byID[k.ID] = k
+	}
+
 	for _, e := range app.SealingFilesHeld(records, cfg.Server.IdentityDir, deployment) {
-		k := rolloutStatusSealingKey{ID: e.ID}
+		key := byID[e.ID]
+		k := rolloutStatusSealingKey{ID: e.ID, WaitedOn: app.WaitedOn(key), Recorded: key.Fingerprint}
 
 		switch {
 		case e.Unread != nil:

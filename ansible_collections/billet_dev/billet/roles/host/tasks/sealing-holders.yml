@@ -1,0 +1,66 @@
+---
+# A SEALING KEY VALUES WAIT ON THAT NO CONTROLLER HOLDS FAILS THE CONVERGE (#1599). Each
+# controller's `billet check` warns of a key it lacks and speaks for itself alone, so a
+# key neither of a pair holds, whose values open nowhere until it is imported from an
+# archive, was a WARN on each host that nobody put together. Here every controller's own
+# `rollout status --json` is read through its own prepared answerer, once a play, and the
+# keys values wait on that every controller proves it does not hold fail it, naming each;
+# a key acknowledged in billet_sealing_keys_lost is said and passes. A controller that
+# says nothing (unreachable, unprepared in this converge, a billet that says nothing of
+# keys) is could-not-tell, warned and never read as not holding a key.
+- name: Read every controller's sealing evidence through its own prepared answerer
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/bin/sh', '-c',
+          'set -a; if [ -f "$1" ]; then . "$1"; fi; set +a; exec "$2" rollout status --json --config "$3"',
+          'billet-sealing',
+          hostvars[item].billet_server_environment_path | default(billet_server_environment_path),
+          hostvars[item].billet_exclusion_answerer,
+          hostvars[item].billet_config_path | default('/etc/billet/billet.yaml')] }}
+    expand_argument_vars: false
+  loop: "{{ groups['control_plane'] | default([]) }}"
+  when: hostvars[item].billet_exclusion_answerer | default('') | length > 0
+  delegate_to: "{{ item }}"
+  register: billet_sealing_status
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  run_once: true
+  no_log: true
+  become: true
+
+- name: Judge which keys values wait on no controller holds
+  ansible.builtin.set_fact:
+    billet_sealing_judgement: >-
+      {{ billet_sealing_status.results | default([])
+         | billet_dev.billet.sealing_holders(groups['control_plane'] | default([])) }}
+  run_once: true
+
+- name: Warn of the controllers and keys no answer could be told for
+  ansible.builtin.debug:
+    msg: >-
+      Sealing keys: could not tell whether some controller holds
+      {{ billet_sealing_judgement.untold | join('; ') }}{{ '; ' if billet_sealing_judgement.untold else '' }}
+      {{ billet_sealing_judgement.silent | join('; ') }}
+  when: billet_sealing_judgement.untold or billet_sealing_judgement.silent
+  run_once: true
+
+- name: Say the keys no controller holds that this inventory acknowledges as lost
+  ansible.builtin.debug:
+    msg: >-
+      Sealing keys no controller holds, acknowledged in billet_sealing_keys_lost:
+      {{ billet_sealing_judgement.lost | intersect(billet_sealing_keys_lost) | join(', ') }}.
+      Values sealed under them open nowhere until each is imported from an archive.
+  when: billet_sealing_judgement.lost | intersect(billet_sealing_keys_lost) | length > 0
+  run_once: true
+
+- name: Refuse a key values wait on that no controller holds
+  ansible.builtin.fail:
+    msg: >-
+      No controller holds sealing keys {{ billet_sealing_judgement.lost | difference(billet_sealing_keys_lost) | join(', ') }},
+      which values wait on: every controller's rollout status proves its file absent or another key under its id,
+      so nothing sealed under them opens anywhere. Import each from an archive (`billet sealing key import --from
+      <archive>`) on a controller and converge again, or, having accepted the loss, list it in
+      billet_sealing_keys_lost.
+  when: billet_sealing_judgement.lost | difference(billet_sealing_keys_lost) | length > 0
+  run_once: true
