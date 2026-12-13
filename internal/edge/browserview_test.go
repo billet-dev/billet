@@ -1343,8 +1343,10 @@ func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
 		t.Fatal("core.js declares no KIND")
 	}
 
-	block := src[start:]
-	block = block[:bytes.Index(block, []byte("});"))]
+	block, _, ok := bytes.Cut(src[start:], []byte("});"))
+	if !ok {
+		t.Fatal("core.js's KIND does not end")
+	}
 
 	kinds := map[string]string{}
 

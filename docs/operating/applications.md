@@ -107,7 +107,7 @@ billet applications hosts <application>                       # each recorded se
 billet applications record-hosts <application> --off
 ```
 
-Only an operator turns it on, for at most 24 hours at a time; no key can. Whether a session records is decided once, when it is made: one made while the window is open records, says so through the API and in the viewer SDK's session info (`records_hosts: true`), and goes on recording until it ends, even after `--off` or the window's end, which hold only sessions made after them. Its browser's engine keeps the host each request of its pages and workers named, and nothing else of it: no path, query, port, fragment, header, cookie or body, and nothing a page wrote. A request naming an address, a single label or anything else the [allowed hosts](#allowed-hosts) grammar does not take is counted (`N requests named no hostname`), never kept; at most 256 hosts are kept, and any past them are counted. A host is said answered when any request to it was answered, so one every request to which was refused (by the session's own allowed hosts, the gateway or a site) shows as never answered, and is left out of the suggested list. Chrome's own background traffic belongs to no page and is never recorded.
+Only an operator turns it on, for at most 24 hours at a time; no key can. Whether a session records is decided once, when it is made: one made while the window is open records, says so through the API (`records_hosts: true`) and to the person watching it: the edge's first frame to every viewer, which no guest can send, says whether the session records, the viewer shows "This session records the sites it loads", and the SDK tells its page (`session`, `recordsHosts`), and goes on recording until it ends, even after `--off` or the window's end, which hold only sessions made after them. Its browser's engine keeps the host each request of its pages and workers named, and nothing else of it: no path, query, port, fragment, header, cookie or body, and nothing a page wrote. A request naming an address, a single label or anything else the [allowed hosts](#allowed-hosts) grammar does not take is counted (`N requests named no hostname`), never kept; at most 256 hosts are kept, and any past them are counted. A host is said answered when any request to it was answered, so one every request to which was refused (by the session's own allowed hosts, the gateway or a site) shows as never answered, and is left out of the suggested list. Chrome's own background traffic belongs to no page and is never recorded.
 
 The record is read from the session's browser once, before its release stops it, within ten seconds; a read that fails never holds the release, and the record says it could not be read. A session recording nothing says why: its node is older than recording (node wire 121), its browser golden's engine is (rebuild the golden), or its browser never started. A recording session is never held off a host for any of these. What is recorded is the guest's word and decides nothing: `hosts` prints each session's hosts with a ready `billet applications allowed-hosts` line of every answered host, which you edit and run yourself (with more than the 64 a list holds, it says so instead). A record is kept 7 days after its session ends, then removed with its hosts, since it records what a person browsed; removing the application closes its window, and its records follow the same week. Each window opened, moved or closed is one of the application's events.
 
@@ -167,9 +167,11 @@ and so may the application, with a key carrying `browser:embed`: `PUT /api/v1/ap
     viewerUrl: session.viewer_url,
     token: session.token,
     onEvent: (e) => {
-      // e.type is "connected", "input" (e.held: this viewer holds input) or "ended"
-      // (e.why: revoked, session-ended, engine-lost, restarting, closed, ended, lost,
-      // unavailable, refused or no-picture; e.code: the WebSocket's close code, or 0).
+      // e.type is "connected", "session" (e.recordsHosts: the session records the
+      // hostnames it loads, as billet's edge said), "input" (e.held: this viewer holds
+      // input) or "ended" (e.why: revoked, session-ended, engine-lost, restarting, closed,
+      // ended, lost, unavailable, refused or no-picture; e.code: the WebSocket's close
+      // code, or 0).
     },
   });
   // view.destroy() removes the frame, and gives no ending: the page asked for it.
