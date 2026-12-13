@@ -30,6 +30,7 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provenance"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/releasesource"
 	"github.com/billet-dev/billet/internal/rollout"
 	"github.com/billet-dev/billet/internal/state"
@@ -3387,15 +3388,17 @@ func copyFile(from, to string) error {
 // Mode, owner and contents are all on the staging file before it is synced and
 // renamed, so what the rename publishes is durable in every respect at once.
 func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
-	body, err := os.ReadFile(from)
+	// THE SOURCE IS STREAMED, NEVER HELD (#1595): a rollback copies the ledger snapshot
+	// through here, a reference controller's ledger is 1,169,920,000 bytes on a host of
+	// 2 GiB, and the copy runs while the services are stopped. One descriptor gives both
+	// the bytes and the mode, so the mode is the file's whose bytes were copied, and a
+	// FIFO or a device in the recovery directory is refused rather than waited on.
+	src, info, err := regularfile.Open(from, regularfile.Options{})
 	if err != nil {
 		return fmt.Errorf("read %s: %w", from, err)
 	}
 
-	info, err := os.Stat(from)
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", from, err)
-	}
+	defer func() { _ = src.Close() }()
 
 	staging := to + ".billet-upgrade"
 
@@ -3442,7 +3445,7 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 		return fmt.Errorf("stage %s: %s is not a regular file", to, staging)
 	}
 
-	if _, err := f.Write(body); err != nil {
+	if _, err := io.Copy(f, src); err != nil {
 		return fmt.Errorf("write %s: %w", staging, err)
 	}
 
