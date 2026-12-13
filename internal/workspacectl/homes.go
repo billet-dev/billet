@@ -404,7 +404,9 @@ func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, 
 		case err != nil:
 			return nodeapi.HomeDelivery{}, fmt.Errorf("whether the owner's home is being removed could not be told: %w",
 				err)
-		case open:
+		// ON THIS BACKEND ALONE: a removal open on one the deployment no longer uses removes
+		// nothing a start here would be given, and an operator abandons it.
+		case open && removal.Backend == c.homes.Backend():
 			return nodeapi.HomeDelivery{}, fmt.Errorf("the owner's home is being removed (removal %s), and a start "+
 				"waits until that is proved done", removal.ID)
 		}

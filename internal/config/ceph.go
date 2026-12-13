@@ -232,8 +232,8 @@ func CheckCeph(p CephConfig) []error {
 			"cluster as an administrator, because that key can delete the pools this node only "+
 			"needs to read and clone; create a scoped identity with `ceph auth get-or-create "+
 			"client.%s mon 'profile rbd' osd 'profile rbd pool=<images>, profile rbd "+
-			"pool=<cache>' -o /etc/ceph/ceph.client.%s.keyring` (to a file: on stdout it prints the key)",
-			p.User, DefaultCephUser, DefaultCephUser))
+			"pool=<cache>'`, its output (the keyring, key included) written under umask 077 to a new file and "+
+			"moved into place, never to a terminal", p.User, DefaultCephUser))
 	} else {
 		errs = append(errs, checkCephIdentity(user)...)
 	}

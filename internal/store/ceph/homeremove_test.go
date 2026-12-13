@@ -24,6 +24,16 @@ func TestAHomesRemovalIsProbedOnANameNoHomeHas(t *testing.T) {
 		t.Fatalf("the probe ran %v; want %q, a name no home is given", f.commands(), probe)
 	}
 
+	// A SUBVOLUME OF THE PROBE'S NAME THAT IS THERE IS NEVER REMOVED: could-not-tell, no rm.
+	present := newHomesFake()
+	delete(present.removed, removalProbeName)
+
+	if err := newTestHomes(t, present).RemovalAvailable(t.Context()); err == nil || errors.Is(err,
+		ErrRemovalUnavailable) || slices.Contains(present.commands(), probe) {
+		t.Fatalf("a probe name that is there answered %v after %v; want could-not-tell and no removal", err,
+			present.commands())
+	}
+
 	for name, c := range map[string]struct {
 		r    reply
 		want error
@@ -88,6 +98,9 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		},
 		"still read after it": func(f *homesFake) {
 			f.answer[rm] = reply{}
+		},
+		"snapshots": func(f *homesFake) {
+			f.answer[rm] = reply{err: cacheExitError{code: exitENOTEMPTY, message: "Error ENOTEMPTY"}}
 		},
 	} {
 		f := newHomesFake()

@@ -10,9 +10,10 @@ CREATE TABLE home_removals (
     org_id bigint NOT NULL CHECK (org_id > 0),
     user_id bigint NOT NULL CHECK (user_id > 0),
     backend text NOT NULL CHECK (backend IN ('cephfs', 'efs')),
+    place text NOT NULL CHECK (length(place) > 0 AND length(place) <= 512),
     requested_by text NOT NULL CHECK (length(requested_by) > 0 AND length(requested_by) <= 256),
     requested_at text NOT NULL,
-    state text NOT NULL CHECK (state IN ('removing', 'removed')),
+    state text NOT NULL CHECK (state IN ('removing', 'removed', 'abandoned')),
     detail text NOT NULL DEFAULT '' CHECK (length(detail) <= 512),
     finished_at text NOT NULL DEFAULT ''
 );

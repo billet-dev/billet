@@ -17,19 +17,25 @@ SELECT CAST(COUNT(*) AS BIGINT)
 
 -- name: ReadOpenHomeRemoval :one
 -- An owner's removal that is not yet proved done, if there is one.
-SELECT id, org_id, user_id, backend, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id AND state = 'removing';
 
 -- name: InsertHomeRemoval :exec
 -- Records an admitted removal, open. The partial unique index refuses a second open one.
-INSERT INTO home_removals (id, org_id, user_id, backend, requested_by, requested_at, state)
-VALUES (@id, @org_id, @user_id, @backend, @requested_by, @requested_at, 'removing');
+INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state)
+VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing');
 
 -- name: FinishHomeRemoval :execrows
 -- Records an open removal proved done. Only an open row moves.
 UPDATE home_removals
    SET state = 'removed', detail = @detail, finished_at = @finished_at
+ WHERE id = @id AND state = 'removing';
+
+-- name: AbandonHomeRemoval :execrows
+-- Records an open removal an operator gave up, saying who and why. Only an open row moves.
+UPDATE home_removals
+   SET state = 'abandoned', detail = @detail, finished_at = @finished_at
  WHERE id = @id AND state = 'removing';
 
 -- name: NoteHomeRemoval :execrows
@@ -40,7 +46,7 @@ UPDATE home_removals
 
 -- name: ListHomeRemovalsOfOwner :many
 -- An owner's removals, newest first.
-SELECT id, org_id, user_id, backend, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id
  ORDER BY requested_at DESC, id DESC

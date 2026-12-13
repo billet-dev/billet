@@ -826,6 +826,7 @@ type WriteOps interface {
 	// Home removals (migration 152, #1465).
 	InsertHomeRemoval(ctx context.Context, arg ledgerdb.InsertHomeRemovalParams) error
 	FinishHomeRemoval(ctx context.Context, arg ledgerdb.FinishHomeRemovalParams) (int64, error)
+	AbandonHomeRemoval(ctx context.Context, arg ledgerdb.AbandonHomeRemovalParams) (int64, error)
 	NoteHomeRemoval(ctx context.Context, arg ledgerdb.NoteHomeRemovalParams) (int64, error)
 	// EFS home probes (migration 110, #1184).
 	UpsertEFSHomeProbe(ctx context.Context, arg ledgerdb.UpsertEFSHomeProbeParams) (int64, error)

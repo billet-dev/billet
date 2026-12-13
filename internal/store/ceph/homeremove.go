@@ -14,6 +14,9 @@ import (
 var ErrRemovalUnavailable = errors.New("ceph: the homes identity's caps do not include `fs subvolume rm`, so no " +
 	"home can be removed; add it to the identity's mgr caps (ceph.ProvisioningCaps, which the host role grants)")
 
+// exitENOTEMPTY is Ceph's errno for a subvolume `rm` refuses for its snapshots.
+const exitENOTEMPTY = 39
+
 // removalProbeName is the subvolume a removal's probe names: never a home's (h and 32 hex
 // digits, Name), so it never exists, and the answer is the cap's alone.
 const removalProbeName = "billet-removal-probe"
@@ -22,6 +25,13 @@ const removalProbeName = "billet-removal-probe"
 // its `fs subvolume rm` of a name that cannot exist answers ENOENT. EACCES is
 // ErrRemovalUnavailable; anything else is could-not-tell. It names no home.
 func (h *Homes) RemovalAvailable(ctx context.Context) error {
+	// THE NAME IS READ ABSENT FIRST, so the probe never removes a subvolume that is there,
+	// whoever made it.
+	if err := h.subvolumeAbsent(ctx, removalProbeName); err != nil {
+		return fmt.Errorf("ceph: could not tell whether the homes identity may remove a home, since %s was "+
+			"not read absent in %s/%s: %w", removalProbeName, h.cfg.FS, h.cfg.Group, err)
+	}
+
 	_, err := h.cmd(ctx, "fs", "subvolume", "rm", h.cfg.FS, removalProbeName, "--group_name", h.cfg.Group)
 
 	switch {
@@ -60,6 +70,9 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner) error {
 	case err == nil, exitedWith(err, exitENOENT):
 	case exitedWith(err, exitEACCES):
 		return ErrRemovalUnavailable
+	case exitedWith(err, exitENOTEMPTY):
+		return fmt.Errorf("ceph: the home %s holds snapshots, which billet never makes, and was not removed: %w",
+			name, err)
 	default:
 		return fmt.Errorf("ceph: could not tell whether the home %s was removed: %w", name, err)
 	}

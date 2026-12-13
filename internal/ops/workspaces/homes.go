@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
@@ -16,7 +17,7 @@ import (
 // (#1465).
 func homes(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 {
-		return errors.New("billet workspaces homes: try remove or removals")
+		return errors.New("billet workspaces homes: try remove, removals or abandon")
 	}
 
 	switch args[0] {
@@ -24,9 +25,11 @@ func homes(ctx context.Context, env cli.Env, args []string) error {
 		return removeHome(ctx, env, args[1:])
 	case "removals":
 		return homeRemovals(ctx, env, args[1:])
+	case "abandon":
+		return abandonHomeRemoval(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown workspaces homes command %q; try remove or removals", args[0])
+	return fmt.Errorf("unknown workspaces homes command %q; try remove, removals or abandon", args[0])
 }
 
 // ownerFlags are an owner named by GitHub's numeric ids, never a login: a person who left
@@ -59,12 +62,19 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	if strings.TrimSpace(*by) == "" {
-		return errors.New("a home's removal names who removed it: pass --by NAME")
+	if err := requireOperator(*by); err != nil {
+		return err
 	}
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
+		return err
+	}
+
+	// ONLY A BACKEND WHOSE HOMES CAN BE REMOVED OPENS THE LEDGER.
+	if cfg.HomesBackend() != config.HomesCephFS {
+		_, err := app.RemoveHome(ctx, cfg, nil, *org, *user, operatorName(*by))
+
 		return err
 	}
 
@@ -77,15 +87,68 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	removal, err := app.RemoveHome(ctx, cfg, a, *org, *user, operatorName(*by))
 
 	switch {
+	case errors.Is(err, app.ErrHomeGoneUnrecorded):
+		return fmt.Errorf("owner %d/%d's home is proved gone, and removal %s's record could not be written done; "+
+			"`billet workspaces homes removals` says whether it is still open, and running this again records "+
+			"an open one done: %w", *org, *user, removal.ID, err)
 	case err != nil && removal.ID != "":
-		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; run this "+
-			"again once the cluster answers: %w", removal.ID, *org, *user, err)
+		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; starts of "+
+			"their workspaces wait while it is open. Run this again once the cluster answers, or abandon it: %w",
+			removal.ID, *org, *user, err)
 	case err != nil:
 		return err
 	}
 
 	fmt.Fprintf(env.Stdout, "Removed owner %d/%d's home (removal %s): %s.\n", *org, *user, removal.ID,
 		removal.Detail)
+
+	return nil
+}
+
+// requireOperator refuses an operator's name that is missing, or one too long to be recorded
+// once operatorName prefixes it.
+func requireOperator(by string) error {
+	switch {
+	case strings.TrimSpace(by) == "":
+		return errors.New("a home's removal names who removed it: pass --by NAME")
+	case len(operatorName(by)) > alloc.MaxHomeRemovalAsker:
+		return fmt.Errorf("--by is too long: a removal records at most %d bytes of who asked",
+			alloc.MaxHomeRemovalAsker-len(operatorName("")))
+	}
+
+	return nil
+}
+
+// abandonHomeRemoval is `billet workspaces homes abandon`: an operator gives up an open removal
+// this deployment can no longer carry out (its homes moved to another backend or cluster),
+// so starts of the owner's workspaces stop waiting on it. It proves nothing: the home may
+// remain where the removal was begun.
+func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet workspaces homes abandon", env.Stdout)
+	cfgPath := cli.AddConfigFlag(fs)
+	by := fs.String("by", "", "the operator abandoning it, recorded with the removal (required)")
+
+	id, err := oneID(fs, args, "billet workspaces homes abandon <removal> --by NAME")
+	if err != nil {
+		return err
+	}
+
+	if err := requireOperator(*by); err != nil {
+		return err
+	}
+
+	a, _, closeDB, err := app.OpenOperator(ctx, *cfgPath)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	if err := a.AbandonHomeRemoval(ctx, id, operatorName(*by)); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(env.Stdout, "Abandoned removal %s. Nothing was proved removed: the home may remain where it was "+
+		"begun, and is removed there by hand or by a removal begun again.\n", id)
 
 	return nil
 }
@@ -121,14 +184,19 @@ func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 		return nil
 	}
 
-	for _, r := range removals {
+	for i := range removals {
+		r := &removals[i]
 		state := "removed " + r.FinishedAt
-		if r.Open {
-			state = "OPEN (not proved done)"
+
+		switch {
+		case r.Open:
+			state = "OPEN (not proved done; starts wait)"
+		case r.Abandoned:
+			state = "ABANDONED " + r.FinishedAt + " (nothing proved)"
 		}
 
-		fmt.Fprintf(env.Stdout, "%s  %s  asked %s by %s  %s\n  %s\n", r.ID, r.Backend, r.RequestedAt, r.RequestedBy,
-			state, dash(r.Detail))
+		fmt.Fprintf(env.Stdout, "%s  %s at %s  asked %s by %s  %s\n  %s\n", r.ID, r.Backend, r.Place, r.RequestedAt,
+			r.RequestedBy, state, dash(r.Detail))
 	}
 
 	return nil

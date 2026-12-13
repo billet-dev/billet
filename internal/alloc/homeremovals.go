@@ -25,15 +25,24 @@ import (
 // ErrHomeRemovalRefused is a removal refused as things stand; its words say why.
 var ErrHomeRemovalRefused = errors.New("alloc: the home cannot be removed")
 
+// ErrHomeRemovalOpen is a home's key, or a home, that cannot be given while its owner's home
+// is being removed: a start waits on it, and is given a new home once the removal is done.
+var ErrHomeRemovalOpen = errors.New("alloc: the owner's home is being removed")
+
 // HomeRemoval is one removal of an owner's home, as the ledger records it.
 type HomeRemoval struct {
-	ID          string
-	Org, User   int64
-	Backend     string
+	ID        string
+	Org, User int64
+	Backend   string
+	// Place is where the backend reached the home when the removal was admitted (a CephFS
+	// cluster's fsid, volume and group), and the only place it is proved done.
+	Place       string
 	RequestedBy string
 	RequestedAt string
-	// Open is a removal not yet proved done.
+	// Open is a removal not yet proved done, nor abandoned.
 	Open bool
+	// Abandoned is one an operator gave up, which proved nothing.
+	Abandoned bool
 	// Detail is billet's own words for what became of it, or for what its last attempt
 	// could not tell.
 	Detail     string
@@ -43,17 +52,22 @@ type HomeRemoval struct {
 // maxHomeRemovalDetail is what a removal's detail holds, in bytes, cut at a rune.
 const maxHomeRemovalDetail = 512
 
+// MaxHomeRemovalAsker is how long who asked for a removal may be, in bytes.
+const MaxHomeRemovalAsker = 256
+
 func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 	return HomeRemoval{
-		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, RequestedBy: r.RequestedBy,
-		RequestedAt: r.RequestedAt, Open: r.State == "removing", Detail: r.Detail, FinishedAt: r.FinishedAt,
+		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, Place: r.Place, RequestedBy: r.RequestedBy,
+		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned", Detail: r.Detail,
+		FinishedAt: r.FinishedAt,
 	}
 }
 
-// BeginHomeRemoval admits the removal of an owner's home on backend, asked by by, or
-// answers the removal already open for them, which a run resumes. The owner is named by
-// GitHub's numeric ids.
-func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backend, by string,
+// BeginHomeRemoval admits the removal of an owner's home on backend at place, asked by by,
+// or answers the removal already open for them, which a run resumes only on the same backend
+// at the same place, and only while nothing holds the home. The owner is named by GitHub's
+// numeric ids.
+func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, by string,
 ) (HomeRemoval, error) {
 	switch {
 	case org <= 0 || user <= 0:
@@ -61,8 +75,13 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 			ErrHomeRemovalRefused)
 	case backend != config.HomesCephFS && backend != config.HomesEFS:
 		return HomeRemoval{}, fmt.Errorf("%w: %q is not a homes backend", ErrHomeRemovalRefused, backend)
-	case strings.TrimSpace(by) == "" || len(by) > 256:
+	case strings.TrimSpace(by) == "":
 		return HomeRemoval{}, fmt.Errorf("%w: it names no one who asked", ErrHomeRemovalRefused)
+	case len(by) > MaxHomeRemovalAsker:
+		return HomeRemoval{}, fmt.Errorf("%w: who asked is longer than %d bytes", ErrHomeRemovalRefused,
+			MaxHomeRemovalAsker)
+	case strings.TrimSpace(place) == "" || len(place) > 512:
+		return HomeRemoval{}, fmt.Errorf("%w: it names no place the home is reached at", ErrHomeRemovalRefused)
 	}
 
 	id, err := newHomeRemovalID()
@@ -77,22 +96,23 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 
 		open, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: org, UserID: user})
 
+		resume := err == nil
+
 		switch {
-		case err == nil:
-			// THE OPEN ONE IS RESUMED, on the backend it was begun on: another backend's
-			// home is not the one this removal was asked for.
-			if open.Backend != backend {
-				return fmt.Errorf("%w: a removal of this owner's %s home is open, and this deployment's homes "+
-					"are %s", ErrHomeRemovalRefused, open.Backend, backend)
-			}
-
-			out = homeRemovalOf(&open)
-
-			return nil
-		case !errors.Is(err, sql.ErrNoRows):
+		case resume && (open.Backend != backend || open.Place != place):
+			// THE OPEN ONE IS RESUMED ONLY WHERE IT WAS BEGUN: a home on another backend, or
+			// another cluster, is not the one this removal was asked for, and no proof there
+			// says anything of it. An operator abandons it (AbandonHomeRemoval).
+			return fmt.Errorf("%w: removal %s of this owner's %s home at %s is open, and this control plane's "+
+				"homes are %s at %s; abandon it to begin another", ErrHomeRemovalRefused, open.ID, open.Backend,
+				open.Place, backend, place)
+		case !resume && !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
 		}
 
+		// NOTHING MAY HOLD THE HOME, ON A RESUME TOO: a start waits while a removal is open,
+		// and a key is refused under one (RecordComputeHome), so these find nothing there, and
+		// are read again in case anything did.
 		live, err := q.CountLiveWorkspacesOfHome(ctx, ledgerdb.CountLiveWorkspacesOfHomeParams{OrgID: org,
 			UserID: user})
 		if err != nil {
@@ -115,14 +135,20 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 				"plane revokes each once its compute is proved gone", ErrHomeRemovalRefused, owed)
 		}
 
+		if resume {
+			out = homeRemovalOf(&open)
+
+			return nil
+		}
+
 		now := ts(a.now())
 		if err := q.InsertHomeRemoval(ctx, ledgerdb.InsertHomeRemovalParams{ID: id, OrgID: org, UserID: user,
-			Backend: backend, RequestedBy: by, RequestedAt: now}); err != nil {
+			Backend: backend, Place: place, RequestedBy: by, RequestedAt: now}); err != nil {
 			return fmt.Errorf("alloc: record owner %d/%d's home removal: %w", org, user, err)
 		}
 
-		out = HomeRemoval{ID: id, Org: org, User: user, Backend: backend, RequestedBy: by, RequestedAt: now,
-			Open: true}
+		out = HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
+			RequestedAt: now, Open: true}
 
 		return nil
 	})
@@ -135,6 +161,22 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, detail string) error {
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.FinishHomeRemoval(ctx, ledgerdb.FinishHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
+			FinishedAt: ts(a.now())})
+	})
+}
+
+// AbandonHomeRemoval records open removal id given up by by, an operator: one this deployment
+// can no longer carry out (its backend or its cluster changed). It proves nothing, so the
+// home may remain where the removal was begun, and the words say so.
+func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error {
+	if strings.TrimSpace(by) == "" {
+		return fmt.Errorf("%w: an abandonment names the operator", ErrHomeRemovalRefused)
+	}
+
+	detail := "abandoned by " + by + ", unproved: the home may remain where the removal was begun"
+
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
 			FinishedAt: ts(a.now())})
 	})
 }
@@ -217,6 +259,8 @@ func (a *Allocator) HomeRemovals(ctx context.Context, org, user int64, limit int
 
 // boundRemovalDetail holds detail to what the record keeps, cut at a rune boundary.
 func boundRemovalDetail(detail string) string {
+	// A CLUSTER'S WORDS MAY CARRY BYTES NO TEXT COLUMN TAKES.
+	detail = strings.ToValidUTF8(detail, "\uFFFD")
 	if len(detail) <= maxHomeRemovalDetail {
 		return detail
 	}

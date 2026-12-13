@@ -17,16 +17,24 @@ import (
 // record is opened for it.
 var ErrHomeRemovalUnavailable = errors.New("app: this deployment's homes cannot be removed")
 
+// ErrHomeGoneUnrecorded is a home proved gone whose removal's record could not be written
+// done: a run that finds it open resumes it, finds the home gone and records it.
+var ErrHomeGoneUnrecorded = errors.New("app: the home is proved gone, and its removal could not be recorded done")
+
 // homeRemoverClient is what a removal asks of the CephFS cluster: internal/store/ceph's
 // Homes, or a test's.
 type homeRemoverClient interface {
 	RemovalAvailable(ctx context.Context) error
 	Remove(ctx context.Context, owner agentauth.Owner) error
+	// Where is the cluster, volume and group a home is reached at, which a removal is
+	// admitted and proved at.
+	Where(ctx context.Context) (string, error)
 }
 
 // homeRemovalLedger is what a removal asks of the ledger: the allocator, or a test's.
 type homeRemovalLedger interface {
-	BeginHomeRemoval(ctx context.Context, org, user int64, backend, by string) (alloc.HomeRemoval, error)
+	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, by string) (alloc.HomeRemoval, error)
+	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
 	FinishHomeRemoval(ctx context.Context, id, detail string) error
 	NoteHomeRemoval(ctx context.Context, id, detail string) error
 }
@@ -78,19 +86,41 @@ func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org
 func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by string,
 ) (alloc.HomeRemoval, error) {
 	if err := homes.RemovalAvailable(ctx); err != nil {
-		if errors.Is(err, ceph.ErrRemovalUnavailable) {
-			return alloc.HomeRemoval{}, fmt.Errorf("%w: %w", ErrHomeRemovalUnavailable, err)
+		// AN OPEN REMOVAL IS NAMED, since starts wait on it while it stays open.
+		open, found, openErr := a.OpenHomeRemoval(ctx, org, user)
+		if openErr == nil && found {
+			err = fmt.Errorf("removal %s is open and waits for this: %w", open.ID, err)
 		}
 
-		return alloc.HomeRemoval{}, err
+		if errors.Is(err, ceph.ErrRemovalUnavailable) {
+			return open, fmt.Errorf("%w: %w", ErrHomeRemovalUnavailable, err)
+		}
+
+		return open, err
 	}
 
-	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesCephFS, by)
+	place, err := homes.Where(ctx)
+	if err != nil {
+		return alloc.HomeRemoval{}, fmt.Errorf("where the home is reached could not be told: %w", err)
+	}
+
+	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesCephFS, place, by)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
 	}
 
-	if err := homes.Remove(ctx, agentauth.Owner{Org: org, User: user}); err != nil {
+	err = homes.Remove(ctx, agentauth.Owner{Org: org, User: user})
+
+	// THE PROOF IS THE PLACE'S IT WAS ADMITTED AT: a cluster this control plane reached
+	// another way while it removed proves nothing of the home there.
+	if err == nil {
+		if now, whereErr := homes.Where(ctx); whereErr != nil || now != removal.Place {
+			err = fmt.Errorf("the home is reached at %q now, and its removal was admitted at %s: %w", now,
+				removal.Place, whereErr)
+		}
+	}
+
+	if err != nil {
 		// THE REMOVAL STAYS OPEN, saying what could not be told, and a start still waits.
 		note := "the home's removal could not be proved: " + err.Error()
 		if noteErr := a.NoteHomeRemoval(ctx, removal.ID, note); noteErr != nil {
@@ -102,10 +132,10 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 		return removal, err
 	}
 
-	const done = "the home's subvolume is gone, with its files; every key to it was revoked before it was removed"
+	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
+		"was revoked before"
 	if err := a.FinishHomeRemoval(ctx, removal.ID, done); err != nil {
-		return removal, fmt.Errorf("the home is gone, and its removal could not be recorded done; run it again: %w",
-			err)
+		return removal, fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 	}
 
 	removal.Open, removal.Detail = false, done

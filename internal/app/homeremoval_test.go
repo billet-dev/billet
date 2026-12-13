@@ -17,16 +17,27 @@ import (
 type removalLedgerFake struct {
 	calls    []string
 	beginErr error
+	// open is the id of a removal already open, and empty for none.
+	open string
 }
 
-func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, by string,
+func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, by string,
 ) (alloc.HomeRemoval, error) {
-	f.calls = append(f.calls, "begin "+backend+" "+by)
+	f.calls = append(f.calls, "begin "+backend+" "+place+" "+by)
 	if f.beginErr != nil {
 		return alloc.HomeRemoval{}, f.beginErr
 	}
 
-	return alloc.HomeRemoval{ID: "r1", Org: org, User: user, Backend: backend, RequestedBy: by, Open: true}, nil
+	return alloc.HomeRemoval{ID: "r1", Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
+		Open: true}, nil
+}
+
+func (f *removalLedgerFake) OpenHomeRemoval(context.Context, int64, int64) (alloc.HomeRemoval, bool, error) {
+	if f.open != "" {
+		return alloc.HomeRemoval{ID: f.open, Open: true}, true, nil
+	}
+
+	return alloc.HomeRemoval{}, false, nil
 }
 
 func (f *removalLedgerFake) FinishHomeRemoval(_ context.Context, id, detail string) error {
@@ -45,6 +56,22 @@ func (f *removalLedgerFake) NoteHomeRemoval(_ context.Context, id, detail string
 type removerFake struct {
 	calls                   []string
 	availableErr, removeErr error
+	// places are what Where answers, one a call, the last again once they run out.
+	places []string
+}
+
+func (f *removerFake) Where(context.Context) (string, error) {
+	f.calls = append(f.calls, "where")
+	if len(f.places) == 0 {
+		return "cephfs fsid homes/billet", nil
+	}
+
+	p := f.places[0]
+	if len(f.places) > 1 {
+		f.places = f.places[1:]
+	}
+
+	return p, nil
 }
 
 func (f *removerFake) RemovalAvailable(context.Context) error {
@@ -75,8 +102,9 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 		t.Fatalf("removeHome = %+v, %v; want it done", r, err)
 	}
 
-	if !slices.Equal(homes.calls, []string{"available", "remove org 9 user 10"}) || len(a.calls) != 2 ||
-		a.calls[0] != "begin cephfs operator" || !strings.HasPrefix(a.calls[1], "finish r1 ") {
+	if !slices.Equal(homes.calls, []string{"available", "where", "remove org 9 user 10", "where"}) ||
+		len(a.calls) != 2 || a.calls[0] != "begin cephfs cephfs fsid homes/billet operator" ||
+		!strings.HasPrefix(a.calls[1], "finish r1 ") {
 		t.Fatalf("the cluster was asked %v and the ledger %v; want the cap, the admission, the removal, then done",
 			homes.calls, a.calls)
 	}
@@ -100,6 +128,20 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 	if _, err := removeHome(ctx, a, homes, 9, 10, "operator"); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
 		slices.Contains(homes.calls, "remove org 9 user 10") {
 		t.Fatalf("a refused admission answered %v and asked the cluster %v; want nothing removed", err, homes.calls)
+	}
+
+	// AN OPEN REMOVAL IS NAMED WHEN THE CAP IS GONE, since starts wait on it.
+	a, homes = &removalLedgerFake{open: "r0"}, &removerFake{availableErr: ceph.ErrRemovalUnavailable}
+	if r, err := removeHome(ctx, a, homes, 9, 10, "operator"); !errors.Is(err, ErrHomeRemovalUnavailable) ||
+		r.ID != "r0" || !strings.Contains(err.Error(), "removal r0 is open") {
+		t.Fatalf("a missing cap under an open removal answered %+v, %v; want it named", r, err)
+	}
+
+	// A PROOF TAKEN WHILE THE PLACE MOVED IS NO PROOF: the removal stays open.
+	a, homes = &removalLedgerFake{}, &removerFake{places: []string{"cephfs a homes/billet", "cephfs b homes/billet"}}
+	if r, err := removeHome(ctx, a, homes, 9, 10, "operator"); err == nil || !r.Open ||
+		!strings.HasPrefix(a.calls[len(a.calls)-1], "note r1 ") {
+		t.Fatalf("a removal proved after its place moved = %+v, %v, ledger %v; want it open", r, err, a.calls)
 	}
 
 	// A REMOVAL THAT COULD NOT BE PROVED STAYS OPEN, saying why.

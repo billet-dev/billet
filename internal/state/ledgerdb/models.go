@@ -335,6 +335,7 @@ type HomeRemoval struct {
 	OrgID       int64
 	UserID      int64
 	Backend     string
+	Place       string
 	RequestedBy string
 	RequestedAt string
 	State       string

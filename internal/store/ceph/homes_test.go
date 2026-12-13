@@ -65,7 +65,8 @@ func newHomesFake() *homesFake {
 		poolQuota: "536870912",
 		release:   "20.2.0",
 		answer:    map[string]reply{},
-		removed:   map[string]bool{},
+		// THE REMOVAL PROBE'S NAME IS NO SUBVOLUME, as on a real cluster.
+		removed: map[string]bool{removalProbeName: true},
 	}
 }
 
@@ -779,6 +780,18 @@ func TestTheProvisioningCapsAreTheMeasuredOnes(t *testing.T) {
 		if !strings.Contains(mgr, `allow command "`+c+`" with vol_name=homes`) {
 			t.Errorf("mgr caps lack the listing %s: %s", c, mgr)
 		}
+	}
+
+	// THE CAPS FROM BEFORE REMOVAL ARE THE ONES DEPLOYMENTS WERE GRANTED, pinned as written,
+	// so a change to the current set cannot move them too.
+	if _, before := ProvisioningCapsBeforeRemoval("homes", "billet"); before != `allow command "fs subvolume create" `+
+		`with vol_name=homes group_name=billet, allow command "fs subvolume info" with vol_name=homes `+
+		`group_name=billet, allow command "fs subvolume authorize" with vol_name=homes group_name=billet auth_id `+
+		`prefix billet-home-homes-billet-, allow command "fs subvolume deauthorize" with vol_name=homes `+
+		`group_name=billet, allow command "fs subvolume evict" with vol_name=homes group_name=billet, allow `+
+		`command "fs subvolumegroup getpath" with vol_name=homes group_name=billet, allow command "fs `+
+		`subvolumegroup ls" with vol_name=homes, allow command "fs subvolume ls" with vol_name=homes` {
+		t.Errorf("the caps before removal are not the ones deployments hold: %s", before)
 	}
 
 	// A REMOVAL ONLY IN ITS OWN GROUP (#1465), and nothing granted volume-wide but the two

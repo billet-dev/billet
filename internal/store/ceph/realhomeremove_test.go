@@ -75,6 +75,13 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 				t.Errorf("Revoke %s: %v", o, err)
 			}
 
+			// REMOVED WHERE IT CAN BE, so runs do not pile up on the shared cluster.
+			if h.RemovalAvailable(context.WithoutCancel(ctx)) == nil {
+				if err := h.Remove(context.WithoutCancel(ctx), o); err != nil {
+					t.Errorf("remove %s's home: %v", o, err)
+				}
+			}
+
 			if err := h.subvolumeAbsent(context.WithoutCancel(ctx), h.Name(o)); err != nil {
 				t.Logf("LEFT for the cluster's owner: subvolume %s in %s/%s (%v)", h.Name(o), cfg.FS, cfg.Group, err)
 			}

@@ -9,6 +9,27 @@ import (
 	"context"
 )
 
+const abandonHomeRemoval = `-- name: AbandonHomeRemoval :execrows
+UPDATE home_removals
+   SET state = 'abandoned', detail = $1, finished_at = $2
+ WHERE id = $3 AND state = 'removing'
+`
+
+type AbandonHomeRemovalParams struct {
+	Detail     string
+	FinishedAt string
+	ID         string
+}
+
+// Records an open removal an operator gave up, saying who and why. Only an open row moves.
+func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemovalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, abandonHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countLiveWorkspacesOfHome = `-- name: CountLiveWorkspacesOfHome :one
 
 SELECT CAST(COUNT(*) AS BIGINT)
@@ -74,8 +95,8 @@ func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalPa
 }
 
 const insertHomeRemoval = `-- name: InsertHomeRemoval :exec
-INSERT INTO home_removals (id, org_id, user_id, backend, requested_by, requested_at, state)
-VALUES ($1, $2, $3, $4, $5, $6, 'removing')
+INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'removing')
 `
 
 type InsertHomeRemovalParams struct {
@@ -83,6 +104,7 @@ type InsertHomeRemovalParams struct {
 	OrgID       int64
 	UserID      int64
 	Backend     string
+	Place       string
 	RequestedBy string
 	RequestedAt string
 }
@@ -94,6 +116,7 @@ func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalPa
 		arg.OrgID,
 		arg.UserID,
 		arg.Backend,
+		arg.Place,
 		arg.RequestedBy,
 		arg.RequestedAt,
 	)
@@ -101,7 +124,7 @@ func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalPa
 }
 
 const listHomeRemovalsOfOwner = `-- name: ListHomeRemovalsOfOwner :many
-SELECT id, org_id, user_id, backend, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2
  ORDER BY requested_at DESC, id DESC
@@ -129,6 +152,7 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 			&i.OrgID,
 			&i.UserID,
 			&i.Backend,
+			&i.Place,
 			&i.RequestedBy,
 			&i.RequestedAt,
 			&i.State,
@@ -169,7 +193,7 @@ func (q *Queries) NoteHomeRemoval(ctx context.Context, arg NoteHomeRemovalParams
 }
 
 const readOpenHomeRemoval = `-- name: ReadOpenHomeRemoval :one
-SELECT id, org_id, user_id, backend, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2 AND state = 'removing'
 `
@@ -188,6 +212,7 @@ func (q *Queries) ReadOpenHomeRemoval(ctx context.Context, arg ReadOpenHomeRemov
 		&i.OrgID,
 		&i.UserID,
 		&i.Backend,
+		&i.Place,
 		&i.RequestedBy,
 		&i.RequestedAt,
 		&i.State,

@@ -35,11 +35,15 @@ ceph orch daemon add osd linux-01:/dev/nvme3n1
 ceph osd pool create billet-images && rbd pool init billet-images
 ceph osd pool create billet-cache  && rbd pool init billet-cache
 ceph osd set-require-min-compat-client mimic     # see "clone v2", below
+umask 077
 ceph auth get-or-create client.billet \
   mon 'profile rbd' \
   osd 'profile rbd pool=billet-images, profile rbd pool=billet-cache' \
-  -o /etc/ceph/ceph.client.billet.keyring   # never to stdout, which prints the key
+  > /etc/ceph/ceph.client.billet.keyring.new &&
+  mv /etc/ceph/ceph.client.billet.keyring.new /etc/ceph/ceph.client.billet.keyring
 ```
+
+The keyring, key included, is the command's output: never a terminal, and never `-o` over a keyring that works, which a refused `get-or-create` truncates (measured, [credential homes](../../operating/credential-homes.md)).
 
 `ceph orch daemon add osd` names each device, deliberately, rather than `ceph orch apply osd --all-available-devices`. The second installs a standing rule that consumes any device that later becomes free — including a disk pulled out of the root mirror to be replaced, at the moment it is least wanted.
 

@@ -239,7 +239,9 @@
 
 # AN IDENTITY GRANTED ITS CAPS BEFORE A HOME COULD BE REMOVED (#1465) is this deployment's
 # own, exactly as an earlier converge made it: accepted, since it still makes and revokes
-# homes, and never changed here. Asked only when the current caps did not match.
+# homes, and never changed here. Asked only when Ceph refused the current caps as not
+# matching an identity that exists (`does not match`, measured 2026-11-30, 20.2.0): a
+# failure of any other kind would let this create the identity with the earlier caps.
 - name: Find the provisioning identity with exactly its caps from before home removal
   ansible.builtin.command:
     argv:
@@ -252,7 +254,9 @@
       - mgr
       - "{{ billet_homes_mgr_caps_before_removal }}"
   register: billet_homes_previous_identity
-  when: billet_homes_created_identity.rc != 0
+  when:
+    - billet_homes_created_identity.rc != 0
+    - "'does not match' in (billet_homes_created_identity.stderr | default(''))"
   changed_when: false
   failed_when: false
   no_log: true
@@ -278,7 +282,7 @@
       ceph auth caps client.{{ billet_homes_user }} mon '{{ billet_homes_mon_caps }}' mgr '{{ billet_homes_mgr_caps }}'
       > /dev/null on a host that administers the cluster (its output is the identity's keyring, key included),
       then converge again.
-  when: billet_homes_created_identity.rc != 0
+  when: (billet_homes_previous_identity.rc | default(1)) == 0
 
 - name: Read the provisioning identity's keyring
   ansible.builtin.command:
