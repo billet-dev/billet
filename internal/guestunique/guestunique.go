@@ -112,6 +112,8 @@ type Barrier struct {
 	steps   []guesthold.StepTime
 	// parts are how long each part of the last Prove's slow steps took (#1986), under stepsMu.
 	parts []guesthold.PartTime
+	// why is where the last Prove refused, if it did (#2065), under stepsMu.
+	why guesthold.RefusalCheck
 	// heldSeq is the kernel log's last record when the hold began, and held whether
 	// one was read: a reseed proved is a record after it.
 	heldSeq uint64
@@ -247,7 +249,7 @@ func (b *Barrier) Unfit(ctx context.Context) string {
 		return guesthold.RefusedReseed
 	}
 
-	if _, _, why := b.judge(ctx); why != "" {
+	if _, _, why, _ := b.judge(ctx); why != "" {
 		return why
 	}
 
@@ -270,7 +272,7 @@ func (b *Barrier) Unfit(ctx context.Context) string {
 
 // judge answers what runs in the guest, and the warm stack it carries, or refuses one
 // running a unit the barrier does not know, or whose units or stack it could not read.
-func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string) {
+func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string, guesthold.RefusalCheck) {
 	stack, err := b.readStack()
 
 	switch {
@@ -279,20 +281,21 @@ func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string) {
 	case err != nil:
 		b.logger.Warn("could not read the warm stack this golden carries", "error", err)
 
-		return nil, nil, guesthold.RefusedServices
+		return nil, nil, guesthold.RefusedServices, guesthold.RefusalCheck{Check: "warm-stack-unread"}
 	}
 
 	names, err := b.running(ctx)
 	if err != nil {
 		b.logger.Warn("could not list what runs in the guest", "error", err)
 
-		return nil, nil, guesthold.RefusedServices
+		return nil, nil, guesthold.RefusedServices, guesthold.RefusalCheck{Check: "units-unlisted"}
 	}
 
 	if unknown := unknownServices(names, stack); len(unknown) > 0 {
 		b.logger.Warn("the guest runs services the barrier does not know", "services", unknown)
 
-		return nil, nil, guesthold.RefusedServices
+		return nil, nil, guesthold.RefusedServices, guesthold.RefusalCheck{Check: "unknown-unit",
+			Unit: filepath.Base(unknown[0])}
 	}
 
 	// AN EMPTY VIEW IS NOT AN EMPTY GUEST: a hierarchy that does not show systemd and the
@@ -300,7 +303,7 @@ func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string) {
 	if !slices.Contains(names, systemdScope) || !slices.Contains(names, agentPath) {
 		b.logger.Warn("the cgroup hierarchy shows neither systemd nor the agent, so what runs cannot be told")
 
-		return nil, nil, guesthold.RefusedServices
+		return nil, nil, guesthold.RefusedServices, guesthold.RefusalCheck{Check: "no-systemd"}
 	}
 
 	// EVERY WARM CONTAINER RUNNING: one recorded and gone is a warm service the fork would
@@ -309,11 +312,12 @@ func (b *Barrier) judge(ctx context.Context) ([]string, *warmStack, string) {
 		if !slices.Contains(names, c.scope) {
 			b.logger.Warn("a warm service of the golden's is not running", "service", c.service)
 
-			return nil, nil, guesthold.RefusedServices
+			return nil, nil, guesthold.RefusedServices, guesthold.RefusalCheck{Check: "warm-service-down",
+				Unit: filepath.Base(c.scope)}
 		}
 	}
 
-	return names, stack, ""
+	return names, stack, "", guesthold.RefusalCheck{}
 }
 
 // Prove makes this fork unique against its node's time, host, read at received on this
@@ -337,14 +341,14 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	lap := time.Now()
 
 	if !b.reseeded(ctx) {
-		return guesthold.Identity{}, guesthold.RefusedReseed
+		return b.refuse(guesthold.RefusedReseed, "reseed", "")
 	}
 
 	b.step("reseed", &lap)
 
-	names, stack, why := b.judge(ctx)
+	names, stack, why, at := b.judge(ctx)
 	if why != "" {
-		return guesthold.Identity{}, why
+		return b.refuse(why, at.Check, at.Unit)
 	}
 
 	// THE WARM CONTAINERS ARE THE ONES RECORDED, by what dockerd says of each, before anything
@@ -353,14 +357,14 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		if err := b.stackLabels(ctx, stack); err != nil {
 			b.logger.Warn("the warm stack is not the one its build recorded", "error", err)
 
-			return guesthold.Identity{}, guesthold.RefusedServices
+			return b.refuse(guesthold.RefusedServices, "warm-stack-labels", "")
 		}
 	}
 
 	if b.heldDeviceKey() {
 		b.logger.Warn("snapd holds the golden's key of the device's own, which no restart replaces")
 
-		return guesthold.Identity{}, guesthold.RefusedIdentity
+		return b.refuse(guesthold.RefusedIdentity, "device-key", "")
 	}
 
 	b.step("judge", &lap)
@@ -369,7 +373,7 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err != nil {
 		b.logger.Warn("could not make this fork's identity its own", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedIdentity
+		return b.refuse(guesthold.RefusedIdentity, "identity", "")
 	}
 
 	b.step("identity", &lap)
@@ -381,7 +385,7 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err != nil {
 		b.logger.Warn("could not read the guest's uptime", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		return b.refuse(guesthold.RefusedServices, "uptime", "")
 	}
 
 	// EVERY SERVICE STARTED AGAIN BEFORE THE CLOCK STEPS, the bus and systemd first: a
@@ -392,7 +396,9 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err != nil {
 		b.logger.Warn("a service did not come back on the fork's identity", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		check, unit := checkOf(err, "restart")
+
+		return b.refuse(guesthold.RefusedServices, check, unit)
 	}
 
 	// EVERY UNIT STARTED AGAIN SEES THE FILES THE BARRIER MADE, as systemd now holds them:
@@ -406,7 +412,7 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err := b.noOwnFiles(ctx, slices.DeleteFunc(slices.Clone(names), stack.scope)); err != nil {
 		b.logger.Warn("a service started again may see an identity the barrier did not make", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedIdentity
+		return b.refuse(guesthold.RefusedIdentity, "own-files", "")
 	}
 
 	b.part("restart", "own-files", &ownLap)
@@ -415,19 +421,21 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err != nil {
 		b.logger.Warn("could not read the guest's uptime", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		return b.refuse(guesthold.RefusedServices, "uptime", "")
 	}
 
 	b.step("restart", &lap)
 
 	if !b.clockCurrent(host, received) {
-		return guesthold.Identity{}, guesthold.RefusedClock
+		return b.refuse(guesthold.RefusedClock, "clock", "")
 	}
 
 	if err := b.sweep(ctx, mark, settled, names, kept); err != nil {
 		b.logger.Warn("a process the golden started is still running", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		check, unit := checkOf(err, "golden-process")
+
+		return b.refuse(guesthold.RefusedServices, check, unit)
 	}
 
 	// WHAT CAME WHILE IT RAN came after the bus and systemd were the fork's, by systemd's
@@ -436,7 +444,9 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err := b.newcomers(ctx, names, settled); err != nil {
 		b.logger.Warn("a unit started while the barrier ran was started on the golden's", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		check, unit := checkOf(err, "newcomer")
+
+		return b.refuse(guesthold.RefusedServices, check, unit)
 	}
 
 	// STILL RUNNING AFTER THE SWEEP: what it killed was the golden's, and what was started
@@ -444,7 +454,9 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err := b.stillActive(ctx, names); err != nil {
 		b.logger.Warn("a service started again is not running after the sweep", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		check, unit := checkOf(err, "inactive-after-sweep")
+
+		return b.refuse(guesthold.RefusedServices, check, unit)
 	}
 
 	b.step("sweep", &lap)
@@ -459,7 +471,7 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err := errors.Join(err, b.reprove(ctx)); err != nil {
 		b.logger.Warn("the fork's identity changed while its services started again", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedIdentity
+		return b.refuse(guesthold.RefusedIdentity, "identity-changed", "")
 	}
 
 	// WHAT MAY HAVE CHANGED WHILE THE BARRIER RAN is judged again, last, and a barrier
@@ -467,7 +479,7 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if b.heldDeviceKey() {
 		b.logger.Warn("snapd made a key of the device's own while the barrier ran")
 
-		return guesthold.Identity{}, guesthold.RefusedIdentity
+		return b.refuse(guesthold.RefusedIdentity, "device-key-made", "")
 	}
 
 	// STILL QUIET: a socket something started while the barrier ran would be listening
@@ -475,7 +487,9 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err := b.stillQuiet(ctx); err != nil {
 		b.logger.Warn("what starts a service on demand listened while the barrier ran", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		check, unit := checkOf(err, "socket-listened")
+
+		return b.refuse(guesthold.RefusedServices, check, unit)
 	}
 
 	// THE WARM STACK AS THE FORK IS RELEASED WITH IT, the last thing before the marker, from
@@ -485,14 +499,14 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		if err := b.warmFinal(ctx, stack, mark); err != nil {
 			b.logger.Warn("the warm stack is not the fork's as it would be released", "error", err)
 
-			return guesthold.Identity{}, guesthold.RefusedServices
+			return b.refuse(guesthold.RefusedServices, "warm-final", "")
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
 		b.logger.Warn("the barrier ran past its bound", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		return b.refuse(guesthold.RefusedServices, "bound", "")
 	}
 
 	b.step("reprove", &lap)
@@ -500,7 +514,7 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err := writeFile(b.path(MarkerPath), id.String()+"\n", 0o644); err != nil {
 		b.logger.Warn("could not mark this fork unique", "error", err)
 
-		return guesthold.Identity{}, guesthold.RefusedIdentity
+		return b.refuse(guesthold.RefusedIdentity, "marker", "")
 	}
 
 	// THE SOCKETS THE GOLDEN QUIETED opened again only now, the fork proved: nothing the
@@ -509,14 +523,14 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 		b.logger.Warn("what starts a service on demand did not come back", "error",
 			errors.Join(err, os.Remove(b.path(MarkerPath))))
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		return b.refuse(guesthold.RefusedServices, "socket-reopen", "")
 	}
 
 	// A MARKER WRITTEN PAST THE BOUND is taken back: the node has stopped waiting.
 	if err := ctx.Err(); err != nil {
 		b.logger.Warn("the barrier ran past its bound", "error", errors.Join(err, os.Remove(b.path(MarkerPath))))
 
-		return guesthold.Identity{}, guesthold.RefusedServices
+		return b.refuse(guesthold.RefusedServices, "bound", "")
 	}
 
 	b.step("finish", &lap)
@@ -552,7 +566,69 @@ func (b *Barrier) resetSteps() {
 	b.stepsMu.Lock()
 	defer b.stepsMu.Unlock()
 
-	b.steps, b.parts = nil, nil
+	b.steps, b.parts, b.why = nil, nil, guesthold.RefusalCheck{}
+}
+
+// Why is where the last Prove refused the fork (#2065), zero where it did not: the guest's word,
+// answered at its hold.
+func (b *Barrier) Why() guesthold.RefusalCheck {
+	b.stepsMu.Lock()
+	defer b.stepsMu.Unlock()
+
+	return b.why
+}
+
+// refuse records where Prove refused, at check of the step it is in and with the unit involved,
+// if any, and answers the refusal: every refusal of Prove's goes through it (#2065), so the node
+// can be told which check it was.
+func (b *Barrier) refuse(word, check, unit string) (guesthold.Identity, string) {
+	b.stepsMu.Lock()
+	defer b.stepsMu.Unlock()
+
+	step := guesthold.StepNames[len(guesthold.StepNames)-1]
+	if len(b.steps) < len(guesthold.StepNames) {
+		step = guesthold.StepNames[len(b.steps)]
+	}
+
+	b.why = guesthold.RefusalCheck{Step: step, Check: check, Unit: unit}
+
+	return guesthold.Identity{}, word
+}
+
+// checkError is an error a check of the barrier failed with (#2065): which check, of
+// guesthold.RefusalChecks, and the unit it was about, if any.
+type checkError struct {
+	check, unit string
+	err         error
+}
+
+func (e *checkError) Error() string { return e.err.Error() }
+func (e *checkError) Unwrap() error { return e.err }
+
+// checked marks err as check's failure, about unit, or answers nil for none.
+func checked(check, unit string, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return &checkError{check: check, unit: unit, err: err}
+}
+
+// checkOf is the check err failed at and the unit it was about: the innermost one marked, the most
+// particular, or fallback where none was.
+func checkOf(err error, fallback string) (string, string) {
+	check, unit := fallback, ""
+
+	for e := err; e != nil; {
+		var ce *checkError
+		if !errors.As(e, &ce) {
+			break
+		}
+
+		check, unit, e = ce.check, ce.unit, ce.err
+	}
+
+	return check, unit
 }
 
 // Parts is how long each part of the last Prove's slow steps took (#1986), in the order timed: the
@@ -1914,7 +1990,7 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 			continue
 		case p == systemdScope:
 			if err := b.reexec(ctx); err != nil {
-				return warm{}, err
+				return warm{}, checked("reexec", "", err)
 			}
 
 			b.part("restart", "systemd-reexec", &lap)
@@ -1927,7 +2003,7 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 
 		if ended[name] {
 			if err := b.end(ctx, p); err != nil {
-				return warm{}, err
+				return warm{}, checked("end", name, err)
 			}
 
 			b.part("restart", name, &lap)
@@ -1944,16 +2020,16 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 		// and the sweep ends every shim of the golden's that is not a kept container's.
 		if stack == nil || p != containerdService {
 			if err := b.killUnit(ctx, p); err != nil {
-				return warm{}, err
+				return warm{}, checked("kill", name, err)
 			}
 		}
 
 		if err := b.run(ctx, "systemctl", "restart", name); err != nil {
-			return warm{}, fmt.Errorf("restart %s: %w", name, err)
+			return warm{}, checked("restart", name, fmt.Errorf("restart %s: %w", name, err))
 		}
 
 		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
-			return warm{}, fmt.Errorf("%s is not running after its restart: %w", name, err)
+			return warm{}, checked("inactive", name, fmt.Errorf("%s is not running after its restart: %w", name, err))
 		}
 
 		b.part("restart", name, &lap)
@@ -1970,13 +2046,13 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 	if stack != nil {
 		var err error
 		if kept, err = b.warmUp(ctx, stack, mark); err != nil {
-			return warm{}, err
+			return warm{}, checked("warm", "", err)
 		}
 
 		b.part("restart", "warm-stack", &lap)
 	}
 
-	err := b.endWhatCame(ctx, paths)
+	err := checked("came", "", b.endWhatCame(ctx, paths))
 
 	b.part("restart", "what-came", &lap)
 
@@ -2016,12 +2092,13 @@ func (b *Barrier) endWhatCame(ctx context.Context, judged []string) error {
 		}
 
 		if round == cameRounds {
-			return fmt.Errorf("units still came after %d rounds of ending them", cameRounds)
+			return checked("came", filepath.Base(came[0]), fmt.Errorf("units still came after %d rounds of ending them",
+				cameRounds))
 		}
 
 		for _, p := range came {
 			if err := b.end(ctx, p); err != nil {
-				return err
+				return checked("end", filepath.Base(p), err)
 			}
 		}
 	}
@@ -2052,7 +2129,8 @@ func (b *Barrier) cameSince(ctx context.Context, judged []string) ([]string, err
 		// podman-auto-update, in 1 of 48 forks). Never a scope or a cgroup no unit names,
 		// which nothing ends whole.
 		if !cameService(p) {
-			return nil, fmt.Errorf("%s came while the services started again, and is no service the barrier can end", p)
+			return nil, checked("came-unendable", filepath.Base(p),
+				fmt.Errorf("%s came while the services started again, and is no service the barrier can end", p))
 		}
 
 		came = append(came, p)
@@ -2091,7 +2169,7 @@ func (b *Barrier) drainJobs(ctx context.Context) error {
 		}
 
 		if waited >= jobsWait || b.since(begun) >= jobsWait || ctx.Err() != nil {
-			return errors.New("systemd's jobs did not finish")
+			return checked("jobs", "", errors.New("systemd's jobs did not finish"))
 		}
 
 		b.sleep(jobsPoll)
@@ -2146,7 +2224,7 @@ func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 
 	group, err := b.output(ctx, commandBound, "systemctl", "show", "--property=ControlGroup", "--value", name)
 	if err != nil {
-		return "", fmt.Errorf("find %s's cgroup: %w", name, err)
+		return "", checked("cgroup", name, fmt.Errorf("find %s's cgroup: %w", name, err))
 	}
 
 	group = strings.TrimSpace(group)
@@ -2154,7 +2232,7 @@ func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 	// THE CGROUP SYSTEMD NAMES IS THE ONE FOUND, or the barrier would kill one cgroup and
 	// judge another.
 	if group != "" && group != "/"+p {
-		return "", fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
+		return "", checked("cgroup", name, fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name))
 	}
 
 	return group, nil
@@ -2993,7 +3071,7 @@ func batched(p string, stack *warmStack) bool {
 func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time.Time) error {
 	order, err := b.inOrder(ctx, paths)
 	if err != nil {
-		return err
+		return checked("order", "", err)
 	}
 
 	b.part("restart", "batch-order", lap)
@@ -3037,15 +3115,15 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 	name := filepath.Base(p)
 
 	if err := b.killUnit(ctx, p); err != nil {
-		return err
+		return checked("kill", name, err)
 	}
 
 	if err := b.run(ctx, "systemctl", "restart", name); err != nil {
-		return fmt.Errorf("restart %s: %w", name, err)
+		return checked("restart", name, fmt.Errorf("restart %s: %w", name, err))
 	}
 
 	if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
-		return fmt.Errorf("%s is not running after its restart: %w", name, err)
+		return checked("inactive", name, fmt.Errorf("%s is not running after its restart: %w", name, err))
 	}
 
 	return nil
@@ -3112,7 +3190,7 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 
 	for i, p := range run {
 		if err := b.killFound(p, groups[i]); err != nil {
-			return err
+			return checked("kill", filepath.Base(p), err)
 		}
 
 		names = append(names, filepath.Base(p))
@@ -3122,14 +3200,14 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 
 	bound := time.Duration(len(names)) * commandBound
 	if _, err := b.output(ctx, bound, "systemctl", append([]string{"restart"}, names...)...); err != nil {
-		return fmt.Errorf("restart %s: %w", strings.Join(names, " "), err)
+		return checked("restart", "", fmt.Errorf("restart %s: %w", strings.Join(names, " "), err))
 	}
 
 	b.part("restart", "batch-restart", lap)
 
 	for _, name := range names {
 		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
-			return fmt.Errorf("%s is not running after its restart: %w", name, err)
+			return checked("inactive", name, fmt.Errorf("%s is not running after its restart: %w", name, err))
 		}
 	}
 

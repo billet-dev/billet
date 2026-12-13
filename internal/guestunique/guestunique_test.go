@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -3820,5 +3823,111 @@ func TestTheUnitsAfterASplitAreReadAgain(t *testing.T) {
 			string(raw) == "1" {
 			t.Errorf("%s was killed (%q, %v) though the rest of its run's reads refused", unit, raw, err)
 		}
+	}
+}
+
+// A REFUSED FORK RECORDS WHERE IT WAS REFUSED (#2065), by the step it was in, the check and the unit,
+// for its hold to answer: a batched unit's kill that failed, a unit that did not stay active, a clock
+// that cannot be set, and an unknown unit at the judgement; a fork that passed records nothing.
+func TestARefusedForkRecordsWhereItWasRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		setup func(t *testing.T, g *aGuest)
+		want  guesthold.RefusalCheck
+	}{
+		"a batched unit's kill": {func(t *testing.T, g *aGuest) {
+			t.Helper()
+
+			if err := os.Remove(g.b.path(cgroupRoot + "/system.slice/systemd-journald.service/cgroup.kill")); err != nil {
+				t.Fatal(err)
+			}
+		}, guesthold.RefusalCheck{Step: "restart", Check: "kill", Unit: "systemd-journald.service"}},
+		"a unit that did not stay active": {func(t *testing.T, g *aGuest) {
+			t.Helper()
+
+			output := g.b.output
+			g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+				if strings.Join(append([]string{cmd}, args...), " ") == "systemctl is-active --quiet cron.service" {
+					return "", errors.New("inactive")
+				}
+
+				return output(ctx, bound, cmd, args...)
+			}
+		}, guesthold.RefusalCheck{Step: "restart", Check: "inactive", Unit: "cron.service"}},
+		"a clock that cannot be set": {func(t *testing.T, g *aGuest) {
+			t.Helper()
+
+			g.b.setClock = func(time.Time) error { return errors.New("EPERM") }
+		}, guesthold.RefusalCheck{Step: "sweep", Check: "clock"}},
+		"an unknown unit": {func(t *testing.T, g *aGuest) {
+			t.Helper()
+
+			g.b.running = func(context.Context) ([]string, error) {
+				return append(slices.Clone(goldenUnits), "system.slice/docker.service"), nil
+			}
+		}, guesthold.RefusalCheck{Step: "judge", Check: "unknown-unit", Unit: "docker.service"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newGuest(t)
+			c.setup(t, g)
+
+			if _, refusal := g.b.Prove(t.Context(), g.clock.Add(time.Minute), time.Now()); refusal == "" {
+				t.Fatal("Prove passed, want a refusal")
+			}
+
+			if got := g.b.Why(); got != c.want {
+				t.Errorf("the refusal was recorded at %+v, want %+v", got, c.want)
+			}
+		})
+	}
+
+	g := newGuest(t)
+	if refusal := g.prove(t); refusal != "" || g.b.Why() != (guesthold.RefusalCheck{}) {
+		t.Errorf("a fork that passed (refused %q) recorded %+v, want nothing", refusal, g.b.Why())
+	}
+}
+
+// EVERY REFUSAL OF PROVE'S GOES THROUGH refuse (#2065), so none leaves its fork unable to say where:
+// no return in Prove answers a refusal word itself.
+func TestEveryRefusalOfProvesIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	fset := token.NewFileSet()
+
+	f, err := parser.ParseFile(fset, "guestunique.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "Prove" || fn.Recv == nil {
+			continue
+		}
+
+		found = true
+
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ret, ok := n.(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 2 {
+				return true
+			}
+
+			sel, ok := ret.Results[1].(*ast.SelectorExpr)
+			if ok && strings.HasPrefix(sel.Sel.Name, "Refused") {
+				t.Errorf("%s: Prove answers %s without recording where", fset.Position(ret.Pos()), sel.Sel.Name)
+			}
+
+			return true
+		})
+	}
+
+	if !found {
+		t.Fatal("no Prove in guestunique.go")
 	}
 }

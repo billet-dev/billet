@@ -261,6 +261,14 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 
 			return barrier.Parts()
 		},
+		// AND WHERE IT REFUSED, answered once it refused (#2065).
+		Why: func() guesthold.RefusalCheck {
+			if barrier == nil {
+				return guesthold.RefusalCheck{}
+			}
+
+			return barrier.Why()
+		},
 		Unfit: func() string {
 			if barrier == nil {
 				return guesthold.RefusedUnsupported

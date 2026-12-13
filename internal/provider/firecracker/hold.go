@@ -93,6 +93,12 @@ func (p *Provider) proveUnique(ctx context.Context, instance string) (guesthold.
 		return nil
 	})
 	if err != nil {
+		// WHICH CHECK REFUSED IT, asked while it is still held, before the unwind, and deciding
+		// nothing: the refusal is final whatever it says (#2065).
+		if errors.Is(err, guesthold.ErrNotUnique) {
+			p.barrierRefusal(ctx, instance)
+		}
+
 		return guesthold.Identity{}, 0, fmt.Errorf("firecracker: %w: %s: %w", errNeverUnique, instance, err)
 	}
 
@@ -333,6 +339,64 @@ func (p *Provider) barrierParts(ctx context.Context, instance string, revision i
 	}
 
 	return parts
+}
+
+// barrierRefusal asks a fork whose barrier refused it which check refused it (#2065), the guest's
+// own word, logged and deciding nothing. A refused fork proves no revision, so its revision is
+// asked first, and the check only of a guest at RefusalRevision or later: an older guest's hold
+// ends the connection on the revision's question or never answers the check's. One that cannot
+// be asked, or answers nothing readable, is said and nothing else. Both asks together within
+// twice stepsBound.
+func (p *Provider) barrierRefusal(ctx context.Context, instance string) {
+	ctx, cancel := context.WithTimeout(ctx, 2*stepsBound)
+	defer cancel()
+
+	var revision int
+
+	err := p.askOnce(ctx, instance, stepsBound, func(stream io.Reader) error {
+		rw, ok := stream.(io.ReadWriter)
+		if !ok {
+			return errors.New("the guest's stream cannot be written")
+		}
+
+		n, err := guesthold.AskRevision(rw)
+		revision = n
+
+		return err
+	})
+	if err != nil {
+		p.log.Info("a refused fork did not say its barrier's revision", "instance", instance, "error", err)
+
+		return
+	}
+
+	if revision < guesthold.RefusalRevision {
+		return
+	}
+
+	var why guesthold.RefusalCheck
+
+	err = p.askOnce(ctx, instance, stepsBound, func(stream io.Reader) error {
+		rw, ok := stream.(io.ReadWriter)
+		if !ok {
+			return errors.New("the guest's stream cannot be written")
+		}
+
+		var err error
+
+		why, err = guesthold.AskRefusal(rw)
+
+		return err
+	})
+	if err != nil {
+		p.log.Info("a refused fork did not say which check refused it", "instance", instance, "error", err)
+
+		return
+	}
+
+	// THE GUEST'S WORD, every field of a closed set or a unit's grammar, labelled as its own.
+	p.log.Warn("a fork's barrier refused it, as its guest says", "instance", instance, "guest_step", why.Step,
+		"guest_check", why.Check, "guest_unit", why.Unit)
 }
 
 // askOnce is one connection to a guest's hold, its exchange bounded by per.

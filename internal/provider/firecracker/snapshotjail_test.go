@@ -970,3 +970,84 @@ func TestARestoreSaysItsGuestsBarrierParts(t *testing.T) {
 		})
 	}
 }
+
+// A REFUSED FORK IS ASKED WHICH CHECK REFUSED IT (#2065), its revision first, since a refusal proves
+// none, and the check only of a guest at RefusalRevision or later; what it says is logged as its
+// word and decides nothing: the restore is refused as not unique whatever it answers.
+func TestARefusedForkSaysWhichCheckRefusedIt(t *testing.T) {
+	t.Parallel()
+
+	const said = guesthold.Refusal + " restart inactive systemd-hostnamed.service"
+
+	for name, c := range map[string]struct {
+		says    int
+		answer  string
+		askedIt bool
+		want    map[string]string
+	}{
+		"a fork that answers it": {says: guesthold.RefusalRevision, answer: said, askedIt: true,
+			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
+				"guest_unit": "systemd-hostnamed.service"}},
+		"a fork older than the question":        {says: guesthold.RefusalRevision - 1, answer: said},
+		"a fork that does not say its revision": {answer: said},
+		"a fork that hangs up on the question":  {says: guesthold.RefusalRevision, askedIt: true},
+		"a fork that answers outside the set": {says: guesthold.RefusalRevision, askedIt: true,
+			answer: guesthold.Refusal + " restart whatever"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf lockedBuffer
+
+			h := newHarness(t)
+			h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
+			publish(t, h, "gold-1", 0o444)
+
+			h.hold.mu.Lock()
+			h.hold.notUnique = guesthold.RefusedServices
+			h.hold.says, h.hold.refusal = c.says, c.answer
+			h.hold.mu.Unlock()
+
+			_, _, err := h.restoreWith(t, "gold-1")
+			if !errors.Is(err, errNeverUnique) || !errors.Is(err, guesthold.ErrNotUnique) {
+				t.Fatalf("Restore of a refused fork = %v, want it refused as not unique", err)
+			}
+
+			if asked := slices.Contains(h.hold.events(), "refusal "+theInstance); asked != c.askedIt {
+				t.Fatalf("the fork was asked which check refused it: %t, want %t: %v", asked, c.askedIt,
+					h.hold.events())
+			}
+
+			var got map[string]any
+
+			for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+				if line == "" {
+					continue
+				}
+
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("a log line that is not JSON: %q", line)
+				}
+
+				if rec["msg"] == "a fork's barrier refused it, as its guest says" {
+					got = rec
+				}
+			}
+
+			if c.want == nil {
+				if got != nil {
+					t.Fatalf("a fork that said nothing readable was logged as saying %v", got)
+				}
+
+				return
+			}
+
+			for k, v := range c.want {
+				if got[k] != v {
+					t.Errorf("the line says %s %v, want %q (the line: %v)", k, got[k], v, got)
+				}
+			}
+		})
+	}
+}
