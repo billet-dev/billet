@@ -3,9 +3,11 @@ package github
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,8 +23,12 @@ type commentsStore struct {
 	next     int64
 	posts    int
 	patches  []int64
-	// listRaw, when set, is answered to a list instead.
-	listRaw string
+	// listRaw, when set, is answered to a list instead; listStatus, when set, answers every list; and a page of
+	// bigAt comments asked is answered past a read's bound.
+	listRaw    string
+	listStatus int
+	bigAt      int
+	sizes      []string
 	// writeStatus and writeBody, when set, answer every create and edit.
 	writeStatus int
 	writeBody   string
@@ -132,6 +138,23 @@ func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if !authorised(w, r) {
+			return
+		}
+		s.sizes = append(s.sizes, r.URL.Query().Get("per_page"))
+		if s.listStatus != 0 {
+			w.WriteHeader(s.listStatus)
+			if _, err := w.Write([]byte(`{"message":"Resource not accessible by integration"}`)); err != nil {
+				t.Error(err)
+			}
+
+			return
+		}
+		if s.bigAt != 0 && r.URL.Query().Get("per_page") == strconv.Itoa(s.bigAt) {
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte(`[{"body":"` + strings.Repeat("x", 2<<20) + `"}]`)); err != nil {
+				t.Error(err)
+			}
+
 			return
 		}
 		if s.listRaw != "" {
@@ -261,6 +284,8 @@ func TestBilletsCommentIsFoundOrCouldNotTell(t *testing.T) {
 		"no body":            {store: &commentsStore{listRaw: `[{"id":4,"performed_via_github_app":{"id":7}}]`}, err: true},
 		"a field twice":      {store: &commentsStore{listRaw: `[{"id":4,"id":5,"body":"x"}]`}, err: true},
 		"a person's, no app": {store: &commentsStore{listRaw: `[{"id":4,"body":"` + commentMarker + `"}]`}},
+		"an App with no id":  {store: &commentsStore{listRaw: `[{"id":4,"body":"` + commentMarker + `","performed_via_github_app":{}}]`}, err: true},
+		"a null entry":       {store: &commentsStore{listRaw: `[null]`}, err: true},
 	} {
 		_, c := commentsFake(t, tc.store)
 		found, ok, err := open(t, c).Find(t.Context(), 31, commentMarker)
@@ -308,11 +333,12 @@ func TestACommentsRefusalsAreToldApart(t *testing.T) {
 	}{
 		"a body too long": {status: 422, body: `{"message":"Validation Failed","errors":[{"field":"body","code":"custom"}]}`,
 			refused: true},
-		"another 422":          {status: 422, body: `{"message":"Validation Failed","errors":[{"field":"issue"}]}`},
-		"locked":               {status: 403, body: `{"message":"Unable to create comment because issue is locked."}`, notReach: true},
-		"a secondary limit":    {status: 403, body: `{"message":"You have exceeded a secondary rate limit."}`},
-		"a primary limit":      {status: 403, body: `{"message":"API rate limit exceeded"}`, header: http.Header{"X-Ratelimit-Remaining": {"0"}}},
-		"no such pull request": {status: 404, body: `{"message":"Not Found"}`, notReach: true},
+		"another 422":              {status: 422, body: `{"message":"Validation Failed","errors":[{"field":"issue"}]}`},
+		"locked":                   {status: 403, body: `{"message":"Unable to create comment because issue is locked."}`, notReach: true},
+		"a secondary limit":        {status: 403, body: `{"message":"You have exceeded a secondary rate limit."}`},
+		"a primary limit":          {status: 403, body: `{"message":"API rate limit exceeded"}`, header: http.Header{"X-Ratelimit-Remaining": {"0"}}},
+		"no such pull request":     {status: 404, body: `{"message":"Not Found"}`, notReach: true},
+		"a 422 that is a throttle": {status: 422, body: `{"message":"API rate limit exceeded","errors":[{"field":"body"}]}`},
 	} {
 		_, c := commentsFake(t, &commentsStore{writeStatus: tc.status, writeBody: tc.body, writeHeader: tc.header})
 		_, err := open(t, c).Create(t.Context(), 31, commentMarker)
@@ -334,5 +360,65 @@ func TestNothingIsMintedOutsideTheTarget(t *testing.T) {
 	f.repo["full_name"] = "elsewhere/widgets"
 	if _, err := c.Open(t.Context(), fakeRepoID); !errors.Is(err, ErrOutsideTarget) || f.workspaceMints.Load() != 0 {
 		t.Errorf("a repository outside the target: %v with %d mints", err, f.workspaceMints.Load())
+	}
+}
+
+// A LIST GITHUB REFUSES IS READ AS A WRITE IS: a 403 that is no throttle is a pull request not reached.
+func TestAListRefusedIsAPullRequestNotReached(t *testing.T) {
+	t.Parallel()
+
+	_, c := commentsFake(t, &commentsStore{listStatus: http.StatusForbidden})
+	if _, _, err := open(t, c).Find(t.Context(), 31, commentMarker); !errors.Is(err, ErrNoSuchPullRequest) {
+		t.Errorf("a list's 403 = %v, want a pull request not reached", err)
+	}
+}
+
+// A PAGE LARGER THAN A READ TAKES IS READ AGAIN SMALLER, and billet's comment found all the same.
+func TestAPageTooLargeIsReadSmaller(t *testing.T) {
+	t.Parallel()
+
+	store := &commentsStore{bigAt: 100, comments: []fakeComment{{id: 4, app: 7, body: commentMarker}}}
+	_, c := commentsFake(t, store)
+	found, ok, err := open(t, c).Find(t.Context(), 31, commentMarker)
+	if err != nil || !ok || found.ID != 4 || strings.Join(store.sizes, ",") != "100,30" {
+		t.Errorf("Find = %+v, %v, %v, asking pages of %v; want 4 found in pages of 30 after one of 100", found, ok, err,
+			store.sizes)
+	}
+}
+
+// SETTLE DROPS AN EXPIRED TOKEN WITHOUT ASKING, and keeps every one it could not end for the next.
+func TestSettleDropsWhatExpiredAndKeepsTheRest(t *testing.T) {
+	t.Parallel()
+
+	f, c := commentsFake(t, &commentsStore{})
+	// THE FAKE ENDS ONLY A TOKEN IT ISSUED, as GitHub authenticates a revocation by the token it ends.
+	expired := NewRepositoryToken("ghs_expired", time.Now().Add(-time.Minute), fakeRepoID, "acme/widgets")
+	live := NewRepositoryToken(mintedTok, time.Now().Add(time.Hour), fakeRepoID, "acme/widgets")
+	c.owe(expired, live)
+
+	f.revokeStatus = http.StatusBadGateway
+	c.Settle(t.Context())
+	f.revokeStatus = http.StatusNoContent
+	c.Settle(t.Context())
+	c.Settle(t.Context())
+
+	f.mu.Lock()
+	revoked := slicesClone(f.revokedBearers)
+	f.mu.Unlock()
+	if strings.Join(revoked, ",") != mintedTok+","+mintedTok {
+		t.Errorf("revocations asked %v; want the live token twice, refused then confirmed, and the expired never", revoked)
+	}
+}
+
+// A SESSION NEVER RENDERS ITS TOKEN, whatever prints it.
+func TestASessionRendersNoToken(t *testing.T) {
+	t.Parallel()
+
+	_, c := commentsFake(t, &commentsStore{})
+	s := open(t, c)
+	for _, got := range []string{fmt.Sprintf("%v %+v %#v %s", s, s, s, s), fmt.Sprint([]*CommentSession{s}), fmt.Sprint([]CommentSession{*s})} {
+		if strings.Contains(got, mintedTok) {
+			t.Errorf("a session rendered its token: %s", got)
+		}
 	}
 }

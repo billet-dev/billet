@@ -35,31 +35,40 @@ SELECT CAST(@repository_id AS BIGINT), CAST(@run_id AS BIGINT),
  WHERE true
 ON CONFLICT (repository_id, run_id, number, base_repository_id) DO NOTHING;
 
+-- name: MarkRunPullRequestCommentsStale :exec
+-- Every comment of a pull request one run's last read listed is looked at again, before a read
+-- whole replaces what the run listed: one the run no longer lists may have no job left, and is
+-- found by this alone.
+UPDATE pull_request_comments
+   SET stale = 1
+ WHERE comment_id > 0
+   AND EXISTS (SELECT 1 FROM run_pull_requests p
+                WHERE p.repository_id = CAST(@repository_id AS BIGINT) AND p.run_id = CAST(@run_id AS BIGINT)
+                  AND p.base_repository_id = pull_request_comments.repository_id
+                  AND p.number = pull_request_comments.number);
+
 -- name: ListPullRequestsDue :many
--- The pull requests whose comment may be due at @now: of their repository's own runs (the run's
--- repository is its base), with a job assigned at or after @since, whose jobs or runs changed
--- since their comment was last checked (a job's every recorded time, and its run's read), and
--- not before their next time; the newest first, at most @row_limit. A pull request listed is
--- only a candidate: its jobs' read holds each to its proved ids. Times compare as the ledger
--- writes them, nine fractional digits, so a change in the second it was checked compares after.
-SELECT p.base_repository_id, p.number, CAST(MAX(h.queued_at) AS TEXT) AS newest
-  FROM run_pull_requests p
-  JOIN run_pull_request_reads r ON r.repository_id = p.repository_id AND r.run_id = p.run_id
-  JOIN job_history h ON h.github_run_id = p.run_id AND h.repository_id = p.repository_id
-  LEFT JOIN pull_request_comments c ON c.repository_id = p.base_repository_id AND c.number = p.number
- WHERE p.repository_id = p.base_repository_id
-   AND h.queued_at >= CAST(@since AS TEXT)
-   AND (c.repository_id IS NULL OR c.next_at <= CAST(@now AS TEXT))
- GROUP BY p.base_repository_id, p.number, c.checked_at
-HAVING c.checked_at IS NULL
-    OR MAX(h.queued_at) > c.checked_at
-    OR MAX(COALESCE(h.assigned_at, '')) > c.checked_at
-    OR MAX(COALESCE(h.started_at, '')) > c.checked_at
-    OR MAX(COALESCE(h.finished_at, '')) > c.checked_at
-    OR MAX(h.result_at) > c.checked_at
-    OR MAX(h.github_queued_at) > c.checked_at
-    OR MAX(r.read_at) > c.checked_at
- ORDER BY newest DESC, p.base_repository_id, p.number
+-- The pull requests whose comment may be due at @now, in the order of their next time (one never
+-- looked at first), the newest job first among equals, at most @row_limit: those of their
+-- repository's own runs (the run's repository is its base) with a job assigned at or after
+-- @since, and those whose comment is stale. A pull request listed is only a candidate: its jobs'
+-- read holds each to its proved ids, and its comment is written only where its body changed. A
+-- stale one with jobs is listed twice; the caller keeps one.
+SELECT d.base_repository_id, d.number, d.next_at, d.newest
+  FROM (SELECT p.base_repository_id AS base_repository_id, p.number AS number,
+               CAST(COALESCE(c.next_at, '') AS TEXT) AS next_at, CAST(MAX(h.queued_at) AS TEXT) AS newest
+          FROM run_pull_requests p
+          JOIN job_history h ON h.github_run_id = p.run_id AND h.repository_id = p.repository_id
+          LEFT JOIN pull_request_comments c ON c.repository_id = p.base_repository_id AND c.number = p.number
+         WHERE p.repository_id = p.base_repository_id
+           AND h.queued_at >= CAST(@since AS TEXT)
+           AND (c.repository_id IS NULL OR c.next_at <= CAST(@now AS TEXT))
+         GROUP BY p.base_repository_id, p.number, c.next_at
+        UNION ALL
+        SELECT c.repository_id, c.number, c.next_at, ''
+          FROM pull_request_comments c
+         WHERE c.stale = 1 AND c.comment_id > 0 AND c.next_at <= CAST(@now AS TEXT)) d
+ ORDER BY d.next_at ASC, d.newest DESC, d.base_repository_id, d.number
  LIMIT CAST(@row_limit AS BIGINT);
 
 -- name: ListPullRequestJobs :many
@@ -67,15 +76,18 @@ HAVING c.checked_at IS NULL
 -- record listed the pull request with this base repository, recorded under that
 -- repository's id. Its proved ids are spelled as alloc's provedIDs rule states them, and
 -- a job is the pull request's own only where its proved repository id is the base's,
--- which the caller holds it to. github_target is the target its lease held, empty while
--- it runs.
-SELECT h.lease_id, h.tier, h.github_target, h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt,
+-- which the caller holds it to. recorded_target is the target its lease held: the history's,
+-- recorded as the lease closed, or the live lease's, recorded before its runner registered;
+-- empty where neither says.
+SELECT h.lease_id, h.tier,
+       CAST(COALESCE(NULLIF(h.github_target, ''), l.github_target, '') AS TEXT) AS recorded_target, h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt,
        CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
        CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
        COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at
   FROM job_history h
+  LEFT JOIN leases l ON l.id = h.lease_id
  WHERE h.repository_id = CAST(@repository_id AS BIGINT)
    AND h.queued_at >= CAST(@since AS TEXT)
    AND h.github_run_id IN (
@@ -87,7 +99,7 @@ SELECT h.lease_id, h.tier, h.github_target, h.workflow_ref, h.job_name, h.github
 
 -- name: ReadPullRequestComment :many
 -- billet's comment on one pull request, as the ledger recorded it: none, or one row.
-SELECT comment_id, body_hash, written_at, checked_at, next_at, create_asked_at
+SELECT comment_id, body_hash, written_at, target, next_at, stale, create_asked_at
   FROM pull_request_comments
  WHERE repository_id = CAST(@repository_id AS BIGINT) AND number = CAST(@number AS BIGINT);
 
@@ -98,16 +110,14 @@ SELECT CAST(COUNT(*) AS BIGINT)
  WHERE repository_id = CAST(@repository_id AS BIGINT) AND number = CAST(@number AS BIGINT)
    AND body_hash = CAST(@body_hash AS TEXT);
 
--- name: RecordPullRequestCommentChecked :exec
--- A pull request's jobs checked against its comment at @checked_at (empty keeps the last), and
--- the soonest it is looked at again.
-INSERT INTO pull_request_comments (repository_id, number, checked_at, next_at)
-VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@checked_at AS TEXT),
-        CAST(@next_at AS TEXT))
+-- name: RecordPullRequestCommentNext :exec
+-- The soonest a pull request is looked at again, and, where @settled is 1, its comment no longer
+-- stale: it was rendered and found to say what it should.
+INSERT INTO pull_request_comments (repository_id, number, next_at)
+VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@next_at AS TEXT))
 ON CONFLICT (repository_id, number) DO UPDATE
-   SET checked_at = CASE WHEN excluded.checked_at = '' THEN pull_request_comments.checked_at
-                         ELSE excluded.checked_at END,
-       next_at = excluded.next_at;
+   SET next_at = excluded.next_at,
+       stale = CASE WHEN CAST(@settled AS BIGINT) = 1 THEN 0 ELSE pull_request_comments.stale END;
 
 -- name: RecordPullRequestCommentCreateAsked :exec
 -- billet is about to ask GitHub to create a pull request's comment: written, under the
@@ -117,15 +127,16 @@ VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@create_as
 ON CONFLICT (repository_id, number) DO UPDATE SET create_asked_at = excluded.create_asked_at;
 
 -- name: RecordPullRequestComment :exec
--- billet's comment on one pull request as GitHub holds it: its id, the digest of its body, when
--- that was written and checked, the soonest it is looked at again, and no create still asked.
-INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at, checked_at, next_at,
-                                   create_asked_at)
+-- billet's comment on one pull request as GitHub holds it: its id, the digest of its body and when
+-- that was written, the target whose App wrote it, the soonest it is looked at again, no longer
+-- stale, and no create still asked.
+INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at, target, next_at,
+                                   stale, create_asked_at)
 VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@comment_id AS BIGINT),
-        CAST(@body_hash AS TEXT), CAST(@written_at AS TEXT), CAST(@checked_at AS TEXT), CAST(@next_at AS TEXT), '')
+        CAST(@body_hash AS TEXT), CAST(@written_at AS TEXT), CAST(@target AS TEXT), CAST(@next_at AS TEXT), 0, '')
 ON CONFLICT (repository_id, number) DO UPDATE
    SET comment_id = excluded.comment_id, body_hash = excluded.body_hash, written_at = excluded.written_at,
-       checked_at = excluded.checked_at, next_at = excluded.next_at, create_asked_at = '';
+       target = excluded.target, next_at = excluded.next_at, stale = 0, create_asked_at = '';
 
 -- name: RecordPullRequestBodyRefused :exec
 -- A body GitHub refused for one pull request, by its digest: none refused is sent again.
@@ -133,3 +144,8 @@ INSERT INTO pull_request_comment_refusals (repository_id, number, body_hash, ref
 VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@body_hash AS TEXT),
         CAST(@refused_at AS TEXT))
 ON CONFLICT (repository_id, number, body_hash) DO NOTHING;
+
+-- name: ClearPullRequestCommentCreateAsked :exec
+-- A create GitHub answered, refused or not, is no longer one to wait on.
+UPDATE pull_request_comments SET create_asked_at = ''
+ WHERE repository_id = CAST(@repository_id AS BIGINT) AND number = CAST(@number AS BIGINT);

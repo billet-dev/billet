@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -77,9 +78,10 @@ const (
 	// commentWindow is how far back a pull request's jobs are shown: the window its runs' pull
 	// requests are recorded in.
 	commentWindow = repositoryProofWindow
-	// commentsAPass is the most pull requests one pass looks at, the newest due first: a pull
-	// request looked at is not due again until its jobs change, so the next pass reaches the rest.
-	commentsAPass = 50
+	// commentsAPass is the most pull requests one pass looks at, in the order of their next time: a
+	// pull request looked at is not looked at again for a minute, so the next passes reach the rest
+	// and every one is rendered again in turn, whatever of it changed.
+	commentsAPass = 100
 	// commentNotReachedFor is how long a pull request the App does not reach is left alone, and
 	// commentRetryFor one whose write failed otherwise.
 	commentNotReachedFor = time.Hour
@@ -88,6 +90,10 @@ const (
 	// again: longer than any request of it can take, so one sent by a controller that has since
 	// lost its claim is answered, or never will be, before a second is sent.
 	commentCreateHold = 5 * time.Minute
+	// commentCreateSend is how long after a create is recorded it may still be sent: well inside
+	// commentCreateHold, so a controller paused between the record and the send never sends one a
+	// successor has already waited out.
+	commentCreateSend = 2 * time.Minute
 )
 
 // writeComments writes the comments due until ctx ends.
@@ -106,9 +112,9 @@ func (s *Server) writeComments(ctx context.Context, targets map[string]Target) {
 	}
 }
 
-// writeCommentsOnce is one pass: each pull request due, written through its jobs' target's comments
-// App where its body changed. A pull request whose write failed is looked at again only after a
-// while, by its next time in the ledger.
+// writeCommentsOnce is one pass: each pull request due, written through its target's comments App
+// where its body changed. A pull request's next time is counted from when it was looked at, not
+// from the pass's start, so a slow pass never shortens it.
 func (s *Server) writeCommentsOnce(ctx context.Context, targets map[string]Target, now time.Time) {
 	for _, w := range s.comments.ByTarget {
 		w.Settle(ctx)
@@ -135,32 +141,55 @@ func (s *Server) writeCommentsOnce(ctx context.Context, targets map[string]Targe
 		}
 		s.log.Info("a pull request's comment was not written; trying again later", "repository_id",
 			pr.RepositoryID, "number", pr.Number, "after", wait, "error", err)
-		if err := s.alloc.RecordPullRequestCommentChecked(ctx, pr, time.Time{}, now.Add(wait)); err != nil {
+		if err := s.alloc.RecordPullRequestCommentNext(ctx, pr, fromNow(wait), false); err != nil {
 			s.log.Warn("could not record when to look at a pull request's comment again", "error", err)
 		}
 	}
 }
 
-// writeComment checks one pull request's comment against its jobs at now, and writes it where its
-// body changed: billet's own comment found first and edited, or one created only where none is
-// found and no create asked recently is unanswered.
+// fromNow is d past the clock as it reads now: a pull request's next time is counted from when it was
+// looked at, never from its pass's start.
+func fromNow(d time.Duration) time.Time { return time.Now().Add(d) }
+
+// writeComment renders one pull request's comment from its jobs, and writes it where its body
+// changed: billet's own comment found first and edited, or one created only where none is found and
+// no create asked recently is unanswered. A comment a run's later read made stale, with no job left,
+// is rendered with none through the App that wrote it.
 func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr alloc.PullRequestRef,
 	now time.Time,
 ) error {
-	next := now.Add(commentEvery)
-	checked := func() error { return s.alloc.RecordPullRequestCommentChecked(ctx, pr, now, next) }
+	settled := func() error { return s.alloc.RecordPullRequestCommentNext(ctx, pr, fromNow(commentEvery), true) }
 
+	rec, _, err := s.alloc.ReadPullRequestComment(ctx, pr)
+	if err != nil {
+		return err
+	}
 	jobs, err := s.alloc.PullRequestJobs(ctx, pr, now.Add(-commentWindow))
 	if err != nil {
 		return err
 	}
-	if len(jobs) == 0 {
-		return checked()
-	}
 
-	writer, ok := s.commenterOf(targets, jobs)
+	var (
+		writer PullRequestCommenter
+		name   string
+		ok     bool
+	)
+	switch {
+	case len(jobs) > 0:
+		writer, name, ok = s.commenterOf(targets, jobs)
+		// THE APP THAT WROTE IT IS THE ONE THAT EDITS IT: another would find none of its own and
+		// create a second.
+		if ok && rec.Target != "" && rec.Target != name {
+			ok = false
+		}
+	case rec.CommentID > 0:
+		name = rec.Target
+		writer, ok = s.comments.ByTarget[name]
+	default:
+		return settled()
+	}
 	if !ok {
-		return s.alloc.RecordPullRequestCommentChecked(ctx, pr, now, now.Add(commentNotReachedFor))
+		return fmt.Errorf("%w: no one target's comments App speaks for its jobs", ErrCommentNotReached)
 	}
 
 	body := prcomment.Render(prcomment.Comment{Jobs: commentJobs(jobs), Edge: s.comments.Edge})
@@ -171,14 +200,10 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 			return err
 		}
 
-		return checked()
-	}
-	rec, _, err := s.alloc.ReadPullRequestComment(ctx, pr)
-	if err != nil {
-		return err
+		return settled()
 	}
 	if rec.CommentID > 0 && rec.BodyHash == hash {
-		return checked()
+		return settled()
 	}
 
 	session, err := writer.Open(ctx, pr.RepositoryID)
@@ -200,44 +225,48 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 		err = session.Edit(ctx, found.ID, body)
 	default:
 		// A CREATE ASKED AND NOT FOUND may still be in flight from a controller that lost its claim.
-		if asked, perr := time.Parse(time.RFC3339Nano, rec.CreateAskedAt); perr == nil && now.Before(asked.Add(commentCreateHold)) {
-			return s.alloc.RecordPullRequestCommentChecked(ctx, pr, time.Time{}, asked.Add(commentCreateHold))
+		if asked, perr := time.Parse(time.RFC3339Nano, rec.CreateAskedAt); perr == nil &&
+			now.Before(asked.Add(commentCreateHold)) {
+			return s.alloc.RecordPullRequestCommentNext(ctx, pr, asked.Add(commentCreateHold), false)
 		}
-		if err := s.alloc.RecordPullRequestCommentCreateAsked(ctx, pr); err != nil {
+		at := time.Now()
+		if err := s.alloc.RecordPullRequestCommentCreateAsked(ctx, pr, at); err != nil {
 			return err
 		}
-		id, err = session.Create(ctx, pr.Number, body)
+		// SENT BY ITS RECORD'S DEADLINE OR NOT AT ALL.
+		send, cancel := context.WithDeadline(ctx, at.Add(commentCreateSend))
+		id, err = session.Create(send, pr.Number, body)
+		cancel()
 	}
 
 	switch {
 	case errors.Is(err, ErrCommentRefused):
-		return s.alloc.RecordPullRequestBodyRefused(ctx, pr, hash, now, next)
+		return s.alloc.RecordPullRequestBodyRefused(ctx, pr, hash, fromNow(commentEvery))
 	case err != nil:
 		return err
 	}
 
-	return s.alloc.RecordPullRequestComment(ctx, pr, id, hash, now, next)
+	return s.alloc.RecordPullRequestComment(ctx, pr, id, hash, name, fromNow(commentEvery))
 }
 
-// commenterOf is the comments App of the one target every job ran for: each job's tier's target,
-// agreeing with the target its lease recorded where it recorded one. None where they disagree or
+// commenterOf is the comments App of the one target every job ran for, and that target's name: each
+// job's tier's target, which must be the target its lease recorded (on the lease while it runs, on
+// its history once it closed). None where a job's lease recorded none or another, where the jobs
 // span targets, or where that target holds no comments App, since which App speaks for the pull
 // request must not depend on how a tier is mapped today or the order its jobs were read.
-func (s *Server) commenterOf(targets map[string]Target, jobs []alloc.JobSummary) (PullRequestCommenter, bool) {
+func (s *Server) commenterOf(targets map[string]Target, jobs []alloc.JobSummary) (PullRequestCommenter, string, bool) {
 	name := ""
 	for i := range jobs {
 		t, ok := targets[jobs[i].Tier]
-		if !ok || (name != "" && t.Config.Name != name) {
-			return nil, false
-		}
-		if recorded := jobs[i].GitHubTarget; recorded != "" && !strings.EqualFold(recorded, t.Config.Path()) {
-			return nil, false
+		// AN EMPTY RECORD IS NO TARGET'S PATH, so a lease that recorded none refuses too.
+		if !ok || (name != "" && t.Config.Name != name) || !strings.EqualFold(jobs[i].GitHubTarget, t.Config.Path()) {
+			return nil, "", false
 		}
 		name = t.Config.Name
 	}
 	w, ok := s.comments.ByTarget[name]
 
-	return w, ok
+	return w, name, ok
 }
 
 // commentJobs is a pull request's jobs as its comment shows them: of each workflow, by its whole

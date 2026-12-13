@@ -58,7 +58,7 @@ The repository-id sweep reads that record already, through the runner App, and r
 **Never twice.** Every write first looks among the pull request's comments for the one the comments App wrote that opens with billet's marker, and edits that one; a comment is created only where there is none, and only once the create is recorded, so a controller that hands over mid-write leaves one comment, not two.
 
 **When nothing is written.**
-- A body that has not changed is not sent, and a comment is written at most once a minute.
+- A body that has not changed is not sent, and a comment is written at most once a minute. Pull requests are looked at in turn, up to a hundred a minute, so on a busy deployment a comment may follow its jobs by a few minutes.
 - A pull request the App's installation does not reach, or whose conversation is locked, is left for an hour.
 - A body GitHub refused is not sent again.
 - A pull request whose jobs ran for two targets, or whose job's lease recorded another target than its tier maps to now, is commented on by neither.

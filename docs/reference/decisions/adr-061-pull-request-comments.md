@@ -50,9 +50,11 @@ Only a 422 naming the body is a refusal of it: that body is recorded by its dige
 - A workflow is told apart by its whole path, so two repositories' `ci.yml` are two workflows; only its file is shown.
 - The body is bounded under GitHub's size and the rest counted.
 
-**When.** A controller-only loop, once a minute, looks at the pull requests that are due, newest first, at most fifty a pass: with a job in the last three days, whose jobs or runs changed since their comment was last checked, and not before their next time. Both times are the ledger's, so a pull request looked at is not looked at again until it changes, and the rest are reached on the next pass. A write sets the next time a minute on, so a comment is written at most once a minute, a restart included. A pull request the App does not reach is left an hour, and one whose write failed five minutes.
+**When.** A controller-only loop, once a minute, looks at up to a hundred pull requests in the order of their next time in the ledger, one never looked at first: those with a job in the last three days, and those whose comment a run's later read made stale. Each is rendered from its jobs and written only where its body's digest changed, so any change the comment shows (an attempt, a disruption, a queue time recorded late) is found, without a rule for which times mean a change. Every look sets the next time a minute on, counted from the look and not the pass, so a comment is written at most once a minute, a restart included, and every pull request is reached in turn. A pull request the App does not reach is left an hour, and one whose write failed five minutes. A create is sent within two minutes of its record or not at all, well inside the five a successor waits.
 
-**Which App.** The target each job's tier maps to, which must agree with the target its lease recorded, where it recorded one, and be the same for every job.
+**A pull request a run no longer lists.** A run read whole again marks the comments of the pull requests it listed stale before it replaces the list, so a pull request left with no job is still looked at, and its comment is written again with no job through the App that wrote it.
+
+**Which App.** The target each job's tier maps to, which must be the target its lease recorded (on the live lease, before its runner registered, or on its history once it closed) and the same for every job, and the target whose App wrote the comment, where one did. A job whose lease recorded no target is could-not-tell.
 
 ## Consequences
 

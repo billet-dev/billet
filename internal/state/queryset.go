@@ -646,7 +646,10 @@ type WriteOps interface {
 	RecordRunPullRequests(ctx context.Context, arg ledgerdb.RecordRunPullRequestsParams) error
 	ClearRunPullRequests(ctx context.Context, arg ledgerdb.ClearRunPullRequestsParams) error
 	RecordPullRequestComment(ctx context.Context, arg ledgerdb.RecordPullRequestCommentParams) error
-	RecordPullRequestCommentChecked(ctx context.Context, arg ledgerdb.RecordPullRequestCommentCheckedParams) error
+	RecordPullRequestCommentNext(ctx context.Context, arg ledgerdb.RecordPullRequestCommentNextParams) error
+	MarkRunPullRequestCommentsStale(ctx context.Context, arg ledgerdb.MarkRunPullRequestCommentsStaleParams) error
+	ClearPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.ClearPullRequestCommentCreateAskedParams) error
 	RecordPullRequestCommentCreateAsked(ctx context.Context,
 		arg ledgerdb.RecordPullRequestCommentCreateAskedParams) error
 	RecordPullRequestBodyRefused(ctx context.Context, arg ledgerdb.RecordPullRequestBodyRefusedParams) error

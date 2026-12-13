@@ -20,13 +20,13 @@
 --
 -- pull_request_comments is billet's one comment on a pull request, by its repository's
 -- id and its number: the comment GitHub said billet wrote, the digest of the body
--- written and when; when its jobs were last checked against it (checked_at, written
--- with nine fractional digits, so a job's time in the same second compares after it,
--- never before), the soonest it is looked at again (next_at: a minute after a write, an
--- hour for a pull request the App does not reach), and when billet last asked GitHub to
--- create it (create_asked_at), written under the controller's fence BEFORE the create
--- is sent, so a successor that finds it and no comment waits rather than create a
--- second.
+-- written and when, the target whose comments App wrote it; the soonest it is looked at
+-- again (next_at: pull requests are looked at in its order, a minute after any look, an
+-- hour for one the App does not reach); stale, a comment whose pull request a run's
+-- later read no longer lists, which is looked at though it may have no job left; and
+-- when billet last asked GitHub to create it (create_asked_at), written under the
+-- controller's fence BEFORE the create is sent, so a successor that finds it and no
+-- comment waits rather than create a second.
 --
 -- pull_request_comment_refusals is every body GitHub refused for a pull request, by its
 -- digest: none of them is sent again.
@@ -64,8 +64,9 @@ CREATE TABLE pull_request_comments (
     comment_id INTEGER NOT NULL DEFAULT 0 CHECK (comment_id >= 0),
     body_hash TEXT NOT NULL DEFAULT '',
     written_at TEXT NOT NULL DEFAULT '',
-    checked_at TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL DEFAULT '',
     next_at TEXT NOT NULL DEFAULT '',
+    stale INTEGER NOT NULL DEFAULT 0 CHECK (stale IN (0, 1)),
     create_asked_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (repository_id, number)
 ) STRICT

@@ -111,7 +111,14 @@ func (a *Allocator) RecordRepositoryProof(ctx context.Context, repository string
 			return fmt.Errorf("alloc: record run %d's pull requests read: %w", runID, err)
 		}
 		// A READ WHOLE REPLACES WHAT THE LAST ONE LISTED: a pull request the run no longer lists is
-		// no longer its, and a list not read (above) leaves the last one standing.
+		// no longer its, and a list not read (above) leaves the last one standing. Every comment of a
+		// pull request it listed is looked at again first, since one it no longer lists may have no
+		// job left to make it due.
+		if err := q.MarkRunPullRequestCommentsStale(ctx, ledgerdb.MarkRunPullRequestCommentsStaleParams{
+			RepositoryID: repositoryID, RunID: runID,
+		}); err != nil {
+			return fmt.Errorf("alloc: mark run %d's pull requests' comments: %w", runID, err)
+		}
 		if err := q.ClearRunPullRequests(ctx, ledgerdb.ClearRunPullRequestsParams{
 			RepositoryID: repositoryID, RunID: runID,
 		}); err != nil {

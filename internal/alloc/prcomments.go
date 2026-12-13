@@ -29,10 +29,9 @@ func (pr PullRequestRef) valid() error {
 	return nil
 }
 
-// PullRequestsDue is the pull requests whose comment may be due at now: of their repository's own
-// runs, with a job assigned at or after since, whose jobs or runs changed since their comment was
-// last checked, and not before their next time; the newest first, at most limit. Which of their
-// jobs are their own is PullRequestJobs'.
+// PullRequestsDue is the pull requests whose comment may be due at now, in the order of their next
+// time, at most limit: of their repository's own runs with a job assigned at or after since, and
+// those whose comment is stale. Which of their jobs are their own is PullRequestJobs'.
 func (a *Allocator) PullRequestsDue(ctx context.Context, since, now time.Time, limit int) ([]PullRequestRef, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("alloc: a list of pull requests needs a positive limit, not %d", limit)
@@ -47,8 +46,13 @@ func (a *Allocator) PullRequestsDue(ctx context.Context, since, now time.Time, l
 		if err != nil {
 			return fmt.Errorf("alloc: list the pull requests whose comments are due: %w", err)
 		}
+		seen := map[PullRequestRef]bool{}
 		for _, r := range rows {
-			out = append(out, PullRequestRef{RepositoryID: r.BaseRepositoryID, Number: r.Number})
+			pr := PullRequestRef{RepositoryID: r.BaseRepositoryID, Number: r.Number}
+			if !seen[pr] {
+				seen[pr] = true
+				out = append(out, pr)
+			}
 		}
 
 		return nil
@@ -81,7 +85,7 @@ func (a *Allocator) PullRequestJobs(ctx context.Context, pr PullRequestRef, sinc
 			if r.ProvedRepositoryID != pr.RepositoryID {
 				continue
 			}
-			out = append(out, JobSummary{LeaseID: r.LeaseID, Tier: r.Tier, GitHubTarget: r.GithubTarget,
+			out = append(out, JobSummary{LeaseID: r.LeaseID, Tier: r.Tier, GitHubTarget: r.RecordedTarget,
 				Admission:   repositoryAdmission("", r.ProvedRepositoryID, r.ProvedOwnerID),
 				WorkflowRef: r.WorkflowRef, JobName: r.JobName, GitHubRunID: r.GithubRunID, RunAttempt: r.RunAttempt,
 				Result: r.Result, Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt,
@@ -96,15 +100,16 @@ func (a *Allocator) PullRequestJobs(ctx context.Context, pr PullRequestRef, sinc
 }
 
 // PullRequestComment is billet's record of its comment on one pull request: the comment GitHub
-// said billet wrote (zero for none), the digest of the body written and when, when its jobs were
-// last checked against it, the soonest it is looked at again, and when billet last asked GitHub to
-// create it, empty once it recorded the comment.
+// said billet wrote (zero for none), the digest of the body written and when, the target whose
+// comments App wrote it, the soonest it is looked at again, whether a run's later read stopped
+// listing its pull request, and when billet last asked GitHub to create it, empty once answered.
 type PullRequestComment struct {
 	CommentID     int64
 	BodyHash      string
 	WrittenAt     string
-	CheckedAt     string
+	Target        string
 	NextAt        string
+	Stale         bool
 	CreateAskedAt string
 }
 
@@ -128,7 +133,7 @@ func (a *Allocator) ReadPullRequestComment(ctx context.Context, pr PullRequestRe
 		if len(rows) == 1 {
 			r := rows[0]
 			out, found = PullRequestComment{CommentID: r.CommentID, BodyHash: r.BodyHash, WrittenAt: r.WrittenAt,
-				CheckedAt: r.CheckedAt, NextAt: r.NextAt, CreateAskedAt: r.CreateAskedAt}, true
+				Target: r.Target, NextAt: r.NextAt, Stale: r.Stale == 1, CreateAskedAt: r.CreateAskedAt}, true
 		}
 
 		return nil
@@ -157,30 +162,31 @@ func (a *Allocator) PullRequestBodyRefused(ctx context.Context, pr PullRequestRe
 	return n > 0, err
 }
 
-// RecordPullRequestCommentChecked records pr's jobs checked against its comment at checked (the
-// zero time keeps the last check) and the soonest it is looked at again.
-func (a *Allocator) RecordPullRequestCommentChecked(ctx context.Context, pr PullRequestRef, checked, next time.Time,
+// RecordPullRequestCommentNext records the soonest pr is looked at again, and, where settled, that
+// its comment was rendered and says what it should, so no longer stale.
+func (a *Allocator) RecordPullRequestCommentNext(ctx context.Context, pr PullRequestRef, next time.Time,
+	settled bool,
 ) error {
 	if err := pr.valid(); err != nil {
 		return err
 	}
 
-	at := ""
-	if !checked.IsZero() {
-		at = ts(checked)
+	var flag int64
+	if settled {
+		flag = 1
 	}
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		return state.WriteQueries(tx).RecordPullRequestCommentChecked(ctx, ledgerdb.RecordPullRequestCommentCheckedParams{
-			RepositoryID: pr.RepositoryID, Number: pr.Number, CheckedAt: at, NextAt: ts(next),
+		return state.WriteQueries(tx).RecordPullRequestCommentNext(ctx, ledgerdb.RecordPullRequestCommentNextParams{
+			RepositoryID: pr.RepositoryID, Number: pr.Number, NextAt: ts(next), Settled: flag,
 		})
 	})
 }
 
-// RecordPullRequestCommentCreateAsked records that billet is about to ask GitHub to create pr's
+// RecordPullRequestCommentCreateAsked records that billet asks GitHub, at at, to create pr's
 // comment. Written under the controller's fence BEFORE the create is sent, so a controller that
 // lost its claim sends nothing, and a successor that finds this and no comment waits.
-func (a *Allocator) RecordPullRequestCommentCreateAsked(ctx context.Context, pr PullRequestRef) error {
+func (a *Allocator) RecordPullRequestCommentCreateAsked(ctx context.Context, pr PullRequestRef, at time.Time) error {
 	if err := pr.valid(); err != nil {
 		return err
 	}
@@ -188,32 +194,32 @@ func (a *Allocator) RecordPullRequestCommentCreateAsked(ctx context.Context, pr 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		return state.WriteQueries(tx).RecordPullRequestCommentCreateAsked(ctx,
 			ledgerdb.RecordPullRequestCommentCreateAskedParams{RepositoryID: pr.RepositoryID, Number: pr.Number,
-				CreateAskedAt: ts(a.now())})
+				CreateAskedAt: ts(at)})
 	})
 }
 
-// RecordPullRequestComment records the comment GitHub holds as billet's on pr, with the digest of
-// its body, checked at checked and looked at again no sooner than next.
+// RecordPullRequestComment records the comment GitHub holds as billet's on pr, written through
+// target's comments App, with the digest of its body, looked at again no sooner than next.
 func (a *Allocator) RecordPullRequestComment(ctx context.Context, pr PullRequestRef, commentID int64,
-	bodyHash string, checked, next time.Time,
+	bodyHash, target string, next time.Time,
 ) error {
-	if err := pr.valid(); err != nil || commentID <= 0 || bodyHash == "" {
-		return fmt.Errorf("alloc: a comment is recorded on a pull request by its id and its body's digest, not %+v, "+
-			"comment %d", pr, commentID)
+	if err := pr.valid(); err != nil || commentID <= 0 || bodyHash == "" || target == "" {
+		return fmt.Errorf("alloc: a comment is recorded on a pull request by its id, its body's digest and its "+
+			"target, not %+v, comment %d, target %q", pr, commentID, target)
 	}
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		return state.WriteQueries(tx).RecordPullRequestComment(ctx, ledgerdb.RecordPullRequestCommentParams{
 			RepositoryID: pr.RepositoryID, Number: pr.Number, CommentID: commentID, BodyHash: bodyHash,
-			WrittenAt: ts(a.now()), CheckedAt: ts(checked), NextAt: ts(next),
+			WrittenAt: ts(a.now()), Target: target, NextAt: ts(next),
 		})
 	})
 }
 
 // RecordPullRequestBodyRefused records a body GitHub refused for pr by its digest, which is not
-// sent again, and pr checked at checked, in one transaction.
+// sent again, its comment settled until next and no create left to wait on, in one transaction.
 func (a *Allocator) RecordPullRequestBodyRefused(ctx context.Context, pr PullRequestRef, bodyHash string,
-	checked, next time.Time,
+	next time.Time,
 ) error {
 	if err := pr.valid(); err != nil || bodyHash == "" {
 		return fmt.Errorf("alloc: a refused body is recorded on a pull request by its digest, not %+v", pr)
@@ -226,9 +232,14 @@ func (a *Allocator) RecordPullRequestBodyRefused(ctx context.Context, pr PullReq
 		}); err != nil {
 			return err
 		}
+		if err := q.RecordPullRequestCommentNext(ctx, ledgerdb.RecordPullRequestCommentNextParams{
+			RepositoryID: pr.RepositoryID, Number: pr.Number, NextAt: ts(next), Settled: 1,
+		}); err != nil {
+			return err
+		}
 
-		return q.RecordPullRequestCommentChecked(ctx, ledgerdb.RecordPullRequestCommentCheckedParams{
-			RepositoryID: pr.RepositoryID, Number: pr.Number, CheckedAt: ts(checked), NextAt: ts(next),
+		return q.ClearPullRequestCommentCreateAsked(ctx, ledgerdb.ClearPullRequestCommentCreateAskedParams{
+			RepositoryID: pr.RepositoryID, Number: pr.Number,
 		})
 	})
 }

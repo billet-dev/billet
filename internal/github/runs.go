@@ -185,28 +185,59 @@ func runPullRequestsOf(raw json.RawMessage) ([]RunPullRequestRef, bool) {
 		return nil, false
 	}
 
-	var list []struct {
-		Number *int64 `json:"number"`
-		Base   *struct {
-			Repo *struct {
-				ID *int64 `json:"id"`
-			} `json:"repo"`
-		} `json:"base"`
-	}
+	var list []json.RawMessage
 	if err := json.Unmarshal(raw, &list); err != nil || list == nil || len(list) > maxRunPullRequests {
 		return nil, false
 	}
 
 	out := make([]RunPullRequestRef, 0, len(list))
-	for _, pr := range list {
-		if pr.Number == nil || *pr.Number <= 0 || pr.Base == nil || pr.Base.Repo == nil || pr.Base.Repo.ID == nil ||
-			*pr.Base.Repo.ID <= 0 {
+	for _, entry := range list {
+		// EACH FIELD BY ITS EXACT NAME, the object holding no other spelling of it: encoding/json matches a
+		// field without case and keeps the last, so {"number":7,"Number":8} would read as either.
+		pr, ok := exactObject(entry, "number", "base")
+		if !ok {
 			return nil, false
 		}
-		out = append(out, RunPullRequestRef{Number: *pr.Number, BaseRepositoryID: *pr.Base.Repo.ID})
+		base, ok := exactObject(pr["base"], "repo")
+		if !ok {
+			return nil, false
+		}
+		repo, ok := exactObject(base["repo"], "id")
+		if !ok {
+			return nil, false
+		}
+
+		var number, baseID int64
+		if json.Unmarshal(pr["number"], &number) != nil || number <= 0 || json.Unmarshal(repo["id"], &baseID) != nil ||
+			baseID <= 0 {
+			return nil, false
+		}
+		out = append(out, RunPullRequestRef{Number: number, BaseRepositoryID: baseID})
 	}
 
 	return out, true
+}
+
+// exactObject is raw as a JSON object whose every name in want is present exactly once, under that
+// exact spelling, and is no other key's spelling without case; false for anything else.
+func exactObject(raw json.RawMessage, want ...string) (map[string]json.RawMessage, bool) {
+	var obj map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return nil, false
+	}
+
+	for _, name := range want {
+		if _, ok := obj[name]; !ok {
+			return nil, false
+		}
+		for key := range obj {
+			if key != name && strings.EqualFold(key, name) {
+				return nil, false
+			}
+		}
+	}
+
+	return obj, true
 }
 
 // RunIdentity reads whose a run is, asked by its id under a repository's name, and

@@ -105,7 +105,17 @@ var pr7 = alloc.PullRequestRef{RepositoryID: 1428, Number: 7}
 func commentStack(t *testing.T, writer PullRequestCommenter) (*Server, *alloc.Allocator, map[string]Target) {
 	t.Helper()
 
-	p, _, _ := startedInRun600(t)
+	p, runnerA, runnerB := startedInRun600(t)
+	// EACH LEASE RECORDS THE TARGET ITS RUNNER WAS REGISTERED ON, as a registration does before it is minted.
+	for _, lease := range []string{runnerA.LeaseID, runnerB.LeaseID} {
+		l, err := p.a.Lease(t.Context(), lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.a.RecordLeaseGitHubTarget(t.Context(), lease, l.Epoch, "acme"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	reader := &runRecordReader{fakeProvisioner: &fakeProvisioner{}, repository: "acme/api",
 		pulls: alloc.RunPullRequests{Read: true, List: []alloc.RunPullRequest{{Number: 7, BaseRepositoryID: 1428}}}}
 	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: reader}}
@@ -208,10 +218,10 @@ func TestACreateAskedIsWaitedOn(t *testing.T) {
 
 	writer := &fakeCommenter{}
 	s, a, targets := commentStack(t, writer)
-	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7); err != nil {
+	now := time.Now()
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
 
 	s.writeCommentsOnce(t.Context(), targets, now)
 	if creates, _, _, _ := writer.counts(); creates != 0 {
@@ -281,7 +291,7 @@ func TestNoCommentWithoutOneTargetsCommentsApp(t *testing.T) {
 		t.Fatalf("pull request 7's jobs: %v, %v", jobs, err)
 	}
 
-	if _, ok := s.commenterOf(targets, jobs); !ok {
+	if _, name, ok := s.commenterOf(targets, jobs); !ok || name != "acme" {
 		t.Fatal("the pull request's own target's App was not chosen")
 	}
 
@@ -292,17 +302,23 @@ func TestNoCommentWithoutOneTargetsCommentsApp(t *testing.T) {
 	split := append([]alloc.JobSummary(nil), jobs...)
 	split[1].Tier = "elsewhere"
 	other["elsewhere"] = Target{Config: config.GitHubTarget{Name: "beta", Org: "beta"}}
-	if _, ok := s.commenterOf(other, split); ok {
+	// EACH TARGET HOLDS A COMMENTS APP, so only their disagreement refuses.
+	s.comments.ByTarget["beta"] = writer
+	if _, _, ok := s.commenterOf(other, split); ok {
 		t.Error("jobs of two targets chose an App")
 	}
 
 	recorded := append([]alloc.JobSummary(nil), jobs...)
 	recorded[0].GitHubTarget = "beta"
-	if _, ok := s.commenterOf(targets, recorded); ok {
+	if _, _, ok := s.commenterOf(targets, recorded); ok {
 		t.Error("a job whose lease recorded another target chose its tier's App")
 	}
+	recorded[0].GitHubTarget = ""
+	if _, _, ok := s.commenterOf(targets, recorded); ok {
+		t.Error("a job whose lease recorded no target chose its tier's App")
+	}
 	recorded[0].GitHubTarget = "ACME"
-	if _, ok := s.commenterOf(targets, recorded); !ok {
+	if _, _, ok := s.commenterOf(targets, recorded); !ok {
 		t.Error("a job whose lease recorded its target in another case was refused")
 	}
 
@@ -339,5 +355,60 @@ func TestACommentShowsEachWorkflowsNewestAttempt(t *testing.T) {
 	if strings.Join(leases, ",") != "b,c,e" || got[0].Workflow != "ci.yml" || got[0].State != prcomment.Running ||
 		!got[0].Rerun || got[2].Workflow != "ci.yml" {
 		t.Errorf("commentJobs = %+v; want ci.yml's second attempt, lint.yml's newest run and the shared ci.yml", got)
+	}
+}
+
+// A COMMENT WHOSE PULL REQUEST A RUN NO LONGER LISTS IS WRITTEN AGAIN WITH NO JOB, through the App that wrote it,
+// rather than left claiming jobs that are another pull request's now.
+func TestAStaleCommentIsWrittenAgainWithNoJob(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	now := time.Now()
+	s.writeCommentsOnce(t.Context(), targets, now)
+	if creates, _, _, _ := writer.counts(); creates != 1 {
+		t.Fatalf("the first pass made %d creates", creates)
+	}
+
+	// RUN 600 READ AGAIN, listing no pull request.
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 600, 1428, 3456,
+		alloc.RunPullRequests{Read: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.writeCommentsOnce(t.Context(), targets, now.Add(2*time.Minute))
+	creates, edits, _, _ := writer.counts()
+	if creates != 1 || edits != 1 || !strings.Contains(writer.comment.Body, "ran 0 jobs of this pull request") {
+		t.Fatalf("after its run left it: %d creates, %d edits, body %q; want it edited to no job", creates, edits,
+			writer.comment.Body)
+	}
+	if rec, _, err := a.ReadPullRequestComment(t.Context(), pr7); err != nil || rec.Stale {
+		t.Errorf("the comment's record after it was written again: %+v, %v; want no longer stale", rec, err)
+	}
+
+	// SETTLED, IT IS NOT LOOKED AT AGAIN.
+	s.writeCommentsOnce(t.Context(), targets, now.Add(5*time.Minute))
+	if _, _, opened, _ := writer.counts(); opened != 2 {
+		t.Errorf("a settled comment with no job was looked at again (%d sessions)", opened)
+	}
+}
+
+// A COMMENT ANOTHER TARGET'S APP WROTE IS NEVER WRITTEN BY THIS ONE, which would find none of its own and create a
+// second: could-not-tell, left for an hour.
+func TestACommentIsWrittenOnlyByTheAppThatWroteIt(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	if err := a.RecordPullRequestComment(t.Context(), pr7, 900, "earlier", "beta", time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	err := s.writeComment(t.Context(), targets, pr7, time.Now())
+	if !errors.Is(err, ErrCommentNotReached) {
+		t.Errorf("a comment beta's App wrote, for jobs acme's App speaks for: %v; want not reached", err)
+	}
+	if _, _, opened, _ := writer.counts(); opened != 0 {
+		t.Errorf("acme's App was asked of beta's comment (%d sessions)", opened)
 	}
 }
