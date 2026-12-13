@@ -1,0 +1,805 @@
+package docker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestbrowser"
+	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
+)
+
+// DevBrowsers runs an application's browser sessions in local Docker containers, for `billet dev
+// browsers` (#1031) alone: a developer's machine, never a deployment's (config.ProviderDevDocker,
+// refused in any configuration). A browser golden is an image it builds on the daemon from
+// Ubuntu, the developer's accepted Chrome and their billet; a session is a container started
+// fresh from it, whose engine asks no fork's proof (ADR-042), runs Chrome with its sandbox on
+// under Docker's default seccomp profile and the one rule Chrome's namespaces need, and is reached
+// through `docker exec` of `billet guest browser dial`, since a container has no vsock.
+//
+// ITS SESSIONS SIT ON DOCKER'S OWN BRIDGE, which reaches the host and its network as well as the
+// internet: no list of allowed hosts is enforced here, and a session with one is refused, as the
+// plane already refuses to place one on this kind.
+type DevBrowsers struct {
+	log    *slog.Logger
+	docker string
+	owner  string
+	// billet is the static Linux billet a browser image carries, for the daemon's machine.
+	billet func() ([]byte, error)
+	// chrome is the developer's acceptance of the google-chrome component, without which no
+	// image is built (#584).
+	chrome bool
+	// profile is where the seccomp profile a session's container runs under is written, under
+	// the dev directory.
+	profile string
+	// builds is where each golden build's context is written while it builds.
+	builds string
+
+	mu      sync.Mutex
+	pending map[string]*devBuild
+}
+
+// devBuild is a golden build this process started: its image's build, which ends once, and how.
+type devBuild struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+	record string
+}
+
+// The labels a dev browser's containers and images carry. A CONTAINER'S OWNER IS A LABEL OF ITS
+// OWN, never ownerLabel: a job node's sweep destroys whatever carries that one and no lease
+// accounts for, and an image's labels are every container's made from it, so an image carries
+// none that names a container's owner (docker.md).
+const (
+	devOwnerLabel   = "sh.billet.dev-browser.owner"
+	devSessionLabel = "sh.billet.dev-browser.session"
+	devImageLabel   = "sh.billet.dev-browser.image"
+	devBuilderLabel = "sh.billet.dev-browser.builder"
+	devImageRepo    = "billet-dev-browser"
+)
+
+// The bounds of a session's container: the processes a browser and its engine may start, and the
+// shared memory Chrome's renderers use, above Docker's 64 MiB default.
+const (
+	devPidsLimit = 4096
+	devSHM       = 1 << 30
+	// devFingerprintPrefix begins a dev host's fingerprint, its daemon's machine after it: a golden
+	// is restored only on the machine it was built for.
+	devFingerprintPrefix = "dev-docker/"
+	// devMemoryDigest stands for a golden's memory digest, which a fresh container has none of.
+	devMemoryDigest = "fresh-container"
+	// devReadyWithin bounds a session's start waiting for its engine to answer.
+	devReadyWithin = time.Minute
+	// devExecLinger bounds a dial's client ending once its input is closed.
+	devExecLinger = 15 * time.Second
+)
+
+// The capabilities `billet dev browsers`' node assembles from.
+var (
+	_ provider.Provider            = (*DevBrowsers)(nil)
+	_ provider.BrowserHost         = (*DevBrowsers)(nil)
+	_ provider.GoldenStore         = (*DevBrowsers)(nil)
+	_ provider.HostFingerprinter   = (*DevBrowsers)(nil)
+	_ provider.GoldenFingerprinter = (*DevBrowsers)(nil)
+	_ provider.GoldenSharer        = (*DevBrowsers)(nil)
+	_ provider.GoldenFetcher       = (*DevBrowsers)(nil)
+	_ provider.GoldenReclaimer     = (*DevBrowsers)(nil)
+	_ provider.GoldenCapturer      = (*DevBrowsers)(nil)
+	_ provider.GoldenBuildHolder   = (*DevBrowsers)(nil)
+	_ provider.GoldenRemover       = (*DevBrowsers)(nil)
+)
+
+// DevBrowsersOptions are what a dev browser backend is built from.
+type DevBrowsersOptions struct {
+	// Owner names the dev deployment, on every container it starts.
+	Owner string
+	// Dir is the dev directory's own, where the backend writes its seccomp profile and its
+	// builds' contexts.
+	Dir string
+	// Billet answers the static Linux billet a browser image carries.
+	Billet func() ([]byte, error)
+	// ChromeAccepted is the developer's acceptance of the google-chrome component.
+	ChromeAccepted bool
+	// Docker is the CLI to run, "docker" when empty.
+	Docker string
+	Log    *slog.Logger
+}
+
+// NewDevBrowsers builds a dev browser backend, its seccomp profile written under o.Dir.
+func NewDevBrowsers(o DevBrowsersOptions) (*DevBrowsers, error) {
+	if o.Owner == "" || o.Billet == nil || !filepath.IsAbs(o.Dir) {
+		return nil, errors.New("docker: a dev browser backend needs an owner, a billet and an absolute directory")
+	}
+
+	profile, err := devBrowserProfile()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(filepath.Join(o.Dir, "builds"), 0o700); err != nil {
+		return nil, fmt.Errorf("docker: make the dev browser's directory: %w", err)
+	}
+
+	path := filepath.Join(o.Dir, "seccomp-browser.json")
+	if err := os.WriteFile(path, profile, 0o600); err != nil {
+		return nil, fmt.Errorf("docker: write the dev browser's seccomp profile: %w", err)
+	}
+
+	d := &DevBrowsers{log: o.Log, docker: o.Docker, owner: o.Owner, billet: o.Billet, chrome: o.ChromeAccepted,
+		profile: path, builds: filepath.Join(o.Dir, "builds"), pending: map[string]*devBuild{}}
+
+	if d.docker == "" {
+		d.docker = "docker"
+	}
+
+	if d.log == nil {
+		d.log = slog.Default()
+	}
+
+	return d, nil
+}
+
+// Kind reports the backend this is.
+func (d *DevBrowsers) Kind() config.ProviderKind { return config.ProviderDevDocker }
+
+// Accepts takes trusted work alone: a session's container shares the developer's kernel.
+func (d *DevBrowsers) Accepts(trust provider.TrustClass) error {
+	if trust != provider.TrustTrusted {
+		return fmt.Errorf("docker: a dev browser's container shares this machine's kernel, and takes no %s work", trust)
+	}
+
+	return nil
+}
+
+// cli is the backend's docker CLI, as Provider runs it.
+func (d *DevBrowsers) cli() *Provider { return &Provider{log: d.log, docker: d.docker} }
+
+// run invokes the docker CLI and answers its standard output.
+func (d *DevBrowsers) run(ctx context.Context, args ...string) (string, error) {
+	return d.cli().run(ctx, args...)
+}
+
+// imageTag is the tag a builder's image is built under.
+func imageTag(builder string) string { return devImageRepo + ":" + builder }
+
+// Launch starts a browser golden's build, and refuses anything else: this backend runs no job, and
+// its sessions are started by LaunchBrowser. The build runs on after Launch answers, since a
+// node's command is bounded and an image with Chrome takes minutes; GoldenHold says where it is.
+func (d *DevBrowsers) Launch(ctx context.Context, spec provider.Spec) (*provider.Instance, error) {
+	if spec.Workload != provider.WorkloadGoldenBuild {
+		return nil, fmt.Errorf("docker: %s asks to run a %s, and a dev browser backend runs browser sessions and "+
+			"builds their goldens alone", spec.Name, spec.Workload)
+	}
+
+	if spec.Application != nil {
+		return nil, fmt.Errorf("docker: %s asks an application's golden, and a dev browser backend builds a "+
+			"browser's alone", spec.Name)
+	}
+
+	builder, ok := provider.LeaseOf(spec.Name)
+	if !ok {
+		return nil, fmt.Errorf("docker: %q is no instance billet named", spec.Name)
+	}
+
+	if err := d.Accepts(spec.Trust); err != nil {
+		return nil, err
+	}
+
+	if !d.chrome {
+		return nil, ErrChromeNotAccepted
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if _, ok := d.pending[spec.Name]; ok {
+		return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+	}
+
+	arch, err := d.daemonArch(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	billet, err := d.billet()
+	if err != nil {
+		return nil, fmt.Errorf("docker: the billet a browser image carries: %w", err)
+	}
+
+	if err := linuxExecutableFor(billet, arch); err != nil {
+		return nil, err
+	}
+
+	dir, err := os.MkdirTemp(d.builds, builder+"-")
+	if err != nil {
+		return nil, fmt.Errorf("docker: make %s's build context: %w", spec.Name, err)
+	}
+
+	record, err := writeDevContext(dir, billet)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+
+		return nil, err
+	}
+
+	// THE BUILD IS THE BACKEND'S, NOT THE COMMAND'S: it ends on its own, or on Destroy.
+	bctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	b := &devBuild{cancel: cancel, done: make(chan struct{}), record: record}
+	d.pending[spec.Name] = b
+
+	go func() {
+		defer close(b.done)
+		defer func() { _ = os.RemoveAll(dir) }()
+
+		_, b.err = d.run(bctx, "build", "--quiet", "--pull=false", "--tag", imageTag(builder),
+			"--label", devImageLabel+"="+d.owner, "--label", devBuilderLabel+"="+builder, dir)
+		if b.err != nil {
+			d.log.Warn("a dev browser image's build failed", "builder", builder, "error", b.err)
+		}
+	}()
+
+	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
+}
+
+// daemonArch is the machine the daemon runs its containers on.
+func (d *DevBrowsers) daemonArch(ctx context.Context) (config.Arch, error) {
+	out, err := d.run(ctx, "version", "--format", "{{.Server.Arch}}")
+	if err != nil {
+		return "", fmt.Errorf("docker: ask the daemon its machine: %w", err)
+	}
+
+	arch, ok := config.HostArch(strings.TrimSpace(out))
+	if !ok {
+		return "", fmt.Errorf("docker: the daemon runs %q, which no browser image is built for", strings.TrimSpace(out))
+	}
+
+	return arch, nil
+}
+
+// buildState is a golden build as this process knows it.
+type buildState struct {
+	// known says this process started it; ended that its build ended, failed that it failed.
+	known, ended, failed bool
+	// record is its build context's digest.
+	record string
+}
+
+// built answers name's build as this process knows it.
+func (d *DevBrowsers) built(name string) buildState {
+	d.mu.Lock()
+	b, known := d.pending[name]
+	d.mu.Unlock()
+
+	if !known {
+		return buildState{}
+	}
+
+	select {
+	case <-b.done:
+		return buildState{known: true, ended: true, failed: b.err != nil, record: b.record}
+	default:
+		return buildState{known: true, record: b.record}
+	}
+}
+
+// imageID is the id of the image ref names, ok false where the daemon says it holds none; any
+// other failure is could-not-tell.
+func (d *DevBrowsers) imageID(ctx context.Context, ref string) (string, bool, error) {
+	out, err := d.run(ctx, "image", "inspect", "--format", "{{.Id}}", ref)
+
+	switch {
+	case err == nil:
+		return strings.TrimSpace(out), true, nil
+	case imageMissing(err):
+		return "", false, nil
+	default:
+		return "", false, fmt.Errorf("docker: read image %s: %w", ref, err)
+	}
+}
+
+// GoldenHold answers where name's build is: not yet while it builds, held once its image is
+// there, unfit once it failed or its build ended with the process that ran it.
+func (d *DevBrowsers) GoldenHold(ctx context.Context, name string) (provider.GoldenHold, error) {
+	if b := d.built(name); b.known {
+		switch {
+		case !b.ended:
+			return provider.GoldenHold{State: provider.HoldNotYet}, nil
+		case b.failed:
+			return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
+		}
+	}
+
+	builder, ok := provider.LeaseOf(name)
+	if !ok {
+		return provider.GoldenHold{}, fmt.Errorf("docker: %q is no instance billet named", name)
+	}
+
+	_, found, err := d.imageID(ctx, imageTag(builder))
+
+	switch {
+	case err != nil:
+		return provider.GoldenHold{}, err
+	case found:
+		return provider.GoldenHold{State: provider.HoldHeld}, nil
+	default:
+		return provider.GoldenHold{State: provider.HoldUnfit, Reason: guesthold.RefusedBuild}, nil
+	}
+}
+
+// PushBuildToken refuses: a browser golden reads no repository.
+func (d *DevBrowsers) PushBuildToken(context.Context, string, int64, agentauth.RepositoryToken) error {
+	return errors.New("docker: a browser golden's build takes no repository token")
+}
+
+// CaptureApplication refuses: this backend builds a browser's golden alone.
+func (d *DevBrowsers) CaptureApplication(context.Context, string, string, string, provider.GoldenApplication,
+	[]provider.ClearedToken,
+) (provider.SnapshotEvidence, error) {
+	return provider.SnapshotEvidence{}, errors.New("docker: a dev browser backend builds no application's golden")
+}
+
+// Capture is name's golden: its image, by id, named in the evidence every session's container is
+// started from.
+func (d *DevBrowsers) Capture(ctx context.Context, name, _ string, scope string) (provider.SnapshotEvidence, error) {
+	builder, ok := provider.LeaseOf(name)
+	if !ok {
+		return provider.SnapshotEvidence{}, fmt.Errorf("docker: %q is no instance billet named", name)
+	}
+
+	b := d.built(name)
+	if b.known && (!b.ended || b.failed) {
+		return provider.SnapshotEvidence{}, fmt.Errorf("docker: %s's image is not built", name)
+	}
+
+	id, found, err := d.imageID(ctx, imageTag(builder))
+
+	switch {
+	case err != nil:
+		return provider.SnapshotEvidence{}, err
+	case !found:
+		return provider.SnapshotEvidence{}, fmt.Errorf("docker: %s's image is not on the daemon", name)
+	}
+
+	fingerprint, err := d.Fingerprint(ctx, "")
+	if err != nil {
+		return provider.SnapshotEvidence{}, err
+	}
+
+	record := id
+	if b.known {
+		record = b.record
+	}
+
+	state := sha256.Sum256([]byte(id))
+
+	return provider.SnapshotEvidence{
+		Deployment: d.owner, Builder: builder, Scope: scope, Disk: id, Fingerprint: fingerprint,
+		Record: record, State: hex.EncodeToString(state[:]), Memory: devMemoryDigest,
+	}, nil
+}
+
+// RemoveGolden removes nothing: the image is the daemon's, and its reclaim removes it.
+func (d *DevBrowsers) RemoveGolden(context.Context, string, provider.SnapshotEvidence) error {
+	return nil
+}
+
+// Fingerprint is the daemon's machine: a golden built for it is restored on it alone.
+func (d *DevBrowsers) Fingerprint(ctx context.Context, _ string) (string, error) {
+	arch, err := d.daemonArch(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	return devFingerprintPrefix + string(arch), nil
+}
+
+// GoldenFingerprint is the daemon's machine, which every golden of its is built for.
+func (d *DevBrowsers) GoldenFingerprint(ctx context.Context, _ string, _ provider.SnapshotEvidence) (string, error) {
+	return d.Fingerprint(ctx, "")
+}
+
+// StoreID is the daemon's own id: its images are its store.
+func (d *DevBrowsers) StoreID(ctx context.Context) (string, error) {
+	out, err := d.run(ctx, "info", "--format", "{{.ID}}")
+	if err != nil {
+		return "", fmt.Errorf("docker: ask the daemon its id: %w", err)
+	}
+
+	id := strings.TrimSpace(out)
+	if id == "" {
+		return "", errors.New("docker: the daemon answered no id")
+	}
+
+	return "dev-docker:" + id, nil
+}
+
+// ShareGolden shares nothing: a golden is the daemon's image, every session's already, once it is
+// there by its id.
+func (d *DevBrowsers) ShareGolden(ctx context.Context, _ string, want provider.SnapshotEvidence) error {
+	return d.FetchGolden(ctx, "", want)
+}
+
+// FetchGolden proves the golden's image is on the daemon by its id: ErrGoldenAbsent where it is
+// not, which no fetch could change.
+func (d *DevBrowsers) FetchGolden(ctx context.Context, _ string, want provider.SnapshotEvidence) error {
+	_, found, err := d.imageID(ctx, want.Disk)
+
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return fmt.Errorf("docker: %w: image %s", provider.ErrGoldenAbsent, short(want.Disk))
+	}
+
+	return nil
+}
+
+// GoldenDisks lists the goldens this daemon holds of this deployment's: every image its label says
+// it built, by its builder.
+func (d *DevBrowsers) GoldenDisks(ctx context.Context) ([]provider.GoldenDisk, error) {
+	out, err := d.run(ctx, "image", "ls", "--no-trunc", "--filter", "label="+devImageLabel+"="+d.owner,
+		"--format", "{{.Repository}}\t{{.Tag}}")
+	if err != nil {
+		return nil, fmt.Errorf("docker: list the dev browser images: %w", err)
+	}
+
+	var disks []provider.GoldenDisk
+
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+
+		repo, tag, ok := strings.Cut(line, "\t")
+		if !ok || strings.Contains(tag, "\t") {
+			return nil, fmt.Errorf("docker: cannot read %q as an image's repository and tag", line)
+		}
+
+		if repo != devImageRepo {
+			continue
+		}
+
+		disks = append(disks, provider.GoldenDisk{Builder: tag, Deployment: d.owner, Disk: true, Shared: true, Read: true})
+	}
+
+	return disks, nil
+}
+
+// ReclaimGolden removes builder's image, once no build of it runs here and no container of this
+// deployment's runs from it.
+func (d *DevBrowsers) ReclaimGolden(ctx context.Context, builder string) error {
+	name := provider.InstanceName(builder)
+
+	if b := d.built(name); b.known && !b.ended {
+		return fmt.Errorf("%w: %s still builds", provider.ErrGoldenInUse, name)
+	}
+
+	id, found, err := d.imageID(ctx, imageTag(builder))
+
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return nil
+	}
+
+	held, err := d.list(ctx, "ancestor="+id)
+	if err != nil {
+		return err
+	}
+
+	if len(held) > 0 {
+		return fmt.Errorf("%w: %d of this deployment's containers run from %s", provider.ErrGoldenInUse, len(held), name)
+	}
+
+	if _, err := d.run(ctx, "image", "rm", imageTag(builder)); err != nil && !imageMissing(err) {
+		return fmt.Errorf("docker: remove %s's image: %w", name, err)
+	}
+
+	return nil
+}
+
+// Find reports the instance named name: a session's container, or a build this process runs.
+func (d *DevBrowsers) Find(ctx context.Context, name string) (*provider.Instance, bool, error) {
+	found, err := d.list(ctx, "name="+name)
+	if err != nil {
+		return nil, false, err
+	}
+
+	for _, inst := range found {
+		if inst.Name == name {
+			return inst, true, nil
+		}
+	}
+
+	if b := d.built(name); b.known {
+		return &provider.Instance{ID: name, Name: name, Running: !b.ended, Ended: b.ended}, true, nil
+	}
+
+	return nil, false, nil
+}
+
+// List reports every container of this deployment's here, running or not, and every build this
+// process runs; it errors rather than answering short.
+func (d *DevBrowsers) List(ctx context.Context) ([]*provider.Instance, error) {
+	listed, err := d.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	for name, b := range d.pending {
+		select {
+		case <-b.done:
+		default:
+			listed = append(listed, &provider.Instance{ID: name, Name: name, Running: true})
+		}
+	}
+
+	return listed, nil
+}
+
+// list is this deployment's containers, as Provider lists a job's, by the dev owner's label.
+func (d *DevBrowsers) list(ctx context.Context, filters ...string) ([]*provider.Instance, error) {
+	p := d.cli()
+	p.owner = d.owner
+
+	return p.listBy(ctx, devOwnerLabel, filters...)
+}
+
+// Destroy ends instance: a build this process runs, ended and waited for, or a session's container,
+// stopped only once the daemon says it is gone.
+func (d *DevBrowsers) Destroy(ctx context.Context, id string) (provider.Teardown, error) {
+	d.mu.Lock()
+	b, building := d.pending[id]
+	d.mu.Unlock()
+
+	if building {
+		b.cancel()
+
+		select {
+		case <-b.done:
+		case <-ctx.Done():
+			return provider.TeardownRequested, ctx.Err()
+		}
+
+		d.mu.Lock()
+		delete(d.pending, id)
+		d.mu.Unlock()
+
+		return provider.TeardownStopped, nil
+	}
+
+	return d.cli().Destroy(ctx, id)
+}
+
+// BrowserReady is nil once the daemon answers and the seccomp profile is in place.
+func (d *DevBrowsers) BrowserReady(ctx context.Context) error {
+	if _, err := d.run(ctx, "version", "--format", "{{.Server.Version}}"); err != nil {
+		return fmt.Errorf("%w: the docker daemon does not answer: %w", provider.ErrWorkspaceNotReady, err)
+	}
+
+	if _, err := os.Stat(d.profile); err != nil {
+		return fmt.Errorf("%w: the dev browser's seccomp profile: %w", provider.ErrWorkspaceNotReady, err)
+	}
+
+	return nil
+}
+
+// LaunchBrowser starts spec's session in a container of its own from want's image, and answers
+// once its engine answers. Asked again, it answers the container it finds for the session running,
+// and ends and starts afresh one it finds stopped. A session with a list of allowed hosts is
+// refused: nothing here enforces one.
+func (d *DevBrowsers) LaunchBrowser(
+	ctx context.Context, spec provider.Spec, _ string, want provider.SnapshotEvidence,
+) (*provider.Instance, error) {
+	if err := provider.CheckBrowser(spec); err != nil {
+		return nil, err
+	}
+
+	if spec.Egress.IsHosts() {
+		return nil, fmt.Errorf("docker: %s names a list of allowed hosts, which a dev browser's container on "+
+			"Docker's bridge is not held to", spec.Name)
+	}
+
+	if err := d.Accepts(spec.Trust); err != nil {
+		return nil, err
+	}
+
+	if _, ok := provider.LeaseOf(spec.Name); !ok {
+		return nil, fmt.Errorf("docker: %q is no instance billet named", spec.Name)
+	}
+
+	session := spec.Browser.SessionID
+
+	c, found, err := d.container(ctx, spec.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case found && c.session != session:
+		return nil, fmt.Errorf("docker: %w: %s runs another session", provider.ErrNotWorkspace, spec.Name)
+	case found && c.running:
+		return d.ready(ctx, spec.Name, session, c.id)
+	case found:
+		// NEVER ANSWERED, OR ENDED: a fresh container holds nothing of anyone's, so it is ended and
+		// started afresh.
+		if _, err := d.Destroy(ctx, c.id); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, found, err := d.imageID(ctx, want.Disk); err != nil || !found {
+		return nil, errors.Join(err, fmt.Errorf("docker: %w: image %s", provider.ErrGoldenAbsent, short(want.Disk)))
+	}
+
+	args := []string{"run", "--detach", "--init", "--name", spec.Name,
+		"--label", devOwnerLabel + "=" + d.owner, "--label", devSessionLabel + "=" + session,
+		"--security-opt", "seccomp=" + d.profile, "--pids-limit", strconv.Itoa(devPidsLimit),
+		"--shm-size", strconv.FormatInt(devSHM, 10)}
+
+	// ITS CPUS PINNED, NEVER A QUOTA: Chrome reads hardwareConcurrency from the CPUs it may run on,
+	// which --cpus leaves at the host's and --cpuset-cpus does not (2026-12-13), and a context's
+	// pinned identity holds a session to its count.
+	if spec.VCPU > 0 {
+		args = append(args, "--cpuset-cpus", "0-"+strconv.Itoa(spec.VCPU-1))
+	}
+
+	if spec.Memory > 0 {
+		args = append(args, "--memory", strconv.FormatInt(int64(spec.Memory), 10))
+	}
+
+	out, err := d.run(ctx, append(args, want.Disk)...)
+	if err != nil {
+		return nil, fmt.Errorf("docker: start %s: %w", spec.Name, err)
+	}
+
+	return d.ready(ctx, spec.Name, session, strings.TrimSpace(out))
+}
+
+// ready answers name's instance once its engine answers on its control socket, within its bound.
+func (d *DevBrowsers) ready(ctx context.Context, name, session, id string) (*provider.Instance, error) {
+	wait, cancel := context.WithTimeout(ctx, devReadyWithin)
+	defer cancel()
+
+	for {
+		conn, err := d.dial(wait, name, session, guestbrowser.ControlPort)
+		if err == nil {
+			_, err = guestbrowser.Status(wait, conn)
+			_ = conn.Close()
+
+			if err == nil {
+				return &provider.Instance{ID: id, Name: name, Running: true}, nil
+			}
+		}
+
+		retry := time.NewTimer(250 * time.Millisecond)
+
+		select {
+		case <-wait.Done():
+			retry.Stop()
+
+			return nil, fmt.Errorf("docker: %s's engine did not answer within %s: %w", name, devReadyWithin, err)
+		case <-retry.C:
+		}
+	}
+}
+
+// devContainer is a session's container as the daemon describes it.
+type devContainer struct {
+	id      string
+	session string
+	running bool
+}
+
+// container reads name's container, found false where the daemon holds none of this deployment's
+// by that name.
+func (d *DevBrowsers) container(ctx context.Context, name string) (devContainer, bool, error) {
+	out, err := d.run(ctx, "container", "inspect", "--format",
+		"{{.Id}}\t{{index .Config.Labels \""+devOwnerLabel+"\"}}\t{{index .Config.Labels \""+devSessionLabel+
+			"\"}}\t{{.State.Running}}", name)
+
+	switch {
+	case err != nil && isAlreadyGone(err):
+		return devContainer{}, false, nil
+	case err != nil:
+		return devContainer{}, false, fmt.Errorf("docker: read %s: %w", name, err)
+	}
+
+	f := strings.Split(strings.TrimSpace(out), "\t")
+	if len(f) != 4 || f[0] == "" {
+		return devContainer{}, false, fmt.Errorf("docker: cannot read %s's description", name)
+	}
+
+	if f[1] != d.owner {
+		return devContainer{}, false, fmt.Errorf("docker: %w: %s is not this deployment's", provider.ErrNotWorkspace, name)
+	}
+
+	return devContainer{id: f[0], session: f[2], running: f[3] == "true"}, true, nil
+}
+
+// devSockets are the engine's ports as its fresh sockets' names.
+var devSockets = map[int]string{
+	guestbrowser.ControlPort: guestbrowser.FreshControlSocket, guestbrowser.CDPPort: guestbrowser.FreshCDPSocket,
+	guestbrowser.ViewPort: guestbrowser.FreshViewSocket, guestbrowser.InputPort: guestbrowser.FreshInputSocket,
+}
+
+// DialBrowser connects to a port of session's engine in instance's container: only a running
+// container of this deployment's started for session, by the id the daemon names it by now,
+// through `docker exec` of `billet guest browser dial`. What it answers carries the engine's bytes,
+// which nothing here reads.
+func (d *DevBrowsers) DialBrowser(ctx context.Context, instance, session string, port int) (io.ReadWriteCloser, error) {
+	return d.dial(ctx, instance, session, port)
+}
+
+// dial is DialBrowser, answering the connection as the net.Conn it is.
+func (d *DevBrowsers) dial(ctx context.Context, instance, session string, port int) (*execConn, error) {
+	socket, ok := devSockets[port]
+	if !ok {
+		return nil, fmt.Errorf("docker: %s, port %d: %w", instance, port, provider.ErrNoGuestListener)
+	}
+
+	c, found, err := d.container(ctx, instance)
+
+	switch {
+	case err != nil:
+		return nil, err
+	case !found || c.session != session:
+		return nil, fmt.Errorf("docker: %w: %s runs no such browser session", provider.ErrNotWorkspace, instance)
+	case !c.running:
+		return nil, fmt.Errorf("docker: %w: %s", provider.ErrWorkspaceNotRunning, instance)
+	}
+
+	return d.exec(ctx, c.id, socket)
+}
+
+// exec runs a dial of socket in container id, its input and output the connection answered.
+func (d *DevBrowsers) exec(ctx context.Context, id, socket string) (*execConn, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("docker: a dial's input: %w", err)
+	}
+
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_, _ = inR.Close(), inW.Close()
+
+		return nil, fmt.Errorf("docker: a dial's output: %w", err)
+	}
+
+	// #nosec G204 -- the binary is the backend's and every argument is built here: the container
+	// by the id the daemon named it by, the socket one of four names.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), d.docker, "exec", "--interactive", id,
+		devImageBillet, "guest", "browser", "dial", socket)
+	cmd.Stdin, cmd.Stdout = inR, outW
+
+	if err := cmd.Start(); err != nil {
+		_, _, _, _ = inR.Close(), inW.Close(), outR.Close(), outW.Close()
+
+		return nil, fmt.Errorf("docker: dial %s's %s: %w", short(id), socket, err)
+	}
+
+	// THE CHILD'S ENDS ARE ITS OWN NOW: the parent's copies closed, so the child's exit ends the
+	// output and nothing else holds its input open.
+	_, _ = inR.Close(), outW.Close()
+
+	return newExecConn(cmd, inW, outR, d.log), nil
+}
