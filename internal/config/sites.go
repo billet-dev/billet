@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // SiteConfig declares one place compute runs.
@@ -149,7 +151,78 @@ func (c *Config) validateSites() []error {
 		errs = append(errs, siteRefError(where, c.Tiers[i].Site, declared, len(c.Sites) > 0)...)
 	}
 
+	errs = append(errs, c.tierSitesErrors(declared, refused)...)
+
 	return append(errs, c.browserSiteErrors(declared, refused)...)
+}
+
+// tierSitesErrors checks tiers[].sites (#1541): exclusive with site, a list naming none
+// refused rather than read as every site or as none, every entry a declared site and each
+// once, and, as with site, no codebuild beside it, which declares no site and so could
+// never be placed.
+func (c *Config) tierSitesErrors(declared, refused map[string]bool) []error {
+	var errs []error
+
+	for i := range c.Tiers {
+		t := &c.Tiers[i]
+		if t.Sites == nil {
+			continue
+		}
+
+		where := fmt.Sprintf("tiers[%d] (%s): sites", i, t.Label)
+
+		switch {
+		case t.Site != "":
+			errs = append(errs, fmt.Errorf("%s and site both confine this tier; write one: site names one "+
+				"place, sites lists several in the order it fills them", where))
+
+			continue
+		case len(t.Sites) == 0:
+			errs = append(errs, fmt.Errorf("%s names no site; remove it to place this tier at any site, or list "+
+				"the sites in the order it fills them", where))
+
+			continue
+		}
+
+		if slices.Contains(t.AcceptableProviders(), ProviderCodeBuild) {
+			errs = append(errs, fmt.Errorf("%s confines this tier to nodes at those sites, but its providers "+
+				"include codebuild, and a codebuild node cannot declare a site, so codebuild could never be "+
+				"placed for this tier; drop the sites or drop codebuild from providers", where))
+		}
+
+		seen := map[string]bool{}
+
+		for j, site := range t.Sites {
+			at := fmt.Sprintf("%s[%d]", where, j)
+
+			if site == "" {
+				errs = append(errs, fmt.Errorf("%s names no site", at))
+
+				continue
+			}
+
+			if err := checkIdentityPadding(at, site); err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
+
+			if seen[site] {
+				errs = append(errs, fmt.Errorf("%s names %q again; list each site once, in the order this tier "+
+					"fills them", at, site))
+
+				continue
+			}
+
+			seen[site] = true
+
+			if !refused[site] {
+				errs = append(errs, siteRefError(at, site, declared, len(c.Sites) > 0)...)
+			}
+		}
+	}
+
+	return errs
 }
 
 // browserSiteErrors checks server.browsers.sites: every entry a declared site, each once, and
@@ -221,6 +294,46 @@ func siteRefError(where, site string, declared map[string]bool, declaredAny bool
 	case !declared[site]:
 		return []error{fmt.Errorf("%s is %q, which is not a declared site (have %s)",
 			where, site, strings.Join(sortedKeys(declared), ", "))}
+	}
+
+	return nil
+}
+
+// checkTierSitesWritten refuses a tier's sites key written with no list after it (#1541),
+// for the reason checkBrowserSitesWritten gives: yaml.v3 decodes it to the nil slice an
+// absent key decodes to, which places the tier at any site.
+func checkTierSitesWritten(data []byte) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil //nolint:nilerr // the strict decode reports a document that does not parse
+	}
+
+	node := &doc
+	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+		node = node.Content[0]
+	}
+
+	tiers := mappingValue(node, "tiers")
+	if tiers == nil || tiers.Kind != yaml.SequenceNode {
+		return nil
+	}
+
+	for i, tier := range tiers.Content {
+		sites := mappingValue(tier, "sites")
+		if sites == nil {
+			continue
+		}
+
+		if sites.Kind != yaml.SequenceNode {
+			return fmt.Errorf("line %d: tiers[%d].sites must be a list of declared sites; leave the key out to "+
+				"place the tier at any site", sites.Line, i)
+		}
+
+		for j, entry := range sites.Content {
+			if entry.Kind != yaml.ScalarNode || entry.Tag == "!!null" {
+				return fmt.Errorf("line %d: tiers[%d].sites[%d] names no site", entry.Line, i, j)
+			}
+		}
 	}
 
 	return nil

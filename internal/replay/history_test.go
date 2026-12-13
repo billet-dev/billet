@@ -388,6 +388,9 @@ func TestAFleetDocumentBecomesAReplayableFleet(t *testing.T) {
 		Tiers: []jobtrace.Tier{
 			{Label: "billet-8vcpu", VCPU: 8, Memory: 32 * config.GiB},
 			{Label: "billet-macos", VCPU: 6, Memory: 24 * config.GiB, Node: "macos-01"},
+			// A SITE AND A LIST OF SITES ARE REPLAYED CONFINED (#1541), a site as a list of one.
+			{Label: "billet-home", VCPU: 4, Memory: 8 * config.GiB, Site: "home"},
+			{Label: "billet-sited", VCPU: 4, Memory: 8 * config.GiB, Sites: []string{"home", "cloud"}},
 		},
 		MaxVCPU: 192, MaxMemory: 544 * config.GiB, AdmissionOrder: config.AdmissionFill,
 		Placement: config.PlacementSpread,
@@ -395,6 +398,8 @@ func TestAFleetDocumentBecomesAReplayableFleet(t *testing.T) {
 	}
 	doc.Tiers[0].Target = config.DefaultTargetName
 	doc.Tiers[1].Target = config.DefaultTargetName
+	doc.Tiers[2].Target = config.DefaultTargetName
+	doc.Tiers[3].Target = config.DefaultTargetName
 
 	f, dropped, err := FleetFromDocument(doc)
 	if err != nil || len(dropped) != 0 {
@@ -405,7 +410,11 @@ func TestAFleetDocumentBecomesAReplayableFleet(t *testing.T) {
 		Hosts: []Host{{Name: "ubuntu-01", VCPU: 180, Memory: 480 * config.GiB, Site: "home"},
 			{Name: "macos-01", VCPU: 12, Memory: 64 * config.GiB}},
 		Tiers: []TierShape{{Label: "billet-8vcpu", VCPU: 8, Memory: 32 * config.GiB, Target: config.DefaultTargetName},
-			{Label: "billet-macos", VCPU: 6, Memory: 24 * config.GiB, Node: "macos-01", Target: config.DefaultTargetName}},
+			{Label: "billet-macos", VCPU: 6, Memory: 24 * config.GiB, Node: "macos-01", Target: config.DefaultTargetName},
+			{Label: "billet-home", VCPU: 4, Memory: 8 * config.GiB, Target: config.DefaultTargetName,
+				Sites: []string{"home"}},
+			{Label: "billet-sited", VCPU: 4, Memory: 8 * config.GiB, Target: config.DefaultTargetName,
+				Sites: []string{"home", "cloud"}}},
 		MaxVCPU: 192, MaxMemory: 544 * config.GiB, AdmissionOrder: config.AdmissionFill,
 		Placement: config.PlacementSpread,
 		Targets:   []TargetShape{{Name: config.DefaultTargetName, Weight: 2}},
@@ -1049,14 +1058,15 @@ func dropRemoteOnlyTiers(doc *jobtrace.Fleet, trace *Trace) ([]string, int) {
 	remote := map[string]bool{}
 	kept := doc.Tiers[:0:0]
 
-	for _, tier := range doc.Tiers {
+	for i := range doc.Tiers {
+		tier := &doc.Tiers[i]
 		if len(tier.Providers) > 0 && !slices.ContainsFunc(tier.Providers, config.ProviderKind.RunsOnHost) {
 			remote[tier.Label] = true
 
 			continue
 		}
 
-		kept = append(kept, tier)
+		kept = append(kept, *tier)
 	}
 
 	doc.Tiers = kept

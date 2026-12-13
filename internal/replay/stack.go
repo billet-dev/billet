@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -172,6 +173,14 @@ func buildStack(t *testing.T, log *slog.Logger, fleet Fleet, tiers []config.Tier
 		},
 		Release: &config.ReleaseConfig{Automatic: &automatic},
 		Tiers:   tiers,
+	}
+
+	// EVERY SITE A HOST IS AT IS DECLARED, as a config must for its node to register; the
+	// store is never asked, since a simulated guest attaches no cache.
+	for _, h := range fleet.Hosts {
+		if h.Site != "" && !slices.ContainsFunc(cfg.Sites, func(s config.SiteConfig) bool { return s.Name == h.Site }) {
+			cfg.Sites = append(cfg.Sites, config.SiteConfig{Name: h.Site, Store: config.SiteStoreCeph})
+		}
 	}
 
 	// A FLEET THAT DECLARES ITS TARGETS WRITES THEM AS A CONFIG DOES, so their

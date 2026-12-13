@@ -69,6 +69,10 @@ type Tier struct {
 	// Providers are the backends the tier runs on, in the configuration's order of
 	// preference; empty says nothing, and any host will do.
 	Providers []config.ProviderKind `json:"providers,omitempty"`
+	// Site and Sites confine the tier as its own `site` and `sites` do (#1541), the
+	// sites in the order it fills them; both empty place it at any site.
+	Site  string   `json:"site,omitempty"`
+	Sites []string `json:"sites,omitempty"`
 }
 
 // Validate refuses a fleet document that describes no deployment: no hosts,
@@ -114,7 +118,8 @@ func (f *Fleet) Validate() error {
 
 	labels := map[string]bool{}
 
-	for i, t := range f.Tiers {
+	for i := range f.Tiers {
+		t := &f.Tiers[i]
 		if strings.TrimSpace(t.Label) == "" || labels[t.Label] {
 			errs = append(errs, fmt.Errorf("jobtrace: tiers[%d] needs a unique label, got %q", i, t.Label))
 		}
