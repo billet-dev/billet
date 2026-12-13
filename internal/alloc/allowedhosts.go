@@ -253,8 +253,13 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 // (#1031), and a lambda-microvm node does through the deployment's gateway (ADR-057), at which
 // it registers each session with its list before the session answers, the gateway refusing
 // every name the list does not hold. No lambda-microvm node ran a session before it did: the
-// kind was refused in a configuration until then.
+// kind was refused in a configuration until then. A dev-docker node does not yet: its sessions
+// sit on Docker's own bridge (#1031), so a session with a list is never placed there.
 func enforcesHosts(provider config.ProviderKind) bool {
+	if provider == config.ProviderDevDocker {
+		return false
+	}
+
 	return provider.RunsOnHost() || provider == config.ProviderLambdaMicroVM
 }
 
