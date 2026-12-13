@@ -810,7 +810,7 @@ func TestAHolderIsNamedOrEndedAndRecorded(t *testing.T) {
 
 	// ONE THAT COULD NOT END THEM IS REFUSED FOR THEM, and releases what it did.
 	g3 := newBarrierGuest(t)
-	g3.home.holders, g3.home.endErr = many[:1], errors.New("still there")
+	g3.home.holders, g3.home.afterEnd, g3.home.endErr = many[:1], many[:1], errors.New("still there")
 
 	if got := g3.ask(suspendReq(attemptA, true)); got.Why != WhyHolders || len(got.Holders) != 1 ||
 		!strings.HasSuffix(g3.agent.acts(), releaseActs) {
@@ -1937,8 +1937,8 @@ func TestAnOwnersStartIsRefusedWhileTheBarrierHoldsTheGuest(t *testing.T) {
 }
 
 // A SUSPEND REFUSED PARTWAY THROUGH ENDING ITS HOLDERS SAYS WHAT IT ENDED, TO A NODE THAT ASKED (#1685):
-// beside the holders it was refused for, read from its journal before the undo reset it, so the owner is
-// told which of their processes are gone; asked without RequestSaysEnded it says only the refusal, as an
+// the holders listed again are those it was refused for, and those it recorded and are listed no more are
+// those it ended, never one still running; asked without RequestSaysEnded it says only the refusal, as an
 // older reader takes it.
 func TestARefusedSuspendSaysWhatItEndedWhenAsked(t *testing.T) {
 	t.Parallel()
@@ -1950,15 +1950,35 @@ func TestARefusedSuspendSaysWhatItEndedWhenAsked(t *testing.T) {
 		t.Helper()
 
 		g := newBarrierGuest(t)
-		g.home.holders, g.home.endErr = held, errors.New("one would not end")
+		g.home.holders, g.home.afterEnd, g.home.endErr = held, held[1:], errors.New("one would not end")
 
 		return g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true, saysEnded: saysEnded})
 	}
 
 	got := ask(t, true)
-	if got.State != Unsettled || got.Why != WhyHolders || !reflect.DeepEqual(got.Ended, held) ||
-		!reflect.DeepEqual(got.Holders, held) {
-		t.Fatalf("a refused suspend asked what it ended = %+v, want the holders refused for and those ended", got)
+	if got.State != Unsettled || got.Why != WhyHolders || !reflect.DeepEqual(got.Ended, held[:1]) ||
+		!reflect.DeepEqual(got.Holders, held[1:]) {
+		t.Fatalf("a refused suspend asked what it ended = %+v, want the one still there refused for and the "+
+			"other ended", got)
+	}
+
+	// NOTHING ENDED, the end refused before it signalled any: none said ended.
+	g := newBarrierGuest(t)
+	g.home.holders, g.home.afterEnd, g.home.endErr = held, held, errors.New("a kept cgroup's")
+
+	if got := g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true,
+		saysEnded: true}); len(got.Ended) != 0 || !reflect.DeepEqual(got.Holders, held) {
+		t.Errorf("a suspend whose end signalled none said %+v, want every holder refused for and none ended", got)
+	}
+
+	// ENDED WHOLE, THEN REFUSED FOR ANOTHER REASON: those it ended are said beside it.
+	g = newBarrierGuest(t)
+	g.home.holders = held
+	g.agent.syncErr = errors.New("the disk is full")
+
+	if got := g.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true,
+		saysEnded: true}); got.Why != WhySync || !reflect.DeepEqual(got.Ended, held) {
+		t.Errorf("a suspend that ended its holders and then could not sync said %+v, want them said ended", got)
 	}
 
 	if _, err := Encode(got); err != nil {
@@ -1967,6 +1987,19 @@ func TestARefusedSuspendSaysWhatItEndedWhenAsked(t *testing.T) {
 
 	if got := ask(t, false); len(got.Ended) != 0 || got.EndedMore != 0 {
 		t.Errorf("a refused suspend not asked what it ended said %+v", got)
+	}
+
+	// THE SAME REFUSAL ANSWERED AGAIN says what it ended only to a request that asks it.
+	again := newBarrierGuest(t)
+	again.home.holders, again.home.afterEnd, again.home.endErr = held, held[1:], errors.New("one would not end")
+
+	first := again.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true, saysEnded: true})
+
+	replayed := again.ask(barrierRequest{kind: RequestSuspend, attempt: attemptA, endHolders: true})
+	if len(first.Ended) == 0 || len(replayed.Ended) != 0 || replayed.EndedMore != 0 ||
+		!reflect.DeepEqual(replayed.Holders, first.Holders) {
+		t.Errorf("the refusal answered again without the ask said %+v (first %+v), want its holders alone", replayed,
+			first)
 	}
 }
 
@@ -1999,7 +2032,7 @@ func TestEndedHoldersAreReadOnlyBesideAHoldersRefusal(t *testing.T) {
 	}{
 		"beside a holders refusal":   {Report{State: Unsettled, Why: WhyHolders, Ended: one}, true},
 		"beside a suspended answer":  {Report{State: Suspended, Ended: one}, false},
-		"beside another refusal":     {Report{State: Unsettled, Why: WhySync, Ended: one}, false},
+		"beside another refusal":     {Report{State: Unsettled, Why: WhySync, Ended: one}, true},
 		"counted beyond fewer named": {Report{State: Unsettled, Why: WhyHolders, Ended: one, EndedMore: 1}, false},
 		"a count below zero":         {Report{State: Unsettled, Why: WhyHolders, EndedMore: -1}, false},
 		"a holder that is not one":   {Report{State: Unsettled, Why: WhyHolders, Ended: []Holder{{}}}, false},

@@ -466,9 +466,19 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 		}
 
 		// AND WHAT IT ENDED BEFORE IT WAS REFUSED (#1685), carried up as a suspension's ended holders are,
-		// since they may be gone whatever the suspension became.
+		// and recorded as theirs are before anything else is done, since they are gone whatever the
+		// suspension became: an undo this process does not finish leaves them for the next ask.
 		if ended := endedOf(report); req.EndHolders && !ended.Empty() {
 			endedNow = &ended
+			res.Suspend.Ended = &ended
+
+			if err := p.writeResources(j, res); err != nil {
+				return abort(errors.Join(cause, fmt.Errorf("record the holders its guest ended: %w", err)))
+			}
+
+			if err := p.writeGenerationEnded(workspace, req.Generation, ended); err != nil {
+				return abort(errors.Join(cause, fmt.Errorf("keep the holders its guest ended: %w", err)))
+			}
 		}
 
 		// AN AGENT THAT DID NOT END IN TIME IS SAID SO (#1682), from the guest's closed set: the

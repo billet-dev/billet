@@ -281,10 +281,9 @@ type Report struct {
 	// were. Only a suspend's answer names any, and every one is the guest's word.
 	Holders     []Holder `json:"holders,omitempty"`
 	HoldersMore int      `json:"holders_more,omitempty"`
-	// Ended are the holders a suspend refused for holders ended before it was refused, and EndedMore
-	// how many more (#1685): beside a holders refusal alone, and only to a node that asked
-	// (RequestSaysEnded), since a reader older than it refuses the member. Every one is the guest's
-	// word.
+	// Ended are the holders a refused suspend proved it ended before it was refused, and EndedMore
+	// how many more (#1685): beside a refusal alone, and only to a node that asked (RequestSaysEnded),
+	// since a reader older than it refuses the member. Every one is the guest's word.
 	Ended     []Holder `json:"ended,omitempty"`
 	EndedMore int      `json:"ended_more,omitempty"`
 	// Request is an Accepted start's own identity, 32 lower-case hexadecimal digits, which
@@ -361,10 +360,10 @@ func (r Report) Check() error {
 		return fmt.Errorf("%w: holders named in an answer that is not a suspend's", ErrMalformed)
 	}
 
-	// WHAT A REFUSED SUSPEND ENDED, beside its holders refusal alone, bounded as its holders are.
+	// WHAT A REFUSED SUSPEND ENDED, beside a refusal alone, bounded as its holders are.
 	switch ended := len(r.Ended) > 0 || r.EndedMore != 0; {
-	case ended && (r.State != Unsettled || r.Why != WhyHolders):
-		return fmt.Errorf("%w: ended holders named beside anything but a holders refusal", ErrMalformed)
+	case ended && r.State != Unsettled:
+		return fmt.Errorf("%w: ended holders named beside anything but a refusal", ErrMalformed)
 	case r.EndedMore < 0 || r.EndedMore > MaxCount || len(r.Ended) > MaxHolders:
 		return fmt.Errorf("%w: more than %d ended holders named, or a count of them below zero or past %d",
 			ErrMalformed, MaxHolders, MaxCount)
