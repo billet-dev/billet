@@ -3433,6 +3433,10 @@ func (a *Allocator) BeginConversation(ctx context.Context, id, from, conversatio
 			return fmt.Errorf("alloc: workspace %s names its owner by no GitHub id: %w", id, ErrNoConversation)
 		case ws.Conversation != from || ws.Conversation == conversation:
 			return fmt.Errorf("alloc: workspace %s: %w", id, ErrConversationMoved)
+		case ws.Request != "":
+			// NOT WHILE A REMOVAL OR A SUSPEND IS ASKED: its stop is under way, and what its home is left
+			// as is not yet the one it held's to keep.
+			return fmt.Errorf("alloc: workspace %s has a request outstanding: %w", id, ErrConversationMoved)
 		}
 
 		n, err := q.SwitchWorkspaceConversation(ctx, ledgerdb.SwitchWorkspaceConversationParams{

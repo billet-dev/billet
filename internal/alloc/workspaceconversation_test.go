@@ -303,6 +303,21 @@ func TestAnOwnersNewConversationKeepsTheOneHeldResumable(t *testing.T) {
 
 	setState(t, a, holder.ID, workspace.StateRunning)
 
+	// NOT WHILE A REMOVAL IS ASKED: its stop is under way, its home's placeholder written before it.
+	other, _ := runningWorkspace(t, a, g, "being-removed")
+	if err := a.RequestWorkspace(ctx, other.ID, workspace.RequestDestroy, "octocat"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SetHomeUnsettled(ctx, other.ID, "pending"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.BeginConversation(ctx, other.ID, other.Conversation, begun, other.CurrentCompute); !errors.Is(err,
+		ErrConversationMoved) {
+		t.Errorf("a new conversation of a workspace being removed answered %v, want ErrConversationMoved", err)
+	}
+
 	if err := a.BeginConversation(ctx, holder.ID, held, begun, holder.CurrentCompute); err != nil {
 		t.Fatalf("BeginConversation: %v", err)
 	}

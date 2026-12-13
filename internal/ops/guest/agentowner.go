@@ -523,8 +523,17 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 		// did records nothing, as its control plane keeps nothing. ONE THAT FAILS IS SAID AND THE START
 		// GOES ON: its ticket names the conversation, which the unit's start records again as it takes
 		// the ticket up.
-		if err := o.recordConversation(ask.Conversation); err != nil {
-			o.say(fmt.Sprintf("the owner's new conversation was not recorded before its start: %v", err))
+		recordErr := o.recordConversation(ask.Conversation)
+		if recordErr != nil {
+			o.say(fmt.Sprintf("the owner's new conversation was not recorded before its start: %v", recordErr))
+
+			// ASKED ONCE MORE ONCE ITS START IS OVER, whatever became of it: a unit's start that ended
+			// before it took the ticket up recorded nothing either.
+			defer func() {
+				if err := o.recordConversation(ask.Conversation); err != nil {
+					o.say(fmt.Sprintf("the owner's new conversation was not recorded after its start: %v", err))
+				}
+			}()
 		}
 
 		// A SESSION ENDED ONLY WHERE ONE WAS UP: one already down has no end to wait for.
