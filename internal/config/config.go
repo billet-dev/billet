@@ -505,6 +505,7 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.validateServer()...)
 	errs = append(errs, c.validateTargets()...)
 	errs = append(errs, c.validateTargetKeyPaths()...)
+	errs = append(errs, c.validatePullRequestComments()...)
 	errs = append(errs, c.validateTierTargets()...)
 	if c.Server != nil {
 		errs = append(errs, TargetShareErrors(c.TargetShares(), c.Tiers,

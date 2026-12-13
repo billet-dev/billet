@@ -688,6 +688,7 @@ func (g *GitHubConfig) validate(where string) []error {
 	// another target's; one shared with this block is refused where every target's
 	// runner App is known (validateWorkspacesAppKeyPaths).
 	errs = append(errs, validateWorkspacesApp(where, g.WorkspacesApp, g.AppID)...)
+	errs = append(errs, validateCommentsApp(where, g.CommentsApp, g.AppID, g.WorkspacesApp)...)
 
 	// A TARGET SHARING ANOTHER'S APP WRITES NO IDENTITY: its holder's is checked
 	// where it is written, and validateAppSharing refuses a second spelling here.
@@ -725,7 +726,7 @@ func (c *Config) validateTargetKeyPaths() []error {
 			}
 		}
 
-		return c.validateWorkspacesAppKeyPaths(keyPaths)
+		return c.validateSecondAppKeyPaths(keyPaths)
 	}
 
 	// A BROKER HOLDS THE KEYS, so a path beside it is a key this host was told it
@@ -739,7 +740,7 @@ func (c *Config) validateTargetKeyPaths() []error {
 			}
 		}
 
-		return append(errs, c.validateWorkspacesAppKeyPaths(map[string]string{})...)
+		return append(errs, c.validateSecondAppKeyPaths(map[string]string{})...)
 	}
 
 	// ONE KEY FILE PER APP. Two targets naming one path would load one App's key
@@ -794,7 +795,7 @@ func (c *Config) validateTargetKeyPaths() []error {
 		runnerKeys[path] = t.Where()
 	}
 
-	return append(errs, c.validateWorkspacesAppKeyPaths(runnerKeys)...)
+	return append(errs, c.validateSecondAppKeyPaths(runnerKeys)...)
 }
 
 // validateTierTargets checks that every tier names a target the config

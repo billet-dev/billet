@@ -57,4 +57,7 @@ type GitHubConfig struct {
 	// sharing another's runner App through `app` still names its own, since the two
 	// are separate credentials.
 	WorkspacesApp *WorkspacesAppConfig `yaml:"workspaces_app,omitempty"`
+	// CommentsApp is the third App, which writes a comment on a pull request saying how its own jobs ran
+	// (#519); nil when the target writes none. Its own credential, as WorkspacesApp is.
+	CommentsApp *CommentsAppConfig `yaml:"comments_app,omitempty"`
 }

@@ -574,8 +574,11 @@ func (b *browser) validateManifest(raw, base string) {
 	// organization_self_hosted_runners permission to ask for, and an
 	// organization must not be asked for administration.
 	expected := ManifestPermissions(b.fake.target.Scope(), ActionsNone, b.fake.pullRequests)
-	if b.fake.role == RoleWorkspaces {
+	switch b.fake.role {
+	case RoleWorkspaces:
 		expected = workspacesPermissionSet()
+	case RoleComments:
+		expected = commentsPermissionSet()
 	}
 
 	if len(perms) != len(expected) {
