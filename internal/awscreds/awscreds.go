@@ -740,7 +740,6 @@ func isRoleName(s string) bool {
 	return true
 }
 
-// imdsToken performs the PUT that IMDSv2 requires before it will answer anything.
 // InstancePublicIPv4 is this instance's public IPv4 address, its Elastic IP where one is
 // associated, as its metadata service answers over IMDSv2; found is false for an instance IMDS
 // says has none (a 404), and an error is could-not-tell (not on EC2, IMDS closed, an answer that
@@ -775,6 +774,7 @@ func InstancePublicIPv4(ctx context.Context, endpoint string) (netip.Addr, bool,
 	return addr, true, nil
 }
 
+// imdsToken performs the PUT that IMDSv2 requires before it will answer anything.
 func imdsToken(ctx context.Context, client *http.Client, endpoint string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+"/latest/api/token", http.NoBody)
 	if err != nil {

@@ -446,7 +446,7 @@ func gatewayRefusalTargets(own, public []netip.Addr) browsergateway.RefusalTarge
 			{What: "loopback over IPv6", Addr: netip.MustParseAddrPort("[::1]:22")},
 		},
 		// THE STATE THE UNIT MAKES INACCESSIBLE (deploy/billet-gateway.service), each proved unread.
-		Paths: []string{"/var/lib/billet", "/etc/billet", "/run/billet"},
+		Paths: []string{"/var/lib/billet", "/etc/billet", "/run/billet", "/srv/jailer"},
 	}
 
 	for i, a := range own {

@@ -127,3 +127,38 @@ func TestTheGatewayProvesItsRefusalsOnItsControlChannel(t *testing.T) {
 		t.Errorf("an answer with a verdict outside the set: %v, want it refused", err)
 	}
 }
+
+// A REFUSALS REQUEST'S ADDRESSES ARE TAKEN EXACTLY: a zone, or a form that is not an address's own,
+// is refused before anything is dialled; a canonical address is taken.
+func TestARefusalsRequestsAddressesAreTakenExactly(t *testing.T) {
+	t.Parallel()
+
+	var proved int
+
+	s := &ControlServer{Refusals: func(context.Context, []netip.Addr) []Refusal {
+		proved++
+
+		return []Refusal{{What: "loopback", Verdict: RefusalNoAnswer}}
+	}}
+
+	for _, tc := range []struct {
+		addr  string
+		taken bool
+	}{
+		{"203.0.113.7", true},
+		{"2001:db8::7", true},
+		{"fe80::1%eth0", false},
+		{"203.000.113.7", false},
+		{"2001:DB8::7", false},
+		{"not an addr", false},
+	} {
+		ans := s.refusals(t.Context(), controlRequest{Op: opRefusals, Addresses: []string{tc.addr}})
+		if got := ans.Error == ""; got != tc.taken {
+			t.Errorf("%q: %+v, want taken %v", tc.addr, ans, tc.taken)
+		}
+	}
+
+	if proved != 2 {
+		t.Errorf("the proof was made %d times, want only for the two taken", proved)
+	}
+}

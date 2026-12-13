@@ -38,8 +38,14 @@ func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, ma
 	say("billet", proof.Billet, b.Build.Billet+" is linux/amd64, the billet every golden's image runs")
 	say("gateway", proof.Gateway, fmt.Sprintf("answers on %s as %s, identity %s", b.Gateway.ControlSocket,
 		b.Gateway.Account, hex.EncodeToString(proof.Identity[:])))
-	say("refusals", proof.RefusalsErr, fmt.Sprintf("%d held from inside the gateway's unit: the instance "+
-		"metadata service, loopback, this host's own and public addresses, and billet's state", len(proof.Refusals)))
+	held := fmt.Sprintf("%d held from inside the gateway's unit (the instance metadata service, loopback, this "+
+		"host's own and public addresses, billet's state): %d by the unit, this host reaching them, and %d that "+
+		"nothing on this host reaches", len(proof.Refusals), proof.ByUnit, proof.Unreached)
+	if proof.PublicUnread {
+		held += "; this host's public address not read during maintenance"
+	}
+
+	say("refusals", proof.RefusalsErr, held)
 
 	if !proof.Asked {
 		fmt.Fprintf(env.Stdout, "microvm  (the connector's and the image builder's AWS checks skipped during maintenance)\n")

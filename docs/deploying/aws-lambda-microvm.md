@@ -80,7 +80,7 @@ node:
 
 `gateway.address` is the gateway's own IP literal and port, which a session's forwarder dials; the node and the gateway share a host, since a node reaches the gateway's control socket on its own host only. `build.billet` is the `linux/amd64` billet of the same release, which the package does not install: fetch it from the release and put it where this names, whatever the node's own machine is (a `t4g` is arm64), since the image is x86_64. Every key is in [the configuration reference](../reference/configuration.md).
 
-`billet check` on the node's host then proves what a session and a golden need, each on a `microvm` line: the `linux/amd64` billet, the gateway's answer on its control socket and its own refusals (the metadata service, loopback, this host's addresses, billet's state, each proved unreached from inside its unit, so a missing drop-in fails the check), the connector by the provider's own proof, and the image builder assumed, nothing created. It fails while any of them is not, since such a node serves no session.
+`billet check` on the node's host then proves what a session and a golden need, each on a `microvm` line: the `linux/amd64` billet, the gateway's answer on its control socket and its own refusals (the metadata service, loopback, this host's addresses, billet's state, each proved unreached from inside its unit, and counted by whether the unit is what holds it), the connector by the provider's own proof, and the image builder assumed, nothing created. It fails while any of them is not, since such a node serves no session.
 
 ## 5. A golden, then a session
 

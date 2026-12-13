@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -48,8 +49,9 @@ func proveRefusalsHelper(targets string) int {
 // THE UNIT'S OWN DENIALS ARE WHAT THE PROOF READS AS HELD: as root, a process started by systemd as
 // an account of its own with no capabilities, as the gateway runs, in a unit denying an address
 // (IPAddressDeny) and making a path inaccessible (InaccessiblePaths), as the gateway's own unit does,
-// reads the address unanswered and the path refused, where the same process started outside it
-// reaches both. What the proof reads is the kernel's under systemd, never a constructed error.
+// reads the address unanswered and the path refused, where the same process as the same account in
+// a unit without them reaches both, so the unit alone tells them apart. What the proof reads is the
+// kernel's under systemd, never a constructed error.
 func TestAUnitsOwnDenialsAreWhatTheProofReadsAsRefused(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which starts a transient unit")
@@ -77,7 +79,38 @@ func TestAUnitsOwnDenialsAreWhatTheProofReadsAsRefused(t *testing.T) {
 		}
 	}()
 
-	dir := t.TempDir()
+	// A DIRECTORY NOBODY MAY READ BUT FOR THE UNIT, under one nobody may search, and a copy of this
+	// binary nobody may run: the runner's own temporary directory may sit under a home it cannot.
+	shared, err := os.MkdirTemp("", "gwr") //nolint:usetesting // root's own, which nobody may search
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(shared) })
+
+	if shared, err = filepath.EvalSymlinks(shared); err != nil || os.Chmod(shared, 0o755) != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(shared, "state")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(shared, "prover")
+	if err := forkSafeWriteFile(bin, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	targets, err := json.Marshal(refusalHelperTargets{Dial: l.Addr().String(), Path: dir})
 	if err != nil {
@@ -90,17 +123,15 @@ func TestAUnitsOwnDenialsAreWhatTheProofReadsAsRefused(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 
-		var cmd *exec.Cmd
-
+		// THE SAME ACCOUNT EITHER WAY, so the unit's properties are all that differs.
+		args := []string{"--quiet", "--wait", "--pipe", "--collect", "--property=User=nobody",
+			"--property=CapabilityBoundingSet="}
 		if inUnit {
-			cmd = exec.CommandContext(ctx, "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
-				"--property=User=nobody", "--property=CapabilityBoundingSet=",
-				"--property=IPAddressDeny=127.0.0.1/32", "--property=InaccessiblePaths="+dir,
-				"--setenv="+refusalHelperEnv+"="+string(targets), os.Args[0])
-		} else {
-			cmd = exec.CommandContext(ctx, os.Args[0])
-			cmd.Env = append(os.Environ(), refusalHelperEnv+"="+string(targets))
+			args = append(args, "--property=IPAddressDeny=127.0.0.1/32", "--property=InaccessiblePaths="+dir)
 		}
+
+		args = append(args, "--setenv="+refusalHelperEnv+"="+string(targets), bin)
+		cmd := exec.CommandContext(ctx, "systemd-run", args...)
 
 		out, err := cmd.Output()
 		if err != nil {
@@ -125,7 +156,7 @@ func TestAUnitsOwnDenialsAreWhatTheProofReadsAsRefused(t *testing.T) {
 	}
 
 	if got := verdicts(run(t, false)); !slices.Equal(got, []string{RefusalOpen, RefusalOpen}) {
-		t.Errorf("outside a unit: %v, want both open", got)
+		t.Errorf("in a unit without them: %v, want both open", got)
 	}
 
 	if got := verdicts(run(t, true)); !slices.Equal(got, []string{RefusalNoAnswer, RefusalRefused}) {

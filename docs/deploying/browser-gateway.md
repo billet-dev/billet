@@ -46,7 +46,7 @@ sudo systemctl edit billet-gateway.service
 IPAddressDeny=10.0.1.5/32 203.0.113.7/32
 ```
 
-The packaged test does not apply this drop-in: these addresses are each host's own. `billet check` on the node's host proves it is in force: the gateway dials, from inside its own unit, the instance metadata service, loopback, every address of this host's own and its public address, and reads billet's state directories, and the check fails while any of them answers. Each is counted, never named, since a host's own address is named nowhere off it.
+The packaged test does not apply this drop-in: these addresses are each host's own. `billet check` on the node's host proves it is in force: the gateway dials, from inside its own unit, the instance metadata service, loopback, every address of this host's own and its public address, and reads billet's state directories, and the check fails while any of them answers. The check dials the same targets itself, from outside the unit, and counts which the unit holds (this host reaches them) and which nothing on this host reaches at all (an Elastic IP its own security group drops, say), which the gateway cannot reach either. Each is counted, never named, since a host's own address is named nowhere off it. The drop-in names every address on the host's interfaces, an IPv6 address among them, since the check dials each.
 
 Put the Elastic IP in `gateway.yaml`'s `deny` as well. Then start it:
 

@@ -31,9 +31,16 @@ type LambdaMicroVMProof struct {
 	// Refusals is what the gateway proved it cannot reach from inside its own unit (ADR-057): the
 	// metadata service, loopback, this host's own and public addresses, billet's state; and
 	// RefusalsErr whether every one is held, anything open or could-not-tell failing it, as does a
-	// gateway that cannot be asked or a public address that cannot be read.
-	Refusals    []browsergateway.Refusal
-	RefusalsErr error
+	// gateway that cannot be asked or a public address that cannot be read. ByUnit counts the held
+	// ones this host reaches from outside the unit, so the unit is what holds them, and Unreached
+	// those nothing on this host reaches at all (an Elastic IP its own group drops, an IPv6 address
+	// with no route), held, though not by the unit. PublicUnread says this host's public address was
+	// not read, during maintenance, so is not among them.
+	Refusals     []browsergateway.Refusal
+	RefusalsErr  error
+	ByUnit       int
+	Unreached    int
+	PublicUnread bool
 	// Connector is the provider's own proof of the deployment's egress connector, and Version the
 	// version it proved.
 	Connector error
@@ -84,7 +91,7 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 			break
 		}
 
-		proof.Refusals, proof.RefusalsErr = proveGatewayRefusals(ctx, control, askAWS)
+		proveGatewayRefusals(ctx, control, askAWS, &proof)
 	}
 
 	if proof.Gateway != nil {
@@ -121,43 +128,67 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 
 // proveGatewayRefusals asks the gateway to prove, from inside its own unit, what it cannot reach,
 // this host's public address among it, which the gateway cannot see on its own interfaces and the
-// node reads from the instance's metadata service, and judges every answer held. A public address
+// check reads from the instance's metadata service, and judges every answer held. A public address
 // that cannot be read is could-not-tell, never none to prove; one the metadata service says there
-// is none of is none.
-func proveGatewayRefusals(ctx context.Context, control *browsergateway.Control, readPublic bool) (
-	[]browsergateway.Refusal, error,
+// is none of is none, and one not read during maintenance is said unread. The same targets are
+// dialled from here, outside the unit, as the control: a target the gateway does not reach but
+// this host does is held by the unit, and one nothing here reaches is held though not by it.
+func proveGatewayRefusals(ctx context.Context, control *browsergateway.Control, readPublic bool,
+	proof *LambdaMicroVMProof,
 ) {
 	var (
 		public    []netip.Addr
 		publicErr error
 	)
 
-	if !readPublic {
-		publicErr = errors.New("this host's public address was not read during maintenance")
-	} else if addr, found, err := awscreds.InstancePublicIPv4(ctx, ""); err != nil {
-		publicErr = fmt.Errorf("could not tell this host's public address: %w", err)
-	} else if found {
-		public = []netip.Addr{addr}
+	switch {
+	case !readPublic:
+		proof.PublicUnread = true
+	default:
+		if addr, found, err := awscreds.InstancePublicIPv4(ctx, ""); err != nil {
+			publicErr = fmt.Errorf("could not tell this host's public address: %w", err)
+		} else if found {
+			public = []netip.Addr{addr}
+		}
 	}
 
 	refusals, err := control.Refusals(ctx, public)
 	if err != nil {
-		return nil, errors.Join(publicErr, fmt.Errorf("the gateway did not prove its refusals: %w", err))
+		// AN OLDER GATEWAY, not yet restarted on this billet, refuses an operation it does not know.
+		proof.RefusalsErr = errors.Join(publicErr, fmt.Errorf("the gateway did not prove its refusals (one "+
+			"older than this billet refuses to): %w", err))
+
+		return
+	}
+
+	proof.Refusals = refusals
+
+	// THE CONTROL, FROM OUTSIDE THE UNIT, of the same targets the gateway made.
+	here := map[string]string{}
+	for _, r := range browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(hostAddresses(), public), 2*time.Second) {
+		here[r.What] = r.Verdict
 	}
 
 	var open []string
 
 	for _, r := range refusals {
-		if !r.Held() {
+		switch {
+		case !r.Held():
 			open = append(open, r.What+" "+r.Verdict)
+		case here[r.What] == browsergateway.RefusalOpen:
+			proof.ByUnit++
+		default:
+			proof.Unreached++
 		}
 	}
 
 	if len(open) > 0 {
-		return refusals, errors.Join(publicErr, fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", ")))
+		proof.RefusalsErr = errors.Join(publicErr, fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", ")))
+
+		return
 	}
 
-	return refusals, publicErr
+	proof.RefusalsErr = publicErr
 }
 
 // proveAMD64Billet proves the billet at path is a linux/amd64 executable: an image is x86_64
