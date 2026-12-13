@@ -339,8 +339,8 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	// CHROME HELD TO THE LIST ITS NETWORK HOLDS IT TO (#1031), the same hosts compiled: nil for a
 	// session with none.
-	started, err := r.startEngine(ctx, host, cmd.Compute, name, cmd.Browser.Session, id, cmd.Browser.Learn,
-		spec.Egress.Hosts(), pack, profileSize(cmd.Browser.Profile))
+	started, recorded, err := r.startEngine(ctx, host, cmd.Compute, name, cmd.Browser.Session, id, cmd.Browser.Learn,
+		spec.Egress.Hosts(), cmd.Browser.RecordHosts, pack, profileSize(cmd.Browser.Profile))
 	if err != nil {
 		// AN ENGINE THAT WILL NEVER START IS ENDED WITH ITS FORK, which holds nothing of
 		// anyone's: the session fails rather than being asked again for ever. Anything
@@ -366,6 +366,10 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	answer := nodeapi.BrowserStarted{
 		Launch: started.Launch, Product: started.Product, Identity: string(identity),
 		RestoreMillis: restored.Sub(began).Milliseconds(), StartMillis: time.Since(restored).Milliseconds(),
+	}
+
+	if cmd.Browser.RecordHosts && !recorded {
+		answer.HostsUnrecorded = nodeapi.HostsUnrecordedEngineTooOld
 	}
 
 	r.browsers.put(cmd.Compute, browserStart{asked: asked, launch: started.Launch, answer: answer})
@@ -462,7 +466,24 @@ func (r *Runner) endBrowserFork(ctx context.Context, name string, out *nodeapi.W
 // profile loses nothing by. One this process answered is answered again before this
 // (answeredAgain), never ended.
 func (r *Runner) startEngine(ctx context.Context, host provider.BrowserHost, compute, name, session string,
-	id guestbrowser.Identity, learn bool, hosts []string, pack *os.File, size int64,
+	id guestbrowser.Identity, learn bool, hosts []string, record bool, pack *os.File, size int64,
+) (guestbrowser.Started, bool, error) {
+	started, err := r.startEngineOnce(ctx, host, compute, name, session, id, learn, hosts, record, pack, size)
+
+	// AN ENGINE TOO OLD TO RECORD (#1587) is started again without: a recording never fails a
+	// session, and the start's answer says it records nothing.
+	if record && errors.Is(err, guestbrowser.ErrEngineTooOld) {
+		started, err = r.startEngineOnce(ctx, host, compute, name, session, id, learn, hosts, false, pack, size)
+
+		return started, false, err
+	}
+
+	return started, record && err == nil, err
+}
+
+// startEngineOnce is one start of session's engine, recording its hostnames with record.
+func (r *Runner) startEngineOnce(ctx context.Context, host provider.BrowserHost, compute, name, session string,
+	id guestbrowser.Identity, learn bool, hosts []string, record bool, pack *os.File, size int64,
 ) (guestbrowser.Started, error) {
 	report, err := engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.Report, error) {
 		return guestbrowser.Status(ctx, conn)
