@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -88,7 +89,7 @@ func TestARunNowIsAdmittedByTheMinute(t *testing.T) {
 	} {
 		err := AdmitRunNow(c.asked, now)
 
-		exceeded, refused := err.(*Exceeded)
+		exceeded, refused := errors.AsType[*Exceeded](err)
 		switch {
 		case c.retry == 0 && err != nil:
 			t.Errorf("%s: %v, want admitted", name, err)
