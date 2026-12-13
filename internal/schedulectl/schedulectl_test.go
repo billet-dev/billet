@@ -3,7 +3,6 @@ package schedulectl
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1780,9 +1779,9 @@ func TestAnAttemptsOwnFinishedOutranksALatch(t *testing.T) {
 	}
 }
 
-// fenced is the controller's requests, each recording the compute it was fenced on and answering
-// alloc.ErrWorkspaceMoved, as the allocator does, where the test says the workspace moved between
-// the controller's read and its request.
+// fenced is the controller's requests, each recording the compute it was fenced on, and, where the
+// test says the workspace moved between the controller's read and its request, asking the real
+// request fenced on a compute it does not run on, as one it moved away from is.
 type fenced struct {
 	*workspacectl.Requests
 
@@ -1793,7 +1792,7 @@ type fenced struct {
 func (f *fenced) RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error {
 	f.on = append(f.on, compute)
 	if f.removalMoved {
-		return fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, alloc.ErrWorkspaceMoved)
+		compute = "moved-from-" + compute
 	}
 
 	return f.Requests.RemoveOn(ctx, id, compute, by, guarded)
@@ -1802,7 +1801,7 @@ func (f *fenced) RemoveOn(ctx context.Context, id, compute, by string, guarded b
 func (f *fenced) SuspendOn(ctx context.Context, id, compute, by string) error {
 	f.on = append(f.on, compute)
 	if f.suspendMoved {
-		return fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, alloc.ErrWorkspaceMoved)
+		compute = "moved-from-" + compute
 	}
 
 	return f.Requests.SuspendOn(ctx, id, compute, by)
@@ -1867,6 +1866,16 @@ func TestARunsRemovalAndSuspendAreFencedOnItsCompute(t *testing.T) {
 
 			if len(f.on) == 0 {
 				t.Fatal("the controller asked nothing fenced")
+			}
+
+			// NEITHER ASKED AGAIN, its refusal recorded.
+			asked := len(f.on)
+			h.clock.set(slot.Add(70 * time.Minute))
+			h.pass(t)
+			h.pass(t)
+
+			if len(f.on) != asked {
+				t.Errorf("the refused request was asked again: %v", f.on)
 			}
 
 			for _, compute := range f.on {

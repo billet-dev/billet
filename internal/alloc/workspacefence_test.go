@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -37,6 +38,37 @@ func TestARequestFencedOnAComputeIsTakenOnlyOnIt(t *testing.T) {
 		t.Fatalf("a removal fenced on its compute recorded %+v", got)
 	}
 
+	// SUSPENDED, holding no compute: no longer on the one a request names.
+	suspended, sc := runningWorkspace(t, a, g, "suspended")
+	suspendFor(t, a, suspended.ID, sc)
+
+	if err := a.RequestRemovalOn(ctx, suspended.ID, sc.ID, "schedule:nightly", false); !errors.Is(err,
+		ErrWorkspaceMoved) {
+		t.Errorf("a removal fenced on the compute a suspended workspace left answered %v, want ErrWorkspaceMoved", err)
+	}
+
+	// FAILED FOR GOOD: refused as a workspace that takes no request, as it always was, never as one
+	// that moved, so its asker reads it as it is.
+	failed, fc := runningWorkspace(t, a, g, "failed")
+	if err := a.MarkComputeGone(ctx, fc.ID, fc.Epoch, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspaces SET state = 'failed', current_compute = '' WHERE id = $1`,
+			failed.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RequestRemovalOn(ctx, failed.ID, fc.ID, "schedule:nightly", true); !errors.Is(err,
+		ErrWorkspaceRefused) || errors.Is(err, ErrWorkspaceMoved) {
+		t.Errorf("a removal fenced on the compute of a failed workspace answered %v, want its refusal as one that "+
+			"takes none", err)
+	}
+
 	// NO COMPUTE NAMED fences nothing.
 	unfenced, _ := runningWorkspace(t, a, g, "unfenced")
 	if err := a.RequestRemovalOn(ctx, unfenced.ID, "", "schedule:nightly", true); err != nil {
@@ -46,41 +78,36 @@ func TestARequestFencedOnAComputeIsTakenOnlyOnIt(t *testing.T) {
 	// SUSPENDED AND RESUMED BY ITS OWNER since its asker read it: its current compute is another, and
 	// neither request is taken, nor anything recorded.
 	moved, old := runningWorkspace(t, a, g, "moved")
-	if err := a.RequestWorkspace(ctx, moved.ID, workspace.RequestSuspend, "octocat"); err != nil {
-		t.Fatalf("RequestWorkspace: %v", err)
-	}
-
-	gen, err := a.BeginSuspend(ctx, moved.ID, wsOf(t, a, moved.ID).Epoch)
-	if err != nil {
-		t.Fatalf("BeginSuspend: %v", err)
-	}
-
-	if err := a.CompleteGeneration(ctx, gen.ID, workspace.GenerationEvidence{
-		Workspace: moved.ID, Generation: gen.ID, Source: old.ID, Fingerprint: wsFingerprint, Record: "r",
-		State: "s", Memory: "m", SystemSnap: "sys@g", VolumeSnap: "vol@g",
-	}); err != nil {
-		t.Fatalf("CompleteGeneration: %v", err)
-	}
-
-	if err := a.MarkComputeGone(ctx, old.ID, old.Epoch, workspace.ProofTeardownStopped, ""); err != nil {
-		t.Fatalf("MarkComputeGone: %v", err)
-	}
+	suspendFor(t, a, moved.ID, old)
 
 	if err := a.RequestWorkspace(ctx, moved.ID, workspace.RequestResume, "octocat"); err != nil {
 		t.Fatalf("RequestWorkspace: %v", err)
 	}
 
-	if _, _, err := a.BeginResume(ctx, moved.ID, wsOf(t, a, moved.ID).Epoch); err != nil {
+	resumed, _, err := a.BeginResume(ctx, moved.ID, wsOf(t, a, moved.ID).Epoch)
+	if err != nil {
 		t.Fatalf("BeginResume: %v", err)
 	}
 
+	launchedAndRunning(t, a, resumed.ID, resumed.Epoch)
+
+	if err := a.FinishStart(ctx, moved.ID, wsOf(t, a, moved.ID).Epoch, resumed.ID); err != nil {
+		t.Fatalf("FinishStart: %v", err)
+	}
+
+	// RUNNING AGAIN, ON ANOTHER COMPUTE, as its owner's resumed session: what an unfenced request
+	// would be applied to.
 	before := wsOf(t, a, moved.ID)
-	if before.CurrentCompute == "" || before.CurrentCompute == old.ID {
-		t.Fatalf("the resumed workspace runs on %q, want a compute other than %s", before.CurrentCompute, old.ID)
+	if before.State != workspace.StateRunning || before.CurrentCompute != resumed.ID || resumed.ID == old.ID {
+		t.Fatalf("the resumed workspace is %s on %q, want running on %s, not %s", before.State, before.CurrentCompute,
+			resumed.ID, old.ID)
 	}
 
 	for name, ask := range map[string]func() error{
 		"removal": func() error { return a.RequestRemovalOn(ctx, moved.ID, old.ID, "schedule:nightly", false) },
+		"guarded removal": func() error {
+			return a.RequestRemovalOn(ctx, moved.ID, old.ID, "schedule:nightly", true)
+		},
 		"suspend": func() error { return a.RequestSuspendOn(ctx, moved.ID, old.ID, "schedule:nightly", false) },
 	} {
 		if err := ask(); !errors.Is(err, ErrWorkspaceMoved) || !errors.Is(err, ErrWorkspaceRefused) {
@@ -92,5 +119,32 @@ func TestARequestFencedOnAComputeIsTakenOnlyOnIt(t *testing.T) {
 			after.Epoch != before.Epoch {
 			t.Errorf("a refused %s moved the workspace: %+v, was %+v", name, after, before)
 		}
+	}
+}
+
+// suspendFor suspends the running workspace id off its compute c, as its owner's suspend does.
+func suspendFor(t *testing.T, a *Allocator, id string, c workspace.Compute) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	if err := a.RequestWorkspace(ctx, id, workspace.RequestSuspend, "octocat"); err != nil {
+		t.Fatalf("RequestWorkspace: %v", err)
+	}
+
+	gen, err := a.BeginSuspend(ctx, id, wsOf(t, a, id).Epoch)
+	if err != nil {
+		t.Fatalf("BeginSuspend: %v", err)
+	}
+
+	if err := a.CompleteGeneration(ctx, gen.ID, workspace.GenerationEvidence{
+		Workspace: id, Generation: gen.ID, Source: c.ID, Fingerprint: wsFingerprint, Record: "r",
+		State: "s", Memory: "m", SystemSnap: "sys@g", VolumeSnap: "vol@g",
+	}); err != nil {
+		t.Fatalf("CompleteGeneration: %v", err)
+	}
+
+	if err := a.MarkComputeGone(ctx, c.ID, c.Epoch, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
 	}
 }

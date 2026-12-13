@@ -43,7 +43,8 @@ var (
 	// ErrWorkspaceRefused.
 	ErrRemovalUnread = errors.New("alloc: what the workspace's checkout holds cannot be read now")
 	// ErrWorkspaceMoved is a request fenced on a compute the workspace no longer runs on
-	// (#1426): its owner suspended and resumed it since its asker read it.
+	// (#1426): suspended, recovering from its compute's proved end, or resumed onto another
+	// since its asker read it.
 	ErrWorkspaceMoved = errors.New("alloc: the workspace no longer runs on the compute the request names")
 	// ErrEvidenceRefused means a golden's or a generation's evidence did not come from
 	// what may report it, or does not describe what it claims to.
@@ -800,8 +801,9 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id, onCompute string, 
 		}
 
 		// FENCED ON THE COMPUTE ITS ASKER DECIDED ON (#1426), read in this transaction, before
-		// anything else: a workspace its owner suspended and resumed since is no longer that one.
-		if onCompute != "" && ws.CurrentCompute != onCompute {
+		// anything else: a workspace suspended, recovering or resumed since is no longer on that
+		// one. One removed for good is refused below as it always was, so its asker reads it removed.
+		if onCompute != "" && !ws.State.Terminal() && ws.CurrentCompute != onCompute {
 			return fmt.Errorf("%w: %w: workspace %s runs on %q, not %s", ErrWorkspaceRefused, ErrWorkspaceMoved,
 				ws.ID, ws.CurrentCompute, onCompute)
 		}

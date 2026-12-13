@@ -1072,7 +1072,8 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 
 		switch {
 		case errors.Is(err, alloc.ErrWorkspaceMoved):
-			// ITS OWNER RESUMED IT ONTO ANOTHER COMPUTE since it was read (#1426): as above.
+			// NO LONGER ON THE RUN'S COMPUTE since it was read (#1426), suspended, recovering or
+			// resumed onto another: as above.
 			removal = schedule.RemovalUnread
 		case err != nil:
 			c.log.Info("a scheduled run's workspace's removal was not asked now; asked again next pass", "run", run.ID,
@@ -1202,8 +1203,8 @@ func (c *Controller) carrySuspensions(ctx context.Context) error {
 			case err == nil:
 				suspension = schedule.SuspensionRequested
 			case errors.Is(err, alloc.ErrWorkspaceMoved):
-				// ITS OWNER RESUMED IT ONTO ANOTHER COMPUTE since it was read (#1426): no longer the
-				// run's agent to stop, as stopped says.
+				// NO LONGER ON THE RUN'S COMPUTE since it was read (#1426), suspended, recovering or
+				// resumed onto another: no longer the run's agent to stop, as stopped says.
 				suspension = schedule.SuspensionDone
 			case errors.Is(err, alloc.ErrHostCannot), errors.Is(err, alloc.ErrNoSealingKey):
 				// SAID FOR GOOD NOW, by its host or by a deployment with no key to seal a
