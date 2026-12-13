@@ -661,10 +661,15 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 		return browserHelper(env, args[1:])
 	}
 
+	if len(args) > 0 && args[0] == "dial" {
+		return browserDial(ctx, env, args[1:])
+	}
+
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ... | --fresh-boot]\n" +
 			"       billet guest browser harden [--chrome PATH]\n" +
-			"       billet guest browser helper DIR OP NAME")
+			"       billet guest browser helper DIR OP NAME\n" +
+			"       billet guest browser dial control|cdp|view|input")
 	}
 
 	fs := cli.NewFlagSet("billet guest browser serve", env.Stdout)
