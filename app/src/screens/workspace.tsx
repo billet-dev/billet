@@ -49,12 +49,27 @@ function when(rfc3339: string): string {
   return rfc3339 === "" || Number.isNaN(t.getTime()) ? rfc3339 : t.toLocaleString();
 }
 
-// Notes are what the API says went wrong for a workspace, each in its own words.
-function notes(ws: Workspace): [string, string][] {
+// since says words the API gave with the time it says they began, where it gave one.
+export function since(words: string | undefined, at: string | undefined): string | undefined {
+  if (!words) {
+    return words;
+  }
+
+  return at ? `${words} (since ${when(at)})` : words;
+}
+
+// Notes are what the API says holds a workspace back or went wrong for it, each in the API's own words,
+// worded from its closed reason, with when it began where the API says: why its start waits (a create's
+// start held, or what its resume waits for), that its node closed it for its network rules, and why its
+// last suspend was not carried out (#519).
+export function notes(ws: Workspace): [string, string][] {
   const all: [string, string | undefined][] = [
+    ["Waiting to start", since(ws.start_waiting, ws.start_waiting_since)],
+    ["Network", since(ws.egress_closed, ws.egress_closed_since)],
     ["Repository token", ws.token_refusal],
     ["Secrets", ws.secrets_refusal],
     ["Checkout", ws.clone_refusal],
+    ["Last suspend", ws.suspend_refusal],
     ["Last removal", ws.removal_refusal],
     ["Needs recovery", ws.recovery],
     ["Home", ws.home_unsettled],
@@ -66,6 +81,7 @@ function notes(ws: Workspace): [string, string][] {
 
 export function WorkspaceView({
   ws,
+  stale,
   busy,
   refusal,
   offerDiscard,
@@ -73,6 +89,8 @@ export function WorkspaceView({
   actions,
 }: {
   ws: Workspace;
+  // stale is why it could not be read again, where its last read failed: what is shown is the read before.
+  stale?: Refusal;
   busy: string;
   refusal: Refusal | null;
   offerDiscard: boolean;
@@ -86,7 +104,8 @@ export function WorkspaceView({
   const [task, setTask] = useState("");
   const [taskMode, setTaskMode] = useState<string>(defaultMode);
   const [interrupt, setInterrupt] = useState(false);
-  const [confirmInterrupt, setConfirmInterrupt] = useState(false);
+  // THE TASK AN INTERRUPT WAS CHOSEN FOR, so a choice made for one task is never sent with the next.
+  const [interruptFor, setInterruptFor] = useState("");
 
   const owner = ws.role === "owner";
   const waiting = owner ? ws.waiting_task : undefined;
@@ -126,6 +145,9 @@ export function WorkspaceView({
             : ""}
         </Body>
       ) : null}
+      {stale ? (
+        <Body muted>{`It could not be read again just now (${stale.message}); what is shown may be out of date, and it is read again shortly.`}</Body>
+      ) : null}
       {notes(ws).map(([label, words]) => (
         <Field key={label} label={label}>
           {words}
@@ -150,13 +172,14 @@ export function WorkspaceView({
                   : "Confirmed before the workspace's first launch, its agent begins with it, and goes on with it " +
                     "after a crash."}
               </Body>
-              <Row>
+              {/* KEYED BY THE TASK, so nothing armed for one task carries over to the next a read shows. */}
+              <Row key={waiting.id}>
                 {ws.state === "running" ? (
                   <Button
                     title="Interrupt what it is doing"
-                    pressed={confirmInterrupt}
+                    pressed={interruptFor === waiting.id}
                     disabled={busy !== ""}
-                    onPress={() => setConfirmInterrupt(!confirmInterrupt)}
+                    onPress={() => setInterruptFor(interruptFor === waiting.id ? "" : waiting.id)}
                   />
                 ) : null}
                 <Button
@@ -164,8 +187,8 @@ export function WorkspaceView({
                   kind="primary"
                   disabled={busy !== ""}
                   onPress={() => {
-                    actions.onConfirmTask(waiting.id, confirmInterrupt);
-                    setConfirmInterrupt(false);
+                    actions.onConfirmTask(waiting.id, interruptFor === waiting.id);
+                    setInterruptFor("");
                   }}
                 />
                 <ConfirmButton
