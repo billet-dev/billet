@@ -111,7 +111,7 @@ func newPoolJoinWire(t *testing.T) *poolJoinWire {
 	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 64, MaxMemory: 256 * config.GiB}, []config.Tier{{
 		Label: "fc", Provider: config.ProviderFirecracker, GuestOS: config.GuestLinux, VCPU: 2, Memory: 4 * config.GiB,
 		Image: "ubuntu@1",
-	}}, alloc.WithClock(w.clock))
+	}}, alloc.WithClock(w.clock), alloc.WithRelease("v0.0.0-e2e"))
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}

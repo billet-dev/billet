@@ -245,6 +245,8 @@ func OpenControlPlane(
 	allocator, err := alloc.New(db, allocatorLimits(cfg), cfg.Tiers,
 		append([]alloc.Option{
 			alloc.WithPlacement(cfg.Server.Placement), alloc.WithMemoryReadings(memory),
+			// THE RELEASE ITS POOL HOSTS ARE HELD TO (#1558), which their tokens record (#1591).
+			alloc.WithRelease(version.Build()),
 		}, append(placementPolicies(cfg), steering.Allocator...)...)...)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("capacity allocator: %w", err), db.UnclaimedMove(), db.Close())

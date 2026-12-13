@@ -58,7 +58,7 @@ func (a *Allocator) NewJoinToken(ctx context.Context, ttl time.Duration, uses in
 	now := a.now().UTC()
 
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
-		return insertJoinTokenTx(ctx, state.WriteQueries(tx), token, note, "", uses, now, ttl)
+		return insertJoinTokenTx(ctx, state.WriteQueries(tx), token, note, "", "", uses, now, ttl)
 	})
 
 	return token, err
@@ -77,7 +77,8 @@ func newJoinTokenSecret() (string, error) {
 }
 
 func insertJoinTokenTx(
-	ctx context.Context, q state.WriteOps, token, note, poolOrder string, uses int, now time.Time, ttl time.Duration,
+	ctx context.Context, q state.WriteOps, token, note, poolOrder, release string, uses int, now time.Time,
+	ttl time.Duration,
 ) error {
 	if err := q.InsertJoinToken(ctx, ledgerdb.InsertJoinTokenParams{
 		TokenSha256:   hashJoinToken(token),
@@ -86,6 +87,7 @@ func insertJoinTokenTx(
 		CreatedAt:     ts(now),
 		ExpiresAt:     ts(now.Add(ttl)),
 		PoolOrder:     poolOrder,
+		MintedRelease: release,
 	}); err != nil {
 		return fmt.Errorf("alloc: record a join token: %w", err)
 	}

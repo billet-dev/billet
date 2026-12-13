@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/version"
 )
 
 // OpenOperator opens what a one-shot operator command on the control plane works
@@ -159,7 +160,8 @@ func reportRunsAsOwner(cfg *config.Config) error {
 // (placementPolicies), so a command and the plane it runs beside never disagree
 // about what the deployment may hold or where. cfg must have a server section.
 func NewAllocator(cfg *config.Config, db *state.DB) (*alloc.Allocator, error) {
-	return alloc.New(db, allocatorLimits(cfg), cfg.Tiers, placementPolicies(cfg)...)
+	return alloc.New(db, allocatorLimits(cfg), cfg.Tiers,
+		append(placementPolicies(cfg), alloc.WithRelease(version.Build()))...)
 }
 
 // placementPolicies are what a deployment's configuration says of where work may be placed,
