@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -22,10 +23,12 @@ const trendsPerMinute = 30
 // trendSeries is how many of a split's busiest groups are a series each; the rest are one more.
 const trendSeries = 8
 
-// trendsParameters is the statistics' parameters and split.
-var trendsParameters = append(slices.Clone(statsParameters), Parameter{Name: "split",
-	Description: "tier or workflow: the busiest eight groups of the jobs by it, each a series of the same " +
-		"buckets, and the rest of the jobs as one more"})
+// trendsParameters is the statistics' window, repository and tier, their compare (taken and answered
+// nothing, as the trends always took it), and split.
+var trendsParameters = append(slices.Clone(statsParameters[:3]),
+	Parameter{Name: "compare", Description: "taken for the statistics' sake and answered nothing: the trends compare no window"},
+	Parameter{Name: "split", Description: "tier or workflow, nothing else: the busiest eight groups of the jobs by " +
+		"it, each a series of the same buckets, and the rest of the jobs as one more"})
 
 // JobTrends is how the jobs the caller may see that started in a window went over it, bucket by
 // bucket: each bucket's jobs by GitHub's result, and how long they waited and ran at p50 and p90,
@@ -81,6 +84,12 @@ var refuseTrendsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyReques
 
 // jobTrends answers the trends of the jobs the grant sees, from the statistics' shared read.
 func (a *API) jobTrends(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
+	// A QUERY THAT DOES NOT DECODE IS REFUSED, never read as the pairs that did.
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+		WriteError(w, http.StatusBadRequest, CodeBadRequest, "the query is not one")
+
+		return
+	}
 	q, err := readStatsQueryOf(r, trendsParameters,
 		"a parameter the trends do not take is given; they take window, repository, tier, compare and split")
 	if err == nil {

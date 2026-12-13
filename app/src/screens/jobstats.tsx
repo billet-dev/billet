@@ -57,24 +57,8 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
     return { asked, value };
   }, [asked]);
 
-  // THE JOBS OVER TIME, split as chosen, over what the figures above are over; asked after them.
+  // THE SPLIT CHOSEN, kept while the figures are read again.
   const [split, setSplit] = useState<Split>("tier");
-  const [trends, reloadTrends] = useLoad(
-    () =>
-      ask(
-        api.GET("/api/v1/jobs/trends", {
-          params: {
-            query: {
-              window: asked.window,
-              split,
-              ...(asked.repository ? { repository: asked.repository } : {}),
-              ...(asked.tier ? { tier: asked.tier } : {}),
-            },
-          },
-        }),
-      ),
-    [asked, split],
-  );
 
   // A FILTER ALREADY SHOWN is never asked for again.
   const apply = () => {
@@ -120,7 +104,32 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
       {stats.state === "loading" ? <Loading /> : null}
       {stats.state === "refused" ? <Refused refusal={stats.refusal} retry={reload} /> : null}
       {stats.state === "ok" ? <StatsView stats={stats.value.value} asked={stats.value.asked} again={refresh} /> : null}
+      {stats.state === "ok" ? <OverTime api={api} ask={ask} asked={stats.value.asked} split={split} onSplit={setSplit} /> : null}
+    </Screen>
+  );
+}
 
+// OverTime is the jobs over time, split as chosen: asked only once the figures above are shown, over
+// what they are over, so it never says another window or another narrowing than they do.
+function OverTime({ api, ask, asked, split, onSplit }: { api: Api; ask: Ask; asked: Asked; split: Split; onSplit: (s: Split) => void }) {
+  const [trends, reloadTrends] = useLoad(
+    () =>
+      ask(
+        api.GET("/api/v1/jobs/trends", {
+          params: {
+            query: {
+              window: asked.window,
+              split,
+              ...(asked.repository ? { repository: asked.repository } : {}),
+              ...(asked.tier ? { tier: asked.tier } : {}),
+            },
+          },
+        }),
+      ),
+    [asked, split],
+  );
+
+  return (
       <View style={styles.overTime}>
         <View style={styles.titleRow}>
           <Text role="heading" aria-level={2} style={styles.section}>
@@ -137,13 +146,21 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
           options={splitChoices}
           chosen={split}
           // THE SPLIT SHOWN is never asked for again.
-          onChoose={(s) => setSplit((now) => (now === s || (s !== "tier" && s !== "workflow") ? now : s))}
+          onChoose={(s) => {
+            if (s !== split && (s === "tier" || s === "workflow")) {
+              onSplit(s);
+            }
+          }}
         />
         {trends.state === "loading" ? <Loading /> : null}
         {trends.state === "refused" ? <Refused refusal={trends.refusal} retry={reloadTrends} /> : null}
-        {trends.state === "ok" ? <SplitView trends={trends.value} /> : null}
+        {trends.state === "ok" ? (
+          <>
+            <Text style={styles.coverText}>{`${rangeWords(trends.value.since, trends.value.until)} · split by ${split}`}</Text>
+            <SplitView trends={trends.value} />
+          </>
+        ) : null}
       </View>
-    </Screen>
   );
 }
 

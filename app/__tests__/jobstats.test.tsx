@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { colors } from "../src/ui/theme";
-import { scaleOf, seriesName, seriesWords, type Series, type Trends } from "../src/screens/statsplit";
+import { scaleOf, seriesName, seriesWords, stretchesWords, type Series, type Trends } from "../src/screens/statsplit";
 import {
   bucketNames,
   compareWords,
@@ -114,6 +114,23 @@ function someStats(over: Partial<JobStats> = {}): JobStats {
     ]),
     ...over,
   };
+}
+
+// parts is each drawn part of the charts by name, with what draws it.
+function parts(): Map<string, Record<string, unknown>> {
+  const out = new Map<string, Record<string, unknown>>();
+  const walk = (n: unknown) => {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) return n.forEach(walk);
+    const node = n as { props: Record<string, unknown>; children: unknown };
+    if (node.props && node.props["data-part"]) {
+      out.set(String(node.props["data-part"]), node.props);
+    }
+    walk(node.children);
+  };
+  walk(screen.toJSON());
+
+  return out;
 }
 
 function aControlPlane(status: number, body: unknown, trends: unknown = someTrends()) {
@@ -361,11 +378,36 @@ describe("the jobs over time", () => {
     expect(trendsAsks()).toHaveLength(2);
   });
 
-  it("says a window with no job as none, never empty charts", async () => {
+  it("asks nothing over time while the figures could not be read", async () => {
+    const cp = aControlPlane(503, { error: { code: "unavailable", message: "the statistics could not be read" } });
+    await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText(/could not be read/);
+    expect(cp.trendsAsked).toHaveLength(0);
+  });
+
+  it("says a window with no job as none, a partial one as none in the part read, never empty charts", async () => {
     const empty = someTrends({ total: { ...someTrends().total, jobs: 0, succeeded: 0, failed: 0 }, series: [] });
     const cp = aControlPlane(200, someStats(), empty);
     await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
     expect(await screen.findAllByText("No job you may see started in this window.")).toBeTruthy();
+
+    const partial = aControlPlane(200, someStats(), { ...empty, partial: true });
+    await render(<JobStatsScreen api={partial.api} ask={(c) => answer(c)} />);
+    expect(await screen.findByText(/^No job you may see is in the part of this window read/)).toBeTruthy();
+  });
+
+  it("draws every card to one scale: a group of half the jobs, half as tall", async () => {
+    const cp = aControlPlane(200, someStats(), someTrends({
+      series: [someSeries("tier-alpha", 6, 0), someSeries("tier-beta", 3, 0)],
+    }));
+    await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("tier-beta");
+    const height = (part: string) => Number(parts().get(part)?.height);
+    expect(height("tier-alpha/succeeded-1")).toBeGreaterThan(0);
+    expect(height("tier-beta/succeeded-1") / height("tier-alpha/succeeded-1")).toBeCloseTo(0.5);
+    // A RUN LINE IS DRAWN for each, to one scale: both p90s are 2m00s, so at one height.
+    const y = (part: string) => String(parts().get(part)?.d).split(",")[1];
+    expect(y("tier-alpha/p90")).toBe(y("tier-beta/p90"));
   });
 
   it("names each series, the rest and a group with no name, and draws every chart to one scale", () => {
@@ -379,6 +421,10 @@ describe("the jobs over time", () => {
       jobs: 7,
       run: 660_000,
     });
-    expect(scaleOf([])).toEqual({ jobs: 1, run: 0 });
+    // NEVER A ZERO RUN SCALE, so a run measured as none is still drawn.
+    expect(scaleOf([])).toEqual({ jobs: 1, run: 1 });
+    expect(stretchesWords(someSeries("a", 7, 1), { bucket_ms: 21_600_000, window: "7d" })).toMatch(
+      /^busiest .*, 7 jobs, 1 failed; longest run p90 2m00s /,
+    );
   });
 });

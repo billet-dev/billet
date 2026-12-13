@@ -3,7 +3,6 @@ package api_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -217,7 +216,7 @@ func TestTrendsRefuseWhatTheyCannotAnswer(t *testing.T) {
 	jobs := &fakeJobs{}
 	a, _ := statsAPI(t, jobs)
 	for _, target := range []string{"?window=1y", "?bucket=1h", "?repository=acme", "?split=repository",
-		"?split=tier&split=workflow"} {
+		"?split=tier&split=workflow", "?split=%ZZ", "?split=tier&split=%ZZ"} {
 		code, body := get(t, a, grantFor(t, "acme/api"), trendsPath, trendsPath+target)
 		if code != http.StatusBadRequest || codeOf(t, body) != api.CodeBadRequest {
 			t.Errorf("%s: %d %s; want 400", target, code, body)
@@ -240,22 +239,26 @@ func TestTrendsRefuseWhatTheyCannotAnswer(t *testing.T) {
 	}
 }
 
-// A SPLIT IS THE BUSIEST EIGHT GROUPS AND THE REST (#519): split by tier, ten tiers of 10 to 1 jobs answer
-// the eight busiest, busiest first, each over the same buckets as the whole, and the last two as one
-// series of the rest; every job is in exactly one series, so the series add up to the whole, bucket by
-// bucket. Without a split there is none.
+// A SPLIT IS THE BUSIEST EIGHT GROUPS AND THE REST (#519): split by tier, ten tiers answer the eight
+// busiest, busiest first and a tie by name (so the eighth is c, not d, though both ran 3), each over the
+// same buckets as the whole, and the last two as one series of the rest; every job is in exactly one
+// series, so the series add up to the whole, bucket by bucket. Without a split there is none.
 func TestASplitIsTheBusiestEightGroupsAndTheRest(t *testing.T) {
 	t.Parallel()
 
 	since := now.Add(-24 * time.Hour)
+	tiers := []struct {
+		name string
+		jobs int
+	}{{"a", 1}, {"c", 3}, {"d", 3}, {"e", 4}, {"f", 5}, {"g", 6}, {"h", 7}, {"i", 8}, {"j", 9}, {"k", 10}}
 	var facts []alloc.JobFact
 	n := 0
-	for tier := range 10 {
-		for j := range 10 - tier {
+	for _, tier := range tiers {
+		for j := range tier.jobs {
 			n++
 			f := startedAt(n, "acme/api", since.Add(time.Duration(j)*time.Hour+time.Minute), time.Second, time.Minute,
 				map[bool]string{true: "failed", false: "succeeded"}[j%3 == 0])
-			f.Tier = fmt.Sprintf("tier-%02d", tier)
+			f.Tier = tier.name
 			facts = append(facts, f)
 		}
 	}
@@ -266,13 +269,17 @@ func TestASplitIsTheBusiestEightGroupsAndTheRest(t *testing.T) {
 	if tr.Split != "tier" || len(tr.Series) != 9 {
 		t.Fatalf("split by tier = %q with %d series; want tier and 9", tr.Split, len(tr.Series))
 	}
-	for i, s := range tr.Series[:8] {
-		if want := fmt.Sprintf("tier-%02d", i); s.Group != want || s.Rest || s.Total.Jobs != 10-i {
-			t.Errorf("series %d = %q rest %t with %d jobs; want %s with %d", i, s.Group, s.Rest, s.Total.Jobs, want, 10-i)
+	want := []struct {
+		name string
+		jobs int
+	}{{"k", 10}, {"j", 9}, {"i", 8}, {"h", 7}, {"g", 6}, {"f", 5}, {"e", 4}, {"c", 3}}
+	for i, w := range want {
+		if s := tr.Series[i]; s.Group != w.name || s.Rest || s.Total.Jobs != w.jobs {
+			t.Errorf("series %d = %q rest %t with %d jobs; want %s with %d", i, s.Group, s.Rest, s.Total.Jobs, w.name, w.jobs)
 		}
 	}
-	if rest := tr.Series[8]; !rest.Rest || rest.Group != "" || rest.Total.Jobs != 3 {
-		t.Errorf("the rest = %+v; want the last two tiers' 3 jobs as the rest", rest.Total)
+	if rest := tr.Series[8]; !rest.Rest || rest.Group != "" || rest.Total.Jobs != 4 {
+		t.Errorf("the rest = %+v; want d's 3 jobs and a's 1 as the rest", rest.Total)
 	}
 	for b := range tr.Buckets {
 		jobs, failed := 0, 0

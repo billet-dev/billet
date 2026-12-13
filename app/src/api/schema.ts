@@ -5448,9 +5448,9 @@ export interface operations {
                 repository?: string;
                 /** @description only this tier */
                 tier?: string;
-                /** @description before: the same figures over the window just before this one, where they compare */
+                /** @description taken for the statistics' sake and answered nothing: the trends compare no window */
                 compare?: string;
-                /** @description tier or workflow: the busiest eight groups of the jobs by it, each a series of the same buckets, and the rest of the jobs as one more */
+                /** @description tier or workflow, nothing else: the busiest eight groups of the jobs by it, each a series of the same buckets, and the rest of the jobs as one more */
                 split?: string;
             };
             header?: never;
