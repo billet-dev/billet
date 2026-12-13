@@ -391,10 +391,13 @@ func TestAnEndRecordedIsNoAgentWhateverItLeftRunning(t *testing.T) {
 		ended bool
 		err   error
 		idle  bool
+		// namingErr is the name before the signal failing, which leaves the drain naming nothing.
+		namingErr error
 	}{
-		"its end recorded":          {ended: true, idle: true},
-		"no end recorded":           {},
-		"a record that is not read": {err: errors.New("unreadable")},
+		"its end recorded":            {ended: true, idle: true},
+		"no end recorded":             {},
+		"a record that is not read":   {err: errors.New("unreadable")},
+		"a name that was not written": {namingErr: errors.New("unwritten")},
 	} {
 		root, cgroup := unitCgroup(t, true)
 		systemctl, calls := fakeSystemctl(t, cgroup, true)
@@ -402,7 +405,8 @@ func TestAnEndRecordedIsNoAgentWhateverItLeftRunning(t *testing.T) {
 		t.Setenv("BILLET_TEST_MARKER", marker)
 
 		// THE ATTEMPT IT ENDS IS NAMED, only where it ends an agent, before it signals the unit.
-		named := ""
+		// AND AGAIN ONCE ITS CGROUP DRAINED (#1508), only where it was named before the signal.
+		named, drained := "", ""
 		a := SystemdAgent{Systemctl: systemctl, Unit: agentUnit, CgroupRoot: root, Marker: marker,
 			AttemptEnded: func(context.Context) (bool, error) { return c.ended, c.err },
 			Ending: func() error {
@@ -411,6 +415,17 @@ func TestAnEndRecordedIsNoAgentWhateverItLeftRunning(t *testing.T) {
 				} else {
 					named = "after"
 				}
+
+				return c.namingErr
+			},
+			Ended: func() error {
+				events, err := os.ReadFile(filepath.Join(cgroup, "cgroup.events"))
+				if err != nil {
+					t.Error(err)
+				}
+
+				drained = map[bool]string{true: "drained", false: "populated"}[strings.HasPrefix(string(events),
+					"populated 0\n")]
 
 				return nil
 			}}
@@ -421,6 +436,10 @@ func TestAnEndRecordedIsNoAgentWhateverItLeftRunning(t *testing.T) {
 
 		if want := map[bool]string{true: "", false: "before"}[c.idle]; named != want {
 			t.Errorf("%s: the settle named its attempt %q its signal, want %q", name, named, want)
+		}
+
+		if want := map[bool]string{true: "drained", false: ""}[!c.idle && c.namingErr == nil]; drained != want {
+			t.Errorf("%s: the settle named the attempt it ended %q, want %q", name, drained, want)
 		}
 
 		if got := calledWith(t, calls); !strings.HasPrefix(got, "kill --signal=SIGTERM -- "+agentUnit) {
@@ -530,5 +549,31 @@ func TestTheStartOwedIsReadUnderTheMarkersLock(t *testing.T) {
 
 	if owed, err := (SystemdAgent{Unit: agentUnit, Marker: marker}).StartOwed(); err == nil {
 		t.Errorf("StartOwed under another's lock = %t, want could-not-tell", owed)
+	}
+}
+
+// A SETTLE WHOSE AGENT'S CGROUP NEVER DRAINED NAMES NO ATTEMPT IT ENDED (#1508): its note dates its
+// signal alone, which its supervisor reads by time.
+func TestASettleThatDidNotDrainNamesNoAttempt(t *testing.T) {
+	root, cgroup := unitCgroup(t, true)
+	systemctl, _ := fakeSystemctl(t, cgroup, false)
+	marker := filepath.Join(t.TempDir(), "agent-settled")
+	t.Setenv("BILLET_TEST_MARKER", marker)
+
+	named, drained := false, false
+	a := SystemdAgent{Systemctl: systemctl, Unit: agentUnit, CgroupRoot: root, Marker: marker,
+		Ending: func() error { named = true; return nil },
+		Ended:  func() error { drained = true; return nil }}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*pollEvery)
+	defer cancel()
+
+	if err := a.End(ctx); err == nil {
+		t.Fatal("an agent whose cgroup never drained was answered ended")
+	}
+
+	if !named || drained {
+		t.Errorf("a settle that did not drain named its signal %t and an attempt it ended %t, want true and false",
+			named, drained)
 	}
 }

@@ -113,7 +113,7 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	// agent's end, and starts it again only by its unit's reload, never over a stop.
 	settle := newAgentSettle(*systemctl, *agentUnit)
 	agent := guestcheckout.SystemdAgent{Systemctl: *systemctl, Unit: *agentUnit, Home: *home, Checkout: *dir,
-		AttemptEnded: settle.attemptEnded, Restart: settle.startAgain, Ending: settle.ending}
+		AttemptEnded: settle.attemptEnded, Restart: settle.startAgain, Ending: settle.ending, Ended: settle.ended}
 
 	// A SUSPENSION'S BARRIER (#514): its journal under /run, read again at every request, so a
 	// service that restarted mid-barrier continues where it was and thaws nothing it did not

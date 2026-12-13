@@ -199,18 +199,26 @@ type statsQuery struct {
 	window, repository, tier string
 	span                     time.Duration
 	compare                  bool
+	// split is what the trends are split by, tier or workflow; the trends' alone.
+	split string
 }
 
 // readStatsQuery reads a statistics request. A parameter given at all and not understood is
 // refused, never read as none.
 func readStatsQuery(r *http.Request) (statsQuery, error) {
+	return readStatsQueryOf(r, statsParameters,
+		"a parameter the statistics do not take is given; they take window, repository, tier and compare")
+}
+
+// readStatsQueryOf is readStatsQuery for a route that takes params, refusing any other with refusal.
+func readStatsQueryOf(r *http.Request, params []Parameter, refusal string) (statsQuery, error) {
 	v := r.URL.Query()
 	for k, vals := range v {
 		if len(vals) != 1 {
 			return statsQuery{}, errors.New("a parameter is given more than once")
 		}
-		if !slices.ContainsFunc(statsParameters, func(p Parameter) bool { return p.Name == k }) {
-			return statsQuery{}, errors.New("a parameter the statistics do not take is given; they take window, repository, tier and compare")
+		if !slices.ContainsFunc(params, func(p Parameter) bool { return p.Name == k }) {
+			return statsQuery{}, errors.New(refusal)
 		}
 	}
 
