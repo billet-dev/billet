@@ -16,11 +16,32 @@ import (
 	"github.com/billet-dev/billet/internal/state"
 )
 
+// continuationAt is a continuation's mode, row and input as the role's continue route
+// sends them for an intent with no status: a round of this run started a minute ago, this
+// host's own report, and the survivor's, from survivor, whose status carries sealing.
+func continuationAt(survivor string, sealing any) (retireMode, state.Retirement, *retireInput) {
+	now := retireNow()
+	started := now.Add(-time.Minute)
+	collected := started.Add(time.Second)
+
+	m := retireMode{run: "holder-1", retiringHost: "control-01", survivorHost: "control-02",
+		reportMaxAge: 10 * time.Minute}
+	row := state.Retirement{ReservedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano)}
+	in := survivorSaying(sealing)
+	in.Round = retireRound{ID: m.run + "-" + started.Format(time.RFC3339Nano), StartedAt: started.Format(time.RFC3339Nano)}
+	in.Self = &retireEnvelope{Host: m.retiringHost, CollectedAt: collected.Format(time.RFC3339Nano), collected: collected}
+	in.Survivor.Host, in.Survivor.CollectedAt, in.Survivor.collected = survivor, collected.Format(time.RFC3339Nano), collected
+
+	return m, row, in
+}
+
 // A RESUMED INTENT WITH NO STATUS JUDGES THE KEYS AGAIN BEFORE IT PUBLISHES ONE (#1598): a
 // request that wrote the journal and was stopped before its status left a host where a key
-// command saw no retirement. A published status is left alone; one that cannot be read
-// refuses; and with no status, a key this host holds and the survivor lacks refuses
-// before anything is published. NOT PARALLEL: retirement.Root is the package's.
+// command saw no retirement. The continuation must carry the survivor's report, bound as a
+// request's is: none is could-not-tell, another host's is refused, and one lacking this
+// host's key refuses, each before anything is published. A published status is left
+// alone; one that cannot be read refuses; past intent nothing is asked. NOT PARALLEL:
+// retirement.Root is the package's.
 func TestAResumedIntentWithNoStatusJudgesTheKeysBeforeItPublishes(t *testing.T) {
 	old := retirement.Root
 	retirement.Root = t.TempDir()
@@ -41,6 +62,15 @@ func TestAResumedIntentWithNoStatusJudgesTheKeysBeforeItPublishes(t *testing.T) 
 	}
 
 	j := retirement.Journal{Phase: retirement.PhaseIntent, Variant: retirement.VariantServerOnly}
+	lacking := keysSaying(map[string]any{})
+
+	unpublished := func(t *testing.T) {
+		t.Helper()
+
+		if _, presence, err := retirement.ReadStatus(); presence != retirement.StatusAbsent {
+			t.Fatalf("a refusal published a status (%v, %v)", presence, err)
+		}
+	}
 
 	statusPlane(t, stateDir, func(db *state.DB) {
 		ctx := t.Context()
@@ -58,24 +88,41 @@ func TestAResumedIntentWithNoStatusJudgesTheKeysBeforeItPublishes(t *testing.T) 
 			t.Fatal(err)
 		}
 
-		// NO STATUS, AND THE SURVIVOR HOLDS NONE OF THIS HOST'S KEY: refused, nothing published.
-		r := publishMissingIntentStatus(ctx, db, j, deployment, survivorSaying(keysSaying(map[string]any{})),
-			cfg)
-		if r == nil || r.Reason != retireReasonSealing {
+		// NO SURVIVOR REPORT, as the continue route sent before #1598: could-not-tell.
+		m, row, in := continuationAt("control-02", lacking)
+		in.Survivor = nil
+
+		if r := publishMissingIntentStatus(ctx, m, db, j, deployment, row, in, cfg); r == nil ||
+			r.Reason != retireReasonSurvivor || !strings.Contains(r.Next, "retirement-continue.yml") {
+			t.Fatalf("a continuation with no survivor report answered %+v, want could-not-tell naming the fix", r)
+		}
+
+		unpublished(t)
+
+		// ANOTHER HOST'S REPORT is refused by the binding.
+		m, row, in = continuationAt("control-03", lacking)
+		if r := publishMissingIntentStatus(ctx, m, db, j, deployment, row, in, cfg); r == nil ||
+			r.Reason != retireReasonReportHost {
+			t.Fatalf("another host's report answered %+v, want the binding's refusal", r)
+		}
+
+		unpublished(t)
+
+		// THE SURVIVOR LACKS THIS HOST'S KEY: refused, nothing published.
+		m, row, in = continuationAt("control-02", lacking)
+		if r := publishMissingIntentStatus(ctx, m, db, j, deployment, row, in, cfg); r == nil ||
+			r.Reason != retireReasonSealing {
 			t.Fatalf("a key the survivor lacks answered %+v, want the sealing refusal", r)
 		}
 
-		if _, presence, err := retirement.ReadStatus(); presence != retirement.StatusAbsent {
-			t.Fatalf("the refusal published a status (%v, %v)", presence, err)
-		}
+		unpublished(t)
 
-		// A PUBLISHED STATUS IS LEFT ALONE, whatever the survivor says.
+		// A PUBLISHED STATUS IS LEFT ALONE, whatever the continuation carries.
 		if err := retirement.WriteStatus(retirement.PhaseIntent, j.Variant, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 
-		if r := publishMissingIntentStatus(ctx, db, j, deployment,
-			survivorSaying(keysSaying(map[string]any{})), cfg); r != nil {
+		if r := publishMissingIntentStatus(ctx, m, db, j, deployment, row, nil, cfg); r != nil {
 			t.Fatalf("a published status answered %+v", r)
 		}
 
@@ -84,17 +131,16 @@ func TestAResumedIntentWithNoStatusJudgesTheKeysBeforeItPublishes(t *testing.T) 
 			t.Fatal(err)
 		}
 
-		r = publishMissingIntentStatus(ctx, db, j, deployment, survivorSaying(keysSaying(map[string]any{})),
-			cfg)
-		if r == nil || r.Reason != retireReasonStatus {
+		if r := publishMissingIntentStatus(ctx, m, db, j, deployment, row, in, cfg); r == nil ||
+			r.Reason != retireReasonStatus {
 			t.Fatalf("an unreadable status answered %+v, want the status refusal", r)
 		}
 
-		// PAST INTENT, nothing is asked.
+		// PAST INTENT, nothing is asked, and no survivor report is needed.
 		past := j
 		past.Phase = retirement.PhaseStopped
 
-		if r := publishMissingIntentStatus(ctx, db, past, deployment, nil, cfg); r != nil {
+		if r := publishMissingIntentStatus(ctx, m, db, past, deployment, row, nil, cfg); r != nil {
 			t.Fatalf("a stopped journal answered %+v", r)
 		}
 	})

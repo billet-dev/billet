@@ -26,6 +26,42 @@ for fixture in dry-run-continue dry-run-unknown-ledger dry-run-unknown-journal d
   expect_no_task "$name" 'Inspect the transaction claim before recovery'
 done
 
+# R3 (#1598): an intent whose status was never published (its request stopped between
+# the journal and the status) is the one continuation that carries the survivor's report,
+# collected through the survivor's own answerer, so the command judges a key made since
+# before it publishes the status. Every continuation above, its status published, carries
+# none and contacts no other host.
+name=r3-intent-unpublished
+r_plant "$name"
+a "$name" -e billet_gate_survivor_answerer=true
+r_answers "$name" 'control-a:classify:1:dry-run-continue-unpublished.json:0;control-a:request:1:retired-settled.json:0'
+e "$name" "BILLET_GATE_REPORT_ANSWERS=control-b:release:1:$here/fixtures/release-inspect/postgres-controller-guarded.json:0;control-b:status:1:$here/fixtures/rollout-status/no-rollout.json:0"
+r_run "$name"
+expect_allowed "$name"
+expect_no_ordinary "$name"
+expect_no_play_task "$name" 'Ordinary convergence sentinel'
+expect_host_commands "$name" 'control-a retire-classify 1;control-a retire-request 1;'
+expect_ran "$name" "Collect the journal's survivor through its own prepared answerer"
+r_reported "$name" continue
+"$python" - "$work/cases/$name/calls" "$here/fixtures/rollout-status/no-rollout.json" <<'PYUNPUBLISHED'
+import json, pathlib, sys
+root, status = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text())
+calls = [json.loads(line) for line in (root / 'index.jsonl').read_text().splitlines()]
+requests = [c for c in calls if c['command'] == 'retire-request']
+if len(requests) != 1:
+    sys.exit('the continuation did not request exactly once')
+survivor = [c for c in calls if c['host'] == 'control-b']
+if not survivor or any(c['sequence'] > requests[0]['sequence'] for c in survivor):
+    sys.exit('the survivor was not collected before the continuation')
+doc = json.loads((root / requests[0]['stdin']).read_text())
+if doc['survivor'] is None or doc['survivor']['host'] != 'control-b' or doc['survivor']['status'] != status:
+    sys.exit('the continuation did not carry the survivor report it collected')
+if doc['nodes'] != {} or doc['desired'] is not None or doc['self']['host'] != 'control-a':
+    sys.exit('the continuation carried more than its survivor')
+if doc['survivor']['collected_at'] < doc['round']['started_at']:
+    sys.exit('the survivor report predates its round')
+PYUNPUBLISHED
+
 # R3/R5 lazy preparation: real main must reach the journal-only command with
 # unusable D. The unsettled case reports its pending row and ends as before.
 # R10 separately exercises retained continuation and its settled-entry boundary.

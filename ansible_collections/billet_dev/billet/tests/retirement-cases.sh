@@ -112,7 +112,7 @@ cat >"$work/retirement-entry-tasks.yml" <<'PLAY'
       delegate_facts: true
       loop: [control-b, node-a]
       when:
-        - billet_gate_new | default(false) | bool
+        - billet_gate_new | default(false) | bool or billet_gate_survivor_answerer | default(false) | bool
         - item != 'node-a' or not billet_gate_no_answerer | default(false) | bool
     - name: Vary only the named survivor guard clause
       ansible.builtin.set_fact:
