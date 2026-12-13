@@ -103,6 +103,13 @@ func TestTheDevPlaneServesItsShapes(t *testing.T) {
 
 	// A PLANE WITHOUT JOBS WAITS: it has not returned while the edge is asked.
 	origin := "http://" + edge.Addr().String()
+
+	// A TRANSPORT OF THE TEST'S OWN, never net/http's shared one another test's server can drop.
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	get := func(path, key string) int {
 		t.Helper()
 
@@ -114,9 +121,6 @@ func TestTheDevPlaneServesItsShapes(t *testing.T) {
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
-
-		client := &http.Client{Timeout: 10 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 		resp, err := client.Do(req)
 		if err != nil {

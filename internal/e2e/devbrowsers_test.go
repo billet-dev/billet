@@ -122,6 +122,12 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 
 	key := ready.Key.Reveal()
 
+	// A TRANSPORT OF THE TEST'S OWN, never net/http's shared one another test's server can drop.
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+
 	call := func(method, path string, body any) (int, map[string]any) {
 		t.Helper()
 
@@ -145,7 +151,7 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
