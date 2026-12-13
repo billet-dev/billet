@@ -1849,3 +1849,121 @@ func TestAScheduleWhoseFiringFailsIsReadPast(t *testing.T) {
 			runs, err)
 	}
 }
+
+// fenced is the controller's requests, each recording the compute it was fenced on, and, where the
+// test says the workspace moved between the controller's read and its request, asking the real
+// request fenced on a compute it does not run on, as one it moved away from is.
+type fenced struct {
+	*workspacectl.Requests
+
+	removalMoved, suspendMoved bool
+	on                         []string
+}
+
+func (f *fenced) RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error {
+	f.on = append(f.on, compute)
+	if f.removalMoved {
+		compute = "moved-from-" + compute
+	}
+
+	return f.Requests.RemoveOn(ctx, id, compute, by, guarded)
+}
+
+func (f *fenced) SuspendOn(ctx context.Context, id, compute, by string) error {
+	f.on = append(f.on, compute)
+	if f.suspendMoved {
+		compute = "moved-from-" + compute
+	}
+
+	return f.Requests.SuspendOn(ctx, id, compute, by)
+}
+
+// A RUN'S REMOVAL AND SUSPEND ARE FENCED ON ITS COMPUTE (#1426): each is asked on the compute the run
+// was created on, and one refused because its owner resumed the workspace onto another since it was
+// read is its owner's act: the removal unread, the suspend done, neither asked again.
+func TestARunsRemovalAndSuspendAreFencedOnItsCompute(t *testing.T) {
+	t.Parallel()
+
+	for _, suspend := range []bool{false, true} {
+		t.Run(map[bool]string{false: "removal", true: "suspend"}[suspend], func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, schedule.EndDestroy, 0)
+			ctx := t.Context()
+			slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+			f := &fenced{Requests: h.req, removalMoved: !suspend, suspendMoved: suspend}
+
+			c, err := New(Deps{Alloc: h.a, Proofs: h.req, Removals: f, Agents: h.agents, Branches: branches{},
+				PullRequests: pulls{}, Publishes: publishes{}, Homes: true, Settings: config.ScheduleSettings{Timezone: "UTC",
+					MaxPerOwner: 10, ConcurrentRuns: 2, RunsPerDay: 24, Grace: 15 * time.Minute}},
+				WithClock(h.clock.now))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			h.c = c
+
+			ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)},
+				62*time.Minute)
+			h.pass(t)
+
+			run := h.only(t)
+
+			if suspend {
+				// ITS REMOVAL TAKEN AND REFUSED FOR UNSAVED WORK, so its suspend is due.
+				asked, err := h.a.Workspace(ctx, ws.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if err := h.a.RefuseRemoval(ctx, ws.ID, asked.Epoch, workspace.RemovalUnsaved); err != nil {
+					t.Fatalf("RefuseRemoval: %v", err)
+				}
+
+				h.clock.set(slot.Add(63 * time.Minute))
+				h.pass(t)
+				h.clock.set(slot.Add(64 * time.Minute))
+				h.pass(t)
+
+				run = h.only(t)
+				if run.Suspension != schedule.SuspensionDone {
+					t.Errorf("a suspend refused for a workspace its owner resumed elsewhere left the run %+v, want its "+
+						"suspend done", run)
+				}
+			} else if run.Removal != schedule.RemovalUnread {
+				t.Errorf("a removal refused for a workspace its owner resumed elsewhere left the run %+v, want it "+
+					"unread", run)
+			}
+
+			if len(f.on) == 0 {
+				t.Fatal("the controller asked nothing fenced")
+			}
+
+			// NEITHER ASKED AGAIN, its refusal recorded.
+			asked := len(f.on)
+			h.clock.set(slot.Add(70 * time.Minute))
+			h.pass(t)
+			h.pass(t)
+
+			if len(f.on) != asked {
+				t.Errorf("the refused request was asked again: %v", f.on)
+			}
+
+			for _, compute := range f.on {
+				if compute != run.ComputeID || compute == "" {
+					t.Errorf("a request was fenced on %q, want the run's compute %q", compute, run.ComputeID)
+				}
+			}
+
+			after, err := h.a.Workspace(ctx, ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if suspend && after.Request == workspace.RequestSuspend || !suspend && after.Request != workspace.RequestNone {
+				t.Errorf("the workspace asks %q by %q, want nothing the refused request asked", after.Request,
+					after.RequestedBy)
+			}
+		})
+	}
+}
