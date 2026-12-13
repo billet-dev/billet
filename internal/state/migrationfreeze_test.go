@@ -175,6 +175,7 @@ var migrationsAreFrozen = map[int]struct{ Name, Sum string }{
 	148: {"schedule_credentials", "3ff21bd8275ede0c220f13b8896de08f9d485ad52d17dcd1742cac56c28305d8"},
 	149: {"pool_join_token_release", "5f631303282e4cdba12a5e8a12308b55805ffc50d5dd9e9749dba263ac009243"},
 	151: {"schedule_max_suspended", "eca8de6f87755d636abbf1b91f3a19b7f6a2293fd8269ad2d785fe3fa20f2518"},
+	152: {"workspace_conversations", "e3b1c28a1f516ef0ebf97690d772c3bf529badf9ddc5f486273907eb73e126ce"},
 	150: {"schedule_run_start_commit", "2e87fec04c4a38e126fccf54f72268e500587c124a7f8bd44693294b9338b89d"},
 }
 

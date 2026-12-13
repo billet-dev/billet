@@ -32,13 +32,14 @@ func (s *startingBackend) ProveAgentStart(context.Context, workspace.Workspace, 
 	return nil
 }
 
-func (s *startingBackend) StartAgent(_ context.Context, ws workspace.Workspace, restart bool) (string, error) {
+func (s *startingBackend) StartAgent(_ context.Context, ws workspace.Workspace, restart, fresh bool) (string, error) {
 	time.Sleep(s.slow)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.asked = append(s.asked, ws.ID+map[bool]string{true: " restart", false: ""}[restart])
+	s.asked = append(s.asked, ws.ID+map[bool]string{true: " restart", false: ""}[restart]+
+		map[bool]string{true: " new", false: ""}[fresh])
 
 	return aStart, nil
 }
@@ -95,11 +96,24 @@ func TestTheToolStartsAnAgentAndSaysWhatBecameOfIt(t *testing.T) {
 		t.Fatalf("another person's workspace's agent was started, or refused otherwise: %+v", res)
 	}
 
+	// A NEW CONVERSATION (#1526), asked as one and answered as one.
+	res = call(t, me, "start_workspace_agent", map[string]any{"id": mine, "restart": true, "new_conversation": true})
+	if res.IsError {
+		t.Fatalf("the new conversation's start was refused: %+v", res)
+	}
+
+	structured(t, res, &got)
+
+	if !got.NewConversation {
+		t.Errorf("the tool answered %+v, want a new conversation", got)
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if len(b.asked) != 1 || b.asked[0] != mine+" restart" {
-		t.Fatalf("the backend was asked %v, want a restart of the caller's own", b.asked)
+	if len(b.asked) != 2 || b.asked[0] != mine+" restart" || b.asked[1] != mine+" restart new" {
+		t.Fatalf("the backend was asked %v, want a restart of the caller's own, then one on a new conversation",
+			b.asked)
 	}
 }
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/guestcheckout"
 	"github.com/billet-dev/billet/internal/mcp"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -35,15 +38,27 @@ func TestAnOwnersStartIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 
 	unsettled := func(why string) string { return `{"state":"unsettled","why":"` + why + `"}` + "\n" }
 
+	const conversation = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+
 	for name, tc := range map[string]struct {
-		ws      workspace.Workspace
-		restart bool
-		plane   *agentPlane
-		want    *api.Refusal
-		opens   int
-		took    time.Duration
+		ws           workspace.Workspace
+		restart      bool
+		conversation string
+		plane        *agentPlane
+		want         *api.Refusal
+		opens        int
+		took         time.Duration
 	}{
-		"accepted":   {ws: running, plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
+		"accepted": {ws: running, plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
+		// A NEW CONVERSATION (#1526): its id in the open, and an older node or golden said in its own words.
+		"a new conversation": {ws: running, restart: true, conversation: conversation,
+			plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
+		"a new conversation on an older node": {ws: running, conversation: conversation,
+			plane: &agentPlane{err: fmt.Errorf("x: %w", nodeplane.ErrChannelTooOld)}, want: refuseConversationNodeTooOld,
+			opens: 1},
+		"a new conversation on an older golden": {ws: running, conversation: conversation,
+			plane: &agentPlane{err: fmt.Errorf("x: %w", nodeplane.ErrStreamGoldenTooOld)},
+			want:  refuseConversationGuestTooOld, opens: 1},
 		"a restart":  {ws: running, restart: true, plane: &agentPlane{answer: `{"state":"accepted","request":"` + request + `"}` + "\n"}, opens: 1},
 		"starting":   {ws: running, plane: &agentPlane{answer: unsettled("starting")}, want: refuseAgentStarting, opens: 1},
 		"settling":   {ws: running, plane: &agentPlane{answer: unsettled("settling")}, want: refuseAgentSettling, opens: 1},
@@ -91,7 +106,7 @@ func TestAnOwnersStartIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 					forget: func(compute string) { forgot = append(forgot, compute) }}
 
 				begun := time.Now()
-				got, err := s.start(t.Context(), tc.ws, tc.restart)
+				got, err := s.start(t.Context(), tc.ws, tc.restart, tc.conversation)
 
 				// A GUEST THAT NEVER ANSWERS IS LET GO AT THE ASK'S OWN BOUND, past the guest's own.
 				if took := time.Since(begun); took != tc.took {
@@ -129,7 +144,7 @@ func TestAnOwnersStartIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 				}
 
 				if tc.opens > 0 && (tc.plane.nodes[0] != "node-7" || tc.plane.opens[0] != (nodeapi.StreamOpen{
-					Kind: kind, Compute: "c1"})) {
+					Kind: kind, Compute: "c1", Conversation: tc.conversation})) {
 					t.Errorf("opened %+v on %s, want %s of c1 on node-7", tc.plane.opens[0], tc.plane.nodes[0], kind)
 				}
 
@@ -183,7 +198,7 @@ func TestAnOwnersStartProvesTheOwnerFirst(t *testing.T) {
 
 			e := &edgeWorkspaces{a: a}
 			if !tc.noWire {
-				e.agentStart = func(context.Context, workspace.Workspace, bool) (string, error) { return "r", nil }
+				e.agentStart = func(context.Context, workspace.Workspace, bool, string) (string, error) { return "r", nil }
 			}
 
 			err := e.proveAgentStart(t.Context(), prover, ws, tc.shared)
@@ -206,7 +221,7 @@ func TestAnOwnersStartProvesTheOwnerFirst(t *testing.T) {
 			}
 
 			// AND ITS START ASKS THE GUEST, or says there is no wire.
-			got, err := e.StartAgent(t.Context(), ws, false)
+			got, err := e.StartAgent(t.Context(), ws, false, false)
 			if tc.noWire && !errors.Is(err, refuseAgentNoWire) || !tc.noWire && (err != nil || got != "r") {
 				t.Errorf("the start answered %q, %v", got, err)
 			}
@@ -355,7 +370,7 @@ func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
 	var seen []string
 
 	e := &edgeWorkspaces{a: a, now: func() time.Time { return at },
-		agentStart: func(context.Context, workspace.Workspace, bool) (string, error) {
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
 			seen = append(seen, usedWhenAsked())
 
 			return "r", nil
@@ -368,7 +383,7 @@ func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
 		},
 	}
 
-	if _, err := e.StartAgent(t.Context(), ws, false); err != nil {
+	if _, err := e.StartAgent(t.Context(), ws, false, false); err != nil {
 		t.Fatalf("StartAgent: %v", err)
 	}
 
@@ -381,5 +396,230 @@ func TestAnOwnersActOnItsAgentIsRecordedAsItsUse(t *testing.T) {
 	if len(seen) != 2 || seen[0] == before || seen[1] == seen[0] {
 		t.Errorf("the workspace was used at %q when its guest was asked, after %q, want a new use before each",
 			seen, before)
+	}
+}
+
+// AN OWNER'S NEW CONVERSATION IS RECORDED BEFORE ITS GUEST IS ASKED, AND KEPT ONLY WHERE THE GUEST
+// ACCEPTED THE START (#1526): the guest is asked the very conversation the workspace records by then;
+// a start accepted keeps it; anything else puts back the one it held, an answer lost among it, since
+// the agent may still be on the one it held; and one asked over a conversation the workspace no longer
+// holds records nothing and asks nothing.
+func TestAnOwnersNewConversationIsRecordedBeforeItsAskAndPutBackOnARefusal(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		answer error
+		keeps  bool
+	}{
+		"accepted":                   {keeps: true},
+		"its answer lost":            {answer: refuseAgentUnreached},
+		"anything else":              {answer: errors.New("the relay broke")},
+		"refused, running":           {answer: refuseAgentRunning},
+		"refused, its node too old":  {answer: refuseConversationNodeTooOld},
+		"refused, its guest too old": {answer: refuseConversationGuestTooOld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctl, a, _ := controllerOver(t)
+			ws := runningWorkspace(t, ctl, a)
+			held := ws.Conversation
+
+			var asked, recordedWhenAsked string
+
+			e := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+				agentStart: func(_ context.Context, _ workspace.Workspace, restart bool, conversation string) (string,
+					error,
+				) {
+					if !restart {
+						t.Error("the start was not asked as a restart")
+					}
+
+					got, err := a.Workspace(t.Context(), ws.ID)
+					if err != nil {
+						t.Errorf("read the workspace: %v", err)
+					}
+
+					asked, recordedWhenAsked = conversation, got.Conversation
+
+					if c.answer != nil {
+						return "", c.answer
+					}
+
+					return "r", nil
+				},
+			}
+
+			_, err := e.StartAgent(t.Context(), ws, true, true)
+			if !errors.Is(err, c.answer) {
+				t.Fatalf("StartAgent answered %v, want %v", err, c.answer)
+			}
+
+			if workspace.CheckConversation(asked) != nil || asked == held || recordedWhenAsked != asked {
+				t.Fatalf("the guest was asked %q while the workspace recorded %q; want a new one, recorded first",
+					asked, recordedWhenAsked)
+			}
+
+			got, err := a.Workspace(t.Context(), ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := held
+			if c.keeps {
+				want = asked
+			}
+
+			if got.Conversation != want {
+				t.Errorf("the workspace records %q afterwards, want %q", got.Conversation, want)
+			}
+		})
+	}
+
+	// ASKED OVER A CONVERSATION IT NO LONGER HOLDS: nothing recorded, the guest asked nothing.
+	ctl, a, _ := controllerOver(t)
+	ws := runningWorkspace(t, ctl, a)
+
+	stale := ws
+	stale.Conversation = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+
+	e := &edgeWorkspaces{a: a, now: time.Now,
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			t.Error("the guest was asked over a conversation the workspace no longer holds")
+
+			return "r", nil
+		},
+	}
+
+	if _, err := e.StartAgent(t.Context(), stale, true, true); !errors.Is(err, refuseConversationMoved) {
+		t.Errorf("a stale start answered %v, want refuseConversationMoved", err)
+	}
+
+	if got, err := a.Workspace(t.Context(), ws.ID); err != nil || got.Conversation != ws.Conversation {
+		t.Errorf("the workspace records %q (%v), want %q untouched", got.Conversation, err, ws.Conversation)
+	}
+}
+
+// EVERY CONVERSATION THE PLANE CHOOSES IS ONE THE GUEST'S START TAKES (#1526): workspace's grammar and
+// guestcheckout's, each its own, held to one another here, so no id the ledger records is refused on
+// its way to the guest.
+func TestEveryNewConversationIsOneTheGuestsStartTakes(t *testing.T) {
+	t.Parallel()
+
+	for range 200 {
+		id, err := workspace.NewConversation()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if workspace.CheckConversation(id) != nil {
+			t.Fatalf("the plane chose %q, which its own grammar refuses", id)
+		}
+
+		for _, restart := range []bool{false, true} {
+			if _, err := guestcheckout.StartRequest(restart, id); err != nil {
+				t.Fatalf("the guest's start refuses %q the plane chose: %v", id, err)
+			}
+		}
+	}
+}
+
+// A NEW CONVERSATION IS NEVER BEGUN UNDER A SCHEDULED RUN, ONE AT A TIME, AND ITS PUT-BACK OUTLIVES ITS
+// ASK (#1526): a run's workspace is refused before anything is recorded or asked; a second while one
+// is under way is refused as a start under way; and a start refused after its asker went still puts
+// back the one it held, as it held it.
+func TestANewConversationWaitsForARunOneAtATimeAndPutsBackPastItsAsk(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	plain := runningWorkspace(t, ctl, a)
+	held := scheduledWorkspace(t, a, plain)
+
+	asked := 0
+	e := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			asked++
+
+			return "r", nil
+		},
+	}
+
+	if _, err := e.StartAgent(t.Context(), held, true, true); !errors.Is(err, refuseConversationScheduled) {
+		t.Errorf("a new conversation on a scheduled run's workspace answered %v, want refused", err)
+	}
+
+	if got, err := a.Workspace(t.Context(), held.ID); err != nil || got.Conversation != held.Conversation || asked != 0 {
+		t.Errorf("a refused new conversation recorded %q (%v) and asked %d times", got.Conversation, err, asked)
+	}
+
+	// ONE AT A TIME: the second while the first waits on its guest.
+	ctl, a, _ = controllerOver(t)
+	ws := runningWorkspace(t, ctl, a)
+	waiting, release := make(chan struct{}), make(chan struct{})
+
+	var began sync.Once
+
+	one := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			began.Do(func() { close(waiting) })
+			<-release
+
+			return "r", nil
+		},
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := one.StartAgent(t.Context(), ws, true, true)
+		done <- err
+	}()
+
+	<-waiting
+
+	if _, err := one.StartAgent(t.Context(), ws, true, true); !errors.Is(err, refuseAgentStarting) {
+		t.Errorf("a second new conversation while one is under way answered %v, want refused", err)
+	}
+
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("the first new conversation: %v", err)
+	}
+
+	// PUT BACK PAST ITS ASK, AS IT WAS HELD: the asker gone before the guest refused, the one it held a
+	// resumed one.
+	again, err := a.Workspace(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// THE LOCK GIVEN BACK: the same workspace's next new conversation is not refused as under way.
+	if _, err := one.StartAgent(t.Context(), again, true, true); errors.Is(err, refuseAgentStarting) {
+		t.Fatalf("a new conversation after one ended was refused as under way: %v", err)
+	}
+
+	again, err = a.Workspace(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	refusing := &edgeWorkspaces{a: a, now: time.Now, log: slog.New(slog.DiscardHandler),
+		agentStart: func(context.Context, workspace.Workspace, bool, string) (string, error) {
+			cancel()
+
+			return "", refuseAgentRunning
+		},
+	}
+
+	if _, err := refusing.StartAgent(ctx, again, true, true); !errors.Is(err, refuseAgentRunning) {
+		t.Fatalf("a refused new conversation answered %v", err)
+	}
+
+	if got, err := a.Workspace(t.Context(), ws.ID); err != nil || got.Conversation != again.Conversation ||
+		got.ConversationResumed != again.ConversationResumed {
+		t.Errorf("after a refusal past its ask the workspace records %q (resumed %t, %v), want %q as it was",
+			got.Conversation, got.ConversationResumed, err, again.Conversation)
 	}
 }

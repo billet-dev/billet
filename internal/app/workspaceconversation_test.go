@@ -1184,3 +1184,67 @@ func TestAResumedCreateCarryingADenyListWaitsForItsNode(t *testing.T) {
 		t.Errorf("the resumed create was sent with the deny list %v, want the configured one", deny)
 	}
 }
+
+// A RECOVERY OF A CONVERSATION ITS HOME KEPT, WHICH BILLET BEGAN, ASKS IT BEGUN UNDER ITS ID (#2055):
+// Claude Code keeps a conversation only once it was sent a prompt, so a resume of one never prompted
+// never starts its agent, and its guest turns a begin of one it keeps into its resume.
+func TestARecoveryBeginsTheConversationBilletBeganUnderItsID(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, wire := conversationController(t, &renamedAccess{})
+	ctx := t.Context()
+
+	ws := createdWorkspace(t, ctl, a, "recovered")
+	passes(t, ctl, 2)
+
+	ws = workspaceRow(t, a, ws.ID)
+	if ws.Conversation == "" || ws.ConversationHome == "" || ws.ConversationResumed {
+		t.Fatalf("the workspace holds conversation %q in home %q (resumed %t), want one billet began, kept in a home",
+			ws.Conversation, ws.ConversationHome, ws.ConversationResumed)
+	}
+
+	sealable(t, a)
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestSuspend, "test"); err != nil {
+		t.Fatalf("request a suspend: %v", err)
+	}
+
+	passes(t, ctl, 3)
+
+	wire.mu.Lock()
+	wire.loseResume = true
+	wire.mu.Unlock()
+
+	if err := ctl.Request(ctx, ws.ID, workspace.RequestResume, "test"); err != nil {
+		t.Fatalf("request a resume: %v", err)
+	}
+
+	passes(t, ctl, 1)
+
+	wire.mu.Lock()
+	wire.loseResume, wire.found, wire.running = false, false, false
+	wire.mu.Unlock()
+
+	passes(t, ctl, 4)
+
+	if got := workspaceRow(t, a, ws.ID); got.State != workspace.StateNeedsRecovery || got.HomeUnsettled != "" {
+		t.Fatalf("the workspace is %s, its home unsettled %q; want needs_recovery, its home settled", got.State,
+			got.HomeUnsettled)
+	}
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	got := settleTo(t, ctl, ws.ID, a, workspace.StateRunning)
+	if got.State != workspace.StateRunning || got.RecoveredAt == "" || got.Conversation != ws.Conversation {
+		t.Fatalf("the recovery left the workspace %s on conversation %q (recovered %q), want running on %q",
+			got.State, got.Conversation, got.RecoveredAt, ws.Conversation)
+	}
+
+	if sent := lastStart(t, wire, nodeapi.CommandWorkspaceLaunch); sent.AgentConversation != ws.Conversation ||
+		sent.AgentResume {
+		t.Errorf("the recovery's launch named conversation %q resuming %t, want %q begun under its id",
+			sent.AgentConversation, sent.AgentResume, ws.Conversation)
+	}
+}
