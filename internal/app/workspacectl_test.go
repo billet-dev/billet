@@ -60,6 +60,8 @@ type scriptedWire struct {
 	// suspendSilent answers every suspend not done, as a node whose undo could not be proved does.
 	badSuspend    bool
 	suspendSilent bool
+	// suspendLost loses every suspend's answer, as a delivery that timed out does.
+	suspendLost bool
 	// echoKey answers every suspend stopped, its evidence's record the key it was sent.
 	echoKey bool
 	// shareFails and fetchFails answer every share and every fetch with a failure.
@@ -306,6 +308,10 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 
 	if (w.shareFails && kind == nodeapi.CommandGoldenShare) || (w.fetchFails && kind == nodeapi.CommandGoldenFetch) {
 		return nodeapi.CommandResult{Error: "the store refused"}, incarnation, nil
+	}
+
+	if w.suspendLost && kind == nodeapi.CommandWorkspaceSuspend {
+		return nodeapi.CommandResult{}, incarnation, errors.New("the suspend's answer was not heard in time")
 	}
 
 	if w.suspendSilent && kind == nodeapi.CommandWorkspaceSuspend {

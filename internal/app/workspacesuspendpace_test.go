@@ -16,6 +16,20 @@ import (
 func TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace(t *testing.T) {
 	t.Parallel()
 
+	for _, lost := range []bool{false, true} {
+		t.Run(map[bool]string{false: "answered not done", true: "its answer lost"}[lost], func(t *testing.T) {
+			t.Parallel()
+
+			suspendPaced(t, lost)
+		})
+	}
+}
+
+// suspendPaced is TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace with its node answering a suspend
+// not done or, where lost, losing its answer.
+func suspendPaced(t *testing.T, lost bool) {
+	t.Helper()
+
 	clock := &tokenClock{t: time.Date(2026, 12, 13, 20, 30, 0, 0, time.UTC)}
 
 	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
@@ -26,7 +40,7 @@ func TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace(t *testing.T) {
 	sealable(t, a)
 
 	wire.mu.Lock()
-	wire.suspendSilent = true
+	wire.suspendSilent, wire.suspendLost = !lost, lost
 	wire.mu.Unlock()
 
 	if err := ctl.Request(t.Context(), ws.ID, workspace.RequestSuspend, "test"); err != nil {
@@ -61,7 +75,7 @@ func TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace(t *testing.T) {
 
 	// ITS NODE ANSWERS: the next ask at its pace carries it out.
 	wire.mu.Lock()
-	wire.suspendSilent = false
+	wire.suspendSilent, wire.suspendLost = false, false
 	wire.mu.Unlock()
 
 	clock.advance(25 * time.Second)

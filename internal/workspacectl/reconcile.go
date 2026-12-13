@@ -663,6 +663,15 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	// WHAT THE NODE SAID IS RECORDED AND LOGGED BELOW, and never with the key it was sent.
 	res.Error = scrubbedCommand(res.Error, body)
 
+	// AN ANSWER THAT SETTLED NOTHING IS PACED BEFORE ANYTHING OF IT IS RECORDED, so a record that
+	// fails does not send the same suspend every pass.
+	var next time.Time
+
+	unsettled := !res.Workspace.Aborted && (!res.OK || res.Workspace.Generation == nil)
+	if unsettled {
+		next = c.paceSuspend(ws.ID, gen.ID)
+	}
+
 	// THE HOLDERS ITS GUEST ENDED ARE GONE, whatever became of the suspend (#514 (d)): recorded on
 	// its generation by the first answer naming them, before anything else is recorded of it.
 	if ended := holdersFrom(res.Workspace.EndedHolders); ended != nil {
@@ -702,11 +711,9 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		return nil
 	}
 
-	if !res.OK || res.Workspace.Generation == nil {
+	if unsettled {
 		// COULD-NOT-TELL: asked again with the same generation, which the node answers
-		// idempotently, at a pace that grows while it goes on not answering.
-		next := c.paceSuspend(ws.ID, gen.ID)
-
+		// idempotently, at the pace set above, which grows while it goes on not answering.
 		return fmt.Errorf("suspend on %s did not answer, asked again from %s: %s", cmp.Node,
 			next.UTC().Format(time.RFC3339), res.Error)
 	}
