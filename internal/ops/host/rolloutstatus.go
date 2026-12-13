@@ -291,8 +291,10 @@ func statusSealing(ctx context.Context, db *state.DB, cfg *config.Config, deploy
 	out := &rolloutStatusSealing{Keys: []rolloutStatusSealingKey{}}
 
 	byID := map[string]alloc.SealingKey{}
-	for _, k := range app.KeysOfRecords(records) {
-		byID[k.ID] = k
+	keys := app.KeysOfRecords(records)
+
+	for i := range keys {
+		byID[keys[i].ID] = keys[i]
 	}
 
 	for _, e := range app.SealingFilesHeld(records, cfg.Server.IdentityDir, deployment) {

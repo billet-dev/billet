@@ -61,8 +61,18 @@ func statusSealingKeys(t *testing.T, raw map[string]any, out string) map[string]
 func statusSealingMember(t *testing.T, raw map[string]any, id, member string) any {
 	t.Helper()
 
-	for _, e := range raw["sealing"].(map[string]any)["keys"].([]any) {
-		if k := e.(map[string]any); k["id"] == id {
+	sealingMember, ok := raw["sealing"].(map[string]any)
+	if !ok {
+		t.Fatalf("the report's sealing is %v", raw["sealing"])
+	}
+
+	list, ok := sealingMember["keys"].([]any)
+	if !ok {
+		t.Fatalf("the report's sealing keys are %v", sealingMember["keys"])
+	}
+
+	for _, e := range list {
+		if k, ok := e.(map[string]any); ok && k["id"] == id {
 			return k[member]
 		}
 	}

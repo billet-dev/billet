@@ -36,8 +36,10 @@ func PrintUnheldSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config
 	}
 
 	waited := map[string]bool{}
-	for _, k := range app.KeysOfRecords(records) {
-		waited[k.ID] = app.WaitedOn(k)
+	keys := app.KeysOfRecords(records)
+
+	for i := range keys {
+		waited[keys[i].ID] = app.WaitedOn(keys[i])
 	}
 
 	for _, e := range app.SealingFilesHeld(records, cfg.Server.IdentityDir, deployment) {

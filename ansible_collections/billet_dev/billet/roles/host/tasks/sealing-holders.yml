@@ -42,7 +42,7 @@
       Sealing keys: could not tell whether some controller holds
       {{ billet_sealing_judgement.untold | join('; ') }}{{ '; ' if billet_sealing_judgement.untold else '' }}
       {{ billet_sealing_judgement.silent | join('; ') }}
-  when: billet_sealing_judgement.untold or billet_sealing_judgement.silent
+  when: (billet_sealing_judgement.untold | length > 0) or (billet_sealing_judgement.silent | length > 0)
   run_once: true
 
 - name: Say the keys no controller holds that this inventory acknowledges as lost

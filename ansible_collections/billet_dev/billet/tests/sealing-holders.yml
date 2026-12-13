@@ -1,0 +1,70 @@
+---
+# A SEALING KEY VALUES WAIT ON THAT NO CONTROLLER HOLDS FAILS THE CONVERGE (#1599). The host
+# role's own tasks (tasks/sealing-holders.yml) run against two controllers on this machine,
+# each answering `rollout status --json` from a script of the scenario's own: a key one
+# controller holds passes; a key neither holds fails, naming it; the same key acknowledged
+# in billet_sealing_keys_lost passes; a controller with no prepared answerer is
+# could-not-tell and passes, warned. Nothing outside the scenario's workspace is read or
+# written.
+- name: Stage two controllers answering from the scenario's own scripts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Make the scenario's own workspace
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: sealing-holders
+      register: billet_scenario_work
+
+    - name: Write each controller's answer for each case
+      ansible.builtin.copy:
+        dest: "{{ billet_scenario_work.path }}/{{ item.name }}"
+        mode: "0700"
+        content: |
+          #!/bin/sh
+          cat <<'JSON'
+          {"schema": 1, "sealing": {"keys": [{"id": "k1", "fingerprint": {{ item.fingerprint | to_json }}, "waited_on": true, "recorded": "fp-k1"}]}}
+          JSON
+      loop:
+        - {name: holds, fingerprint: fp-k1}
+        - {name: lacks, fingerprint: null}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Put both controllers in the control plane
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: control_plane
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        billet_scenario_dir: "{{ billet_scenario_work.path }}"
+      loop: [control-a, control-b]
+
+- name: Run the role's own judgement for each case
+  hosts: control-a
+  gather_facts: false
+  vars:
+    billet_server_environment_path: /nonexistent/billet-scenario-server.env
+    billet_scenario_tasks: "{{ playbook_dir }}/../roles/host/tasks/sealing-holders.yml"
+  tasks:
+    - name: Judge each case through the role's tasks
+      ansible.builtin.include_tasks: sealing-holders-case.yml
+      loop:
+        - {name: one-holds, a: holds, b: lacks, lost: [], fails: false}
+        - {name: neither-holds, a: lacks, b: lacks, lost: [], fails: true}
+        - {name: acknowledged, a: lacks, b: lacks, lost: [k1], fails: false}
+        - {name: one-unprepared, a: lacks, b: "", lost: [], fails: false, warned: true}
+      loop_control:
+        loop_var: billet_scenario_case
+        label: "{{ billet_scenario_case.name }}"
+
+- name: Remove the scenario's workspace
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Remove it
+      ansible.builtin.file:
+        path: "{{ hostvars['control-a'].billet_scenario_dir }}"
+        state: absent
