@@ -1330,7 +1330,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		body.Clone.Setup = true
 	}
 
-	// A RESUMED CREATE GOES ONLY TO A PROCESS AT ResumeWire, and a full or denied start only to
+	// A START GOING ON WITH A KEPT CONVERSATION (a resumed create, or a recovery of one its home
+	// kept, which its launch asks begun under its id) GOES ONLY TO A PROCESS AT ResumeWire, which
+	// mounts the home it is kept in; and a full or denied start only to
 	// one at VersionWorkspacePublic, read again at its dispatch: one that registered older since
 	// the checks above takes nothing.
 	minWire := 0
