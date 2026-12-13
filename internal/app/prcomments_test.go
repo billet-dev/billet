@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/server"
@@ -60,7 +61,8 @@ func TestPullRequestCommentsAreAssembledFromEachTargetsApp(t *testing.T) {
 	}
 
 	on := BuildPullRequestComments(commentsConfig(t, true, false), slog.Default())
-	if on == nil || len(on.ByTarget) != 1 || on.ByTarget[config.DefaultTargetName] == nil || on.Edge != "" {
+	if on == nil || len(on.ByTarget) != 1 || on.ByTarget[config.DefaultTargetName].Commenter == nil ||
+		on.ByTarget[config.DefaultTargetName].Writer != (alloc.CommentWriter{Path: "acme", AppID: 999}) || on.Edge != "" {
 		t.Fatalf("comments on assembled %+v; want the default target's App and no edge", on)
 	}
 

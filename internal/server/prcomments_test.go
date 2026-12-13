@@ -98,7 +98,12 @@ func (f *fakeCommenter) counts() (creates, edits, opened, closed int) {
 	return len(f.creates), len(f.edits), f.opened, f.closed
 }
 
-var pr7 = alloc.PullRequestRef{RepositoryID: 1428, Number: 7}
+var (
+	pr7 = alloc.PullRequestRef{RepositoryID: 1428, Number: 7}
+	// acmeWriter is the comments App of target acme (org acme), betaWriter another target's.
+	acmeWriter = alloc.CommentWriter{Path: "acme", AppID: 7}
+	betaWriter = alloc.CommentWriter{Path: "beta", AppID: 8}
+)
 
 // commentStack is run 600's two jobs, proved acme/api's (1428), the run listing pull request 7 of the same
 // repository, and a control plane commenting through writer for target "acme" (org acme).
@@ -120,7 +125,8 @@ func commentStack(t *testing.T, writer PullRequestCommenter) (*Server, *alloc.Al
 		pulls: alloc.RunPullRequests{Read: true, List: []alloc.RunPullRequest{{Number: 7, BaseRepositoryID: 1428}}}}
 	targets := map[string]Target{p.l.tier: {Config: config.GitHubTarget{Name: "acme", Org: "acme"}, Provisioner: reader}}
 	s := New(p.a, reader, []config.Tier{tier(p.l.tier)}, "test", nil, WithPullRequestComments(&PullRequestComments{
-		ByTarget: map[string]PullRequestCommenter{"acme": writer}, Edge: "https://billet.example.com"}))
+		ByTarget: map[string]CommentsTarget{"acme": {Commenter: writer, Writer: acmeWriter}},
+		Edge:     "https://billet.example.com"}))
 	s.proveRepositoriesOnce(t.Context(), targets, newRepositoryProofSweep(), time.Now())
 
 	return s, p.a, targets
@@ -219,7 +225,7 @@ func TestACreateAskedIsWaitedOn(t *testing.T) {
 	writer := &fakeCommenter{}
 	s, a, targets := commentStack(t, writer)
 	now := time.Now()
-	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now); err != nil {
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now, acmeWriter); err != nil {
 		t.Fatal(err)
 	}
 
@@ -291,7 +297,7 @@ func TestNoCommentWithoutOneTargetsCommentsApp(t *testing.T) {
 		t.Fatalf("pull request 7's jobs: %v, %v", jobs, err)
 	}
 
-	if _, name, ok := s.commenterOf(targets, jobs); !ok || name != "acme" {
+	if got, ok := s.commenterOf(targets, jobs); !ok || got.Writer != acmeWriter {
 		t.Fatal("the pull request's own target's App was not chosen")
 	}
 
@@ -303,26 +309,26 @@ func TestNoCommentWithoutOneTargetsCommentsApp(t *testing.T) {
 	split[1].Tier = "elsewhere"
 	other["elsewhere"] = Target{Config: config.GitHubTarget{Name: "beta", Org: "beta"}}
 	// EACH TARGET HOLDS A COMMENTS APP, so only their disagreement refuses.
-	s.comments.ByTarget["beta"] = writer
-	if _, _, ok := s.commenterOf(other, split); ok {
+	s.comments.ByTarget["beta"] = CommentsTarget{Commenter: writer, Writer: betaWriter}
+	if _, ok := s.commenterOf(other, split); ok {
 		t.Error("jobs of two targets chose an App")
 	}
 
 	recorded := append([]alloc.JobSummary(nil), jobs...)
 	recorded[0].GitHubTarget = "beta"
-	if _, _, ok := s.commenterOf(targets, recorded); ok {
+	if _, ok := s.commenterOf(targets, recorded); ok {
 		t.Error("a job whose lease recorded another target chose its tier's App")
 	}
 	recorded[0].GitHubTarget = ""
-	if _, _, ok := s.commenterOf(targets, recorded); ok {
+	if _, ok := s.commenterOf(targets, recorded); ok {
 		t.Error("a job whose lease recorded no target chose its tier's App")
 	}
 	recorded[0].GitHubTarget = "ACME"
-	if _, _, ok := s.commenterOf(targets, recorded); !ok {
+	if _, ok := s.commenterOf(targets, recorded); !ok {
 		t.Error("a job whose lease recorded its target in another case was refused")
 	}
 
-	s.comments.ByTarget = map[string]PullRequestCommenter{"other": writer}
+	s.comments.ByTarget = map[string]CommentsTarget{"other": {Commenter: writer, Writer: betaWriter}}
 	s.writeCommentsOnce(t.Context(), targets, time.Now())
 	if _, _, opened, _ := writer.counts(); opened != 0 {
 		t.Errorf("a pull request of a target with no comments App was asked of %d times", opened)
@@ -382,7 +388,7 @@ func TestAStaleCommentIsWrittenAgainWithNoJob(t *testing.T) {
 		t.Fatalf("after its run left it: %d creates, %d edits, body %q; want it edited to no job", creates, edits,
 			writer.comment.Body)
 	}
-	if rec, _, err := a.ReadPullRequestComment(t.Context(), pr7); err != nil || rec.Stale {
+	if rec, _, err := a.ReadPullRequestComment(t.Context(), pr7); err != nil || rec.Stale() {
 		t.Errorf("the comment's record after it was written again: %+v, %v; want no longer stale", rec, err)
 	}
 
@@ -400,7 +406,8 @@ func TestACommentIsWrittenOnlyByTheAppThatWroteIt(t *testing.T) {
 
 	writer := &fakeCommenter{}
 	s, a, targets := commentStack(t, writer)
-	if err := a.RecordPullRequestComment(t.Context(), pr7, 900, "earlier", "beta", time.Now().Add(-time.Minute)); err != nil {
+	if err := a.RecordPullRequestComment(t.Context(), pr7, 900, "earlier", betaWriter, time.Now().Add(-time.Minute),
+		0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -410,5 +417,42 @@ func TestACommentIsWrittenOnlyByTheAppThatWroteIt(t *testing.T) {
 	}
 	if _, _, opened, _ := writer.counts(); opened != 0 {
 		t.Errorf("acme's App was asked of beta's comment (%d sessions)", opened)
+	}
+}
+
+// A CREATE ASKED WHOSE PULL REQUEST THEN LOST ITS LAST JOB is looked at by itself: a comment GitHub holds is
+// written again with no job, and one never made is retired once its wait is out, nothing created.
+func TestALostCreateWithNoJobLeftIsResolved(t *testing.T) {
+	t.Parallel()
+
+	for name, held := range map[string]bool{"made": true, "never made": false} {
+		writer := &fakeCommenter{}
+		s, a, targets := commentStack(t, writer)
+		now := time.Now()
+		if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now, acmeWriter); err != nil {
+			t.Fatal(err)
+		}
+		if held {
+			writer.comment = &FoundComment{ID: 1001, Body: prcomment.Marker + "\nan older body"}
+		}
+		if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 600, 1428, 3456,
+			alloc.RunPullRequests{Read: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		s.writeCommentsOnce(t.Context(), targets, now.Add(commentCreateHold+time.Minute))
+		creates, edits, opened, _ := writer.counts()
+		rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+		switch {
+		case err != nil:
+			t.Fatal(err)
+		case creates != 0 || opened != 1:
+			t.Errorf("%s: %d creates through %d sessions; want none created, one look", name, creates, opened)
+		case held && (edits != 1 || rec.CommentID != 1001 || !strings.Contains(writer.comment.Body, "ran 0 jobs")):
+			t.Errorf("made: %d edits, recorded %+v, body %q; want it written again with no job", edits, rec,
+				writer.comment.Body)
+		case !held && (rec.CreateAskedAt != "" || rec.CommentID != 0):
+			t.Errorf("never made: recorded %+v; want the create retired and no comment", rec)
+		}
 	}
 }

@@ -52,15 +52,15 @@ Only a 422 naming the body is a refusal of it: that body is recorded by its dige
 
 **When.** A controller-only loop, once a minute, looks at up to a hundred pull requests in the order of their next time in the ledger, one never looked at first: those with a job in the last three days, and those whose comment a run's later read made stale. Each is rendered from its jobs and written only where its body's digest changed, so any change the comment shows (an attempt, a disruption, a queue time recorded late) is found, without a rule for which times mean a change. Every look sets the next time a minute on, counted from the look and not the pass, so a comment is written at most once a minute, a restart included, and every pull request is reached in turn. A pull request the App does not reach is left an hour, and one whose write failed five minutes. A create is sent within two minutes of its record or not at all, well inside the five a successor waits.
 
-**A pull request a run no longer lists.** A run read whole again marks the comments of the pull requests it listed stale before it replaces the list, so a pull request left with no job is still looked at, and its comment is written again with no job through the App that wrote it.
+**A pull request a run no longer lists.** A run of the pull request's own repository read whole again raises the stale revision of the comments of the pull requests it listed before it replaces the list, so a pull request left with no job is still looked at, and its comment is written again with no job through the App that wrote it. A look settles a comment only up to the revision it read before it read the jobs, so a run's read racing the look keeps the comment stale. A create asked and never answered is looked at by itself too: a comment GitHub made is found and fixed, and one never made is retired once its wait is out.
 
-**Which App.** The target each job's tier maps to, which must be the target its lease recorded (on the live lease, before its runner registered, or on its history once it closed) and the same for every job, and the target whose App wrote the comment, where one did. A job whose lease recorded no target is could-not-tell.
+**Which App.** The target each job's tier maps to, which must be the target its lease recorded (on the live lease, before its runner registered, or on its history once it closed) and the same for every job. A job whose lease recorded no target is could-not-tell. A comment records the App that wrote it, or was asked to, by its target's GitHub path and the App's id, never the target's name, which can be renamed while its App stays, or keep its name while its App is replaced: only that App writes it again, since another would find none of its own and create a second.
 
 ## Consequences
 
+- **Measured 2026-12-13:** a run's record lists each pull request by `number` and `base.repo.id`, the id of the run's own repository for its own pull requests ([Pull request comments](../records/pull-request-comments.md)).
 - **Not measured yet**, so held to fakes until the owner's temporary grant of `pull_requests: write` on the test organisation's App lets them be measured:
   - that a `pull_requests: write` token may create, edit and list a pull request's issue comments, `performed_via_github_app` included;
-  - that a run's record lists `pull_requests[].base.repo.id`;
   - that a fork's pull request is listed by no run's record of its base repository;
   - GitHub's limit on a comment's size;
   - whether the escaping holds in GitHub's renderer.

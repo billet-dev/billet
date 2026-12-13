@@ -54,8 +54,10 @@ type CommentsApp struct {
 	tokens WorkspaceTokens
 	appID  int64
 	// pending is every token a session minted that GitHub did not confirm revoked, asked again
-	// at every session and every Settle until it is or it expires.
+	// at every Settle until it is or it expires.
 	pending *pendingRevocations
+	// settle bounds one Settle: settleBound, but for a test.
+	settle time.Duration
 }
 
 type pendingRevocations struct {
@@ -67,7 +69,7 @@ type pendingRevocations struct {
 // GitHub. It holds key and reads nothing until it is asked.
 func NewCommentsAppAt(base string, target Target, appID, installationID int64, key AppKey) CommentsApp {
 	return CommentsApp{tokens: NewWorkspaceTokensAt(base, target, appID, installationID, key), appID: appID,
-		pending: &pendingRevocations{}}
+		pending: &pendingRevocations{}, settle: settleBound}
 }
 
 // Settle asks again every revocation GitHub did not confirm, within settleBound and ctx: a token
@@ -83,21 +85,22 @@ func (c CommentsApp) Settle(ctx context.Context) {
 	c.pending.tokens = nil
 	c.pending.mu.Unlock()
 
-	bounded, cancel := context.WithTimeout(ctx, settleBound)
+	bounded, cancel := context.WithTimeout(ctx, c.settle)
 	defer cancel()
 
-	var kept []RepositoryToken
+	// THOSE NOT ASKED GO AHEAD OF THOSE THAT FAILED, so one slow revocation never holds every pass.
+	var unasked, failed []RepositoryToken
 	for _, tok := range tokens {
 		switch {
 		case !c.tokens.now().Before(tok.ExpiresAt()):
 		case bounded.Err() != nil:
-			kept = append(kept, tok)
+			unasked = append(unasked, tok)
 		case c.tokens.Revoke(bounded, tok) != nil:
-			kept = append(kept, tok)
+			failed = append(failed, tok)
 		}
 	}
 
-	c.owe(kept...)
+	c.owe(append(unasked, failed...)...)
 }
 
 // owe keeps tokens whose revocation GitHub did not confirm, and has not expired, for the next Settle.
@@ -215,16 +218,17 @@ func (s CommentSession) find(ctx context.Context, number int64, marker string, s
 	var (
 		found FoundComment
 		seen  bool
+		read  int
 	)
 
-	for page := 1; page <= maxCommentsRead/size; page++ {
+	for page := 1; ; page++ {
 		query := url.Values{"per_page": {strconv.Itoa(size)}, "page": {strconv.Itoa(page)}}
 		status, header, body, err := exchange(ctx, s.app.tokens.client, s.app.tokens.request, http.MethodGet,
 			fmt.Sprintf("%s/issues/%d/comments?%s", s.base, number, query.Encode()), s.tok.Bearer(), nil)
 		if err != nil {
 			return FoundComment{}, false, fmt.Errorf("github: list the pull request's comments: %w", err)
 		}
-		if carries(body, s.tok.Bearer()) {
+		if len(body) > 0 && carries(body, s.tok.Bearer()) {
 			return FoundComment{}, false, fmt.Errorf("%w: the pull request's comments carried their credential",
 				errNoAnswer)
 		}
@@ -262,13 +266,15 @@ func (s CommentSession) find(ctx context.Context, number int64, marker string, s
 			}
 			found, seen = FoundComment{ID: *cm.ID, Body: *cm.Body}, true
 		}
+		read += len(comments)
 		if len(comments) < size {
 			return found, seen, nil
 		}
+		if read >= maxCommentsRead {
+			return FoundComment{}, false, fmt.Errorf("%w: the pull request has more comments than are read for "+
+				"billet's own", errNoAnswer)
+		}
 	}
-
-	return FoundComment{}, false, fmt.Errorf("%w: the pull request has more comments than are read for billet's own",
-		errNoAnswer)
 }
 
 // Edit replaces the body of the comment id, which GitHub's answer must name as this App's, by id.

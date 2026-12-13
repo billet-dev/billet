@@ -20,13 +20,16 @@
 --
 -- pull_request_comments is billet's one comment on a pull request, by its repository's
 -- id and its number: the comment GitHub said billet wrote, the digest of the body
--- written and when, the target whose comments App wrote it; the soonest it is looked at
--- again (next_at: pull requests are looked at in its order, a minute after any look, an
--- hour for one the App does not reach); stale, a comment whose pull request a run's
--- later read no longer lists, which is looked at though it may have no job left; and
--- when billet last asked GitHub to create it (create_asked_at), written under the
--- controller's fence BEFORE the create is sent, so a successor that finds it and no
--- comment waits rather than create a second.
+-- written and when; the App that wrote it, or was asked to, by its target's GitHub path
+-- and its App's id (a target's name can be renamed, and its App replaced under it); the
+-- soonest it is looked at again (next_at: pull requests are looked at in its order, a
+-- minute after any look, an hour for one the App does not reach); two counters, the first
+-- raised by every later read of a run that listed its pull request and the second the
+-- first's value a look read before it read the jobs and then settled, so the comment is
+-- stale while the first is ahead and a read racing a look leaves it so; and when billet
+-- last asked GitHub to create it (create_asked_at), written under the controller's fence
+-- BEFORE the create is sent, so a successor that finds it and no comment waits rather
+-- than create a second, and an unanswered one is looked at by itself.
 --
 -- pull_request_comment_refusals is every body GitHub refused for a pull request, by its
 -- digest: none of them is sent again.
@@ -64,9 +67,11 @@ CREATE TABLE pull_request_comments (
     comment_id INTEGER NOT NULL DEFAULT 0 CHECK (comment_id >= 0),
     body_hash TEXT NOT NULL DEFAULT '',
     written_at TEXT NOT NULL DEFAULT '',
-    target TEXT NOT NULL DEFAULT '',
+    target_path TEXT NOT NULL DEFAULT '',
+    app_id INTEGER NOT NULL DEFAULT 0 CHECK (app_id >= 0),
     next_at TEXT NOT NULL DEFAULT '',
-    stale INTEGER NOT NULL DEFAULT 0 CHECK (stale IN (0, 1)),
+    stale_revision INTEGER NOT NULL DEFAULT 0 CHECK (stale_revision >= 0),
+    settled_revision INTEGER NOT NULL DEFAULT 0 CHECK (settled_revision >= 0),
     create_asked_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (repository_id, number)
 ) STRICT

@@ -40,10 +40,10 @@ ON CONFLICT (repository_id, run_id, number, base_repository_id) DO NOTHING;
 -- whole replaces what the run listed: one the run no longer lists may have no job left, and is
 -- found by this alone.
 UPDATE pull_request_comments
-   SET stale = 1
- WHERE comment_id > 0
-   AND EXISTS (SELECT 1 FROM run_pull_requests p
+   SET stale_revision = stale_revision + 1
+ WHERE EXISTS (SELECT 1 FROM run_pull_requests p
                 WHERE p.repository_id = CAST(@repository_id AS BIGINT) AND p.run_id = CAST(@run_id AS BIGINT)
+                  AND p.base_repository_id = p.repository_id
                   AND p.base_repository_id = pull_request_comments.repository_id
                   AND p.number = pull_request_comments.number);
 
@@ -51,9 +51,9 @@ UPDATE pull_request_comments
 -- The pull requests whose comment may be due at @now, in the order of their next time (one never
 -- looked at first), the newest job first among equals, at most @row_limit: those of their
 -- repository's own runs (the run's repository is its base) with a job assigned at or after
--- @since, and those whose comment is stale. A pull request listed is only a candidate: its jobs'
--- read holds each to its proved ids, and its comment is written only where its body changed. A
--- stale one with jobs is listed twice; the caller keeps one.
+-- @since, those whose comment is stale, and those with a create asked and not answered. A pull
+-- request listed is only a candidate: its jobs' read holds each to its proved ids, and its comment
+-- is written only where its body changed. One listed twice is kept once by the caller.
 SELECT d.base_repository_id, d.number, d.next_at, d.newest
   FROM (SELECT p.base_repository_id AS base_repository_id, p.number AS number,
                CAST(COALESCE(c.next_at, '') AS TEXT) AS next_at, CAST(MAX(h.queued_at) AS TEXT) AS newest
@@ -67,7 +67,8 @@ SELECT d.base_repository_id, d.number, d.next_at, d.newest
         UNION ALL
         SELECT c.repository_id, c.number, c.next_at, ''
           FROM pull_request_comments c
-         WHERE c.stale = 1 AND c.comment_id > 0 AND c.next_at <= CAST(@now AS TEXT)) d
+         WHERE (c.stale_revision > c.settled_revision OR (c.create_asked_at != '' AND c.comment_id = 0))
+           AND c.next_at <= CAST(@now AS TEXT)) d
  ORDER BY d.next_at ASC, d.newest DESC, d.base_repository_id, d.number
  LIMIT CAST(@row_limit AS BIGINT);
 
@@ -99,7 +100,8 @@ SELECT h.lease_id, h.tier,
 
 -- name: ReadPullRequestComment :many
 -- billet's comment on one pull request, as the ledger recorded it: none, or one row.
-SELECT comment_id, body_hash, written_at, target, next_at, stale, create_asked_at
+SELECT comment_id, body_hash, written_at, target_path, app_id, next_at, stale_revision, settled_revision,
+       create_asked_at
   FROM pull_request_comments
  WHERE repository_id = CAST(@repository_id AS BIGINT) AND number = CAST(@number AS BIGINT);
 
@@ -111,32 +113,40 @@ SELECT CAST(COUNT(*) AS BIGINT)
    AND body_hash = CAST(@body_hash AS TEXT);
 
 -- name: RecordPullRequestCommentNext :exec
--- The soonest a pull request is looked at again, and, where @settled is 1, its comment no longer
--- stale: it was rendered and found to say what it should.
+-- The soonest a pull request is looked at again, and, where @settle is 1, its comment settled up to
+-- @seen, the stale revision the look read before it read the jobs: a later read of a run, which
+-- raised it since, keeps the comment stale.
 INSERT INTO pull_request_comments (repository_id, number, next_at)
 VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@next_at AS TEXT))
 ON CONFLICT (repository_id, number) DO UPDATE
    SET next_at = excluded.next_at,
-       stale = CASE WHEN CAST(@settled AS BIGINT) = 1 THEN 0 ELSE pull_request_comments.stale END;
+       settled_revision = CASE WHEN CAST(@settle AS BIGINT) = 1 AND CAST(@seen AS BIGINT) > pull_request_comments.settled_revision
+                               THEN CAST(@seen AS BIGINT) ELSE pull_request_comments.settled_revision END;
 
 -- name: RecordPullRequestCommentCreateAsked :exec
--- billet is about to ask GitHub to create a pull request's comment: written, under the
--- controller's fence, before the create is sent.
-INSERT INTO pull_request_comments (repository_id, number, create_asked_at)
-VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@create_asked_at AS TEXT))
-ON CONFLICT (repository_id, number) DO UPDATE SET create_asked_at = excluded.create_asked_at;
+-- billet is about to ask GitHub to create a pull request's comment through the App at @target_path
+-- and @app_id: written, under the controller's fence, before the create is sent.
+INSERT INTO pull_request_comments (repository_id, number, create_asked_at, target_path, app_id)
+VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@create_asked_at AS TEXT),
+        CAST(@target_path AS TEXT), CAST(@app_id AS BIGINT))
+ON CONFLICT (repository_id, number) DO UPDATE
+   SET create_asked_at = excluded.create_asked_at, target_path = excluded.target_path, app_id = excluded.app_id;
 
 -- name: RecordPullRequestComment :exec
 -- billet's comment on one pull request as GitHub holds it: its id, the digest of its body and when
--- that was written, the target whose App wrote it, the soonest it is looked at again, no longer
--- stale, and no create still asked.
-INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at, target, next_at,
-                                   stale, create_asked_at)
+-- that was written, the App that wrote it, the soonest it is looked at again, settled up to @seen,
+-- and no create still asked.
+INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at, target_path, app_id,
+                                   next_at, settled_revision, create_asked_at)
 VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@comment_id AS BIGINT),
-        CAST(@body_hash AS TEXT), CAST(@written_at AS TEXT), CAST(@target AS TEXT), CAST(@next_at AS TEXT), 0, '')
+        CAST(@body_hash AS TEXT), CAST(@written_at AS TEXT), CAST(@target_path AS TEXT), CAST(@app_id AS BIGINT),
+        CAST(@next_at AS TEXT), CAST(@seen AS BIGINT), '')
 ON CONFLICT (repository_id, number) DO UPDATE
    SET comment_id = excluded.comment_id, body_hash = excluded.body_hash, written_at = excluded.written_at,
-       target = excluded.target, next_at = excluded.next_at, stale = 0, create_asked_at = '';
+       target_path = excluded.target_path, app_id = excluded.app_id, next_at = excluded.next_at,
+       settled_revision = CASE WHEN excluded.settled_revision > pull_request_comments.settled_revision
+                               THEN excluded.settled_revision ELSE pull_request_comments.settled_revision END,
+       create_asked_at = '';
 
 -- name: RecordPullRequestBodyRefused :exec
 -- A body GitHub refused for one pull request, by its digest: none refused is sent again.

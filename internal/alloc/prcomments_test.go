@@ -149,13 +149,13 @@ func TestPullRequestsAreDueInTurn(t *testing.T) {
 	if got := due(now); len(got) != 2 {
 		t.Fatalf("pull requests never looked at = %v; want both", got)
 	}
-	if err := a.RecordPullRequestCommentNext(t.Context(), pr7, now.Add(time.Minute), true); err != nil {
+	if err := a.RecordPullRequestCommentNext(t.Context(), pr7, now.Add(time.Minute), true, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := due(now.Add(30 * time.Second)); len(got) != 1 || got[0] != 8 {
 		t.Errorf("before 7's next time = %v; want 8 alone", got)
 	}
-	if err := a.RecordPullRequestCommentNext(t.Context(), pr8, now.Add(2*time.Minute), true); err != nil {
+	if err := a.RecordPullRequestCommentNext(t.Context(), pr8, now.Add(2*time.Minute), true, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := due(now.Add(3 * time.Minute)); len(got) != 2 || got[0] != 7 || got[1] != 8 {
@@ -163,19 +163,28 @@ func TestPullRequestsAreDueInTurn(t *testing.T) {
 	}
 
 	// A RUN READ AGAIN LISTING NONE leaves 7 with no job, and its comment stale: due by that alone.
-	if err := a.RecordPullRequestComment(t.Context(), pr7, 1001, "x", "acme", now.Add(time.Minute)); err != nil {
+	if err := a.RecordPullRequestComment(t.Context(), pr7, 1001, "x", writerAcme, now.Add(time.Minute), 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456, RunPullRequests{Read: true}); err != nil {
 		t.Fatal(err)
 	}
-	if c, _, err := a.ReadPullRequestComment(t.Context(), pr7); err != nil || !c.Stale {
+	c, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if err != nil || !c.Stale() {
 		t.Fatalf("7's comment after its run left it: %+v, %v; want stale", c, err)
 	}
 	if got := due(now.Add(3 * time.Minute)); len(got) != 2 || got[0] != 7 {
 		t.Errorf("a stale comment with no job = %v; want 7 due", got)
 	}
-	if err := a.RecordPullRequestCommentNext(t.Context(), pr7, now.Add(4*time.Minute), true); err != nil {
+
+	// A LOOK THAT READ AN OLDER REVISION settles nothing past it: a read that raced it keeps the comment stale.
+	if err := a.RecordPullRequestCommentNext(t.Context(), pr7, now.Add(4*time.Minute), true, c.StaleRevision-1); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := a.ReadPullRequestComment(t.Context(), pr7); err != nil || !again.Stale() {
+		t.Errorf("a look settling an older revision left %+v, %v; want still stale", again, err)
+	}
+	if err := a.RecordPullRequestCommentNext(t.Context(), pr7, now.Add(4*time.Minute), true, c.StaleRevision); err != nil {
 		t.Fatal(err)
 	}
 	if got := due(now.Add(5 * time.Minute)); len(got) != 1 || got[0] != 8 {
@@ -195,14 +204,14 @@ func TestAPullRequestsCommentIsRecorded(t *testing.T) {
 	if _, found, err := a.ReadPullRequestComment(t.Context(), pr); err != nil || found {
 		t.Fatalf("a pull request with no comment: found %v, %v", found, err)
 	}
-	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr, now); err != nil {
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr, now, writerAcme); err != nil {
 		t.Fatal(err)
 	}
 	if c, _, err := a.ReadPullRequestComment(t.Context(), pr); err != nil || c.CreateAskedAt != ts(now) || c.CommentID != 0 {
 		t.Errorf("a create asked: %+v, %v", c, err)
 	}
 	for _, hash := range []string{"a", "b"} {
-		if err := a.RecordPullRequestBodyRefused(t.Context(), pr, hash, now.Add(time.Minute)); err != nil {
+		if err := a.RecordPullRequestBodyRefused(t.Context(), pr, hash, now.Add(time.Minute), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -214,25 +223,28 @@ func TestAPullRequestsCommentIsRecorded(t *testing.T) {
 			t.Errorf("body %s refused %v, %v; want %v", hash, got, err, want)
 		}
 	}
-	if err := a.RecordPullRequestComment(t.Context(), pr, 1001, "c", "acme", now.Add(time.Minute)); err != nil {
+	if err := a.RecordPullRequestComment(t.Context(), pr, 1001, "c", writerAcme, now.Add(time.Minute), 0); err != nil {
 		t.Fatal(err)
 	}
 	c, found, err := a.ReadPullRequestComment(t.Context(), pr)
-	if err != nil || !found || c.CommentID != 1001 || c.BodyHash != "c" || c.Target != "acme" || c.WrittenAt == "" ||
-		c.CreateAskedAt != "" || c.Stale || c.NextAt != ts(now.Add(time.Minute)) {
+	if err != nil || !found || c.CommentID != 1001 || c.BodyHash != "c" || c.Writer != writerAcme || c.WrittenAt == "" ||
+		c.CreateAskedAt != "" || c.Stale() || c.NextAt != ts(now.Add(time.Minute)) {
 		t.Errorf("the comment's record = %+v, %v, %v", c, found, err)
 	}
 	for name, err := range map[string]error{
-		"no comment": a.RecordPullRequestComment(t.Context(), pr, 0, "x", "acme", now),
-		"no digest":  a.RecordPullRequestComment(t.Context(), pr, 1, "", "acme", now),
-		"no target":  a.RecordPullRequestComment(t.Context(), pr, 1, "x", "", now),
-		"no number":  a.RecordPullRequestBodyRefused(t.Context(), PullRequestRef{RepositoryID: 1}, "x", now),
+		"no comment": a.RecordPullRequestComment(t.Context(), pr, 0, "x", writerAcme, now, 0),
+		"no digest":  a.RecordPullRequestComment(t.Context(), pr, 1, "", writerAcme, now, 0),
+		"no writer":  a.RecordPullRequestComment(t.Context(), pr, 1, "x", CommentWriter{Path: "acme"}, now, 0),
+		"no number":  a.RecordPullRequestBodyRefused(t.Context(), PullRequestRef{RepositoryID: 1}, "x", now, 0),
 	} {
 		if err == nil {
 			t.Errorf("%s was recorded", name)
 		}
 	}
 }
+
+// writerAcme is target acme's comments App.
+var writerAcme = CommentWriter{Path: "acme", AppID: 7}
 
 // countRows is query's one count, read in a transaction.
 func countRows(t *testing.T, a *Allocator, query string) int {
@@ -246,4 +258,49 @@ func countRows(t *testing.T, a *Allocator, query string) int {
 	}
 
 	return n
+}
+
+// ANOTHER REPOSITORY'S RUN LEAVES A PULL REQUEST'S COMMENT ALONE: only a run of the pull request's own repository
+// makes its comment stale when it is read again.
+func TestAnotherRepositorysRunLeavesACommentAlone(t *testing.T) {
+	t.Parallel()
+
+	a := newRerunAllocator(t)
+	seedRerunRow(t, a, rerunRow{lease: "fork", githubRunID: 40, repo: "acme/web"})
+	pr := PullRequestRef{RepositoryID: 1428, Number: 7}
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/web", 40, 99, 3456,
+		RunPullRequests{Read: true, List: []RunPullRequest{{Number: 7, BaseRepositoryID: 1428}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestComment(t.Context(), pr, 1001, "x", writerAcme, time.Now(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/web", 40, 99, 3456, RunPullRequests{Read: true}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, err := a.ReadPullRequestComment(t.Context(), pr); err != nil || c.Stale() {
+		t.Errorf("another repository's run made 7's comment %+v (%v); want it left alone", c, err)
+	}
+}
+
+// A CREATE ASKED AND NOT ANSWERED IS DUE BY ITSELF, with no job and nothing stale.
+func TestAnUnansweredCreateIsDue(t *testing.T) {
+	t.Parallel()
+
+	a := newRerunAllocator(t)
+	pr := PullRequestRef{RepositoryID: 1428, Number: 7}
+	now := time.Now()
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr, now, writerAcme); err != nil {
+		t.Fatal(err)
+	}
+	prs, err := a.PullRequestsDue(t.Context(), now.Add(-time.Hour), now.Add(time.Minute), 10)
+	if err != nil || len(prs) != 1 || prs[0] != pr {
+		t.Errorf("due = %+v, %v; want the pull request with a create unanswered", prs, err)
+	}
+	if err := a.RecordPullRequestComment(t.Context(), pr, 1001, "x", writerAcme, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if prs, err := a.PullRequestsDue(t.Context(), now.Add(-time.Hour), now.Add(time.Minute), 10); err != nil || len(prs) != 0 {
+		t.Errorf("due once answered = %+v, %v; want none", prs, err)
+	}
 }

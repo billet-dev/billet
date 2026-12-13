@@ -27,6 +27,7 @@ type commentsStore struct {
 	// bigAt comments asked is answered past a read's bound.
 	listRaw    string
 	listStatus int
+	listEmpty  bool
 	bigAt      int
 	sizes      []string
 	// writeStatus and writeBody, when set, answer every create and edit.
@@ -143,6 +144,9 @@ func (s *commentsStore) handle(t *testing.T, mux *http.ServeMux) {
 		s.sizes = append(s.sizes, r.URL.Query().Get("per_page"))
 		if s.listStatus != 0 {
 			w.WriteHeader(s.listStatus)
+			if s.listEmpty {
+				return
+			}
 			if _, err := w.Write([]byte(`{"message":"Resource not accessible by integration"}`)); err != nil {
 				t.Error(err)
 			}
@@ -371,6 +375,12 @@ func TestAListRefusedIsAPullRequestNotReached(t *testing.T) {
 	if _, _, err := open(t, c).Find(t.Context(), 31, commentMarker); !errors.Is(err, ErrNoSuchPullRequest) {
 		t.Errorf("a list's 403 = %v, want a pull request not reached", err)
 	}
+
+	// A 404 WITH NO BODY is read by its status, never taken for an answer that carried a credential.
+	_, c = commentsFake(t, &commentsStore{listStatus: http.StatusNotFound, listEmpty: true})
+	if _, _, err := open(t, c).Find(t.Context(), 31, commentMarker); !errors.Is(err, ErrNoSuchPullRequest) {
+		t.Errorf("a list's bodyless 404 = %v, want a pull request not reached", err)
+	}
 }
 
 // A PAGE LARGER THAN A READ TAKES IS READ AGAIN SMALLER, and billet's comment found all the same.
@@ -420,5 +430,33 @@ func TestASessionRendersNoToken(t *testing.T) {
 		if strings.Contains(got, mintedTok) {
 			t.Errorf("a session rendered its token: %s", got)
 		}
+	}
+}
+
+// A REVOCATION SETTLE DID NOT ASK GOES AHEAD OF ONE THAT FAILED, so one slow revocation never holds every pass.
+func TestSettleAsksFirstWhatItDidNotAsk(t *testing.T) {
+	t.Parallel()
+
+	f, c := commentsFake(t, &commentsStore{})
+	c.settle = 200 * time.Millisecond
+	slow := NewRepositoryToken(mintedTok+"_slow", time.Now().Add(time.Hour), fakeRepoID, "acme/widgets")
+	fast := NewRepositoryToken(mintedTok+"_fast", time.Now().Add(time.Hour), fakeRepoID, "acme/widgets")
+	f.revokeHook = func(r *http.Request, bearer string) int {
+		if bearer == slow.Bearer() {
+			<-r.Context().Done()
+		}
+
+		return http.StatusNoContent
+	}
+	c.owe(slow, fast)
+
+	c.Settle(t.Context())
+	c.Settle(t.Context())
+
+	f.mu.Lock()
+	revoked := slicesClone(f.revokedBearers)
+	f.mu.Unlock()
+	if len(revoked) < 2 || revoked[0] != slow.Bearer() || revoked[1] != fast.Bearer() {
+		t.Errorf("revocations asked %v; want the slow token, then the fast one it left unasked first", revoked)
 	}
 }

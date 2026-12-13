@@ -267,8 +267,6 @@ func (c *runnerGroupPolicyClient) RunIdentity(
 				ID *int64 `json:"id"`
 			} `json:"owner"`
 		} `json:"repository"`
-		// RAW, so a list that is not what billet reads fails nothing of the run's ids.
-		PullRequests json.RawMessage `json:"pull_requests"`
 	}
 	// THE TOKEN IS MINTED AS EVERY READ'S IS; only the identity's own request follows no redirect.
 	token, err := c.installationToken(ctx)
@@ -292,7 +290,13 @@ func (c *runnerGroupPolicyClient) RunIdentity(
 		return RunIdentity{}, fmt.Errorf("github: asked for workflow run %d and was answered with %d", runID, *body.ID)
 	}
 
-	pulls, read := runPullRequestsOf(body.PullRequests)
+	// THE LIST BY ITS EXACT NAME, as each of its fields is, so a field spelled otherwise is no list read;
+	// and RAW, so a list that is not what billet reads fails nothing of the run's ids.
+	var pulls []RunPullRequestRef
+	read := false
+	if top, ok := exactObject(raw, "pull_requests"); ok {
+		pulls, read = runPullRequestsOf(top["pull_requests"])
+	}
 	// A RECORD THAT SAYS TWO THINGS says nothing of the run's pull requests: a field named twice is
 	// one decoders keep either of. Its ids are held to the rule above all the same.
 	if repeatsAKey(raw) {

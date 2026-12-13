@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/server"
@@ -20,7 +21,7 @@ func BuildPullRequestComments(cfg *config.Config, log *slog.Logger) *server.Pull
 		return nil
 	}
 
-	out := &server.PullRequestComments{ByTarget: map[string]server.PullRequestCommenter{}}
+	out := &server.PullRequestComments{ByTarget: map[string]server.CommentsTarget{}}
 	if cfg.Server.Edge != nil && cfg.Server.Edge.Secure() {
 		out.Edge = cfg.Server.Edge.Origin()
 	}
@@ -39,8 +40,11 @@ func BuildPullRequestComments(cfg *config.Config, log *slog.Logger) *server.Pull
 			continue
 		}
 
-		out.ByTarget[t.Name] = pullRequestCommenter{github.NewCommentsAppAt(GitHubAPIBase, GitHubTargetOf(t), c.AppID,
-			c.InstallationID, key)}
+		out.ByTarget[t.Name] = server.CommentsTarget{
+			Commenter: pullRequestCommenter{github.NewCommentsAppAt(GitHubAPIBase, GitHubTargetOf(t), c.AppID,
+				c.InstallationID, key)},
+			Writer: alloc.CommentWriter{Path: t.Path(), AppID: c.AppID},
+		}
 	}
 
 	return out

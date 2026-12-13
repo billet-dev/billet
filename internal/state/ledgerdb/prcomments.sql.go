@@ -173,7 +173,8 @@ SELECT d.base_repository_id, d.number, d.next_at, d.newest
         UNION ALL
         SELECT c.repository_id, c.number, c.next_at, ''
           FROM pull_request_comments c
-         WHERE c.stale = 1 AND c.comment_id > 0 AND c.next_at <= CAST($2 AS TEXT)) d
+         WHERE (c.stale_revision > c.settled_revision OR (c.create_asked_at != '' AND c.comment_id = 0))
+           AND c.next_at <= CAST($2 AS TEXT)) d
  ORDER BY d.next_at ASC, d.newest DESC, d.base_repository_id, d.number
  LIMIT CAST($3 AS BIGINT)
 `
@@ -194,9 +195,9 @@ type ListPullRequestsDueRow struct {
 // The pull requests whose comment may be due at @now, in the order of their next time (one never
 // looked at first), the newest job first among equals, at most @row_limit: those of their
 // repository's own runs (the run's repository is its base) with a job assigned at or after
-// @since, and those whose comment is stale. A pull request listed is only a candidate: its jobs'
-// read holds each to its proved ids, and its comment is written only where its body changed. A
-// stale one with jobs is listed twice; the caller keeps one.
+// @since, those whose comment is stale, and those with a create asked and not answered. A pull
+// request listed is only a candidate: its jobs' read holds each to its proved ids, and its comment
+// is written only where its body changed. One listed twice is kept once by the caller.
 func (q *Queries) ListPullRequestsDue(ctx context.Context, arg ListPullRequestsDueParams) ([]ListPullRequestsDueRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPullRequestsDue, arg.Since, arg.Now, arg.RowLimit)
 	if err != nil {
@@ -227,10 +228,10 @@ func (q *Queries) ListPullRequestsDue(ctx context.Context, arg ListPullRequestsD
 
 const markRunPullRequestCommentsStale = `-- name: MarkRunPullRequestCommentsStale :exec
 UPDATE pull_request_comments
-   SET stale = 1
- WHERE comment_id > 0
-   AND EXISTS (SELECT 1 FROM run_pull_requests p
+   SET stale_revision = stale_revision + 1
+ WHERE EXISTS (SELECT 1 FROM run_pull_requests p
                 WHERE p.repository_id = CAST($1 AS BIGINT) AND p.run_id = CAST($2 AS BIGINT)
+                  AND p.base_repository_id = p.repository_id
                   AND p.base_repository_id = pull_request_comments.repository_id
                   AND p.number = pull_request_comments.number)
 `
@@ -249,7 +250,8 @@ func (q *Queries) MarkRunPullRequestCommentsStale(ctx context.Context, arg MarkR
 }
 
 const readPullRequestComment = `-- name: ReadPullRequestComment :many
-SELECT comment_id, body_hash, written_at, target, next_at, stale, create_asked_at
+SELECT comment_id, body_hash, written_at, target_path, app_id, next_at, stale_revision, settled_revision,
+       create_asked_at
   FROM pull_request_comments
  WHERE repository_id = CAST($1 AS BIGINT) AND number = CAST($2 AS BIGINT)
 `
@@ -260,13 +262,15 @@ type ReadPullRequestCommentParams struct {
 }
 
 type ReadPullRequestCommentRow struct {
-	CommentID     int64
-	BodyHash      string
-	WrittenAt     string
-	Target        string
-	NextAt        string
-	Stale         int64
-	CreateAskedAt string
+	CommentID       int64
+	BodyHash        string
+	WrittenAt       string
+	TargetPath      string
+	AppID           int64
+	NextAt          string
+	StaleRevision   int64
+	SettledRevision int64
+	CreateAskedAt   string
 }
 
 // billet's comment on one pull request, as the ledger recorded it: none, or one row.
@@ -283,9 +287,11 @@ func (q *Queries) ReadPullRequestComment(ctx context.Context, arg ReadPullReques
 			&i.CommentID,
 			&i.BodyHash,
 			&i.WrittenAt,
-			&i.Target,
+			&i.TargetPath,
+			&i.AppID,
 			&i.NextAt,
-			&i.Stale,
+			&i.StaleRevision,
+			&i.SettledRevision,
 			&i.CreateAskedAt,
 		); err != nil {
 			return nil, err
@@ -327,13 +333,17 @@ func (q *Queries) RecordPullRequestBodyRefused(ctx context.Context, arg RecordPu
 }
 
 const recordPullRequestComment = `-- name: RecordPullRequestComment :exec
-INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at, target, next_at,
-                                   stale, create_asked_at)
+INSERT INTO pull_request_comments (repository_id, number, comment_id, body_hash, written_at, target_path, app_id,
+                                   next_at, settled_revision, create_asked_at)
 VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS BIGINT),
-        CAST($4 AS TEXT), CAST($5 AS TEXT), CAST($6 AS TEXT), CAST($7 AS TEXT), 0, '')
+        CAST($4 AS TEXT), CAST($5 AS TEXT), CAST($6 AS TEXT), CAST($7 AS BIGINT),
+        CAST($8 AS TEXT), CAST($9 AS BIGINT), '')
 ON CONFLICT (repository_id, number) DO UPDATE
    SET comment_id = excluded.comment_id, body_hash = excluded.body_hash, written_at = excluded.written_at,
-       target = excluded.target, next_at = excluded.next_at, stale = 0, create_asked_at = ''
+       target_path = excluded.target_path, app_id = excluded.app_id, next_at = excluded.next_at,
+       settled_revision = CASE WHEN excluded.settled_revision > pull_request_comments.settled_revision
+                               THEN excluded.settled_revision ELSE pull_request_comments.settled_revision END,
+       create_asked_at = ''
 `
 
 type RecordPullRequestCommentParams struct {
@@ -342,13 +352,15 @@ type RecordPullRequestCommentParams struct {
 	CommentID    int64
 	BodyHash     string
 	WrittenAt    string
-	Target       string
+	TargetPath   string
+	AppID        int64
 	NextAt       string
+	Seen         int64
 }
 
 // billet's comment on one pull request as GitHub holds it: its id, the digest of its body and when
-// that was written, the target whose App wrote it, the soonest it is looked at again, no longer
-// stale, and no create still asked.
+// that was written, the App that wrote it, the soonest it is looked at again, settled up to @seen,
+// and no create still asked.
 func (q *Queries) RecordPullRequestComment(ctx context.Context, arg RecordPullRequestCommentParams) error {
 	_, err := q.db.ExecContext(ctx, recordPullRequestComment,
 		arg.RepositoryID,
@@ -356,28 +368,40 @@ func (q *Queries) RecordPullRequestComment(ctx context.Context, arg RecordPullRe
 		arg.CommentID,
 		arg.BodyHash,
 		arg.WrittenAt,
-		arg.Target,
+		arg.TargetPath,
+		arg.AppID,
 		arg.NextAt,
+		arg.Seen,
 	)
 	return err
 }
 
 const recordPullRequestCommentCreateAsked = `-- name: RecordPullRequestCommentCreateAsked :exec
-INSERT INTO pull_request_comments (repository_id, number, create_asked_at)
-VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT))
-ON CONFLICT (repository_id, number) DO UPDATE SET create_asked_at = excluded.create_asked_at
+INSERT INTO pull_request_comments (repository_id, number, create_asked_at, target_path, app_id)
+VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT),
+        CAST($4 AS TEXT), CAST($5 AS BIGINT))
+ON CONFLICT (repository_id, number) DO UPDATE
+   SET create_asked_at = excluded.create_asked_at, target_path = excluded.target_path, app_id = excluded.app_id
 `
 
 type RecordPullRequestCommentCreateAskedParams struct {
 	RepositoryID  int64
 	Number        int64
 	CreateAskedAt string
+	TargetPath    string
+	AppID         int64
 }
 
-// billet is about to ask GitHub to create a pull request's comment: written, under the
-// controller's fence, before the create is sent.
+// billet is about to ask GitHub to create a pull request's comment through the App at @target_path
+// and @app_id: written, under the controller's fence, before the create is sent.
 func (q *Queries) RecordPullRequestCommentCreateAsked(ctx context.Context, arg RecordPullRequestCommentCreateAskedParams) error {
-	_, err := q.db.ExecContext(ctx, recordPullRequestCommentCreateAsked, arg.RepositoryID, arg.Number, arg.CreateAskedAt)
+	_, err := q.db.ExecContext(ctx, recordPullRequestCommentCreateAsked,
+		arg.RepositoryID,
+		arg.Number,
+		arg.CreateAskedAt,
+		arg.TargetPath,
+		arg.AppID,
+	)
 	return err
 }
 
@@ -386,24 +410,28 @@ INSERT INTO pull_request_comments (repository_id, number, next_at)
 VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT))
 ON CONFLICT (repository_id, number) DO UPDATE
    SET next_at = excluded.next_at,
-       stale = CASE WHEN CAST($4 AS BIGINT) = 1 THEN 0 ELSE pull_request_comments.stale END
+       settled_revision = CASE WHEN CAST($4 AS BIGINT) = 1 AND CAST($5 AS BIGINT) > pull_request_comments.settled_revision
+                               THEN CAST($5 AS BIGINT) ELSE pull_request_comments.settled_revision END
 `
 
 type RecordPullRequestCommentNextParams struct {
 	RepositoryID int64
 	Number       int64
 	NextAt       string
-	Settled      int64
+	Settle       int64
+	Seen         int64
 }
 
-// The soonest a pull request is looked at again, and, where @settled is 1, its comment no longer
-// stale: it was rendered and found to say what it should.
+// The soonest a pull request is looked at again, and, where @settle is 1, its comment settled up to
+// @seen, the stale revision the look read before it read the jobs: a later read of a run, which
+// raised it since, keeps the comment stale.
 func (q *Queries) RecordPullRequestCommentNext(ctx context.Context, arg RecordPullRequestCommentNextParams) error {
 	_, err := q.db.ExecContext(ctx, recordPullRequestCommentNext,
 		arg.RepositoryID,
 		arg.Number,
 		arg.NextAt,
-		arg.Settled,
+		arg.Settle,
+		arg.Seen,
 	)
 	return err
 }

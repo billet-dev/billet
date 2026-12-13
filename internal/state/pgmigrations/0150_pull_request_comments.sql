@@ -35,9 +35,11 @@ CREATE TABLE pull_request_comments (
     comment_id bigint NOT NULL DEFAULT 0 CHECK (comment_id >= 0),
     body_hash text NOT NULL DEFAULT '',
     written_at text NOT NULL DEFAULT '',
-    target text NOT NULL DEFAULT '',
+    target_path text NOT NULL DEFAULT '',
+    app_id bigint NOT NULL DEFAULT 0 CHECK (app_id >= 0),
     next_at text NOT NULL DEFAULT '',
-    stale bigint NOT NULL DEFAULT 0 CHECK (stale IN (0, 1)),
+    stale_revision bigint NOT NULL DEFAULT 0 CHECK (stale_revision >= 0),
+    settled_revision bigint NOT NULL DEFAULT 0 CHECK (settled_revision >= 0),
     create_asked_at text NOT NULL DEFAULT '',
     PRIMARY KEY (repository_id, number)
 );
