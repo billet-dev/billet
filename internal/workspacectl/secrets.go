@@ -191,7 +191,8 @@ func (c *Controller) secretsDelivered(ctx context.Context, ws workspace.Workspac
 	}
 }
 
-// withdrawBlockedEvery is how often a removal no node can carry is said again.
+// withdrawBlockedEvery is how often a removal no node can carry is asked again; it is said once
+// per refusal and node wire (#1418).
 const withdrawBlockedEvery = 10 * time.Minute
 
 // withdrawSecrets delivers the empty set to a running workspace whose owner GitHub's

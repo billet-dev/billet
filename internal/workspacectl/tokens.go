@@ -135,7 +135,9 @@ type computeTokens struct {
 	// withdrawBlocked says the removal last asked was held only because the compute's node
 	// was below the secrets' wire, so it is tried as soon as the node can carry it (#1380);
 	// withdrawSaidAt is the node's wire it was said held at, zero where it was not said, so it is
-	// said once per refusal, and again only if the node's wire changes (#1418).
+	// said once per refusal, and again only if the node's wire changes (#1418). A refusal begins
+	// anew only at a proof (proved): its reason changing meanwhile says nothing new, since the
+	// line names no reason.
 	withdrawBlocked bool
 	withdrawSaidAt  int
 }

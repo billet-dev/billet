@@ -1868,7 +1868,7 @@ func TestARemovalAnOldNodeHoldsIsSaidOncePerRefusal(t *testing.T) {
 		t.Fatalf("a removal an old node holds was said %d times, want once:\n%s", n, logged.String())
 	}
 
-	// ITS PACE COMES ROUND SIX TIMES: asked again, never said again.
+	// ITS PACE COMES ROUND SIX TIMES: never said again.
 	for range 6 {
 		f.clock.advance(11 * time.Minute)
 		passes(t, ctl, 1)
