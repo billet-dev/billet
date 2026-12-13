@@ -350,7 +350,15 @@ func (p *Provider) barrierParts(ctx context.Context, instance string, revision i
 // most, a cost paid only by a refused fork, and by one of a golden older than the question only
 // for the one revision ask.
 func (p *Provider) barrierRefusal(ctx context.Context, instance string) {
-	ctx, cancel := context.WithTimeout(ctx, 2*stepsBound)
+	budget, ok := refusalBudget(ctx, time.Now())
+	if !ok {
+		p.log.Info("a refused fork was not asked which check refused it: its start has too little time left",
+			"instance", instance)
+
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	var revision int
@@ -408,6 +416,23 @@ func (p *Provider) barrierRefusal(ctx context.Context, instance string) {
 	p.log.Warn("a fork's barrier refused it, as its guest says", "instance", instance, "guest_step", why.Step,
 		"guest_check", why.Check, "guest_unit", why.Unit)
 }
+
+// refusalBudget is how long a refused fork may be asked which check refused it, at now: twice
+// stepsBound, but never more than half what is left of its start's context, so what is left of it
+// stays the unwind's and a runner's cold fallback's (#2065); and not at all where that half is
+// under minRefusalAsk, too short for the two asks to be worth starting.
+func refusalBudget(ctx context.Context, now time.Time) (time.Duration, bool) {
+	budget := 2 * stepsBound
+
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, deadline.Sub(now)/2)
+	}
+
+	return budget, budget >= minRefusalAsk
+}
+
+// minRefusalAsk is the least time the asks of a refused fork are started with.
+const minRefusalAsk = 500 * time.Millisecond
 
 // askOnce is one connection to a guest's hold, its exchange bounded by per.
 func (p *Provider) askOnce(ctx context.Context, instance string, per time.Duration, exchange func(io.Reader) error) error {

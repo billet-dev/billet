@@ -11,7 +11,7 @@ import (
 
 // Refusal asks a fork whose barrier refused it which check refused it (#2065), and is answered
 // "refusal" and, where the barrier said, the step it was in (StepNames), the check (RefusalChecks)
-// and, where one was involved, a unit's name in partName's grammar: the guest's word, which decides
+// and, where one was involved, a unit's name (unitWord): the guest's word, which decides
 // nothing, since the refusal itself is final either way. A fork that did not refuse, or one whose
 // barrier said nothing, answers "refusal" alone. Asked only of a guest whose revision, asked first,
 // names RefusalRevision or later; an older guest would not answer it.
@@ -40,6 +40,25 @@ var RefusalChecks = []string{
 	"secrets-receiver",
 }
 
+// unitSuffixes are the unit types a barrier names a unit of: what a guest's cgroup holds.
+var unitSuffixes = []string{".service", ".scope", ".mount", ".socket", ".swap"}
+
+// unitWord reports whether word is a unit's name a refusal may carry: in partName's grammar, and
+// ending as a unit of one of unitSuffixes does, never a bare word.
+func unitWord(word string) bool {
+	if !partName.MatchString(word) {
+		return false
+	}
+
+	for _, suffix := range unitSuffixes {
+		if len(word) > len(suffix) && strings.HasSuffix(word, suffix) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // RefusalCheck is where a fork's barrier refused it, as its guest said: a step of StepNames, a check
 // of RefusalChecks, and a unit's name, or none. The guest's word, which decides nothing.
 type RefusalCheck struct {
@@ -63,7 +82,7 @@ func encodeRefusal(fork *Fork) string {
 	}
 
 	answer := Refusal + " " + w.Step + " " + w.Check
-	if partName.MatchString(w.Unit) {
+	if unitWord(w.Unit) {
 		answer += " " + w.Unit
 	}
 
@@ -114,7 +133,7 @@ func parseRefusal(answer string) (RefusalCheck, error) {
 	case len(fields) == 1:
 		return RefusalCheck{}, nil
 	case len(fields) != 3 && len(fields) != 4, !slices.Contains(StepNames, fields[1]),
-		!slices.Contains(RefusalChecks, fields[2]), len(fields) == 4 && !partName.MatchString(fields[3]):
+		!slices.Contains(RefusalChecks, fields[2]), len(fields) == 4 && !unitWord(fields[3]):
 		return RefusalCheck{}, fmt.Errorf("%w: the refusal names nothing the barrier says", ErrNotHeld)
 	}
 

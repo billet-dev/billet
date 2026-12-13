@@ -90,6 +90,7 @@ func TestARefusalNamesOnlyWhatItMay(t *testing.T) {
 		"a check outside the set":  {refusingFork(RefusalCheck{Step: "restart", Check: "oops"}), Refusal},
 		"no unit":                  {refusingFork(RefusalCheck{Step: "sweep", Check: "clock"}), Refusal + " sweep clock"},
 		"a unit outside its words": {refusingFork(RefusalCheck{Step: "restart", Check: "kill", Unit: "a b"}), Refusal + " restart kill"},
+		"a word that is no unit":   {refusingFork(RefusalCheck{Step: "restart", Check: "kill", Unit: "workers"}), Refusal + " restart kill"},
 		"a unit": {refusingFork(RefusalCheck{Step: "restart", Check: "kill", Unit: "cron.service"}),
 			Refusal + " restart kill cron.service"},
 	} {
@@ -115,10 +116,16 @@ func TestARefusalIsReadStrictly(t *testing.T) {
 	}
 
 	for _, bad := range []string{"", "refusals", Refusal + " ", Refusal + " sweep", Refusal + " warm clock",
-		Refusal + " sweep oops", Refusal + " restart kill a/b", Refusal + " restart kill cron.service more"} {
+		Refusal + " sweep oops", Refusal + " restart kill a/b", Refusal + " restart kill cron.service more",
+		Refusal + " restart inactive workers", Refusal + " restart inactive .service"} {
 		if _, err := parseRefusal(bad); !errors.Is(err, ErrNotHeld) {
 			t.Errorf("parseRefusal(%q) = %v, want ErrNotHeld", bad, err)
 		}
+	}
+
+	// THIS BILLET'S HOLD ANSWERS THE QUESTION: its revision is RefusalRevision or later.
+	if BarrierRevision < RefusalRevision {
+		t.Errorf("the barrier's revision %d is below the question's, %d", BarrierRevision, RefusalRevision)
 	}
 
 	// EVERY CHECK IS A WORD A LINE CARRIES WHOLE, and none is named twice.

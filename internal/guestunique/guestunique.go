@@ -412,7 +412,9 @@ func (b *Barrier) Prove(ctx context.Context, host, received time.Time) (guesthol
 	if err := b.noOwnFiles(ctx, slices.DeleteFunc(slices.Clone(names), stack.scope)); err != nil {
 		b.logger.Warn("a service started again may see an identity the barrier did not make", "error", err)
 
-		return b.refuse(guesthold.RefusedIdentity, "own-files", "")
+		check, unit := checkOf(err, "own-files")
+
+		return b.refuse(guesthold.RefusedIdentity, check, unit)
 	}
 
 	b.part("restart", "own-files", &ownLap)
@@ -1693,12 +1695,13 @@ func (b *Barrier) noOwnFiles(ctx context.Context, paths []string) error {
 
 	for i, block := range blocks {
 		if block["Id"] != units[i] || len(block) != len(asked)+1 {
-			return fmt.Errorf("systemd's answer for %s is not whole", units[i])
+			return checked("own-files", units[i], fmt.Errorf("systemd's answer for %s is not whole", units[i]))
 		}
 
 		for _, property := range asked {
 			if value, ok := block[property]; !ok || value != "" {
-				return fmt.Errorf("%s has a %s of its own, or cannot be told not to", units[i], property)
+				return checked("own-files", units[i], fmt.Errorf("%s has a %s of its own, or cannot be told not to",
+					units[i], property))
 			}
 		}
 	}
@@ -2847,8 +2850,11 @@ func (b *Barrier) newcomers(ctx context.Context, names []string, settled uint64)
 
 		name := filepath.Base(p)
 
-		if group, err := b.groupOf(ctx, p); err != nil || group == "" {
-			return fmt.Errorf("systemd's cgroup for %s is not the one the barrier found", name)
+		switch group, err := b.groupOf(ctx, p); {
+		case err != nil:
+			return err
+		case group == "":
+			return checked("cgroup", name, fmt.Errorf("systemd names no cgroup for %s, which the barrier found", name))
 		}
 
 		shown, err := b.output(ctx, commandBound, "systemctl", "show", "--property=InactiveExitTimestampMonotonic",

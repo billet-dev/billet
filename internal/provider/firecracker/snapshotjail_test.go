@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -988,7 +989,10 @@ func TestARefusedForkSaysWhichCheckRefusedIt(t *testing.T) {
 		"a fork that answers it": {says: guesthold.RefusalRevision, answer: said, askedIt: true,
 			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
 				"guest_unit": "systemd-hostnamed.service"}},
-		"a fork older than the question":        {says: guesthold.RefusalRevision - 1, answer: said},
+		"a fork older than the question": {says: guesthold.RefusalRevision - 1, answer: said},
+		"a fork newer than the question": {says: guesthold.RefusalRevision + 1, answer: said, askedIt: true,
+			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
+				"guest_unit": "systemd-hostnamed.service"}},
 		"a fork that does not say its revision": {answer: said},
 		"a fork that hangs up on the question":  {says: guesthold.RefusalRevision, askedIt: true},
 		// NOTHING NAMED, as a fork this node judged itself answers: never logged as the guest's word.
@@ -1051,5 +1055,40 @@ func TestARefusedForkSaysWhichCheckRefusedIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A REFUSED FORK IS ASKED WHY ONLY WITH TIME TO SPARE (#2065): at most half what is left of its
+// start's context, so a runner's cold fallback keeps the rest, and not at all once that half is too
+// short to be worth asking in.
+func TestARefusedForkIsAskedOnlyWithTimeToSpare(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	for name, c := range map[string]struct {
+		left time.Duration
+		none bool
+		want time.Duration
+		ask  bool
+	}{
+		"no deadline":           {none: true, want: 2 * stepsBound, ask: true},
+		"a long deadline":       {left: time.Minute, want: 2 * stepsBound, ask: true},
+		"a deadline near":       {left: 3 * time.Second, want: 1500 * time.Millisecond, ask: true},
+		"a deadline too near":   {left: 900 * time.Millisecond, want: 450 * time.Millisecond},
+		"a deadline already up": {left: -time.Second, want: -500 * time.Millisecond},
+	} {
+		ctx := context.Background()
+
+		if !c.none {
+			var cancel context.CancelFunc
+
+			ctx, cancel = context.WithDeadline(ctx, now.Add(c.left))
+			defer cancel()
+		}
+
+		if got, ask := refusalBudget(ctx, now); got != c.want || ask != c.ask {
+			t.Errorf("%s: a budget of %s, asked %t; want %s, %t", name, got, ask, c.want, c.ask)
+		}
 	}
 }
