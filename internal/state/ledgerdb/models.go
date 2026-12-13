@@ -330,6 +330,18 @@ type GoldenRequest struct {
 	Detail         string
 }
 
+type HomeRemoval struct {
+	ID          string
+	OrgID       int64
+	UserID      int64
+	Backend     string
+	RequestedBy string
+	RequestedAt string
+	State       string
+	Detail      string
+	FinishedAt  string
+}
+
 type IssuedCert struct {
 	Serial   string
 	Node     string

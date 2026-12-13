@@ -118,6 +118,18 @@ func reportCephHomes(ctx context.Context, env cli.Env, cfg config.CephFSHomesCon
 			"node.ceph.homes.public_network must hold\n", report.Monitors)
 	}
 
+	// A HOME'S REMOVAL IS ADVISORY (#1465): an identity granted its caps before removal was
+	// fails nothing, and `billet workspaces homes remove` refuses with the same words.
+	switch {
+	case report.Removal == nil:
+	case errors.Is(report.Removal, ceph.ErrRemovalUnavailable):
+		fmt.Fprintf(env.Stdout, "homes    WARN home removal is unavailable: client.%s's mgr caps lack `fs subvolume "+
+			"rm` in volume %s, group %s; the host role's ceph-homes tasks grant it, or add it by hand as the "+
+			"operating page's caps say\n", cfg.User, report.FS, report.Group)
+	default:
+		fmt.Fprintf(env.Stdout, "homes    WARN could not tell whether a home can be removed: %v\n", report.Removal)
+	}
+
 	if err != nil {
 		return fmt.Errorf("server.workspaces.homes.cephfs: this control plane cannot prove a credential home would "+
 			"be confined to its owner: %w", err)

@@ -1,0 +1,239 @@
+package alloc
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
+)
+
+// A PERSON'S HOME IS REMOVED THROUGH A RECORD OF ITS REMOVAL (#1465, migration 152). The
+// record is admitted in one transaction with what refuses it: a workspace of the owner's
+// that is neither destroyed nor failed, which holds or may again hold the home, and a
+// compute key to the home still owed its revocation. It stays open until its backend
+// proves the home gone, and a start that would give the owner a home reads it and waits,
+// so a home is never made again under a removal, nor reported removed on an answer that
+// could not tell.
+
+// ErrHomeRemovalRefused is a removal refused as things stand; its words say why.
+var ErrHomeRemovalRefused = errors.New("alloc: the home cannot be removed")
+
+// HomeRemoval is one removal of an owner's home, as the ledger records it.
+type HomeRemoval struct {
+	ID          string
+	Org, User   int64
+	Backend     string
+	RequestedBy string
+	RequestedAt string
+	// Open is a removal not yet proved done.
+	Open bool
+	// Detail is billet's own words for what became of it, or for what its last attempt
+	// could not tell.
+	Detail     string
+	FinishedAt string
+}
+
+// maxHomeRemovalDetail is what a removal's detail holds, in bytes, cut at a rune.
+const maxHomeRemovalDetail = 512
+
+func homeRemovalOf(r ledgerdb.HomeRemoval) HomeRemoval {
+	return HomeRemoval{
+		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, RequestedBy: r.RequestedBy,
+		RequestedAt: r.RequestedAt, Open: r.State == "removing", Detail: r.Detail, FinishedAt: r.FinishedAt,
+	}
+}
+
+// BeginHomeRemoval admits the removal of an owner's home on backend, asked by by, or
+// answers the removal already open for them, which a run resumes. The owner is named by
+// GitHub's numeric ids.
+func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backend, by string,
+) (HomeRemoval, error) {
+	switch {
+	case org <= 0 || user <= 0:
+		return HomeRemoval{}, fmt.Errorf("%w: its owner is a GitHub organisation and user, each by a positive id",
+			ErrHomeRemovalRefused)
+	case backend != config.HomesCephFS && backend != config.HomesEFS:
+		return HomeRemoval{}, fmt.Errorf("%w: %q is not a homes backend", ErrHomeRemovalRefused, backend)
+	case strings.TrimSpace(by) == "" || len(by) > 256:
+		return HomeRemoval{}, fmt.Errorf("%w: it names no one who asked", ErrHomeRemovalRefused)
+	}
+
+	id, err := newHomeRemovalID()
+	if err != nil {
+		return HomeRemoval{}, err
+	}
+
+	var out HomeRemoval
+
+	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		open, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: org, UserID: user})
+
+		switch {
+		case err == nil:
+			// THE OPEN ONE IS RESUMED, on the backend it was begun on: another backend's
+			// home is not the one this removal was asked for.
+			if open.Backend != backend {
+				return fmt.Errorf("%w: a removal of this owner's %s home is open, and this deployment's homes "+
+					"are %s", ErrHomeRemovalRefused, open.Backend, backend)
+			}
+
+			out = homeRemovalOf(open)
+
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
+		}
+
+		live, err := q.CountLiveWorkspacesOfHome(ctx, ledgerdb.CountLiveWorkspacesOfHomeParams{OrgID: org,
+			UserID: user})
+		if err != nil {
+			return fmt.Errorf("alloc: count owner %d/%d's workspaces: %w", org, user, err)
+		}
+
+		if live > 0 {
+			return fmt.Errorf("%w: the owner has %d workspace(s) that are not destroyed, which hold or may "+
+				"again hold the home; destroy them first", ErrHomeRemovalRefused, live)
+		}
+
+		owed, err := q.CountOwedComputeHomesOfOwner(ctx, ledgerdb.CountOwedComputeHomesOfOwnerParams{
+			OwnerOrg: org, OwnerUser: user})
+		if err != nil {
+			return fmt.Errorf("alloc: count owner %d/%d's owed home keys: %w", org, user, err)
+		}
+
+		if owed > 0 {
+			return fmt.Errorf("%w: %d compute key(s) to the home are still owed their revocation; the control "+
+				"plane revokes each once its compute is proved gone", ErrHomeRemovalRefused, owed)
+		}
+
+		now := ts(a.now())
+		if err := q.InsertHomeRemoval(ctx, ledgerdb.InsertHomeRemovalParams{ID: id, OrgID: org, UserID: user,
+			Backend: backend, RequestedBy: by, RequestedAt: now}); err != nil {
+			return fmt.Errorf("alloc: record owner %d/%d's home removal: %w", org, user, err)
+		}
+
+		out = HomeRemoval{ID: id, Org: org, User: user, Backend: backend, RequestedBy: by, RequestedAt: now,
+			Open: true}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// FinishHomeRemoval records removal id proved done, in billet's own words, detail. A
+// removal already finished is left as it is and answered with an error.
+func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, detail string) error {
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.FinishHomeRemoval(ctx, ledgerdb.FinishHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
+			FinishedAt: ts(a.now())})
+	})
+}
+
+// NoteHomeRemoval records what an open removal's last attempt could not tell, leaving it
+// open for the next run.
+func (a *Allocator) NoteHomeRemoval(ctx context.Context, id, detail string) error {
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.NoteHomeRemoval(ctx, ledgerdb.NoteHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail)})
+	})
+}
+
+func (a *Allocator) homeRemovalWrite(ctx context.Context, id string, write func(state.WriteOps) (int64, error),
+) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		n, err := write(state.WriteQueries(tx))
+		if err != nil {
+			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
+		}
+
+		if n != 1 {
+			return fmt.Errorf("alloc: home removal %s is not open", id)
+		}
+
+		return nil
+	})
+}
+
+// OpenHomeRemoval is an owner's removal not yet proved done, and false for none: what a
+// start that would give the owner a home reads, and waits on while it is open.
+func (a *Allocator) OpenHomeRemoval(ctx context.Context, org, user int64) (HomeRemoval, bool, error) {
+	var (
+		out   HomeRemoval
+		found bool
+	)
+
+	err := a.db.View(ctx, func(tx querier) error {
+		r, err := state.ReadQueries(tx).ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: org,
+			UserID: user})
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
+		}
+
+		out, found = homeRemovalOf(r), true
+
+		return nil
+	})
+
+	return out, found, err
+}
+
+// HomeRemovals is an owner's removals, newest first, at most limit.
+func (a *Allocator) HomeRemovals(ctx context.Context, org, user int64, limit int) ([]HomeRemoval, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+
+	var out []HomeRemoval
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListHomeRemovalsOfOwner(ctx, ledgerdb.ListHomeRemovalsOfOwnerParams{
+			OrgID: org, UserID: user, RowLimit: int32(limit)})
+		if err != nil {
+			return fmt.Errorf("alloc: list owner %d/%d's home removals: %w", org, user, err)
+		}
+
+		for _, r := range rows {
+			out = append(out, homeRemovalOf(r))
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// boundRemovalDetail holds detail to what the record keeps, cut at a rune boundary.
+func boundRemovalDetail(detail string) string {
+	if len(detail) <= maxHomeRemovalDetail {
+		return detail
+	}
+
+	cut := maxHomeRemovalDetail
+	for cut > 0 && (detail[cut]&0xC0) == 0x80 {
+		cut--
+	}
+
+	return detail[:cut]
+}
+
+func newHomeRemovalID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("alloc: generate home removal id: %w", err)
+	}
+
+	return hex.EncodeToString(buf), nil
+}
