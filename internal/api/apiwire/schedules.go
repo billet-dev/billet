@@ -167,8 +167,9 @@ type RunResponse struct {
 	PRBy          string `json:"pr_by,omitempty"`
 	Publish       string `json:"publish,omitempty"`
 	PublishDetail string `json:"publish_detail,omitempty"`
-	// Removal is what became of its workspace's removal (requested, removed, refused or
-	// unread), RemovalDetail why one was refused, and RemoveAfter when a kept one is due.
+	// Removal is what became of its workspace's removal (requested, removed, refused, unread or
+	// kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a
+	// kept one is due.
 	Removal       string `json:"removal,omitempty"`
 	RemovalDetail string `json:"removal_detail,omitempty"`
 	RemoveAfter   string `json:"remove_after,omitempty"`

@@ -2216,7 +2216,7 @@ export interface components {
             publish?: string;
             publish_detail?: string;
             reason?: string;
-            /** @description Removal is what became of its workspace's removal (requested, removed, refused or unread), RemovalDetail why one was refused, and RemoveAfter when a kept one is due. */
+            /** @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due. */
             removal?: string;
             removal_detail?: string;
             remove_after?: string;

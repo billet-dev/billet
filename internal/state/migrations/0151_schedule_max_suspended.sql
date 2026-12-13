@@ -15,5 +15,5 @@
 -- Reformat one tab and every ledger that applied this migration refuses to open.
 
 -- +billet:statement
-ALTER TABLE workspace_schedules ADD COLUMN max_suspended INTEGER NOT NULL DEFAULT 2
+ALTER TABLE workspace_schedules ADD COLUMN max_suspended INTEGER NOT NULL DEFAULT 2 CHECK (max_suspended >= 1)
 -- +billet:end

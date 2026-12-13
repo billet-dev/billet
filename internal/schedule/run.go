@@ -132,8 +132,10 @@ const (
 	RemovalRefused Removal = "refused"
 	// RemovalUnread is a removal due on a workspace that no longer runs, left to its owner.
 	RemovalUnread Removal = "unread"
-	// RemovalKept is a removal due on the workspace the run's end suspended (#1429): kept for its
-	// owner, suspended, never resumed to be removed, since that would start its agent again.
+	// RemovalKept is a removal due on a workspace suspended once the run's end stopped its agent
+	// (#1429), whatever its policy: kept for its owner, suspended, never resumed to be removed, since
+	// that would start its agent again, with why an earlier removal could not read its checkout, if
+	// one could not.
 	RemovalKept Removal = "kept"
 )
 

@@ -1157,9 +1157,10 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		// UNDER WAY ON THE RUN'S COMPUTE, whoever asked it: decided from what it leaves.
 		return
 	case ws.State == workspace.StateSuspended && run.Suspension != "":
-		// THE WORKSPACE THE RUN'S END SUSPENDED IS KEPT FOR ITS OWNER (#1429), never resumed to be
-		// removed, since that would start its agent again; its schedule's cap counts it.
-		removal = schedule.RemovalKept
+		// THE WORKSPACE SUSPENDED ONCE THE RUN'S END STOPPED ITS AGENT IS KEPT FOR ITS OWNER (#1429),
+		// never resumed to be removed, since that would start its agent again; its schedule's cap
+		// counts it, and why an earlier removal could not read its checkout is kept beside it.
+		removal, detail = schedule.RemovalKept, run.RemovalDetail
 	case ws.State == workspace.StateDestroying && endedByBillet(ws):
 		// BILLET IS DESTROYING A START OF THE RUN'S THAT NEVER RAN (#1431): recorded removed once it
 		// is, or unread past unreadFor, since its storage's settling may wait on a host. An owner's

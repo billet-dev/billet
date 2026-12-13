@@ -237,7 +237,7 @@ func TestAScheduleIsRecordedOnlyAsItsRulesAllow(t *testing.T) {
 	if code != http.StatusCreated || len(f.created) != 1 ||
 		f.created[0].Rule != (schedule.Rule{Interval: 2, Unit: schedule.UnitWeek,
 			Days: schedule.Monday | schedule.Friday, At: 570}) || f.created[0].TimeLimit != time.Hour ||
-		f.created[0].End != schedule.EndDestroy || f.created[0].MaxSuspended != schedule.DefaultMaxSuspended {
+		f.created[0].End != schedule.EndDestroy || f.created[0].MaxSuspended != 0 {
 		t.Fatalf("a good schedule answered %d %s, asked %+v", code, body, f.created)
 	}
 

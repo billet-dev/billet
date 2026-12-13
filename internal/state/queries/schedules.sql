@@ -158,10 +158,18 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
  ORDER BY created_at, id;
 
 -- name: CountSuspendedWorkspacesOfSchedule :one
--- How many of an owner's workspaces a schedule's runs made are suspended now, which its cap counts
--- (#1429): by the owner's index, the schedule by the creator its runs record.
-SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces
- WHERE owner_id = @owner_id AND created_by = @created_by AND state = 'suspended';
+-- How many of an owner's workspaces a schedule's runs made are held suspended, which its cap counts
+-- (#1429): suspended or being suspended now, or owed a suspend its run's end recorded and has not
+-- carried (due, asked, or refused for good, its agent still stopped by nothing), unless it is being
+-- removed or gone. By the owner's index, the schedule by the creator its runs record, its runs by
+-- the schedule's index.
+SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces w
+ WHERE w.owner_id = @owner_id AND w.created_by = @created_by
+   AND (w.state IN ('suspended', 'suspending')
+        OR (w.state NOT IN ('destroying', 'destroyed', 'failed') AND EXISTS (
+            SELECT 1 FROM workspace_schedule_runs r
+             WHERE r.schedule_id = @schedule_id AND r.workspace_id = w.id
+               AND r.suspension IN ('due', 'requested', 'refused'))));
 
 -- name: CountOpenRunsOfSchedule :one
 -- A schedule's runs not yet ended, which a slot it overlaps is skipped for.

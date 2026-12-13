@@ -249,6 +249,14 @@ func TestASchedulesSuspendedCapIsHeldWithinTheWorkspaceCap(t *testing.T) {
 		t.Fatalf("CreateSchedule: %v", err)
 	}
 
+	// ONE NOT NAMED IS THE DEFAULT, OR THE WORKSPACE CAP WHERE THAT IS LESS.
+	for workspaces, want := range map[int]int{0: schedule.DefaultMaxSuspended, 1: 1, 3: schedule.DefaultMaxSuspended} {
+		got, err := (&edgeSchedules{workspaces: workspaces}).suspendedCap(0)
+		if err != nil || got != want {
+			t.Errorf("a cap not named under a workspace cap of %d is %d (%v), want %d", workspaces, got, err, want)
+		}
+	}
+
 	for want, n := range map[bool]int{false: 4, true: 3} {
 		got, err := e.Edit(ctx, s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
 			s.MaxSuspended = n

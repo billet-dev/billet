@@ -494,9 +494,10 @@ func (a *Allocator) admitTx(ctx context.Context, q state.WriteOps, s *schedule.S
 	}
 
 	// ITS RUNS HOLD ITS CAP OF SUSPENDED WORKSPACES (#1429): nothing more fires, admitted nowhere,
-	// until its owner resumes or removes one.
+	// until its owner resumes or removes one. A suspend its runs' ends owe counts as one, carried or
+	// not, so a burst of runs never slips past one in flight, nor past one refused for good.
 	suspended, err := q.CountSuspendedWorkspacesOfSchedule(ctx, ledgerdb.CountSuspendedWorkspacesOfScheduleParams{
-		OwnerID: s.OwnerID, CreatedBy: "schedule:" + s.ID,
+		OwnerID: s.OwnerID, CreatedBy: "schedule:" + s.ID, ScheduleID: s.ID,
 	})
 	if err != nil {
 		return schedule.Run{}, fmt.Errorf("alloc: count schedule %s's suspended workspaces: %w", s.Name, err)

@@ -66,10 +66,13 @@ func (e *edgeSchedules) Create(ctx context.Context, owner api.WorkspaceOwner, re
 ) {
 	// A CAP OF SUSPENDED WORKSPACES WITHIN THE OWNER'S WORKSPACE CAP (#1429), refused before GitHub is
 	// asked anything.
-	if err := schedule.CheckMaxSuspended(req.MaxSuspended, e.workspaces); err != nil {
+	limit, err := e.suspendedCap(req.MaxSuspended)
+	if err != nil {
 		return schedule.Schedule{}, &api.Refusal{Status: http.StatusBadRequest, Code: api.CodeBadRequest,
 			Message: err.Error()}
 	}
+
+	req.MaxSuspended = limit
 
 	organisation, _, _ := config.SplitRepository(req.Repository)
 
@@ -94,6 +97,23 @@ func (e *edgeSchedules) Create(ctx context.Context, owner api.WorkspaceOwner, re
 		Rule:     req.Rule,
 		Timezone: e.settings.Timezone, CreatedBy: strings.ToLower(owner.Login), Paused: req.Paused, By: req.By,
 	}, e.quotas())
+}
+
+// suspendedCap is a new schedule's cap of suspended workspaces (#1429): n where named, held within its
+// owner's workspace cap; where not, the default, or the workspace cap where that is less.
+func (e *edgeSchedules) suspendedCap(n int) (int, error) {
+	if n == 0 {
+		n = schedule.DefaultMaxSuspended
+		if e.workspaces > 0 {
+			n = min(n, e.workspaces)
+		}
+	}
+
+	if err := schedule.CheckMaxSuspended(n, e.workspaces); err != nil {
+		return 0, err
+	}
+
+	return n, nil
 }
 
 func (e *edgeSchedules) Schedule(ctx context.Context, id string) (schedule.Schedule, error) {

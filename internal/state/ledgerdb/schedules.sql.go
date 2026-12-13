@@ -76,19 +76,28 @@ func (q *Queries) CountProvedHomesOfOwner(ctx context.Context, arg CountProvedHo
 }
 
 const countSuspendedWorkspacesOfSchedule = `-- name: CountSuspendedWorkspacesOfSchedule :one
-SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces
- WHERE owner_id = $1 AND created_by = $2 AND state = 'suspended'
+SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces w
+ WHERE w.owner_id = $1 AND w.created_by = $2
+   AND (w.state IN ('suspended', 'suspending')
+        OR (w.state NOT IN ('destroying', 'destroyed', 'failed') AND EXISTS (
+            SELECT 1 FROM workspace_schedule_runs r
+             WHERE r.schedule_id = $3 AND r.workspace_id = w.id
+               AND r.suspension IN ('due', 'requested', 'refused'))))
 `
 
 type CountSuspendedWorkspacesOfScheduleParams struct {
-	OwnerID   int64
-	CreatedBy string
+	OwnerID    int64
+	CreatedBy  string
+	ScheduleID string
 }
 
-// How many of an owner's workspaces a schedule's runs made are suspended now, which its cap counts
-// (#1429): by the owner's index, the schedule by the creator its runs record.
+// How many of an owner's workspaces a schedule's runs made are held suspended, which its cap counts
+// (#1429): suspended or being suspended now, or owed a suspend its run's end recorded and has not
+// carried (due, asked, or refused for good, its agent still stopped by nothing), unless it is being
+// removed or gone. By the owner's index, the schedule by the creator its runs record, its runs by
+// the schedule's index.
 func (q *Queries) CountSuspendedWorkspacesOfSchedule(ctx context.Context, arg CountSuspendedWorkspacesOfScheduleParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSuspendedWorkspacesOfSchedule, arg.OwnerID, arg.CreatedBy)
+	row := q.db.QueryRowContext(ctx, countSuspendedWorkspacesOfSchedule, arg.OwnerID, arg.CreatedBy, arg.ScheduleID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

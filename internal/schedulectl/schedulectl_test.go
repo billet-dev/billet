@@ -2548,3 +2548,109 @@ func TestAKeptRunsSuspendedWorkspaceIsRecordedKept(t *testing.T) {
 			err)
 	}
 }
+
+// A SUSPEND A RUN'S END OWES COUNTS AGAINST ITS SCHEDULE'S CAP, CARRIED OR NOT (#1429): a run asked now
+// while a timed-out run's suspend is still due is refused, so a burst never slips past one in flight.
+func TestASuspendStillOwedCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+
+	s, err := h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 1
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)}, 62*time.Minute)
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeTimedOut ||
+		run.Suspension == "" {
+		t.Fatalf("the timed-out run is %+v, want ended, its suspend owed", run)
+	}
+
+	if got, err := h.a.Workspace(ctx, ws.ID); err != nil || got.State != workspace.StateRunning {
+		t.Fatalf("the run's workspace is %s (%v), want still running, its suspend not carried", got.State, err)
+	}
+
+	run, err := h.a.RunNow(ctx, h.s.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}})
+	if err != nil || run.Reason != schedule.ReasonSuspendedHeld || run.Admitted {
+		t.Errorf("a run asked now while a suspend is owed is %+v (%v), want refused suspended_held", run, err)
+	}
+}
+
+// A WORKSPACE ITS OWNER SUSPENDED AFTER A RUN THAT FINISHED IS THEIRS, NOT KEPT (#1429): the run's end
+// stopped no agent there, so its removal due reads unread, as before.
+func TestAnOwnersSuspendAfterAFinishedRunIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeepHours, 1)
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "finished", At: slot.Add(3 * time.Minute)}, 5*time.Minute)
+	h.pass(t)
+
+	run := h.only(t)
+	if run.State != schedule.RunEnded || run.Suspension != "" {
+		t.Fatalf("the finished run is %+v, want ended with no suspend owed", run)
+	}
+
+	h.suspended(t, ws.ID)
+
+	h.clock.set(run.RemoveAfter.Add(time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalUnread {
+		t.Errorf("a removal due on a workspace its owner suspended reads %q, want unread", run.Removal)
+	}
+}
+
+// A WORKSPACE BEING SUSPENDED COUNTS AGAINST THE CAP (#1429), as one suspended does.
+func TestAWorkspaceBeingSuspendedCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+
+	s, err := h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 1
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	h.clock.set(slot)
+	h.pass(t)
+
+	first := h.only(t)
+	h.running(t, first)
+	h.suspend(t, first)
+
+	h.clock.set(slot.Add(time.Minute))
+	h.pass(t)
+
+	if got, err := h.a.Workspace(ctx, first.WorkspaceID); err != nil || got.State != workspace.StateSuspending {
+		t.Fatalf("the first run's workspace is %s (%v), want suspending", got.State, err)
+	}
+
+	run, err := h.a.RunNow(ctx, h.s.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}})
+	if err != nil || run.Reason != schedule.ReasonSuspendedHeld {
+		t.Errorf("a run asked now while a workspace is being suspended is %+v (%v), want refused suspended_held", run,
+			err)
+	}
+}

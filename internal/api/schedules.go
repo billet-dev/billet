@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,8 +38,8 @@ type ScheduleCreate struct {
 	End                                     schedule.EndPolicy
 	KeepHours                               int
 	Rule                                    schedule.Rule
-	// MaxSuspended is its cap of suspended workspaces (#1429), schedule.DefaultMaxSuspended where
-	// the request named none.
+	// MaxSuspended is its cap of suspended workspaces (#1429), zero where the request named none,
+	// which the backend defaults within its owner's workspace cap.
 	MaxSuspended int
 	// Paused records it paused, awaiting its owner's confirmation (CreatePaused, #1321).
 	Paused bool
@@ -662,7 +661,7 @@ func parseCreate(req ScheduleRequest) (ScheduleCreate, error) {
 
 	c := ScheduleCreate{Name: req.Name, Repository: req.Repository, Ref: req.Ref, GoldenID: req.Golden,
 		Prompt: req.Prompt, Agent: agent, PermissionMode: mode, TimeLimit: limit, End: end, KeepHours: req.KeepHours,
-		Rule: rule, MaxSuspended: cmp.Or(req.MaxSuspended, schedule.DefaultMaxSuspended)}
+		Rule: rule, MaxSuspended: req.MaxSuspended}
 
 	if err := checkCreate(&c); err != nil {
 		return ScheduleCreate{}, err
@@ -699,8 +698,11 @@ func checkCreate(c *ScheduleCreate) error {
 		return err
 	}
 
-	if err := schedule.CheckMaxSuspended(c.MaxSuspended, 0); err != nil {
-		return err
+	// NOT NAMED IS ZERO, which the backend defaults within its owner's workspace cap.
+	if c.MaxSuspended != 0 {
+		if err := schedule.CheckMaxSuspended(c.MaxSuspended, 0); err != nil {
+			return err
+		}
 	}
 
 	return schedule.CheckEnd(c.TimeLimit, c.End, c.KeepHours)
