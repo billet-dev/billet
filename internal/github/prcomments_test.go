@@ -343,6 +343,7 @@ func TestACommentsRefusalsAreToldApart(t *testing.T) {
 		"a primary limit":          {status: 403, body: `{"message":"API rate limit exceeded"}`, header: http.Header{"X-Ratelimit-Remaining": {"0"}}},
 		"no such pull request":     {status: 404, body: `{"message":"Not Found"}`, notReach: true},
 		"a 422 that is a throttle": {status: 422, body: `{"message":"API rate limit exceeded","errors":[{"field":"body"}]}`},
+		"a bodyless 404":           {status: 404, notReach: true},
 	} {
 		_, c := commentsFake(t, &commentsStore{writeStatus: tc.status, writeBody: tc.body, writeHeader: tc.header})
 		_, err := open(t, c).Create(t.Context(), 31, commentMarker)

@@ -304,3 +304,68 @@ func TestAnUnansweredCreateIsDue(t *testing.T) {
 		t.Errorf("due once answered = %+v, %v; want none", prs, err)
 	}
 }
+
+// A PULL REQUEST'S ROW MADE BEFORE ITS FIRST COMMENT is marked by a run's read like any other, so a read racing the
+// first look is never lost.
+func TestARowMadeBeforeTheFirstCommentIsMarked(t *testing.T) {
+	t.Parallel()
+
+	a := newRerunAllocator(t)
+	seedRerunRow(t, a, rerunRow{lease: "job", githubRunID: 31})
+	pr := PullRequestRef{RepositoryID: 1428, Number: 7}
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456,
+		RunPullRequests{Read: true, List: []RunPullRequest{{Number: 7, BaseRepositoryID: 1428}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.EnsurePullRequestComment(t.Context(), pr); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := a.ReadPullRequestComment(t.Context(), pr)
+	if err != nil || before.StaleRevision != 0 {
+		t.Fatalf("a new row = %+v, %v", before, err)
+	}
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456, RunPullRequests{Read: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestComment(t.Context(), pr, 1001, "x", writerAcme, time.Now(), before.StaleRevision); err != nil {
+		t.Fatal(err)
+	}
+	if after, _, err := a.ReadPullRequestComment(t.Context(), pr); err != nil || !after.Stale() {
+		t.Errorf("a first comment written over a read that raced it = %+v, %v; want stale", after, err)
+	}
+	if err := a.EnsurePullRequestComment(t.Context(), pr); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := a.ReadPullRequestComment(t.Context(), pr); err != nil || again.CommentID != 1001 {
+		t.Errorf("ensuring a row that stands changed it: %+v, %v", again, err)
+	}
+}
+
+// A FIRST CREATE REFUSED UNBINDS ITS APP, so a later App may write the pull request's first comment; a comment that
+// stands keeps its App.
+func TestARefusedFirstCreateUnbindsItsApp(t *testing.T) {
+	t.Parallel()
+
+	a := newRerunAllocator(t)
+	pr := PullRequestRef{RepositoryID: 1428, Number: 7}
+	now := time.Now()
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr, now, writerAcme); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestBodyRefused(t.Context(), pr, "x", now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, err := a.ReadPullRequestComment(t.Context(), pr); err != nil || c.Writer != (CommentWriter{}) {
+		t.Errorf("a refused first create left %+v (%v); want no App bound", c, err)
+	}
+
+	if err := a.RecordPullRequestComment(t.Context(), pr, 1001, "y", writerAcme, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestBodyRefused(t.Context(), pr, "z", now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, err := a.ReadPullRequestComment(t.Context(), pr); err != nil || c.Writer != writerAcme {
+		t.Errorf("a refusal over a standing comment left %+v (%v); want its App kept", c, err)
+	}
+}

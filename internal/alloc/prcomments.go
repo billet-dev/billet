@@ -126,6 +126,20 @@ type PullRequestComment struct {
 // Stale reports whether a later read of a run its pull request was listed by has not been settled.
 func (c PullRequestComment) Stale() bool { return c.StaleRevision > c.SettledRevision }
 
+// EnsurePullRequestComment makes pr's comment row where there is none, before its jobs are first
+// read, so a run's read racing that first look raises a revision the look did not read.
+func (a *Allocator) EnsurePullRequestComment(ctx context.Context, pr PullRequestRef) error {
+	if err := pr.valid(); err != nil {
+		return err
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		return state.WriteQueries(tx).EnsurePullRequestComment(ctx, ledgerdb.EnsurePullRequestCommentParams{
+			RepositoryID: pr.RepositoryID, Number: pr.Number,
+		})
+	})
+}
+
 // ReadPullRequestComment is billet's record of its comment on pr, and false where it holds none.
 func (a *Allocator) ReadPullRequestComment(ctx context.Context, pr PullRequestRef) (PullRequestComment, bool, error) {
 	var (

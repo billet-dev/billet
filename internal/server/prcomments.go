@@ -184,6 +184,10 @@ func fromNow(d time.Duration) time.Time { return time.Now().Add(d) }
 func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr alloc.PullRequestRef,
 	now time.Time,
 ) error {
+	// THE ROW FIRST, its revision read before the jobs: a run's read racing this look raises it after.
+	if err := s.alloc.EnsurePullRequestComment(ctx, pr); err != nil {
+		return err
+	}
 	rec, _, err := s.alloc.ReadPullRequestComment(ctx, pr)
 	if err != nil {
 		return err
@@ -222,14 +226,13 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 	body := prcomment.Render(prcomment.Comment{Jobs: commentJobs(jobs), Edge: s.comments.Edge})
 	hash := prcomment.Hash(body)
 
-	if refused, err := s.alloc.PullRequestBodyRefused(ctx, pr, hash); err != nil || refused {
-		if err != nil {
-			return err
-		}
-
-		return settled()
+	// A CREATE ASKED AND UNANSWERED IS RESOLVED FIRST, whatever the body now: whether GitHub made it is
+	// what the next write depends on.
+	refused, err := s.alloc.PullRequestBodyRefused(ctx, pr, hash)
+	if err != nil {
+		return err
 	}
-	if rec.CommentID > 0 && rec.BodyHash == hash {
+	if rec.CreateAskedAt == "" && (refused || rec.CommentID > 0 && rec.BodyHash == hash) {
 		return settled()
 	}
 
@@ -248,6 +251,10 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 	switch {
 	case ok && found.Body == body:
 		// THE COMMENT ALREADY SAYS IT: a create answered and never recorded, adopted as it stands.
+	case ok && refused:
+		// THE COMMENT IS FOUND, AND THE BODY IT WOULD SAY IS ONE GITHUB REFUSED: recorded as it stands.
+		return s.alloc.RecordPullRequestComment(ctx, pr, found.ID, prcomment.Hash(found.Body), target.Writer,
+			fromNow(commentEvery), seen)
 	case ok:
 		err = session.Edit(ctx, found.ID, body)
 	default:
@@ -256,8 +263,9 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 			now.Before(asked.Add(commentCreateHold)) {
 			return s.alloc.RecordPullRequestCommentNext(ctx, pr, asked.Add(commentCreateHold), false, 0)
 		}
-		// NO JOB, NO COMMENT FOUND: a create asked and never answered is retired, and nothing is written.
-		if len(jobs) == 0 {
+		// NO JOB, OR A BODY GITHUB REFUSED, AND NO COMMENT FOUND: a create asked and never answered is
+		// retired, and nothing is written.
+		if len(jobs) == 0 || refused {
 			if err := s.alloc.ClearPullRequestCommentCreateAsked(ctx, pr); err != nil {
 				return err
 			}

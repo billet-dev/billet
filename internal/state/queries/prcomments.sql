@@ -67,7 +67,7 @@ SELECT d.base_repository_id, d.number, d.next_at, d.newest
         UNION ALL
         SELECT c.repository_id, c.number, c.next_at, ''
           FROM pull_request_comments c
-         WHERE (c.stale_revision > c.settled_revision OR (c.create_asked_at != '' AND c.comment_id = 0))
+         WHERE (c.stale_revision > c.settled_revision OR c.create_asked_at != '')
            AND c.next_at <= CAST(@now AS TEXT)) d
  ORDER BY d.next_at ASC, d.newest DESC, d.base_repository_id, d.number
  LIMIT CAST(@row_limit AS BIGINT);
@@ -125,12 +125,21 @@ ON CONFLICT (repository_id, number) DO UPDATE
 
 -- name: RecordPullRequestCommentCreateAsked :exec
 -- billet is about to ask GitHub to create a pull request's comment through the App at @target_path
--- and @app_id: written, under the controller's fence, before the create is sent.
+-- and @app_id: written, under the controller's fence, before the create is sent. A comment recorded
+-- before, which was not found, is gone: its id and digest go with it.
 INSERT INTO pull_request_comments (repository_id, number, create_asked_at, target_path, app_id)
 VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@create_asked_at AS TEXT),
         CAST(@target_path AS TEXT), CAST(@app_id AS BIGINT))
 ON CONFLICT (repository_id, number) DO UPDATE
-   SET create_asked_at = excluded.create_asked_at, target_path = excluded.target_path, app_id = excluded.app_id;
+   SET create_asked_at = excluded.create_asked_at, target_path = excluded.target_path, app_id = excluded.app_id,
+       comment_id = 0, body_hash = '';
+
+-- name: EnsurePullRequestComment :exec
+-- A pull request's comment row, made before its jobs are first read, so a run's read racing the first
+-- look raises a revision the look did not read.
+INSERT INTO pull_request_comments (repository_id, number)
+VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT))
+ON CONFLICT (repository_id, number) DO NOTHING;
 
 -- name: RecordPullRequestComment :exec
 -- billet's comment on one pull request as GitHub holds it: its id, the digest of its body and when
@@ -156,6 +165,10 @@ VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@body_hash
 ON CONFLICT (repository_id, number, body_hash) DO NOTHING;
 
 -- name: ClearPullRequestCommentCreateAsked :exec
--- A create GitHub answered, refused or not, is no longer one to wait on.
-UPDATE pull_request_comments SET create_asked_at = ''
+-- A create GitHub answered, refused or not, or retired, is no longer one to wait on; where no comment
+-- of billet's stands, the App it was asked of is no longer bound to the pull request.
+UPDATE pull_request_comments
+   SET create_asked_at = '',
+       target_path = CASE WHEN comment_id = 0 THEN '' ELSE target_path END,
+       app_id = CASE WHEN comment_id = 0 THEN 0 ELSE app_id END
  WHERE repository_id = CAST(@repository_id AS BIGINT) AND number = CAST(@number AS BIGINT);

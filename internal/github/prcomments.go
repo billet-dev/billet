@@ -267,10 +267,14 @@ func (s CommentSession) find(ctx context.Context, number int64, marker string, s
 			found, seen = FoundComment{ID: *cm.ID, Body: *cm.Body}, true
 		}
 		read += len(comments)
+		if read > maxCommentsRead {
+			return FoundComment{}, false, fmt.Errorf("%w: the pull request has more comments than are read for "+
+				"billet's own", errNoAnswer)
+		}
 		if len(comments) < size {
 			return found, seen, nil
 		}
-		if read >= maxCommentsRead {
+		if read == maxCommentsRead {
 			return FoundComment{}, false, fmt.Errorf("%w: the pull request has more comments than are read for "+
 				"billet's own", errNoAnswer)
 		}
@@ -317,7 +321,7 @@ func (s CommentSession) send(ctx context.Context, method, endpoint, body, operat
 	if err != nil {
 		return 0, fmt.Errorf("github: %s: %w", operation, err)
 	}
-	if carries(answer, s.tok.Bearer()) {
+	if len(answer) > 0 && carries(answer, s.tok.Bearer()) {
 		return 0, fmt.Errorf("%w: the answer to %s carried its credential", errNoAnswer, operation)
 	}
 

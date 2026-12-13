@@ -10,7 +10,10 @@ import (
 )
 
 const clearPullRequestCommentCreateAsked = `-- name: ClearPullRequestCommentCreateAsked :exec
-UPDATE pull_request_comments SET create_asked_at = ''
+UPDATE pull_request_comments
+   SET create_asked_at = '',
+       target_path = CASE WHEN comment_id = 0 THEN '' ELSE target_path END,
+       app_id = CASE WHEN comment_id = 0 THEN 0 ELSE app_id END
  WHERE repository_id = CAST($1 AS BIGINT) AND number = CAST($2 AS BIGINT)
 `
 
@@ -19,7 +22,8 @@ type ClearPullRequestCommentCreateAskedParams struct {
 	Number       int64
 }
 
-// A create GitHub answered, refused or not, is no longer one to wait on.
+// A create GitHub answered, refused or not, or retired, is no longer one to wait on; where no comment
+// of billet's stands, the App it was asked of is no longer bound to the pull request.
 func (q *Queries) ClearPullRequestCommentCreateAsked(ctx context.Context, arg ClearPullRequestCommentCreateAskedParams) error {
 	_, err := q.db.ExecContext(ctx, clearPullRequestCommentCreateAsked, arg.RepositoryID, arg.Number)
 	return err
@@ -61,6 +65,24 @@ func (q *Queries) CountPullRequestBodyRefusals(ctx context.Context, arg CountPul
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const ensurePullRequestComment = `-- name: EnsurePullRequestComment :exec
+INSERT INTO pull_request_comments (repository_id, number)
+VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT))
+ON CONFLICT (repository_id, number) DO NOTHING
+`
+
+type EnsurePullRequestCommentParams struct {
+	RepositoryID int64
+	Number       int64
+}
+
+// A pull request's comment row, made before its jobs are first read, so a run's read racing the first
+// look raises a revision the look did not read.
+func (q *Queries) EnsurePullRequestComment(ctx context.Context, arg EnsurePullRequestCommentParams) error {
+	_, err := q.db.ExecContext(ctx, ensurePullRequestComment, arg.RepositoryID, arg.Number)
+	return err
 }
 
 const listPullRequestJobs = `-- name: ListPullRequestJobs :many
@@ -173,7 +195,7 @@ SELECT d.base_repository_id, d.number, d.next_at, d.newest
         UNION ALL
         SELECT c.repository_id, c.number, c.next_at, ''
           FROM pull_request_comments c
-         WHERE (c.stale_revision > c.settled_revision OR (c.create_asked_at != '' AND c.comment_id = 0))
+         WHERE (c.stale_revision > c.settled_revision OR c.create_asked_at != '')
            AND c.next_at <= CAST($2 AS TEXT)) d
  ORDER BY d.next_at ASC, d.newest DESC, d.base_repository_id, d.number
  LIMIT CAST($3 AS BIGINT)
@@ -381,7 +403,8 @@ INSERT INTO pull_request_comments (repository_id, number, create_asked_at, targe
 VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT),
         CAST($4 AS TEXT), CAST($5 AS BIGINT))
 ON CONFLICT (repository_id, number) DO UPDATE
-   SET create_asked_at = excluded.create_asked_at, target_path = excluded.target_path, app_id = excluded.app_id
+   SET create_asked_at = excluded.create_asked_at, target_path = excluded.target_path, app_id = excluded.app_id,
+       comment_id = 0, body_hash = ''
 `
 
 type RecordPullRequestCommentCreateAskedParams struct {
@@ -393,7 +416,8 @@ type RecordPullRequestCommentCreateAskedParams struct {
 }
 
 // billet is about to ask GitHub to create a pull request's comment through the App at @target_path
-// and @app_id: written, under the controller's fence, before the create is sent.
+// and @app_id: written, under the controller's fence, before the create is sent. A comment recorded
+// before, which was not found, is gone: its id and digest go with it.
 func (q *Queries) RecordPullRequestCommentCreateAsked(ctx context.Context, arg RecordPullRequestCommentCreateAskedParams) error {
 	_, err := q.db.ExecContext(ctx, recordPullRequestCommentCreateAsked,
 		arg.RepositoryID,

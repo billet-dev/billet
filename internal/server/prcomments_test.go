@@ -456,3 +456,110 @@ func TestALostCreateWithNoJobLeftIsResolved(t *testing.T) {
 		}
 	}
 }
+
+// A COMMENT RECORDED AND GONE FROM GITHUB IS REPLACED, its record taking the new comment's id.
+func TestACommentGoneIsReplaced(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	if err := a.RecordPullRequestComment(t.Context(), pr7, 900, "deleted", acmeWriter, time.Now().Add(-time.Minute),
+		0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeComment(t.Context(), targets, pr7, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if creates, _, _, _ := writer.counts(); err != nil || creates != 1 || rec.CommentID != 1001 || rec.CreateAskedAt != "" {
+		t.Errorf("a comment gone: %d creates, recorded %+v (%v); want 1001 created and recorded", creates, rec, err)
+	}
+
+	// A REPLACEMENT WHOSE ANSWER IS LOST keeps no trace of the comment it replaced: its create stands alone.
+	lost := &fakeCommenter{writeErr: errors.New("connection reset")}
+	s2, a2, targets2 := commentStack(t, lost)
+	if err := a2.RecordPullRequestComment(t.Context(), pr7, 900, "deleted", acmeWriter, time.Now().Add(-time.Minute),
+		0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.writeComment(t.Context(), targets2, pr7, time.Now()); err == nil {
+		t.Fatal("a create answered with an error was taken for a write")
+	}
+	if rec, _, err := a2.ReadPullRequestComment(t.Context(), pr7); err != nil || rec.CommentID != 0 || rec.BodyHash != "" ||
+		rec.CreateAskedAt == "" {
+		t.Errorf("a replacement whose answer was lost recorded %+v (%v); want the old comment gone and the create asked", rec, err)
+	}
+}
+
+// A CREATE ASKED AND UNANSWERED IS RESOLVED BEFORE A REFUSED BODY IS SKIPPED: the comment GitHub made is found
+// and recorded, never left unknown because the body due now is one GitHub refused.
+func TestAPendingCreateIsResolvedBeforeARefusalIsSkipped(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	jobs, err := a.PullRequestJobs(t.Context(), pr7, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := prcomment.Render(prcomment.Comment{Jobs: commentJobs(jobs), Edge: s.comments.Edge})
+	now := time.Now()
+	if err := a.RecordPullRequestBodyRefused(t.Context(), pr7, prcomment.Hash(body), now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now.Add(-time.Hour), acmeWriter); err != nil {
+		t.Fatal(err)
+	}
+	writer.comment = &FoundComment{ID: 1001, Body: prcomment.Marker + "\nanother body GitHub made"}
+
+	if err := s.writeComment(t.Context(), targets, pr7, now); err != nil {
+		t.Fatal(err)
+	}
+	creates, edits, _, _ := writer.counts()
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if err != nil || creates != 0 || edits != 0 || rec.CommentID != 1001 || rec.CreateAskedAt != "" {
+		t.Errorf("%d creates, %d edits, recorded %+v (%v); want the comment GitHub made recorded as it stands", creates,
+			edits, rec, err)
+	}
+}
+
+// A LOOK MAKES ITS PULL REQUEST'S ROW BEFORE IT READS THE JOBS, whatever then fails.
+func TestALookMakesItsRowFirst(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{findErr: errors.New("connection reset")}
+	s, a, targets := commentStack(t, writer)
+	if err := s.writeComment(t.Context(), targets, pr7, time.Now()); err == nil {
+		t.Fatal("a look whose list failed wrote")
+	}
+	if _, found, err := a.ReadPullRequestComment(t.Context(), pr7); err != nil || !found {
+		t.Errorf("a look that failed left no row: found %v, %v", found, err)
+	}
+}
+
+// A CREATE ASKED WHOSE BODY GITHUB HAS SINCE REFUSED, AND NOT FOUND, is retired: nothing is created.
+func TestARefusedBodyRetiresAnUnfoundCreate(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	jobs, err := a.PullRequestJobs(t.Context(), pr7, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := prcomment.Render(prcomment.Comment{Jobs: commentJobs(jobs), Edge: s.comments.Edge})
+	now := time.Now()
+	if err := a.RecordPullRequestBodyRefused(t.Context(), pr7, prcomment.Hash(body), now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now.Add(-time.Hour), acmeWriter); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeComment(t.Context(), targets, pr7, now); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if creates, _, _, _ := writer.counts(); err != nil || creates != 0 || rec.CreateAskedAt != "" {
+		t.Errorf("%d creates, recorded %+v (%v); want the create retired and nothing created", creates, rec, err)
+	}
+}
