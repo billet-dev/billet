@@ -75,10 +75,14 @@ SELECT session_id, ended_at
 -- name: DeleteEdgeSessionsBefore :execrows
 -- Forgets sessions that expired, or ended, before @before: a row past its life
 -- authorises nothing, and the retention keeps the table from growing with every
--- sign-in.
+-- sign-in. Never one a schedule not deleted names as its maker or its last changer,
+-- which revoking its person must still reach (#1421).
 DELETE FROM edge_sessions
- WHERE expires_at < CAST(@before AS TEXT)
-    OR (ended_at <> '' AND ended_at < CAST(@before AS TEXT));
+ WHERE (expires_at < CAST(@before AS TEXT) OR (ended_at <> '' AND ended_at < CAST(@before AS TEXT)))
+   AND NOT EXISTS (SELECT 1 FROM workspace_schedules
+                    WHERE deleted_at = ''
+                      AND (made_by_credential = 'session:' || edge_sessions.session_id
+                           OR changed_by_credential = 'session:' || edge_sessions.session_id));
 
 -- name: ListEdgeSessionsWithPrefix :many
 -- The standing sessions at @now whose id starts with @prefix, at most two: a
@@ -109,8 +113,9 @@ SELECT session_id
 SELECT session_id FROM edge_sessions WHERE issuer = @issuer AND subject = @subject;
 
 -- name: EdgeCredentialSessionStands :one
--- Whether a session by its id stands at @now, whatever its kind: what a schedule's write by its
--- grant asks in its own transaction, so a session revoked since its edge last looked writes
--- nothing (#1421).
+-- Whether a session by its id stands at @now, whatever its kind, and was made after @made_after:
+-- what a schedule's write by its grant asks in its own transaction, so a session revoked since its
+-- edge last looked writes nothing, and a resume of a revocation's pause is a fresh act (#1421).
 SELECT CAST(COUNT(*) AS BIGINT) FROM edge_sessions
- WHERE session_id = @session_id AND ended_at = '' AND expires_at > CAST(@now AS TEXT);
+ WHERE session_id = @session_id AND ended_at = '' AND expires_at > CAST(@now AS TEXT)
+   AND created_at > CAST(@made_after AS TEXT);

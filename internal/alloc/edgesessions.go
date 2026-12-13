@@ -257,11 +257,26 @@ func (a *Allocator) EdgeSession(ctx context.Context, tokenHash string) (EdgeSess
 // EndEdgeSession ends one session now, once, saying why and who; it answers
 // whether this call ended it, false for one already ended or unknown.
 func (a *Allocator) EndEdgeSession(ctx context.Context, id string, why EdgeSessionEnd, by string) (bool, error) {
+	ended, _, err := a.endEdgeSession(ctx, id, why, by)
+
+	return ended, err
+}
+
+// RevokeEdgeSession revokes one session, by its owner or an operator (#1421): it answers whether
+// this call ended it and how many schedules it paused, which a session ended before is revoked for
+// all the same.
+func (a *Allocator) RevokeEdgeSession(ctx context.Context, id, by string) (bool, int64, error) {
+	return a.endEdgeSession(ctx, id, EdgeRevoked, by)
+}
+
+func (a *Allocator) endEdgeSession(ctx context.Context, id string, why EdgeSessionEnd, by string) (bool, int64,
+	error,
+) {
 	if !edgeSessionID.MatchString(id) {
-		return false, nil
+		return false, 0, nil
 	}
 
-	var ended int64
+	var ended, paused int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
@@ -280,10 +295,12 @@ func (a *Allocator) EndEdgeSession(ctx context.Context, id string, why EdgeSessi
 			return nil
 		}
 
-		return pauseSchedulesOf(ctx, q, now, schedule.SessionCredential(id))
+		paused, err = pauseSchedulesOf(ctx, q, now, schedule.SessionCredential(id))
+
+		return err
 	})
 
-	return ended > 0, err
+	return ended > 0, paused, err
 }
 
 // EndEdgeSessionsOf ends every standing session of one subject of one issuer,
@@ -291,11 +308,25 @@ func (a *Allocator) EndEdgeSession(ctx context.Context, id string, why EdgeSessi
 func (a *Allocator) EndEdgeSessionsOf(ctx context.Context, issuer, subject string, why EdgeSessionEnd,
 	by string,
 ) (int64, error) {
+	ended, _, err := a.endEdgeSessionsOf(ctx, issuer, subject, why, by)
+
+	return ended, err
+}
+
+// RevokeEdgeSessionsOf revokes every session of one subject of one issuer (#1421): it answers how many
+// standing ones it ended and how many schedules it paused, those of sessions ended before among them.
+func (a *Allocator) RevokeEdgeSessionsOf(ctx context.Context, issuer, subject, by string) (int64, int64, error) {
+	return a.endEdgeSessionsOf(ctx, issuer, subject, EdgeRevoked, by)
+}
+
+func (a *Allocator) endEdgeSessionsOf(ctx context.Context, issuer, subject string, why EdgeSessionEnd,
+	by string,
+) (int64, int64, error) {
 	if issuer == "" || subject == "" {
-		return 0, errors.New("alloc: ending a subject's sessions names the issuer and the subject")
+		return 0, 0, errors.New("alloc: ending a subject's sessions names the issuer and the subject")
 	}
 
-	var ended int64
+	var ended, paused int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
@@ -323,15 +354,29 @@ func (a *Allocator) EndEdgeSessionsOf(ctx context.Context, issuer, subject strin
 			credentials[i] = schedule.SessionCredential(id)
 		}
 
-		return pauseSchedulesOf(ctx, q, now, credentials...)
+		paused, err = pauseSchedulesOf(ctx, q, now, credentials...)
+
+		return err
 	})
 
-	return ended, err
+	return ended, paused, err
 }
 
 // EndAllEdgeSessions ends every standing session, and answers how many.
 func (a *Allocator) EndAllEdgeSessions(ctx context.Context, why EdgeSessionEnd, by string) (int64, error) {
-	var ended int64
+	ended, _, err := a.endAllEdgeSessions(ctx, why, by)
+
+	return ended, err
+}
+
+// RevokeAllEdgeSessions revokes every session (#1421): it answers how many standing ones it ended and
+// how many schedules any session made or last changed it paused.
+func (a *Allocator) RevokeAllEdgeSessions(ctx context.Context, by string) (int64, int64, error) {
+	return a.endAllEdgeSessions(ctx, EdgeRevoked, by)
+}
+
+func (a *Allocator) endAllEdgeSessions(ctx context.Context, why EdgeSessionEnd, by string) (int64, int64, error) {
+	var ended, paused int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q, now := state.WriteQueries(tx), a.now()
@@ -348,10 +393,12 @@ func (a *Allocator) EndAllEdgeSessions(ctx context.Context, why EdgeSessionEnd, 
 			return nil
 		}
 
-		return pauseSchedulesOfKind(ctx, q, now, schedule.SessionCredentials)
+		paused, err = pauseSchedulesOfKind(ctx, q, now, schedule.SessionCredentials)
+
+		return err
 	})
 
-	return ended, err
+	return ended, paused, err
 }
 
 // EdgeSessions is the sessions standing at now, newest first, at most limit.

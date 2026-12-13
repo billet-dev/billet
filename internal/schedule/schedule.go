@@ -30,9 +30,10 @@ type Schedule struct {
 	Timezone                string
 	NextSlot                time.Time
 	PausedAt, DeletedAt     time.Time
-	// PausedBy is the credential whose revocation paused the schedule (#1421), empty for one not
-	// paused so; its owner's own hand resumes it.
+	// PausedBy is the credential whose revocation paused the schedule (#1421), and RevokedAt when,
+	// empty for one not paused so; its owner's own hand resumes it, through a credential made since.
 	PausedBy             string
+	RevokedAt            time.Time
 	CreatedBy            string
 	CreatedAt, UpdatedAt time.Time
 	Epoch                int64

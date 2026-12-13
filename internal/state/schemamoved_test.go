@@ -17,6 +17,7 @@ const newestMigration = 148
 
 // undoScheduleCredentials is what migration 148 added, taken back with its record.
 var undoScheduleCredentials = []string{
+	`ALTER TABLE workspace_schedules DROP COLUMN paused_by_revocation_at`,
 	`ALTER TABLE workspace_schedules DROP COLUMN paused_by_revocation`,
 	`ALTER TABLE workspace_schedules DROP COLUMN changed_by_credential`,
 	`ALTER TABLE workspace_schedules DROP COLUMN made_by_credential`,

@@ -59,13 +59,17 @@ func (q *Queries) CreateEdgeSession(ctx context.Context, arg CreateEdgeSessionPa
 
 const deleteEdgeSessionsBefore = `-- name: DeleteEdgeSessionsBefore :execrows
 DELETE FROM edge_sessions
- WHERE expires_at < CAST($1 AS TEXT)
-    OR (ended_at <> '' AND ended_at < CAST($1 AS TEXT))
+ WHERE (expires_at < CAST($1 AS TEXT) OR (ended_at <> '' AND ended_at < CAST($1 AS TEXT)))
+   AND NOT EXISTS (SELECT 1 FROM workspace_schedules
+                    WHERE deleted_at = ''
+                      AND (made_by_credential = 'session:' || edge_sessions.session_id
+                           OR changed_by_credential = 'session:' || edge_sessions.session_id))
 `
 
 // Forgets sessions that expired, or ended, before @before: a row past its life
 // authorises nothing, and the retention keeps the table from growing with every
-// sign-in.
+// sign-in. Never one a schedule not deleted names as its maker or its last changer,
+// which revoking its person must still reach (#1421).
 func (q *Queries) DeleteEdgeSessionsBefore(ctx context.Context, before string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteEdgeSessionsBefore, before)
 	if err != nil {
@@ -77,18 +81,20 @@ func (q *Queries) DeleteEdgeSessionsBefore(ctx context.Context, before string) (
 const edgeCredentialSessionStands = `-- name: EdgeCredentialSessionStands :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM edge_sessions
  WHERE session_id = $1 AND ended_at = '' AND expires_at > CAST($2 AS TEXT)
+   AND created_at > CAST($3 AS TEXT)
 `
 
 type EdgeCredentialSessionStandsParams struct {
 	SessionID string
 	Now       string
+	MadeAfter string
 }
 
-// Whether a session by its id stands at @now, whatever its kind: what a schedule's write by its
-// grant asks in its own transaction, so a session revoked since its edge last looked writes
-// nothing (#1421).
+// Whether a session by its id stands at @now, whatever its kind, and was made after @made_after:
+// what a schedule's write by its grant asks in its own transaction, so a session revoked since its
+// edge last looked writes nothing, and a resume of a revocation's pause is a fresh act (#1421).
 func (q *Queries) EdgeCredentialSessionStands(ctx context.Context, arg EdgeCredentialSessionStandsParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, edgeCredentialSessionStands, arg.SessionID, arg.Now)
+	row := q.db.QueryRowContext(ctx, edgeCredentialSessionStands, arg.SessionID, arg.Now, arg.MadeAfter)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

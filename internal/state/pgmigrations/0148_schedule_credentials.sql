@@ -21,3 +21,7 @@ ALTER TABLE workspace_schedules ADD COLUMN changed_by_credential text NOT NULL D
 -- +billet:statement
 ALTER TABLE workspace_schedules ADD COLUMN paused_by_revocation text NOT NULL DEFAULT '';
 -- +billet:end
+
+-- +billet:statement
+ALTER TABLE workspace_schedules ADD COLUMN paused_by_revocation_at text NOT NULL DEFAULT '';
+-- +billet:end

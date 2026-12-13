@@ -906,8 +906,8 @@ func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.
 // that only its owner's own hand resumes it.
 func RevokedNote(name, credential string) string {
 	return "billet paused this schedule when the " + strings.Replace(credential, ":", " ", 1) + " that made or " +
-		"last changed it was revoked: nothing runs until you resume it yourself, in billet's app or with " +
-		"`billet ws schedule resume " + name + "`, never through MCP or another client."
+		"last changed it was revoked: nothing runs until you resume it yourself, signed in again since, in " +
+		"billet's app or with `billet ws schedule resume " + name + "`, never through MCP or another client."
 }
 
 // AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing

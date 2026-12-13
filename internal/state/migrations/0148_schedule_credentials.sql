@@ -8,12 +8,15 @@
 -- schedule and of the one that last changed it, beside migration 136's client: session:<id> for an
 -- edge session, token:<id> for a billet-minted token, by the ledger row's id, never a secret. They
 -- are written from the grant the API is handed, as 136's are. Empty is a grant billet keeps no row
--- of (an issuer's or an identity-aware proxy's token), or a row written before this migration:
--- nothing billet can revoke, so nothing pauses it on a revocation.
+-- of (an issuer's bearer token; a proxy's sign-in is a session), or a row written before this
+-- migration: nothing billet can revoke, so nothing pauses it on a revocation.
 --
--- paused_by_revocation is the credential whose revocation paused the schedule, written in the
--- revocation's own transaction beside paused_at, and cleared when its owner resumes it, which takes
--- their own hand. Empty is a schedule not paused by a revocation.
+-- paused_by_revocation is the credential whose revocation paused the schedule, and
+-- paused_by_revocation_at when, written in the revocation's own transaction (beside paused_at, which
+-- a schedule paused already keeps), and both cleared when its owner resumes it. A resume takes their
+-- own hand through a session or token made after that time: a credential the revoked one approved
+-- before it (a device grant a stolen session minted) is never a fresh act. Empty is a schedule not
+-- paused by a revocation.
 --
 -- Nothing is written to a row here, and no row is backfilled. A revocation finds the schedules it
 -- pauses by these columns without an index: a deployment's schedules are few, bounded per owner.
@@ -31,4 +34,8 @@ ALTER TABLE workspace_schedules ADD COLUMN changed_by_credential TEXT NOT NULL D
 
 -- +billet:statement
 ALTER TABLE workspace_schedules ADD COLUMN paused_by_revocation TEXT NOT NULL DEFAULT ''
+-- +billet:end
+
+-- +billet:statement
+ALTER TABLE workspace_schedules ADD COLUMN paused_by_revocation_at TEXT NOT NULL DEFAULT ''
 -- +billet:end

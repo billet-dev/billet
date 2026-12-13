@@ -96,11 +96,15 @@ func (q *Queries) CreateEdgeToken(ctx context.Context, arg CreateEdgeTokenParams
 
 const deleteEdgeTokensBefore = `-- name: DeleteEdgeTokensBefore :execrows
 DELETE FROM edge_tokens
- WHERE expires_at < CAST($1 AS TEXT)
-    OR (ended_at <> '' AND ended_at < CAST($1 AS TEXT))
+ WHERE (expires_at < CAST($1 AS TEXT) OR (ended_at <> '' AND ended_at < CAST($1 AS TEXT)))
+   AND NOT EXISTS (SELECT 1 FROM workspace_schedules
+                    WHERE deleted_at = ''
+                      AND (made_by_credential = 'token:' || edge_tokens.token_id
+                           OR changed_by_credential = 'token:' || edge_tokens.token_id))
 `
 
-// Forgets grants that expired, or ended, before @before.
+// Forgets grants that expired, or ended, before @before: never one a schedule not deleted names as
+// its maker or its last changer, which revoking its person must still reach (#1421).
 func (q *Queries) DeleteEdgeTokensBefore(ctx context.Context, before string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteEdgeTokensBefore, before)
 	if err != nil {
@@ -126,17 +130,19 @@ func (q *Queries) DeleteRetiredEdgeTokensOfNoGrant(ctx context.Context) (int64, 
 const edgeCredentialTokenStands = `-- name: EdgeCredentialTokenStands :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM edge_tokens
  WHERE token_id = $1 AND ended_at = '' AND expires_at > CAST($2 AS TEXT)
+   AND created_at > CAST($3 AS TEXT)
 `
 
 type EdgeCredentialTokenStandsParams struct {
-	TokenID string
-	Now     string
+	TokenID   string
+	Now       string
+	MadeAfter string
 }
 
-// Whether a grant by its id stands at @now: what a schedule's write by it asks in its own
-// transaction (#1421).
+// Whether a grant by its id stands at @now and was made after @made_after: what a schedule's write
+// by it asks in its own transaction (#1421).
 func (q *Queries) EdgeCredentialTokenStands(ctx context.Context, arg EdgeCredentialTokenStandsParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, edgeCredentialTokenStands, arg.TokenID, arg.Now)
+	row := q.db.QueryRowContext(ctx, edgeCredentialTokenStands, arg.TokenID, arg.Now, arg.MadeAfter)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
