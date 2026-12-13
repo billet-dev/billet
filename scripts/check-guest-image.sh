@@ -1691,11 +1691,14 @@ guest_unit_dropins() {
 	done
 }
 
-# guest_lib_is_usr_lib says whether the image's lib is the link Ubuntu makes to its usr/lib.
+# guest_lib_is_usr_lib says whether the image's lib is the link Ubuntu makes to its usr/lib,
+# read whole: a substitution drops a target's trailing newlines, so it ends in an x of its own,
+# with no delimiter of readlink's, which GNU's adds after a target ending in a newline and
+# macOS's does not.
 guest_lib_is_usr_lib() {
 	local target
-	target=$(readlink "$MNT/lib") || return 1
-	[ "$target" = usr/lib ] || [ "$target" = /usr/lib ]
+	target=$(readlink -n "$MNT/lib" && printf x) || return 1
+	[ "$target" = usr/libx ] || [ "$target" = /usr/libx ]
 }
 
 # guest_dir_linked says whether any component of the image's directory $1, beneath $MNT, is a

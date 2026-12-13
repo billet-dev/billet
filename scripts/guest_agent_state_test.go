@@ -101,7 +101,8 @@ func runAgentStateGate(t *testing.T, unit string, links []string) string {
 // runUnitGate executes check-guest-image.sh's block between marker's BEGIN and END against an
 // image root holding unit ("" for none) as name, each of others by its name, and, for each of
 // links, an enabling link, and answers what it said. A link named "no-lib" removes
-// usr/lib/systemd, so the search fails.
+// usr/lib/systemd, so the search fails; "alias:<name>" is a link of that name to the unit, and
+// "link:<path>=<target>" a link at that path beneath the image's root.
 func runUnitGate(t *testing.T, marker, name, unit string, links []string, others map[string]string) string {
 	t.Helper()
 
@@ -264,6 +265,17 @@ func TestTheImageGateRefusesAnAgentStateServiceItCannotVouchFor(t *testing.T) {
 				"/billet-image-only/run/systemd/system/billet-guest-agent-state.service.d/user.conf": "[Service]\n" +
 					"User=runner\n"}},
 		"a lib that leads elsewhere": {unit: good, links: []string{"link:lib=/billet-image-only/lib"}},
+		// A RELATIVE LINK that climbs out of the image's root, past it whatever its depth.
+		"a load directory linked out of the image": {unit: good, links: []string{
+			"link:etc/systemd/system.attached=" + strings.Repeat("../", 40) + "billet-image-only/attached"}},
+		// A LIB THAT ONLY READS AS UBUNTU'S once a substitution drops its target's last newline.
+		"a lib that leads to usr/lib and a newline": {unit: good, links: []string{"link:lib=usr/lib\n"},
+			others: map[string]string{
+				"/usr/lib\n/systemd/system/billet-guest-agent-state.service.d/user.conf": "[Service]\nUser=runner\n"}},
+		// UBUNTU'S LIB sets aside lib alone: usr/lib is searched itself.
+		"a drop-in in usr/lib beside Ubuntu's lib": {unit: good, links: []string{"link:lib=usr/lib"},
+			others: map[string]string{
+				"/usr/lib/systemd/system/billet-guest-.service.d/user.conf": "[Service]\nUser=runner\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
