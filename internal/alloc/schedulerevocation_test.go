@@ -460,9 +460,9 @@ func TestACredentialAScheduleNamesOutlivesItsRetention(t *testing.T) {
 	}
 }
 
-// A REFRESH TOKEN PRESENTED AGAIN PAUSES ONLY WHERE IT ENDS A GRANT THAT STOOD (#1421): a client's own
-// sign-out racing its refresh, or a stale client long after its grant ended, is no theft.
-func TestAReusedRefreshPausesOnlyWhereItEndsAStandingGrant(t *testing.T) {
+// A REFRESH TOKEN PRESENTED AGAIN PAUSES WHATEVER ENDED ITS GRANT FIRST (#1421): whoever holds a token
+// can sign it out first, so its client's own revocation never launders the sign it was stolen.
+func TestAReusedRefreshPausesWhateverEndedItsGrantFirst(t *testing.T) {
 	t.Parallel()
 
 	a, clock, _, _ := scheduled(t)
@@ -502,7 +502,7 @@ func TestAReusedRefreshPausesOnlyWhereItEndsAStandingGrant(t *testing.T) {
 		}
 	}
 
-	for id, want := range map[string]bool{signedOut: false, live: true} {
+	for id, want := range map[string]bool{signedOut: true, live: true} {
 		got, err := a.Schedule(ctx, made[id].ID)
 		if err != nil {
 			t.Fatal(err)

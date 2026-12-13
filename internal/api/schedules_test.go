@@ -26,6 +26,8 @@ type fakeSchedules struct {
 	full  bool
 	// goldenTooOld is what GoldenTooOld answers of every schedule.
 	goldenTooOld bool
+	// ranBy are the grants each run asked now was handed, in order (#1421).
+	ranBy []schedule.Attribution
 }
 
 func scheduleID(n int) string { return strings.Repeat("a", 31) + string(rune('0'+n)) }
@@ -119,9 +121,13 @@ func (f *fakeSchedules) Edit(_ context.Context, id string, _ int64, by schedule.
 	return s, nil
 }
 
-func (f *fakeSchedules) RunNow(_ context.Context, id string, _ schedule.Attribution, guard func(schedule.Schedule) error) (schedule.Run,
+func (f *fakeSchedules) RunNow(_ context.Context, id string, by schedule.Attribution, guard func(schedule.Schedule) error) (schedule.Run,
 	error,
 ) {
+	f.mu.Lock()
+	f.ranBy = append(f.ranBy, by)
+	f.mu.Unlock()
+
 	if guard != nil {
 		f.mu.Lock()
 		s := f.rows[id]

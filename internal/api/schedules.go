@@ -57,10 +57,9 @@ type Schedules interface {
 	// Edit changes the schedule, recording by as the grant that last changed it (#1656).
 	Edit(ctx context.Context, id string, epoch int64, by schedule.Attribution,
 		edit func(*schedule.Schedule) error) (schedule.Schedule, error)
-	// RunNow fires the schedule now, refused by guard, when set, as the schedule stands in
-	// the firing's own transaction.
-	// RunNow fires a schedule now for the grant by, which the backend holds to the credential it names
-	// (#1421).
+	// RunNow fires the schedule now for the grant by, which the backend holds to the credential it
+	// names (#1421), refused by guard, when set, as the schedule stands in the firing's own
+	// transaction.
 	RunNow(ctx context.Context, id string, by schedule.Attribution, guard func(schedule.Schedule) error) (
 		schedule.Run, error)
 	Runs(ctx context.Context, scheduleID string, limit int) ([]schedule.Run, error)
@@ -909,7 +908,7 @@ func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.
 // that only its owner's own hand resumes it.
 func RevokedNote(name, credential string) string {
 	return "billet paused this schedule when the " + strings.Replace(credential, ":", " ", 1) + " that made or " +
-		"last changed it was revoked: nothing runs until you resume it yourself, signed in again since, in " +
+		"last changed it was revoked or its refresh token presented again: nothing runs until you resume it yourself, signed in again since, in " +
 		"billet's app or with `billet ws schedule resume " + name + "`, never through MCP or another client."
 }
 

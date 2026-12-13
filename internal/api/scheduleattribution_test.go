@@ -57,6 +57,16 @@ func TestAScheduleIsMadeAndChangedByItsCallersGrant(t *testing.T) {
 					len(f.created))
 			}
 
+			// A RUN ASKED NOW is handed the caller's grant too, which the backend holds to its credential
+			// (#1421).
+			if tc.want.OwnHand {
+				code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules/{id}/run", mine+"/run", "")
+				if code != http.StatusAccepted || len(f.ranBy) == 0 || f.ranBy[len(f.ranBy)-1] != tc.want {
+					t.Errorf("a run now answered %d %s and handed the backend %+v; want %+v", code, body, f.ranBy,
+						tc.want)
+				}
+			}
+
 			for _, act := range []struct{ method, body string }{
 				{http.MethodPatch, `{"prompt":"Fix the other one."}`},
 				{http.MethodDelete, ""},

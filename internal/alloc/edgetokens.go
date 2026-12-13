@@ -409,9 +409,9 @@ func (a *Allocator) endEdgeToken(ctx context.Context, id string, why EdgeTokenEn
 		ended = n
 
 		// WHETHER OR NOT THIS CALL ENDED IT (#1421): a grant that ended ordinarily first is revoked
-		// all the same. A refresh token presented again pauses only where it ends a grant that stood: a
-		// client's own sign-out racing its refresh, or a stale client long after, is no theft.
-		if !why.pausesSchedules() || why == EdgeTokenRefreshReused && n == 0 {
+		// all the same, and a refresh token presented again pauses even after its grant ended, since
+		// whoever holds a token can sign it out first; a client racing itself fails safe.
+		if !why.pausesSchedules() {
 			return nil
 		}
 

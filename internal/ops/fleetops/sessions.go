@@ -255,6 +255,12 @@ func cmdSessionsRevoke(ctx context.Context, env cli.Env, args []string) error {
 				"`billet sessions list` shows each session's subject and issuer as they are kept",
 				strconv.Quote(who), strconv.Quote(*issuer))
 		}
+		if n == 0 {
+			fmt.Fprintf(env.Stdout, "No session or token of %s stood; those that had ended were revoked all the same.\n",
+				strconv.Quote(who))
+
+			return nil
+		}
 		fmt.Fprintf(env.Stdout, "Revoked %d sessions and tokens of %s. Each is refused on its next request.\n", n,
 			strconv.Quote(who))
 	default:
@@ -291,8 +297,11 @@ func cmdSessionsRevoke(ctx context.Context, env cli.Env, args []string) error {
 			return fmt.Errorf("billet sessions revoke: %s had already ended and paused nothing more, or there is no "+
 				"session or token by that id", id)
 		}
-		fmt.Fprintf(env.Stdout, "Revoked %s %s. It is refused on its next request. A session's device grants "+
-			"stand until they are revoked themselves, or with --subject.\n", what, id)
+		fmt.Fprintf(env.Stdout, "Revoked %s %s. It is refused on its next request.\n", what, id)
+		if what == "session" {
+			fmt.Fprintln(env.Stdout, "The device grants it approved stand until they are revoked themselves, or with "+
+				"--subject.")
+		}
 	}
 
 	return nil
@@ -354,6 +363,6 @@ func pausedSchedules(sessions, tokens []string) int {
 func saySchedulesPaused(env cli.Env, n int) {
 	if n > 0 {
 		fmt.Fprintf(env.Stdout, "Paused %d schedules the revoked credentials made or last changed; their "+
-			"owners resume them by their own hand.\n", n)
+			"owners resume them by their own hand, from a sign-in made since.\n", n)
 	}
 }
