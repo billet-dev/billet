@@ -76,8 +76,9 @@ func NewRegistry() *Registry {
 var ErrRegistrant = errors.New("browsergateway: a session another registrant holds")
 
 // Register makes the session d names known as registrant's, with rule. Registering it again with
-// another rule replaces it and ends every connection the session holds, so none carries on under
-// the rule it no longer has; with the same rule it changes nothing.
+// another rule replaces it and ends every connection the session holds, each closed before
+// Register returns, so none carries on under the rule it no longer has; with the same rule it
+// changes nothing.
 func (r *Registry) Register(registrant string, d Digest, rule Rule) error {
 	if registrant == "" {
 		return fmt.Errorf("%w: no registrant", ErrRegistrant)
@@ -91,17 +92,27 @@ func (r *Registry) Register(registrant string, d Digest, rule Rule) error {
 
 	ends, err := r.register(registrant, d, rule)
 
-	// ENDED OUTSIDE THE LOCK, which each connection's release takes.
-	for _, cancel := range ends {
-		cancel()
+	// ENDED OUTSIDE THE LOCK, which each connection's release takes, AND CLOSED HERE before Register
+	// returns: a cancel's close runs on a goroutine of its own, after Register returned, and a
+	// tunnel opened under the old list carried meanwhile (CI's run on main, 2026-12-13; 96 of 3,200
+	// runs under -race and load), as Forget's did (#1957).
+	for _, e := range ends {
+		e.cancel()
+
+		_ = e.conn.Close()
 	}
 
 	return err
 }
 
-// register is Register under the lock, answering the cancels of the connections a changed rule
-// ends.
-func (r *Registry) register(registrant string, d Digest, rule Rule) ([]context.CancelFunc, error) {
+// held is a connection a session holds, with its own cancel.
+type held struct {
+	conn   net.Conn
+	cancel context.CancelFunc
+}
+
+// register is Register under the lock, answering the connections a changed rule ends.
+func (r *Registry) register(registrant string, d Digest, rule Rule) ([]held, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -120,9 +131,9 @@ func (r *Registry) register(registrant string, d Digest, rule Rule) ([]context.C
 
 	s.rule = rule
 
-	ends := make([]context.CancelFunc, 0, len(s.conns))
-	for _, cancel := range s.conns {
-		ends = append(ends, cancel)
+	ends := make([]held, 0, len(s.conns))
+	for conn, cancel := range s.conns {
+		ends = append(ends, held{conn: conn, cancel: cancel})
 	}
 
 	return ends, nil

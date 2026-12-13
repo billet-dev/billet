@@ -334,6 +334,11 @@ func (m *microvmSession) beginAs(ctx context.Context, machineID, word string, en
 		return err
 	}
 
+	// THE ENGINE'S WAY TO ITS FORWARDER, which nothing else of the start would see closed.
+	if err := proveSearchable(m.layout.Egress, engine.UID, engine.GID); err != nil {
+		return err
+	}
+
 	// ROOT'S OWN PATHS PROVED, AS ROOT, before the engine starts: the programs it runs, its fonts,
 	// and every directory the session made its own under. A session that ever starts an engine
 	// another way (/validate's) proves them the same way first.
@@ -509,6 +514,49 @@ func (m *microvmSession) makeLayout(engine, browser guestmicrovm.Account) error 
 	}
 
 	return nil
+}
+
+// proveSearchable proves every directory from the root down to dir lets the account uid:gid search
+// it, read as the kernel reads a mode (the owner's bits for its owner, the group's for its group,
+// the others' for anyone else), and is a directory, not a link, so the path judged is the path
+// dialled: the engine dials its forwarder's socket under dir, and a parent it cannot search denies
+// every dial, failing a session's every page and reaching nothing.
+func proveSearchable(dir string, uid, gid uint32) error {
+	for p := dir; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return fmt.Errorf("billet guest microvm: %s: %w", p, err)
+		}
+
+		if !info.IsDir() {
+			return fmt.Errorf("billet guest microvm: %s, on the engine's way to its forwarder, is no directory", p)
+		}
+
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("billet guest microvm: %s has no owner to read", p)
+		}
+
+		var bit os.FileMode
+
+		switch mode := info.Mode().Perm(); {
+		case st.Uid == uid:
+			bit = mode & 0o100
+		case st.Gid == gid:
+			bit = mode & 0o010
+		default:
+			bit = mode & 0o001
+		}
+
+		if bit == 0 {
+			return fmt.Errorf("billet guest microvm: the engine's account may not search %s, so its relay could "+
+				"not reach the forwarder", p)
+		}
+
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
 }
 
 // makeDirAfresh removes path whole if it is there, makes it as uid:gid with mode, and proves it
