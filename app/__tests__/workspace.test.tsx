@@ -288,6 +288,9 @@ describe("a waiting task's controls", () => {
     const ws = aWorkspace({ state: "running", waiting_task: task("t-1") as Workspace["waiting_task"] });
     const { rerender } = await render(<WorkspaceView ws={ws} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={a} />);
     await fireEvent.press(screen.getByRole("button", { name: "Interrupt what it is doing" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Confirm the task" }));
+    expect(a.onConfirmTask).toHaveBeenCalledWith("t-1", true);
+    await fireEvent.press(screen.getByRole("button", { name: "Interrupt what it is doing" }));
 
     await rerender(
       <WorkspaceView

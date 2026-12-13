@@ -12,10 +12,17 @@ function aControlPlane() {
   const staged = new Map<string, { status: number; body: unknown }>();
   // held is a request kept unanswered until the test lets it go.
   const held = new Map<string, Promise<void>>();
+  // as runs as a request is sent, before anything of it is answered.
+  const as = new Map<string, () => void>();
 
   const fetchImpl = (async (req: Request) => {
     const url = new URL(req.url);
     const key = `${req.method} ${url.pathname}${url.search}`;
+    const hook = as.get(key);
+    if (hook) {
+      as.delete(key);
+      hook();
+    }
     asked.push({ method: req.method, path: url.pathname + url.search, body: req.method === "GET" ? "" : await req.text() });
     const gate = held.get(key);
     if (gate) {
@@ -39,6 +46,8 @@ function aControlPlane() {
   return {
     asked,
     stage: (key: string, status: number, body: unknown) => staged.set(key, { status, body }),
+    unstage: (key: string) => staged.delete(key),
+    as: (key: string, hook: () => void) => as.set(key, hook),
     hold: (key: string) => {
       let release = () => {};
       held.set(key, new Promise<void>((r) => (release = r)));
@@ -221,6 +230,86 @@ describe("a workspace's screen with its asks", () => {
     expect(reads()).toBe(before + 1);
     await act(async () => {
       followed();
+    });
+  });
+
+  it("counts a denial from a read whose answer another read replaced", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+
+    // A TIMED READ HELD, then an action and its own read answered over it.
+    const poll = cp.hold(`GET ${path}`);
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    await press("Suspend");
+    expect(screen.getByText("fix-login")).toBeTruthy();
+
+    // THE HELD READ ANSWERS 403 after the later one: the page is gone all the same.
+    cp.stage(`GET ${path}`, 403, { error: { code: "forbidden", message: "you may no longer see it" } });
+    await act(async () => {
+      poll();
+    });
+    expect(screen.queryByText("fix-login")).toBeNull();
+    expect(screen.getByText(/you may no longer see it/)).toBeTruthy();
+  });
+
+  it("reads nothing after an action once a read said the workspace is gone, until asked again", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    const reads = () => cp.asked.filter((x) => x.method === "GET").length;
+
+    const poll = cp.hold(`GET ${path}`);
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    const sent = cp.hold(`POST ${path}/suspend`);
+    await press("Suspend");
+    cp.stage(`GET ${path}`, 404, { error: { code: "not_found", message: "no workspace you may see has that id" } });
+    await act(async () => {
+      poll();
+    });
+    expect(screen.getByText(/no workspace you may see has that id/)).toBeTruthy();
+
+    // THE ACTION'S ANSWER COMES AFTER: no read follows it, and none on a timer.
+    const before = reads();
+    await act(async () => {
+      sent();
+    });
+    await act(async () => jest.advanceTimersByTime(runningEvery * 2));
+    expect(reads()).toBe(before);
+
+    // ASKED AGAIN AND DENIED AGAIN, it stays gone, with the way to ask once more.
+    await press("Read it again");
+    expect(reads()).toBe(before + 1);
+    expect(screen.getByRole("button", { name: "Read it again" })).toBeTruthy();
+
+    // ASKED AGAIN AND ANSWERED, the page is back on that read's own answer.
+    cp.unstage(`GET ${path}`);
+    await press("Read it again");
+    expect(reads()).toBe(before + 2);
+    expect(screen.getByText("fix-login")).toBeTruthy();
+  });
+
+  it("starts no timed read between an action's send and its render", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    await mount(cp);
+    const reads = () => cp.asked.filter((x) => x.method === "GET").length;
+    const before = reads();
+
+    // THE DEADLINE PASSES AS THE SUSPEND IS SENT, before React has rendered it busy.
+    let during = -1;
+    cp.as(`POST ${path}/suspend`, () => {
+      jest.advanceTimersByTime(runningEvery);
+      during = reads();
+    });
+    const sent = cp.hold(`POST ${path}/suspend`);
+    await press("Suspend");
+    expect(during).toBe(before);
+    await act(async () => {
+      sent();
     });
   });
 
