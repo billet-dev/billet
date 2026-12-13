@@ -460,7 +460,7 @@ type ReadOps interface {
 		arg ledgerdb.ListWorkspaceSchedulesOfOwnerParams) ([]ledgerdb.WorkspaceSchedule, error)
 	CountWorkspaceSchedulesOfOwner(ctx context.Context, ownerID int64) (int64, error)
 	ListDueWorkspaceSchedules(ctx context.Context,
-		arg ledgerdb.ListDueWorkspaceSchedulesParams) ([]ledgerdb.WorkspaceSchedule, error)
+		arg ledgerdb.ListDueWorkspaceSchedulesParams) ([]ledgerdb.ListDueWorkspaceSchedulesRow, error)
 	ReadWorkspaceScheduleRun(ctx context.Context, id string) (ledgerdb.WorkspaceScheduleRun, error)
 	ListWorkspaceScheduleRuns(ctx context.Context,
 		arg ledgerdb.ListWorkspaceScheduleRunsParams) ([]ledgerdb.WorkspaceScheduleRun, error)
@@ -889,6 +889,8 @@ type WriteOps interface {
 	PruneBrowserKeepAliveRuns(ctx context.Context, before string) error
 	InsertWorkspaceSchedule(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleParams) error
 	SetWorkspaceSchedule(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleParams) (int64, error)
+	PauseUnreadableWorkspaceSchedule(ctx context.Context, arg ledgerdb.PauseUnreadableWorkspaceScheduleParams) (int64,
+		error)
 	InsertWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleRunParams) error
 	SetWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleRunParams) (int64, error)
 	InsertWorkspaceTask(ctx context.Context, arg ledgerdb.InsertWorkspaceTaskParams) error

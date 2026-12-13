@@ -96,6 +96,10 @@ const (
 	// schedule is saved in any more (#1321): its owner saves it in auto, acceptEdits or
 	// bypassPermissions, never billet in their stead.
 	ReasonModeUnsaved Reason = "mode_unsaved"
+	// ReasonScheduleUnreadable is a slot of a schedule whose timezone or rule gives no next slot
+	// (#1424): its firing would fail every time, so billet refused the slot and paused the
+	// schedule, which its owner saves again to resume it.
+	ReasonScheduleUnreadable Reason = "schedule_unreadable"
 )
 
 // EndPolicy is what becomes of a run's workspace when the run ends.

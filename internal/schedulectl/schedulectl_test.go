@@ -2,6 +2,7 @@ package schedulectl
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"sync"
@@ -135,6 +136,8 @@ func (c *clock) now() time.Time  { return *c.at.Load() }
 // harness is a ledger with one host and a published golden of acme/test, the owner proved
 // signed in from a workspace, a schedule of theirs every day at 09:00 UTC, and a controller.
 type harness struct {
+	// db is the ledger a holds, for a test that stages a row as no caller writes one.
+	db     *state.DB
 	a      *alloc.Allocator
 	epoch  int64
 	clock  *clock
@@ -201,7 +204,7 @@ func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, seale
 		t.Fatalf("NewRequests: %v", err)
 	}
 
-	h := &harness{a: a, epoch: epoch, clock: clk, access: acc, agents: &agents{}, req: req}
+	h := &harness{a: a, db: db, epoch: epoch, clock: clk, access: acc, agents: &agents{}, req: req}
 	h.publish(t)
 	h.signIn(t)
 
@@ -1776,5 +1779,73 @@ func TestAnAttemptsOwnFinishedOutranksALatch(t *testing.T) {
 	if run := h.only(t); run.Outcome != schedule.OutcomeFinished || run.AgentEvent != "Stop" || !run.AgentAt.Equal(own) {
 		t.Errorf("a run whose attempt recorded it finished is %s, its agent %q at %v, want finished, Stop at %v",
 			run.Outcome, run.AgentEvent, run.AgentAt, own)
+	}
+}
+
+// A SCHEDULE WHOSE FIRING FAILS EVERY PASS STARVES NO OTHER (#1424): the pass reads past it, a page at
+// a time, and fires the schedule after it in the same pass. Staged with a schedule whose slot already
+// holds a run, which the ledger's index refuses every time, read one schedule at a time.
+func TestAScheduleWhoseFiringFailsIsReadPast(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+
+	stuck, err := h.a.CreateSchedule(ctx, alloc.ScheduleRequest{
+		Owner: "octocat", Organisation: "acme", OwnerID: ownerID, OrganisationID: orgID, Repository: repository,
+		RepositoryID: repoID, Name: "early", Prompt: "Fix the flaky test.", Agent: schedule.AgentClaudeCode,
+		PermissionMode: schedule.PermissionAcceptEdits, TimeLimit: time.Hour, End: schedule.EndDestroy,
+		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 8*60 + 30},
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
+	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	slotOf := func(id string) (slot string) {
+		t.Helper()
+
+		if err := h.db.Tx(ctx, func(tx *sql.Tx) error {
+			return tx.QueryRowContext(ctx, `SELECT next_slot FROM workspace_schedules WHERE id = $1`, id).Scan(&slot)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		return slot
+	}
+
+	// ITS 08:30 SLOT FIRED ONCE, then put back as its next: every firing of it now fails.
+	first := slotOf(stuck.ID)
+
+	h.clock.set(time.Date(2026, 12, 3, 8, 30, 30, 0, time.UTC))
+
+	if _, fired, err := h.a.FireSlot(ctx, stuck.ID, h.c.firing()); err != nil || !fired {
+		t.Fatalf("FireSlot: %t, %v", fired, err)
+	}
+
+	if err := h.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_schedules SET next_slot = $1 WHERE id = $2`, first, stuck.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h.clock.set(time.Date(2026, 12, 3, 9, 1, 0, 0, time.UTC))
+
+	if _, _, err := h.a.FireSlot(ctx, stuck.ID, h.c.firing()); err == nil {
+		t.Fatal("the stuck schedule's firing did not fail; the test stages nothing")
+	}
+
+	h.c.dueAtOnce = 1
+
+	if _, err := h.c.fireDue(ctx); err != nil {
+		t.Fatalf("fireDue: %v", err)
+	}
+
+	runs, err := h.a.ScheduleRuns(ctx, h.s.ID, 10)
+	if err != nil || len(runs) != 1 || !runs[0].Slot.Equal(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)) {
+		t.Fatalf("the schedule after the stuck one has runs %+v (%v), want its 09:00 slot fired in the same pass",
+			runs, err)
 	}
 }

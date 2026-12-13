@@ -42,16 +42,23 @@ SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedules
  WHERE owner_id = @owner_id AND deleted_at = '';
 
 -- name: ListDueWorkspaceSchedules :many
--- Every schedule whose next slot has come, earliest first: what a pass fires.
-SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
-       golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
-       rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
-       made_by_client, made_own_hand, changed_by_client, changed_own_hand
+-- Every schedule whose next slot has come, earliest first, past the cursor (@after_slot,
+-- @after_id): what a pass fires, by its id and slot alone, so a row that no longer parses is
+-- listed for its firing to pause rather than stopping the list, and a pass reads past a
+-- schedule whose firing failed (#1424).
+SELECT id, next_slot
   FROM workspace_schedules
  WHERE deleted_at = '' AND paused_at = '' AND next_slot <> '' AND next_slot <= @now
+   AND (next_slot > @after_slot OR (next_slot = @after_slot AND id > @after_id))
  ORDER BY next_slot, id
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: PauseUnreadableWorkspaceSchedule :execrows
+-- Pause a schedule whose row no longer parses, by its id alone, where it is not paused already
+-- (#1424): its firing would fail every time, so it fires nothing more until its owner saves it.
+UPDATE workspace_schedules
+   SET paused_at = @paused_at, updated_at = @paused_at, epoch = epoch + 1
+ WHERE id = @id AND paused_at = '';
 
 -- name: SetWorkspaceSchedule :execrows
 -- Write a schedule's mutable facts, fenced on its epoch: the grant that last changed it as the

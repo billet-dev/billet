@@ -464,69 +464,45 @@ func (q *Queries) ListDueWorkspaceScheduleRemovals(ctx context.Context, now stri
 }
 
 const listDueWorkspaceSchedules = `-- name: ListDueWorkspaceSchedules :many
-SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
-       golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
-       rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
-       next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
-       made_by_client, made_own_hand, changed_by_client, changed_own_hand
+SELECT id, next_slot
   FROM workspace_schedules
  WHERE deleted_at = '' AND paused_at = '' AND next_slot <> '' AND next_slot <= $1
+   AND (next_slot > $2 OR (next_slot = $2 AND id > $3))
  ORDER BY next_slot, id
- LIMIT CAST($2 AS BIGINT)
+ LIMIT CAST($4 AS BIGINT)
 `
 
 type ListDueWorkspaceSchedulesParams struct {
-	Now     string
-	MaxRows int64
+	Now       string
+	AfterSlot string
+	AfterID   string
+	MaxRows   int64
 }
 
-// Every schedule whose next slot has come, earliest first: what a pass fires.
-func (q *Queries) ListDueWorkspaceSchedules(ctx context.Context, arg ListDueWorkspaceSchedulesParams) ([]WorkspaceSchedule, error) {
-	rows, err := q.db.QueryContext(ctx, listDueWorkspaceSchedules, arg.Now, arg.MaxRows)
+type ListDueWorkspaceSchedulesRow struct {
+	ID       string
+	NextSlot string
+}
+
+// Every schedule whose next slot has come, earliest first, past the cursor (@after_slot,
+// @after_id): what a pass fires, by its id and slot alone, so a row that no longer parses is
+// listed for its firing to pause rather than stopping the list, and a pass reads past a
+// schedule whose firing failed (#1424).
+func (q *Queries) ListDueWorkspaceSchedules(ctx context.Context, arg ListDueWorkspaceSchedulesParams) ([]ListDueWorkspaceSchedulesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDueWorkspaceSchedules,
+		arg.Now,
+		arg.AfterSlot,
+		arg.AfterID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []WorkspaceSchedule
+	var items []ListDueWorkspaceSchedulesRow
 	for rows.Next() {
-		var i WorkspaceSchedule
-		if err := rows.Scan(
-			&i.ID,
-			&i.Owner,
-			&i.Organisation,
-			&i.OwnerID,
-			&i.OrganisationID,
-			&i.Repository,
-			&i.RepositoryID,
-			&i.Name,
-			&i.Ref,
-			&i.GoldenID,
-			&i.Prompt,
-			&i.Agent,
-			&i.PermissionMode,
-			&i.TimeLimitS,
-			&i.EndPolicy,
-			&i.KeepHours,
-			&i.RuleInterval,
-			&i.RuleUnit,
-			&i.RuleDays,
-			&i.RulePosition,
-			&i.RuleKind,
-			&i.RuleAt,
-			&i.Anchor,
-			&i.Timezone,
-			&i.NextSlot,
-			&i.PausedAt,
-			&i.DeletedAt,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Epoch,
-			&i.MadeByClient,
-			&i.MadeOwnHand,
-			&i.ChangedByClient,
-			&i.ChangedOwnHand,
-		); err != nil {
+		var i ListDueWorkspaceSchedulesRow
+		if err := rows.Scan(&i.ID, &i.NextSlot); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -860,6 +836,27 @@ func (q *Queries) ListWorkspaceSchedulesOfOwner(ctx context.Context, arg ListWor
 		return nil, err
 	}
 	return items, nil
+}
+
+const pauseUnreadableWorkspaceSchedule = `-- name: PauseUnreadableWorkspaceSchedule :execrows
+UPDATE workspace_schedules
+   SET paused_at = $1, updated_at = $1, epoch = epoch + 1
+ WHERE id = $2 AND paused_at = ''
+`
+
+type PauseUnreadableWorkspaceScheduleParams struct {
+	PausedAt string
+	ID       string
+}
+
+// Pause a schedule whose row no longer parses, by its id alone, where it is not paused already
+// (#1424): its firing would fail every time, so it fires nothing more until its owner saves it.
+func (q *Queries) PauseUnreadableWorkspaceSchedule(ctx context.Context, arg PauseUnreadableWorkspaceScheduleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pauseUnreadableWorkspaceSchedule, arg.PausedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const readWorkspaceSchedule = `-- name: ReadWorkspaceSchedule :one
