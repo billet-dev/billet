@@ -2368,12 +2368,15 @@ export interface components {
             share: components["schemas"]["apiwire.WorkspaceShare"];
             workspace: string;
         };
-        /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. A body is optional. */
+        /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. With NewConversation, its owner's alone (#1526), the agent begins a new conversation billet chooses and records as the workspace's, and the one it held stays resumable by a create (resume); a running agent's is asked with Restart. A body is optional. */
         "apiwire.StartAgentRequest": {
+            new_conversation?: boolean;
             restart?: boolean;
         };
         /** @description StartAgentResponse is a start its workspace's guest accepted: Request is the identity it is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome on GET /api/v1/workspaces/{id}). */
         "apiwire.StartAgentResponse": {
+            /** @description NewConversation says the start begins a new conversation (#1526), which the workspace's show names as its conversation. */
+            new_conversation?: boolean;
             request: string;
             restart: boolean;
             workspace: string;

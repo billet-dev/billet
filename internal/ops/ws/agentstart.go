@@ -15,7 +15,9 @@ import (
 )
 
 // `billet ws agent start` (#1462): its workspace's owner, or a collaborator, starts its coding
-// agent again on its conversation, or with --restart ends a running one's session first. Its guest
+// agent again on its conversation, or with --restart ends a running one's session first; with
+// --new-conversation, its owner alone, the agent begins a new conversation (#1526), and the one it
+// held stays resumable by `billet ws new --resume`. Its guest
 // carries the start out after it accepts it, so the command follows the workspace's agent until
 // its guest says what became of that start, bounded.
 
@@ -32,7 +34,7 @@ var startRequestRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // agentCmd is `billet ws agent start` and `billet ws agent task`.
 func agentCmd(ctx context.Context, env cli.Env, args []string) error {
-	const usage = "billet ws agent start <workspace> [--restart]"
+	const usage = "billet ws agent start <workspace> [--restart] [--new-conversation]"
 
 	if len(args) > 0 && args[0] == "task" {
 		return agentTask(ctx, env, args[1:])
@@ -46,6 +48,9 @@ func agentCmd(ctx context.Context, env cli.Env, args []string) error {
 	c := addCommon(fs)
 	restart := fs.Bool("restart", false, "end the agent's session first, a hung agent's among them, and start it "+
 		"again on the same conversation; what it left running in the background goes on")
+	fresh := fs.Bool("new-conversation", false, "begin a new conversation, which becomes the workspace's; the "+
+		"one it held stays resumable by billet ws new --resume. Your own workspace's alone; a running agent's "+
+		"with --restart")
 	timeout := fs.Duration("timeout", agentFollowFor, "how long to follow the start before saying it is still "+
 		"under way")
 
@@ -67,15 +72,16 @@ func agentCmd(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces/"+id+"/agent/start",
-		apiwire.StartAgentRequest{Restart: *restart}, &answer); err != nil {
+		apiwire.StartAgentRequest{Restart: *restart, NewConversation: *fresh}, &answer); err != nil {
 		return err
 	}
 
 	started := answer.StartAgentResponse
 
-	// AN ANSWER FOR ANOTHER WORKSPACE, ANOTHER ASK, OR WITHOUT ITS START'S IDENTITY, is not this one's.
+	// AN ANSWER FOR ANOTHER WORKSPACE, ANOTHER ASK, OR WITHOUT ITS START'S IDENTITY, is not this one's:
+	// a new conversation's among it, which a control plane that took none would not say (#1526).
 	if started.Workspace != id || answer.Said == nil || *answer.Said != *restart ||
-		!startRequestRe.MatchString(started.Request) {
+		started.NewConversation != *fresh || !startRequestRe.MatchString(started.Request) {
 		return fmt.Errorf("the control plane's answer to the start names %q, not this ask; whether it was asked "+
 			"is not known", started.Workspace)
 	}
@@ -83,8 +89,9 @@ func agentCmd(ctx context.Context, env cli.Env, args []string) error {
 	started.Restart = *answer.Said
 
 	if !*c.asJSON {
-		_, _ = fmt.Fprintf(env.Stdout, "%s's guest accepted the %s of its agent; following it.\n", id,
-			map[bool]string{true: "restart", false: "start"}[*restart])
+		_, _ = fmt.Fprintf(env.Stdout, "%s's guest accepted the %s of its agent%s; following it.\n", id,
+			map[bool]string{true: "restart", false: "start"}[*restart],
+			map[bool]string{true: " on a new conversation", false: ""}[*fresh])
 	}
 
 	outcome, agent, err := followAgent(ctx, cl, id, started.Request, *timeout, "start")

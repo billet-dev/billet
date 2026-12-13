@@ -376,8 +376,8 @@ type agentOwner struct {
 	serve agentServeConfig
 	// request is the agent's start's request, marker a settle's, record the last owner's start,
 	// lineage what began the attempt recorded now, and task where an owner's task leaves its prompt
-	// (#1623).
-	request, marker, record, lineage, task string
+	// (#1623); conversation is where an owner's new conversation is recorded (#1526).
+	request, marker, record, lineage, task, conversation string
 	// finished is where a scheduled run's finish is latched (#1464), which an owner's task on its
 	// workspace latches (#1623).
 	finished string
@@ -406,7 +406,8 @@ func newAgentOwner(systemctl, unit string, log io.Writer) agentOwner {
 			attempt: defaultAgentAttempt, supervision: defaultAgentSupervision, isCgroup2: isCgroup2,
 			readEvents: readCgroupEvents, rootOnly: rootOnly},
 		request: defaultAgentRequest, marker: guestcheckout.SettledMarker, record: defaultAgentOwnerStart,
-		lineage: defaultAgentLineage, task: ownerTaskFile, finished: defaultAgentFinished, startUnit: u.start,
+		lineage: defaultAgentLineage, task: ownerTaskFile, conversation: defaultAgentConversation,
+		finished: defaultAgentFinished, startUnit: u.start,
 		unitJob: u.job, now: time.Now, log: log}
 }
 
@@ -423,7 +424,8 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 	refuse := func(why string) guestcheckout.Admission { return guestcheckout.Admission{Why: why} }
 
 	restart := ask.Restart || ask.Task != nil
-	if ask.Task != nil && ask.Task.Check() != nil {
+	if ask.Task != nil && ask.Task.Check() != nil || ask.Task != nil && ask.Conversation != "" ||
+		ask.Conversation != "" && !conversationRe.MatchString(ask.Conversation) {
 		return refuse(guestcheckout.WhyAgent)
 	}
 
@@ -516,14 +518,47 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 	}
 
 	return guestcheckout.Admission{Request: request, Start: func(ctx context.Context) error {
+		// AN OWNER'S NEW CONVERSATION IS RECORDED FIRST (#1526), once its answer reached its asker, so
+		// every later start goes on with it whatever becomes of this one; a start whose answer never
+		// did records nothing, as its control plane keeps nothing. ONE THAT FAILS IS SAID AND THE START
+		// GOES ON: its ticket names the conversation, which the unit's start records again as it takes
+		// the ticket up.
+		recordErr := o.recordConversation(ask.Conversation)
+		if recordErr != nil {
+			o.say(fmt.Sprintf("the owner's new conversation was not recorded before its start: %v", recordErr))
+
+			// ASKED ONCE MORE ONCE ITS START IS OVER, whatever became of it: a unit's start that ended
+			// before it took the ticket up recorded nothing either.
+			defer func() {
+				if err := o.recordConversation(ask.Conversation); err != nil {
+					o.say(fmt.Sprintf("the owner's new conversation was not recorded after its start: %v", err))
+				}
+			}()
+		}
+
 		// A SESSION ENDED ONLY WHERE ONE WAS UP: one already down has no end to wait for.
-		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp, ask.Task)
+		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp, ask.Task,
+			ask.Conversation)
 	}, Abandon: func() {
 		// NEVER CARRIED OUT, its asker never having heard it accepted.
 		if err := o.recordOutcome(request, guestagentstate.StartNotStarted); err != nil {
 			o.say(fmt.Sprintf("an owner's start abandoned was not recorded so: %v", err))
 		}
 	}}
+}
+
+// recordConversation records conversation as the one every later start goes on with (#1526), where
+// it names one.
+func (o agentOwner) recordConversation(conversation string) error {
+	if conversation == "" {
+		return nil
+	}
+
+	if err := writeRootRecord(o.conversation, agentConversation{Conversation: conversation}); err != nil {
+		return fmt.Errorf("record the agent's new conversation: %w", err)
+	}
+
+	return nil
 }
 
 // carry carries an admitted start out: its ticket, then the unit's reload where it was active or
@@ -536,7 +571,7 @@ func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guest
 // lapses to could-not-tell: its job may still run. A systemctl that answered done is proof its job
 // is over.
 func (o agentOwner) carry(ctx context.Context, request, attempt, state string, stop bool,
-	task *guestcheckout.Task,
+	task *guestcheckout.Task, conversation string,
 ) error {
 	outcome := guestagentstate.StartUnknown
 
@@ -557,7 +592,8 @@ func (o agentOwner) carry(ctx context.Context, request, attempt, state string, s
 	}()
 
 	active := state == unitActive
-	ticket := agentRestart{Attempt: attempt, Request: request, Owner: true, Stop: stop && active}
+	ticket := agentRestart{Attempt: attempt, Request: request, Owner: true, Stop: stop && active,
+		Conversation: conversation}
 
 	// A TASK'S PROMPT IS LEFT ROOT'S BEFORE ITS TICKET NAMES IT (#1623), installed whole, for the
 	// agent's own command to read: never in the ticket, the request, or tmux's command.

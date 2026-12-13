@@ -55,10 +55,12 @@ func (p *Provider) OpenCheckoutReport(ctx context.Context, instance string) (io.
 
 // OpenAgentStart asks instance's guest for its owner's start of its agent (#1462), a restart
 // when restart, and answers the connection its answer comes on, unread.
-func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error) {
-	request := guestcheckout.RequestStartAgent
-	if restart {
-		request = guestcheckout.RequestRestartAgent
+func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart bool, conversation string) (
+	io.ReadWriteCloser, error,
+) {
+	request, err := guestcheckout.StartRequest(restart, conversation)
+	if err != nil {
+		return nil, fmt.Errorf("simulated: %w", err)
 	}
 
 	return p.askAgent(ctx, instance, request)
