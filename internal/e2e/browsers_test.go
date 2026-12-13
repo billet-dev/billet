@@ -147,7 +147,7 @@ func (e *sessionEngine) holdSave() (entered <-chan struct{}, release func()) {
 	return in, sync.OnceFunc(func() { close(hold) })
 }
 
-func (e *sessionEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string,
+func (e *sessionEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string, _ bool,
 	pack io.Reader,
 ) (
 	guestbrowser.Started, error,
@@ -223,6 +223,12 @@ func (e *sessionEngine) Status() guestbrowser.Report {
 // one that did would be told its engine proved nothing.
 func (e *sessionEngine) Probe(context.Context, string, guestbrowser.Probe) (guestbrowser.ProbeAnswer, error) {
 	return guestbrowser.ProbeAnswer{Result: guestbrowser.ProbeUnknown, Reason: guestbrowser.ProbeNeither}, nil
+}
+
+// Hosts answers that the launch records nothing: no test of the end-to-end suite opens a window
+// for recording (#1587), and a session that asked would be told so.
+func (e *sessionEngine) Hosts(context.Context, string) (guestbrowser.RecordedHosts, error) {
+	return guestbrowser.RecordedHosts{}, guestbrowser.ErrNotRecording
 }
 
 // sessionEngines is every session's engine on the simulated host, made on its first

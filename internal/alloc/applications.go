@@ -840,6 +840,12 @@ func (a *Allocator) RemoveApplication(ctx context.Context, id, by string) (int64
 			return err
 		}
 
+		// AND ITS WINDOW FOR RECORDING HOSTS (#1587): its sessions' records are forgotten on their
+		// own schedule, seven days after each session ends.
+		if _, err := q.ClearApplicationHostRecording(ctx, id); err != nil {
+			return fmt.Errorf("alloc: clear application %s's host recording: %w", id, err)
+		}
+
 		return a.recordApplicationEventTx(ctx, q, id, application.EventRemoved, "", by,
 			strconv.FormatInt(revoked, 10)+" keys revoked")
 	})

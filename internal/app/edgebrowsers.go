@@ -68,7 +68,17 @@ func (e *edgeBrowsers) Start(ctx context.Context, req api.BrowserStart) (api.Bro
 		return api.BrowserSessionView{}, startRefusal(err)
 	}
 
-	return sessionView(s), nil
+	v := sessionView(s)
+
+	// A RECORD THAT CANNOT BE READ BACK IS NO REFUSAL of a session already recorded, and is said
+	// as recording: a disclosure that could not be told is made, never withheld. The session's
+	// own read says which.
+	var readErr error
+	if _, v.RecordsHosts, readErr = e.a.SessionHostRecordOf(ctx, s.ID); readErr != nil {
+		v.RecordsHosts = true
+	}
+
+	return v, nil
 }
 
 // noGoldenFitsWords says why no golden can run a session, by each reason its goldens gave, in
@@ -244,7 +254,13 @@ func (e *edgeBrowsers) Session(ctx context.Context, id string) (api.BrowserSessi
 		return api.BrowserSessionView{}, err
 	}
 
-	return sessionView(s), nil
+	v := sessionView(s)
+
+	if _, v.RecordsHosts, err = e.a.SessionHostRecordOf(ctx, s.ID); err != nil {
+		return api.BrowserSessionView{}, err
+	}
+
+	return v, nil
 }
 
 func (e *edgeBrowsers) Sessions(ctx context.Context, applicationID string, includeEnded bool, limit int,
@@ -254,9 +270,16 @@ func (e *edgeBrowsers) Sessions(ctx context.Context, applicationID string, inclu
 		return nil, err
 	}
 
+	recording, err := e.a.RecordingSessionsOf(ctx, applicationID)
+	if err != nil {
+		return nil, err
+	}
+
 	out := make([]api.BrowserSessionView, 0, len(list))
 	for i := range list {
-		out = append(out, sessionView(list[i]))
+		v := sessionView(list[i])
+		v.RecordsHosts = recording[list[i].ID]
+		out = append(out, v)
 	}
 
 	return out, nil
@@ -360,6 +383,9 @@ type cdpLedger interface {
 	// record of its open once the edge upgraded its viewer (#1028).
 	AdmitBrowserView(ctx context.Context, applicationID, id, sessionID, computeID string) (browser.Session, error)
 	MarkBrowserViewOpened(ctx context.Context, applicationID, id, sessionID string) error
+	// SessionHostRecordOf says whether a session records its hosts (#1587), which its viewer is
+	// told.
+	SessionHostRecordOf(ctx context.Context, sessionID string) (alloc.SessionHostRecord, bool, error)
 	// The embed origins a session's viewer page may be framed by (#1026).
 	BrowserSessionEmbedOrigins(ctx context.Context, id string) ([]string, error)
 }
@@ -464,7 +490,14 @@ func (e *edgeBrowserCDP) OpenView(ctx context.Context, ref edge.ViewRef) (*edge.
 		return nil, refused
 	}
 
-	return &edge.ViewStream{Stream: o.stream, Life: o.life, Abort: o.abort, End: o.end,
+	// A RECORD THAT CANNOT BE READ IS SAID AS RECORDING (#1587): a disclosure that could not be
+	// told is made, never withheld.
+	_, records, err := e.a.SessionHostRecordOf(ctx, ref.SessionID)
+	if err != nil {
+		records = true
+	}
+
+	return &edge.ViewStream{Stream: o.stream, Life: o.life, Abort: o.abort, End: o.end, RecordsHosts: records,
 		Opened: func(ctx context.Context) error {
 			err := e.a.MarkBrowserViewOpened(ctx, ref.ApplicationID, ref.ViewID, ref.SessionID)
 

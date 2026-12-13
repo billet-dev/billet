@@ -69,6 +69,9 @@ type BrowserSessionView struct {
 	// the guest's own fields as its engine read them from its page: the guest's word,
 	// never billet's.
 	Identity, GuestReport map[string]any
+	// RecordsHosts says the session records the hostnames its requests name for its
+	// application's operator (#1587), decided when it was made.
+	RecordsHosts bool
 }
 
 // The refusals a Browsers answers with.
@@ -192,6 +195,10 @@ type BrowserSessionResponse struct {
 	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the session that
 	// billet did not write: what it may reach cannot be told, and it is never started.
 	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`
+	// RecordsHosts says the session records the hostnames its requests name, and nothing else
+	// of them, for its application's operator (#1587): decided when it was made, while its
+	// operator's window was open, and never changed. Never a path, query, header or body.
+	RecordsHosts bool `json:"records_hosts"`
 }
 
 // BrowserSessionList is an application's sessions, newest first.
@@ -514,7 +521,7 @@ func (a *API) browserResponse(v BrowserSessionView) BrowserSessionResponse {
 		ReleaseReason: string(s.Reason), Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
 		ContextID: s.ContextID, Persist: s.Persist, FromVersion: s.FromVersion, SaveLost: s.SaveLost(),
 		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != "",
-		AllowedHosts: s.AllowedHosts, AllowedHostsUnreadable: s.AllowedHostsUnreadable}
+		AllowedHosts: s.AllowedHosts, AllowedHostsUnreadable: s.AllowedHostsUnreadable, RecordsHosts: v.RecordsHosts}
 
 	if s.State == browser.StateRunning && a.cdpOrigin != "" && s.KeepAliveRun == "" {
 		out.CDPURL = a.cdpOrigin + "/api/v1/browser/sessions/" + s.ID + "/cdp"

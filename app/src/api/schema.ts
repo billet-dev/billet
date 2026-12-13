@@ -1135,6 +1135,8 @@ export interface components {
             persist?: boolean;
             /** @description Product is the browser's own report of itself, as Chrome/<build>. */
             product?: string;
+            /** @description RecordsHosts says the session records the hostnames its requests name, and nothing else of them, for its application's operator (#1587): decided when it was made, while its operator's window was open, and never changed. Never a path, query, header or body. */
+            records_hosts: boolean;
             /** @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not). */
             release_reason?: string;
             /**

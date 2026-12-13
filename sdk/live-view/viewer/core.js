@@ -24,6 +24,8 @@ export const KIND = Object.freeze({
   touch: "o",
   key: "k",
   text: "x",
+  // From the edge alone, the first frame of every view: {"records_hosts": bool} (#1587).
+  session: "n",
 });
 
 // The engine's bounds a viewer is held to: a viewer's frame, the text one insert carries,
