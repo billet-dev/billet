@@ -61,6 +61,9 @@ type Server struct {
 	prov  Provisioner
 	tiers []config.Tier
 	log   *slog.Logger
+	// noJobs is a control plane that runs no job at all, `billet dev browsers`' (WithoutJobs):
+	// with no tier, Run waits for its stop rather than refusing one.
+	noJobs bool
 	// detailRetention is how long a job's destinations, egress report and guest
 	// report are kept; zero is config.DefaultJobDetailRetention. seriesRetention is
 	// how long its series is (#519); zero is config.DefaultJobSeriesRetention.
@@ -171,6 +174,13 @@ type Server struct {
 
 // ControlPlaneOption configures a Server.
 type ControlPlaneOption func(*Server)
+
+// WithoutJobs is a control plane that runs no job and serves no GitHub target, `billet dev
+// browsers`' alone (#1031), which internal/app sets for that command and nothing else: with no
+// tier, Run waits for its stop. A plane with tiers runs them as any does.
+func WithoutJobs() ControlPlaneOption {
+	return func(s *Server) { s.noJobs = true }
+}
 
 // WithReapInterval sets how often abandoned capacity is reclaimed.
 //
@@ -488,6 +498,14 @@ func New(
 // both exits ask state.StoppedBy, so a fault joined to the stop, or a
 // cancellation while ctx is still live, is returned.
 func (s *Server) Run(ctx context.Context) error {
+	// A CONTROL PLANE THAT RUNS NO JOB (WithoutJobs) has nothing to listen for, and nothing it
+	// should reconcile: it waits for its stop, and a stop is no fault.
+	if len(s.tiers) == 0 && s.noJobs {
+		<-ctx.Done()
+
+		return nil
+	}
+
 	if len(s.tiers) == 0 {
 		// REPORTED EVEN HERE, and especially here. Removing the LAST tier is the
 		// config edit most likely to strand a scale set, and returning first made

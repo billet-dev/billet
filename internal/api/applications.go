@@ -132,11 +132,14 @@ type EmbedOriginsResponse struct {
 	EmbedOrigins []string `json:"embed_origins" nullable:"false"`
 }
 
-// ApplicationOwner is a GitHub account.
+// ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name.
 type ApplicationOwner struct {
 	Login string `json:"login"`
-	ID    int64  `json:"id"`
-	// Type is User or Organization.
+	// ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner,
+	// never GitHub's: read Type first.
+	ID int64 `json:"id"`
+	// Type is User or Organization, or Local for an application `billet dev browsers` made, owned by
+	// a developer's local name.
 	Type string `json:"type"`
 }
 

@@ -65,7 +65,17 @@ type ControlPlaneOptions struct {
 	Probe bool
 	// Steering is what billet's own harnesses change; nil in a deployment.
 	Steering *Steering
+
+	// dev is `billet dev browsers`' own control plane (#1031), which only ServeDevBrowsers asks for: no
+	// GitHub target, no job (its server waits for its stop with no tier), an edge serving applications'
+	// keys alone, and the one plane that opens a ledger holding a Local application.
+	dev bool
 }
+
+// ErrDevLedger is a ledger holding an application `billet dev browsers` made, owned by a local name
+// no GitHub account is, which no other control plane opens (#1031).
+var ErrDevLedger = errors.New("app: this ledger holds an application a developer's `billet dev browsers` " +
+	"made, owned by a local name rather than a GitHub account, and only that command opens it")
 
 // Steering is what the end-to-end suite and the replay harness change about a
 // control plane they assemble the way the CLI does, and nothing a config can
@@ -127,6 +137,9 @@ type ControlPlane struct {
 	planeJIT   map[string]nodeplane.JITSource
 	serverOpts []server.ControlPlaneOption
 	steering   Steering
+	// dev is `billet dev browsers`' own plane (ControlPlaneOptions.dev): it runs no job and its edge
+	// serves applications' keys alone.
+	dev bool
 
 	// staleRunnerGoldens carries what nodes report of the runner goldens launches named from the
 	// plane to the loop that builds them (#939).
@@ -224,6 +237,21 @@ func OpenControlPlane(
 
 	db, err := OpenLedger(ctx, cfg, mode)
 
+	// A DEVELOPER'S LEDGER IS ITS OWN COMMAND'S (#1031): one holding an application `billet dev
+	// browsers` made, owned by a local name no GitHub account is, is opened by no other control
+	// plane, and a ledger that cannot say is not opened either. Read as part of the open, under its
+	// access, so what follows its release is the claim. ONLY A SQLITE LEDGER CAN BE ONE, since dev
+	// keeps its own in its directory, and a SQLite open has migrated by now; a PostgreSQL standby or
+	// probe may stand on a schema from before applications, which this would refuse for nothing.
+	if err == nil && !opts.dev && scansAtOpen(cfg) {
+		switch local, lerr := alloc.HoldsLocalApplications(ctx, db); {
+		case lerr != nil:
+			err = fmt.Errorf("whether this ledger is a developer's own: %w", lerr)
+		case local:
+			err = ErrDevLedger
+		}
+	}
+
 	// THE ACCESS ENDS WITH THE OPEN, whatever the open said: what follows waits
 	// on the claim, and nothing waits on a lock while it does.
 	//
@@ -287,6 +315,7 @@ func OpenControlPlane(
 		planeJIT:   planeJIT,
 		serverOpts: serverOpts,
 		steering:   steering,
+		dev:        opts.dev,
 	}
 	cp.self = cp
 
@@ -891,6 +920,11 @@ func (c *Controller) Schedule(
 		server.WithStagedCredentialSweeper(
 			NewControllerCredentialSweep(cp.allocator, cp.db, awscreds.Default(), slog.Default())),
 	)
+
+	// A DEVELOPER'S PLANE RUNS NO JOB (#1031): with no tier it waits for its stop.
+	if cp.dev {
+		serverOpts = append(serverOpts, server.WithoutJobs())
+	}
 
 	serverOpts = append(serverOpts, cp.steering.Server...)
 
