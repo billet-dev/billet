@@ -479,20 +479,22 @@ func (a *API) leaseText(ctx context.Context, g *webauth.Grant, lease string, lin
 	return true
 }
 
-// matchHistogramOf is a reader's counts as the answer's histogram, and whether they are whole: one
-// count for each of the window's stretches, none negative, adding up to its matches.
+// matchHistogramOf is a reader's counts as the answer's histogram, and whether they are whole: matches
+// within the search's bound, and one count for each of the window's stretches, each within what the
+// matches leave, adding up to them; taken from what remains, so no sum of huge counts wraps to look
+// whole.
 func matchHistogramOf(spec LogSearchSpec, found LogSearchFound) (LogHistogram, bool) {
-	if len(found.Counts) != spec.Buckets() {
+	if found.Matches < 0 || found.Matches > spec.MaxMatches || len(found.Counts) != spec.Buckets() {
 		return LogHistogram{}, false
 	}
-	sum := 0
+	left := found.Matches
 	for _, c := range found.Counts {
-		if c < 0 {
+		if c < 0 || c > left {
 			return LogHistogram{}, false
 		}
-		sum += c
+		left -= c
 	}
-	if sum != found.Matches {
+	if left != 0 {
 		return LogHistogram{}, false
 	}
 

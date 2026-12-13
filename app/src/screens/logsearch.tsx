@@ -39,8 +39,10 @@ export function busiestWords(h: Histogram, since: string, window: string): strin
     return "no match in any stretch";
   }
   const start = new Date(new Date(since).getTime() + at * h.bucket_ms).toISOString();
+  // THE LAST STRETCH HOLDS ANY LINE THAT ARRIVED AFTER THE WINDOW'S END too.
+  const later = at === counts.length - 1 ? " and after" : "";
 
-  return `most matches ${stretchWords(start, h.bucket_ms, window)}: ${grouped(counts[at]!)}`;
+  return `most matches ${stretchWords(start, h.bucket_ms, window)}${later}: ${grouped(counts[at]!)}`;
 }
 
 // MatchHistogram is when the matches reached the control plane, stretch by stretch of the window.
@@ -78,7 +80,7 @@ function MatchHistogram({ found }: { found: LogSearch }) {
       </View>
       <View style={styles.axis}>
         <Text style={styles.axisText}>{bucketWords(found.since, found.window)}</Text>
-        <Text style={styles.axisText}>{bucketWords(found.until, found.window)}</Text>
+        <Text style={styles.axisText}>{`${bucketWords(found.until, found.window)}; the last bar holds later lines too`}</Text>
       </View>
     </View>
   );

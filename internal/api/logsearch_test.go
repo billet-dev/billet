@@ -239,6 +239,8 @@ func TestASearchsCountsThatAreNotItsMatchesAreCouldNotTell(t *testing.T) {
 		"too few stretches": {1},
 		"a negative count":  append(append([]int{-1, 2}, make([]int, 21)...), 0),
 		"adding up wrong":   append([]int{5}, make([]int, 23)...),
+		// HUGE COUNTS WRAPPING to look like the one match.
+		"wrapping": append([]int{int(^uint(0) >> 1), int(^uint(0) >> 1), 3}, make([]int, 21)...),
 	} {
 		logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, indexed: []api.FoundLine{found(lease(1), 1)},
 			textOf: map[string]map[int64]string{lease(1): {}}, countsOverride: counts}
@@ -512,21 +514,35 @@ func TestASearchCountsItsMatchesByStretch(t *testing.T) {
 	}
 }
 
-// A SEARCH SAYS ITS WINDOW TO THE NANOSECOND (#519), so a client places a line in the stretch the search
-// counted it in: a window that began 800ms past a second says so.
-func TestASearchSaysItsWindowToTheNanosecond(t *testing.T) {
+// A SEARCH SAYS ITS TIMES TO THE NANOSECOND (#519), so a client places a line in the stretch the search
+// counted it in: a window that began 123456789ns past a second says so at both ends, and a line that
+// reached the control plane a nanosecond before its first hour ended is in that hour and says its time
+// to the nanosecond.
+func TestASearchSaysItsTimesToTheNanosecond(t *testing.T) {
 	t.Parallel()
 
-	clock := now.Add(800 * time.Millisecond)
+	clock := now.Add(123456789 * time.Nanosecond)
+	since := clock.Add(-24 * time.Hour)
+	hit := found(lease(1), 1)
+	hit.ReceivedAt = since.Add(time.Hour - time.Nanosecond)
 	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
-	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, indexed: []api.FoundLine{found(lease(1), 1)},
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, indexed: []api.FoundLine{hit},
 		textOf: map[string]map[int64]string{lease(1): {}}}
 	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return clock }, api.WithJobLogs(logs))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := mustSearch(t, a, searchPath+"?q=error")
-	if want := clock.Add(-24 * time.Hour).Format(time.RFC3339Nano); s.Since != want || !strings.Contains(s.Since, ".8") {
-		t.Errorf("since = %s; want %s", s.Since, want)
+	if s.Since != since.Format(time.RFC3339Nano) || s.Until != clock.Format(time.RFC3339Nano) ||
+		!strings.HasSuffix(s.Since, ".123456789Z") {
+		t.Errorf("window = %s to %s; want %s to %s", s.Since, s.Until, since.Format(time.RFC3339Nano),
+			clock.Format(time.RFC3339Nano))
+	}
+	if len(s.Lines) != 1 || s.Lines[0].ReceivedAt != hit.ReceivedAt.UTC().Format(time.RFC3339Nano) ||
+		!strings.HasSuffix(s.Lines[0].ReceivedAt, ".123456788Z") {
+		t.Errorf("lines = %+v; want the line received at %s", s.Lines, hit.ReceivedAt.UTC().Format(time.RFC3339Nano))
+	}
+	if s.Histogram.Counts[0] != 1 {
+		t.Errorf("counts = %v; want the line in the first hour", s.Histogram.Counts)
 	}
 }

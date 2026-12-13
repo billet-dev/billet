@@ -194,8 +194,9 @@ describe("the matches over time", () => {
     expect(parts().has("stretch-2")).toBe(false);
   });
 
-  it("says the busiest stretch, or none", () => {
-    expect(busiestWords({ bucket_ms: 3_600_000, counts: [0, 3, 5, 5] }, "2026-12-12T00:00:00Z", "24h")).toMatch(/: 5$/);
+  it("says the busiest stretch, the last as holding later lines too, or none", () => {
+    expect(busiestWords({ bucket_ms: 3_600_000, counts: [0, 3, 5, 4] }, "2026-12-12T00:00:00Z", "24h")).toMatch(/[^r]: 5$/);
+    expect(busiestWords({ bucket_ms: 3_600_000, counts: [0, 3, 4, 5] }, "2026-12-12T00:00:00Z", "24h")).toMatch(/ and after: 5$/);
     expect(busiestWords({ bucket_ms: 3_600_000, counts: [0, 0] }, "2026-12-12T00:00:00Z", "24h")).toBe("no match in any stretch");
   });
 });
