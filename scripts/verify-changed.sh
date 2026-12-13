@@ -51,9 +51,10 @@
 #     that lock, waited for at most VERIFY_HEAVY_WAIT seconds (1800); a wait past
 #     it tests none of them and fails, never passes, and a list that cannot be read
 #     fails too;
-#   - where VERIFY_RACE is 1, as premerge.sh sets it, the root module's changed packages
-#     tested again with -race and CGO_ENABLED=1, which the race detector needs, at CI's
-#     -timeout 35m, last of all and under VERIFY_HEAVY_LOCK where it names one (#2068);
+#   - where VERIFY_RACE is 1, as premerge.sh sets it, those of the root module's tested
+#     packages whose own non-test Go changed, tested again with -race and CGO_ENABLED=1,
+#     which the race detector needs, at CI's -timeout 35m, last of all and under
+#     VERIFY_HEAVY_LOCK where it names one (#2068);
 #   - the tree's indexes, scripts' tests that read the whole tree, by name and
 #     uncached, when any Go file changed or any path is gone;
 #   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
@@ -219,6 +220,10 @@ unset VERIFY_HEAVY_LOCK VERIFY_HEAVY_WAIT
 race=${VERIFY_RACE-}
 unset VERIFY_RACE
 race_pkgs=()
+# THE DIRECTORIES WHOSE OWN NON-TEST GO CHANGED, the only ones raced (#2068): a test, a
+# fixture, a migration or a query alone changes no code the race detector watches, and
+# internal/state under -race costs 18 minutes (1092 s, measured 2026-12-13).
+race_dirs=()
 heavy_list=scripts/verify-heavy.tsv
 heavy_dirs=()
 heavy_pkgs=()
@@ -559,6 +564,10 @@ while IFS= read -r -d '' path; do
 		if [ -f "$path" ]; then
 			go_files+=("$path")
 		fi
+		case "$path" in
+		*_test.go | testdata/* | */testdata/*) ;;
+		*) contains "$dir" ${race_dirs[@]+"${race_dirs[@]}"} || race_dirs+=("$dir") ;;
+		esac
 		if has_go "$dir"; then
 			add_pkg "$dir" "$path changed" "$path"
 		else
@@ -1198,7 +1207,11 @@ for m in ${modules[@]+"${modules[@]}"}; do
 			fail "$label: go test"
 		fi
 		# THE SAME PACKAGES UNDER THE RACE DETECTOR, the root module's alone, last (below).
-		[ "$race" != 1 ] || [ "$m" != . ] || race_pkgs=("${pkgs[@]}")
+		if [ "$race" = 1 ] && [ "$m" = . ]; then
+			for pkg in "${pkgs[@]}"; do
+				! contains "${pkg#./}" ${race_dirs[@]+"${race_dirs[@]}"} || race_pkgs+=("$pkg")
+			done
+		fi
 	fi
 
 	# AND go vet FOR EACH OTHER PLATFORM, on the same changed packages that have files
@@ -1358,7 +1371,7 @@ fi
 # the race detector needs and env.sh otherwise turns off (#2025), at CI's -timeout. Under
 # the heavy lock where one is named, which billet-testenv keeps -race to, last of all.
 if [ "${#race_pkgs[@]}" -gt 0 ]; then
-	say "the race detector, on the root module's changed packages: ${race_pkgs[*]}"
+	say "the race detector, on the root module's packages whose own non-test Go changed: ${race_pkgs[*]}"
 	race_cmd=(env CGO_ENABLED=1 go test -race -timeout 35m -p 2 "${race_pkgs[@]}")
 	if [ -n "$heavy_lock" ]; then
 		under_lock "go test -race of the changed packages" "${race_pkgs[*]}" race-began "${race_cmd[@]}"
