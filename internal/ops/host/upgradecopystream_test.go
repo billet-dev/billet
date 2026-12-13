@@ -115,3 +115,64 @@ func streamedDigestOf(t *testing.T, path string) []byte {
 
 	return h.Sum(nil)
 }
+
+// A UNIT MASKED BY A LINK TO /dev/null IS COPIED AS os.ReadFile COPIED IT (#1595): the
+// preserved paths include the units under /etc/systemd/system, where a mask is such a
+// link, and a copy that refused a device would leave a masked host unable to upgrade.
+func TestTheTransactionsCopyTakesAMaskedUnit(t *testing.T) {
+	dir := t.TempDir()
+	from := filepath.Join(dir, "billet-node.service")
+	to := filepath.Join(dir, "preserved", "billet-node.service")
+
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(os.DevNull, from); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyFile(from, to); err != nil {
+		t.Fatalf("copying a masked unit: %v", err)
+	}
+
+	info, err := os.Stat(to)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Fatalf("the masked unit's copy is not an empty file (err %v, info %v)", err, info)
+	}
+}
+
+// A COPY THAT FAILED LEAVES NO STAGING FILE BEHIND (#1595): a ledger's copy that ran out of
+// space would otherwise hold its partial bytes in the identity directory. A destination
+// whose rename must fail (a directory in its place) stands in for any failure after the
+// staging file is made.
+func TestAFailedTransactionCopyLeavesNoStagingFile(t *testing.T) {
+	dir := t.TempDir()
+	from := filepath.Join(dir, "billet.db")
+	to := filepath.Join(dir, "restored", "billet.db")
+
+	if err := os.MkdirAll(filepath.Join(to, "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.OpenFile(from, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.WriteString("ledger"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyFile(from, to); err == nil {
+		t.Fatal("a copy onto a non-empty directory's name was published")
+	}
+
+	if _, err := os.Lstat(to + ".billet-upgrade"); !os.IsNotExist(err) {
+		t.Fatalf("the failed copy left its staging file (lstat: %v)", err)
+	}
+}
