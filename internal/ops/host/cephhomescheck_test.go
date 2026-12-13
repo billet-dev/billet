@@ -83,6 +83,42 @@ func TestTheHomesCheckPrintsWhatItFoundAndFailsWhatItCouldNotProve(t *testing.T)
 	}
 }
 
+// A HOME'S REMOVAL UNAVAILABLE WARNS AND FAILS NOTHING (#1465): an identity granted its caps
+// before removal was still makes and revokes homes, and is told how to add the cap; one
+// whose removal could not be told is said as that.
+func TestTheHomesCheckWarnsOfARemovalItCannotMake(t *testing.T) {
+	t.Parallel()
+
+	report := ceph.HomesReport{FS: "homes", Group: "billet", PoolQuota: map[string]int64{}}
+
+	for name, c := range map[string]struct {
+		removal    error
+		says, nots string
+	}{
+		"available": {nil, "", "WARN"},
+		"no cap":    {ceph.ErrRemovalUnavailable, "WARN home removal is unavailable", "could not tell"},
+		"not told":  {errors.New("signal: killed"), "WARN could not tell whether a home can be removed", "unavailable"},
+	} {
+		report.Removal = c.removal
+
+		var out bytes.Buffer
+
+		if err := reportCephHomes(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, homesFSConfig(),
+			homesAnswer{report: report}); err != nil {
+			t.Errorf("%s: failed the check: %v", name, err)
+		}
+
+		if c.says != "" && (!strings.Contains(out.String(), c.says) || !strings.Contains(out.String(),
+			"client.billet-homes")) {
+			t.Errorf("%s: the report does not say %q:\n%s", name, c.says, out.String())
+		}
+
+		if strings.Contains(out.String(), c.nots) {
+			t.Errorf("%s: the report says %q:\n%s", name, c.nots, out.String())
+		}
+	}
+}
+
 // A HOMES BLOCK THE CLIENT CANNOT USE FAILS THE CHECK, naming the block; and a keyring this
 // account cannot read is said as that, not as a cluster's refusal.
 func TestTheHomesCheckRefusesABlockItCannotUse(t *testing.T) {
