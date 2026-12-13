@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 
 import { Refusal } from "../src/api/client";
-import { WorkspaceView, type WorkspaceActions } from "../src/screens/workspace";
+import { notes, since, WorkspaceView, type WorkspaceActions } from "../src/screens/workspace";
 import { aWorkspace } from "./fixtures";
 
 function actions(): WorkspaceActions & { [k: string]: jest.Mock } {
@@ -123,6 +123,33 @@ describe("a workspace's screen", () => {
 
     expect(screen.getByText("GitHub refused its owner")).toBeTruthy();
     expect(screen.getByText("its VMM was lost")).toBeTruthy();
+  });
+
+  it("says what its start waits for, its node's closing it and its last suspend's refusal, each with when it began", async () => {
+    const at = "2026-12-13T09:30:00Z";
+    const local = new Date(at).toLocaleString();
+    await view(
+      aWorkspace({
+        start_waiting: "its host's node is older than a start that carries its conversation",
+        start_waiting_since: at,
+        egress_closed: "closed by its node: its node could not read what its network rules should be",
+        egress_closed_since: at,
+        suspend_refusal: "its host no longer suspends a workspace; ask again once it does",
+      }),
+    );
+
+    expect(screen.getByText(`its host's node is older than a start that carries its conversation (since ${local})`)).toBeTruthy();
+    expect(screen.getByText(`closed by its node: its node could not read what its network rules should be (since ${local})`)).toBeTruthy();
+    expect(screen.getByText("its host no longer suspends a workspace; ask again once it does")).toBeTruthy();
+    expect(screen.getByText("Waiting to start")).toBeTruthy();
+    expect(screen.getByText("Network")).toBeTruthy();
+    expect(screen.getByText("Last suspend")).toBeTruthy();
+  });
+
+  it("says nothing of a wait, a closure or a refusal the API did not record, and words without a time alone", () => {
+    expect(notes(aWorkspace({}))).toEqual([]);
+    expect(since("held", undefined)).toBe("held");
+    expect(since(undefined, "2026-12-13T09:30:00Z")).toBeUndefined();
   });
 
   it("gives its owner's task in the mode chosen, interrupting only when asked", async () => {
