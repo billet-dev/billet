@@ -577,10 +577,6 @@ func (c *Config) validateNoTestOnlyBackend() []error {
 		if n.Provider.TestOnly() {
 			refuse(fmt.Sprintf("nodes[%d]", i), n.Provider)
 		}
-
-		if n.Provider == ProviderLambdaMicroVM {
-			errs = append(errs, lambdaMicroVMUnavailable(fmt.Sprintf("nodes[%d]", i)))
-		}
 	}
 
 	return errs

@@ -976,6 +976,10 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 		return ec2.New(deployment, ec2Config, ec2.WithLogger(slog.Default()))
 
 	case config.ProviderLambdaMicroVM:
+		if cfg.Node.LambdaMicroVM == nil {
+			return nil, errors.New("app: a lambda-microvm node needs node.lambda_microvm")
+		}
+
 		return newLambdaMicroVM(cfg, deployment, stsAccount(cfg.Node.LambdaMicroVM.Region))
 
 	case config.ProviderCodeBuild:

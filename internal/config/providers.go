@@ -53,9 +53,8 @@ const (
 	// Lambda MicroVM of its own (ADR-057), and no job: a tier never names it. Its
 	// sessions run in a region rather than on this host, so its capacity is what the
 	// node declares (its share of the account's MicroVM memory quota), and it buys no
-	// shape. Until its sessions can prove their fork and reach only the deployment's
-	// gateway (#1031), a configuration naming it is refused; the ledger and the wire
-	// take it, so a test registers one.
+	// shape. Its sessions reach only the deployment's gateway, measured end to end
+	// against AWS (#1031, 2026-12-13).
 	ProviderLambdaMicroVM ProviderKind = "lambda-microvm"
 )
 
