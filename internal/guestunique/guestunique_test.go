@@ -379,6 +379,20 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		g.sockets[args[1]] = map[string]string{"stop": "inactive", "start": "active"}[args[0]]
 	case line == "systemctl show --property=Accept --property=Triggers ssh.socket":
 		return "Accept=no\nTriggers=ssh.service\n", nil
+	case name == "systemctl" && len(args) > 3 && args[0] == "show" && args[1] == "--property=Id" &&
+		args[2] == "--property=After":
+		// EVERY UNIT ASKED, BY NAME, with its After= as unitsAfter gives it.
+		blocks := make([]string, 0, len(args)-3)
+		for _, unit := range args[3:] {
+			after, ok := unitsAfter[unit]
+			if !ok {
+				after = "sysinit.target system.slice"
+			}
+
+			blocks = append(blocks, "Id="+unit+"\nAfter="+after+"\n")
+		}
+
+		return strings.Join(blocks, "\n"), nil
 	case name == "systemctl" && len(args) > 8 && args[0] == "show" && args[1] == "--property=Id":
 		// EVERY UNIT ASKED, every property empty, as systemd answers a unit with no files
 		// of its own.
@@ -421,13 +435,15 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 
 		return strconv.FormatUint(g.startedAt[args[3]], 10) + "\n", nil
 	case name == "systemctl" && args[0] == "restart":
-		// A UNIT IS KILLED WHOLE BEFORE IT STARTS AGAIN, where it holds anything.
-		dir := g.b.path(cgroupRoot + "/system.slice/" + args[1])
-		killed, kerr := os.ReadFile(filepath.Join(dir, "cgroup.kill"))
-		events, eerr := os.ReadFile(filepath.Join(dir, "cgroup.events"))
+		// EVERY UNIT A RESTART NAMES IS KILLED WHOLE BEFORE IT STARTS AGAIN, where it holds anything.
+		for _, unit := range args[1:] {
+			dir := g.b.path(cgroupRoot + "/system.slice/" + unit)
+			killed, kerr := os.ReadFile(filepath.Join(dir, "cgroup.kill"))
+			events, eerr := os.ReadFile(filepath.Join(dir, "cgroup.events"))
 
-		if kerr == nil && eerr == nil && strings.Contains(string(events), "populated 1") && string(killed) != "1" {
-			return "", errors.New("restarted before it was killed")
+			if kerr == nil && eerr == nil && strings.Contains(string(events), "populated 1") && string(killed) != "1" {
+				return "", fmt.Errorf("%s restarted before it was killed", unit)
+			}
 		}
 	case name == "busctl":
 		id, err := os.ReadFile(g.b.path("/etc/machine-id"))
@@ -606,6 +622,19 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 	again := func(unit string) []string {
 		return []string{show(unit), "systemctl restart " + unit, "systemctl is-active --quiet " + unit}
 	}
+	together := func(units ...string) []string {
+		var ran []string
+		for _, unit := range units {
+			ran = append(ran, show(unit))
+		}
+
+		ran = append(ran, "systemctl restart "+strings.Join(units, " "))
+		for _, unit := range units {
+			ran = append(ran, "systemctl is-active --quiet "+unit)
+		}
+
+		return ran
+	}
 
 	// IN THIS ORDER: the SSH server's and Docker engine's units judged, the golden's keys
 	// read, the new ones made and proved; every service started again, the bus and systemd
@@ -633,10 +662,13 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 		[]string{keygen("ecdsa"), keygen("ed25519"), generate("ecdsa"), generate("ed25519"), keygen("ecdsa"), keygen("ed25519")},
 		again("dbus.service"),
 		[]string{"systemctl daemon-reexec", busctl},
-		again("cron.service"), again("rsyslog.service"),
 		[]string{"systemctl stop --no-block snapd.service", show("snapd.service"), "systemctl stop snapd.service",
 			"systemctl reset-failed snapd.service"},
-		again("systemd-journald.service"), again("systemd-networkd.service"), again("systemd-timesyncd.service"),
+		// CRON AFTER JOURNALD, as its After= says, the rest as found.
+		[]string{"systemctl show --property=Id --property=After cron.service rsyslog.service " +
+			"systemd-journald.service systemd-networkd.service systemd-timesyncd.service"},
+		together("rsyslog.service", "systemd-journald.service", "cron.service", "systemd-networkd.service",
+			"systemd-timesyncd.service"),
 		[]string{"systemctl list-jobs --no-legend --no-pager",
 			"systemctl show --property=Id --property=RootDirectory --property=RootImage --property=BindPaths " +
 				"--property=BindReadOnlyPaths --property=TemporaryFileSystem --property=MountImages cron.service " +
@@ -737,7 +769,7 @@ func TestWhatChangedWhileTheBarrierRanIsJudged(t *testing.T) {
 
 		output := g.b.output
 		g.b.output = func(c context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-			if strings.Join(append([]string{cmd}, args...), " ") == "systemctl restart cron.service" {
+			if restarts(cmd, args, "cron.service") {
 				during(g, cancel)
 			}
 
@@ -843,7 +875,7 @@ func TestWhatStartedBeforeTheBusWasTheForksIsRefused(t *testing.T) {
 		want string
 	}{
 		"while systemd re-executed":  {"systemctl daemon-reexec", 2, guesthold.RefusedServices},
-		"while the services started": {"systemctl restart cron.service", 0, guesthold.RefusedServices},
+		"while the services started": {restartsCron, 0, guesthold.RefusedServices},
 		"after the second mark":      {"set the clock", 0, ""},
 	} {
 		g := newGuest(t)
@@ -858,7 +890,7 @@ func TestWhatStartedBeforeTheBusWasTheForksIsRefused(t *testing.T) {
 				}
 			}
 
-			if line == c.at {
+			if line == c.at || c.at == restartsCron && restarts(cmd, args, "cron.service") {
 				now, err := g.b.uptimeTicks()
 				if err != nil {
 					return "", err
@@ -977,7 +1009,7 @@ func TestWhatCameWhileTheServicesStartedIsEnded(t *testing.T) {
 	}
 
 	ended := slices.Index(g.ran, "systemctl stop --no-block systemd-networkd-wait-online.service")
-	last := slices.Index(g.ran, "systemctl restart systemd-timesyncd.service")
+	last := slices.IndexFunc(g.ran, func(line string) bool { return restartsLine(line, "systemd-timesyncd.service") })
 
 	if ended < 0 || ended < last || !slices.Contains(g.ran, "systemctl reset-failed systemd-networkd-wait-online.service") {
 		t.Errorf("the barrier ran %v, want what came ended after the last restart", g.ran)
@@ -1006,7 +1038,7 @@ func TestWhatCameWhileTheServicesStartedIsEnded(t *testing.T) {
 
 	again := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl restart systemd-timesyncd.service" {
+		if restarts(cmd, args, "systemd-timesyncd.service") {
 			g.mu.Lock()
 			delete(g.stopped, "snapd.service")
 			g.mu.Unlock()
@@ -1071,7 +1103,7 @@ func TestWhatCameWhileTheServicesStartedIsEnded(t *testing.T) {
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl restart systemd-timesyncd.service" {
+		if restarts(cmd, args, "systemd-timesyncd.service") {
 			g.mu.Lock()
 			g.jobsLeft = 3
 			g.mu.Unlock()
@@ -1192,7 +1224,7 @@ func TestTheGoldenQuietsTheOnDemandSockets(t *testing.T) {
 
 	listen := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl restart cron.service" {
+		if restarts(cmd, args, "cron.service") {
 			g.mu.Lock()
 			g.sockets = map[string]string{"snapd.socket": "active"}
 			g.mu.Unlock()
@@ -1312,7 +1344,7 @@ func TestWhatTheDaemonsWouldLoadIsAccountedFor(t *testing.T) {
 	during := func(g *aGuest, do func()) {
 		output := g.b.output
 		g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-			if strings.Join(append([]string{cmd}, args...), " ") == "systemctl restart cron.service" {
+			if restarts(cmd, args, "cron.service") {
 				do()
 			}
 
@@ -1642,7 +1674,7 @@ func TestAUnitWithNoCgroupOfSystemdsIsProvedEmpty(t *testing.T) {
 		}
 
 		// REFUSED BEFORE IT IS STARTED AGAIN, not by what a restart then found.
-		if c.want != "" && slices.Contains(g.ran, "systemctl restart cron.service") {
+		if c.want != "" && slices.ContainsFunc(g.ran, func(line string) bool { return restartsLine(line, "cron.service") }) {
 			t.Errorf("a unit systemd gives no cgroup, %s: it was started again", name)
 		}
 	}
@@ -1763,7 +1795,7 @@ func TestWhatRegenerateMadeIsProvedAgainLast(t *testing.T) {
 
 		output := g.b.output
 		g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-			if strings.Join(append([]string{cmd}, args...), " ") == "systemctl restart cron.service" {
+			if restarts(cmd, args, "cron.service") {
 				if err := put(g); err != nil {
 					return "", err
 				}
@@ -1870,7 +1902,7 @@ func TestAnIdentityKeptElsewhereIsRefused(t *testing.T) {
 
 		// A UNIT SYSTEMD PLACES ELSEWHERE IS NEVER STARTED AGAIN: the barrier would kill
 		// one cgroup and start another.
-		if name == "a unit systemd places elsewhere" && slices.Contains(g.ran, "systemctl restart cron.service") {
+		if name == "a unit systemd places elsewhere" && slices.ContainsFunc(g.ran, func(line string) bool { return restartsLine(line, "cron.service") }) {
 			t.Errorf("%s: cron was started again", name)
 		}
 	}
@@ -1962,7 +1994,7 @@ func TestWhatTheBarrierCannotMakeNewItRefuses(t *testing.T) {
 		"an identity changed while the services started": func(g *aGuest) {
 			output := g.b.output
 			g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-				if strings.Join(append([]string{cmd}, args...), " ") == "systemctl restart cron.service" {
+				if restarts(cmd, args, "cron.service") {
 					g.mu.Lock()
 					g.hostname = "billet-guest"
 					g.mu.Unlock()
@@ -2218,7 +2250,12 @@ func TestAUnitTheBarrierDoesNotKnowRefuses(t *testing.T) {
 
 	for _, failing := range []string{"systemctl is-active --quiet systemd-journald.service",
 		"systemctl restart dbus.service", "systemctl daemon-reexec", "systemctl stop --no-block snapd.service",
-		"systemctl show --property=ControlGroup --value snapd.service", "systemctl stop snapd.service"} {
+		"systemctl show --property=ControlGroup --value snapd.service", "systemctl stop snapd.service",
+		// A LATER UNIT OF THE ONES RESTARTED TOGETHER, whose kill could not be read, and their order
+		// (#939).
+		"systemctl show --property=ControlGroup --value rsyslog.service",
+		"systemctl show --property=Id --property=After cron.service rsyslog.service systemd-journald.service " +
+			"systemd-networkd.service systemd-timesyncd.service"} {
 		g = newGuest(t)
 		output := g.b.output
 		g.b.output = func(ctx context.Context, bound time.Duration, name string, args ...string) (string, error) {
@@ -2235,6 +2272,12 @@ func TestAUnitTheBarrierDoesNotKnowRefuses(t *testing.T) {
 
 		if _, err := os.Stat(g.b.path(MarkerPath)); err == nil {
 			t.Errorf("%s failing: the fork was marked unique", failing)
+		}
+
+		// A KILL THAT COULD NOT BE READ RESTARTS NOTHING, its own unit nor any restarted with it.
+		if strings.HasSuffix(failing, "rsyslog.service") &&
+			slices.ContainsFunc(g.ran, func(line string) bool { return restartsLine(line, "cron.service") }) {
+			t.Errorf("%s failing: the barrier restarted the units after it", failing)
 		}
 	}
 }
@@ -2859,10 +2902,10 @@ func TestABarrierTimesTheBarriersPartsByUnit(t *testing.T) {
 		t.Errorf("identity's parts were %v, want %v", identity, want)
 	}
 
-	// EVERY UNIT BY ITS OWN NAME, in the order restarted or ended, between systemd's re-exec and what came.
-	if want := []string{"dbus.service", "systemd-reexec", "cron.service", "rsyslog.service", "snapd.service",
-		"systemd-journald.service", "systemd-networkd.service", "systemd-timesyncd.service", "what-came",
-		"own-files"}; !slices.Equal(restart, want) {
+	// THE BUS AND SYSTEMD'S RE-EXEC BY THEIR OWN NAMES, an ended unit by its own, then the units restarted
+	// together by their kills, their restart and their proofs, then what came.
+	if want := []string{"dbus.service", "systemd-reexec", "snapd.service", "batch-order", "batch-kill",
+		"batch-restart", "batch-prove", "what-came", "own-files"}; !slices.Equal(restart, want) {
 		t.Errorf("restart's parts were %v, want %v", restart, want)
 	}
 
@@ -2910,5 +2953,103 @@ func TestABarrierRefusedAtItsFirstStepTimesNoPart(t *testing.T) {
 
 	if parts := g.b.Parts(); len(parts) != 0 {
 		t.Fatalf("a barrier refused at its first step timed %v, want none", parts)
+	}
+}
+
+// restartsCron names, as a hook's point, the restart that names cron's unit, alone or among others.
+const restartsCron = "a restart of cron.service"
+
+// restarts says a command restarts unit, alone or among the units restarted together.
+func restarts(name string, args []string, unit string) bool {
+	return name == "systemctl" && len(args) > 1 && args[0] == "restart" && slices.Contains(args[1:], unit)
+}
+
+// restartsLine says a command line the guest ran restarts unit, alone or among others.
+func restartsLine(line, unit string) bool {
+	fields := strings.Fields(line)
+
+	return len(fields) > 0 && restarts(fields[0], fields[1:], unit)
+}
+
+// unitsAfter is the After= the guest's systemd answers for a unit, beside what any unit waits for: cron's
+// names journald, which its name sorts before, and a target no unit restarted together is.
+var unitsAfter = map[string]string{"cron.service": "network.target systemd-journald.service sysinit.target"}
+
+// THE UNITS RESTARTED TOGETHER ARE NAMED IN THEIR OWN ORDER (#939): each after every one among them
+// its After= names, and otherwise as found; a cycle after what is free; and an answer that is not
+// whole, or none, refused, never taken as an order of nothing.
+func TestTheUnitsRestartedTogetherAreNamedInTheirOwnOrder(t *testing.T) {
+	t.Parallel()
+
+	paths := []string{"system.slice/a.service", "system.slice/b.service", "system.slice/c.service"}
+	answer := func(after ...string) string {
+		var blocks []string
+		for i, unit := range []string{"a.service", "b.service", "c.service"} {
+			blocks = append(blocks, "Id="+unit+"\nAfter="+after[i]+"\n")
+		}
+
+		return strings.Join(blocks, "\n")
+	}
+
+	for name, c := range map[string]struct {
+		shown string
+		err   error
+		want  []string
+	}{
+		"waiting for nothing among them": {shown: answer("sysinit.target", "", "basic.target"),
+			want: []string{"a.service", "b.service", "c.service"}},
+		"the first waiting for the last": {shown: answer("c.service sysinit.target", "", ""),
+			want: []string{"b.service", "c.service", "a.service"}},
+		"a chain against the names": {shown: answer("b.service", "c.service", ""),
+			want: []string{"c.service", "b.service", "a.service"}},
+		"a cycle, after what is free": {shown: answer("b.service", "a.service", ""),
+			want: []string{"c.service", "a.service", "b.service"}},
+		"one waiting for itself": {shown: answer("a.service", "", ""),
+			want: []string{"a.service", "b.service", "c.service"}},
+		"no answer":       {err: errors.New("failed")},
+		"a unit missing":  {shown: "Id=a.service\nAfter=\n\nId=b.service\nAfter=\n"},
+		"another unit":    {shown: strings.Replace(answer("", "", ""), "Id=b.service", "Id=d.service", 1)},
+		"its After= gone": {shown: strings.Replace(answer("", "", ""), "Id=c.service\nAfter=\n", "Id=c.service\n", 1)},
+		"another property in its After='s place": {shown: strings.Replace(answer("", "", ""), "Id=c.service\nAfter=\n",
+			"Id=c.service\nBefore=\n", 1)},
+		"something more": {shown: strings.Replace(answer("", "", ""), "Id=c.service\n",
+			"Id=c.service\nBefore=a.service\n", 1)},
+		"what cannot be read": {shown: "Id=a.service\nnot a property\n"},
+	} {
+		var asked []string
+
+		b := &Barrier{output: func(_ context.Context, _ time.Duration, cmd string, args ...string) (string, error) {
+			asked = append([]string{cmd}, args...)
+
+			return c.shown, c.err
+		}}
+
+		got, err := b.inOrder(t.Context(), paths)
+		if want := "systemctl show --property=Id --property=After a.service b.service c.service"; strings.Join(asked, " ") != want {
+			t.Errorf("%s: asked %q, want %q", name, asked, want)
+		}
+
+		if c.want == nil {
+			if err == nil {
+				t.Errorf("%s: ordered %v, want a refusal", name, got)
+			}
+
+			continue
+		}
+
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+
+			continue
+		}
+
+		var names []string
+		for _, p := range got {
+			names = append(names, filepath.Base(p))
+		}
+
+		if !slices.Equal(names, c.want) {
+			t.Errorf("%s: ordered %v, want %v", name, names, c.want)
+		}
 	}
 }

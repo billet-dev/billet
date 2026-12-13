@@ -1871,15 +1871,40 @@ func digest(s string) string {
 // re-executed, then the rest, then the engine's units (containerd, then dockerd), then
 // the warm stack's containers through dockerd. It answers what of the warm stack the
 // sweep is to leave.
+//
+// THE REST TOGETHER (#939): the units of one rank after the bus and systemd's re-exec are
+// each killed whole, then restarted in one systemctl call, whose jobs systemd runs at once
+// as each unit's own order allows, and each is then proved active on its own. Restarted one
+// after another they took about two seconds of the barrier, some seventeen units at 36 to
+// 197 ms each (measured 2026-12-13 on v0.72's guest image, #1986).
 func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack, mark uint64) (warm, error) {
 	order := slices.Clone(paths)
 	slices.SortStableFunc(order, func(x, y string) int { return rank(x, stack) - rank(y, stack) })
 
-	// EACH UNIT TIMED (#1986), its kill, its restart and its proof together, by its name.
+	// EACH UNIT TIMED (#1986), its kill, its restart and its proof together, by its name; the
+	// units restarted together by their kills, their restart and their proofs.
 	lap := time.Now()
+
+	var batch []string
 
 	for _, p := range order {
 		name := filepath.Base(p)
+
+		// A UNIT OF A LATER RANK waits for the batch before it; one of the batch's own rank restarted
+		// alone (an ended unit, the agent, a warm container) needs no order against it.
+		if len(batch) > 0 && rank(p, stack) != rank(batch[0], stack) {
+			if err := b.restartTogether(ctx, batch, &lap); err != nil {
+				return warm{}, err
+			}
+
+			batch = nil
+		}
+
+		if batched(p, stack) && !ended[name] {
+			batch = append(batch, p)
+
+			continue
+		}
 
 		switch {
 		case p == agentPath:
@@ -1929,6 +1954,12 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 		}
 
 		b.part("restart", name, &lap)
+	}
+
+	if len(batch) > 0 {
+		if err := b.restartTogether(ctx, batch, &lap); err != nil {
+			return warm{}, err
+		}
 	}
 
 	var kept warm
@@ -2745,6 +2776,135 @@ func (b *Barrier) stillActive(ctx context.Context, paths []string) error {
 // rank orders the restarts by a unit's path: the bus, then systemd, then the rest, then,
 // under a warm stack, containerd and dockerd, which start again on everything else of the
 // fork's and keep its containers.
+// inOrder answers paths ordered so that each unit follows every unit among them it is ordered
+// After= (systemd holds a Before= as its inverse's After=), and otherwise as given. One restart
+// call holds After= only between the units it names in that order: a dependent killed, as the
+// barrier kills it, and named before what it waits for starts beside it (measured 2026-12-13 on
+// Ubuntu 24.04's systemd 255.4, #939). The units of a cycle among them follow every unit that is
+// free, in the order given, and systemd breaks the cycle as it would at a boot.
+func (b *Barrier) inOrder(ctx context.Context, paths []string) ([]string, error) {
+	names := make([]string, len(paths))
+	member := make(map[string]int, len(paths))
+
+	for i, p := range paths {
+		names[i] = filepath.Base(p)
+		member[names[i]] = i
+	}
+
+	shown, err := b.output(ctx, commandBound, "systemctl",
+		append([]string{"show", "--property=Id", "--property=After"}, names...)...)
+	if err != nil {
+		return nil, fmt.Errorf("read the order of the units restarted together: %w", err)
+	}
+
+	blocks, err := properties(shown)
+	if err != nil {
+		return nil, err
+	}
+
+	// EVERY UNIT ANSWERED, BY NAME, WITH ITS ORDER: a unit or its After= missing is not one
+	// that waits for nothing.
+	if len(blocks) != len(names) {
+		return nil, errors.New("systemd did not answer the order of every unit restarted together")
+	}
+
+	waits := make([][]int, len(names))
+
+	for i, block := range blocks {
+		after, ok := block["After"]
+		if block["Id"] != names[i] || !ok || len(block) != 2 {
+			return nil, fmt.Errorf("systemd's order for %s is not whole", names[i])
+		}
+
+		for _, unit := range strings.Fields(after) {
+			if j, ok := member[unit]; ok && j != i {
+				waits[i] = append(waits[i], j)
+			}
+		}
+	}
+
+	placed := make([]bool, len(paths))
+	ordered := make([]string, 0, len(paths))
+
+	for len(ordered) < len(paths) {
+		first, free := -1, -1
+
+		for i := range paths {
+			if placed[i] {
+				continue
+			}
+
+			if first < 0 {
+				first = i
+			}
+
+			if !slices.ContainsFunc(waits[i], func(j int) bool { return !placed[j] }) {
+				free = i
+
+				break
+			}
+		}
+
+		if free < 0 {
+			free = first
+		}
+
+		placed[free] = true
+		ordered = append(ordered, paths[free])
+	}
+
+	return ordered, nil
+}
+
+// batched says p is restarted with the rest of its rank: a unit of rank 2 that is neither the
+// agent, a warm container's scope, nor the engine's units under a warm stack, which come back in
+// an order of their own.
+func batched(p string, stack *warmStack) bool {
+	return rank(p, stack) == 2 && p != agentPath && p != systemdScope && !stack.scope(p)
+}
+
+// restartTogether kills each unit of paths whole, as a unit restarted alone is, restarts them in
+// one systemctl call, named in their own order, whose jobs systemd runs at once as that order
+// allows, and refuses unless each is then active, asked of each on its own: systemctl is-active
+// succeeds when any one it is given is. Containerd under a warm stack is never among them (its
+// rank is its own).
+func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time.Time) error {
+	paths, err := b.inOrder(ctx, paths)
+	if err != nil {
+		return err
+	}
+
+	b.part("restart", "batch-order", lap)
+
+	names := make([]string, 0, len(paths))
+
+	for _, p := range paths {
+		if err := b.killUnit(ctx, p); err != nil {
+			return err
+		}
+
+		names = append(names, filepath.Base(p))
+	}
+
+	b.part("restart", "batch-kill", lap)
+
+	if err := b.run(ctx, "systemctl", append([]string{"restart"}, names...)...); err != nil {
+		return fmt.Errorf("restart %s: %w", strings.Join(names, " "), err)
+	}
+
+	b.part("restart", "batch-restart", lap)
+
+	for _, name := range names {
+		if err := b.run(ctx, "systemctl", "is-active", "--quiet", name); err != nil {
+			return fmt.Errorf("%s is not running after its restart: %w", name, err)
+		}
+	}
+
+	b.part("restart", "batch-prove", lap)
+
+	return nil
+}
+
 func rank(p string, stack *warmStack) int {
 	switch {
 	case p == "system.slice/"+busService:

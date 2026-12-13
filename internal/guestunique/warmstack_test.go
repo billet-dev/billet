@@ -239,6 +239,12 @@ func newWarmGuest(t *testing.T) *aWarmGuest {
 			g.restart(t, args[3:])
 
 			return "", nil
+		case restarts(name, args, "cron.service"):
+			g.wmu.Lock()
+			g.events = append(g.events, "restart together")
+			g.wmu.Unlock()
+
+			return output(ctx, bound, name, args...)
 		case line == "systemctl restart containerd.service":
 			g.wmu.Lock()
 			g.events = append(g.events, "restart containerd")
@@ -404,7 +410,8 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 		t.Fatalf("Prove = %q, want the fork passed", why)
 	}
 
-	if want := []string{"restart containerd", "restart docker", "docker restart " + dbID}; !slices.Equal(g.events, want) {
+	// THE UNITS RESTARTED TOGETHER FIRST, then the engine's, whose rank is after theirs (#939).
+	if want := []string{"restart together", "restart containerd", "restart docker", "docker restart " + dbID}; !slices.Equal(g.events, want) {
 		t.Errorf("the engine came back as %q, want %q", g.events, want)
 	}
 
