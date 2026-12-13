@@ -1098,6 +1098,9 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case ws.State == workspace.StateSuspending, ws.State == workspace.StateResuming:
 		// UNDER WAY ON THE RUN'S COMPUTE, whoever asked it: decided from what it leaves.
 		return
+	case endedByBillet(ws):
+		// BILLET IS DESTROYING A START THAT NEVER RAN (#1431): recorded removed once it is.
+		return
 	case ownersAct(run, ws):
 		removal = schedule.RemovalUnread
 	case ws.State == workspace.StateCreating, ws.State == workspace.StateRunning && ws.Request != workspace.RequestNone:

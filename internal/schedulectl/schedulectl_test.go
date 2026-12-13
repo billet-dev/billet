@@ -645,8 +645,8 @@ func TestALaterEmptyReadNeverClearsAnAgentSeenWorking(t *testing.T) {
 }
 
 // A RUN NOT PROVED RUNNING BY ITS START BOUND FAILS, AND ITS WORKSPACE IS NEVER REMOVED WITHOUT
-// ITS GUARD: one whose start was never proved may have run its agent, so its guarded removal
-// is asked once it runs, and nothing is asked before.
+// ITS GUARD: one whose launch was sent and whose start was never proved may have run its agent,
+// so its guarded removal is asked once it runs, and nothing is asked before.
 func TestAStartTimeoutNeverRemovesWithoutTheGuard(t *testing.T) {
 	t.Parallel()
 
@@ -658,6 +658,16 @@ func TestAStartTimeoutNeverRemovesWithoutTheGuard(t *testing.T) {
 	h.pass(t)
 
 	run := h.only(t)
+
+	// SENT, ITS OUTCOME UNKNOWN.
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.a.MarkComputeLaunching(ctx, cmp.ID, cmp.Epoch, holder); err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
 
 	h.clock.set(run.StartBy.Add(time.Second))
 	h.pass(t)
@@ -1965,5 +1975,56 @@ func TestARunsRemovalAndSuspendAreFencedOnItsCompute(t *testing.T) {
 					after.RequestedBy)
 			}
 		})
+	}
+}
+
+// A TIMED-OUT RUN WHOSE LAUNCH WAS NEVER SENT RELEASES ITS WORKSPACE (#1431): its compute, placed and
+// never sent to a host, is refused in the write that ends the run, so its charge is released and
+// its workspace destroyed as a restore that never started, and the run's removal is recorded once
+// it is gone, never left unread.
+func TestATimedOutRunWhoseLaunchWasNeverSentReleasesItsWorkspace(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	if run = h.only(t); run.State != schedule.RunEnded || run.Reason != schedule.ReasonStartTimeout {
+		t.Fatalf("past its start bound the run is %+v, want ended start_timeout", run)
+	}
+
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil || cmp.Phase != workspace.PhaseRefused || cmp.Phase.Charged() {
+		t.Fatalf("the never-sent compute is %s (%v), want refused and uncharged", cmp.Phase, err)
+	}
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil || ws.State != workspace.StateDestroying {
+		t.Fatalf("the run's workspace is %s (%v), want destroying", ws.State, err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != "" {
+		t.Fatalf("while billet destroys its workspace the run's removal is %q, want none yet", run.Removal)
+	}
+
+	if err := h.a.FinishDestroy(ctx, ws.ID, ws.Epoch, workspace.DestroyDiscarded); err != nil {
+		t.Fatalf("FinishDestroy: %v", err)
+	}
+
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalRemoved {
+		t.Errorf("once its workspace is destroyed the run's removal is %q, want removed", run.Removal)
 	}
 }
