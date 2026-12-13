@@ -185,8 +185,6 @@ func (a *Agent) Handler() http.Handler {
 	return mux
 }
 
-// marker is the file that says a session runs on this fork, which nothing at the capture
-// holds.
 // MakeStateDir makes the agent's own state directory, root's alone (0700), under parents any
 // account may search (0755): the session's engine reaches its forwarder's socket through those
 // parents (/run/billet), and a parent MkdirAll made with the directory's own mode refused it every
@@ -204,6 +202,8 @@ func MakeStateDir(dir string) error {
 	return os.Chmod(dir, 0o700)
 }
 
+// marker is the file that says a session runs on this fork, which nothing at the capture
+// holds.
 func (a *Agent) marker() string { return filepath.Join(a.dir, "session") }
 
 // ready is /ready: the capture comes after it. Only the agent runs; nothing of a session

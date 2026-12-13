@@ -518,13 +518,18 @@ func (m *microvmSession) makeLayout(engine, browser guestmicrovm.Account) error 
 
 // proveSearchable proves every directory from the root down to dir lets the account uid:gid search
 // it, read as the kernel reads a mode (the owner's bits for its owner, the group's for its group,
-// the others' for anyone else): the engine dials its forwarder's socket under dir, and a parent it
-// cannot search denies every dial, failing a session's every page and reaching nothing.
+// the others' for anyone else), and is a directory, not a link, so the path judged is the path
+// dialled: the engine dials its forwarder's socket under dir, and a parent it cannot search denies
+// every dial, failing a session's every page and reaching nothing.
 func proveSearchable(dir string, uid, gid uint32) error {
 	for p := dir; ; p = filepath.Dir(p) {
-		info, err := os.Stat(p)
+		info, err := os.Lstat(p)
 		if err != nil {
 			return fmt.Errorf("billet guest microvm: %s: %w", p, err)
+		}
+
+		if !info.IsDir() {
+			return fmt.Errorf("billet guest microvm: %s, on the engine's way to its forwarder, is no directory", p)
 		}
 
 		st, ok := info.Sys().(*syscall.Stat_t)

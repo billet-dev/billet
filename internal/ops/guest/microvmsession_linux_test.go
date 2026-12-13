@@ -302,8 +302,8 @@ func TestTheEnginesWayToItsForwarderIsProvedSearchable(t *testing.T) {
 		t.Fatalf("a way open to its owner: %v", err)
 	}
 
-	parent := filepath.Join(top, "billet")
-
+	// THE EGRESS DIRECTORY ITSELF IS THE ONE JUDGED: its parents stay open, so it is read whatever
+	// its own mode, and the refusal is the proof's.
 	for _, tc := range []struct {
 		mode     os.FileMode
 		uid, gid uint32
@@ -315,25 +315,36 @@ func TestTheEnginesWayToItsForwarderIsProvedSearchable(t *testing.T) {
 		{0o011, uid, gid, false},
 		{0o710, uid + 1, gid, true},
 		{0o700, uid + 1, gid, false},
+		// THE GROUP'S BITS ALONE FOR ITS GROUP, whatever the others' say.
+		{0o701, uid + 1, gid, false},
 		{0o701, uid + 1, gid + 1, true},
 		{0o770, uid + 1, gid + 1, false},
 	} {
-		if err := os.Chmod(parent, tc.mode); err != nil {
+		if err := os.Chmod(dir, tc.mode); err != nil {
 			t.Fatal(err)
 		}
 
-		// A PARENT ABOVE dir is what is judged here: dir itself and the ones above it stay open.
 		err := proveSearchable(dir, tc.uid, tc.gid)
 		if got := err == nil; got != tc.want {
-			t.Errorf("a parent %v, the account %d:%d: %v, want searchable %v", tc.mode, tc.uid, tc.gid, err, tc.want)
+			t.Errorf("a directory %v, the account %d:%d: %v, want searchable %v", tc.mode, tc.uid, tc.gid, err, tc.want)
 		}
 
-		if err != nil && !strings.Contains(err.Error(), parent) {
-			t.Errorf("the refusal names no directory: %v", err)
+		if err != nil && !strings.Contains(err.Error(), "may not search "+dir+",") {
+			t.Errorf("the refusal is not the proof's of %s: %v", dir, err)
 		}
 	}
 
-	if err := os.Chmod(parent, 0o755); err != nil {
+	// A LINK ON THE WAY IS REFUSED, whatever it leads to.
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
+	}
+
+	link := filepath.Join(top, "link")
+	if err := os.Symlink(filepath.Join(top, "billet"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := proveSearchable(filepath.Join(link, "egress"), uid, gid); err == nil || !strings.Contains(err.Error(), "is no directory") {
+		t.Errorf("a way through a link: %v, want it refused", err)
 	}
 }

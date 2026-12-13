@@ -261,15 +261,24 @@ func TestTheForksStateIsRootsUnderParentsAnyAccountMaySearch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for path, want := range map[string]os.FileMode{parent: 0o755, filepath.Dir(parent): 0o755, dir: 0o700} {
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
-			t.Errorf("%s: %v, %v; want %v", path, info.Mode().Perm(), err, want)
+	want := map[string]os.FileMode{parent: 0o755, filepath.Dir(parent): 0o755, dir: 0o700}
+	for path, mode := range want {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v; want %v", path, err, mode)
 		}
 	}
 
-	// MADE AGAIN, as a run after a validation does, it is the same.
+	// ONE THERE ALREADY, OPEN TO ANY ACCOUNT, IS MADE ROOT'S ALONE again.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := MakeStateDir(dir); err != nil {
-		t.Errorf("made again: %v", err)
+		t.Fatalf("made again: %v", err)
+	}
+
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("made again over an open one: %v; want 0700", err)
 	}
 }
 
