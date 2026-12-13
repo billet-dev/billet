@@ -6,6 +6,7 @@ The cross-shard execution inventory covers both route and fresh-request sections
 import argparse
 import collections
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -207,8 +208,11 @@ def main():
         require_partition(discovered, groups)
         pattern = '^(' + '|'.join(groups[args.run]) + ')$'
         start = time.monotonic()
+        # CGO ON FOR THE RACE DETECTOR ALONE, which needs it; every other build is without it,
+        # as billet ships.
         result = subprocess.run(['go', 'test', '-race', '-count=1', '-timeout', '60m', '-vet=off',
-                                 '-run', pattern, '-json', './internal/ops/host/'], cwd=ROOT, check=False)
+                                 '-run', pattern, '-json', './internal/ops/host/'], cwd=ROOT, check=False,
+                                env={**os.environ, 'CGO_ENABLED': '1'})
         print(f'{args.run}: {len(groups[args.run])} tests; elapsed={time.monotonic() - start:.1f}s; exit={result.returncode}', file=sys.stderr)
         return result.returncode
     return 0
