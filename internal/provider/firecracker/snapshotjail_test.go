@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -968,5 +969,157 @@ func TestARestoreSaysItsGuestsBarrierParts(t *testing.T) {
 				t.Fatalf("the fork was not released: %v", h.hold.events())
 			}
 		})
+	}
+}
+
+// A REFUSED FORK IS ASKED WHICH CHECK REFUSED IT (#2065), its revision first, since a refusal proves
+// none, and the check only of a guest at RefusalRevision or later; what it says is logged as its
+// word and decides nothing: the restore is refused as not unique whatever it answers.
+func TestARefusedForkSaysWhichCheckRefusedIt(t *testing.T) {
+	t.Parallel()
+
+	const said = guesthold.Refusal + " restart inactive systemd-hostnamed.service"
+
+	for name, c := range map[string]struct {
+		says    int
+		answer  string
+		askedIt bool
+		want    map[string]string
+	}{
+		"a fork that answers it": {says: guesthold.RefusalRevision, answer: said, askedIt: true,
+			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
+				"guest_unit": "systemd-hostnamed.service"}},
+		// THE REVISIONS DEPLOYED, BY NUMBER: 17's guests never knew the question, and 18's always do.
+		"a fork older than the question": {says: 17, answer: said},
+		"a fork at the question": {says: 18, answer: said, askedIt: true,
+			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
+				"guest_unit": "systemd-hostnamed.service"}},
+		"a fork newer than the question": {says: guesthold.RefusalRevision + 1, answer: said, askedIt: true,
+			want: map[string]string{"guest_step": "restart", "guest_check": "inactive",
+				"guest_unit": "systemd-hostnamed.service"}},
+		"a fork that does not say its revision": {answer: said},
+		"a fork that hangs up on the question":  {says: guesthold.RefusalRevision, askedIt: true},
+		// NOTHING NAMED, as a fork this node judged itself answers: never logged as the guest's word.
+		"a fork that names no check": {says: guesthold.RefusalRevision, askedIt: true, answer: guesthold.Refusal},
+		"a fork that answers outside the set": {says: guesthold.RefusalRevision, askedIt: true,
+			answer: guesthold.Refusal + " restart whatever"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf lockedBuffer
+
+			h := newHarness(t)
+			h.p.log = slog.New(slog.NewJSONHandler(&buf, nil))
+			publish(t, h, "gold-1", 0o444)
+
+			h.hold.mu.Lock()
+			h.hold.notUnique = guesthold.RefusedServices
+			h.hold.says, h.hold.refusal = c.says, c.answer
+			h.hold.mu.Unlock()
+
+			_, _, err := h.restoreWith(t, "gold-1")
+			if !errors.Is(err, errNeverUnique) || !errors.Is(err, guesthold.ErrNotUnique) {
+				t.Fatalf("Restore of a refused fork = %v, want it refused as not unique", err)
+			}
+
+			if asked := slices.Contains(h.hold.events(), "refusal "+theInstance); asked != c.askedIt {
+				t.Fatalf("the fork was asked which check refused it: %t, want %t: %v", asked, c.askedIt,
+					h.hold.events())
+			}
+
+			var got map[string]any
+
+			for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+				if line == "" {
+					continue
+				}
+
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("a log line that is not JSON: %q", line)
+				}
+
+				if rec["msg"] == "a fork's barrier refused it, as its guest says" {
+					got = rec
+				}
+			}
+
+			if c.want == nil {
+				if got != nil {
+					t.Fatalf("a fork that said nothing readable was logged as saying %v", got)
+				}
+
+				return
+			}
+
+			for k, v := range c.want {
+				if got[k] != v {
+					t.Errorf("the line says %s %v, want %q (the line: %v)", k, got[k], v, got)
+				}
+			}
+		})
+	}
+}
+
+// A REFUSED FORK IS ASKED WHY ONLY WITH TIME TO SPARE (#2065): at most half what is left of its
+// start's context, so a runner's cold fallback keeps the rest, and not at all once that half is too
+// short to be worth asking in.
+func TestARefusedForkIsAskedOnlyWithTimeToSpare(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	for name, c := range map[string]struct {
+		left time.Duration
+		none bool
+		want time.Duration
+		ask  bool
+	}{
+		"no deadline":           {none: true, want: 2 * stepsBound, ask: true},
+		"a long deadline":       {left: time.Minute, want: 2 * stepsBound, ask: true},
+		"a deadline near":       {left: 3 * time.Second, want: 1500 * time.Millisecond, ask: true},
+		"a deadline too near":   {left: 900 * time.Millisecond, want: 450 * time.Millisecond},
+		"a deadline already up": {left: -time.Second, want: -500 * time.Millisecond},
+	} {
+		func() {
+			ctx := t.Context()
+
+			if !c.none {
+				var cancel context.CancelFunc
+
+				ctx, cancel = context.WithDeadline(ctx, now.Add(c.left))
+				defer cancel()
+			}
+
+			if got, ask := refusalBudget(ctx, now); got != c.want || ask != c.ask {
+				t.Errorf("%s: a budget of %s, asked %t; want %s, %t", name, got, ask, c.want, c.ask)
+			}
+		}()
+	}
+}
+
+// A FORK WHOSE CLOCK THIS NODE REJECTED IS NEVER ASKED WHY (#2065): its guest proved itself, and no
+// barrier of its own refused it, so no check of the guest's is asked or said.
+func TestAForkWhoseClockTheNodeRejectedIsNotAskedWhy(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	publish(t, h, "gold-1", 0o444)
+
+	h.hold.mu.Lock()
+	h.hold.clockOff = time.Hour
+	h.hold.says, h.hold.refusal = guesthold.RefusalRevision, guesthold.Refusal+" sweep clock"
+	h.hold.mu.Unlock()
+
+	_, _, err := h.restoreWith(t, "gold-1")
+	if !errors.Is(err, guesthold.ErrNotUnique) || guesthold.SaidByGuest(err) {
+		t.Fatalf("Restore of a fork whose clock is an hour out = %v, want a refusal this node judged", err)
+	}
+
+	for _, event := range h.hold.events() {
+		if event == "revision "+theInstance || event == "refusal "+theInstance {
+			t.Errorf("a fork this node refused itself was asked %q: %v", event, h.hold.events())
+		}
 	}
 }

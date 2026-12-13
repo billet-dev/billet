@@ -93,6 +93,12 @@ func (p *Provider) proveUnique(ctx context.Context, instance string) (guesthold.
 		return nil
 	})
 	if err != nil {
+		// WHICH CHECK REFUSED IT, asked while it is still held, before the unwind, and deciding
+		// nothing: the refusal is final whatever it says (#2065).
+		if errors.Is(err, guesthold.ErrNotUnique) && guesthold.SaidByGuest(err) {
+			p.barrierRefusal(ctx, instance)
+		}
+
 		return guesthold.Identity{}, 0, fmt.Errorf("firecracker: %w: %s: %w", errNeverUnique, instance, err)
 	}
 
@@ -334,6 +340,99 @@ func (p *Provider) barrierParts(ctx context.Context, instance string, revision i
 
 	return parts
 }
+
+// barrierRefusal asks a fork whose barrier refused it which check refused it (#2065), the guest's
+// own word, logged and deciding nothing. A refused fork proves no revision, so its revision is
+// asked first, and the check only of a guest at RefusalRevision or later: an older guest's hold
+// ends the connection on the revision's question or never answers the check's. One that cannot
+// be asked, or answers nothing readable, is said and nothing else. Both asks together within
+// twice stepsBound, on the caller's context: a refusal's unwind and cold fallback wait that long at
+// most, a cost paid only by a refused fork, and by one of a golden older than the question only
+// for the one revision ask.
+func (p *Provider) barrierRefusal(ctx context.Context, instance string) {
+	budget, ok := refusalBudget(ctx, time.Now())
+	if !ok {
+		p.log.Info("a refused fork was not asked which check refused it: its start has too little time left",
+			"instance", instance)
+
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	var revision int
+
+	err := p.askOnce(ctx, instance, stepsBound, func(stream io.Reader) error {
+		rw, ok := stream.(io.ReadWriter)
+		if !ok {
+			return errors.New("the guest's stream cannot be written")
+		}
+
+		n, err := guesthold.AskRevision(rw)
+		revision = n
+
+		return err
+	})
+	if err != nil {
+		p.log.Info("a refused fork did not say its barrier's revision", "instance", instance, "error", err)
+
+		return
+	}
+
+	if revision < guesthold.RefusalRevision {
+		return
+	}
+
+	var why guesthold.RefusalCheck
+
+	err = p.askOnce(ctx, instance, stepsBound, func(stream io.Reader) error {
+		rw, ok := stream.(io.ReadWriter)
+		if !ok {
+			return errors.New("the guest's stream cannot be written")
+		}
+
+		var err error
+
+		why, err = guesthold.AskRefusal(rw)
+
+		return err
+	})
+	if err != nil {
+		p.log.Info("a refused fork did not say which check refused it", "instance", instance, "error", err)
+
+		return
+	}
+
+	// NOTHING NAMED IS NOTHING SAID: a fork that answers no check, as one this node judged itself
+	// (its clock) answers, is never logged as the guest's word of where.
+	if why.Check == "" {
+		p.log.Info("a refused fork said nothing of which check refused it", "instance", instance)
+
+		return
+	}
+
+	// THE GUEST'S WORD, every field of a closed set or a unit's grammar, labelled as its own.
+	p.log.Warn("a fork's barrier refused it, as its guest says", "instance", instance, "guest_step", why.Step,
+		"guest_check", why.Check, "guest_unit", why.Unit)
+}
+
+// refusalBudget is how long a refused fork may be asked which check refused it, at now: twice
+// stepsBound, but never more than half what is left of its start's context, so what is left of it
+// stays the unwind's and a runner's cold fallback's (#2065); and not at all where that half is
+// under minRefusalAsk, too short for the two asks to be worth starting.
+func refusalBudget(ctx context.Context, now time.Time) (time.Duration, bool) {
+	budget := 2 * stepsBound
+
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, deadline.Sub(now)/2)
+	}
+
+	return budget, budget >= minRefusalAsk
+}
+
+// minRefusalAsk is the least time the asks of a refused fork are started with.
+const minRefusalAsk = 500 * time.Millisecond
 
 // askOnce is one connection to a guest's hold, its exchange bounded by per.
 func (p *Provider) askOnce(ctx context.Context, instance string, per time.Duration, exchange func(io.Reader) error) error {
