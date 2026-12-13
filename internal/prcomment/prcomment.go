@@ -68,13 +68,18 @@ type Comment struct {
 	Edge string
 }
 
-// results is GitHub's results a comment shows by name; any other is shown as "other".
+// results is GitHub's results a comment shows by name, as its completions spell them in any case
+// (internal/alloc's ResultSucceeded, internal/server's resultFailed and resultCanceled); any other is
+// shown as "finished (other)", never as one of these.
 var results = map[string]string{
-	"succeeded": "succeeded", "success": "succeeded",
-	"failed": "failed", "failure": "failed",
-	"canceled": "cancelled", "cancelled": "cancelled",
-	"skipped": "skipped",
+	"succeeded": "succeeded",
+	"failed":    "failed",
+	"canceled":  "cancelled",
 }
+
+// maxBody is the most bytes a body's rows may take, under GitHub's limit on a comment's size (65,536
+// characters, not yet measured, #519); the rows past it are counted, not shown.
+const maxBody = 60_000
 
 // breakAfter is the characters a mention, an issue reference or a link is made across,
 // each followed by zeroWidthSpace.
@@ -114,14 +119,22 @@ func Render(c Comment) string {
 	}
 
 	b.WriteString("| Workflow | Job | Tier | State | Waited | Ran |\n|---|---|---|---|---|---|\n")
+	// BOUNDED: a row a name of a hundred references can take kilobytes, so the rows stop at maxBody
+	// and the rest are counted.
 	for i := range jobs {
 		j := &jobs[i]
 		name := Inert(j.Name)
 		if link := jobLink(c.Edge, j.Lease); link != "" {
 			name = "[" + name + "](" + link + ")"
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", Inert(j.Workflow), name, Inert(j.Tier), state(j),
+		row := fmt.Sprintf("| %s | %s | %s | %s | %s | %s |\n", Inert(j.Workflow), name, Inert(j.Tier), state(j),
 			duration(j.Wait), duration(j.Run))
+		if b.Len()+len(row) > maxBody {
+			fmt.Fprintf(&b, "\nAnd %s more, not shown.\n", count(len(jobs)-i, "job"))
+
+			break
+		}
+		b.WriteString(row)
 	}
 
 	return b.String()
@@ -141,7 +154,7 @@ func state(j *Job) string {
 	switch j.State {
 	case Waiting, Running, Ended:
 	case Finished:
-		if r, ok := results[j.Result]; ok {
+		if r, ok := results[strings.ToLower(j.Result)]; ok {
 			s = r
 		} else {
 			s = "finished (other)"
@@ -168,7 +181,7 @@ func totals(jobs []Job) string {
 		counts[s]++
 	}
 	var parts []string
-	for _, s := range []string{"succeeded", "failed", "cancelled", "skipped", "finished (other)", "running",
+	for _, s := range []string{"succeeded", "failed", "cancelled", "finished (other)", "running",
 		"waiting", "ended", "unknown"} {
 		if n := counts[s]; n > 0 {
 			parts = append(parts, strconv.Itoa(n)+" "+s)
@@ -222,8 +235,8 @@ func leaseID(s string) bool {
 }
 
 // Inert is s as text nothing reads as markup: at most maxName characters, every control
-// and line break a space, every character but an ASCII letter or digit, a space, '-', '_',
-// ',' or a parenthesis written as a numeric character reference, and each of "@#:./"
+// and line break a space, every character but an ASCII letter or digit, a space, '-', ','
+// or a parenthesis written as a numeric character reference, and each of "@#:./"
 // followed by a zero-width space. An empty name reads "(none)".
 func Inert(s string) string {
 	if !utf8.ValidString(s) {
@@ -242,7 +255,7 @@ func Inert(s string) string {
 		case unicode.IsControl(r) || r == ' ' || r == ' ':
 			b.WriteByte(' ')
 		case r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-			strings.ContainsRune(" -_,()", r)):
+			strings.ContainsRune(" -,()", r)):
 			b.WriteRune(r)
 		default:
 			fmt.Fprintf(&b, "&#%d;", r)

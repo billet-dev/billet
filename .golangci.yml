@@ -767,6 +767,16 @@ linters:
           allow:
             - $gostd
 
+        # A pull request's comment of its own jobs (#519): what it holds and its one
+        # rendering, every name GitHub gave inert. A leaf of the standard library, so
+        # what decides which jobs are a pull request's own is never in it.
+        prcomment:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/prcomment/**"
+          allow:
+            - $gostd
+
         # How worn a host's NVMe drives are, from each drive's health log through
         # smartctl (#707): read by the node's metrics and `billet check`, and a leaf,
         # the standard library only.

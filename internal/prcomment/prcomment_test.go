@@ -1,11 +1,20 @@
 package prcomment
 
 import (
+	"fmt"
 	"html"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+)
+
+// Lease ids shaped as billet's: 32 lowercase hex (internal/alloc's newLeaseID).
+const (
+	leaseA = "0123456789abcdef0123456789abcdef"
+	leaseB = "1123456789abcdef0123456789abcdef"
+	leaseC = "2123456789abcdef0123456789abcdef"
+	leaseE = "4123456789abcdef0123456789abcdef"
 )
 
 // references is a numeric character reference, as Inert writes one.
@@ -34,7 +43,7 @@ func TestANameIsInertText(t *testing.T) {
 		got := Inert(in)
 		// AS MARKUP: with every reference taken out, nothing is left that Markdown or HTML reads.
 		bare := references.ReplaceAllString(got, "")
-		for _, made := range []string{"[", "]", "<", ">", "|", "*", "`", "~", "\n", "\r", "\\", "&", "\u2028", "!", "#", "@"} {
+		for _, made := range []string{"[", "]", "<", ">", "|", "*", "`", "~", "\n", "\r", "\\", "&", "\u2028", "!", "#", "@", "_"} {
 			if strings.Contains(bare, made) {
 				t.Errorf("%s: %q renders %q, which holds %q outside a reference", name, in, got, made)
 			}
@@ -54,7 +63,7 @@ func TestANameIsInertText(t *testing.T) {
 	}
 
 	// WHAT IS SAFE IS KEPT AS IT IS, so a usual name reads as itself.
-	if got := Inert("build (ubuntu-24, go_1)"); got != "build (ubuntu-24, go_1)" {
+	if got := Inert("build (ubuntu-24, go-1)"); got != "build (ubuntu-24, go-1)" {
 		t.Errorf("a usual name changed: %q", got)
 	}
 	if got := Inert(" \n "); got != "(none)" {
@@ -75,12 +84,12 @@ func TestTheBodySaysEachJobInItsClosedWords(t *testing.T) {
 
 	body := Render(Comment{Edge: "https://billet.example.com", Jobs: []Job{
 		{Workflow: "ci", Name: "test", Tier: "linux-4", State: Finished, Result: "succeeded",
-			Wait: dur(1500 * time.Millisecond), Run: dur(95 * time.Second), Lease: "lease-1"},
-		{Workflow: "ci", Name: "build", Tier: "linux-4", State: Finished, Result: "failure", Disrupted: true,
-			Rerun: true, Lease: "lease-2"},
-		{Workflow: "ci", Name: "lint", Tier: "linux-2", State: Finished, Result: "some new word", Lease: "lease-3"},
+			Wait: dur(1500 * time.Millisecond), Run: dur(95 * time.Second), Lease: leaseA},
+		{Workflow: "ci", Name: "build", Tier: "linux-4", State: Finished, Result: "FAILED", Disrupted: true,
+			Rerun: true, Lease: leaseB},
+		{Workflow: "ci", Name: "lint", Tier: "linux-2", State: Finished, Result: "some new word", Lease: leaseC},
 		{Workflow: "e2e", Name: "suite", Tier: "linux-8", State: Running, Wait: dur(-time.Second), Lease: "bad/lease"},
-		{Workflow: "e2e", Name: "late", Tier: "linux-8", State: "", Lease: "lease-5"},
+		{Workflow: "e2e", Name: "late", Tier: "linux-8", State: "", Lease: leaseE},
 	}})
 
 	if !strings.HasPrefix(body, Marker+"\n") {
@@ -88,11 +97,11 @@ func TestTheBodySaysEachJobInItsClosedWords(t *testing.T) {
 	}
 	for _, want := range []string{
 		"**billet** ran 5 jobs of this pull request: 1 succeeded, 1 failed, 1 finished (other), 1 running, 1 unknown.",
-		"| ci | [build](https://billet.example.com/jobs/lease-2) | linux-4 | failed, disrupted by billet, re-run | not measured | not measured |",
-		"| ci | [test](https://billet.example.com/jobs/lease-1) | linux-4 | succeeded | 2s | 1m35s |",
-		"| ci | [lint](https://billet.example.com/jobs/lease-3) | linux-2 | finished (other) |",
+		"| ci | [build](https://billet.example.com/jobs/" + leaseB + ") | linux-4 | failed, disrupted by billet, re-run | not measured | not measured |",
+		"| ci | [test](https://billet.example.com/jobs/" + leaseA + ") | linux-4 | succeeded | 2s | 1m35s |",
+		"| ci | [lint](https://billet.example.com/jobs/" + leaseC + ") | linux-2 | finished (other) |",
 		"| e2e | suite | linux-8 | running | not measured | not measured |",
-		"| e2e | [late](https://billet.example.com/jobs/lease-5) | linux-8 | unknown |",
+		"| e2e | [late](https://billet.example.com/jobs/" + leaseE + ") | linux-8 | unknown |",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the body does not say %q:\n%s", want, body)
@@ -108,13 +117,13 @@ func TestTheBodySaysEachJobInItsClosedWords(t *testing.T) {
 		t.Errorf("the rows are not ordered by workflow and name:\n%s", body)
 	}
 	reversed := Render(Comment{Edge: "https://billet.example.com", Jobs: []Job{
-		{Workflow: "e2e", Name: "late", Tier: "linux-8", State: "", Lease: "lease-5"},
+		{Workflow: "e2e", Name: "late", Tier: "linux-8", State: "", Lease: leaseE},
 		{Workflow: "e2e", Name: "suite", Tier: "linux-8", State: Running, Wait: dur(-time.Second), Lease: "bad/lease"},
-		{Workflow: "ci", Name: "lint", Tier: "linux-2", State: Finished, Result: "some new word", Lease: "lease-3"},
-		{Workflow: "ci", Name: "build", Tier: "linux-4", State: Finished, Result: "failure", Disrupted: true,
-			Rerun: true, Lease: "lease-2"},
+		{Workflow: "ci", Name: "lint", Tier: "linux-2", State: Finished, Result: "some new word", Lease: leaseC},
+		{Workflow: "ci", Name: "build", Tier: "linux-4", State: Finished, Result: "FAILED", Disrupted: true,
+			Rerun: true, Lease: leaseB},
 		{Workflow: "ci", Name: "test", Tier: "linux-4", State: Finished, Result: "succeeded",
-			Wait: dur(1500 * time.Millisecond), Run: dur(95 * time.Second), Lease: "lease-1"},
+			Wait: dur(1500 * time.Millisecond), Run: dur(95 * time.Second), Lease: leaseA},
 	}})
 	if reversed != body || Hash(reversed) != Hash(body) {
 		t.Error("the same jobs in another order render another body")
@@ -134,8 +143,8 @@ func TestAJobIsLinkedOnlyOnAnHTTPSOrigin(t *testing.T) {
 		"https://a@billet.example.com":     false,
 		"https://billet.example.com)[x](y": false,
 	} {
-		body := Render(Comment{Edge: edge, Jobs: []Job{{Workflow: "ci", Name: "test", State: Waiting, Lease: "lease-1"}}})
-		if got := strings.Contains(body, "/jobs/lease-1"); got != linked {
+		body := Render(Comment{Edge: edge, Jobs: []Job{{Workflow: "ci", Name: "test", State: Waiting, Lease: leaseA}}})
+		if got := strings.Contains(body, "/jobs/"+leaseA+""); got != linked {
 			t.Errorf("edge %q: linked %v, want %v:\n%s", edge, got, linked, body)
 		}
 	}
@@ -150,5 +159,45 @@ func TestABodyWithNoJobsSaysSo(t *testing.T) {
 	}
 	if got := Render(Comment{Jobs: []Job{{State: Waiting}}}); !strings.Contains(got, "ran 1 job of this pull request: 1 waiting.") {
 		t.Errorf("one job: %q", got)
+	}
+}
+
+// A RESULT IS NAMED ONLY FROM THE WORDS GITHUB'S COMPLETIONS ARE MEASURED TO SPELL, in any case; a guess at
+// another spelling is "other", never a name it might not mean.
+func TestAResultIsNamedOnlyFromItsMeasuredWords(t *testing.T) {
+	t.Parallel()
+
+	for result, want := range map[string]string{
+		"succeeded": "succeeded", "Succeeded": "succeeded", "failed": "failed", "FAILED": "failed",
+		"canceled": "cancelled", "Canceled": "cancelled",
+		"success": "finished (other)", "failure": "finished (other)", "skipped": "finished (other)", "": "finished (other)",
+	} {
+		if got := state(&Job{State: Finished, Result: result}); got != want {
+			t.Errorf("result %q reads %q, want %q", result, got, want)
+		}
+	}
+}
+
+// A BODY IS BOUNDED: rows stop before maxBody, the rest counted, and the totals still over every job.
+func TestABodyIsBounded(t *testing.T) {
+	t.Parallel()
+
+	hostile := strings.Repeat("@.", 200)
+	jobs := make([]Job, 300)
+	for i := range jobs {
+		jobs[i] = Job{Workflow: hostile, Name: hostile, Tier: "linux-4", State: Waiting, Lease: leaseA}
+	}
+
+	body := Render(Comment{Edge: "https://billet.example.com", Jobs: jobs})
+	if len(body) > maxBody+200 {
+		t.Errorf("the body is %d bytes, past %d", len(body), maxBody)
+	}
+	if !strings.Contains(body, "ran 300 jobs of this pull request: 300 waiting.") {
+		t.Errorf("the totals are not over every job:\n%.300s", body)
+	}
+	shown := strings.Count(body, "\n| ") - 1
+	if shown <= 0 || shown >= 300 || !strings.Contains(body, fmt.Sprintf("And %d jobs more, not shown.", 300-shown)) &&
+		!strings.Contains(body, fmt.Sprintf("And %d more, not shown.", 300-shown)) {
+		t.Errorf("%d rows shown, and the rest not counted:\n%s", shown, body[len(body)-200:])
 	}
 }
