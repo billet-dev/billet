@@ -100,12 +100,13 @@ func (f *fakeLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogS
 		return api.LogSearchFound{}, f.searchErr
 	}
 
-	found := api.LogSearchFound{Cut: f.searchCut}
+	found := api.LogSearchFound{Cut: f.searchCut, Counts: make([]int, spec.Buckets())}
 	for _, l := range f.indexed {
 		if !spec.Leases[l.Lease] && !f.leak {
 			continue
 		}
 		found.Matches++
+		spec.Count(found.Counts, l.ReceivedAt)
 		if len(found.Hits) < spec.MaxHits {
 			found.Hits = append(found.Hits, l)
 		}

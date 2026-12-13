@@ -107,6 +107,21 @@ func TestTheEdgesSearchFindsItsLeasesLinesOnce(t *testing.T) {
 		MaxHits: 100}); f.Matches != 0 {
 		t.Errorf("no lease found %d", f.Matches)
 	}
+
+	// COUNTED BY STRETCH (#519): mine's two lines reached it at noon on the day, the last of the window's
+	// 24 hours; a line shipped again counts once, in the stretch of the first copy the search reads.
+	f = search(api.LogSearchSpec{Query: "error", Since: since, Until: day.Add(time.Hour), Bucket: time.Hour,
+		Leases: mine, MaxMatches: 100, MaxHits: 100})
+	if len(f.Counts) != 25 || f.Counts[24] != 2 {
+		t.Errorf("counts = %v; want 25 hours, mine's two in the last", f.Counts)
+	}
+	sum := 0
+	for _, c := range f.Counts {
+		sum += c
+	}
+	if sum != f.Matches {
+		t.Errorf("the counts add up to %d, the matches %d", sum, f.Matches)
+	}
 }
 
 // A WINDOW OLDER THAN THE FIRST DAY THE INDEX HOLDS is a cut: a retention or a new index left

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { LogSearchScreen, matchWords, unreadWords, type LogSearch, type LogSearchLine } from "../src/screens/logsearch";
+import { busiestWords, LogSearchScreen, matchWords, unreadWords, type LogSearch, type LogSearchLine } from "../src/screens/logsearch";
 
 const lease = (n: number) => n.toString(16).padStart(32, "0");
 const at = new Date("2026-12-08T12:00:00Z");
@@ -32,6 +32,7 @@ function aSearch(over: Partial<LogSearch> = {}): LogSearch {
     matches: 2,
     at_least: false,
     partial: false,
+    histogram: { bucket_ms: 3_600_000, counts: [...Array(23).fill(0), 2] },
     lines: [aLine(), aLine({ lease: lease(2), job: "build", line: 7, text: "", unread: "node_away", level: "warning" })],
     ...over,
   };
@@ -131,5 +132,58 @@ describe("the search of jobs' logs", () => {
     expect(unreadWords("not_held")).toBe("text not read: its node no longer keeps this job's log");
     expect(unreadWords("not_in_time")).toBe("text not read in time");
     expect(unreadWords("unreadable")).toBe("text could not be read");
+  });
+});
+
+// parts is each drawn part of the histogram by name, with what draws it.
+function parts(): Map<string, Record<string, unknown>> {
+  const out = new Map<string, Record<string, unknown>>();
+  const walk = (n: unknown) => {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) return n.forEach(walk);
+    const node = n as { props: Record<string, unknown>; children: unknown };
+    if (node.props && node.props["data-part"]) {
+      out.set(String(node.props["data-part"]), node.props);
+    }
+    walk(node.children);
+  };
+  walk(screen.toJSON());
+
+  return out;
+}
+
+describe("the matches over time", () => {
+  it("draws a bar for each stretch that matched, as tall as its share of the busiest, and none for one that did not", async () => {
+    const counts = [...Array(24).fill(0)];
+    counts[3] = 4;
+    counts[20] = 2;
+    const cp = aControlPlane(200, aSearch({ matches: 6, histogram: { bucket_ms: 3_600_000, counts } }));
+    await render(<LogSearchScreen api={cp.api} ask={(c) => answer(c)} />);
+    await searchFor("error");
+    await screen.findByText(/when they reached billet, in stretches of an hour · top 4/);
+
+    const height = (part: string) => Number(parts().get(part)?.height);
+    expect(height("stretch-20") / height("stretch-3")).toBeCloseTo(0.5);
+    expect(parts().has("stretch-4")).toBe(false);
+    expect(screen.getByLabelText(/^Matches over the window: most matches .*: 4$/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "About a cut histogram" })).toBeNull();
+  });
+
+  it("says a cut count's earlier stretches may hold more, and draws nothing for no match", async () => {
+    const cut = aControlPlane(200, aSearch({ matches: 10_000, at_least: true }));
+    await render(<LogSearchScreen api={cut.api} ask={(c) => answer(c)} />);
+    await searchFor("error");
+    expect(await screen.findByRole("button", { name: "About a cut histogram" })).toBeTruthy();
+
+    const none = aControlPlane(200, aSearch({ matches: 0, lines: [], histogram: { bucket_ms: 3_600_000, counts: Array(24).fill(0) } }));
+    await render(<LogSearchScreen api={none.api} ask={(c) => answer(c)} />);
+    await searchFor("error");
+    await screen.findByText("No line of a job you may see matched.");
+    expect(screen.queryByLabelText(/^Matches over the window/)).toBeNull();
+  });
+
+  it("says the busiest stretch, or none", () => {
+    expect(busiestWords({ bucket_ms: 3_600_000, counts: [0, 3, 5, 5] }, "2026-12-12T00:00:00Z", "24h")).toMatch(/: 5$/);
+    expect(busiestWords({ bucket_ms: 3_600_000, counts: [0, 0] }, "2026-12-12T00:00:00Z", "24h")).toBe("no match in any stretch");
   });
 });

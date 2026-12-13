@@ -429,3 +429,52 @@ func TestASearchWithNoJobTheCallerMaySeeIsEmptyAndWhole(t *testing.T) {
 		t.Errorf("the index was searched %d times for a caller who may see no job", n)
 	}
 }
+
+// A SEARCH COUNTS ITS MATCHES BY STRETCH (#519): a day in hours, each match in the hour it reached the
+// control plane, one after the window's end in the last, the counts adding up to the matches; a week in
+// six hours; a search of no job the caller may see as every stretch empty, never none.
+func TestASearchCountsItsMatchesByStretch(t *testing.T) {
+	t.Parallel()
+
+	since := now.Add(-24 * time.Hour)
+	at := func(l string, line int64, received time.Time) api.FoundLine {
+		f := found(l, line)
+		f.ReceivedAt = received
+
+		return f
+	}
+	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"},
+		indexed: []api.FoundLine{at(lease(1), 1, since.Add(10*time.Minute)), at(lease(1), 2, since.Add(50*time.Minute)),
+			at(lease(1), 3, since.Add(5*time.Hour+time.Second)), at(lease(1), 4, now.Add(time.Minute))},
+		textOf: map[string]map[int64]string{lease(1): {}}}
+	a := searchAPI(t, jobs, logs)
+
+	day := mustSearch(t, a, searchPath+"?q=error")
+	h := day.Histogram
+	if h.BucketMillis != time.Hour.Milliseconds() || len(h.Counts) != 24 {
+		t.Fatalf("a day's histogram = %d stretches of %dms; want 24 hours", len(h.Counts), h.BucketMillis)
+	}
+	sum := 0
+	for _, c := range h.Counts {
+		sum += c
+	}
+	if h.Counts[0] != 2 || h.Counts[5] != 1 || h.Counts[23] != 1 || sum != day.Matches {
+		t.Errorf("counts = %v (sum %d, matches %d); want 2 in the first hour, 1 in the sixth, 1 in the last", h.Counts,
+			sum, day.Matches)
+	}
+	if specs := logs.searched(); specs[0].Bucket != time.Hour || !specs[0].Until.Equal(now) {
+		t.Errorf("the reader was asked for stretches of %v until %v; want hours until now", specs[0].Bucket, specs[0].Until)
+	}
+
+	week := mustSearch(t, a, searchPath+"?q=error&window=7d")
+	if week.Histogram.BucketMillis != (6*time.Hour).Milliseconds() || len(week.Histogram.Counts) != 28 {
+		t.Errorf("a week's histogram = %d stretches of %dms; want 28 of six hours", len(week.Histogram.Counts),
+			week.Histogram.BucketMillis)
+	}
+
+	none := mustSearch(t, searchAPI(t, &fakeJobs{}, &fakeLogs{}), searchPath+"?q=error")
+	if len(none.Histogram.Counts) != 24 || none.Histogram.Counts[0] != 0 {
+		t.Errorf("a search of no job = %+v; want 24 empty hours", none.Histogram)
+	}
+}

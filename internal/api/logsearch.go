@@ -69,12 +69,38 @@ type LogSearchSpec struct {
 	// MaxMatches is the most matches counted, past which the search stops; MaxHits the most
 	// answered.
 	MaxMatches, MaxHits int
+	// Bucket, where it is positive, is how long each of the window's stretches is, from Since to
+	// Until, each match counted in the stretch it reached the control plane in (Count).
+	Bucket time.Duration
+	Until  time.Time
+}
+
+// Buckets is how many stretches of Bucket the window holds, none where no Bucket is asked.
+func (s LogSearchSpec) Buckets() int {
+	if s.Bucket <= 0 || !s.Until.After(s.Since) {
+		return 0
+	}
+
+	return int((s.Until.Sub(s.Since) + s.Bucket - 1) / s.Bucket)
+}
+
+// Count counts a match that reached the control plane at at into counts, which holds Buckets
+// stretches: in its own stretch, one that reached it after the window's end in the last, so every
+// match counted is in exactly one.
+func (s LogSearchSpec) Count(counts []int, at time.Time) {
+	if len(counts) == 0 {
+		return
+	}
+	i := int(at.Sub(s.Since) / s.Bucket)
+	counts[max(0, min(i, len(counts)-1))]++
 }
 
 // LogSearchFound is what a search found, newest first, each line once.
 type LogSearchFound struct {
 	Hits    []FoundLine
 	Matches int
+	// Counts is the matches counted, stretch by stretch of the spec's Bucket (LogSearchSpec.Count).
+	Counts []int
 	// Cut says the search's own bound or budget stopped it before it read every row of the
 	// leases' jobs.
 	Cut bool
@@ -110,6 +136,18 @@ type LogSearch struct {
 	AtLeast bool            `json:"at_least"`
 	Partial bool            `json:"partial"`
 	Lines   []LogSearchLine `json:"lines"`
+	// Histogram is the matches counted, stretch by stretch of the window, by when each line reached
+	// the control plane: an hour of a day, six hours of a week. The search counts newest first, so
+	// where it stopped counting (AtLeast) or is partial, the earlier stretches may hold more.
+	Histogram LogHistogram `json:"histogram"`
+}
+
+// LogHistogram is a search's matches counted by stretch: BucketMillis each, the first from the
+// window's start, the last holding any line that reached the control plane after its end; Counts
+// add up to Matches.
+type LogHistogram struct {
+	BucketMillis int64 `json:"bucket_ms"`
+	Counts       []int `json:"counts" nullable:"false"`
 }
 
 // LogSearchLine is one matching line: WHAT THE JOB WROTE, as Text, or why it is not read
@@ -262,8 +300,10 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	// NO JOB THE CALLER MAY SEE, NOTHING ASKED OF THE INDEX: an answer whole and empty, so whether
 	// it is partial is never the index's word about other jobs' days.
 	if len(jobs) == 0 {
+		spec := LogSearchSpec{Since: read.since, Until: read.until, Bucket: trendBuckets[q.window]}
 		WriteJSON(w, http.StatusOK, LogSearch{Notice: LogNotice, Window: q.window, Since: read.since.Format(time.RFC3339),
-			Until: read.until.Format(time.RFC3339), Partial: read.partial, Lines: []LogSearchLine{}})
+			Until: read.until.Format(time.RFC3339), Partial: read.partial, Lines: []LogSearchLine{},
+			Histogram: LogHistogram{BucketMillis: spec.Bucket.Milliseconds(), Counts: make([]int, spec.Buckets())}})
 
 		return
 	}
@@ -283,8 +323,9 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		leases[lease] = true
 	}
 
-	found, err := a.logs.logs.Search(r.Context(), LogSearchSpec{Query: q.q, Since: read.since, Leases: leases,
-		Level: q.level, MaxMatches: LogSearchMaxMatches, MaxHits: q.limit})
+	spec := LogSearchSpec{Query: q.q, Since: read.since, Leases: leases, Level: q.level,
+		MaxMatches: LogSearchMaxMatches, MaxHits: q.limit, Bucket: trendBuckets[q.window], Until: read.until}
+	found, err := a.logs.logs.Search(r.Context(), spec)
 
 	switch {
 	case r.Context().Err() != nil:
@@ -302,7 +343,8 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	out := LogSearch{Notice: LogNotice, Window: q.window, Since: read.since.Format(time.RFC3339),
 		Until: read.until.Format(time.RFC3339), Matches: found.Matches,
 		AtLeast: found.Matches >= LogSearchMaxMatches, Partial: read.partial || found.Cut,
-		Lines: make([]LogSearchLine, 0, len(found.Hits))}
+		Histogram: matchHistogramOf(spec, found.Counts),
+		Lines:     make([]LogSearchLine, 0, len(found.Hits))}
 	for _, h := range found.Hits {
 		f, ok := jobs[h.Lease]
 		if !ok {
@@ -421,4 +463,13 @@ func (a *API) leaseText(ctx context.Context, g *webauth.Grant, lease string, lin
 	}
 
 	return true
+}
+
+// matchHistogramOf is a reader's counts as the answer's histogram: as many stretches as the window holds,
+// whatever the reader gave, a stretch it did not count being none.
+func matchHistogramOf(spec LogSearchSpec, counts []int) LogHistogram {
+	out := LogHistogram{BucketMillis: spec.Bucket.Milliseconds(), Counts: make([]int, spec.Buckets())}
+	copy(out.Counts, counts)
+
+	return out
 }
