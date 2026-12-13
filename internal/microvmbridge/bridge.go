@@ -57,13 +57,21 @@ const (
 	// grant on it once (microvmegress.Grant), and the agent answers one line, "ok" once the
 	// forwarder is started, "refused" otherwise.
 	StreamEgress Stream = "egress"
+	// StreamLog is the agent's own too: it answers the last of its and its engine's output and
+	// closes, since a MicroVM's run writes nothing a node can read otherwise. What it carries is
+	// the guest's word, which the node never logs or quotes, only hands a reader that asked.
+	StreamLog Stream = "log"
 )
+
+// MaxLog bounds what a log stream carries: the agent keeps at most this much, and the node reads
+// no more.
+const MaxLog = 1 << 20
 
 // Carries says class carries stream: each connection a closed set of its own.
 func (c Class) Carries(s Stream) bool {
 	switch c {
 	case Interactive:
-		return s == StreamControl || s == StreamCDP || s == StreamEgress
+		return s == StreamControl || s == StreamCDP || s == StreamEgress || s == StreamLog
 	case Bulk:
 		return s == StreamView || s == StreamInput
 	default:

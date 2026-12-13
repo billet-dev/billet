@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/guestcgroup"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
+	"github.com/billet-dev/billet/internal/microvmbridge"
 )
 
 // defaultMicroVMLayout is where a MicroVM's session lives.
@@ -59,6 +61,41 @@ const (
 	agentLaunchesFloor = 256 << 20
 )
 
+// agentLogTail bounds the agent's and its engine's output a session's log stream answers.
+const agentLogTail = microvmbridge.MaxLog
+
+// agentOutput is where the agent and what it starts write: its own log, the engine's and the
+// forwarder's standard streams, each written to stderr and kept in a tail the node reads on the
+// session's log stream (microvmbridge.StreamLog), since a MicroVM's run writes nothing a node
+// can read otherwise.
+type agentOutput struct {
+	logs *logTail
+	log  *slog.Logger
+	// engine is the pipe's write end the engine and the forwarder are handed: a file, so a wait for
+	// either never waits on what its children hold of it.
+	engine *os.File
+}
+
+// newAgentOutput makes the agent's output, its pipe drained for the agent's life, its copy never
+// stopped by a stderr that cannot be written.
+func newAgentOutput(stderr io.Writer) (agentOutput, error) {
+	logs := newLogTail(agentLogTail)
+	both := logs.Beside(stderr)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		return agentOutput{}, fmt.Errorf("billet guest microvm agent: the engine's output: %w", err)
+	}
+
+	go func() {
+		defer func() { _ = r.Close() }()
+
+		_, _ = io.Copy(both, r) //nolint:errcheck // its writer never fails, and the pipe ends with the agent
+	}()
+
+	return agentOutput{logs: logs, log: slog.New(slog.NewTextHandler(both, nil)), engine: w}, nil
+}
+
 // agentMicroVM is `billet guest microvm agent`: billet's agent in a Lambda MicroVM's guest, its
 // image's entrypoint, PID 1 (ADR-057). It holds its descriptors' limit for every process it
 // starts, serves the lifecycle hooks on hooksAddr (guestmicrovm.Agent), and the bridge on
@@ -79,26 +116,26 @@ func agentMicroVM(ctx context.Context, env cli.Env, hooksAddr, bridgeAddr, dir s
 		return err
 	}
 
-	log := slog.New(slog.NewTextHandler(env.Stderr, nil))
+	out, err := newAgentOutput(env.Stderr)
+	if err != nil {
+		return err
+	}
+
+	log := out.log
 
 	bridge, err := (&net.ListenConfig{}).Listen(ctx, "tcp", bridgeAddr)
 	if err != nil {
 		return fmt.Errorf("billet guest microvm agent: listen for the bridge: %w", err)
 	}
 
-	engineLog, ok := env.Stderr.(*os.File)
-	if !ok {
-		_ = bridge.Close()
-
-		return errors.New("billet guest microvm agent: its standard error is no file to hand the engine")
-	}
-
-	session, err := newMicroVMSession(defaultMicroVMLayout, "/proc/self/exe", limits, bridge, engineLog, log)
+	session, err := newMicroVMSession(defaultMicroVMLayout, "/proc/self/exe", limits, bridge, out.engine, log)
 	if err != nil {
 		_ = bridge.Close()
 
 		return err
 	}
+
+	session.logs = out.logs
 
 	agent := guestmicrovm.NewAgent(guestmicrovm.KernelSource(), dir, session, log)
 	srv := agent.Server(hooksAddr)
