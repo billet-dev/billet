@@ -38,6 +38,11 @@ permissions:
 # a module missing from go.sum (`go install tool@version`) needs.
 env:
   GOPROXY: https://proxy.golang.org|https://proxy.golang.org/,direct
+  # EVERY STEP BUILDS AS BILLET SHIPS, WITHOUT CGO, which a hosted runner's gcc would otherwise
+  # turn on: a test binary built with it is not the program billet ships, and
+  # syscall.AllThreadsSyscall refuses under it (internal/guestmicrovm's narrowing). A -race
+  # step alone turns cgo on, on its own command line, because the race detector needs it.
+  CGO_ENABLED: "0"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -360,7 +365,7 @@ jobs:
             printf '%s\n' "$all" | grep -Fx "$p" >/dev/null || { echo "::error::$p is not a package of this module"; exit 1; }
           done
           # shellcheck disable=SC2086 # one package an argument
-          go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json $pkgs \
+          CGO_ENABLED=1 go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json $pkgs \
             | tee test-output.json \
             | jq -R -j 'fromjson? | select(.Output != null) | .Output'
 
@@ -487,7 +492,7 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json ${{ matrix.select }} "$REPLAY_SHARD" ./internal/replay \
+          CGO_ENABLED=1 go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json ${{ matrix.select }} "$REPLAY_SHARD" ./internal/replay \
             | tee test-output.json \
             | jq -R -j 'fromjson? | select(.Output != null) | .Output'
       - name: Require every test the shard names to have run
@@ -667,7 +672,7 @@ jobs:
           got=$(psql "$BILLET_TEST_POSTGRES_DSN" -tAc 'SHOW max_locks_per_transaction')
           [ "$got" = 1024 ] || { echo "max_locks_per_transaction is $got after the restart, want 1024" >&2; exit 1; }
       - name: Test the ledger backend against PostgreSQL
-        run: go test -race -count=1 -timeout 35m -vet=off ./internal/state/
+        run: CGO_ENABLED=1 go test -race -count=1 -timeout 35m -vet=off ./internal/state/
       - name: Test the capacity suite against PostgreSQL
         run: go test -count=1 -timeout 20m ./internal/alloc/
         env:
@@ -678,8 +683,8 @@ jobs:
       # and the fleet that trusted the old controller served by the new one).
       - name: Test the PostgreSQL dump, its restore and the restore rehearsal
         run: |
-          go test -race -count=1 -timeout 20m -vet=off ./internal/deployarchive/ ./internal/pgdump/
-          go test -race -count=1 -timeout 20m -vet=off -run '^TestARestored' ./internal/e2e/
+          CGO_ENABLED=1 go test -race -count=1 -timeout 20m -vet=off ./internal/deployarchive/ ./internal/pgdump/
+          CGO_ENABLED=1 go test -race -count=1 -timeout 20m -vet=off -run '^TestARestored' ./internal/e2e/
       - name: Save the race+cover Go build
         if: >-
           github.event_name == 'push' && steps.race-cache.outputs.cache-hit != 'true' &&
@@ -794,7 +799,7 @@ jobs:
       - name: Test the command suite against PostgreSQL
         run: |
           set -o pipefail
-          go test -race -count=1 -timeout 40m -vet=off -run '${{ matrix.run }}' -skip '^TestRetirement' -json ./cmd/billet/ ./internal/ops/... \
+          CGO_ENABLED=1 go test -race -count=1 -timeout 40m -vet=off -run '${{ matrix.run }}' -skip '^TestRetirement' -json ./cmd/billet/ ./internal/ops/... \
             | tee command-output.json \
             | jq -R -j 'fromjson? | select(.Output != null) | .Output'
       - name: Save the race+cover Go build

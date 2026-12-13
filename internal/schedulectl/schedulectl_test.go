@@ -113,6 +113,21 @@ func (pulls) Find(context.Context, string, int64, string) PullRequest {
 
 func (pulls) Open(context.Context, OpenAsk) Opened { return Opened{} }
 
+func (pulls) StartOf(context.Context, string, int64, string) Start {
+	return Start{Told: true, Commit: fakeStart}
+}
+
+func (pulls) Compare(context.Context, string, int64, string, string) Compared { return ownCommits }
+
+// fakeStart is the commit the fakes' runs start from.
+const fakeStart = "1111111111111111111111111111111111111111"
+
+// ownCommits is GitHub's comparison of a run's own branch: ahead of its start by one commit its
+// guest made under its owner's noreply identity.
+var ownCommits = Compared{Told: true, Status: "ahead", Listed: true,
+	Commits: []CommitBy{{AuthorEmail: "583231+octocat@users.noreply.github.com",
+		CommitterEmail: "583231+octocat@users.noreply.github.com"}}}
+
 // fakeHead is the commit the fakes' branch points at.
 const fakeHead = "0123456789abcdef0123456789abcdef01234567"
 
@@ -1591,6 +1606,12 @@ func (otherPulls) Find(context.Context, string, int64, string) PullRequest {
 }
 
 func (otherPulls) Open(context.Context, OpenAsk) Opened { return Opened{} }
+
+func (otherPulls) StartOf(context.Context, string, int64, string) Start {
+	return Start{Told: true, Commit: fakeStart}
+}
+
+func (otherPulls) Compare(context.Context, string, int64, string, string) Compared { return ownCommits }
 
 // A HARNESS'S PULL REQUEST READER REPLACES THE DEPLOYMENT'S: a controller built with
 // WithPullRequests records the pull request that reader names, never its Deps' own.

@@ -272,7 +272,8 @@ func runLocalUp(ctx context.Context, env cli.Env, o upOptions) error {
 		return fmt.Errorf("the GitHub App was not verified (%s), and `billet local up` will not "+
 			"start a control plane on a credential nothing has proved. `billet check` reports "+
 			"this as advisory because it is a diagnostic; starting a service is not. Re-run when "+
-			"GitHub is reachable, and note that BILLET_MAINTENANCE=1 skips the check entirely",
+			"GitHub is reachable, and note that BILLET_MAINTENANCE=1 skips the check entirely, and with it "+
+			"the failure of a billet unit file any account can write",
 			report.github)
 	}
 

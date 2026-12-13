@@ -570,6 +570,10 @@ type ScheduledStart struct {
 	// CreateRequest's.
 	BaseImage string
 	CreatedBy string
+	// StartCommit is the commit the schedule's ref named on GitHub when the run was proved
+	// (#1425), recorded with its start: what its branch must hold and add to before billet
+	// publishes it.
+	StartCommit string
 	// ScheduleEpoch is the revision of the schedule the proof was made from: an edit since
 	// refuses the start (ErrScheduleChanged), which is proved again from the edit.
 	ScheduleEpoch int64
@@ -664,6 +668,7 @@ func (a *Allocator) StartRun(ctx context.Context, id string, epoch int64, st Sch
 
 		run.State, run.WorkspaceID, run.WorkspaceName, run.Renamed = schedule.RunStarting, ws.ID, ws.Name, renamed
 		run.Conversation, run.LaunchedAt, run.StartBy = ws.Conversation, now, now.Add(schedule.StartWindow)
+		run.StartCommit = st.StartCommit
 
 		// THE COMPUTE IT WAS CREATED ON IS THE RUN'S: one its owner resumed it onto later is theirs.
 		run.ComputeID = ws.CurrentCompute
@@ -1202,7 +1207,7 @@ func setRunTx(ctx context.Context, q state.WriteOps, r *schedule.Run) error {
 		Suspension: string(r.Suspension), AgentRestarts: int64(r.AgentRestarts),
 		AgentOwnerStarts: int64(r.AgentOwnerStarts), AgentOwnerStartRequest: r.AgentOwnerStartRequest,
 		PrBy: string(r.PRBy), Publish: string(r.Publish), PublishDetail: boundDetail(r.PublishDetail),
-		PublishSince: stampOrEmpty(r.PublishSince),
+		PublishSince: stampOrEmpty(r.PublishSince), StartCommit: r.StartCommit,
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write run %s: %w", r.ID, err)
@@ -1419,7 +1424,7 @@ func runFrom(r *ledgerdb.WorkspaceScheduleRun) (schedule.Run, error) {
 		CreatedAt:  p.at("creation", r.CreatedAt), AgentRestarts: int(r.AgentRestarts),
 		AgentOwnerStarts: int(r.AgentOwnerStarts), AgentOwnerStartRequest: r.AgentOwnerStartRequest,
 		PRBy: schedule.PRBy(r.PrBy), Publish: schedule.Publish(r.Publish), PublishDetail: r.PublishDetail,
-		PublishSince: p.at("publish", r.PublishSince),
+		PublishSince: p.at("publish", r.PublishSince), StartCommit: r.StartCommit,
 	}
 
 	return run, p.err
