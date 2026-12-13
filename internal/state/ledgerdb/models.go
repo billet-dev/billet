@@ -698,6 +698,7 @@ type WorkspaceSchedule struct {
 	ChangedByCredential  string
 	PausedByRevocation   string
 	PausedByRevocationAt string
+	MaxSuspended         int64
 }
 
 type WorkspaceScheduleRun struct {
