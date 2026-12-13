@@ -216,7 +216,11 @@ func nodePaths(_ cli.Env, cfg *config.Config, cfgPath string) []unitpath.Need {
 
 	if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
 		needs = append(needs, unitpath.Need{Path: cfg.Node.Firecracker.ChrootBase, Access: unitpath.Write, Create: true, Mode: 0o700,
-			Why: "the jailer's chroot base, where every guest runs"})
+			Why: "the jailer's chroot base, where every guest runs"},
+			// AS A SUSPENSION'S SCRATCH IS OPENED, under the unit's own syscall filters (#2071):
+			// RestrictSUIDSGID= answers openat2 ENOSYS, which the open must get through.
+			unitpath.Need{Path: cfg.Node.Firecracker.ChrootBase, Access: unitpath.NoLinks,
+				Why: "a suspension's scratch, opened beneath the VMM's root following no link"})
 	}
 
 	return unitpath.Unique(needs)

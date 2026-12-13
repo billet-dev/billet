@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // errThreadNotHome is a thread that joined a VMM's mount namespace and could not go back to its
@@ -147,7 +148,9 @@ func unmountInVMM(pid int, is vmmIdentity, target string) error {
 	})
 }
 
-// openBeneathRoot opens path beneath the thread's root, following no link of any kind, with flags.
+// openBeneathRoot opens path beneath the thread's root, following no link of any kind, with flags:
+// by openat2, and by a walk where systemd's sandbox answers openat2 ENOSYS, as billet-node.service's
+// RestrictSUIDSGID= does (regularfile.OpenNoLinks).
 func openBeneathRoot(path string, flags int) (int, error) {
 	root, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -155,15 +158,7 @@ func openBeneathRoot(path string, flags int) (int, error) {
 	}
 	defer unix.Close(root)
 
-	rel := strings.TrimPrefix(filepath.Clean("/"+path), "/")
-	if rel == "" {
-		rel = "."
-	}
-
-	fd, err := unix.Openat2(root, rel, &unix.OpenHow{
-		Flags:   uint64(flags | unix.O_CLOEXEC),
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_BENEATH,
-	})
+	fd, err := regularfile.OpenNoLinks(root, path, flags)
 	if err != nil {
 		return -1, fmt.Errorf("open %s beneath the root, following no link: %w", path, err)
 	}

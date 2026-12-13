@@ -535,6 +535,12 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		}
 	}
 
+	// A SUSPEND ITS NODE DID NOT ANSWER IS ASKED AGAIN AT ITS PACE: one whose undo cannot be proved
+	// answers the same way every time, and was asked every pass for hours (#2071).
+	if pace, ok := c.suspendPaces[ws.ID]; ok && pace.generation == gen.ID && c.now().Before(pace.next) {
+		return nil
+	}
+
 	cmp, err := c.alloc.WorkspaceCompute(ctx, gen.SourceCompute)
 	if err != nil {
 		return err
@@ -691,10 +697,15 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	}
 
 	if !res.OK || res.Workspace.Generation == nil {
-		// COULD-NOT-TELL: the next pass asks again with the same generation, which the
-		// node answers idempotently.
-		return fmt.Errorf("suspend on %s did not answer: %s", cmp.Node, res.Error)
+		// COULD-NOT-TELL: asked again with the same generation, which the node answers
+		// idempotently, at a pace that grows while it goes on not answering.
+		next := c.paceSuspend(ws.ID, gen.ID)
+
+		return fmt.Errorf("suspend on %s did not answer, asked again from %s: %s", cmp.Node,
+			next.UTC().Format(time.RFC3339), res.Error)
 	}
+
+	delete(c.suspendPaces, ws.ID)
 
 	ev := *res.Workspace.Generation
 
@@ -2343,4 +2354,38 @@ func (c *Controller) vmmEnded(ctx context.Context, ws workspace.Workspace, cmp w
 	}
 
 	return c.Stop(ctx, cmp)
+}
+
+// suspendPace is when a suspend its node did not answer is asked again, for its generation, and the
+// wait that pace was set with.
+type suspendPace struct {
+	generation string
+	next       time.Time
+	wait       time.Duration
+}
+
+// The pace of a suspend its node did not answer: from suspendRetryFirst, doubled each time it goes on
+// not answering, to suspendRetryMost.
+const (
+	suspendRetryFirst = 5 * time.Second
+	suspendRetryMost  = 5 * time.Minute
+)
+
+// paceSuspend sets when the suspend of workspace's generation, which its node did not answer, is
+// asked again, and answers it: a wait doubled from the last one of the same generation's, within
+// suspendRetryMost.
+func (c *Controller) paceSuspend(workspace, generation string) time.Time {
+	if c.suspendPaces == nil {
+		c.suspendPaces = map[string]suspendPace{}
+	}
+
+	wait := suspendRetryFirst
+	if prior, ok := c.suspendPaces[workspace]; ok && prior.generation == generation {
+		wait = min(2*prior.wait, suspendRetryMost)
+	}
+
+	next := c.now().Add(wait)
+	c.suspendPaces[workspace] = suspendPace{generation: generation, next: next, wait: wait}
+
+	return next
 }

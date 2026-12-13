@@ -1,0 +1,72 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
+)
+
+// A SUSPEND ITS NODE DOES NOT ANSWER IS ASKED AGAIN AT A PACE THAT GROWS (#2071), never every pass: a
+// suspension whose undo could not be proved answered the same every 5 s for 2.5 hours on the reference
+// deployment. Asked again at 5 s, then 10 s; once its node answers, it is carried out.
+func TestASuspendItsNodeDoesNotAnswerIsAskedAtAPace(t *testing.T) {
+	t.Parallel()
+
+	clock := &tokenClock{t: time.Date(2026, 12, 13, 20, 30, 0, 0, time.UTC)}
+
+	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
+		workspacectl.WithClock(clock.now))
+
+	ws := runningWorkspace(t, ctl, a)
+	sealable(t, a)
+
+	wire.mu.Lock()
+	wire.suspendSilent = true
+	wire.mu.Unlock()
+
+	if err := ctl.Request(t.Context(), ws.ID, workspace.RequestSuspend, "test"); err != nil {
+		t.Fatalf("request a suspend: %v", err)
+	}
+
+	asked := func() int { return wire.count(nodeapi.CommandWorkspaceSuspend) }
+
+	passes(t, ctl, 1)
+
+	if n := asked(); n != 1 {
+		t.Fatalf("the suspend was asked %d times in its first pass, want once", n)
+	}
+
+	for _, step := range []struct {
+		advance time.Duration
+		passes  int
+		want    int
+	}{
+		{0, 3, 1},                           // within its first 5 s: not asked again.
+		{5 * time.Second, 1, 2},             // at 5 s: asked again, and its wait doubles.
+		{5 * time.Second, 2, 2},             // 5 s later, inside the 10 s: not asked.
+		{5*time.Second + time.Second, 1, 3}, // past the 10 s: asked again.
+	} {
+		clock.advance(step.advance)
+		passes(t, ctl, step.passes)
+
+		if n := asked(); n != step.want {
+			t.Fatalf("after %s more, the suspend was asked %d times, want %d", step.advance, n, step.want)
+		}
+	}
+
+	// ITS NODE ANSWERS: the next ask at its pace carries it out.
+	wire.mu.Lock()
+	wire.suspendSilent = false
+	wire.mu.Unlock()
+
+	clock.advance(25 * time.Second)
+
+	if got := settleTo(t, ctl, ws.ID, a, workspace.StateSuspended); got.State != workspace.StateSuspended {
+		t.Fatalf("the workspace is %s once its node answered, want suspended", got.State)
+	}
+}

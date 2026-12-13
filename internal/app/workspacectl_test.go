@@ -56,8 +56,10 @@ type scriptedWire struct {
 	// launchStopped answers every launch as one that left no VMM and a checkout that
 	// may hold a guest's writes.
 	launchStopped bool
-	// badSuspend answers every suspend stopped, with evidence naming another generation.
-	badSuspend bool
+	// badSuspend answers every suspend stopped, with evidence naming another generation, and
+	// suspendSilent answers every suspend not done, as a node whose undo could not be proved does.
+	badSuspend    bool
+	suspendSilent bool
 	// echoKey answers every suspend stopped, its evidence's record the key it was sent.
 	echoKey bool
 	// shareFails and fetchFails answer every share and every fetch with a failure.
@@ -304,6 +306,10 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 
 	if (w.shareFails && kind == nodeapi.CommandGoldenShare) || (w.fetchFails && kind == nodeapi.CommandGoldenFetch) {
 		return nodeapi.CommandResult{Error: "the store refused"}, incarnation, nil
+	}
+
+	if w.suspendSilent && kind == nodeapi.CommandWorkspaceSuspend {
+		return nodeapi.CommandResult{Error: "its undo could not be proved"}, incarnation, nil
 	}
 
 	if w.badSuspend && kind == nodeapi.CommandWorkspaceSuspend {

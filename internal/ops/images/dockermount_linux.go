@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // reclaimRecordedMount takes down the mount at mnt that a pull recorded, once it is
@@ -18,10 +20,7 @@ import (
 // mount it reaches is judged by its id, and it is detached through that same
 // descriptor, so a path changed after the judgement detaches nothing else.
 func reclaimRecordedMount(mnt string) error {
-	fd, err := unix.Openat2(unix.AT_FDCWD, mnt, &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
-	})
+	fd, err := openNoLinks(mnt)
 	if errors.Is(err, unix.ENOENT) {
 		return nil
 	}
@@ -94,4 +93,17 @@ var mountOrigin = func() (string, string, error) {
 	}
 
 	return strings.TrimSpace(string(boot)), namespace, nil
+}
+
+// openNoLinks opens the directory at the absolute path mnt following no link, by openat2 or, where
+// the refresh unit's RestrictSUIDSGID= answers that ENOSYS, by a walk (regularfile.OpenNoLinks).
+func openNoLinks(mnt string) (int, error) {
+	root, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+
+	defer func() { _ = unix.Close(root) }()
+
+	return regularfile.OpenNoLinks(root, mnt, unix.O_PATH|unix.O_DIRECTORY)
 }
