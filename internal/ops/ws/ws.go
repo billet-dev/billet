@@ -656,6 +656,17 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Setup != nil {
 		fmt.Fprintf(out, "  setup:       %s\n", describeSetup(*ws.Setup))
 	}
+	// WHAT BECAME OF ITS APPLICATION'S STACK (#518), the guest's word.
+	if ws.Stack != nil {
+		for i, line := range describeStack(*ws.Stack) {
+			label := "  stack:       "
+			if i > 0 {
+				label = "               "
+			}
+
+			fmt.Fprintln(out, label+line)
+		}
+	}
 	if n := ws.NewerGolden; n != nil {
 		fmt.Fprintf(out, "  newer golden: %s\n", describeNewerGolden(ws.Repository, *n))
 	}

@@ -1,22 +1,19 @@
 package guestgolden
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/gueststack"
 )
 
 // SpecPath is where an application's build records the declaration its golden was built
@@ -25,54 +22,29 @@ import (
 const SpecPath = "/var/lib/billet/golden-application.json"
 
 // StatusPath is where a workspace's start writes what became of its stack: the guest's own
-// word, which shows and decides nothing.
-const StatusPath = "/run/billet/stack.json"
+// word, which shows and decides nothing (gueststack's, which its node relays).
+const StatusPath = gueststack.StatusPath
 
 // The states a workspace's stack is said to be in, and a service in it.
 const (
-	StackHealthy   = "healthy"
-	StackUnhealthy = "unhealthy"
-	StackFailed    = "failed"
-	StackTimedOut  = "timed_out"
-	StackStarting  = "starting"
+	StackHealthy   = gueststack.StateHealthy
+	StackUnhealthy = gueststack.StateUnhealthy
+	StackFailed    = gueststack.StateFailed
+	StackTimedOut  = gueststack.StateTimedOut
+	StackStarting  = gueststack.StateStarting
 )
 
-// StackStatus is what became of a workspace's stack: its state, each declared service's,
-// and every container of the project no service declares.
-type StackStatus struct {
-	State      string            `json:"state"`
-	Services   map[string]string `json:"services,omitempty"`
-	Undeclared []string          `json:"undeclared,omitempty"`
-	// Seconds is how long the start took, from its beginning to what it says, and Began when it
-	// began (RFC 3339, the guest's clock), so a starting record a start that died left is told from
-	// one under way.
-	Seconds float64 `json:"seconds"`
-	Began   string  `json:"began,omitempty"`
-	// Start is what became of start.argv's unit, for a stack that did not come up healthy: the
-	// guest's word.
-	Start *StartOutcome `json:"start,omitempty"`
-}
+// StackStatus is what became of a workspace's stack, as gueststack records it (#518).
+type StackStatus = gueststack.Record
 
-// StartOutcome is what became of start.argv's unit (#518): systemd's result for it and how its
-// main process ended, empty where it could not be told, whether the start stopped it at its
-// bound, and the last lines it wrote, as its journal holds them, bounded.
-type StartOutcome struct {
-	Result  string `json:"result,omitempty"`
-	Exit    string `json:"exit,omitempty"`
-	Stopped bool   `json:"stopped,omitempty"`
-	// StopUnproved is a stop the start asked of a unit that could not then be proved stopped.
-	StopUnproved bool `json:"stop_unproved,omitempty"`
-	// Running is a unit the start left running at its bound: one that made a checkout service,
-	// which may be the workspace's application.
-	Running bool     `json:"running,omitempty"`
-	Output  []string `json:"output,omitempty"`
-}
+// StartOutcome is what became of start.argv's unit, as gueststack records it (#518).
+type StartOutcome = gueststack.StartOutcome
 
-// The bounds of a start's output in its record: the lines, each line's bytes, and all of them.
+// The bounds of a start's output in its record, gueststack's.
 const (
-	maxStartLines    = 20
-	maxStartLineSize = 512
-	maxStartOutput   = 4096
+	maxStartLines    = gueststack.MaxStartLines
+	maxStartLineSize = gueststack.MaxStartLineSize
+	maxStartOutput   = gueststack.MaxStartOutput
 )
 
 // StartUnit is start.argv's unit as a workspace's start runs it (#518).
@@ -144,9 +116,12 @@ func Start(ctx context.Context, spec goldenspec.Spec, checkout string, s StartSt
 	status := s.start(ctx, spec, checkout)
 	status.Seconds = s.clock().Sub(began).Seconds()
 	status.Began = stamp
+	status = status.Fit()
 
-	if s.Write != nil {
-		_ = s.Write(status) //nolint:errcheck // nothing reads what could not be written, and nothing waits on it
+	// A RECORD ITS WRITER STILL REFUSED leaves starting standing for good: its state alone is
+	// written in its place.
+	if s.Write != nil && s.Write(status) != nil {
+		_ = s.Write(StackStatus{State: status.State, Seconds: status.Seconds, Began: stamp}) //nolint:errcheck // nothing reads what could not be written, and nothing waits on it
 	}
 
 	return status
@@ -396,45 +371,8 @@ func (w *unitWatch) release(ctx context.Context) {
 	w.unit.Release(after)
 }
 
-// BoundOutput is lines as a start's record keeps them: the last maxStartLines, each valid UTF-8
-// with no control character but a tab, each at most maxStartLineSize bytes, and the last of them
-// within maxStartOutput bytes together.
-func BoundOutput(lines []string) []string {
-	if len(lines) > maxStartLines {
-		lines = lines[len(lines)-maxStartLines:]
-	}
-
-	out := make([]string, 0, len(lines))
-	total := 0
-
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.Map(func(r rune) rune {
-			// A TAB, AND NOTHING ELSE THAT IS NO PRINTED CHARACTER: a control, a format or bidi mark
-			// that would reorder what is shown after it, a line or paragraph separator.
-			if r == '\t' || (r >= 0x20 && r != 0x7f && (r < 0x80 || r >= 0xa0) && !unicode.Is(unicode.Cf, r) &&
-				r != '\u2028' && r != '\u2029') {
-				return r
-			}
-
-			return '\uFFFD'
-		}, strings.ToValidUTF8(lines[i], "\uFFFD"))
-
-		if len(line) > maxStartLineSize {
-			line = strings.ToValidUTF8(line[:maxStartLineSize], "")
-		}
-
-		if total+len(line) > maxStartOutput {
-			break
-		}
-
-		total += len(line)
-		out = append(out, line)
-	}
-
-	slices.Reverse(out)
-
-	return out
-}
+// BoundOutput is lines as a start's record keeps them (gueststack.BoundOutput).
+func BoundOutput(lines []string) []string { return gueststack.BoundOutput(lines) }
 
 // startCommands starts a stackless declaration's start.argv, within start.timeout: healthy
 // once it started, or none to start; failed or timed out when it could not be.
@@ -511,6 +449,9 @@ func (s StartSteps) statusOf(ctx context.Context, spec goldenspec.Spec, containe
 	slices.Sort(status.Undeclared)
 	status.Undeclared = slices.Compact(status.Undeclared)
 
+	// WITHIN THE RECORD'S BOUND AND GRAMMAR (Record.Fit, at its write), the first by name: a
+	// project holding more says it holds them.
+
 	return status
 }
 
@@ -564,22 +505,9 @@ func ReadSpec(path string) (goldenspec.Spec, error) {
 	return goldenspec.Decode(raw)
 }
 
-// WriteStatus writes a workspace's stack's status at path, whole, readable by the
-// workspace's account: the guest's word, for it and its tools.
-func WriteStatus(path string, status StackStatus) error {
-	// NOTHING HTML-ESCAPED: a line of output holding <, > or & would otherwise grow six-fold past the
-	// bound it was kept to.
-	var raw bytes.Buffer
-
-	enc := json.NewEncoder(&raw)
-	enc.SetEscapeHTML(false)
-
-	if err := enc.Encode(status); err != nil {
-		return err
-	}
-
-	return install(path, 0o755, 0o644, raw.Bytes())
-}
+// WriteStatus writes a workspace's stack's status at path, whole, readable by the workspace's
+// account: the guest's word, for it and its tools (gueststack.WriteStatus).
+func WriteStatus(path string, status StackStatus) error { return gueststack.WriteStatus(path, status) }
 
 // install writes raw at path with mode, its directory made with dirMode, whole or not at all.
 func install(path string, dirMode, mode os.FileMode, raw []byte) error {

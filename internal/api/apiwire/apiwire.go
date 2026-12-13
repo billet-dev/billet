@@ -170,6 +170,9 @@ type WorkspaceResponse struct {
 	// beside no golden_base, the golden it started from could not be read, so whether it is
 	// the base's is not told, and this says what its guest says of it.
 	Setup *SetupState `json:"setup,omitempty"`
+	// Stack is what became of its application's stack, AS ITS GUEST REPORTS IT (#518), read
+	// when one workspace from an application's golden is shown and it runs; absent otherwise.
+	Stack *StackState `json:"stack,omitempty"`
 	// NewerGolden is its repository's newest golden when it is not the one this workspace was
 	// restored from (#1588): a new workspace starts from it, and this one keeps what it was
 	// restored from. Read when one workspace is shown; absent from a list, and when its golden
@@ -222,6 +225,46 @@ type SetupState struct {
 	Step       string  `json:"step,omitempty"`
 	Commit     string  `json:"commit,omitempty"`
 	Seconds    float64 `json:"seconds,omitempty"`
+}
+
+// The words a stack's state is read in (#518), beside the agent's: Read is StackRead or
+// StackUnknown, Why one of the agent's AgentWhy words, ReportedBy AgentReportedByGuest.
+const (
+	StackRead    = "read"
+	StackUnknown = "unknown"
+)
+
+// StackState is what became of a workspace's application's stack, as its guest reports it
+// (#518): State is not_started (its start has not begun, or its image records no stack),
+// starting, healthy, unhealthy, failed or timed_out; Services each declared service's state
+// (healthy, unhealthy or starting); Undeclared the services of the project's containers no
+// service declares; Seconds how long its start took and Began when it began, by the guest's
+// clock. For a stack that did not come up healthy, Start is what became of the declaration's
+// start command. A stack that failed leaves the workspace running. Only a read the guest
+// answered says any of them.
+type StackState struct {
+	Read       string            `json:"read"`
+	Why        string            `json:"why,omitempty"`
+	ReportedBy string            `json:"reported_by"`
+	State      string            `json:"state,omitempty"`
+	Services   map[string]string `json:"services,omitempty"`
+	Undeclared []string          `json:"undeclared,omitempty"`
+	Seconds    float64           `json:"seconds,omitempty"`
+	Began      string            `json:"began,omitempty"`
+	Start      *StackStart       `json:"start,omitempty"`
+}
+
+// StackStart is what became of a stack's start command (#518): systemd's result and how its
+// main process ended, where its guest still could say; whether its start stopped it at its bound,
+// could not prove it stopped, or left it running; and the last lines it wrote (at most 20, 4 KiB),
+// the guest's word, which may say anything its command printed.
+type StackStart struct {
+	Result       string   `json:"result,omitempty"`
+	Exit         string   `json:"exit,omitempty"`
+	Stopped      bool     `json:"stopped,omitempty"`
+	StopUnproved bool     `json:"stop_unproved,omitempty"`
+	Running      bool     `json:"running,omitempty"`
+	Output       []string `json:"output,omitempty"`
 }
 
 // The words an agent's state is read in (#1324): closed sets, so nothing a guest wrote

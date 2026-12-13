@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 121
+	Version = 122
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1558,6 +1558,16 @@ const (
 	// it; an older node decodes a start leniently and would record nothing in silence.
 	// MinVersion does not move.
 	VersionBrowserRecordHosts = 121
+
+	// VersionWorkspaceStack is the version from which a node opens a relay stream to what a
+	// workspace's guest says became of its application's stack (StreamWorkspaceStack, #518):
+	// the guest's agent-state service's `stack` request, answered with gueststack's record.
+	//
+	// REPORTED BELOW IT, never refused: the plane opens the stream only on a process at it, a
+	// node below it refusing the kind as unknown, which the plane reads as could-not-tell
+	// (node_too_old), never as a stack that did not start. Nothing else changes. MinVersion does
+	// not move.
+	VersionWorkspaceStack = 122
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

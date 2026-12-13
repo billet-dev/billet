@@ -28,6 +28,8 @@ type agentGuestProvider struct {
 
 	err  error
 	line string
+	// request is the request the guest answers line to: the state's when empty.
+	request string
 
 	mu    sync.Mutex
 	dials []string
@@ -51,7 +53,12 @@ func (p *agentGuestProvider) DialGuest(_ context.Context, instance string, port 
 		req, err := bufio.NewReader(far).ReadString('\n')
 		p.asked <- req
 
-		if err == nil && req == guestagentstate.RequestState+"\n" {
+		want := p.request
+		if want == "" {
+			want = guestagentstate.RequestState
+		}
+
+		if err == nil && req == want+"\n" {
 			// ITS ERROR IS THE PLANE'S CLOSE: what the test asserts is what the plane read.
 			if _, err := io.WriteString(far, p.line); err != nil {
 				return

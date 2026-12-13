@@ -3,6 +3,7 @@ package guestgolden
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/billet-dev/billet/internal/goldenspec"
+	"github.com/billet-dev/billet/internal/gueststack"
 )
 
 // fakeUnit is start.argv's unit as systemd would say it: running until endAt looks have been
@@ -451,5 +453,73 @@ func TestAStartThatMadeItsServicesIsLeftRunningAtItsBound(t *testing.T) {
 
 	if unit.stops != 0 || unit.released != 0 {
 		t.Errorf("the unit was stopped %d times and released %d, want neither", unit.stops, unit.released)
+	}
+}
+
+// WHAT A START WRITES IS WHAT ITS GUEST'S SERVICE READS BACK (#518): a failed start's record, its
+// output among it, written through the real writer, is one gueststack reads whole; a record it
+// refuses would be answered as could-not-tell.
+func TestWhatAStartWritesIsReadBack(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "stack.json")
+
+	d := &startDocker{containers: func() []Container {
+		return []Container{{ID: id(1), Project: "app", Service: "db", State: "running", Health: "healthy"}}
+	}, lookFor: 50}
+	unit := &fakeUnit{endAt: 1, end: UnitEnd{Result: "exit-code", Exit: "status 1"},
+		output: []string{"stack: ERROR: no api/.env", "a\x1b[31m <red> & \"quoted\""}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	d.cancel = cancel
+
+	var written []StackStatus
+
+	steps := argvSteps(d, func() bool { return true }, unit, &written)
+	steps.Write = func(s StackStatus) error { return WriteStatus(path, s) }
+
+	got := Start(ctx, argvSpec(t), theCheckout, steps)
+
+	back, err := gueststack.ReadStatus(path)
+	if err != nil || back.State != StackFailed || back.Start == nil || back.Start.Exit != "status 1" ||
+		!slices.Equal(back.Start.Output, got.Start.Output) || back.Began != got.Began {
+		t.Fatalf("the record read back as %+v (start %+v), %v; want what the start said, %+v", back, back.Start, err, got)
+	}
+}
+
+// A CONTAINER NAMED OUTSIDE A SERVICE'S GRAMMAR NEVER KEEPS A START'S RECORD AT STARTING (#518): a
+// label compose's own names refuse is left out of the record, the rest written and read back.
+func TestAStrayContainersNameIsLeftOutOfTheRecord(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "stack.json")
+
+	d := &startDocker{containers: func() []Container {
+		return []Container{{ID: id(1), Project: "app", Service: "db", State: "running", Health: "healthy"},
+			{ID: id(2), Project: "app", Service: "", State: "running"},
+			{ID: id(3), Project: "app", Service: "_x", State: "running"},
+			{ID: id(4), Project: "app", Service: "stray", State: "running"}}
+	}, lookFor: 50}
+	unit := &fakeUnit{endAt: 1, end: UnitEnd{Result: "exit-code", Exit: "status "}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	d.cancel = cancel
+
+	var written []StackStatus
+
+	steps := argvSteps(d, func() bool { return true }, unit, &written)
+	steps.Write = func(s StackStatus) error { return WriteStatus(path, s) }
+
+	got := Start(ctx, argvSpec(t), theCheckout, steps)
+
+	back, err := gueststack.ReadStatus(path)
+	if err != nil || back.State == StackStarting || back.State != got.State ||
+		!slices.Equal(back.Undeclared, []string{"stray"}) || back.Start == nil || back.Start.Exit != "" {
+		t.Fatalf("the record read back as %+v (start %+v), %v; want the start's end without what no grammar takes",
+			back, back.Start, err)
 	}
 }

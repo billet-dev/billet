@@ -545,7 +545,9 @@ func (o *WorkspaceOps) response(a *Access, shares []workspace.Share) WorkspaceRe
 // previews' URLs are shown, since a person it is shared with opens its previews (ADR-051),
 // and whether it started from the base golden and what its guest says of its setup (#1588),
 // its repository's, which a grantee may read, labelled the guest's as its agent's state is,
-// and when it was last recovered (#1688), which says why its stack may not be up.
+// and when it was last recovered (#1688), which says why its stack may not be up, and what its
+// guest says became of its application's stack (#518), but never the last lines its start
+// command wrote, which may print what the owner's secrets hold.
 // Not shown: a fork's source, which is another workspace; the conversation and the home,
 // which are the owner's sign-in; who asked a request; what GitHub or the guest refused the
 // owner, a clone's refusal among it, which speaks of the owner's repository token; and why
@@ -559,7 +561,23 @@ func granteeResponse(r *WorkspaceResponse) WorkspaceResponse {
 		IdleWarnedAt: r.IdleWarnedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DestroyedAt: r.DestroyedAt,
 		Role: r.Role, Agent: r.Agent, Previews: r.Previews, GoldenBase: r.GoldenBase, Setup: r.Setup,
 		NewerGolden: r.NewerGolden, GoldenRequest: r.GoldenRequest, RecoveredAt: r.RecoveredAt,
-		EgressClosed: r.EgressClosed, EgressClosedSince: r.EgressClosedSince}
+		EgressClosed: r.EgressClosed, EgressClosedSince: r.EgressClosedSince, Stack: granteeStack(r.Stack)}
+}
+
+// granteeStack is a stack's state as a grantee is shown it: its start command's output left out.
+func granteeStack(s *StackState) *StackState {
+	if s == nil {
+		return nil
+	}
+
+	shown := *s
+	if s.Start != nil {
+		start := *s.Start
+		start.Output = nil
+		shown.Start = &start
+	}
+
+	return &shown
 }
 
 func shareResponse(s *workspace.Share) apiwire.WorkspaceShare {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -927,7 +928,7 @@ func TestEveryAnswerFieldIsPlacedForAGrantee(t *testing.T) {
 		"Golden": true, "State": true, "Storage": true, "Request": true, "RequestedAt": true, "Branch": true,
 		"RemovalGuarded": true, "Ref": true, "Clone": true, "CheckoutBranch": true,
 		"IdleWarnedAt": true, "CreatedAt": true, "UpdatedAt": true, "DestroyedAt": true, "Role": true,
-		"Agent": true, "Previews": true, "GoldenBase": true, "Setup": true,
+		"Agent": true, "Previews": true, "GoldenBase": true, "Setup": true, "Stack": true,
 		"NewerGolden": true, "GoldenRequest": true, "RecoveredAt": true, "EgressClosed": true,
 		"EgressClosedSince": true}
 	hidden := map[string]bool{"RequestedBy": true, "ForkedFrom": true, "TokenRefusal": true, "WaitingTask": true,
@@ -1040,5 +1041,69 @@ func TestAWorkspaceItsNodeClosedIsAnsweredSo(t *testing.T) {
 	if code, got, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK || got.EgressClosed != "" ||
 		got.EgressClosedSince != "" {
 		t.Errorf("a workspace on another VMM reads as %d %s", code, body)
+	}
+}
+
+// A GRANTEE IS SHOWN A STACK'S STATE AND NEVER ITS START COMMAND'S OUTPUT (#518): the lines it
+// wrote may print what the owner's secrets hold; the owner's own answer keeps them.
+func TestAGranteeIsShownAStackWithoutItsOutput(t *testing.T) {
+	t.Parallel()
+
+	owner := api.WorkspaceResponse{Stack: &api.StackState{Read: "read", State: "failed",
+		Services: map[string]string{"api": "starting"},
+		Start:    &apiwire.StackStart{Result: "exit-code", Exit: "status 1", Output: []string{"TOKEN=s3cr3t"}}}}
+
+	got := api.GranteeResponse(&owner).Stack
+	if got == nil || got.State != "failed" || got.Services["api"] != "starting" || got.Start == nil ||
+		got.Start.Exit != "status 1" {
+		t.Fatalf("a grantee was shown the stack %+v, want its state", got)
+	}
+
+	if len(got.Start.Output) != 0 {
+		t.Errorf("a grantee was shown its start's output %q", got.Start.Output)
+	}
+
+	if len(owner.Stack.Start.Output) != 1 {
+		t.Errorf("the owner's answer lost its output: %+v", owner.Stack.Start)
+	}
+}
+
+// movingStack is a backend whose guest, asked its stack's state, answers after the workspace
+// moved to another compute when move is set; before it moves, its answer is shown.
+type movingStack struct {
+	*fakeWorkspaces
+
+	move bool
+}
+
+func (m movingStack) StackState(_ context.Context, ws workspace.Workspace) *api.StackState {
+	if m.move {
+		m.mu.Lock()
+		row := m.rows[ws.ID]
+		row.CurrentCompute = "c2"
+		m.rows[ws.ID] = row
+		m.mu.Unlock()
+	}
+
+	return &api.StackState{Read: "read", State: "healthy"}
+}
+
+// A STACK READ IS SHOWN WITH ITS WORKSPACE, LABELLED THE GUEST'S (#518), and one of a compute the
+// workspace no longer runs on is not.
+func TestAShowShowsTheStackOfTheComputeItRunsOn(t *testing.T) {
+	t.Parallel()
+
+	a := workspacesAPI(t, movingStack{fakeWorkspaces: sharedBackend(workspace.RoleViewer)})
+
+	code, got, body := getAs(t, a, hubot(t), wsID(1))
+	if code != http.StatusOK || got.Stack == nil || got.Stack.State != "healthy" ||
+		got.Stack.ReportedBy != apiwire.AgentReportedByGuest {
+		t.Errorf("a show of a workspace whose guest said its stack: %d %s, want its stack, the guest's", code, body)
+	}
+
+	a = workspacesAPI(t, movingStack{fakeWorkspaces: sharedBackend(workspace.RoleViewer), move: true})
+
+	if code, got, body := getAs(t, a, hubot(t), wsID(1)); code != http.StatusOK || got.Stack != nil {
+		t.Errorf("a show whose workspace moved while its guest was asked: %d %s, want no stack", code, body)
 	}
 }

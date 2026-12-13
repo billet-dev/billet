@@ -362,6 +362,7 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 	resp := o.response(&a, shares)
 	agent := o.agentOf(ctx, a.Workspace)
 	fromBase, setup := o.setupOf(ctx, a.Workspace)
+	stack := o.stackOf(ctx, a.Workspace)
 
 	// A TASK AN MCP CLIENT ASKED IS ITS OWNER'S TO SEE (#1623), and only theirs: a viewer or a
 	// collaborator is shown nothing of it.
@@ -388,13 +389,13 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 			// not this answer's.
 			if last.Workspace.State != workspace.StateRunning ||
 				last.Workspace.CurrentCompute != a.Workspace.CurrentCompute {
-				agent, setup = nil, nil
+				agent, setup, stack = nil, nil, nil
 			}
 		}
 	}
 
 	resp.Agent = agent
-	resp.GoldenBase, resp.Setup = fromBase, setup
+	resp.GoldenBase, resp.Setup, resp.Stack = fromBase, setup, stack
 	resp.NewerGolden = o.newerOf(ctx, a.Workspace)
 
 	if fromBase {
@@ -451,6 +452,33 @@ type SetupState = apiwire.SetupState
 // without it says neither.
 type SetupStateReader interface {
 	SetupState(ctx context.Context, ws workspace.Workspace) (fromBase bool, state *SetupState)
+}
+
+// StackState is what became of a workspace's application's stack, as its guest reports it
+// (#518).
+type StackState = apiwire.StackState
+
+// StackStateReader is a backend that reads, for a running workspace from an application's
+// golden, what became of its stack, as its guest reports it (#518): bounded, and never an error,
+// so a guest that is slow or absent is an unknown read and never keeps the workspace from being
+// shown; nil for a workspace with no stack. A backend without it says nothing.
+type StackStateReader interface {
+	StackState(ctx context.Context, ws workspace.Workspace) *StackState
+}
+
+// stackOf is ws's stack's state for its show: the backend's read, labelled the guest's.
+func (o *WorkspaceOps) stackOf(ctx context.Context, ws workspace.Workspace) *StackState {
+	reader, ok := o.ws.(StackStateReader)
+	if !ok {
+		return nil
+	}
+
+	state := reader.StackState(ctx, ws)
+	if state != nil {
+		state.ReportedBy = apiwire.AgentReportedByGuest
+	}
+
+	return state
 }
 
 // NewerGolden is a repository's newest golden, newer than a workspace's (#1588).

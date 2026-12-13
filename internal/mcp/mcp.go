@@ -177,7 +177,10 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"coding agent is doing as its guest reports it (agent: whether its session is up and what its hooks " +
 			"last recorded; unknown, with why, when the guest could not be asked); and, for one restored from the " +
 			"deployment's base golden (golden_base), what became of its repository's setup as its guest reports it " +
-			"(setup: not asked, none declared, running, ran, or failed with its reason and step), and its " +
+			"(setup: not asked, none declared, running, ran, or failed with its reason and step), for one from an " +
+			"application's golden what became of its stack as its guest reports it (stack: not started, starting, " +
+			"healthy, unhealthy, failed or timed out, each declared service's state, and its start command's end and " +
+			"last lines), and its " +
 			"repository's request for a golden of its own (golden_request), or that one may be asked " +
 			"(request_golden); and, when its repository has a golden newer than the one it was restored from, which " +
 			"a new workspace starts from, that golden (newer_golden).",

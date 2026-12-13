@@ -32,6 +32,7 @@ import (
 	"github.com/billet-dev/billet/internal/guestcheckout"
 	"github.com/billet-dev/billet/internal/guestsecrets"
 	"github.com/billet-dev/billet/internal/guestsetup"
+	"github.com/billet-dev/billet/internal/gueststack"
 	"github.com/billet-dev/billet/internal/regularfile"
 )
 
@@ -1881,6 +1882,7 @@ func agentServe(ctx context.Context, env cli.Env, args []string) error {
 	return guestagentstate.ServeWith(ctx, listener, guestagentstate.Readers{
 		State: agentAnswer(c),
 		Setup: setupAnswer(guestsetup.StatusPath),
+		Stack: stackAnswer(gueststack.StatusPath),
 	}, slog.New(slog.NewTextHandler(env.Stderr, nil)))
 }
 
@@ -1892,6 +1894,29 @@ func setupAnswer(path string) func(context.Context) []byte {
 		rec, err := guestsetup.ReadStatus(path)
 		if errors.Is(err, guestsetup.ErrNoRecord) {
 			rec, err = guestsetup.Record{State: guestsetup.StateNotAsked}, nil
+		}
+
+		if err != nil {
+			return nil
+		}
+
+		line, err := rec.Encode()
+		if err != nil {
+			return nil
+		}
+
+		return line
+	}
+}
+
+// stackAnswer answers the stack's request (#518) with the record at path: one the guest never
+// wrote is a stack not started (its start has not begun, or its image records none), and one it
+// cannot read is answered with nothing, which its asker reads as could-not-tell.
+func stackAnswer(path string) func(context.Context) []byte {
+	return func(context.Context) []byte {
+		rec, err := gueststack.ReadStatus(path)
+		if errors.Is(err, gueststack.ErrNoRecord) {
+			rec, err = gueststack.Record{State: gueststack.StateNotStarted}, nil
 		}
 
 		if err != nil {

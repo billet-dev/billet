@@ -43,6 +43,11 @@ const RequestState = "state"
 // could-not-tell.
 const RequestSetup = "setup"
 
+// RequestStack is the request for what became of the workspace's application's stack (#518):
+// answered with the stack's record as gueststack encodes it, the same service's third request,
+// so a guest older than it answers nothing, which its asker reads as could-not-tell.
+const RequestStack = "stack"
+
 // ExchangeBound is how long one exchange may take on either side: a line each way and two
 // small files read.
 const ExchangeBound = 5 * time.Second
@@ -435,14 +440,26 @@ func AskSetup(stream io.Writer) error {
 	return nil
 }
 
+// AskStack writes the stack's request to stream (#518), whose answer the asker reads with
+// gueststack's reader.
+func AskStack(stream io.Writer) error {
+	if _, err := io.WriteString(stream, RequestStack+"\n"); err != nil {
+		return fmt.Errorf("guestagentstate: ask the stack: %w", err)
+	}
+
+	return nil
+}
+
 // deadliner is a stream whose reads and writes can be bounded.
 type deadliner interface{ SetDeadline(t time.Time) error }
 
-// Readers is what the service answers each request with: State its agent's state, and
-// Setup its setup's record as one encoded line (#1588), nil where the guest answers none.
+// Readers is what the service answers each request with: State its agent's state, Setup its
+// setup's record as one encoded line (#1588), and Stack its stack's (#518), nil where the guest
+// answers none.
 type Readers struct {
 	State func(context.Context) Answer
 	Setup func(context.Context) []byte
+	Stack func(context.Context) []byte
 }
 
 // Reply reads one request from stream and answers it with what read says: the service's
@@ -483,6 +500,10 @@ func ReplyWith(ctx context.Context, stream io.ReadWriter, readers Readers) error
 	case string(line) == RequestSetup && readers.Setup != nil:
 		if out = readers.Setup(ctx); len(out) == 0 {
 			return errors.New("guestagentstate: the setup's record could not be answered")
+		}
+	case string(line) == RequestStack && readers.Stack != nil:
+		if out = readers.Stack(ctx); len(out) == 0 {
+			return errors.New("guestagentstate: the stack's record could not be answered")
 		}
 	default:
 		return errors.New("guestagentstate: a request that is not one the service answers")
