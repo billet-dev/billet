@@ -97,6 +97,20 @@ An application's operator may name the only hosts its sessions reach ([#1031](ht
 
 **A worked example.** The reference deployment's case is a person's Amazon order history. Loading Amazon's sign-in and order-history pages up to the sign-in form (measured 2026-12-06 from Chrome's own network log, with no account) named six Amazon hosts, each an exact name and none rotating: `www.amazon.com`, `fls-na.amazon.com`, `unagi.amazon.com`, `unagi-na.amazon.com`, `m.media-amazon.com` and `images-na.ssl-images-amazon.com`. Amazon's home page adds `s.amazon-adsystem.com`, `www.imdb.com` and some forty advertising and cookie-matching hosts, none needed for the page to work, which a list leaves out. What a signed-in visit adds (the password step, a second factor, the order-history page and its images) was not measured, since it needs a real account; [#1587](https://github.com/billet-dev/billet/issues/1587) is the operator's way to record it from a session. The only rotating names seen (`rr2---sn-nx5e6nl7.gvt1.com` and the like) were Chrome's own component updater, which billet's engine turns off.
 
+### Recording the hosts a session loads
+
+A list of allowed hosts names every host a flow loads, which an operator has to know before listing it ([#1587](https://github.com/billet-dev/billet/issues/1587)). To learn them, turn recording on for an application for a while, run the flow once in one of its sessions, and read what it loaded:
+
+```bash
+billet applications record-hosts <application> --for 2h      # sessions started within the next two hours record
+billet applications hosts <application>                       # each recorded session's hosts, newest first
+billet applications record-hosts <application> --off
+```
+
+Only an operator turns it on, for at most 24 hours at a time; no key can. A session started while it is on records, which its application and the person in it can see: the session says `records_hosts: true` through the API and in the viewer SDK's session info. Its browser's engine keeps the host each request of its pages and workers named, and nothing else of it: no path, query, port, fragment, header, cookie or body, and nothing a page wrote. An address, a single label or a name that is not a hostname is counted (`N requests named no hostname`), never kept; at most 256 hosts are kept, and any past them are counted. A host is said answered when any request to it was answered, so one every request to which was refused (by the session's own allowed hosts, the gateway or a site) shows as asked and unanswered. Chrome's own background traffic belongs to no page and is never recorded.
+
+The record is read from the session's browser before its release, so a session whose browser could not be asked says so and records nothing; one whose browser's golden predates recording runs unrecorded and says that too. What is recorded is the guest's word and decides nothing: `hosts` prints each session's hosts with a ready `billet applications allowed-hosts` line, which you edit and run yourself. A record is kept 7 days after its session ends, then removed, since it records what a person browsed. Turning recording on and off is in the application's [audit](#audit).
+
 ### Driving a session over CDP
 
 `cdp_url` is `wss://<edge>/api/v1/browser/sessions/<id>/cdp`. Connect to it as a WebSocket over HTTP/1.1, with the key as `Authorization: Bearer bak_…`, and speak the Chrome DevTools Protocol to the browser:
