@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/goldenspec"
@@ -122,6 +123,15 @@ func startArgv(ctx context.Context, run commandRun, argv []string, checkout, acc
 	}
 
 	if _, err := run(ctx, "/usr/bin/systemd-run", append(append(args, "--", "/usr/bin/env", "--"), argv...)...); err != nil {
+		// A RUN THAT FAILED MAY HAVE MADE ITS UNIT (an exec job that failed after it was loaded),
+		// which a watched one's settings keep: let go, its name being known.
+		if watch {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+
+			_, _ = run(releaseCtx, "/usr/bin/systemctl", "reset-failed", unit) //nolint:errcheck // a unit never made answers an error, and there is none to let go
+		}
+
 		return nil, err
 	}
 
@@ -197,18 +207,24 @@ func (u *startUnit) Output(ctx context.Context) []string {
 		return nil
 	}
 
-	return strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-}
-
-// Stop stops the unit, every process of it, and proves it stopped.
-func (u *startUnit) Stop(ctx context.Context) error {
-	_, _ = u.run(ctx, "/usr/bin/systemctl", "stop", u.name) //nolint:errcheck // an unloaded unit answers an error; its state is read next
-
-	if _, ended, err := u.Ended(ctx); err != nil || !ended {
-		return errors.New("the start's unit could not be proved stopped")
+	text := strings.TrimRight(string(out), "\n")
+	if text == "" {
+		return nil
 	}
 
-	return nil
+	return strings.Split(text, "\n")
+}
+
+// Stop stops the unit, every process of it, and proves it stopped, answering how it ended.
+func (u *startUnit) Stop(ctx context.Context) (guestgolden.UnitEnd, error) {
+	_, _ = u.run(ctx, "/usr/bin/systemctl", "stop", u.name) //nolint:errcheck // an unloaded unit answers an error; its state is read next
+
+	end, ended, err := u.Ended(ctx)
+	if err != nil || !ended {
+		return guestgolden.UnitEnd{}, errors.New("the start's unit could not be proved stopped")
+	}
+
+	return end, nil
 }
 
 // Release lets go of the unit's record, which systemd keeps for a failed unit.

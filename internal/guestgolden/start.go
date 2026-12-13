@@ -1,6 +1,7 @@
 package guestgolden
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/goldenspec"
@@ -41,8 +43,11 @@ type StackStatus struct {
 	State      string            `json:"state"`
 	Services   map[string]string `json:"services,omitempty"`
 	Undeclared []string          `json:"undeclared,omitempty"`
-	// Seconds is how long the start took, from its beginning to what it says.
+	// Seconds is how long the start took, from its beginning to what it says, and Began when it
+	// began (RFC 3339, the guest's clock), so a starting record a start that died left is told from
+	// one under way.
 	Seconds float64 `json:"seconds"`
+	Began   string  `json:"began,omitempty"`
 	// Start is what became of start.argv's unit, for a stack that did not come up healthy: the
 	// guest's word.
 	Start *StartOutcome `json:"start,omitempty"`
@@ -52,10 +57,12 @@ type StackStatus struct {
 // main process ended, empty where it could not be told, whether the start stopped it at its
 // bound, and the last lines it wrote, as its journal holds them, bounded.
 type StartOutcome struct {
-	Result  string   `json:"result,omitempty"`
-	Exit    string   `json:"exit,omitempty"`
-	Stopped bool     `json:"stopped,omitempty"`
-	Output  []string `json:"output,omitempty"`
+	Result  string `json:"result,omitempty"`
+	Exit    string `json:"exit,omitempty"`
+	Stopped bool   `json:"stopped,omitempty"`
+	// StopUnproved is a stop the start asked of a unit that could not then be proved stopped.
+	StopUnproved bool     `json:"stop_unproved,omitempty"`
+	Output       []string `json:"output,omitempty"`
 }
 
 // The bounds of a start's output in its record: the lines, each line's bytes, and all of them.
@@ -72,8 +79,9 @@ type StartUnit interface {
 	Ended(ctx context.Context) (UnitEnd, bool, error)
 	// Output is the last lines the unit wrote, as its journal holds them: the guest's word.
 	Output(ctx context.Context) []string
-	// Stop ends the unit, every process of it, and answers an error unless it is proved stopped.
-	Stop(ctx context.Context) error
+	// Stop ends the unit, every process of it, and answers how it ended, or an error unless it is
+	// proved stopped.
+	Stop(ctx context.Context) (UnitEnd, error)
 	// Release lets go of an ended unit's record, which systemd keeps for a failed one.
 	Release(ctx context.Context)
 }
@@ -123,14 +131,16 @@ type StartSteps struct {
 // not.
 func Start(ctx context.Context, spec goldenspec.Spec, checkout string, s StartSteps) StackStatus {
 	began := s.clock()
+	stamp := began.UTC().Format(time.RFC3339)
 
 	// STARTING IS SAID FIRST, so a reader tells a start under way from one that never began.
 	if s.Write != nil {
-		_ = s.Write(StackStatus{State: StackStarting}) //nolint:errcheck // what could not be written says nothing; the end is written again
+		_ = s.Write(StackStatus{State: StackStarting, Began: stamp}) //nolint:errcheck // what could not be written says nothing; the end is written again
 	}
 
 	status := s.start(ctx, spec, checkout)
 	status.Seconds = s.clock().Sub(began).Seconds()
+	status.Began = stamp
 
 	if s.Write != nil {
 		_ = s.Write(status) //nolint:errcheck // nothing reads what could not be written, and nothing waits on it
@@ -228,7 +238,7 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 				watch.release(ctx)
 
 				return status
-			case watch.ended && !everyCheckoutServiceMade(spec, containers):
+			case watch.ended && checkoutServiceUnmade(spec, containers):
 				// A START THAT ENDED, WHATEVER ITS RESULT, WITH A CHECKOUT SERVICE IT NEVER MADE
 				// will never bring it up: said at once, never waited out to the bound.
 				status.State = StackFailed
@@ -251,18 +261,24 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 	}
 }
 
-// everyCheckoutServiceMade says every checkout service has a container of the project, in any
-// state: one it judges is the health check's to say.
-func everyCheckoutServiceMade(spec goldenspec.Spec, containers []Container) bool {
+// checkoutServiceUnmade says some checkout service the health judge waits for has no container of
+// the project at all, as the judge counts a service's containers (judgeHealth): a service declared
+// with no check is never waited for, so never unmade, and one whatever container it has is the
+// judge's to say.
+func checkoutServiceUnmade(spec goldenspec.Spec, containers []Container) bool {
 	for _, name := range spec.CheckoutServices() {
+		if spec.Services[name].Health.Kind == goldenspec.HealthNone {
+			continue
+		}
+
 		if !slices.ContainsFunc(containers, func(c Container) bool {
-			return c.Project == spec.Compose.Project && c.Service == name && !c.OneOff
+			return c.Project == spec.Compose.Project && c.Service == name
 		}) {
-			return false
+			return true
 		}
 	}
 
-	return true
+	return false
 }
 
 // unitWatch is start.argv's unit as the start watches it: none for a start of compose's.
@@ -310,17 +326,21 @@ func (w *unitWatch) timedOut(ctx context.Context, status StackStatus) StackStatu
 	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBound)
 	defer cancel()
 
-	stopped := false
+	// A UNIT THAT ENDED BY ITSELF SINCE THE LAST LOOK is said as it ended, never as stopped.
+	w.look(after)
+
+	stopped, unproved := false, false
 
 	if !w.ended {
-		stopped = w.unit.Stop(after) == nil
-		w.look(after)
+		if end, err := w.unit.Stop(after); err == nil {
+			w.ended, w.end, stopped = true, end, true
+		} else {
+			unproved = true
+		}
 	}
 
 	status = w.settledOrRunning(after, status)
-	if status.Start != nil {
-		status.Start.Stopped = stopped
-	}
+	status.Start.Stopped, status.Start.StopUnproved = stopped, unproved
 
 	return status
 }
@@ -361,7 +381,10 @@ func BoundOutput(lines []string) []string {
 
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.Map(func(r rune) rune {
-			if r == '\t' || (r >= 0x20 && r != 0x7f && (r < 0x80 || r >= 0xa0)) {
+			// A TAB, AND NOTHING ELSE THAT IS NO PRINTED CHARACTER: a control, a format or bidi mark
+			// that would reorder what is shown after it, a line or paragraph separator.
+			if r == '\t' || (r >= 0x20 && r != 0x7f && (r < 0x80 || r >= 0xa0) && !unicode.Is(unicode.Cf, r) &&
+				r != '\u2028' && r != '\u2029') {
 				return r
 			}
 
@@ -516,12 +539,18 @@ func ReadSpec(path string) (goldenspec.Spec, error) {
 // WriteStatus writes a workspace's stack's status at path, whole, readable by the
 // workspace's account: the guest's word, for it and its tools.
 func WriteStatus(path string, status StackStatus) error {
-	raw, err := json.Marshal(status)
-	if err != nil {
+	// NOTHING HTML-ESCAPED: a line of output holding <, > or & would otherwise grow six-fold past the
+	// bound it was kept to.
+	var raw bytes.Buffer
+
+	enc := json.NewEncoder(&raw)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(status); err != nil {
 		return err
 	}
 
-	return install(path, 0o755, 0o644, append(raw, '\n'))
+	return install(path, 0o755, 0o644, raw.Bytes())
 }
 
 // install writes raw at path with mode, its directory made with dirMode, whole or not at all.

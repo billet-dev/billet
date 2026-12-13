@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/billet-dev/billet/internal/goldenspec"
 )
@@ -25,6 +26,8 @@ type fakeUnit struct {
 	stops      int
 	released   int
 	stopEnd    UnitEnd
+	// stopErr is what a stop answers: a unit that could not be proved stopped.
+	stopErr error
 }
 
 func (u *fakeUnit) Ended(context.Context) (UnitEnd, bool, error) {
@@ -34,9 +37,9 @@ func (u *fakeUnit) Ended(context.Context) (UnitEnd, bool, error) {
 	u.looks++
 
 	switch {
-	case u.unreadable && u.stops == 0:
+	case u.unreadable && (u.stops == 0 || u.stopErr != nil):
 		return UnitEnd{}, false, errors.New("systemd did not answer")
-	case u.stops > 0:
+	case u.stops > 0 && u.stopErr == nil:
 		return u.stopEnd, true, nil
 	case u.endAt > 0 && u.looks >= u.endAt:
 		return u.end, true, nil
@@ -52,13 +55,25 @@ func (u *fakeUnit) Output(context.Context) []string {
 	return slices.Clone(u.output)
 }
 
-func (u *fakeUnit) Stop(context.Context) error {
+func (u *fakeUnit) Stop(context.Context) (UnitEnd, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
 	u.stops++
 
-	return nil
+	if u.stopErr != nil {
+		return UnitEnd{}, u.stopErr
+	}
+
+	return u.stopEnd, nil
+}
+
+// looked is how many times the unit was asked whether it ended.
+func (u *fakeUnit) looked() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	return u.looks
 }
 
 func (u *fakeUnit) Release(context.Context) {
@@ -211,6 +226,127 @@ func TestAStartStillRunningAtItsBoundIsStopped(t *testing.T) {
 			t.Errorf("%s: the unit was stopped %d times and released %d, want each once", name, unit.stops,
 				unit.released)
 		}
+
+		if got.Began == "" || written[0].Began != got.Began {
+			t.Errorf("%s: the records began %q and %q, want the start's beginning on each", name, written[0].Began,
+				got.Began)
+		}
+	}
+}
+
+// A STOP THAT CANNOT BE PROVED IS SAID SO, NEVER AS A STOP OR AS NONE (#518): its unit is not
+// released, since it may still run; and a unit that ended by itself before the bound is said as it
+// ended, never stopped.
+func TestAStopAtTheBoundIsSaidAsItWas(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		unit            *fakeUnit
+		stopped, unprov bool
+		stops, released int
+		result          string
+	}{
+		"unproved": {unit: &fakeUnit{stopErr: errors.New("still active")}, unprov: true, stops: 1},
+		// ITS END FIRST SEEN BY THE LOOK BEFORE THE STOP: the loop's three looks and the fourth, which
+		// the bound cancels, all saw it running.
+		"ended by itself": {unit: &fakeUnit{endAt: 5, end: UnitEnd{Result: "exit-code", Exit: "status 2"}},
+			released: 1, result: "exit-code"},
+	} {
+		var written []StackStatus
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		d := &startDocker{containers: aStartedStack(0), lookFor: 3, cancel: cancel}
+
+		got := Start(ctx, argvSpec(t), theCheckout, argvSteps(d, func() bool { return false }, c.unit, &written))
+
+		cancel()
+
+		if got.State != StackTimedOut || got.Start == nil || got.Start.Stopped != c.stopped ||
+			got.Start.StopUnproved != c.unprov || got.Start.Result != c.result {
+			t.Errorf("%s: the stack is %+v (start %+v)", name, got, got.Start)
+		}
+
+		if c.unit.stops != c.stops || c.unit.released != c.released {
+			t.Errorf("%s: the unit was stopped %d times and released %d, want %d and %d", name, c.unit.stops,
+				c.unit.released, c.stops, c.released)
+		}
+	}
+}
+
+// THE UNIT IS ASKED BEFORE THE STACK IS LOOKED AT (#518): a start that makes its services and then
+// ends is judged on a look made after its end was seen, so it is never taken for one that ended
+// having made nothing.
+func TestTheUnitIsAskedBeforeTheStack(t *testing.T) {
+	t.Parallel()
+
+	var written []StackStatus
+
+	unit := &fakeUnit{endAt: 2, end: UnitEnd{Result: "success", Exit: "status 0"}}
+
+	// ITS SERVICES EXIST ONCE IT HAS ENDED, as a script's `compose up -d` makes them before it exits.
+	d := &startDocker{containers: func() []Container {
+		if unit.looked() < 2 {
+			return []Container{{ID: id(1), Project: "app", Service: "db", State: "running", Health: "healthy"}}
+		}
+
+		return aStartedStack(0)()
+	}}
+
+	if got := Start(t.Context(), argvSpec(t), theCheckout, argvSteps(d, func() bool { return true }, unit, &written)); got.State != StackHealthy {
+		t.Errorf("a start that made its services and ended is %+v (start %+v), want healthy", got, got.Start)
+	}
+}
+
+// A CHECKOUT SERVICE THE HEALTH JUDGE NEVER WAITS FOR IS NEVER UNMADE, AND ONE IT COUNTS IS MADE
+// (#518): a service declared with no check need never have a container, and a one-shot `compose run`
+// made is the service's as the judge counts it; neither fails a stack whose start ended.
+func TestUnmadeIsAsTheHealthJudgeCounts(t *testing.T) {
+	t.Parallel()
+
+	noCheck := argvSpec(t)
+	api := noCheck.Services["api"]
+	api.Health = goldenspec.Health{Kind: goldenspec.HealthNone}
+	noCheck.Services["api"] = api
+
+	ran := argvSpec(t)
+
+	for name, c := range map[string]struct {
+		spec       goldenspec.Spec
+		containers func() []Container
+	}{
+		// MIGRATE STILL RUNNING AT THE FIRST LOOKS, so the stack is not yet healthy when the start's end
+		// is seen, and api, never made, is what the rule judges.
+		"a service with no check, never made": {noCheck, migrateLater()},
+		"a one-shot compose run made": {ran, func() []Container {
+			return []Container{
+				{ID: id(1), Project: "app", Service: "db", State: "running", Health: "healthy"},
+				{ID: id(2), Project: "app", Service: "migrate", State: "exited", OneOff: true},
+				{ID: id(3), Project: "app", Service: "api", State: "running"},
+			}
+		}},
+	} {
+		var (
+			written []StackStatus
+			mu      sync.Mutex
+			asked   int
+		)
+
+		unit := &fakeUnit{endAt: 1, end: UnitEnd{Result: "success", Exit: "status 0"}}
+		d := &startDocker{containers: c.containers}
+
+		healthyLater := func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+
+			asked++
+
+			return asked > 2
+		}
+
+		if got := Start(t.Context(), c.spec, theCheckout, argvSteps(d, healthyLater, unit, &written)); got.State != StackHealthy {
+			t.Errorf("%s: the stack is %+v (start %+v), want healthy", name, got, got.Start)
+		}
 	}
 }
 
@@ -228,15 +364,17 @@ func TestAStartsOutputIsKeptBounded(t *testing.T) {
 		t.Errorf("30 lines kept as %d, from %q to %q; want the last 20", len(got), got[0], got[len(got)-1])
 	}
 
-	got := BoundOutput([]string{"a\x1b[31mred\x00\tend", "bad \xff byte", strings.Repeat("é", 400)})
-	if got[0] != "a�[31mred�\tend" || got[1] != "bad � byte" || len(got[2]) > maxStartLineSize {
+	got := BoundOutput([]string{"a\x1b[31mred\x00\tend\x7f\u0085", "bad \xff byte", "x" + strings.Repeat("é", 400),
+		"right\u202eleft\u2066\u200bsep\u2028"})
+	if got[0] != "a\uFFFD[31mred\uFFFD\tend\uFFFD\uFFFD" || got[1] != "bad \uFFFD byte" ||
+		got[3] != "right\uFFFDleft\uFFFD\uFFFDsep\uFFFD" {
 		t.Errorf("the lines were kept as %q", got)
 	}
 
-	for _, line := range got {
-		if !strings.ContainsRune(line, 'é') && strings.Contains(line, "\xc3") {
-			t.Errorf("a line was cut inside a character: %q", line)
-		}
+	// CUT ON A CHARACTER'S BOUNDARY: one ASCII byte, then two-byte characters, puts the 512th byte
+	// inside one.
+	if !utf8.ValidString(got[2]) || len(got[2]) > maxStartLineSize || len(got[2]) < maxStartLineSize-1 {
+		t.Errorf("a long line was cut to %d bytes, valid %t", len(got[2]), utf8.ValidString(got[2]))
 	}
 
 	big := make([]string, 20)
@@ -254,5 +392,28 @@ func TestAStartsOutputIsKeptBounded(t *testing.T) {
 	if total > maxStartOutput || kept[len(kept)-1] != big[19] || len(kept) == len(big) {
 		t.Errorf("20 lines of 500 bytes kept %d lines, %d bytes, the last %q; want the latest within 4 KiB",
 			len(kept), total, kept[len(kept)-1][:1])
+	}
+}
+
+// migrateLater is db healthy, and migrate running for its first three looks and then exited 0: a
+// stack not yet healthy when its start's end is first seen.
+func migrateLater() func() []Container {
+	var (
+		mu    sync.Mutex
+		looks int
+	)
+
+	return func() []Container {
+		mu.Lock()
+		defer mu.Unlock()
+
+		looks++
+
+		migrate := Container{ID: id(2), Project: "app", Service: "migrate", State: "exited"}
+		if looks <= 3 {
+			migrate.State = "running"
+		}
+
+		return []Container{{ID: id(1), Project: "app", Service: "db", State: "running", Health: "healthy"}, migrate}
 	}
 }

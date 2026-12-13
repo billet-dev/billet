@@ -47,9 +47,39 @@ func TestAStartArgvRunsAsAUnitOfItsOwn(t *testing.T) {
 			t.Errorf("watch %t: the unit is let go as it ends: %t", watch, collected)
 		}
 
-		if watch && !slices.Contains(args, "--property=KillMode=control-group") {
-			t.Errorf("a watched start's stop does not end every process of it: %q", args)
+		if watch && (!slices.Contains(args, "--property=KillMode=control-group") ||
+			!slices.Contains(args, "--property=TimeoutStopSec=10s")) {
+			t.Errorf("a watched start's stop does not end every process of it within its bound: %q", args)
 		}
+
+		// THE UNIT ANSWERED IS THE ONE STARTED.
+		su, ok := unit.(*startUnit)
+		if !ok || !slices.Contains(args, "--unit="+su.name) || !strings.HasPrefix(su.name, "billet-golden-start-") {
+			t.Errorf("watch %t: the start answered unit %+v, not the one it ran in %q", watch, unit, args)
+		}
+	}
+
+	// A RUN THAT FAILED LETS GO OF A WATCHED UNIT IT MAY HAVE MADE.
+	var failed [][]string
+
+	refusing := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		failed = append(failed, append([]string{name}, args...))
+
+		if name == "/usr/bin/systemd-run" {
+			return nil, errors.New("exit status 1")
+		}
+
+		return nil, nil
+	}
+
+	if unit, err := startArgv(t.Context(), refusing, []string{"./scripts/stack", "up"}, "/work/acme/web", "dev", true); err == nil ||
+		unit != nil {
+		t.Errorf("a failed run answered %v, %v", unit, err)
+	}
+
+	if len(failed) != 2 || !slices.Equal(failed[1][:2], []string{"/usr/bin/systemctl", "reset-failed"}) ||
+		!slices.Contains(failed[0], "--unit="+failed[1][2]) {
+		t.Errorf("a failed run asked %q, want its own unit let go", failed)
 	}
 
 	if _, err := startArgv(t.Context(), nil, []string{"-x"}, "/work/acme/web", "runner", true); err == nil {
@@ -123,14 +153,14 @@ func TestAStartsUnitIsStoppedReadAndReleased(t *testing.T) {
 
 	u := &startUnit{run: run, name: "billet-golden-start-x.service"}
 
-	if err := u.Stop(t.Context()); err == nil {
+	if _, err := u.Stop(t.Context()); err == nil {
 		t.Error("a unit still active after its stop was said stopped")
 	}
 
 	state = "LoadState=loaded\nActiveState=failed\nResult=signal\nExecMainCode=2\nExecMainStatus=15\n"
 
-	if err := u.Stop(t.Context()); err != nil {
-		t.Errorf("a unit failed after its stop: %v", err)
+	if end, err := u.Stop(t.Context()); err != nil || end != (guestgolden.UnitEnd{Result: "signal", Exit: "signal 15"}) {
+		t.Errorf("a unit failed after its stop answered %+v, %v", end, err)
 	}
 
 	if got := u.Output(t.Context()); !slices.Equal(got, []string{"stack: starting", "stack: ERROR: no api/.env"}) {
@@ -149,8 +179,23 @@ func TestAStartsUnitIsStoppedReadAndReleased(t *testing.T) {
 	}
 
 	for _, c := range calls {
-		if c[0] == "/usr/bin/journalctl" && !slices.Contains(c, "_SYSTEMD_UNIT=billet-golden-start-x.service") {
-			t.Errorf("the journal was read as %q, want the unit's own", c)
+		if c[0] != "/usr/bin/journalctl" {
+			continue
 		}
+
+		// THE UNIT'S OWN PROCESSES' LINES, never systemd's about it, which --unit would add.
+		if !slices.Contains(c, "_SYSTEMD_UNIT=billet-golden-start-x.service") ||
+			slices.ContainsFunc(c, func(a string) bool { return strings.HasPrefix(a, "--unit") }) {
+			t.Errorf("the journal was read as %q, want the unit's own processes' lines", c)
+		}
+	}
+
+	// A JOURNAL THAT HOLDS NOTHING OF IT IS NO OUTPUT, never one empty line.
+	quiet := &startUnit{name: "billet-golden-start-x.service", run: func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("\n"), nil
+	}}
+
+	if got := quiet.Output(t.Context()); got != nil {
+		t.Errorf("an empty journal read as %q, want nothing", got)
 	}
 }
