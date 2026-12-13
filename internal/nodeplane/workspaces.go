@@ -341,6 +341,13 @@ func (p *Plane) WorkspaceCommand(
 		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserProbe)
 	}
 
+	// A RECORDING START, AND THE READ OF ITS RECORD, ONLY TO A PROCESS THAT RECORDS
+	// (VersionBrowserRecordHosts, #1587): an older one decodes a start leniently and would record
+	// nothing in silence, and refuses the read by its kind.
+	if kind == nodeapi.CommandBrowserHosts || (body.Browser != nil && body.Browser.RecordHosts) {
+		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserRecordHosts)
+	}
+
 	// A CLONE, AND THE QUESTION OF WHAT BECAME OF ONE, ONLY TO A PROCESS THAT KNOWS THEM
 	// (VersionWorkspaceClone, #1150): an older one would start the workspace leniently
 	// without its clone, and answer as if it had been asked for none.
