@@ -205,8 +205,11 @@ func (r *Registry) claim(cred microvmegress.Credential, conn net.Conn, cancel co
 		return Rule{}, nil, err
 	}
 
-	key := Digest(sum)
+	return r.claimDigest(Digest(sum), conn, cancel)
+}
 
+// claimDigest is claim for the session key names.
+func (r *Registry) claimDigest(key Digest, conn net.Conn, cancel context.CancelFunc) (Rule, func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

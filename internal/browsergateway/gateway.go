@@ -93,6 +93,11 @@ func New(cfg Config) (*Gateway, error) {
 // Serve serves l, a TLS listener under the gateway's own key, until ctx ends, which ends every
 // connection it holds too; a connection past the gateway's bound is closed at once.
 func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
+	return g.serve(ctx, l, g.handle)
+}
+
+// serve accepts l's connections until ctx ends, each handled by handle within the gateway's bound.
+func (g *Gateway) serve(ctx context.Context, l net.Listener, handle func(context.Context, net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
 
@@ -132,7 +137,7 @@ func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
 			defer wg.Done()
 			defer func() { <-g.slots }()
 
-			g.handle(ctx, conn)
+			handle(ctx, conn)
 		}()
 	}
 }
@@ -208,6 +213,12 @@ func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 	}
 	defer release()
 
+	g.serveSession(cctx, conn, rule)
+}
+
+// serveSession serves conn's requests under rule, the session it was claimed for, until it ends or
+// cctx does.
+func (g *Gateway) serveSession(cctx context.Context, conn net.Conn, rule Rule) {
 	stop := context.AfterFunc(cctx, func() { _ = conn.Close() })
 	defer stop()
 
