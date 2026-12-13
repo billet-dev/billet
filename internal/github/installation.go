@@ -349,18 +349,18 @@ func verifyAppAt(
 // differ from the workspaces set, in both directions and exactly: a workspaces App
 // holding anything else, `actions` included, holds more than any workspace needs.
 func (i *Installation) WorkspacesPermissionMismatches() []string {
-	return i.exactMismatches(workspacesPermissionSet(), "a workspaces App")
+	return i.exactMismatches(workspacesPermissionSet(), "a workspaces App", true)
 }
 
 // CommentsPermissionMismatches reports every way the installation's permissions differ from the comments
 // set, in both directions and exactly, as WorkspacesPermissionMismatches does for a workspaces App.
 func (i *Installation) CommentsPermissionMismatches() []string {
-	return i.exactMismatches(commentsPermissionSet(), "a comments App")
+	return i.exactMismatches(commentsPermissionSet(), "a comments App", false)
 }
 
 // exactMismatches is every way the installation's permissions differ from want, which an App of its own
-// exact set holds, named by who in its refusals; `members: read` alone is tolerated.
-func (i *Installation) exactMismatches(want map[string]string, who string) []string {
+// exact set holds, named by who in its refusals; `members: read` is tolerated only where members says.
+func (i *Installation) exactMismatches(want map[string]string, who string, members bool) []string {
 	var problems []string
 
 	for name, level := range want {
@@ -378,9 +378,9 @@ func (i *Installation) exactMismatches(want map[string]string, who string) []str
 		if _, expected := want[name]; expected {
 			continue
 		}
-		// `members: read` IS ACCEPTED, NEVER REQUIRED: an organization's members, read, is
-		// what reading who belongs to it asks, and holding it is not a write to anything.
-		if name == membersPermission && got == "read" {
+		// `members: read` IS ACCEPTED OF A WORKSPACES APP, NEVER REQUIRED: an organization's members,
+		// read, is what reading who belongs to it asks. A comments App never reads them.
+		if members && name == membersPermission && got == "read" {
 			continue
 		}
 		problems = append(problems, fmt.Sprintf("%s: granted %s, but %s never needs it", name, got, who))
@@ -409,6 +409,11 @@ func VerifyWorkspacesAppAt(ctx context.Context, client *http.Client, base string
 		return nil, err
 	}
 
+	if inst.Permissions == nil {
+		return nil, fmt.Errorf("%w: GitHub answered the workspaces App's installation without its permissions",
+			ErrAppUnverifiable)
+	}
+
 	if problems := inst.WorkspacesPermissionMismatches(); len(problems) > 0 {
 		return nil, fmt.Errorf("github: the workspaces App's installation holds other permissions than a "+
 			"workspace needs; every mismatch matters — a missing one refuses every workspace token, an "+
@@ -433,6 +438,11 @@ func VerifyCommentsAppAt(ctx context.Context, client *http.Client, base string, 
 	inst, err := installedAt(ctx, client, base, appID, privateKeyPEM, target, installationID)
 	if err != nil {
 		return nil, err
+	}
+
+	if inst.Permissions == nil {
+		return nil, fmt.Errorf("%w: GitHub answered the comments App's installation without its permissions",
+			ErrAppUnverifiable)
 	}
 
 	if problems := inst.CommentsPermissionMismatches(); len(problems) > 0 {

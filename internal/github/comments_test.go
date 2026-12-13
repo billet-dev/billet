@@ -155,6 +155,25 @@ func TestVerifyCommentsAppHoldsTheExactSet(t *testing.T) {
 		}
 	}
 
+	// AN ANSWER WITHOUT PERMISSIONS SAYS NOTHING OF THEM: could-not-tell, never a verdict, for both second
+	// Apps; an empty set is a verdict.
+	for _, body := range []string{`{"id": 42}`, `{"id": 42, "permissions": null}`} {
+		srv, _ := verifyFake(t, http.StatusOK, body)
+		if _, err := VerifyCommentsAppAt(t.Context(), srv.Client(), srv.URL, 7, testAppKey(),
+			OrganizationTarget("acme"), 42); !errors.Is(err, ErrAppUnverifiable) {
+			t.Errorf("comments, %s: %v, want could-not-tell", body, err)
+		}
+		if _, err := VerifyWorkspacesAppAt(t.Context(), srv.Client(), srv.URL, 7, testAppKey(),
+			OrganizationTarget("acme"), 42); !errors.Is(err, ErrAppUnverifiable) {
+			t.Errorf("workspaces, %s: %v, want could-not-tell", body, err)
+		}
+	}
+	empty, _ := verifyFake(t, http.StatusOK, `{"id": 42, "permissions": {}}`)
+	if _, err := VerifyCommentsAppAt(t.Context(), empty.Client(), empty.URL, 7, testAppKey(),
+		OrganizationTarget("acme"), 42); err == nil || errors.Is(err, ErrAppUnverifiable) {
+		t.Errorf("an empty set is not a verdict: %v", err)
+	}
+
 	down, _ := verifyFake(t, http.StatusBadGateway, `{"message": "upstream error"}`)
 	if _, err := VerifyCommentsAppAt(t.Context(), down.Client(), down.URL, 7, testAppKey(),
 		OrganizationTarget("acme"), 42); !errors.Is(err, ErrAppUnverifiable) {
@@ -171,8 +190,14 @@ func TestCommentsMismatchesNameTheCommentsApp(t *testing.T) {
 	if !strings.Contains(got, "contents: granted read, but a comments App never needs it") {
 		t.Errorf("the mismatch does not name the comments App: %q", got)
 	}
-	if extra := (&Installation{Permissions: map[string]string{"metadata": "read", "pull_requests": "write",
-		"members": "read"}}).CommentsPermissionMismatches(); len(extra) != 0 {
-		t.Errorf("members: read is refused: %v", extra)
+	// MEMBERS READ IS A WORKSPACES APP'S TOLERANCE ALONE: a comments App never reads them.
+	members := map[string]string{"metadata": "read", "pull_requests": "write", "members": "read"}
+	if got := (&Installation{Permissions: members}).CommentsPermissionMismatches(); len(got) != 1 ||
+		!strings.Contains(got[0], "members: granted read, but a comments App never needs it") {
+		t.Errorf("members: read on a comments App: %v", got)
+	}
+	ws := map[string]string{"metadata": "read", "contents": "write", "pull_requests": "write", "members": "read"}
+	if got := (&Installation{Permissions: ws}).WorkspacesPermissionMismatches(); len(got) != 0 {
+		t.Errorf("members: read is refused of a workspaces App: %v", got)
 	}
 }

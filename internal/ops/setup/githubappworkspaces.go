@@ -35,8 +35,8 @@ type secondApp struct {
 	keyFile func(target string) string
 	// of is the App the config holds for the target, as a block, and whether it holds one.
 	of func(cfg *config.Config, target string) (SecondAppBlock, bool)
-	// say discloses the App's set before anything is created.
-	say func(w io.Writer, target config.GitHubTarget)
+	// say discloses the App's set before anything is created; an error is a disclosure not made.
+	say func(w io.Writer, target config.GitHubTarget) error
 }
 
 var workspacesApp = secondApp{
@@ -194,14 +194,17 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		}
 	}
 
+	// SAID WHOLE BEFORE ANYTHING IS SPENT: a disclosure that could not be written opens no browser.
+	if err := k.say(env.Stdout, target); err != nil {
+		return fmt.Errorf("could not say what the %s will hold, so it was not created: %w", k.noun, err)
+	}
+
 	keyFile, err := ReserveKeyFile(o.keyPath)
 	if err != nil {
 		return err
 	}
 
 	defer keyFile.Close()
-
-	k.say(env.Stdout, target)
 
 	open := openBrowser
 	if o.noBrowser {
@@ -295,10 +298,12 @@ func commentsKeyFile(target string) string {
 
 // sayCommentsPermissions discloses the comments set, and what holding it reads, before anything is
 // created.
-func sayCommentsPermissions(w io.Writer, target config.GitHubTarget) {
-	sayPermissions(w, target, "comments", github.CommentsPermissions())
+func sayCommentsPermissions(w io.Writer, target config.GitHubTarget) error {
+	if err := sayPermissions(w, target, "comments", github.CommentsPermissions()); err != nil {
+		return err
+	}
 
-	fmt.Fprintf(w, "\nPull requests write lets billet write one comment on a pull request saying how its own\n"+
+	_, err := fmt.Fprintf(w, "\nPull requests write lets billet write one comment on a pull request saying how its own\n"+
 		"jobs ran. GitHub's grant is wider than that: it also reads every pull request on the\n"+
 		"repositories the App is installed on, each changed file's patch included, though billet\n"+
 		"reads none of it. The runner App keeps no write to pull requests.\n"+
@@ -306,10 +311,12 @@ func sayCommentsPermissions(w io.Writer, target config.GitHubTarget) {
 		"so choose them one by one; \"All repositories\" opts in every repository, today's and\n"+
 		"tomorrow's. Nothing is written until server.pull_request_comments.enabled is true.\n"+
 		"GitHub allows one hour to finish; if it lapses, just run this again.\n\n")
+
+	return err
 }
 
 // sayPermissions lists an App's set, for the target, in a stable order.
-func sayPermissions(w io.Writer, target config.GitHubTarget, kind string, perms map[string]string) {
+func sayPermissions(w io.Writer, target config.GitHubTarget, kind string, perms map[string]string) error {
 	names := make([]string, 0, len(perms))
 	for name := range perms {
 		names = append(names, name)
@@ -317,22 +324,29 @@ func sayPermissions(w io.Writer, target config.GitHubTarget, kind string, perms 
 
 	sort.Strings(names)
 
-	fmt.Fprintf(w, "billet requests exactly these permissions for %s's %s App:\n", target.Path(), kind)
-
+	text := fmt.Sprintf("billet requests exactly these permissions for %s's %s App:\n", target.Path(), kind)
 	for _, name := range names {
-		fmt.Fprintf(w, "  %-32s %s\n", name, perms[name])
+		text += fmt.Sprintf("  %-32s %s\n", name, perms[name])
 	}
+
+	_, err := io.WriteString(w, text)
+
+	return err
 }
 
 // sayWorkspacesPermissions discloses the workspaces set before anything is created.
-func sayWorkspacesPermissions(w io.Writer, target config.GitHubTarget) {
-	sayPermissions(w, target, "workspaces", github.WorkspacesPermissions())
+func sayWorkspacesPermissions(w io.Writer, target config.GitHubTarget) error {
+	if err := sayPermissions(w, target, "workspaces", github.WorkspacesPermissions()); err != nil {
+		return err
+	}
 
-	fmt.Fprintf(w, "\nContents write lets a workspace push a branch, and it is the App's alone: the runner App\n"+
+	_, err := fmt.Fprintf(w, "\nContents write lets a workspace push a branch, and it is the App's alone: the runner App\n"+
 		"keeps no Contents permission. billet mints each workspace a token for its one repository,\n"+
 		"for an hour, and only after GitHub says the workspace's owner may write to that repository.\n"+
 		"Install it on the repositories workspaces may be made for, and no others.\n"+
 		"GitHub allows one hour to finish; if it lapses, just run this again.\n\n")
+
+	return err
 }
 
 // writeSecondApp records the block in the config at path, in place, rendered

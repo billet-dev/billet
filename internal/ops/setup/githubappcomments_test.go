@@ -3,11 +3,13 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 )
@@ -162,6 +164,79 @@ func TestACommentsCreateRefusesBeforeTheAppExists(t *testing.T) {
 			}
 			if flow.calls != 0 {
 				t.Errorf("the App was created (%d flows) before the refusal", flow.calls)
+			}
+		})
+	}
+}
+
+// disclosureWriter takes everything but a write carrying refuse, which it fails.
+type disclosureWriter struct {
+	bytes.Buffer
+	refuse string
+}
+
+func (w *disclosureWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.refuse) {
+		return 0, errors.New("the terminal went away")
+	}
+
+	return w.Buffer.Write(p)
+}
+
+// A DISCLOSURE THAT COULD NOT BE WRITTEN OPENS NO BROWSER: the patch read and the opt-in are said whole
+// before anything is spent, or nothing is.
+func TestACommentsDisclosureNotSaidCreatesNoApp(t *testing.T) {
+	path := workspacesFixture(t, "")
+
+	out := &disclosureWriter{refuse: "THE INSTALLATION IS THE OPT-IN"}
+	var sink bytes.Buffer
+	flow := stubSecondOnboard(t, github.RoleComments, "acme", &sink)
+
+	err := GitHubAppCreate(t.Context(), cli.Env{Stdout: out, Stderr: &sink, Getenv: func(string) string { return "" }},
+		[]string{"--no-browser", "--comments", "--config", path})
+	if err == nil || !strings.Contains(err.Error(), "could not say what the comments App will hold") {
+		t.Fatalf("create = %v, want it refused for its disclosure", err)
+	}
+	if flow.calls != 0 {
+		t.Errorf("the App was created (%d flows) without its disclosure", flow.calls)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "comments-app-private-key.pem")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a key file was reserved without the disclosure: %v", err)
+	}
+}
+
+// THE PROBE'S APP IS PAST EVERY APP THE FILE NAMES, a second App's too: with the runner Apps at 1 and 3,
+// one past the runner Apps alone is 4, which here is the other second App, and the create would refuse.
+func TestTheProbeIsPastEverySecondApp(t *testing.T) {
+	for _, tc := range []struct{ held, create string }{
+		{"workspaces_app", "--comments"},
+		{"comments_app", "--workspaces"},
+	} {
+		t.Run(tc.create, func(t *testing.T) {
+			path := workspacesFixture(t, "")
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.Replace(string(body), "  installation_id: 2\n", "  installation_id: 2\n  "+tc.held+
+				":\n    app_id: 4\n    installation_id: 10\n    private_key_path: /etc/billet/held.pem\n", 1)
+			if err := os.WriteFile(path, []byte(edited), 0o640); err != nil {
+				t.Fatal(err)
+			}
+
+			role := github.RoleComments
+			if tc.create == "--workspaces" {
+				role = github.RoleWorkspaces
+			}
+
+			var out bytes.Buffer
+
+			flow := stubSecondOnboard(t, role, "acme", &out)
+			if err := runCreate(t, &out, tc.create, "--config", path); err != nil {
+				t.Fatalf("create beside a held %s at 4: %v\n%s", tc.held, err, out.String())
+			}
+			if flow.calls != 1 {
+				t.Errorf("the flow ran %d times", flow.calls)
 			}
 		})
 	}

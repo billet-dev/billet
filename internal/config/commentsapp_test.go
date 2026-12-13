@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -158,5 +159,25 @@ func TestACommentsAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 		"server:\n", c+"    private_key_path: /etc/billet/c.pem\nserver:\n", 1)
 	if _, err := loadServer(t, broker); err == nil || !strings.Contains(err.Error(), "a broker mints no comments token") {
 		t.Errorf("a comments App beside a broker was not refused by name: %v", err)
+	}
+}
+
+// ONE FILE BY TWO SPELLINGS IS STILL ONE KEY: a runner key written relative and a comments key written
+// absolute.
+func TestACommentsKeyMayNotBeTheRunnerKeyByAnotherPath(t *testing.T) {
+	t.Parallel()
+
+	abs, err := filepath.Abs("app-relative.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := strings.Replace(validConfig, "  private_key_path: /etc/billet/app.pem\n",
+		"  private_key_path: app-relative.pem\n  comments_app:\n    app_id: 999\n    installation_id: 1000\n"+
+			"    private_key_path: "+abs+"\n", 1)
+
+	if _, err := Load(writeConfig(t, body)); err == nil || !strings.Contains(err.Error(), "another path to the same file") ||
+		!strings.Contains(err.Error(), "comments_app") {
+		t.Errorf("a comments key naming the runner key by another path: %v", err)
 	}
 }
