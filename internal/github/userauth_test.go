@@ -524,6 +524,9 @@ func TestARepositoryListedWithoutItsIDsIsCouldNotTell(t *testing.T) {
 		"no owner":          `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5}]}`,
 		"an owner of no id": `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5,"owner":{}}]}`,
 		"a negative owner":  `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5,"owner":{"id":-7}}]}`,
+		// RENAMED WHILE IT WAS LISTED: one repository under two names (#1996).
+		"one id under two names": `{"total_count":2,"repositories":[{"full_name":"acme/a","id":5,"owner":{"id":7}},` +
+			`{"full_name":"acme/b","id":5,"owner":{"id":7}}]}`,
 	} {
 		g := newSignInGitHub(t)
 		g.listJSON = body

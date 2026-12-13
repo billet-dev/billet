@@ -585,7 +585,7 @@ func TestTheSessionRouteNamesWhatGitHubHasNotResolved(t *testing.T) {
 	a := newAPI(t, &fakeJobs{})
 	session := func(scope webauth.Scope) api.SessionResponse {
 		t.Helper()
-		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindOIDC, Issuer: "https://idp.example",
 			Subject: "octocat", SessionID: lease(997)}, scope, now.Add(time.Hour))
 		t.Cleanup(g.End)
 		code, body := get(t, a, g, "/api/v1/session", "/api/v1/session")

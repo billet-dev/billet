@@ -528,11 +528,13 @@ func (u *UserAuth) installationRepositories(ctx context.Context, t UserToken, id
 			if r.ID <= 0 || r.Owner == nil || r.Owner.ID <= 0 {
 				return nil, fmt.Errorf("%w: GitHub listed a repository without its ids", errNoAnswer)
 			}
-			key := strings.ToLower(r.FullName)
-			if seen[key] {
+			// ONE REPOSITORY BY ITS NAME AND BY ITS ID: renamed between two pages, it is listed under both
+			// names, and a scope holding the old one would hold it without GitHub's id (#1996).
+			key, id := strings.ToLower(r.FullName), "id:"+strconv.FormatInt(r.ID, 10)
+			if seen[key] || seen[id] {
 				return nil, fmt.Errorf("%w: GitHub listed one repository twice", errNoAnswer)
 			}
-			seen[key] = true
+			seen[key], seen[id] = true, true
 			repos = append(repos, VisibleRepository{FullName: r.FullName, ID: r.ID, OwnerID: r.Owner.ID})
 		}
 		if done, err := listEnded(len(*got.Repositories), len(repos), total); done {

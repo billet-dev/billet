@@ -31,7 +31,7 @@ export default function Layout() {
     <Shell
       path={path}
       fleet={session.state === "ok" && session.value.fleet}
-      unresolved={session.state === "ok" ? (session.value.scope.unresolved ?? []) : []}
+      unresolved={session.state === "ok" ? session.value.scope.unresolved : []}
     >
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.page } }} />
     </Shell>

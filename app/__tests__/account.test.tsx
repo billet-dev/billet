@@ -44,7 +44,7 @@ describe("the account screen", () => {
   });
 
   it("says a session that sees nothing, never an empty list", async () => {
-    await render(<AccountView session={session({ scope: { owners: null, repositories: null, unresolved: null } })} onSignOut={() => {}} />);
+    await render(<AccountView session={session({ scope: { owners: null, repositories: null, unresolved: [] } })} onSignOut={() => {}} />);
 
     expect(screen.getByText("No repository this control plane serves.")).toBeTruthy();
   });

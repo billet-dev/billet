@@ -167,12 +167,19 @@ export function Shell({
   );
 }
 
-// unresolvedWords says which of the names a person may see GitHub has not resolved to its ids, and
-// what that leaves out (#1996).
-export function unresolvedWords(names: string[]): string {
-  const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+// unresolvedShown is how many names the banner lists before counting the rest, so a grant of many never
+// pushes the screen out of reach.
+const unresolvedShown = 3;
 
-  return `GitHub has not said which ${names.length === 1 ? "account or repository" : "accounts or repositories"} ${listed} ${names.length === 1 ? "is" : "are"} now, so ${names.length === 1 ? "its" : "their"} jobs are left out of every list and figure until it does.`;
+// unresolvedWords says which of the names a person may see GitHub has not resolved to its ids, and
+// that lists and figures may leave out jobs of them until it does (#1996).
+export function unresolvedWords(names: string[]): string {
+  const shown = names.slice(0, unresolvedShown);
+  const more = names.length - shown.length;
+  const parts = more > 0 ? [...shown, `${more} more`] : shown;
+  const listed = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
+  return `GitHub has not resolved ${listed}, so job lists and figures may be incomplete until it does.`;
 }
 
 // Frame is the sidebar beside the screen when wide, a top bar with a menu above it when not.
@@ -226,11 +233,10 @@ export function Frame({
         </View>
       ) : null}
       <View key="main" style={styles.main}>
-        {unresolved.length > 0 ? (
-          <View role="status" style={styles.unresolved}>
-            <Text style={styles.unresolvedText}>{unresolvedWords(unresolved)}</Text>
-          </View>
-        ) : null}
+        {/* A LIVE REGION MOUNTED FROM THE FIRST RENDER, so a screen reader hears the words it is given. */}
+        <View testID="unresolved" role="status" style={unresolved.length > 0 ? styles.unresolved : undefined}>
+          {unresolved.length > 0 ? <Text style={styles.unresolvedText}>{unresolvedWords(unresolved)}</Text> : null}
+        </View>
         {children}
       </View>
     </View>

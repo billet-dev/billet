@@ -693,10 +693,11 @@ type ScopeResponse struct {
 	Owners       []string `json:"owners"`
 	Repositories []string `json:"repositories"`
 	// Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names
-	// whose lookup has not been answered within the time an answer is believed. Their jobs are left
-	// out of every list and figure until GitHub answers, and one job of them answers that it could not
-	// be told. Never null; empty for a sign-in with GitHub, whose every name comes with its id.
-	Unresolved []string `json:"unresolved"`
+	// whose lookup has not been answered within the time an answer is believed. Lists and figures may
+	// leave out jobs of them until GitHub answers (another binding, an owner granted whole, may still
+	// admit some), and one job of them answers that it could not be told. Never null; empty for a
+	// sign-in with GitHub, whose every name comes with its id.
+	Unresolved []string `json:"unresolved" nullable:"false"`
 }
 
 func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {

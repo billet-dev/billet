@@ -304,20 +304,20 @@ describe("the frame", () => {
       </Frame>,
     );
     expect(
-      screen.getByText(
-        "GitHub has not said which accounts or repositories globex and initech/app are now, so their jobs are left out of every list and figure until it does.",
-      ),
+      screen.getByText("GitHub has not resolved globex and initech/app, so job lists and figures may be incomplete until it does."),
     ).toBeTruthy();
+    // THE LIVE REGION IS THERE before and after its words, a status, so a screen reader hears them.
+    expect(screen.getByTestId("unresolved").props.role).toBe("status");
     await rerender(
       <Frame path="/jobs" wide unresolved={[]}>
         <Held />
       </Frame>,
     );
-    expect(screen.queryByText(/GitHub has not said/)).toBeNull();
-    expect(unresolvedWords(["acme"])).toBe(
-      "GitHub has not said which account or repository acme is now, so its jobs are left out of every list and figure until it does.",
-    );
-    expect(unresolvedWords(["a", "b", "c"])).toContain("a, b and c are now");
+    expect(screen.queryByText(/GitHub has not resolved/)).toBeNull();
+    expect(screen.getByTestId("unresolved").props.role).toBe("status");
+    expect(unresolvedWords(["acme"])).toBe("GitHub has not resolved acme, so job lists and figures may be incomplete until it does.");
+    expect(unresolvedWords(["a", "b", "c"])).toContain("resolved a, b and c, so");
+    expect(unresolvedWords(["a", "b", "c", "d", "e"])).toContain("resolved a, b, c and 2 more, so");
   });
 
   it("closes the narrow menu on any move, not only its own links", async () => {
