@@ -264,6 +264,7 @@ On a `firecracker` node it is the store of a Firecracker host on an EC2 instance
 | `guest_os` | `linux` (default), `macos`, `windows`. `windows` runs only on the `ec2` provider, on an AMI `billet ami build --os windows` made, and refuses `arch: arm64`, `cache`, `intercept` and `cache_scope` ([ADR-026](decisions/adr-026-windows-on-ec2.md)); its default `command` is `C:\billet\billet-runner.ps1` |
 | `arch` | `x64` or `arm64` ([ADR-022](decisions/adr-022-every-linux-image-from-githubs-template.md)), or absent to place on a node of any architecture, as a tier always did. Named on every tier or on none, so the first one is a migration of the whole catalogue, and a macOS tier is `arm64`. A tier naming one is placed only on nodes that report it at registration (a node from before the wire that carries it reports none), and an EC2 node buys it only a shape declared with it. A billet from before it refuses a file that carries it, so `billet check` refuses it while any registered host predates it; upgrade every host and controller first |
 | `node`, `site` | pins; a single-backend macOS tier pins a node |
+| `sites` | the declared sites the tier may run at, in the order it fills them ([#1541](https://github.com/billet-dev/billet/issues/1541)): a job is placed on the first listed site with room and only then on the next, `server.placement` deciding among one site's hosts, and a provider's place in `providers` ranking above a site's. Never beside `site`; each site once; refused listed empty, written with no list or with an empty entry, and beside `codebuild`. A site it leaves out is never a fallback. Under `server.admission_order: hold`, the host a waiting job is held for is the one predicted to free soonest at any listed site, as it is across `providers` |
 | `vcpu`, `memory` | the request; or `sizes` with `memory_per_vcpu` to expand a template into several tiers |
 | `minute_weight` | what one minute of this tier counts as in [`billet usage export`](usage-export.md), in minutes of a 2 vCPU Linux runner; a decimal above 0 and at most 1000, with at most three places, refused beside `sizes`. Absent, the vCPU charged over two. It reports and decides nothing |
 | `disk` | usable root capacity on Firecracker and EC2; ignored by Docker |
@@ -320,7 +321,7 @@ Per-host policy, not a roster: `name`, `provider` (decides only whether an unpin
 
 ## `sites`
 
-`name` (matched exactly) and `store` (`ceph` or `ebs-s3`). A node's provider must be one the site's store serves (`ceph`: firecracker; `ebs-s3`: ec2, and firecracker with `node.ebs_s3`); a tier that names a site may not list `codebuild`.
+`name` (matched exactly) and `store` (`ceph` or `ebs-s3`). A node's provider must be one the site's store serves (`ceph`: firecracker; `ebs-s3`: ec2, and firecracker with `node.ebs_s3`); a tier that names a site or lists `sites` may not list `codebuild`.
 
 ## `backup`
 
@@ -341,7 +342,7 @@ The five components' licenses forbid billet redistributing them, so billet's pub
 ## Rules that are not visible in the schema
 
 - Tiers and `nodes` are read at startup and snapshotted; changing them restarts the control plane. Nodes register dynamically.
-- A path, pool, region or endpoint is trimmed; an identity (`sites[].name`, `tiers[].site`, `node.site`, `github.org`, `github.repository`, `targets[].name`, `tiers[].target`, `tiers[].runner_group`) is refused with padding, because a trimmed identity names a different deployment on another machine.
+- A path, pool, region or endpoint is trimmed; an identity (`sites[].name`, `tiers[].site`, `tiers[].sites`, `node.site`, `github.org`, `github.repository`, `targets[].name`, `tiers[].target`, `tiers[].runner_group`) is refused with padding, because a trimmed identity names a different deployment on another machine.
 - `node.ceph` is refused on every backend but firecracker; `node.cache` is refused on docker; `node.ceph` and `node.ebs_s3` are refused on codebuild.
 - The mirror of those — a store with no `node.cache` to serve it — is a `billet check` verdict rather than a load refusal, because `billet decommission` and `billet init iam` both read a store block on a config that has lost its listener. `node.ebs_s3` without a listener FAILS the check; `node.ceph` without one is reported, since `image_pool` still boots every guest and `cache_pool` is a required field.
 - `billet init` writes a whole file and refuses to replace one it cannot prove is its own output (it writes `<path>.new` instead; `--force` overrides); `billet github-app create --config` edits five scalars under `github:` (or, with `--target NAME`, under the named `targets:` entry, created when absent) in place and preserves everything else.
