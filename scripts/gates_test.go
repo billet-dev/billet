@@ -96,7 +96,7 @@ func gateEnv(t *testing.T, bin string, extra ...string) []string {
 
 		switch name {
 		case "NICE", "TEST_PARALLEL", "GOEXPERIMENT", "GOOS", "GOARCH", "CGO_ENABLED", "CI", "CHECK_LOCK", "COVERPROFILE",
-			"BILLET_NICED", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH",
+			"BILLET_NICED", "BILLET_TEST_POSTGRES_DSN", "BILLET_TEST_LEDGER", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH",
 			"GLOBIGNORE", "PWD", "OLDPWD", "VERIFY_BASE":
 			continue
 		case "PATH":
