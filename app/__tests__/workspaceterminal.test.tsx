@@ -41,6 +41,8 @@ function actions(): WorkspaceActions {
     onGiveTask: jest.fn(),
     onConfirmTask: jest.fn(),
     onDiscardTask: jest.fn(),
+    onShare: jest.fn(),
+    onUnshare: jest.fn(),
   };
 }
 
