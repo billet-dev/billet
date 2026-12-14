@@ -104,6 +104,23 @@ No job on these tiers was OOM killed. The most any judged job's VM reported was 
 
 On the reference deployment's tiers the mapping finds an architecture for every one: `ubuntu-2404-x64@verified` names x64 and 24.04, the Linux tart tier is arm64 because tart is, and the macOS tiers are arm64, with their versions read from `macos-tahoe` (26) and `macos-golden-gate` (27). A docker tier on `ghcr.io/actions/actions-runner:latest` names neither, so it is never chosen without `arch` or `--map`.
 
+## Keeping each run's guest memory peak beside its report (#1043)
+
+What a cold `billet jobs rightsize --since 7d` still read after #1016 was every run's guest report. Reading only a report's head did not help the disk: SQLite hands a column back whole, so asking for a report's bytes read every overflow page of it, and the reports were most of the ledger. #1043 keeps what rightsize reads of a report, the sample whose memory in use was the largest fraction of what the VM saw, whether the report was kept whole, and its sample count, in a small row beside it (`job_guest_memory`). The node derives it from the report it encoded, by the readers' own rules (`guestreport.MemoryOf`), and sends it from wire 123. `billet jobs guest-memory backfill` derives it for reports kept before. The detail page does not join a report whose peak is kept at all, since in `job_guest_reports` the counts and flags come after `data`, so even selecting them walked the blob's overflow pages.
+
+Measured on 2026-12-14 on the shared test host, under its heavy lock, on two pinned CPUs, against a synthesised ledger of the reference deployment's shape: no copy of the reference ledger left its host. It held 16,288 jobs started over seven days, the newest 7,980 with a series, 7,780 with a guest report, and 600 job names. The reports were built as the node builds them (merged batches of one-second samples and two-second process rows over 24 names, downsampled to 256 KiB). They held 190 samples at the median and 609 at p90, the reference's distribution cut at 900 by the downsample, and were 56 KB compressed at the median (179 KB at p90, 262 KB at most), larger than the reference's 15 KB. Jobs were written in random order with other rows between them, 848 MB in all against the reference's 988 MB. Each run was a fresh process that opened the ledger, evicted only that file's pages from the page cache (`posix_fadvise(DONTNEED)`), and read; pages read are the process's `read_bytes` over 4 KiB.
+
+| `rightsize --since 7d` | Wall time | Pages read |
+|---|---|---|
+| Before the backfill, cold | 30.3 and 26.3 s | 207,270 and 206,980 (848 MB, the whole file) |
+| Before the backfill, warm | 7.8 s | 0 |
+| After the backfill, cold | 2.7 and 2.6 s | 4,041 (16.6 MB) |
+| After the backfill, warm | 0.9 s | 0 |
+
+The backfill read and kept all 7,780 peaks in 23.4 s cold (204,406 pages, every report once), 256 a read and a short write, and a second run read nothing to keep in 0.1 s (245 pages). Every run measured the same 7,982 runs and read the VM's figure for the same 7,730, before and after.
+
+**The 30 s cold target #1043 set is not claimed met.** These series were the test fixture's, 84 bytes each, so this ledger's series cost nothing to read, while the reference ledger's series alone took 33 s cold in #1016's measurement. Keeping the series' figures small too is #2104. Once a release carrying this is installed there, one read-only cold timing on the reference controller is recorded here.
+
 ## What is not covered
 
 - Flake rates on the reference deployment start with the release that carries migration 71. Its last week judged none, and only the re-runs written into the copy above were judged.

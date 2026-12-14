@@ -7842,7 +7842,16 @@
                 }
               }
             },
-            "description": ""
+            "description": "",
+            "headers": {
+              "Retry-After": {
+                "description": "How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "501": {
             "content": {
@@ -8898,7 +8907,16 @@
                 }
               }
             },
-            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds",
+            "headers": {
+              "Retry-After": {
+                "description": "How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "429": {
             "content": {
@@ -8908,7 +8926,16 @@
                 }
               }
             },
-            "description": ""
+            "description": "",
+            "headers": {
+              "Retry-After": {
+                "description": "How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "501": {
             "content": {
@@ -12082,7 +12109,16 @@
                 }
               }
             },
-            "description": ""
+            "description": "",
+            "headers": {
+              "Retry-After": {
+                "description": "How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "501": {
             "content": {

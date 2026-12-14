@@ -3,6 +3,7 @@ package browsergateway
 import (
 	"bufio"
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/microvmegress"
 )
 
@@ -66,6 +68,9 @@ type Config struct {
 	// IPv4Only resolves and reaches IPv4 alone: a Firecracker node's sessions have no IPv6, and
 	// none of a node's refusals name it (#1641).
 	IPv4Only bool
+	// ProbeOrigin is the deployment's edge, as an https origin, at which the gateway presents a
+	// session's egress probe (#1565, ProbeEgress), and the only one: empty, it presents none.
+	ProbeOrigin string
 }
 
 // Gateway serves sessions' connections.
@@ -77,11 +82,17 @@ type Gateway struct {
 	// and idle how long a tunnel may carry nothing: what a test replaces.
 	reachable func(netip.Addr) bool
 	public    func(netip.Addr) bool
-	dial      func(ctx context.Context, address string) (net.Conn, error)
-	idle      time.Duration
+	// probeReachable is whether the gateway's own probe may reach an address: what a session may
+	// reach but for cfg.Deny, which names the deployment's own edge (ProbeEgress).
+	probeReachable func(netip.Addr) bool
+	dial           func(ctx context.Context, address string) (net.Conn, error)
+	idle           time.Duration
 	// head is how long a request's head may take, and exchange how long a plain request's body and
 	// its answer may: what a test shortens.
 	head, exchange time.Duration
+	// probeRoots verifies the edge a session's egress probe is presented at (#1565): nil, the
+	// system's roots, which a test replaces.
+	probeRoots *x509.CertPool
 }
 
 // New is a gateway over cfg.
@@ -98,6 +109,16 @@ func New(cfg Config) (*Gateway, error) {
 		a = a.Unmap()
 
 		if !g.public(a) || (cfg.IPv4Only && !a.Is4()) || denied(a, deny) {
+			return false
+		}
+
+		return cfg.Held == nil || !cfg.Held(a)
+	}
+	// THE PROBE'S RULE IS A SESSION'S BUT FOR cfg.Deny, and nothing else of it.
+	g.probeReachable = func(a netip.Addr) bool {
+		a = a.Unmap()
+
+		if !g.public(a) || (cfg.IPv4Only && !a.Is4()) {
 			return false
 		}
 
@@ -331,6 +352,41 @@ func asciiLower(s string) string {
 
 	return string(b)
 }
+
+// ProbeEgress presents a session's egress probe at url from the gateway's own unit (#1565), so the
+// edge records the address a session's traffic leaves from: url exactly cfg.ProbeOrigin and the
+// probe's path, the edge's name resolved by the gateway's resolvers, and dialled as the gateway
+// dials a session's origin. ITS ONE EXCEPTION TO WHAT A SESSION REACHES IS cfg.Deny, which names
+// the deployment's own addresses and so its edge: lifted for whatever the configured name resolves
+// to, whose certificate is verified as that name before the probe is sent. An address that is not
+// public is refused it as a session's is (and, where Held is set, one this host holds; a
+// deployment's gateway leaves that to its unit), and nothing a session asks for is judged by it.
+// egressprobe.ErrRefused for a probe the edge records nothing for.
+func (g *Gateway) ProbeEgress(ctx context.Context, url string, probe *egressprobe.Secret) error {
+	if g.cfg.ProbeOrigin == "" || url != g.cfg.ProbeOrigin+egressprobe.Path {
+		return errProbeURL
+	}
+
+	resolve := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		// FULLY QUALIFIED, as every name the gateway resolves.
+		return g.cfg.Resolver.LookupNetIP(ctx, network, host+".")
+	}
+
+	admit := func(a netip.Addr) error {
+		if !g.probeReachable(a) {
+			return errors.New("browsergateway: the edge's address is not public, or is this host's")
+		}
+
+		return nil
+	}
+
+	dial := func(ctx context.Context, to netip.AddrPort) (net.Conn, error) { return g.dial(ctx, to.String()) }
+
+	return egressprobe.Present(ctx, egressprobe.Probe{URL: url, Secret: probe}, resolve, admit, dial, g.probeRoots)
+}
+
+// errProbeURL is a probe asked at anything but the configured edge's probe route.
+var errProbeURL = errors.New("browsergateway: a probe is presented at its configured edge's probe route alone")
 
 // judge answers the addresses a session may reach t at, in the order to try them: its name held to
 // the rule before anything is resolved, resolved by the gateway, and only the admitted addresses

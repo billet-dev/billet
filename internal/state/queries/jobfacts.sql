@@ -219,6 +219,13 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
 --
 -- has_series and has_guest SAY WHETHER A ROW EXISTS, because every column below
 -- them is empty both for a row that holds nothing and for no row at all.
+--
+-- A GUEST REPORT WHOSE MEMORY PEAK IS KEPT (#1043) IS NOT JOINED AT ALL: has_memory
+-- says the small row is there, and has_guest is then 0, so a cold ledger reads no
+-- page of the report. Its row is not merely left unselected: data comes before
+-- every other column of job_guest_reports but its key, node, times, version,
+-- schema and codec, so reading its counts and flags walks the blob's overflow
+-- pages. The reader takes the peak from the small row.
 SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        CAST(CASE WHEN s.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_series,
        CAST(COALESCE(s.codec, 0) AS BIGINT) AS series_codec,
@@ -235,15 +242,20 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        CAST(COALESCE(g.hello, 0) AS BIGINT) AS guest_hello,
        CAST(COALESCE(g.final_seen, 0) AS BIGINT) AS guest_final_seen,
        CAST(COALESCE(g.node_restarted, 0) AS BIGINT) AS guest_node_restarted,
-       g.first_received_at AS guest_first_received_at, g.last_received_at AS guest_last_received_at
+       g.first_received_at AS guest_first_received_at, g.last_received_at AS guest_last_received_at,
+       CAST(CASE WHEN m.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_memory,
+       CAST(COALESCE(m.kept_whole, 0) AS BIGINT) AS memory_kept_whole,
+       CAST(COALESCE(m.samples, 0) AS BIGINT) AS memory_samples,
+       m.peak_used_bytes AS memory_peak_used_bytes, m.peak_total_bytes AS memory_peak_total_bytes
   FROM job_history h
   LEFT JOIN job_series s ON s.lease_id = h.lease_id
-  LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id
+  LEFT JOIN job_guest_memory m ON m.lease_id = h.lease_id
+  LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id AND m.lease_id IS NULL
  WHERE h.started_at IS NOT NULL
    AND h.started_at >= CAST(@since AS TEXT)
    AND h.started_at <= CAST(@before_at AS TEXT)
    AND (h.started_at < CAST(@before_at AS TEXT) OR h.lease_id < CAST(@before_lease AS TEXT))
-   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL)
+   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL OR m.lease_id IS NOT NULL)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 

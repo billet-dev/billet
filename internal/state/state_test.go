@@ -1157,6 +1157,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 			`DROP TABLE push_notified`,
 			`DROP TABLE push_subscriptions`,
 			`DROP TABLE push_vapid_keys`,
+			`DROP TABLE job_guest_memory`,
 			`DROP TABLE browser_session_egress`,
 			`DROP TABLE pull_request_comment_refusals`,
 			`DROP TABLE pull_request_comments`,

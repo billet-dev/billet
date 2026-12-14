@@ -82,6 +82,9 @@ type Route struct {
 	// Refusals are the error statuses the route answers with besides 401 and
 	// 503, which every route can.
 	Refusals []int
+	// RetryAfter are the refusals whose answer may carry a Retry-After in whole seconds, rounded up: a
+	// rate's quota, or work in flight (#1244).
+	RetryAfter []int
 	// Response is a value of the type a 200 answers with.
 	Response any
 	// Parameters are the query parameters, in order.
@@ -342,7 +345,8 @@ func baseRoutes() []Route {
 				"at most six a minute, a call past them refused and recorded nowhere",
 			Response: RunResponse{}, PathParameter: "id", Status: http.StatusAccepted,
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
-				http.StatusNotImplemented, http.StatusServiceUnavailable}},
+				http.StatusNotImplemented, http.StatusServiceUnavailable},
+			RetryAfter: []int{http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/schedules/{id}/runs", OperationID: "listScheduleRuns",
 			Summary: "One of the caller's schedules' runs, newest first", Response: RunList{}, PathParameter: "id",
 			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented, http.StatusServiceUnavailable}},
@@ -391,7 +395,7 @@ func baseRoutes() []Route {
 			Summary:  "Replace the https origins that may frame the application's sessions' live view",
 			Response: EmbedOriginsResponse{}, Request: EmbedOriginsRequest{},
 			Refusals:       []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented},
-			ApplicationKey: true},
+			ApplicationKey: true, RetryAfter: []int{http.StatusTooManyRequests}},
 	}
 }
 

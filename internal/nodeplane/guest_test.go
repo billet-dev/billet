@@ -536,3 +536,46 @@ func TestAnIndexIsNamedAtItsWireAndAnUnknownNodeIsNoAnswer(t *testing.T) {
 		t.Errorf("a node not registered: %v", err)
 	}
 }
+
+// A MEMORY PEAK FROM A PAIRING BELOW THE WIRE THAT CARRIES IT IS DROPPED AND THE REPORT KEPT (#1043): the
+// ledger keeps no peak a wire never said a node derived, and reads that report's head. LITERAL VERSIONS.
+func TestAMemoryPeakFromAWireThatDoesNotCarryItIsDropped(t *testing.T) {
+	t.Parallel()
+
+	report := aGuestReport()
+	report.NodeRestarted = false
+	peak := alloc.GuestMemory{KeptWhole: true, Samples: 2, PeakUsedBytes: 1, PeakTotalBytes: 2}
+	report.Memory = &peak
+	body, err := json.Marshal(nodeapi.GuestReportRequest{Epoch: 7, Report: report})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	for _, tc := range []struct {
+		version int
+		kept    bool
+	}{{122, false}, {123, true}} {
+		store := &fakeStore{}
+		_, base := serve(t, store)
+		incarnation := fmt.Sprintf("wire-%d", tc.version)
+		registerAt(t, base, tc.version, incarnation)
+
+		status, refusal := postAs(t, base, "/v1/nodes/n1/leases/l1/guest", incarnation, body)
+		if status != http.StatusNoContent {
+			t.Fatalf("at wire %d the report answered %d %+v, want it kept", tc.version, status, refusal)
+		}
+
+		store.mu.Lock()
+		if len(store.guests) != 1 {
+			store.mu.Unlock()
+			t.Fatalf("at wire %d the ledger was asked to record %d reports, want 1", tc.version, len(store.guests))
+		}
+		got := store.guests[0].report
+		store.mu.Unlock()
+
+		if kept := got.Memory != nil && *got.Memory == peak; kept != tc.kept || (!tc.kept && got.Memory != nil) {
+			t.Errorf("at wire %d the ledger was asked to keep memory %+v, want kept %t", tc.version, got.Memory,
+				tc.kept)
+		}
+	}
+}

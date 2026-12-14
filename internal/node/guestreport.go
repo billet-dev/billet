@@ -412,6 +412,19 @@ func (s *CacheService) TakeGuestReport(ctx context.Context, instance string) (al
 	return report, true
 }
 
+// guestMemoryOf is the memory peak of kept, the report as encoded into the bytes the ledger will keep, judged
+// by the readers' own rules with what the node counted of it (#1043), so what is kept beside it is what a
+// reader of its head would read.
+func guestMemoryOf(kept *guestreport.Report, report *alloc.GuestReport) *alloc.GuestMemory {
+	m := guestreport.MemoryOf(kept, report.Accepted, report.FinalSeen, report.NodeRestarted)
+	out := &alloc.GuestMemory{KeptWhole: m.KeptWhole, Samples: m.Samples}
+	if m.HasPeak {
+		out.PeakUsedBytes, out.PeakTotalBytes = m.Peak.UsedBytes, m.Peak.TotalBytes
+	}
+
+	return out
+}
+
 // encodeGuestReport merges batches into report's Data, with the agent's version
 // where the ledger can keep it.
 //
@@ -462,7 +475,7 @@ func (s *CacheService) encodeGuestReport(ctx context.Context, report *alloc.Gues
 		return err
 	}
 
-	_, data, err := guestreport.Downsample(merged, alloc.MaxGuestReportBytes)
+	kept, data, err := guestreport.Downsample(merged, alloc.MaxGuestReportBytes)
 	if err != nil {
 		return err
 	}
@@ -471,6 +484,7 @@ func (s *CacheService) encodeGuestReport(ctx context.Context, report *alloc.Gues
 	// batches measured each process from its own threads, SchemaBase otherwise
 	// (SchemaCases adds nothing to a report).
 	report.Data, report.Schema = data, schema
+	report.Memory = guestMemoryOf(&kept, report)
 	report.DroppedBytes += past
 
 	// THE LEDGER'S OWN RULE FOR A VERSION, asked of the version alone: one the

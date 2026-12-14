@@ -3556,6 +3556,8 @@ export interface operations {
             };
             429: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4408,6 +4410,8 @@ export interface operations {
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4416,6 +4420,8 @@ export interface operations {
             };
             429: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6953,6 +6959,8 @@ export interface operations {
             };
             429: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

@@ -1,0 +1,3 @@
+EgressProbe.url string
+EgressProbe.probe pointer
+EgressProbe.probe string

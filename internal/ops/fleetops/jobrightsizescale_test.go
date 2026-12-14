@@ -262,38 +262,59 @@ func TestRightsizeReadsTheReferenceWeekWithinItsGuard(t *testing.T) {
 	}
 }
 
-// RIGHTSIZE READS A WINDOW'S DETAIL IN PAGES AND A REPORT'S HEAD, never a run at a
-// time and never a whole report: the calls that would read one run's series or VM
-// report in a transaction of its own, or decode a report whole, are not in it, and the
-// page reader and the head judge are (#1016).
+// RIGHTSIZE READS A WINDOW'S DETAIL IN PAGES, A RUN'S KEPT MEMORY PEAK, AND ELSE A
+// REPORT'S HEAD, never a run at a time and never a whole report: the calls that would
+// read one run's series or VM report in a transaction of its own, or decode a report
+// whole, are not in it, and the page reader, the kept peak's reader (#1043) and the
+// head's are (#1016); and the head's reader judges by the head alone.
 func TestRightsizeReadsInPagesAndReadsTheHead(t *testing.T) {
 	t.Parallel()
 
-	// THE RULE IS internal/rightsize's, which reads every run's detail for the command.
-	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", "rightsize", "rightsize.go"), nil, 0)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+	// THE RULE IS internal/rightsize's, which reads every run's detail for the command,
+	// and jobrecord's GuestMemoryPeak, through which it reads a head.
+	calledIn := func(path, function string) []string {
+		t.Helper()
+
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		var called []string
+		ast.Inspect(f, func(n ast.Node) bool {
+			if fn, ok := n.(*ast.FuncDecl); ok && function != "" && fn.Name.Name != function {
+				return false
+			}
+			if call, ok := n.(*ast.CallExpr); ok {
+				switch fun := call.Fun.(type) {
+				case *ast.SelectorExpr:
+					called = append(called, fun.Sel.Name)
+				case *ast.Ident:
+					called = append(called, fun.Name)
+				}
+			}
+
+			return true
+		})
+
+		return called
 	}
 
-	var called []string
-	ast.Inspect(f, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				called = append(called, sel.Sel.Name)
-			}
-		}
-
-		return true
-	})
-
-	for _, want := range []string{"JobDetails", "JudgeGuestHead"} {
+	called := calledIn(filepath.Join("..", "..", "rightsize", "rightsize.go"), "")
+	for _, want := range []string{"JobDetails", "GuestMemory", "GuestMemoryPeak"} {
 		if !slices.Contains(called, want) {
 			t.Errorf("internal/rightsize does not call %s", want)
 		}
 	}
-	for _, banned := range []string{"LeaseUsageSeries", "LeaseGuestReport", "JudgeGuest", "ReadGuest", "Decode"} {
+	for _, banned := range []string{"LeaseUsageSeries", "LeaseGuestReport", "JudgeGuest", "JudgeGuestHead",
+		"ReadGuest", "Decode"} {
 		if slices.Contains(called, banned) {
-			t.Errorf("internal/rightsize calls %s, which reads a run at a time or a report whole", banned)
+			t.Errorf("internal/rightsize calls %s, which reads a run at a time, a report whole or around its "+
+				"kept peak", banned)
 		}
+	}
+
+	head := calledIn(filepath.Join("..", "..", "jobrecord", "guest.go"), "GuestMemoryPeak")
+	if !slices.Contains(head, "JudgeGuestHead") || slices.Contains(head, "JudgeGuest") {
+		t.Errorf("jobrecord.GuestMemoryPeak calls %v, want the head's judge and never the whole report's", head)
 	}
 }
