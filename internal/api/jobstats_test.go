@@ -309,7 +309,7 @@ func TestStatisticsRefuseWhatTheyCannotAnswer(t *testing.T) {
 
 	person := func(login, id, session string) *webauth.Grant {
 		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: login,
-			SubjectID: id, SessionID: session}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+			SubjectID: id, SessionID: session}, testScope(nil, []string{"acme/api"}), now.Add(time.Hour))
 		t.Cleanup(g.End)
 
 		return g

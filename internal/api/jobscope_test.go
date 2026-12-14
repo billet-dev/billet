@@ -33,8 +33,9 @@ func TestACutWindowIsReadAgainAsTheCallersOwn(t *testing.T) {
 			t.Errorf("%s: %d %s; want whole, the caller's own jobs having fit", path, code, body)
 		}
 	}
-	if len(cut.scopesAsked) != 4 || cut.scopesAsked[0][0] != "acme/api" {
-		t.Errorf("the scoped read was asked %v; want the caller's scope, once a route", cut.scopesAsked)
+	if len(cut.readScopes) != 4 || len(cut.readScopes[0].RepositoryIDs) != 1 ||
+		cut.readScopes[0].RepositoryIDs[0] != idsOf("acme/api").RepositoryID {
+		t.Errorf("the scoped read was asked %+v; want the caller's scope by GitHub's id, once a route", cut.readScopes)
 	}
 	code, body := get(t, a, grantFor(t, "acme/api"), cachesPath, cachesPath+"?window=24h")
 	c := cachesOf(t, code, body)

@@ -38,14 +38,17 @@ var Schema []byte
 type Jobs interface {
 	// List is one page of ListJobs.
 	List(ctx context.Context, f alloc.JobFilter, after alloc.JobCursor, limit int) ([]alloc.JobSummary, error)
-	// RunJobs is at most limit of the jobs that started in one run of one repository,
-	// compared without case, oldest first (alloc.ListRunJobs).
-	RunJobs(ctx context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error)
+	// RunJobs is at most limit of the jobs that started in one run, which GitHub numbers once
+	// across every repository, oldest first (alloc.ListRunJobs).
+	RunJobs(ctx context.Context, run int64, limit int) ([]alloc.JobSummary, error)
 	// Record is one job's record (jobrecord.Read), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Record(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Record, error)
+	Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record, error)
+	// Admission is what one job's history is admitted by now (#519), alloc.ErrLeaseNotFound for a
+	// lease never assigned a job.
+	Admission(ctx context.Context, lease string) (alloc.JobRepository, error)
 	// Facts is every job that started in [from, until), every repository's, newest start
 	// first, and whether the window held more than one read takes (alloc.JobFacts). It reads
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
@@ -62,13 +65,13 @@ type Jobs interface {
 	// repository and of repos alone, each read to the same bound (alloc.ScopedJobFacts), so a
 	// person's figures and whether they are partial are their own jobs' when a shared read
 	// was cut.
-	ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobFact, bool, error)
-	ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobStateCount, bool, error)
+	ScopedFacts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobFact, bool, error)
+	ScopedCounts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobStateCount, bool, error)
 	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error)
+	Series(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,
@@ -707,6 +710,12 @@ type SessionResponse struct {
 type ScopeResponse struct {
 	Owners       []string `json:"owners"`
 	Repositories []string `json:"repositories"`
+	// Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names
+	// whose lookup has not been answered within the time an answer is believed. Lists and figures may
+	// leave out jobs of them until GitHub answers (another binding, an owner granted whole, may still
+	// admit some), and a job of them no other binding admits answers that it could not be told. Never
+	// null; empty for a sign-in with GitHub, whose every name comes with its id.
+	Unresolved []string `json:"unresolved" nullable:"false"`
 }
 
 func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
@@ -715,7 +724,8 @@ func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
 
 	out := SessionResponse{Kind: string(p.Kind), Issuer: p.Issuer, Subject: p.Subject,
 		DisplayName: p.DisplayName, SessionID: p.SessionID, ExpiresAt: g.ExpiresAt.UTC().Format(time.RFC3339),
-		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories()}, Fleet: a.seesFleet(g)}
+		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories(),
+			Unresolved: scope.UnresolvedNames()}, Fleet: a.seesFleet(g)}
 	if id, ok := p.GitHubID(); ok {
 		out.GitHubID = id
 		out.GitHubLogin, _ = p.GitHubLogin()

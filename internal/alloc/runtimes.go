@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,7 +74,9 @@ const (
 // since its runtime is likely to change with its shape.
 type JobKey struct {
 	Tier string
-	// Repository is owner/name, as the history row keeps it.
+	// Repository is the repository by GitHub's id where the job's ids are proved
+	// (#519), else owner/name as the history row keeps it: a name GitHub has given
+	// another repository is never one history learned under it.
 	Repository string
 	// Workflow is the workflow file, its `@ref` cut, so one workflow run from
 	// every branch is one key.
@@ -83,10 +86,22 @@ type JobKey struct {
 }
 
 // JobKeyOf is the key a history row's columns name.
-func JobKeyOf(tier, repo, workflowRef, name string) JobKey {
+func JobKeyOf(tier string, repo JobRepository, workflowRef, name string) JobKey {
 	workflow, _, _ := strings.Cut(workflowRef, "@")
 
-	return JobKey{Tier: tier, Repository: repo, Workflow: workflow, Name: name}
+	key := repo.Name
+	if repo.IDs != (RepositoryIDs{}) {
+		// THE OWNER'S ID TOO: a repository transferred keeps its id, and a reader of its new owner is shown
+		// none of what it ran under its old one (#519).
+		key = "github:" + strconv.FormatInt(repo.IDs.RepositoryID, 10) + "/" + strconv.FormatInt(repo.IDs.OwnerID, 10)
+		// ITS OWN WORKFLOW BY ITS PATH ALONE, so a rename keeps the job's history; a workflow
+		// another repository holds keeps its whole name.
+		if own := repo.Name + "/"; len(workflow) > len(own) && strings.EqualFold(workflow[:len(own)], own) {
+			workflow = "./" + workflow[len(own):]
+		}
+	}
+
+	return JobKey{Tier: tier, Repository: key, Workflow: workflow, Name: name}
 }
 
 // matrixBase is a display name without its trailing parenthesised matrix
@@ -476,7 +491,7 @@ func PredictJob(rec *JobRecord, priors func(asOf time.Time) (*RuntimePriors, err
 		return err
 	}
 
-	est := snapshot.Estimate(JobKeyOf(rec.Tier, rec.Repo, rec.Job.WorkflowRef, rec.Job.Name))
+	est := snapshot.Estimate(JobKeyOf(rec.Tier, rec.Repository(), rec.Job.WorkflowRef, rec.Job.Name))
 	rec.Predicted = &est
 
 	return nil
@@ -534,7 +549,9 @@ func (a *Allocator) runtimeSamples(ctx context.Context, since, until time.Time, 
 			}
 
 			out = append(out, RuntimeSample{
-				LeaseID: r.LeaseID, Key: JobKeyOf(r.Tier, r.Repo, r.WorkflowRef, r.JobName),
+				LeaseID: r.LeaseID,
+				Key: JobKeyOf(r.Tier, repositoryAdmission(r.Repo, r.ProvedRepositoryID, r.ProvedOwnerID), r.WorkflowRef,
+					r.JobName),
 				Started: started, Finished: finished,
 			})
 		}
@@ -575,7 +592,7 @@ func (a *Allocator) PredictLease(ctx context.Context, leaseID string) (LeasePred
 
 	switch rec, err := a.Job(ctx, leaseID); {
 	case err == nil:
-		key = JobKeyOf(rec.Tier, rec.Repo, rec.Job.WorkflowRef, rec.Job.Name)
+		key = JobKeyOf(rec.Tier, rec.Repository(), rec.Job.WorkflowRef, rec.Job.Name)
 		started, finished = parseStamp(rec.StartedAt), parseStamp(rec.FinishedAt)
 	case errors.Is(err, ErrLeaseNotFound):
 		lease, err := a.Lease(ctx, leaseID)

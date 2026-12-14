@@ -282,9 +282,16 @@ func TestTheServedAPIDecidesAJobsTerminalByTheGatewaysAuthority(t *testing.T) {
 		t.Fatalf("edgeOptions: %v", err)
 	}
 
+	// GITHUB'S IDS FOR EACH REPOSITORY, acme/api's those its job was proved by.
+	ids := map[string]int64{"acme/api": 501, "acme/web": 502}
 	session := func(id string, repos ...string) *webauth.Grant {
+		scoped := make([]webauth.Repository, 0, len(repos))
+		for _, r := range repos {
+			scoped = append(scoped, webauth.Repository{Name: r, ID: ids[r], OwnerID: 10})
+		}
 		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-			Subject: "someone", SubjectID: id, SessionID: "s"}, webauth.NewScope(nil, repos), time.Now().Add(time.Hour))
+			Subject: "someone", SubjectID: id, SessionID: "s"}, webauth.NewScopeOf(nil, scoped),
+			time.Now().Add(time.Hour))
 		t.Cleanup(g.End)
 
 		return g

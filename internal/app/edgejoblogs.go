@@ -59,13 +59,13 @@ type edgeJobLogs struct {
 
 // admitted is the job of lease, read afresh, once admit says its repository may be seen. A
 // job whose repository was never recorded is nobody's.
-func (l *edgeJobLogs) admitted(ctx context.Context, lease string, admit func(string) bool) (alloc.JobRecord, error) {
+func (l *edgeJobLogs) admitted(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (alloc.JobRecord, error) {
 	job, err := l.jobs.Job(ctx, lease)
 	if err != nil {
 		return alloc.JobRecord{}, err
 	}
 
-	if job.Repo == "" || !admit(job.Repo) {
+	if job.Repo == "" || !admit(job.Repository()) {
 		return alloc.JobRecord{}, jobrecord.ErrNotAdmitted
 	}
 
@@ -73,7 +73,7 @@ func (l *edgeJobLogs) admitted(ctx context.Context, lease string, admit func(str
 }
 
 // Admit reads the job's row and admits it.
-func (l *edgeJobLogs) Admit(ctx context.Context, lease string, admit func(string) bool) error {
+func (l *edgeJobLogs) Admit(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) error {
 	_, err := l.admitted(ctx, lease, admit)
 
 	return err
@@ -84,7 +84,7 @@ func (l *edgeJobLogs) Admit(ctx context.Context, lease string, admit func(string
 // ships again everything it holds to an index it has not reached (a promoted or restored
 // controller's), on whatever day that is, and its own retention and the index's bound how
 // many days are read. A time the ledger wrote that cannot be read bounds nothing.
-func (l *edgeJobLogs) Chunks(ctx context.Context, lease string, admit func(string) bool) ([]api.LogChunk, bool, error) {
+func (l *edgeJobLogs) Chunks(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) ([]api.LogChunk, bool, error) {
 	job, err := l.admitted(ctx, lease, admit)
 	if err != nil {
 		return nil, false, err
@@ -109,7 +109,7 @@ func (l *edgeJobLogs) Chunks(ctx context.Context, lease string, admit func(strin
 }
 
 // Lines asks the node that ran the job for its lines from first to last.
-func (l *edgeJobLogs) Lines(ctx context.Context, lease string, admit func(string) bool, first, last int64,
+func (l *edgeJobLogs) Lines(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, first, last int64,
 ) (api.JobLogLines, error) {
 	job, err := l.admitted(ctx, lease, admit)
 	if err != nil {
@@ -178,7 +178,7 @@ func logMatch(query string) (string, error) {
 
 // LinesAt asks the node that ran the job for the numbered lines alone, in one read: the read's
 // byte bound is then spent on them, never on the lines between them.
-func (l *edgeJobLogs) LinesAt(ctx context.Context, lease string, admit func(string) bool, lines []int64,
+func (l *edgeJobLogs) LinesAt(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, lines []int64,
 ) (api.JobLogLines, error) {
 	job, err := l.admitted(ctx, lease, admit)
 	if err != nil {

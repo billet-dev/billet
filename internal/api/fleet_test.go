@@ -63,7 +63,7 @@ func fleetPersonGrant(t *testing.T, id string) *webauth.Grant {
 	t.Helper()
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "octocat", SubjectID: id, SessionID: lease(998)}, webauth.NewScope(nil, nil), now.Add(time.Hour))
+		Subject: "octocat", SubjectID: id, SessionID: lease(998)}, testScope(nil, nil), now.Add(time.Hour))
 	t.Cleanup(g.End)
 
 	return g

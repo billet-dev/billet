@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 )
 
@@ -20,7 +21,7 @@ type fakeRightsizer struct {
 	err       error
 	scopedErr error
 	reads     int
-	scopes    [][]string
+	scopes    []alloc.ReadScope
 	// onReport runs as the shared report is made.
 	onReport func()
 }
@@ -31,14 +32,14 @@ func (f *fakeRightsizer) Report(context.Context, time.Time, time.Time) (api.Righ
 		f.onReport()
 	}
 
-	return f.report, f.err
+	return provedReport(f.report), f.err
 }
 
-func (f *fakeRightsizer) ScopedReport(_ context.Context, _, _ time.Time, owners, repos []string,
+func (f *fakeRightsizer) ScopedReport(_ context.Context, _, _ time.Time, scope alloc.ReadScope,
 ) (api.RightsizeReport, error) {
-	f.scopes = append(f.scopes, append(append([]string{}, owners...), repos...))
+	f.scopes = append(f.scopes, scope)
 
-	return f.scoped, f.scopedErr
+	return provedReport(f.scoped), f.scopedErr
 }
 
 func rightsizeAPI(t *testing.T, r api.Rightsizer) *api.API {
@@ -126,8 +127,9 @@ func TestRightsizingOfACutWindowIsTheCallersOwn(t *testing.T) {
 	if r.Partial || len(r.Jobs) != 1 || r.Jobs[0].Repository != "acme/api" {
 		t.Errorf("answered %+v; want acme/api's job from its own report, whole", r)
 	}
-	if len(f.scopes) != 1 || f.scopes[0][0] != "acme/api" {
-		t.Errorf("the scoped report was asked for %v; want the caller's scope", f.scopes)
+	if len(f.scopes) != 1 || len(f.scopes[0].RepositoryIDs) != 1 ||
+		f.scopes[0].RepositoryIDs[0] != idsOf("acme/api").RepositoryID {
+		t.Errorf("the scoped report was asked for %+v; want the caller's scope, by GitHub's id", f.scopes)
 	}
 }
 

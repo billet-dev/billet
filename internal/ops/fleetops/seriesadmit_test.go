@@ -54,7 +54,7 @@ func TestASeriesReaderIsAdmittedBeforeTheSeriesIsRead(t *testing.T) {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	admit := func(string) bool { return true }
+	admit := func(alloc.JobRepository) bool { return true }
 	s, err := jobrecord.ReadSeries(t.Context(), a, lease, admit)
 	if err != nil {
 		t.Fatalf("ReadSeries: %v", err)
@@ -80,8 +80,8 @@ func TestASeriesReaderIsAdmittedBeforeTheSeriesIsRead(t *testing.T) {
 	}
 
 	var asked []string
-	refuse := func(repo string) bool {
-		asked = append(asked, repo)
+	refuse := func(j alloc.JobRepository) bool {
+		asked = append(asked, j.Name)
 
 		return false
 	}
@@ -131,7 +131,7 @@ func TestARetiredJobsSeriesSaysItWasRetired(t *testing.T) {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	s, err := jobrecord.ReadSeries(t.Context(), a, lease, func(string) bool { return true })
+	s, err := jobrecord.ReadSeries(t.Context(), a, lease, func(alloc.JobRepository) bool { return true })
 	if err != nil {
 		t.Fatalf("ReadSeries: %v", err)
 	}

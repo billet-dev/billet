@@ -78,8 +78,8 @@ func TestTheEdgesLogReaderAdmitsTheJobThenReadsItsNode(t *testing.T) {
 		{Line: 1, Text: "before the range"}, {Line: 2, AtMillis: 7, Text: "kept"}, {Line: 2, Text: "again"},
 		{Line: 3, Text: "no stamp"}, {Line: 2, Text: "out of order"}, {Line: 9, Text: "outside the range"}}}}
 	logs := &edgeJobLogs{jobs: a, dir: dir, plane: plane}
-	sees := func(repo string) bool { return repo == "acme/api" }
-	blind := func(string) bool { return false }
+	sees := func(j alloc.JobRepository) bool { return j.Name == "acme/api" }
+	blind := func(alloc.JobRepository) bool { return false }
 
 	chunks, cut, err := logs.Chunks(t.Context(), leaseID, sees)
 	if err != nil || cut || len(chunks) != 2 || chunks[1] != (api.LogChunk{FirstLine: 2, Lines: 3, Step: 1,
@@ -151,7 +151,7 @@ func TestTheEdgesLogReaderRefusesAJobWithNoRepositoryAndAsksNoNodeless(t *testin
 	a, leaseID := jobOn(t)
 	plane := &fakeLogPlane{}
 	logs := &edgeJobLogs{jobs: a, dir: filepath.Join(t.TempDir(), "absent"), plane: plane}
-	everyone := func(string) bool { return true }
+	everyone := func(alloc.JobRepository) bool { return true }
 
 	if err := logs.Admit(t.Context(), leaseID, everyone); !errors.Is(err, jobrecord.ErrNotAdmitted) {
 		t.Errorf("a job with no repository recorded, admitted by anyone: %v; want ErrNotAdmitted", err)

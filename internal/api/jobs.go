@@ -168,7 +168,7 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 	}
 
 	out := JobList{Jobs: []JobSummary{}}
-	scope := g.Scope()
+	admit := a.admitJobs(g)
 	after := q.after
 	scanned := 0
 
@@ -187,7 +187,7 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 
 			// THE CALLER'S AUTHORISATION FIRST, then their narrowing: a row they may
 			// not see is skipped whatever they asked for.
-			if scope.Sees(row.Repo) && q.matches(row) {
+			if admit(row.Admission) && q.matches(row) {
 				out.Jobs = append(out.Jobs, summaryOf(row))
 			}
 
@@ -565,10 +565,19 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 	// AUTHORISED ON THE JOB'S OWN ROW, BEFORE ANYTHING ELSE OF IT IS READ: a job
 	// the caller may not see answers exactly as one that does not exist, whatever
 	// reading the rest of it would have met.
-	scope := g.Scope()
-	rec, err := a.jobs.Record(r.Context(), lease, scope.Sees)
+	one := a.admitOneJob(g)
+	rec, err := a.jobs.Record(r.Context(), lease, one.Admit)
 	switch {
-	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):
+	case errors.Is(err, alloc.ErrLeaseNotFound):
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return
+	case errors.Is(err, jobrecord.ErrNotAdmitted):
+		refuseJob(w, one)
+
+		return
+	case err != nil && afterRead(r.Context(), g, a.now()) == refuseGrantEnded:
+		// A READ ITS GRANT'S END CANCELLED is of a job that no longer exists to the caller.
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
 
 		return
@@ -576,8 +585,8 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the job could not be read; try again")
 
 		return
-	case !scope.Sees(rec.Repository):
-		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+	case !one.Admit(rec.Admission):
+		refuseJob(w, one)
 
 		return
 	}
@@ -586,6 +595,11 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, g *webauth.Grant, leas
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeUnavailable, "the job's record could not be encoded")
 
+		return
+	}
+	// AUTHORISED ONCE MORE, ENCODED AND BEFORE A BYTE IS WRITTEN: a grant narrowed or ended while the
+	// record was read releases none of it.
+	if !a.mayStillAnswerJob(w, r, g, lease, rec.Admission) {
 		return
 	}
 

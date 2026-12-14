@@ -38,7 +38,7 @@ func TestARunsJobsAreTheOnesThatStartedInIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jobs, err := a.ListRunJobs(t.Context(), 31, "ACME/api", 10)
+	jobs, err := a.ListRunJobs(t.Context(), 31, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,17 +49,32 @@ func TestARunsJobsAreTheOnesThatStartedInIt(t *testing.T) {
 	if len(leases) != 2 || leases[0] != "z-started" || leases[1] != "y-started" {
 		t.Errorf("run 31's jobs = %v; want the two that started in it, oldest assignment first", leases)
 	}
-	if moved, err := a.ListRunJobs(t.Context(), 32, "acme/api", 10); err != nil || len(moved) != 1 || moved[0].LeaseID != "c-moved" {
+	if moved, err := a.ListRunJobs(t.Context(), 32, 10); err != nil || len(moved) != 1 || moved[0].LeaseID != "c-moved" {
 		t.Errorf("run 32's jobs = %v, %v; want the pooled runner given its job", moved, err)
 	}
-	if one, err := a.ListRunJobs(t.Context(), 31, "acme/api", 1); err != nil || len(one) != 1 || one[0].LeaseID != "z-started" {
+	if one, err := a.ListRunJobs(t.Context(), 31, 1); err != nil || len(one) != 1 || one[0].LeaseID != "z-started" {
 		t.Errorf("a read of one = %v, %v; want the oldest alone", one, err)
 	}
-	// ANOTHER REPOSITORY'S RUN OF THAT NUMBER is never read.
-	if other, err := a.ListRunJobs(t.Context(), 31, "acme/web", 10); err != nil || len(other) != 0 {
-		t.Errorf("run 31 of another repository = %v, %v; want none read", other, err)
+	// EACH ROW CARRIES WHAT IT IS ADMITTED BY (#519): its name alone until its run is proved, and then
+	// GitHub's ids for it.
+	for _, j := range jobs {
+		if j.Admission != (JobRepository{Name: "acme/api"}) {
+			t.Errorf("%s before its run's proof is admitted by %+v; want its name alone", j.LeaseID, j.Admission)
+		}
 	}
-	if _, err := a.ListRunJobs(t.Context(), 0, "acme/api", 10); err == nil {
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456); err != nil {
+		t.Fatal(err)
+	}
+	proved, err := a.ListRunJobs(t.Context(), 31, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range proved {
+		if j.Admission.IDs != (RepositoryIDs{RepositoryID: 1428, OwnerID: 3456}) {
+			t.Errorf("%s after its run's proof is admitted by %+v; want GitHub's ids", j.LeaseID, j.Admission)
+		}
+	}
+	if _, err := a.ListRunJobs(t.Context(), 0, 10); err == nil {
 		t.Error("run 0 was read; want it refused, since GitHub numbers no run 0")
 	}
 }
