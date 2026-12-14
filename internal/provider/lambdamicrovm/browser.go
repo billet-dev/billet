@@ -99,7 +99,7 @@ func (p *Provider) LaunchBrowser(
 	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
 
-// probeEgress measures spec's session's egress as it starts (#1565, ADR-061): its gateway, which every
+// probeEgress measures spec's session's egress as it starts (#1565, ADR-062): its gateway, which every
 // one of its connections leaves through, presents the session's probe at its edge from the gateway's
 // own unit, so nothing of the guest's speaks. BOUNDED, AND NEVER THE LAUNCH'S ERROR: a probe that
 // fails, is slow or is refused is logged and leaves the session's address unknown.

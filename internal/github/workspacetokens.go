@@ -1307,6 +1307,43 @@ type repositoryRecord struct {
 // refuses an answer that is not the repository the workspace names.
 func (w WorkspaceTokens) readRepository(ctx context.Context, endpoint, repository string,
 ) (repositoryRecord, error) {
+	repo, err := w.readRepositoryAt(ctx, endpoint, repository)
+	if err != nil {
+		return repositoryRecord{}, err
+	}
+
+	// A RENAMED OR TRANSFERRED REPOSITORY IS ANSWERED BY ITS NEW NAME, and the
+	// workspace's checkout, its remote and the helper's path all still name the old
+	// one: could-not-tell, until the workspace is made again for the name it has.
+	if !strings.EqualFold(repo.FullName, repository) {
+		return repositoryRecord{}, fmt.Errorf("%w: GitHub answered for %s, and the workspace names %s",
+			errNoAnswer, boundedText(repo.FullName), boundedText(repository))
+	}
+
+	return repo, nil
+}
+
+// readRepositoryByID reads a repository through the installation by its id alone, and refuses an answer
+// for another id. Its name is whatever GitHub says it is now: a caller that holds the repository by its
+// id, as a pull request's comment does, follows a rename.
+func (w WorkspaceTokens) readRepositoryByID(ctx context.Context, id int64) (repositoryRecord, error) {
+	label := "repository " + strconv.FormatInt(id, 10)
+
+	repo, err := w.readRepositoryAt(ctx, fmt.Sprintf("%s/repositories/%d", w.base, id), label)
+	if err != nil {
+		return repositoryRecord{}, err
+	}
+	if repo.ID != id || repo.FullName == "" {
+		return repositoryRecord{}, fmt.Errorf("%w: asked for %s and was answered with another", errNoAnswer, label)
+	}
+
+	return repo, nil
+}
+
+// readRepositoryAt reads the repository at endpoint, named repository in what it says, and holds its
+// answer to the shape every reader needs.
+func (w WorkspaceTokens) readRepositoryAt(ctx context.Context, endpoint, repository string,
+) (repositoryRecord, error) {
 	status, body, err := w.get(ctx, endpoint, "read the repository")
 	if err != nil {
 		return repositoryRecord{}, err
@@ -1324,14 +1361,6 @@ func (w WorkspaceTokens) readRepository(ctx context.Context, endpoint, repositor
 	if err := json.Unmarshal(body, &repo); err != nil || repo.ID <= 0 || repo.Owner.ID <= 0 || repo.Archived == nil {
 		return repositoryRecord{}, fmt.Errorf("%w: the repository's answer was not one billet can read",
 			errNoAnswer)
-	}
-
-	// A RENAMED OR TRANSFERRED REPOSITORY IS ANSWERED BY ITS NEW NAME, and the
-	// workspace's checkout, its remote and the helper's path all still name the old
-	// one: could-not-tell, until the workspace is made again for the name it has.
-	if !strings.EqualFold(repo.FullName, repository) {
-		return repositoryRecord{}, fmt.Errorf("%w: GitHub answered for %s, and the workspace names %s",
-			errNoAnswer, boundedText(repo.FullName), boundedText(repository))
 	}
 
 	return repo, nil

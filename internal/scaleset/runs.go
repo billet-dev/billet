@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	billetgithub "github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/server"
 )
@@ -57,8 +58,13 @@ func (c *Client) RunIdentity(ctx context.Context, owner, repository string, runI
 		return server.RunIdentity{}, runRecordError(err)
 	}
 
+	pulls := alloc.RunPullRequests{Read: run.PullRequestsRead}
+	for _, pr := range run.PullRequests {
+		pulls.List = append(pulls.List, alloc.RunPullRequest{Number: pr.Number, BaseRepositoryID: pr.BaseRepositoryID})
+	}
+
 	return server.RunIdentity{ID: run.ID, Repository: run.Repository, RepositoryID: run.RepositoryID,
-		OwnerID: run.OwnerID}, nil
+		OwnerID: run.OwnerID, PullRequests: pulls}, nil
 }
 
 // DefaultBranch reads a repository's current default branch.

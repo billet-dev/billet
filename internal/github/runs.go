@@ -159,6 +159,85 @@ type RunIdentity struct {
 	Repository   string
 	RepositoryID int64
 	OwnerID      int64
+	// PullRequests is the pull requests the same record lists the run as belonging to, each by
+	// its number and its base repository's id (#519), and PullRequestsRead whether that list was
+	// read at all. A list absent, malformed, naming one without a positive number and base
+	// repository id, or longer than maxRunPullRequests is NOT READ, never "none": it leaves the
+	// run's ids proved and says nothing of its pull requests. Read, an empty list is none.
+	PullRequests     []RunPullRequestRef
+	PullRequestsRead bool
+}
+
+// RunPullRequestRef is a pull request a run's record lists, by GitHub's number and its base
+// repository's id.
+type RunPullRequestRef struct {
+	Number           int64
+	BaseRepositoryID int64
+}
+
+// maxRunPullRequests is the most pull requests a run's list is read for; a longer list is not
+// read.
+const maxRunPullRequests = 64
+
+// runPullRequestsOf reads a run's record's pull_requests, and says whether it read them.
+func runPullRequestsOf(raw json.RawMessage) ([]RunPullRequestRef, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+
+	var list []json.RawMessage
+	if err := json.Unmarshal(raw, &list); err != nil || list == nil || len(list) > maxRunPullRequests {
+		return nil, false
+	}
+
+	out := make([]RunPullRequestRef, 0, len(list))
+	for _, entry := range list {
+		// EACH FIELD BY ITS EXACT NAME, the object holding no other spelling of it: encoding/json matches a
+		// field without case and keeps the last, so {"number":7,"Number":8} would read as either.
+		pr, ok := exactObject(entry, "number", "base")
+		if !ok {
+			return nil, false
+		}
+		base, ok := exactObject(pr["base"], "repo")
+		if !ok {
+			return nil, false
+		}
+		repo, ok := exactObject(base["repo"], "id")
+		if !ok {
+			return nil, false
+		}
+
+		var number, baseID int64
+		if json.Unmarshal(pr["number"], &number) != nil || number <= 0 || json.Unmarshal(repo["id"], &baseID) != nil ||
+			baseID <= 0 {
+			return nil, false
+		}
+		out = append(out, RunPullRequestRef{Number: number, BaseRepositoryID: baseID})
+	}
+
+	return out, true
+}
+
+// exactObject is raw as a JSON object whose every name in want is present exactly once, under that
+// exact spelling, and is no other key's spelling without case; false for anything else.
+func exactObject(raw json.RawMessage, want ...string) (map[string]json.RawMessage, bool) {
+	var obj map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return nil, false
+	}
+
+	for _, name := range want {
+		if _, ok := obj[name]; !ok {
+			return nil, false
+		}
+		for key := range obj {
+			if key != name && strings.EqualFold(key, name) {
+				return nil, false
+			}
+		}
+	}
+
+	return obj, true
 }
 
 // RunIdentity reads whose a run is, asked by its id under a repository's name, and
@@ -211,8 +290,21 @@ func (c *runnerGroupPolicyClient) RunIdentity(
 		return RunIdentity{}, fmt.Errorf("github: asked for workflow run %d and was answered with %d", runID, *body.ID)
 	}
 
+	// THE LIST BY ITS EXACT NAME, as each of its fields is, so a field spelled otherwise is no list read;
+	// and RAW, so a list that is not what billet reads fails nothing of the run's ids.
+	var pulls []RunPullRequestRef
+	read := false
+	if top, ok := exactObject(raw, "pull_requests"); ok {
+		pulls, read = runPullRequestsOf(top["pull_requests"])
+	}
+	// A RECORD THAT SAYS TWO THINGS says nothing of the run's pull requests: a field named twice is
+	// one decoders keep either of. Its ids are held to the rule above all the same.
+	if repeatsAKey(raw) {
+		pulls, read = nil, false
+	}
+
 	return RunIdentity{ID: *body.ID, Repository: *body.Repository.FullName, RepositoryID: *body.Repository.ID,
-		OwnerID: *body.Repository.Owner.ID}, nil
+		OwnerID: *body.Repository.Owner.ID, PullRequests: pulls, PullRequestsRead: read}, nil
 }
 
 // DefaultBranch reads a repository's current default branch.

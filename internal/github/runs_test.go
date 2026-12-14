@@ -160,7 +160,7 @@ func TestARunsIdentityIsItsRepositorysIDs(t *testing.T) {
 
 	c, _ := runEvidenceServer(t, pullRequestRun, `{}`)
 	got, err := c.RunIdentity(t.Context(), "acme", "api", 31)
-	if err != nil || got != (RunIdentity{ID: 31, Repository: "acme/api", RepositoryID: 1428, OwnerID: 3456}) {
+	if err != nil || got.ID != 31 || got.Repository != "acme/api" || got.RepositoryID != 1428 || got.OwnerID != 3456 {
 		t.Fatalf("RunIdentity = %+v, %v", got, err)
 	}
 
@@ -203,5 +203,60 @@ func TestARunsIdentityIsItsRepositorysIDs(t *testing.T) {
 	var answer *APIError
 	if !errors.As(err, &answer) || answer.Status != http.StatusMovedPermanently || followed {
 		t.Errorf("a redirected run's identity = %v, followed %v; want the redirect as the answer, not followed", err, followed)
+	}
+}
+
+// A RUN'S PULL REQUESTS ARE READ BESIDE ITS IDS (#519), each by its number and its base repository's id; and a
+// list that is not what billet reads is NOT READ, never "none", and fails nothing of the run's ids.
+func TestARunsPullRequestsAreReadBesideItsIDs(t *testing.T) {
+	t.Parallel()
+
+	with := func(list string) string {
+		return strings.Replace(pullRequestRun, `"pull_requests":[{"number":7,"base":{"ref":"main"}}],`, list, 1)
+	}
+	for name, tc := range map[string]struct {
+		body  string
+		read  bool
+		pulls []RunPullRequestRef
+	}{
+		"two": {body: with(`"pull_requests":[{"number":7,"base":{"ref":"main","repo":{"id":1428}}},` +
+			`{"number":9,"base":{"repo":{"id":99}}}],`), read: true,
+			pulls: []RunPullRequestRef{{Number: 7, BaseRepositoryID: 1428}, {Number: 9, BaseRepositoryID: 99}}},
+		"none":                       {body: with(`"pull_requests":[],`), read: true, pulls: []RunPullRequestRef{}},
+		"absent":                     {body: with(``)},
+		"null":                       {body: with(`"pull_requests":null,`)},
+		"no base repository":         {body: pullRequestRun},
+		"a number 0":                 {body: with(`"pull_requests":[{"number":0,"base":{"repo":{"id":1428}}}],`)},
+		"a base id 0":                {body: with(`"pull_requests":[{"number":7,"base":{"repo":{"id":0}}}],`)},
+		"not a list":                 {body: with(`"pull_requests":{"number":7},`)},
+		"a number not a number":      {body: with(`"pull_requests":[{"number":"7","base":{"repo":{"id":1428}}}],`)},
+		"a number named twice":       {body: with(`"pull_requests":[{"number":7,"number":8,"base":{"repo":{"id":1428}}}],`)},
+		"the list named twice":       {body: with(`"pull_requests":[{"number":7,"base":{"repo":{"id":1428}}}],"pull_requests":[],`)},
+		"a number spelled twice":     {body: with(`"pull_requests":[{"number":7,"Number":8,"base":{"repo":{"id":1428}}}],`)},
+		"a base id spelled twice":    {body: with(`"pull_requests":[{"number":7,"base":{"repo":{"id":1428,"ID":99}}}],`)},
+		"a base spelled twice":       {body: with(`"pull_requests":[{"number":7,"base":{"repo":{"id":1428}},"Base":{"repo":{"id":99}}}],`)},
+		"a null entry":               {body: with(`"pull_requests":[null],`)},
+		"the list spelled otherwise": {body: with(`"PULL_REQUESTS":[],`)},
+		"too many": {body: with(`"pull_requests":[` + strings.Repeat(`{"number":7,"base":{"repo":{"id":1428}}},`, 64) +
+			`{"number":8,"base":{"repo":{"id":1428}}}],`)},
+	} {
+		c, _ := runEvidenceServer(t, tc.body, `{}`)
+		got, err := c.RunIdentity(t.Context(), "acme", "api", 31)
+		if err != nil || got.RepositoryID != 1428 || got.OwnerID != 3456 {
+			t.Errorf("%s: the run's ids were not proved: %+v, %v", name, got, err)
+
+			continue
+		}
+		if got.PullRequestsRead != tc.read || len(got.PullRequests) != len(tc.pulls) {
+			t.Errorf("%s: read %v with %+v; want read %v with %+v", name, got.PullRequestsRead, got.PullRequests, tc.read,
+				tc.pulls)
+
+			continue
+		}
+		for i := range tc.pulls {
+			if got.PullRequests[i] != tc.pulls[i] {
+				t.Errorf("%s: pull request %d is %+v, want %+v", name, i, got.PullRequests[i], tc.pulls[i])
+			}
+		}
 	}
 }

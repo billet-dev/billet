@@ -35,7 +35,7 @@ type GatewayConfig struct {
 	// (the host's, its Elastic IP) and what server.workspaces.network.egress.deny names.
 	Deny []string `yaml:"deny"`
 	// EdgeOrigin is the control plane's edge, as the https origin server.edge.public_url names,
-	// at which the gateway presents its sessions' egress probes (#1565, ADR-061): the one place its
+	// at which the gateway presents its sessions' egress probes (#1565, ADR-062): the one place its
 	// own probe may reach though deny names it. Empty, the gateway presents none.
 	EdgeOrigin string `yaml:"edge_origin"`
 }

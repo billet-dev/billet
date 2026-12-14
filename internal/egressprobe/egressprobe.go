@@ -1,4 +1,4 @@
-// Package egressprobe presents a browser session's egress probe at its edge (#1565, ADR-061): the
+// Package egressprobe presents a browser session's egress probe at its edge (#1565, ADR-062): the
 // one request a node, or the gateway a session leaves through, makes so the edge records the
 // address a session's traffic leaves from. Where it is dialled from, which address it may reach
 // and how names resolve are its caller's; the request is this package's alone. A leaf of the
