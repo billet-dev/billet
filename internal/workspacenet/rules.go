@@ -27,6 +27,18 @@ const (
 // workspace, which these rules judge. IPv6 never leaves a workspace at all.
 var internalRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
 
+// A guest's route by the main table (#2088): RouteMark is the mark the host's rules put on
+// every connection a guest on a workspace veth opens, both ways, and the host's two policy
+// rules route a packet carrying it by the main table (RoutePref), or nowhere
+// (UnreachablePref), ahead of any VPN's. OUTSIDE THE EGRESS PACKAGE'S MARKS, a guest's DNS
+// marks (0xb1e7xxxx) and its storage mark (0xb1e80000), each matched exactly, so no rule
+// reads one for another.
+const (
+	RouteMark       = uint32(0xb1e90000)
+	RoutePref       = 98
+	UnreachablePref = 99
+)
+
 // InternalRanges is internalRanges for the egress package, which refuses them in a
 // workspace's own chain too. A copy, so a caller cannot change what the host refuses.
 func InternalRanges() []string { return slices.Clone(internalRanges) }
@@ -48,6 +60,12 @@ type HostRules struct {
 	// with no storage mark's exception (#1510), which OwnScript writes alone when the host's other
 	// networks cannot be read.
 	Own []netip.Prefix
+	// RouteMain marks every connection a workspace veth's guest opens with RouteMark, and refuses
+	// its packets any way out but an Ethernet device (#2088), given only once the host's two
+	// policy rules are proved: the main table's, or none. OnLink is then the networks main
+	// reaches, written in the same transaction as the mark, so the narrower refusal is never in
+	// force without it.
+	RouteMain bool
 }
 
 // ifaceRe keeps what is rendered into a script to what is safe there: a device name
@@ -298,6 +316,10 @@ func NamespaceScript(b Binding) (string, error) {
 // on this host past the input chain's, but never one in guestNets or the range.
 //
 // THE MASQUERADE IS KEYED ON THE RANGE, and a workspace's veth is never its way out.
+//
+// AND A GUEST ROUTED BY MAIN (RouteMain, #2088) leaves by the main table's routes or not at all,
+// so a VPN that routes the host's own traffic by a table of its own (WARP's, a tailnet's) never
+// carries it under the host's identity, and its table is no network of the host's to refuse.
 func HostScript(r HostRules) (string, error) {
 	pool, storageMark, guestNets := r.Pool, r.StorageMark, r.GuestNets
 
@@ -344,7 +366,27 @@ func HostScript(r HostRules) (string, error) {
 	}
 
 	line("add table %s", hostTable)
+
+	// THE MARK, ONLY ON WHAT CARRIES NONE: at mangle priority, after the egress package's chains
+	// (priority -200) have marked a guest's DNS and its storage traffic, so neither is ever rerouted;
+	// on the connection, so its replies, which arrive by the uplink, are routed by main too. DECLARED
+	// WHATEVER THE ROUTING, so turning it off empties the chain and Holds proves it empty.
+	chain(hostTable, "prerouting", "type filter hook prerouting priority mangle; policy accept;")
+
+	if r.RouteMain {
+		line("add rule %s prerouting iifname %s meta mark 0 ct mark 0 ct mark set %#x", hostTable, links, RouteMark)
+		line("add rule %s prerouting ct mark %#x meta mark 0 meta mark set %#x", hostTable, RouteMark, RouteMark)
+	}
+
 	chain(hostTable, "forward", "type filter hook forward priority filter; policy accept;")
+
+	// NO WAY OUT BUT AN ETHERNET DEVICE while a guest routes by main: a tunnel (a tun, WireGuard) is
+	// ARPHRD_NONE, so a policy rule removed between two sweeps, which would hand a guest's packet to a
+	// VPN's table, drops it rather than lend the host's identity (measured on kernel 7.0, 2026-12-14).
+	if r.RouteMain {
+		line("add rule %s forward iifname %s meta oiftype != ether counter drop", hostTable, links)
+	}
+
 	line("add rule %s forward iifname %s oifname %s counter drop", hostTable, links, links)
 	line("add rule %s forward oifname %s ct state new counter drop", hostTable, links)
 	line("add rule %s forward iifname %s ip daddr { %s } counter drop", hostTable, links, guestSet)

@@ -192,6 +192,7 @@ The per-sample series a node reports with each job records the wall time of its 
 | `cpu_placement` | absent | see below |
 | `root_pool` | absent, which keeps RBD clones | a dm-thin pool on a drive of its own for the node's root disks (`metadata`, `data`, `fill_limit_percent`, `direct_loops`); see below |
 | `workspace_network` | absent, which runs no workspace on the node | the IPv4 range each workspace's veth takes a /30 of; see below |
+| `workspace_routing` | `host` | how a guest in a namespace of its own (a workspace, a browser session, a runner's fork) leaves the host: `host`, by the host's own policy routing, or `main`, by the main table alone; see below |
 | `free_page_reporting` | `false` | attach a deflated balloon with free page reporting to every guest the node boots, so memory a guest frees goes back to the host; needs Firecracker v1.14 or later, which the node and `billet check` prove; a fork restored from a golden built without it has none (#753) |
 | `workspace_volume` | `32GiB` | the size a workspace's checkout volume is created at in the site's Ceph cache pool on its first launch, 1 GiB to 16 TiB; RBD allocates only what is written, and a volume that exists keeps its size ([ADR-017](decisions/adr-017-workspaces.md)) |
 
@@ -205,6 +206,26 @@ The per-sample series a node reports with each job records the wall time of its 
 - a workspace veth is on the host and the range is changed to exclude its address, or removed.
 
 Its preflight requires `nsenter`, `sysctl` and `nft`. A workspace is also refused when a route on the host would take the range from its veths. That covers a route overlapping the range in any table. It also covers a catch-all in a table a policy rule looks up before the main table. A `goto` rule, or a VRF's l3mdev rule, ahead of the main table cannot be judged, so a host carrying one runs no workspace. Whatever its egress list names, a workspace never reaches a private, shared or link-local range (10/8, 100.64/10, 169.254/16, 172.16/12, 192.168/16). A bridge may not be named with the `bw-` or `bwp-` prefix.
+
+`workspace_routing` says how a guest in a namespace of its own leaves the host ([#2088](https://github.com/billet-dev/billet/issues/2088)). Such a guest is a workspace, a browser session or a runner's fork.
+
+With `host`, the default, it leaves by the host's own policy routing. A VPN on the host that routes by a table of its own, such as Cloudflare WARP in Include mode, would then carry the guest's traffic under the host's identity. To prevent that, every table's directly reached networks are refused to the guest, which can refuse it public addresses its egress list admits.
+
+With `main`, the node routes the guest by the main table alone:
+- It marks every connection the guest opens, both ways, with billet's own mark, `0xb1e90000`.
+- It adds two policy rules ahead of any VPN's:
+  - `priority 98 fwmark 0xb1e90000 lookup main`;
+  - `priority 99 fwmark 0xb1e90000 unreachable`.
+- The host's rules drop a guest packet leaving by any device that is not Ethernet. A rule removed by hand therefore fails closed, never into a tunnel.
+- Only the main and local tables' networks are then refused to the guest, beside the internal ranges.
+
+The node writes the mark only once both rules read back from the kernel as billet's, with nothing but the local table's lookup ahead of them. Until then, the guest is refused every table's networks, as with `host`. Where another rule already holds priority 98 or 99, or decides ahead of them, the node adds nothing and routes guests as with `host`. Turning `main` off empties the mark's chain and then removes billet's two rules.
+
+`billet check` says which way guests leave. With `main` it fails when:
+- another rule decides first;
+- the rules cannot be read;
+- the main table has no default route;
+- main's default route leaves by a device that is not Ethernet.
 
 ### `node.ceph` (required for firecracker, refused otherwise)
 

@@ -1,0 +1,122 @@
+package firecracker
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspacenet"
+)
+
+// A WORKSPACE ROUTED BY MAIN REACHES WHAT ITS LIST ADMITS PAST A VPN THAT ROUTES BY A TABLE OF ITS OWN,
+// AND NEVER THROUGH IT (#2088), with real nftables, real policy rules and the real egress host, in a
+// sandbox of its own as TestRealWorkspaceNetworks is: the sandbox is given what WARP in Include mode
+// gives a host (`not fwmark 0x100cf lookup 65743`, measured on the reference deployment's ubuntu-01,
+// 2026-12-14), whose table routes the address the guest's list admits into a tun nothing reads.
+//
+//   - Routed by the host, the guest is refused that address, which its host's networks hold (the defect).
+//   - Routed by main, it reaches it by the main table's route, past the VPN.
+//   - With billet's policy rules taken away by hand, its packet would be handed to the VPN's table, and
+//     the host's rules drop it at the tunnel rather than let it out there.
+//   - Routed by the host once more, billet's rules are gone and the address refused again.
+//
+// `sudo BILLET_TEST_WORKSPACENET_NETNS=1 go test -run ^TestRealWorkspaceNetworksRoutedByMain$
+// ./internal/provider/firecracker`, in the machine's own namespace.
+func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest // it owns the namespace's firewall.
+	n, ok := newRealWorkspaceNet(t)
+	if !ok {
+		return
+	}
+
+	// WARP'S SHAPE, the sandbox's alone: a tun nothing reads, its table routing the admitted address
+	// into it, and its rule ahead of main for every packet without its own mark.
+	sh(t, "ip", "tuntap", "add", "wswarp", "mode", "tun")
+	t.Cleanup(func() { _ = run("ip", "link", "del", "wswarp") }) //nolint:errcheck // this run's, if it is still there
+	sh(t, "ip", "link", "set", "wswarp", "up")
+	sh(t, "ip", "route", "add", realWorkspaceAllowed.String()+"/32", "dev", "wswarp", "table", "65743")
+	sh(t, "ip", "rule", "add", "priority", "32765", "not", "fwmark", "0x100cf", "lookup", "65743")
+	t.Cleanup(func() { _ = run("ip", "rule", "del", "priority", "32765") }) //nolint:errcheck // this run's
+
+	a := n.workspace(t, "a", provider.InstanceName("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"))
+	admitted := netip.AddrPortFrom(realWorkspaceAllowed, 443)
+	running := map[string]bool{a.name: true}
+
+	if addr, err := n.resolve(t, a.guestNS); err != nil || addr != realWorkspaceAllowed {
+		t.Fatalf("the guest resolved allowed.test to %s (%v), want %s", addr, err, realWorkspaceAllowed)
+	}
+
+	// ROUTED BY THE HOST, the VPN's network is the host's, and refused.
+	n.mustNotConnect(t, a.guestNS, admitted, "the guest routed by the host, through the VPN's table")
+
+	lasting := context.WithoutCancel(t.Context())
+
+	t.Cleanup(func() {
+		n.p.cfg.WorkspaceRouting = config.WorkspaceRoutingHost
+		if err := n.p.ensureHostRules(lasting); err != nil {
+			t.Errorf("route guests by the host again: %v", err)
+		}
+	})
+
+	// ROUTED BY MAIN: billet's rules proved, the mark written, and the guest's own rules narrowed at the
+	// sweep that follows.
+	n.p.cfg.WorkspaceRouting = config.WorkspaceRoutingMain
+	if err := n.p.ensureHostRules(t.Context()); err != nil {
+		t.Fatalf("route guests by main: %v", err)
+	}
+
+	rules, err := egress.ReadRouteRules()
+	if err != nil || !rules.Proved() {
+		t.Fatalf("billet's rules read back as %+v (%v), want proved", rules, err)
+	}
+
+	n.p.egress.Reconcile(t.Context(), running)
+
+	if addr, err := n.resolve(t, a.guestNS); err != nil || addr != realWorkspaceAllowed {
+		t.Fatalf("the guest resolved allowed.test to %s (%v), want %s", addr, err, realWorkspaceAllowed)
+	}
+
+	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main to an address its list admits")
+
+	// BILLET'S RULES TAKEN AWAY BY HAND: the mark still on, so the VPN's rule would take the packet, and
+	// the host's rules drop it at the tunnel.
+	tunnel := func() int64 {
+		return hostCounterOf(t, "forward", func(expr string) bool { return strings.Contains(expr, "oiftype") })
+	}
+
+	before := tunnel()
+
+	for _, pref := range []int{workspacenet.UnreachablePref, workspacenet.RoutePref} {
+		sh(t, "ip", "rule", "del", "priority", fmt.Sprint(pref))
+	}
+
+	n.mustNotConnect(t, a.guestNS, admitted, "the guest routed by main with billet's rules gone, into the VPN")
+
+	if after := tunnel(); after <= before {
+		t.Errorf("the host's refusal of a tunnel counted %d, then %d: it did not drop the guest's packet", before, after)
+	}
+
+	// PUT BACK, as the next write does.
+	if err := n.p.ensureHostRules(t.Context()); err != nil {
+		t.Fatalf("route guests by main again: %v", err)
+	}
+
+	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main once its rules are back")
+
+	// ROUTED BY THE HOST ONCE MORE: billet's rules gone, and the VPN's network refused again.
+	n.p.cfg.WorkspaceRouting = config.WorkspaceRoutingHost
+	if err := n.p.ensureHostRules(t.Context()); err != nil {
+		t.Fatalf("route guests by the host again: %v", err)
+	}
+
+	if rules, err := egress.ReadRouteRules(); err != nil || rules.Main || rules.Unreachable {
+		t.Errorf("billet's rules read as %+v (%v) once guests are routed by the host, want none", rules, err)
+	}
+
+	n.p.egress.Reconcile(t.Context(), running)
+	n.mustNotConnect(t, a.guestNS, admitted, "the guest routed by the host once more, through the VPN's table")
+}

@@ -3,6 +3,7 @@ package egress
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // The recorded dumps in testdata/netlink are a real kernel's answers (billet-testenv, Linux
@@ -97,6 +100,16 @@ func TestTheRecordedDumpsReadAsTheHostsNetworks(t *testing.T) {
 
 	if slices.ContainsFunc(routes, func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr("198.51.100.7")) }) {
 		t.Error("a route names the noprefixroute address's network, so this recording proves nothing of it")
+	}
+
+	// A GUEST ROUTED BY MAIN READS ONLY MAIN'S AND LOCAL'S (#2088): table 100's network is another's.
+	tables, err := tableRoutesOf(readRecorded(t, "route", routesWhat))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}; !slices.Equal(tables.main, want) {
+		t.Errorf("the recorded main routes read as %v, want %v", tables.main, want)
 	}
 }
 
@@ -593,10 +606,12 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	}
 
 	type read struct {
-		links         string
-		addrs, routes []netip.Prefix
-		sender        error
-		err           error
+		links                     string
+		addrs, routes, mainRoutes []netip.Prefix
+		// rules are billet's policy rules as read at each step: none, both, one gone, and another ahead.
+		rules  []RouteRules
+		sender error
+		err    error
 	}
 
 	got := make(chan read, 1)
@@ -664,6 +679,38 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 			return
 		}
 
+		if r.mainRoutes, r.err = mainLinkRoutes(); r.err != nil {
+			return
+		}
+
+		// BILLET'S RULES, AS THE PROVIDER WRITES THEM (#2088), read after each step.
+		mark := fmt.Sprintf("%#x/0xffffffff", workspacenet.RouteMark)
+		main := []string{"rule", "add", "priority", strconv.Itoa(workspacenet.RoutePref), "fwmark", mark, "lookup", "main"}
+		unreachable := []string{"rule", "add", "priority", strconv.Itoa(workspacenet.UnreachablePref), "fwmark", mark,
+			"unreachable"}
+
+		for _, step := range [][][]string{
+			nil,
+			{main, unreachable},
+			{append([]string{"rule", "del"}, unreachable[2:]...)},
+			{unreachable, {"rule", "add", "priority", "50", "fwmark", "0x1", "lookup", "100"}},
+		} {
+			for _, args := range step {
+				if out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput(); err != nil {
+					r.err = errors.Join(err, errors.New(string(out)))
+
+					return
+				}
+			}
+
+			rules, err := readRouteRules()
+			if r.err = err; err != nil {
+				return
+			}
+
+			r.rules = append(r.rules, rules)
+		}
+
 		sent := fromAnotherSocket()
 		r.sender, r.err = sent.read, sent.setup
 	}()
@@ -686,6 +733,30 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 
 	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("203.0.113.0/24")}; !slices.Equal(r.routes, want) {
 		t.Errorf("the namespace's routes read as %v, want %v", r.routes, want)
+	}
+
+	// MAIN'S ALONE leave out what table 100 reaches.
+	slices.SortFunc(r.mainRoutes, netip.Prefix.Compare)
+
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}; !slices.Equal(r.mainRoutes, want) {
+		t.Errorf("the namespace's main routes read as %v, want %v", r.mainRoutes, want)
+	}
+
+	for i, want := range []struct {
+		proved            bool
+		main, unreachable bool
+		blocked           string
+	}{
+		{},
+		{proved: true, main: true, unreachable: true},
+		{main: true},
+		{main: true, unreachable: true, blocked: "priority 50"},
+	} {
+		got := r.rules[i]
+		if got.Proved() != want.proved || got.Main != want.main || got.Unreachable != want.unreachable ||
+			(want.blocked == "") != (got.Blocked == "") || !strings.Contains(got.Blocked, want.blocked) {
+			t.Errorf("billet's rules at step %d read as %+v (proved %v), want %+v", i, got, got.Proved(), want)
+		}
 	}
 
 	if r.sender == nil || !strings.Contains(r.sender.Error(), "not from the kernel") {

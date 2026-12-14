@@ -708,3 +708,91 @@ func TestTheHostRulesRefuseTheHostsNetworks(t *testing.T) {
 		t.Errorf("a host network that is not IPv4 answered %v, want refused", err)
 	}
 }
+
+// A GUEST ROUTED BY MAIN IS MARKED, ONLY WHERE NOTHING ELSE MARKED IT, AND LEAVES BY NOTHING BUT AN
+// ETHERNET DEVICE (#2088); A HOST'S ROUTING DECLARES THE MARK'S CHAIN EMPTY, so turning main off
+// flushes what it held, and a listing still holding its rules is not the host's routing in force.
+func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
+	t.Parallel()
+
+	r := testHostRules(netip.MustParsePrefix("10.77.0.0/18"))
+	r.RouteMain = true
+
+	s, err := HostScript(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at := -1
+
+	for _, want := range []string{
+		"add chain inet billet_workspace prerouting { type filter hook prerouting priority mangle; policy accept; }",
+		"flush chain inet billet_workspace prerouting",
+		`prerouting iifname "bw-*" meta mark 0 ct mark 0 ct mark set 0xb1e90000`,
+		`prerouting ct mark 0xb1e90000 meta mark 0 meta mark set 0xb1e90000`,
+		"flush chain inet billet_workspace forward",
+		`forward iifname "bw-*" meta oiftype != ether counter drop`,
+		`forward iifname "bw-*" oifname "bw-*" counter drop`,
+	} {
+		i := strings.Index(s, want)
+		if i <= at {
+			t.Fatalf("%q is missing or out of order:\n%s", want, s)
+		}
+
+		at = i
+	}
+
+	r.RouteMain = false
+
+	host, err := HostScript(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(host, "flush chain inet billet_workspace prerouting") {
+		t.Errorf("the host's routing does not declare the mark's chain, so main's rules would outlive it:\n%s", host)
+	}
+
+	for _, gone := range []string{"0xb1e90000", "oiftype"} {
+		if strings.Contains(host, gone) {
+			t.Errorf("the host's routing still writes %q:\n%s", gone, host)
+		}
+	}
+
+	// WHAT MAIN WROTE, LISTED, IS NOT THE HOST'S ROUTING IN FORCE.
+	if err := ScriptRules(s).Holds(host); err == nil {
+		t.Error("main's rules, listed, hold the host's routing, whose mark's chain is empty")
+	}
+
+	// THE HOST'S OWN, AS nft LISTS THEM: every chain it declares named, the mark's with no rule.
+	listed := ScriptRules(host)
+
+	for line := range strings.SplitSeq(host, "\n") {
+		if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "add" && fields[1] == "chain" {
+			listed[strings.Join(fields[2:5], " ")] += 0
+		}
+	}
+
+	if n, ok := listed["inet billet_workspace prerouting"]; !ok || n != 0 {
+		t.Fatalf("the host's routing lists its mark's chain as %d (%v), want 0", n, ok)
+	}
+
+	if err := listed.Holds(host); err != nil {
+		t.Errorf("the host's own rules do not hold it: %v", err)
+	}
+}
+
+// THE ROUTE MARK IS NONE OF THE MARKS ITS CHAIN LEAVES ALONE: a guest's DNS marks and its storage
+// mark, each matched exactly elsewhere, so the mark's rules never take one for another; and its
+// rules are ahead of a VPN's.
+func TestTheRouteMarkIsNoOtherMark(t *testing.T) {
+	t.Parallel()
+
+	if RouteMark == testStorageMark || RouteMark&0xffff0000 == 0xb1e70000 || RouteMark == 0 {
+		t.Errorf("the route mark %#x is another mark's", RouteMark)
+	}
+
+	if RoutePref >= UnreachablePref || UnreachablePref >= 32765 {
+		t.Errorf("the route rules %d and %d are not ahead of a VPN's", RoutePref, UnreachablePref)
+	}
+}

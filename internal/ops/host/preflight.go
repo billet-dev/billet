@@ -656,7 +656,69 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 		return err
 	}
 
+	if err := judgeWorkspaceRouting(env, cfg.Node.Firecracker.WorkspaceRouting, egress.ReadRouteRules,
+		egress.ReadMainExit); err != nil {
+		return err
+	}
+
 	return checkRootPool(ctx, env, cfg, thinpool.Exec, isRoot(), hostRootPoolOps)
+}
+
+// judgeWorkspaceRouting says how a guest in a namespace of its own leaves this host (#2088). Routed
+// by main, it FAILS where the node would not route it so (another policy rule decides first, or
+// the rules cannot be read) and where main's default route leaves by no Ethernet device, since the
+// host's rules then refuse every such guest's packet a way out. Billet's rules not yet there are the
+// node's to add. Routed by the host, billet's rules left from an earlier routing are said, never
+// fatal: nothing marks a packet they route, and the node takes them away at its next write.
+func judgeWorkspaceRouting(env cli.Env, routing string, rules func() (egress.RouteRules, error),
+	exit func() (egress.MainExit, error),
+) error {
+	r, rulesErr := rules()
+
+	if routing != config.WorkspaceRoutingMain {
+		if rulesErr == nil && (r.Main || r.Unreachable) {
+			fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by this host's policy "+
+				"routing; billet's rules for routing them by main are still here, and the node takes them away\n")
+		}
+
+		return nil
+	}
+
+	var errs []error
+
+	switch {
+	case rulesErr != nil:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and this host's policy rules "+
+			"could not be read: %w", rulesErr))
+	case r.Blocked != "":
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s, so the node routes "+
+			"guests in namespaces of their own by this host's policy instead", r.Blocked))
+	case r.Proved():
+		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone: "+
+			"billet's policy rules are in place\n")
+	default:
+		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone once "+
+			"the node puts billet's policy rules in place (lookup %v, unreachable %v)\n", r.Main, r.Unreachable)
+	}
+
+	e, err := exit()
+
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and how the main table "+
+			"leaves this host could not be read: %w", err))
+	case len(e.Devices) == 0:
+		errs = append(errs, errors.New("node.firecracker.workspace_routing is main, and the main table has no "+
+			"default route, so a guest in a namespace of its own reaches nothing beyond this host's networks"))
+	case !e.Ethernet:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and the main table's default "+
+			"route leaves by %s, not only Ethernet devices, which the host's rules refuse every such guest's "+
+			"packet", strings.Join(e.Devices, ", ")))
+	default:
+		fmt.Fprintf(env.Stdout, "         the main table's default route leaves by %s\n", strings.Join(e.Devices, ", "))
+	}
+
+	return errors.Join(errs...)
 }
 
 // checkEgress says whether this host can enforce a tier's allowlist and record the

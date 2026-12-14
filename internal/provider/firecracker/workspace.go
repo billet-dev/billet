@@ -444,18 +444,51 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// AND THE HOST'S NETWORKS, read at every launch, restore and sweep (#1320): refused here
 	// beside the internal ranges, so a workspace whose own chain is gone still reaches none of
 	// its host's neighbours. Ones that cannot be read refuse the host's rules, as the guard does.
+	//
+	// A GUEST ROUTED BY MAIN (#2088) only once billet's policy rules are proved, so the mark this
+	// script puts on it is never in force without them; and then the host's networks are main's
+	// alone, written in the same transaction as the mark and the refusal of every tunnel. A guest's
+	// own rules follow only once this write is proved (SetRoutedByMain), and every table's again
+	// from the moment it is not.
 	var (
 		onLink    []netip.Prefix
 		onLinkErr error
+		routeMain bool
+		proved    bool
 	)
 
 	if p.egress != nil {
+		defer func() {
+			if !proved {
+				p.egress.SetRoutedByMain(false)
+			}
+		}()
+
 		if err := p.egress.CheckWorkspaceStorage(ctx); err != nil {
 			return fmt.Errorf("firecracker: could not tell that the host's guard keeps workspaces off its "+
 				"storage network: %w", err)
 		}
 
-		if onLink, onLinkErr = p.egress.OnLink(); onLinkErr != nil {
+		if p.routesByMain() {
+			if err := p.ensureRouteRules(ctx); err != nil {
+				p.log.Warn("guests in namespaces of their own leave by this host's own policy routing, as though "+
+					"node.firecracker.workspace_routing were host, until billet's policy rules are in place",
+					"error", err)
+			} else {
+				routeMain = true
+			}
+		}
+
+		if !routeMain {
+			p.egress.SetRoutedByMain(false)
+		}
+
+		readOnLink := p.egress.OnLink
+		if routeMain {
+			readOnLink = p.egress.OnLinkByMain
+		}
+
+		if onLink, onLinkErr = readOnLink(); onLinkErr != nil {
 			onLinkErr = fmt.Errorf("firecracker: could not tell which networks this host is on, to keep "+
 				"workspaces off them: %w", onLinkErr)
 		}
@@ -463,6 +496,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 
 	script, err := workspacenet.HostScript(workspacenet.HostRules{
 		Pool: p.pool, StorageMark: egress.StorageMark, GuestNets: guests, OnLink: onLink, Own: own,
+		RouteMain: routeMain,
 	})
 	if err != nil {
 		return err
@@ -494,6 +528,20 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 
 	// WHAT WAS WRITTEN AND PROVED, which a change of the host's networks is held to (#1467).
 	p.onLinkApplied = slices.Clone(onLink)
+
+	if p.egress != nil {
+		proved = true
+		p.egress.SetRoutedByMain(routeMain)
+
+		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, now that nothing it
+		// writes carries their mark.
+		if !p.routesByMain() {
+			if err := p.removeRouteRules(ctx); err != nil {
+				p.log.Warn("could not take away billet's policy rules for guests routed by main, which route "+
+					"nothing while no rule marks a guest; this is tried again at the next write", "error", err)
+			}
+		}
+	}
 
 	return nil
 }

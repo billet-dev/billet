@@ -13,12 +13,33 @@ import (
 // route beside it, a point-to-point peer, or a network a policy-routing table reaches on a link,
 // is on the host's network though no interface's mask says so.
 func linkRoutes() ([]netip.Prefix, error) {
+	r, err := readTableRoutes()
+
+	return r.all, err
+}
+
+// mainLinkRoutes is linkRoutes in the main and local tables alone, the only ones a guest routed by
+// main reaches (#2088).
+func mainLinkRoutes() ([]netip.Prefix, error) {
+	r, err := readTableRoutes()
+
+	return r.main, err
+}
+
+// readTableRoutes reads this host's routes once, every table's and main's and local's apart.
+func readTableRoutes() (hostRoutes, error) {
 	msgs, err := nlDump(syscall.RTM_GETROUTE, syscall.AF_INET, routesWhat)
 	if err != nil {
-		return nil, err
+		return hostRoutes{}, err
 	}
 
-	return routesOf(msgs)
+	return tableRoutesOf(msgs)
+}
+
+// hostRoutes is the networks this host's routes reach directly, in every table and in the main and
+// local tables alone.
+type hostRoutes struct {
+	all, main []netip.Prefix
 }
 
 const (
@@ -36,20 +57,34 @@ const (
 // could-not-tell, never a route left out; so is a route through a nexthop object, whose gateway
 // this does not read.
 func routesOf(msgs []nlMessage) ([]netip.Prefix, error) {
-	var out []netip.Prefix
+	r, err := tableRoutesOf(msgs)
+
+	return r.all, err
+}
+
+// tableRoutesOf is routesOf, each route also kept apart when it is in the main or the local table,
+// the only tables a guest routed by main reaches (#2088).
+func tableRoutesOf(msgs []nlMessage) (hostRoutes, error) {
+	var out hostRoutes
 
 	for i := range msgs {
 		if msgs[i].kind != syscall.RTM_NEWROUTE {
 			continue
 		}
 
-		p, ok, err := linkRoute(msgs[i].data)
+		p, table, ok, err := linkRoute(msgs[i].data)
 		if err != nil {
-			return nil, err
+			return hostRoutes{}, err
 		}
 
-		if ok {
-			out = append(out, p)
+		if !ok {
+			continue
+		}
+
+		out.all = append(out.all, p)
+
+		if table == syscall.RT_TABLE_MAIN || table == syscall.RT_TABLE_LOCAL {
+			out.main = append(out.main, p)
 		}
 	}
 
@@ -57,24 +92,25 @@ func routesOf(msgs []nlMessage) ([]netip.Prefix, error) {
 }
 
 // linkRoute is the network a route reaches directly, when it is a unicast IPv4 route with a
-// destination and no gateway.
-func linkRoute(data []byte) (netip.Prefix, bool, error) {
+// destination and no gateway, and the table it is in: its header's, or its RTA_TABLE where it has
+// one, which is the whole of a table number past 255.
+func linkRoute(data []byte) (netip.Prefix, uint32, bool, error) {
 	if len(data) < syscall.SizeofRtMsg {
-		return netip.Prefix{}, false, errors.New("egress: a route that is shorter than its header")
+		return netip.Prefix{}, 0, false, errors.New("egress: a route that is shorter than its header")
 	}
 
-	family, dstLen, kind := data[0], int(data[1]), data[7]
+	family, dstLen, table, kind := data[0], int(data[1]), uint32(data[4]), data[7]
 	if family != syscall.AF_INET || kind != syscall.RTN_UNICAST || dstLen == 0 {
-		return netip.Prefix{}, false, nil
+		return netip.Prefix{}, 0, false, nil
 	}
 
 	if dstLen > 32 {
-		return netip.Prefix{}, false, fmt.Errorf("egress: an IPv4 route of /%d", dstLen)
+		return netip.Prefix{}, 0, false, fmt.Errorf("egress: an IPv4 route of /%d", dstLen)
 	}
 
 	attrs, err := nlAttrs(data[syscall.SizeofRtMsg:])
 	if err != nil {
-		return netip.Prefix{}, false, fmt.Errorf("egress: read a route's attributes: %w", err)
+		return netip.Prefix{}, 0, false, fmt.Errorf("egress: read a route's attributes: %w", err)
 	}
 
 	var (
@@ -88,26 +124,26 @@ func linkRoute(data []byte) (netip.Prefix, bool, error) {
 		case syscall.RTA_DST:
 			addr, ok := netip.AddrFromSlice(a.value)
 			if !ok || !addr.Is4() {
-				return netip.Prefix{}, false, errors.New("egress: a route's destination is not an IPv4 address")
+				return netip.Prefix{}, 0, false, errors.New("egress: a route's destination is not an IPv4 address")
 			}
 
 			dst = addr
 		case syscall.RTA_GATEWAY:
 			if len(a.value) != 4 {
-				return netip.Prefix{}, false, errors.New("egress: a route's gateway is not an IPv4 address")
+				return netip.Prefix{}, 0, false, errors.New("egress: a route's gateway is not an IPv4 address")
 			}
 
 			gateway = true
 		case rtaVia:
 			if !validVia(a.value) {
-				return netip.Prefix{}, false, errors.New("egress: a route's via does not read")
+				return netip.Prefix{}, 0, false, errors.New("egress: a route's via does not read")
 			}
 
 			gateway = true
 		case syscall.RTA_MULTIPATH:
 			direct, err := anyHopDirect(a.value)
 			if err != nil {
-				return netip.Prefix{}, false, err
+				return netip.Prefix{}, 0, false, err
 			}
 
 			if direct {
@@ -115,21 +151,27 @@ func linkRoute(data []byte) (netip.Prefix, bool, error) {
 			} else {
 				gateway = true
 			}
+		case syscall.RTA_TABLE:
+			if len(a.value) != 4 {
+				return netip.Prefix{}, 0, false, errors.New("egress: a route's table is not a number")
+			}
+
+			table = binary.NativeEndian.Uint32(a.value)
 		case rtaNHID:
-			return netip.Prefix{}, false, errors.New("egress: a route goes through a nexthop object, whose gateway " +
+			return netip.Prefix{}, 0, false, errors.New("egress: a route goes through a nexthop object, whose gateway " +
 				"this node does not read, so which networks this host reaches directly is not known")
 		}
 	}
 
 	if !dst.IsValid() {
-		return netip.Prefix{}, false, errors.New("egress: a route names no destination")
+		return netip.Prefix{}, 0, false, errors.New("egress: a route names no destination")
 	}
 
 	if gateway && !onLinkNH {
-		return netip.Prefix{}, false, nil
+		return netip.Prefix{}, 0, false, nil
 	}
 
-	return netip.PrefixFrom(dst, dstLen).Masked(), true, nil
+	return netip.PrefixFrom(dst, dstLen).Masked(), table, true, nil
 }
 
 // anyHopDirect answers whether any next hop of an RTA_MULTIPATH value has no gateway, so that the
