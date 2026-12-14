@@ -6,7 +6,6 @@ import (
 	"image/png"
 	"io/fs"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -167,9 +166,15 @@ func TestTheManifestInstallsTheApp(t *testing.T) {
 		}
 	}
 
-	// THE POLICY ADMITS ITS OWN MANIFEST AND NOTHING ELSE'S.
-	if got := regexp.MustCompile(`manifest-src ([^;]*)`).FindStringSubmatch(appPolicy); len(got) != 2 || got[1] != "'self'" {
-		t.Errorf("the app's policy's manifest-src is %v, want exactly 'self'", got)
+	// THE POLICY ADMITS ITS OWN MANIFEST AND NOTHING ELSE'S, as a directive of its own.
+	var manifestSrc []string
+	for _, directive := range strings.Split(appPolicy, ";") {
+		if fields := strings.Fields(directive); len(fields) > 0 && fields[0] == "manifest-src" {
+			manifestSrc = fields
+		}
+	}
+	if !slices.Equal(manifestSrc, []string{"manifest-src", "'self'"}) {
+		t.Errorf("the app's policy's manifest-src is %v, want exactly 'self'", manifestSrc)
 	}
 }
 
@@ -188,7 +193,8 @@ func TestAnUnapprovedInstallFileIsNotServed(t *testing.T) {
 		bytes.Contains(rec.Body.Bytes(), []byte("not approved")) {
 		t.Errorf("an unapproved file the export holds: %d %q, want 404", rec.Code, rec.Body.String())
 	}
-	if rec := r.do(http.MethodGet, appInstall+"icon-192.png", nil); rec.Code != http.StatusOK {
-		t.Errorf("an approved file: %d, want 200", rec.Code)
+	if rec := r.do(http.MethodGet, appInstall+"icon-192.png", nil); rec.Code != http.StatusOK ||
+		rec.Body.String() != "approved" {
+		t.Errorf("an approved file: %d %q, want 200 with the fixture's bytes", rec.Code, rec.Body.String())
 	}
 }

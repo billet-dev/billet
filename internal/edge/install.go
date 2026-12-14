@@ -26,7 +26,8 @@ var installFiles = map[string]string{
 
 // installFile serves one of installFiles to anyone.
 func (s *Server) installFile(w http.ResponseWriter, r *http.Request) {
-	// AN UNKNOWN NAME IS 404 WHATEVER THE METHOD, before anything else is said of it.
+	// AN UNKNOWN NAME IS 404 TO A GET OR A HEAD, before anything else is said of it (another method is the
+	// mux's 405, as on every route the edge mounts for GET).
 	name := r.PathValue("name")
 
 	kind, ok := installFiles[name]
