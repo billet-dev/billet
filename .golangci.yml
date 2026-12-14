@@ -624,6 +624,9 @@ linters:
             - "$all"
             - "!${config-path}/internal/sealing/**"
             - "!${config-path}/internal/api/api.go"
+            # A PUSH MESSAGE IS ENCRYPTED IN TRANSIT FOR ONE DEVICE (RFC 8291), never kept: its
+            # aes128gcm record is the push protocol's, not a seal of billet's at rest (#519).
+            - "!${config-path}/internal/webpush/**"
             - "!$test"
           deny:
             - pkg: "crypto/cipher"
