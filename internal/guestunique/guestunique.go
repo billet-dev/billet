@@ -3153,14 +3153,15 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 // restartRun kills each unit of run whole and restarts them in one call, then proves each active.
 // Every cgroup is read before any is killed, then each killed with nothing between, so no unit lies
 // dead while the others' cgroups are asked for: one whose Restart= brought it back first would be
-// restarted by its main process alone. A unit systemd named no cgroup, which may start at any
-// moment, is restarted alone at its place, its cgroup asked again at its own kill, and the run is
-// split there (#939): the units before it together, then it, then the units after it, their
-// cgroups read again first, so its order holds and a bus-activated unit that exited when idle, which a fork commonly holds, does not
-// send every other unit of its run one at a time (measured on v0.73's image, 2026-12-13: every
-// restore fell back so). Each call is given as long as its units one after another were, the serial
-// loop's tolerance, since jobs started at once share the guest; the barrier's own deadline bounds
-// it whole.
+// restarted by its main process alone. A UNIT SYSTEMD NAMES NO CGROUP JOINS THE BATCH (#939): the bus's
+// restart just before ends the bus services a fork holds (polkit, udisks2, ModemManager, hostnamed and
+// timedated exit once their bus name goes, measured on systemd 255.4-1ubuntu8.19, 2026-12-14), so it has
+// nothing left to kill. Its cgroup is asked again just before the kills and before any of them, so one
+// activated since is killed by the cgroup it has then, no unit lies dead while a cgroup is asked for, and
+// one holding a process in a cgroup systemd does not name refuses. Split at
+// such a unit, v0.74's image restarted its run as four batches of about two units each, buying nothing.
+// The call is given as long as its units one after another were, the serial loop's tolerance, since
+// jobs started at once share the guest; the barrier's own deadline bounds it whole.
 func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) error {
 	if len(run) == 0 {
 		return nil
@@ -3177,34 +3178,31 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 
 	b.part("restart", "batch-read", lap)
 
-	split := slices.Index(groups, "")
-	if split < 0 {
-		return b.restartBatch(ctx, run, groups, lap)
-	}
-
-	if err := b.restartBatch(ctx, run[:split], groups[:split], lap); err != nil {
-		return err
-	}
-
-	if err := b.restartAlone(ctx, run[split]); err != nil {
-		return err
-	}
-
-	// NAMED AS THE UNIT ITS RUN WAS SPLIT AT, apart from one restarted alone for its kill mode or its
-	// order, so the node's parts say which unit had no cgroup.
-	b.part("restart", "split:"+filepath.Base(run[split]), lap)
-
-	// THE REST READ AGAIN, never killed by a cgroup read before the restarts since: one they moved is
-	// refused as the whole run's reads refuse, and one left with none splits the rest again.
-	return b.restartRun(ctx, run[split+1:], lap)
+	return b.restartBatch(ctx, run, groups, lap)
 }
 
 // restartBatch kills each unit of run whole by the cgroup read for it, with nothing between,
-// restarts them in one call and proves each active. A batch of one is restarted as a batch all the
-// same, its cgroup the one read with the rest of its run.
+// restarts them in one call and proves each active. A unit read with no cgroup is asked again before
+// any is killed. A batch of one is restarted as a batch all the same, its cgroup the one read with the
+// rest of its run.
 func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *time.Time) error {
 	if len(run) == 0 {
 		return nil
+	}
+
+	// THE UNITS WITH NO CGROUP ASKED AGAIN, the last reads before the kills, which follow one another
+	// with nothing between.
+	groups = slices.Clone(groups)
+
+	for i, p := range run {
+		if groups[i] != "" {
+			continue
+		}
+
+		var err error
+		if groups[i], err = b.groupOf(ctx, p); err != nil {
+			return err
+		}
 	}
 
 	names := make([]string, 0, len(run))
