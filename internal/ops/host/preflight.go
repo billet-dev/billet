@@ -689,7 +689,7 @@ func hostRoutingReads(ctx context.Context) routingReads {
 			out := make(map[netip.Addr]string, len(addrs))
 
 			for _, a := range addrs {
-				listing, err := exec.CommandContext(ctx, "ip", "-4", "-j", "route", "get", a.String()).Output()
+				listing, err := exec.CommandContext(ctx, "ip", "-4", "-j", "route", "get", a.String()).Output() //nolint:gosec // G204: a fixed command given one address billet parsed
 				if err != nil {
 					return nil, fmt.Errorf("ask this host's route to %s: %w", a, err)
 				}
