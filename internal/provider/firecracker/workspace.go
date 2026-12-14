@@ -516,7 +516,8 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// rules gone.
 	if onLinkErr != nil {
 		if p.hostRulesHold(ctx, script) == nil ||
-			(p.hostScriptApplied != "" && p.hostRulesHold(ctx, p.hostScriptApplied) == nil) {
+			(p.hostScriptApplied != "" && (!tunnels || strings.Contains(p.hostScriptApplied, tunnelsRefused)) &&
+				p.hostRulesHold(ctx, p.hostScriptApplied) == nil) {
 			return onLinkErr
 		}
 
@@ -543,10 +544,10 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	p.onLinkApplied = slices.Clone(onLink)
 
 	if p.egress != nil {
-		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, now that nothing it
-		// writes carries their mark, once no guest's own rules may still be main's: they are what says
-		// a tunnel is still refused, and the refusal goes only with them.
-		if !p.routesByMain() && !p.egress.AnyRoutedByMain() {
+		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, once no guest's own rules
+		// may still be main's: they are what says a tunnel is still refused, and the refusal goes only
+		// with them. A NODE THAT NEVER ROUTED BY MAIN, holding none of them, does nothing here.
+		if !p.routesByMain() && p.mayHoldRouteRules() && !p.egress.AnyRoutedByMain() {
 			if err := p.removeRouteRules(ctx); err != nil {
 				p.log.Warn("could not take away billet's policy rules for guests routed by main, which route "+
 					"nothing while no rule marks a guest; this is tried again at the next write", "error", err)
@@ -556,6 +557,10 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 
 	return nil
 }
+
+// tunnelsRefused is what of the host's rules refuses a guest a tunnel (workspacenet.HostRules.Tunnels):
+// rules in force kept without it are no rules for a node that now asks for it (#2088).
+const tunnelsRefused = "meta oiftype != ether"
 
 // hostRulesHold says whether the host's tables hold every rule script makes.
 func (p *Provider) hostRulesHold(ctx context.Context, script string) error {

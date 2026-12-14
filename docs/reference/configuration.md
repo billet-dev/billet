@@ -211,7 +211,7 @@ Its preflight requires `nsenter`, `sysctl` and `nft`. A workspace is also refuse
 
 With `host`, the default, it leaves by the host's own policy routing. A VPN on the host that routes by a table of its own, such as Cloudflare WARP in Include mode, could then carry its traffic under the host's identity. So every network any table reaches directly is refused to the guest, which can refuse it public addresses its egress list admits. A public prefix a VPN's table routes through a gateway is not among them.
 
-With `main`, the node routes the guest by the main table alone, by its source address. Every packet such a guest sends leaves its namespace under its veth's address in `workspace_network`. Two policy rules route that range ahead of any VPN's, tagged `protocol 177`:
+With `main`, the node routes the guest by the main table alone, by its source address. Every packet such a guest sends leaves its namespace under its veth's address in `workspace_network`, and the host drops any it forwards from another source. Two policy rules route that range ahead of any VPN's, tagged `protocol 177`:
 - `priority 98 from <workspace_network> lookup main`;
 - `priority 99 from <workspace_network> unreachable`.
 

@@ -138,6 +138,8 @@ func TestTheHostRulesKeepEveryWorkspaceToItself(t *testing.T) {
 	at := -1
 
 	for _, want := range []string{
+		// NO SOURCE BUT THE RANGE, whatever conntrack did not translate (#2088).
+		`forward iifname "bw-*" ip saddr != 10.77.0.0/18 counter drop`,
 		`forward iifname "bw-*" oifname "bw-*" counter drop`,
 		`forward oifname "bw-*" ct state new counter drop`,
 		// NO GUEST NETWORK, THE STORAGE MARK'S INCLUDED: the range and the bridges, masked.

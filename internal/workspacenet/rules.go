@@ -29,7 +29,8 @@ var internalRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "
 
 // A guest's route by the main table (#2088): every packet a guest in a namespace of its own sends
 // leaves its namespace under its veth's own address in the workspace range (NamespaceScript's
-// masquerade), so the host's two policy rules route a packet from that range by the main table
+// masquerade), and the host drops any other source a veth forwards (HostScript), so the host's two
+// policy rules route a packet from that range by the main table
 // (RoutePref), or nowhere (UnreachablePref), ahead of any VPN's: by source, in the kernel, with nothing
 // of nftables between, so no flush, reload or restart of a firewall can make a guest's packet skip them.
 // The host's own packets from a veth's address, its resolver's answers and DHCP, are main's anyway, and
@@ -395,6 +396,12 @@ func HostScript(r HostRules) (string, error) {
 		line("add rule %s forward iifname %s meta oiftype != ether counter drop", hostTable, links)
 	}
 
+	// NOTHING FORWARDED FROM A WORKSPACE VETH BUT FROM THE RANGE (#2088): the namespace's masquerade puts
+	// every packet it forwards under its veth's address, but conntrack NATs no packet it judges invalid (a
+	// SYN with a FIN, a segment out of its window), which would leave with whatever source the guest wrote,
+	// past the policy rules that route the range by main and the host's masquerade alike. Whatever the
+	// routing, a source outside the range is no guest's.
+	line("add rule %s forward iifname %s ip saddr != %s counter drop", hostTable, links, pool)
 	line("add rule %s forward iifname %s oifname %s counter drop", hostTable, links, links)
 	line("add rule %s forward oifname %s ct state new counter drop", hostTable, links)
 	line("add rule %s forward iifname %s ip daddr { %s } counter drop", hostTable, links, guestSet)

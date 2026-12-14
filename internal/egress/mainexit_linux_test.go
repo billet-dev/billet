@@ -75,6 +75,14 @@ func TestTheMainTablesExitIsReadFromItsDefaultRoutes(t *testing.T) {
 			routes:  []nlMessage{mainDefault(syscall.RT_TABLE_MAIN, hops(9, 2))},
 			devices: []string{"CloudflareWARP", "eno2np1"},
 		},
+		"by the uplink, a full-tunnel VPN's catch-alls in main": {
+			routes: []nlMessage{
+				mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 2)),
+				routeMsg(1, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 9)),
+				routeMsg(1, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN, addr4(syscall.RTA_DST, "128.0.0.0"), u32(syscall.RTA_OIF, 9)),
+			},
+			devices: []string{"eno2np1", "CloudflareWARP", "CloudflareWARP"},
+		},
 		"by a tunnel in main": {
 			routes:  []nlMessage{mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 9))},
 			devices: []string{"CloudflareWARP"},

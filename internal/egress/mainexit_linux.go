@@ -53,8 +53,9 @@ func mainExitOf(indexes []int32, kinds map[int32]linkKind) (MainExit, error) {
 	return out, nil
 }
 
-// mainDefaultIndexes is every device index the main table's IPv4 default routes leave by, each next
-// hop's of a multipath one.
+// mainDefaultIndexes is every device index the main table's IPv4 default routes leave by, and its
+// catch-alls (a full-tunnel VPN's 0.0.0.0/1 and 128.0.0.0/1, which win over the default), each next hop's
+// of a multipath one.
 func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
 	var out []int32
 
@@ -69,7 +70,7 @@ func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
 		}
 
 		family, dstLen, table, kind := data[0], data[1], uint32(data[4]), data[7]
-		if family != syscall.AF_INET || dstLen != 0 || kind != syscall.RTN_UNICAST {
+		if family != syscall.AF_INET || dstLen > 1 || kind != syscall.RTN_UNICAST {
 			continue
 		}
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
@@ -108,6 +109,25 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 
 	resolve()
 	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main to an address its list admits")
+
+	// A PACKET THE NAMESPACE'S MASQUERADE DOES NOT TRANSLATE, its source the guest's own: dropped by the host
+	// for its source, never routed by the VPN's rule, which a source outside the range would meet.
+	bySource := func() int64 {
+		return hostCounterOf(t, "forward", func(expr string) bool { return strings.Contains(expr, "saddr") })
+	}
+
+	spoofedBefore := bySource()
+	sendSpoofed(t, a.guestNS, netip.MustParseAddr("198.51.100.77"), admitted)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for bySource() <= spoofedBefore && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if got := bySource(); got <= spoofedBefore {
+		t.Errorf("the host's refusal of a source outside the range counted %d, then %d: a spoofed packet passed",
+			spoofedBefore, got)
+	}
 
 	// THE KERNEL'S RULES ROUTE IT BY ITS SOURCE, the host's workspace table flushed: its way by main needs
 	// nothing of nftables.

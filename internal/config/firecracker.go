@@ -91,9 +91,9 @@ type FirecrackerConfig struct {
 	// WorkspaceRouting is how a guest in a namespace of its own (a workspace, a browser
 	// session, a runner's fork) leaves the host (#2088): WorkspaceRoutingHost, the default,
 	// by the host's own policy routing, every table of which its rules refuse; or
-	// WorkspaceRoutingMain, by the main table alone or not at all, under a mark and two
-	// policy rules of billet's own, so a VPN that routes the host's traffic by a table of
-	// its own never carries a guest's.
+	// WorkspaceRoutingMain, by the main table alone or not at all, by two policy rules of
+	// billet's own for workspace_network, so a VPN that routes the host's traffic by a table
+	// of its own never carries a guest's.
 	WorkspaceRouting string `yaml:"workspace_routing,omitempty"`
 
 	// FreePageReporting attaches a balloon device to every guest this node boots,

@@ -758,7 +758,7 @@ func elementInterval(e json.RawMessage) (interval, error) {
 	}
 }
 
-// StorageAddresses is the first address of each of the host role's guard's storage networks (#2088): what
+// StorageAddresses is the first and last address of each of the host role's guard's storage networks (#2088): what
 // a guest routed by main must reach as the host's own routing does, read from the guard's set. A guard
 // with no storage network answers none; one that cannot be read is could-not-tell.
 func (h *Host) StorageAddresses(ctx context.Context) ([]netip.Addr, error) {
@@ -777,9 +777,14 @@ func storageAddresses(ctx context.Context, run runFunc) ([]netip.Addr, error) {
 		return nil, err
 	}
 
-	out := make([]netip.Addr, 0, len(g.held))
+	// EACH END OF EACH: a network another table reaches part of is reached so at its end as often as at
+	// its start.
+	out := make([]netip.Addr, 0, 2*len(g.held))
 	for _, iv := range g.held {
 		out = append(out, iv.first)
+		if iv.last != iv.first {
+			out = append(out, iv.last)
+		}
 	}
 
 	return out, nil

@@ -51,6 +51,18 @@ func (p *Provider) mayBeRoutedByMain() bool {
 	return err != nil || rules.Main || rules.Unreachable
 }
 
+// mayHoldRouteRules says whether billet's policy rules or its marker may be on this node: the marker,
+// or the rules there or unread.
+func (p *Provider) mayHoldRouteRules() bool {
+	if p.hasRoutedByMain() {
+		return true
+	}
+
+	rules, err := p.egress.RouteRules()
+
+	return err != nil || rules.Main || rules.Unreachable
+}
+
 // changeRouteRule runs `ip rule <verb>` with args, holding the egress exclusion as the host's nft
 // writes do, so an ip a killed node had started cannot change the rules after a successor has taken
 // the namespace and read them back.
