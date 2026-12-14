@@ -71,7 +71,9 @@ func (p *Provider) LaunchBrowser(
 		return nil, errors.Join(err, fmt.Errorf("lambdamicrovm: %s names a golden build, never a session", spec.Name))
 	}
 
-	// ITS EGRESS MEASURED BEFORE ITS MICROVM RUNS (#1565), by the gateway it leaves through.
+	// ITS EGRESS MEASURED BY THE GATEWAY IT LEAVES THROUGH (#1565), before a new run is sent; a
+	// launch asked again, of a run already recorded, presents it again, which the edge refuses once
+	// it recorded one, and the gateway's address is the same either way.
 	p.probeEgress(ctx, spec)
 
 	r, err := p.runFor(ctx, spec, image, version)
@@ -99,11 +101,17 @@ func (p *Provider) LaunchBrowser(
 
 // probeEgress measures spec's session's egress as it starts (#1565, ADR-061): its gateway, which every
 // one of its connections leaves through, presents the session's probe at its edge from the gateway's
-// own unit, before the session's MicroVM runs, so nothing of the guest's speaks. BOUNDED, AND NEVER
-// THE LAUNCH'S ERROR: a probe that fails, is slow or is refused is logged and leaves the session's
-// address unknown.
+// own unit, so nothing of the guest's speaks. BOUNDED, AND NEVER THE LAUNCH'S ERROR: a probe that
+// fails, is slow or is refused is logged and leaves the session's address unknown.
 func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) {
-	if spec.Browser == nil || spec.Browser.EgressProbe == nil || spec.Browser.EgressProbe.Probe == nil {
+	if spec.Browser == nil || spec.Browser.EgressProbe == nil {
+		return
+	}
+
+	if spec.Browser.EgressProbe.Probe == nil {
+		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its start's probe holds no probe",
+			"session", spec.Browser.SessionID)
+
 		return
 	}
 
@@ -112,7 +120,7 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) {
 
 	began := time.Now()
 
-	err := p.cfg.Gateway.Probe(ctx, spec.Browser.EgressProbe.URL, spec.Browser.EgressProbe.Probe.Reveal())
+	err := p.cfg.Gateway.Probe(ctx, spec.Browser.EgressProbe.URL, spec.Browser.EgressProbe.Probe)
 
 	took := time.Since(began).Round(time.Millisecond)
 
@@ -123,6 +131,9 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) {
 		p.cfg.Log.Warn("a browser session's egress probe was refused: its address is recorded already, its probe "+
 			"is unknown, or the edge saw an address no session leaves from", "session", spec.Browser.SessionID,
 			"took", took)
+	case ctx.Err() != nil:
+		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its gateway did not answer its "+
+			"probe within its bound, though the edge may yet record it", "session", spec.Browser.SessionID, "took", took)
 	default:
 		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its gateway could not present "+
 			"its probe", "session", spec.Browser.SessionID, "took", took, "error", err)

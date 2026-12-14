@@ -53,7 +53,7 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNa
 	if probe.Probe == nil {
 		err = errors.New("the start's probe holds no probe")
 	} else {
-		err = egressprobe.Present(ctx, egressprobe.Probe{URL: probe.URL, Secret: probe.Probe.Reveal()}, resolve, admit,
+		err = egressprobe.Present(ctx, egressprobe.Probe{URL: probe.URL, Secret: probe.Probe}, resolve, admit,
 			ns.Dial, p.probeRoots)
 	}
 

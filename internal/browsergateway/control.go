@@ -100,9 +100,9 @@ type ControlServer struct {
 	// Refusals proves, from inside the gateway's own unit, what it cannot reach, beside public, the
 	// host's public addresses its node named; nil refuses the request.
 	Refusals func(ctx context.Context, public []netip.Addr) []Refusal
-	// Probe presents a session's egress probe at its edge (#1565, Gateway.ProbeEgress); nil refuses
-	// the request.
-	Probe func(ctx context.Context, url, probe string) error
+	// Probe presents a session's egress probe at its edge (#1565, Gateway.ProbeEgress); nil, for a
+	// gateway configured with no edge, refuses the request.
+	Probe func(ctx context.Context, url string, probe *egressprobe.Secret) error
 }
 
 // Serve serves l until ctx ends.
@@ -175,14 +175,17 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 		cancel()
 	}
 
-	// A PROBE WITHIN ITS OWN BOUND, inside the connection's.
+	// A PROBE WITHIN ITS OWN BOUND, inside the node's, so it answers before its node gives up.
 	if req.Op == opProbe && ans.Error == "" {
-		probeCtx, cancel := context.WithTimeout(ctx, egressprobe.Within)
+		probeCtx, cancel := context.WithTimeout(ctx, probeWithin)
 
-		switch err := s.Probe(probeCtx, req.URL, req.Probe); {
+		switch err := s.Probe(probeCtx, req.URL, egressprobe.NewSecret(req.Probe)); {
 		case err == nil:
 		case errors.Is(err, egressprobe.ErrRefused):
 			ans = controlAnswer{Error: controlProbeRefused}
+		case errors.Is(err, errProbeURL):
+			// A URL BUT THE EDGE ITS FILE NAMES IS A REQUEST IT DOES NOT TAKE, never a failed probe.
+			ans = controlAnswer{Error: controlRefusedRequest}
 		default:
 			ans = controlAnswer{Error: controlProbeFailed}
 		}
@@ -195,6 +198,11 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 
 	writeControl(conn, ans)
 }
+
+// probeWithin bounds the gateway's presentation of a probe below the node's own bound
+// (egressprobe.Within), so the node hears what became of it rather than giving up first while the
+// edge may still record it.
+const probeWithin = egressprobe.Within - 750*time.Millisecond
 
 // opName is op as a log may say it: one of the operations, or "other", never a peer's words.
 func opName(op string) string {
@@ -499,12 +507,12 @@ func (c *Control) Register(ctx context.Context, d Digest, hosts []string) error 
 
 // Probe has the gateway present a session's egress probe at its edge, from its own unit (#1565):
 // egressprobe.ErrRefused for a probe the edge records nothing for.
-func (c *Control) Probe(ctx context.Context, url, probe string) error {
-	if url == "" || probe == "" {
+func (c *Control) Probe(ctx context.Context, url string, probe *egressprobe.Secret) error {
+	if url == "" || probe == nil || *probe == "" {
 		return fmt.Errorf("%w: a probe with no URL or none to present", ErrControl)
 	}
 
-	_, err := c.ask(ctx, controlRequest{Op: opProbe, URL: url, Probe: probe})
+	_, err := c.ask(ctx, controlRequest{Op: opProbe, URL: url, Probe: probe.Reveal()})
 
 	return err
 }

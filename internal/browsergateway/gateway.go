@@ -64,6 +64,9 @@ type Config struct {
 	// denying it the host's own addresses (ProveRefusals); `billet dev browsers`' runs in the
 	// developer's own process, whose addresses change under it (#1031).
 	Held func(netip.Addr) bool
+	// ProbeOrigin is the deployment's edge, as an https origin, at which the gateway presents a
+	// session's egress probe (#1565, ProbeEgress), and the only one: empty, it presents none.
+	ProbeOrigin string
 }
 
 // Gateway serves sessions' connections.
@@ -73,8 +76,11 @@ type Gateway struct {
 	// reachable is whether a session may reach an address (admitted, against cfg.Deny), dial how
 	// the gateway reaches one, and idle how long a tunnel may carry nothing: what a test replaces.
 	reachable func(netip.Addr) bool
-	dial      func(ctx context.Context, address string) (net.Conn, error)
-	idle      time.Duration
+	// probeReachable is whether the gateway's own probe may reach an address: what a session may
+	// reach but for cfg.Deny, which names the deployment's own edge (ProbeEgress).
+	probeReachable func(netip.Addr) bool
+	dial           func(ctx context.Context, address string) (net.Conn, error)
+	idle           time.Duration
 	// head is how long a request's head may take, and exchange how long a plain request's body and
 	// its answer may: what a test shortens.
 	head, exchange time.Duration
@@ -92,9 +98,9 @@ func New(cfg Config) (*Gateway, error) {
 	deny := unmapped(cfg.Deny)
 
 	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle, head: headWait, exchange: exchangeWait}
-	g.reachable = func(a netip.Addr) bool {
-		return admitted(a, deny) && (cfg.Held == nil || !cfg.Held(a.Unmap()))
-	}
+	held := func(a netip.Addr) bool { return cfg.Held != nil && cfg.Held(a.Unmap()) }
+	g.reachable = func(a netip.Addr) bool { return admitted(a, deny) && !held(a) }
+	g.probeReachable = func(a netip.Addr) bool { return public(a) && !held(a) }
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialWait}).DialContext(ctx, "tcp", address)
 	}
@@ -324,19 +330,26 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// ProbeEgress presents a session's egress probe at url from the gateway's own unit (#1565): the
-// edge's name resolved by the gateway's resolvers, its address held to what every session may
-// reach, and dialled as the gateway dials a session's origin, so the edge records the address a
-// session's traffic leaves from. egressprobe.ErrRefused for a probe the edge records nothing for.
-func (g *Gateway) ProbeEgress(ctx context.Context, url, probe string) error {
+// ProbeEgress presents a session's egress probe at url from the gateway's own unit (#1565), so the
+// edge records the address a session's traffic leaves from: url exactly cfg.ProbeOrigin and the
+// probe's path, the edge's name resolved by the gateway's resolvers, and dialled as the gateway
+// dials a session's origin. ITS ONE EXCEPTION TO WHAT A SESSION REACHES IS cfg.Deny, which names
+// the deployment's own addresses and so its edge: an address that is not public, or one this host
+// holds, is refused it as a session's is, and nothing a session asks for is judged by it.
+// egressprobe.ErrRefused for a probe the edge records nothing for.
+func (g *Gateway) ProbeEgress(ctx context.Context, url string, probe *egressprobe.Secret) error {
+	if g.cfg.ProbeOrigin == "" || url != g.cfg.ProbeOrigin+egressprobe.Path {
+		return errProbeURL
+	}
+
 	resolve := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 		// FULLY QUALIFIED, as every name the gateway resolves.
 		return g.cfg.Resolver.LookupNetIP(ctx, network, host+".")
 	}
 
 	admit := func(a netip.Addr) error {
-		if !g.reachable(a) {
-			return errors.New("browsergateway: the edge's address is one no session reaches")
+		if !g.probeReachable(a) {
+			return errors.New("browsergateway: the edge's address is not public, or is this host's")
 		}
 
 		return nil
@@ -346,6 +359,9 @@ func (g *Gateway) ProbeEgress(ctx context.Context, url, probe string) error {
 
 	return egressprobe.Present(ctx, egressprobe.Probe{URL: url, Secret: probe}, resolve, admit, dial, g.probeRoots)
 }
+
+// errProbeURL is a probe asked at anything but the configured edge's probe route.
+var errProbeURL = errors.New("browsergateway: a probe is presented at its configured edge's probe route alone")
 
 // judge answers the addresses a session may reach t at, in the order to try them: its name held to
 // the rule before anything is resolved, resolved by the gateway, and only the admitted addresses

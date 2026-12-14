@@ -12,6 +12,7 @@ control_socket: /run/billet/gateway.sock
 node_uid: 0
 resolvers: [1.1.1.1:53, "[2606:4700:4700::1111]:53"]
 deny: [10.0.0.0/8, 52.1.2.3/32]
+edge_origin: https://plane.example:8443
 `
 
 // A GATEWAY'S FILE IS HELD TO WHAT IT NAMES: a good one is read whole; each field that is not
@@ -24,7 +25,8 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if cfg.Listen != "10.0.1.5:3128" || len(cfg.Resolvers) != 2 || len(cfg.Deny) != 2 || cfg.NodeUID == nil || *cfg.NodeUID != 0 {
+	if cfg.Listen != "10.0.1.5:3128" || len(cfg.Resolvers) != 2 || len(cfg.Deny) != 2 || cfg.NodeUID == nil || *cfg.NodeUID != 0 ||
+		cfg.EdgeOrigin != "https://plane.example:8443" {
 		t.Errorf("read %+v", cfg)
 	}
 
@@ -45,6 +47,13 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		"a resolver by name":       {`resolvers: [1.1.1.1:53, "[2606:4700:4700::1111]:53"]`, "resolvers: [dns.example:53]", "resolver"},
 		"a deny that is no prefix": {"deny: [10.0.0.0/8, 52.1.2.3/32]", "deny: [10.0.0.0]", "deny"},
 		"a field it lacks":         {"node_uid: 0", "node_uid: 0\nnode: x", "node"},
+		"an http edge":             {"edge_origin: https://plane.example:8443", "edge_origin: http://plane.example:8443", "edge_origin"},
+		"an edge with a path":      {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:8443/x", "edge_origin"},
+		"an edge with a slash":     {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:8443/", "edge_origin"},
+		"an edge in upper case":    {"edge_origin: https://plane.example:8443", "edge_origin: https://Plane.example:8443", "edge_origin"},
+		"an edge with a user":      {"edge_origin: https://plane.example:8443", "edge_origin: https://u@plane.example:8443", "edge_origin"},
+		"an edge with a query":     {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:8443?x", "edge_origin"},
+		"an edge with a dot":       {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example.:8443", "edge_origin"},
 	} {
 		bad := strings.Replace(goodGateway, c.from, c.to, 1)
 		if bad == goodGateway {

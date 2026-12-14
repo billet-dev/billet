@@ -11,8 +11,12 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/billet-dev/billet/internal/egressprobe"
 )
 
 // nameResolver answers addr for one name, fully qualified, recording what it was asked.
@@ -35,23 +39,42 @@ func (r *nameResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.A
 	return []netip.Addr{r.addr}, nil
 }
 
-// THE GATEWAY PRESENTS A SESSION'S PROBE THROUGH ITS OWN RESOLVER, RULE AND DIAL (#1565): the edge's
-// name asked of the gateway's resolvers fully qualified, its address held to what every session may
-// reach, and dialled as the gateway dials an origin; an address no session reaches is never dialled.
-func TestTheGatewayPresentsAProbeThroughItsOwnRuleAndDial(t *testing.T) {
+func (r *nameResolver) answer(a netip.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.addr = a
+}
+
+// THE GATEWAY'S PROBE ALONE REACHES THE EDGE ITS DENY NAMES, AT ITS CONFIGURED ROUTE ALONE (#1565):
+// a session still cannot reach the edge, by its name or its address; the probe at exactly the
+// configured origin and the probe's path reaches it, by POST, through the gateway's own resolver
+// (fully qualified) and dial; a probe at anything else, at an address this host holds, at one that
+// is not public, or of a gateway configured with no edge dials nothing; and nothing the edge
+// answered is in what the gateway says.
+func TestTheGatewaysProbeAloneReachesTheDeniedEdge(t *testing.T) {
 	t.Parallel()
 
 	var (
-		mu     sync.Mutex
-		bodies []string
+		mu       sync.Mutex
+		took     []string
+		dialled  []string
+		failWith atomic.Bool
 	)
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body) //nolint:errcheck // what the edge took is the test's
 
 		mu.Lock()
-		bodies = append(bodies, string(b))
+		took = append(took, r.Method+" "+r.URL.RequestURI()+" "+string(b))
 		mu.Unlock()
+
+		if failWith.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "the-edges-own-words") //nolint:errcheck // the answer is the test's
+
+			return
+		}
 
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -62,10 +85,17 @@ func TestTheGatewayPresentsAProbeThroughItsOwnRuleAndDial(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	at := netip.MustParseAddrPort(u.Host)
-	res := &nameResolver{name: "example.com.", addr: at.Addr()}
+	edge := netip.MustParseAddr("9.9.9.9")
+	res := &nameResolver{name: "example.com.", addr: edge}
 
-	g, err := New(Config{Registry: NewRegistry(), Resolver: res, Log: slog.New(slog.DiscardHandler)})
+	var held atomic.Bool
+
+	origin := "https://example.com:" + u.Port()
+	cfg := Config{Registry: NewRegistry(), Resolver: res, Log: slog.New(slog.DiscardHandler),
+		Deny: []netip.Prefix{netip.PrefixFrom(edge, 32)}, Held: func(a netip.Addr) bool { return held.Load() && a == edge },
+		ProbeOrigin: origin}
+
+	g, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,42 +103,116 @@ func TestTheGatewayPresentsAProbeThroughItsOwnRuleAndDial(t *testing.T) {
 	g.probeRoots = x509.NewCertPool()
 	g.probeRoots.AddCert(srv.Certificate())
 
-	var dialled []string
-
+	// EVERY ADDRESS IS REACHED AT THE TEST'S EDGE, so what was dialled is the address judged.
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		mu.Lock()
 		dialled = append(dialled, address)
 		mu.Unlock()
 
-		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+		return (&net.Dialer{}).DialContext(ctx, "tcp", u.Host)
 	}
 
-	probeURL := "https://example.com:" + u.Port() + "/browser/egress-probe"
+	dials := func() int {
+		mu.Lock()
+		defer mu.Unlock()
 
-	// LOOPBACK IS NO ADDRESS A SESSION REACHES: refused, never dialled.
-	if err := g.ProbeEgress(t.Context(), probeURL, "the-probe"); err == nil || len(dialled) != 0 {
-		t.Fatalf("a probe to an edge on loopback answered %v and dialled %v", err, dialled)
+		return len(dialled)
 	}
 
-	g.reachable = func(netip.Addr) bool { return true }
+	// A SESSION STILL CANNOT REACH THE EDGE ITS DENY NAMES, by its name or its address.
+	for _, at := range []target{{host: "example.com", port: 443}, {host: edge.String(), port: 443}} {
+		if addrs, err := g.judge(t.Context(), at, Rule{}); err == nil {
+			t.Errorf("a session may reach the denied edge at %v: %v", at, addrs)
+		}
+	}
 
-	if err := g.ProbeEgress(t.Context(), probeURL, "the-probe"); err != nil {
-		t.Fatalf("a probe the gateway may reach: %v", err)
+	probe := egressprobe.NewSecret("the-probe")
+
+	if err := g.ProbeEgress(t.Context(), origin+egressprobe.Path, probe); err != nil {
+		t.Fatalf("the probe at the configured edge: %v", err)
 	}
 
 	mu.Lock()
-	defer mu.Unlock()
+	gotTook, gotDialled := strings.Join(took, "|"), strings.Join(dialled, "|")
+	mu.Unlock()
 
-	if len(bodies) != 1 || bodies[0] != "the-probe" || len(dialled) != 1 || dialled[0] != at.String() {
-		t.Errorf("the edge took %q through %q", bodies, dialled)
+	if gotTook != "POST /browser/egress-probe the-probe" || gotDialled != netip.AddrPortFrom(edge, mustPort(t, u)).String() {
+		t.Fatalf("the edge took %q through %q", gotTook, gotDialled)
 	}
 
 	res.mu.Lock()
-	defer res.mu.Unlock()
-
 	for _, asked := range res.asked {
 		if asked != "example.com." {
 			t.Errorf("the resolver was asked %q, want the name fully qualified", asked)
 		}
 	}
+	res.mu.Unlock()
+
+	before := dials()
+
+	// ANYTHING BUT THE CONFIGURED ROUTE DIALS NOTHING.
+	for _, bad := range []string{
+		origin + "/x", origin + egressprobe.Path + "?a=b", origin + egressprobe.Path + "#f", origin + egressprobe.Path + "/",
+		"https://example.org:" + u.Port() + egressprobe.Path, "https://example.com:1" + egressprobe.Path,
+		"http://example.com:" + u.Port() + egressprobe.Path, "https://u@example.com:" + u.Port() + egressprobe.Path,
+		"https://EXAMPLE.com:" + u.Port() + egressprobe.Path,
+	} {
+		if err := g.ProbeEgress(t.Context(), bad, probe); !errors.Is(err, errProbeURL) {
+			t.Errorf("a probe at %s answered %v, want errProbeURL", bad, err)
+		}
+	}
+
+	// AN ADDRESS THIS HOST HOLDS, OR ONE THAT IS NOT PUBLIC, IS REFUSED THE PROBE AS A SESSION.
+	held.Store(true)
+
+	if err := g.ProbeEgress(t.Context(), origin+egressprobe.Path, probe); err == nil {
+		t.Error("a probe reached an address this host holds")
+	}
+
+	held.Store(false)
+	res.answer(netip.MustParseAddr("127.0.0.1"))
+
+	if err := g.ProbeEgress(t.Context(), origin+egressprobe.Path, probe); err == nil {
+		t.Error("a probe reached loopback")
+	}
+
+	// A GATEWAY CONFIGURED WITH NO EDGE PRESENTS NONE.
+	res.answer(edge)
+
+	unset := cfg
+	unset.ProbeOrigin = ""
+
+	none, err := New(unset)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	none.dial = g.dial
+
+	if err := none.ProbeEgress(t.Context(), origin+egressprobe.Path, probe); !errors.Is(err, errProbeURL) {
+		t.Errorf("a gateway with no edge answered %v, want errProbeURL", err)
+	}
+
+	if after := dials(); after != before {
+		t.Errorf("a refused probe dialled %d times", after-before)
+	}
+
+	// NOTHING THE EDGE ANSWERED IS IN WHAT THE GATEWAY SAYS.
+	failWith.Store(true)
+
+	if err := g.ProbeEgress(t.Context(), origin+egressprobe.Path, probe); err == nil ||
+		strings.Contains(err.Error(), "the-edges-own-words") || !errors.Is(err, egressprobe.ErrAnswer) {
+		t.Errorf("an edge that answered 500 gave %v", err)
+	}
+}
+
+func mustPort(t *testing.T, u *url.URL) uint16 {
+	t.Helper()
+
+	ap, err := netip.ParseAddrPort(u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ap.Port()
 }

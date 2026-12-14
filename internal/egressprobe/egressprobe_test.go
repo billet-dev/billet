@@ -73,7 +73,7 @@ func (o *probeOrigin) probeTo(t *testing.T) (Probe,
 		t.Fatal(err)
 	}
 
-	probe := Probe{URL: "https://example.com:" + u.Port() + "/browser/egress-probe", Secret: "the-probe"}
+	probe := Probe{URL: "https://example.com:" + u.Port() + "/browser/egress-probe", Secret: NewSecret("the-probe")}
 
 	resolve := func(_ context.Context, network, host string) ([]netip.Addr, error) {
 		if network != "ip4" || host != "example.com" {
@@ -195,6 +195,7 @@ func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
 		{URL: "https://u:p@example.com:" + u.Port() + "/x", Secret: quiet.Secret},
 		{URL: "https:///x", Secret: quiet.Secret},
 		{URL: quiet.URL},
+		{URL: quiet.URL, Secret: new(Secret)},
 	} {
 		if err := Present(t.Context(), bad, resolve, admitAll, dial, nil); err == nil {
 			t.Errorf("the probe %+v was presented", bad)

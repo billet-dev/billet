@@ -25,6 +25,7 @@ import (
 	"github.com/billet-dev/billet/internal/awsmicrovm"
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmbridge"
@@ -359,20 +360,38 @@ type fakeGateway struct {
 	forgetErr error
 	order     *[]string
 	identity  [32]byte
-	// probes is each probe the gateway was asked to present, as "url probe", and probeErr what it
-	// answers.
-	probes   []string
-	probeErr error
+	// probes is each probe the gateway was asked to present, as "url probe", probeErr what it
+	// answers, and probeBlock whether it answers only once its context ends (or the test's own
+	// guard passes), probeLeft how long that context had when it was asked.
+	probes     []string
+	probeErr   error
+	probeBlock bool
+	probeLeft  time.Duration
 }
 
-func (g *fakeGateway) Probe(_ context.Context, url, probe string) error {
+func (g *fakeGateway) Probe(ctx context.Context, url string, probe *egressprobe.Secret) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	g.probes = append(g.probes, url+" "+probe)
+	g.probes = append(g.probes, url+" "+probe.Reveal())
 	*g.order = append(*g.order, "probe")
 
-	return g.probeErr
+	g.probeLeft = -1
+	if d, ok := ctx.Deadline(); ok {
+		g.probeLeft = time.Until(d)
+	}
+
+	block, err := g.probeBlock, g.probeErr
+	g.mu.Unlock()
+
+	if block {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * provider.EgressProbeWithin):
+			return errors.New("the probe's context never ended")
+		}
+	}
+
+	return err
 }
 
 func (g *fakeGateway) Register(_ context.Context, d browsergateway.Digest, hosts []string) error {
@@ -1667,5 +1686,30 @@ func TestASessionsEgressIsProbedByItsGatewayBeforeItsRun(t *testing.T) {
 
 	if len(none.g.probes) != 0 {
 		t.Errorf("a launch with no probe asked the gateway for %q", none.g.probes)
+	}
+}
+
+// A SESSION'S PROBE HOLDS ITS LAUNCH NO LONGER THAN ITS BOUND (#1565): a gateway that never answers
+// is given a context ending within provider.EgressProbeWithin, and the launch goes on once it ends.
+func TestASessionsProbeHoldsItsLaunchNoLongerThanItsBound(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.g.probeBlock = true
+
+	spec := browserSpec(t, "billet-ws-slow", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+		Probe: provider.NewProbeSecret("the-probe")}
+
+	if inst, err := r.launch(t, spec); err != nil || !inst.Running {
+		t.Fatalf("a launch whose gateway never answered its probe: %+v, %v", inst, err)
+	}
+
+	r.g.mu.Lock()
+	left := r.g.probeLeft
+	r.g.mu.Unlock()
+
+	if left <= 0 || left > provider.EgressProbeWithin {
+		t.Errorf("the gateway was asked with %v left, want a deadline within %v", left, provider.EgressProbeWithin)
 	}
 }

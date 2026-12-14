@@ -6,6 +6,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/browserctl"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
@@ -56,7 +57,7 @@ func egressProbeURL(cfg *config.Config) string {
 }
 
 // egressProbePath is the edge's probe route (edge's POST /browser/egress-probe).
-const egressProbePath = "/browser/egress-probe"
+const egressProbePath = egressprobe.Path
 
 // workspaceDeny is server.workspaces.network.egress.deny, none where it is not configured.
 func workspaceDeny(cfg *config.Config) []string {

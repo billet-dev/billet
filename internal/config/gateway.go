@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,6 +33,10 @@ type GatewayConfig struct {
 	// Deny is every prefix no session reaches whatever its rule: the deployment's own addresses
 	// (the host's, its Elastic IP) and what server.workspaces.network.egress.deny names.
 	Deny []string `yaml:"deny"`
+	// EdgeOrigin is the control plane's edge, as the https origin server.edge.public_url names,
+	// at which the gateway presents its sessions' egress probes (#1565, ADR-061): the one place its
+	// own probe may reach though deny names it. Empty, the gateway presents none.
+	EdgeOrigin string `yaml:"edge_origin"`
 }
 
 // LoadGateway reads and validates the gateway's file at path.
@@ -104,7 +110,23 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
+	if c.EdgeOrigin != "" && !httpsOrigin(c.EdgeOrigin) {
+		return fmt.Errorf("edge_origin %q is not an https origin, as the edge's public_url names it, in lower case with "+
+			"no path", c.EdgeOrigin)
+	}
+
 	return nil
+}
+
+// httpsOrigin is whether o is an https origin as the edge spells its own (EdgeConfig.Origin): a
+// scheme and a lower-case host, with a port or none, and nothing else, not even a trailing slash.
+func httpsOrigin(o string) bool {
+	u, err := url.Parse(o)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Opaque != "" {
+		return false
+	}
+
+	return !strings.HasSuffix(u.Hostname(), ".") && o == "https://"+strings.ToLower(u.Host)
 }
 
 // sharedAddressSpace is RFC 6598's, a carrier's, which netip calls neither private nor loopback.

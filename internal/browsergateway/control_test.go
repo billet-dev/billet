@@ -34,8 +34,9 @@ type controlRig struct {
 	refusals   func(ctx context.Context, public []netip.Addr) []Refusal
 	// probe is what the rig's gateway answers a probe request, and probed each it was asked, under
 	// refusalsMu (#1565).
-	probe  error
-	probed []string
+	probe     error
+	probed    []string
+	probeLeft time.Duration
 }
 
 func (r *controlRig) setRefusals(f func(ctx context.Context, public []netip.Addr) []Refusal) {
@@ -97,11 +98,16 @@ func newControlRigAs(t *testing.T, admit func(int) bool, asRoot bool) *controlRi
 
 			return f(ctx, public)
 		},
-		Probe: func(_ context.Context, url, probe string) error {
+		Probe: func(ctx context.Context, url string, probe *egressprobe.Secret) error {
 			r.refusalsMu.Lock()
 			defer r.refusalsMu.Unlock()
 
-			r.probed = append(r.probed, url+" "+probe)
+			r.probeLeft = -1
+			if d, ok := ctx.Deadline(); ok {
+				r.probeLeft = time.Until(d)
+			}
+
+			r.probed = append(r.probed, url+" "+probe.Reveal())
 
 			return r.probe
 		}}
@@ -411,7 +417,7 @@ func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
 
 	r := newControlRig(t, ownAccount)
 
-	if err := r.client.Probe(t.Context(), "https://edge.example/browser/egress-probe", "the-probe"); err != nil {
+	if err := r.client.Probe(t.Context(), "https://edge.example/browser/egress-probe", egressprobe.NewSecret("the-probe")); err != nil {
 		t.Fatalf("a probe the gateway presented: %v", err)
 	}
 
@@ -419,7 +425,7 @@ func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
 	r.probe = egressprobe.ErrRefused
 	r.refusalsMu.Unlock()
 
-	if err := r.client.Probe(t.Context(), "https://edge.example/x", "p"); !errors.Is(err, egressprobe.ErrRefused) {
+	if err := r.client.Probe(t.Context(), "https://edge.example/x", egressprobe.NewSecret("p")); !errors.Is(err, egressprobe.ErrRefused) {
 		t.Errorf("a probe the edge recorded nothing for: %v, want egressprobe.ErrRefused", err)
 	}
 
@@ -427,7 +433,7 @@ func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
 	r.probe = errors.New("unreachable")
 	r.refusalsMu.Unlock()
 
-	if err := r.client.Probe(t.Context(), "https://edge.example/x", "p"); !errors.Is(err, ErrControl) ||
+	if err := r.client.Probe(t.Context(), "https://edge.example/x", egressprobe.NewSecret("p")); !errors.Is(err, ErrControl) ||
 		errors.Is(err, egressprobe.ErrRefused) {
 		t.Errorf("a probe the gateway could not present: %v, want ErrControl alone", err)
 	}
@@ -441,8 +447,15 @@ func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
 		`{"op":"probe","probe":"p"}`,
 		`{"op":"probe","url":"https://edge.example/x","probe":"p","digest":"00"}`,
 		`{"op":"probe","url":"https://edge.example/x","probe":"p","open":true}`,
+		`{"op":"probe","url":"https://edge.example/x","probe":"p","hosts":[]}`,
+		`{"op":"probe","url":"https://edge.example/x","probe":"p","addresses":[]}`,
+		`{"op":"probe","url":"https://edge.example/x","probe":"p","addresses":["9.9.9.9"]}`,
 		`{"op":"identity","url":"https://edge.example/x"}`,
 		`{"op":"identity","probe":"p"}`,
+		`{"op":"registered","url":"https://edge.example/x"}`,
+		`{"op":"refusals","probe":"p"}`,
+		`{"op":"forget","digest":"` + strings.Repeat("a", 64) + `","url":"https://edge.example/x"}`,
+		`{"op":"register","digest":"` + strings.Repeat("a", 64) + `","open":true,"probe":"p"}`,
 	} {
 		if got := r.ask(t, raw+"\n"); !strings.Contains(got, `"request"`) {
 			t.Errorf("%s answered %s, want the request refused", raw, got)
@@ -454,5 +467,18 @@ func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
 
 	if len(r.probed) != asked || r.probed[0] != "https://edge.example/browser/egress-probe the-probe" {
 		t.Errorf("the gateway was asked %q; want the first probe as sent, and nothing for a refused request", r.probed)
+	}
+
+	// THE GATEWAY'S OWN BOUND IS INSIDE ITS NODE'S, so it answers before the node gives up.
+	if r.probeLeft <= 0 || r.probeLeft > probeWithin || probeWithin >= egressprobe.Within {
+		t.Errorf("the gateway presented a probe with %v left (its bound %v, its node's %v)", r.probeLeft, probeWithin,
+			egressprobe.Within)
+	}
+
+	// A GATEWAY CONFIGURED WITH NO EDGE (no Probe) REFUSES A PROBE AS A REQUEST.
+	none := &ControlServer{Registry: NewRegistry(), Log: slog.New(slog.DiscardHandler)}
+	if ans := none.answer("uid:0", controlRequest{Op: opProbe, URL: "https://edge.example/x", Probe: "p"}); ans.Error !=
+		controlRefusedRequest {
+		t.Errorf("a gateway with no edge answered %+v, want the request refused", ans)
 	}
 }

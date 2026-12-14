@@ -2,10 +2,8 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 
 	"github.com/billet-dev/billet/internal/egressprobe"
 )
@@ -41,52 +39,12 @@ type EgressProbe struct {
 	Probe *ProbeSecret
 }
 
-// ProbeSecret is a session's egress probe: a bearer credential whose only power is to record that
-// session's address once. EVERY RENDERING IS REDACTED (String, GoString, Format, LogValue, on value
-// receivers), and it is held by pointer, since a verb fmt refuses prints a named string as it is.
-type ProbeSecret string
+// ProbeSecret is a session's egress probe, the leaf's own redacting type (#1565): one type the
+// start carries, the node holds and the gateway's channel presents.
+type ProbeSecret = egressprobe.Secret
 
-// NewProbeSecret is probe as a backend holds it, nil for none.
-func NewProbeSecret(probe string) *ProbeSecret {
-	if probe == "" {
-		return nil
-	}
-
-	s := ProbeSecret(probe)
-
-	return &s
-}
-
-// Reveal is the probe, for the one request that presents it.
-func (s ProbeSecret) Reveal() string { return string(s) }
-
-func (s ProbeSecret) redacted() string {
-	if s == "" {
-		return ""
-	}
-
-	return "[redacted]"
-}
-
-// String covers %v and %s.
-func (s ProbeSecret) String() string { return s.redacted() }
-
-// GoString covers %#v.
-func (s ProbeSecret) GoString() string { return s.redacted() }
-
-// Format catches every other verb fmt consults a method for.
-func (s ProbeSecret) Format(f fmt.State, _ rune) {
-	if _, err := io.WriteString(f, s.redacted()); err != nil {
-		return
-	}
-}
-
-// LogValue is the slog-safe rendering.
-func (s ProbeSecret) LogValue() slog.Value { return slog.StringValue(s.redacted()) }
-
-// MarshalJSON is redacted too: a probe never travels as a backend's JSON, and slog's JSON handler
-// encodes a struct holding one with encoding/json.
-func (s ProbeSecret) MarshalJSON() ([]byte, error) { return json.Marshal(s.redacted()) }
+// NewProbeSecret holds probe, or nil for none.
+func NewProbeSecret(probe string) *ProbeSecret { return egressprobe.NewSecret(probe) }
 
 // BrowserHost is a backend that runs browser sessions. Its absence, or a BrowserReady
 // that answers an error, refuses every browser launch; an optional capability carries

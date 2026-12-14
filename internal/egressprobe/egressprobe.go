@@ -9,9 +9,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,6 +26,9 @@ import (
 // Within bounds a probe: it never holds a session's start longer.
 const Within = 3 * time.Second
 
+// Path is the edge's probe route: a probe is presented at its edge's origin and this path alone.
+const Path = "/browser/egress-probe"
+
 // ErrAnswer is an edge that did not take the probe: it answered something but 204; ErrRefused is
 // one that answered 404, a probe it records nothing for (recorded already, too old, never made, or
 // seen from an address no session leaves from).
@@ -32,12 +37,58 @@ var (
 	ErrRefused = fmt.Errorf("%w: it records nothing for it", ErrAnswer)
 )
 
-// Probe is where a session's probe is presented: the edge's probe URL and the session's probe, a
-// bearer credential its caller keeps redacted everywhere but here.
+// Probe is where a session's probe is presented: the edge's probe URL and the session's probe.
 type Probe struct {
 	URL    string
-	Secret string
+	Secret *Secret
 }
+
+// Secret is a session's egress probe: a bearer credential the edge records an address for once,
+// redacted on every path fmt, slog and encoding/json take. It is held by pointer wherever it is
+// held, since a verb fmt refuses (%p) prints a named string's value as it is.
+type Secret string
+
+// NewSecret holds probe, or nil for none.
+func NewSecret(probe string) *Secret {
+	if probe == "" {
+		return nil
+	}
+
+	s := Secret(probe)
+
+	return &s
+}
+
+// Reveal is the probe, for the one request that presents it.
+func (s Secret) Reveal() string { return string(s) }
+
+func (s Secret) redacted() string {
+	if s == "" {
+		return ""
+	}
+
+	return "[redacted]"
+}
+
+// String covers %v and %s.
+func (s Secret) String() string { return s.redacted() }
+
+// GoString covers %#v.
+func (s Secret) GoString() string { return s.redacted() }
+
+// Format catches every other verb fmt consults a method for.
+func (s Secret) Format(f fmt.State, _ rune) {
+	if _, err := io.WriteString(f, s.redacted()); err != nil {
+		return
+	}
+}
+
+// LogValue is the slog-safe rendering.
+func (s Secret) LogValue() slog.Value { return slog.StringValue(s.redacted()) }
+
+// MarshalJSON is redacted too: slog's JSON handler encodes a struct holding one with encoding/json,
+// and a probe that crosses a wire is sent as its Reveal.
+func (s Secret) MarshalJSON() ([]byte, error) { return json.Marshal(s.redacted()) }
 
 // Present presents p at its URL: the name resolved by resolve, its IPv4 address held to admit and
 // dialled by dial, over TLS verified by roots (nil, the system's), and answered 204. It follows no
@@ -47,7 +98,7 @@ func Present(ctx context.Context, p Probe,
 	admit func(netip.Addr) error,
 	dial func(ctx context.Context, to netip.AddrPort) (net.Conn, error), roots *x509.CertPool,
 ) error {
-	if p.Secret == "" {
+	if p.Secret == nil || *p.Secret == "" {
 		return errors.New("egressprobe: no probe")
 	}
 
@@ -88,7 +139,7 @@ func Present(ctx context.Context, p Probe,
 	client := &http.Client{Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(p.Secret))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(p.Secret.Reveal()))
 	if err != nil {
 		return fmt.Errorf("egressprobe: make the probe's request: %w", err)
 	}
