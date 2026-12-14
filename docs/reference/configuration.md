@@ -97,7 +97,7 @@ The first GitHub **target**: the owner whose runners this deployment serves, and
 | `app_id` | yes | written by `billet github-app create` |
 | `client_id` | no | when set, the scale-set client signs with it; `billet check` reports which issuer it tested |
 | `installation_id` | yes | creating an App does not install it |
-| `private_key_path` | yes | the key GitHub issued once |
+| `private_key_path` | yes | the file holding the key GitHub issued once: a path, never the key, so a value holding a line break or a key (this or any App's) is refused by its field's name before anything could quote it; no two Apps' key paths may be one file, which `billet check` and `billet local backup` also prove through links on the host |
 | `max_vcpu`, `max_memory` | no | this target's share: the most its tiers may hold at once between them, inside `server.max_vcpu`/`max_memory`; see [A target's share](#a-targets-share) |
 | `weight` | no | this target's claim on contended room, from 1 to 1000; see [A target's weight](#a-targets-weight) |
 | `workspaces_app.app_id`, `workspaces_app.installation_id` | with `workspaces_app` | the target's workspaces App, a second App with `contents: write` and `pull_requests: write` that workspaces push and open pull requests through; written by `billet github-app create --workspaces`, and refused when it is any target's runner `app_id`; a repository two targets serve alike loads, and its workspaces are refused at use ([The workspaces App](../operating/workspaces-app.md)) |

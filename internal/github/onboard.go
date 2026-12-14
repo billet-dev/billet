@@ -672,6 +672,12 @@ func (f *onboardFlow) pullRequestsMismatch(inst *Installation) []string {
 // The app key has already been written by this point, so failing here is
 // recoverable: fix the permissions on GitHub and re-run `billet check`.
 func (f *onboardFlow) verify(inst *Installation) (*Installation, error) {
+	// SUSPENDED, OR SAID WITHOUT ITS PERMISSIONS, as every verification refuses it (#2015): the key is saved,
+	// and billet check says the same once the installation is usable.
+	if err := installationUsable(inst, f.opts.Target); err != nil {
+		return nil, err
+	}
+
 	problems := inst.PermissionMismatches(f.opts.Target.Scope(), f.opts.Actions)
 	switch f.opts.Role {
 	case RoleWorkspaces:

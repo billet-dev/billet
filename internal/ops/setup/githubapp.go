@@ -120,6 +120,12 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// A PORT NO LISTENER CAN TAKE is refused before any key is reserved, which would otherwise be left behind
+	// to refuse the next run (#2015). Zero chooses one.
+	if *port < 0 || *port > 65535 {
+		return fmt.Errorf("--port %d is no TCP port; give one from 1 to 65535, or leave it out to have one chosen", *port)
+	}
+
 	if *workspaces && *comments {
 		return errors.New("--workspaces and --comments each create an App of their own; pass one")
 	}
@@ -260,6 +266,17 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	// hold a registered app whose one-time private key had been thrown away.
 	// Creating the file with O_EXCL reduces the remaining failure surface to a
 	// write on a descriptor this process already owns.
+	// NO OTHER APP'S KEY PATH, even one whose file is missing (a restored host's second App), since config
+	// refuses two Apps naming one key only once this run has spent the new App's key there (#2015).
+	declared, err := config.PeekKeyPaths(plan.body, *targetName)
+	if err != nil {
+		return fmt.Errorf("%s: %w", plan.path, err)
+	}
+	if where := config.KeyPathNamedBy(declared, *keyPath); where != "" {
+		return fmt.Errorf("--key-path names the file %s already names: every App holds its own key, so pick "+
+			"another path", where)
+	}
+
 	keyFile, err := ReserveKeyFile(*keyPath)
 	if err != nil {
 		return err
