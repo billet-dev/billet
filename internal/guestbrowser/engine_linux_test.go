@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -106,7 +107,7 @@ func TestAStartWithoutTheBarriersProofRunsNothing(t *testing.T) {
 	e, marker, ran := testEngine(t)
 	pack := &countingPack{}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil, pack); !errors.Is(err, ErrNotUnique) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, pack); !errors.Is(err, ErrNotUnique) {
 		t.Fatalf("Start = %v, want ErrNotUnique", err)
 	}
 
@@ -125,7 +126,7 @@ func TestAStartWithoutTheBarriersProofRunsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil, pack); !errors.Is(err, ErrIdentityMismatch) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, pack); !errors.Is(err, ErrIdentityMismatch) {
 		t.Errorf("with the proof, Start = %v, want the fonts' mismatch", err)
 	}
 
@@ -163,7 +164,7 @@ func TestTheEngineRefusesAHookThatUndoesTheSandbox(t *testing.T) {
 	hook := &recordingHook{add: Addition{Args: []string{"--no-sandbox"}}}
 	e.cfg.Hook = hook
 
-	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrStartFailed) {
+	if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrStartFailed) {
 		t.Errorf("Start = %v, want ErrStartFailed", err)
 	}
 
@@ -1507,7 +1508,7 @@ func TestAStartWithoutTheHardeningsProofRunsNoChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, nil); !errors.Is(err, ErrChromeAbsent) {
 		t.Errorf("Start without the hardening's proof = %v, want ErrChromeAbsent", err)
 	}
 
@@ -1527,7 +1528,7 @@ func TestAProofOfAnotherChromeAdmitsNone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, nil); !errors.Is(err, ErrChromeAbsent) {
 		t.Errorf("Start with a proof of another Chrome = %v, want ErrChromeAbsent", err)
 	}
 
@@ -1588,7 +1589,7 @@ func TestAProofIsJudgedThreeWays(t *testing.T) {
 
 			tc.plant(t, e, e.cfg.Chrome)
 
-			if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, tc.want) {
+			if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, nil); !errors.Is(err, tc.want) {
 				t.Errorf("Start with a proof %s = %v, want %v", tc.name, err, tc.want)
 			}
 
@@ -1607,7 +1608,7 @@ func TestABarrierProofThatCouldNotBeReadIsCouldNotTell(t *testing.T) {
 	// marker alone, so the hardening's proof, which stays valid, cannot answer for it.
 	e.marker = filepath.Join(t.TempDir(), strings.Repeat("d", 300), "unique")
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, ErrInternal) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("Start with the proofs' directory unreadable = %v, want ErrInternal", err)
 	}
 
@@ -1640,5 +1641,363 @@ func TestAProofIsReadToItsBoundAndNoFurther(t *testing.T) {
 
 	if taken, err := pathTaken(proof, owner, chrome); err != nil || taken {
 		t.Errorf("a proof one byte past its bound is taken %t (%v), want it not taken", taken, err)
+	}
+}
+
+// A FRESH CONTAINER'S ENGINE HAS NO FORK TO PROVE: started fresh from its image, its start goes past
+// the barrier with no marker to its next check, the fonts, running nothing; a fork's engine is
+// refused there, and a fresh engine asked as a MicroVM's is refused as an unproved MicroVM's.
+func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
+	e, _, ran := testEngine(t)
+	e.freshBoot = true
+
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, false, &countingPack{}); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("Start = %v, want it past the barrier and refused at the fonts", err)
+	}
+
+	notRun(t, ran, "for a fresh engine's identity whose fonts differ")
+
+	fork, _, ran := testEngine(t)
+
+	if _, err := fork.Start(t.Context(), validIdentity(), false, nil, false, &countingPack{}); !errors.Is(err, ErrNotUnique) {
+		t.Fatalf("a fork's engine with no marker: %v, want ErrNotUnique", err)
+	}
+
+	notRun(t, ran, "for a fork's engine with no marker")
+
+	microvm, _, ran := testEngine(t)
+	microvm.freshBoot = true
+	microvm.cfg.Launches = "/sys/fs/cgroup/billet"
+
+	var said bytes.Buffer
+
+	microvm.cfg.Log = slog.New(slog.NewTextHandler(&said, nil))
+
+	if _, err := microvm.Start(t.Context(), validIdentity(), false, nil, false, &countingPack{}); !errors.Is(err, ErrInternal) {
+		t.Fatalf("a fresh engine asked as an unproved MicroVM's: %v, want ErrInternal", err)
+	}
+
+	// THE BARRIER REFUSED IT, not a later step.
+	if !strings.Contains(said.String(), "not proved in its agent's namespace") {
+		t.Errorf("an unproved MicroVM's engine was not refused at the barrier: %q", said.String())
+	}
+
+	notRun(t, ran, "for an unproved MicroVM's engine")
+
+	if NewEngine(Config{}).freshBoot || !newFreshEngine(Config{}).freshBoot {
+		t.Error("only newFreshEngine makes a fresh engine")
+	}
+}
+
+// shortDir is a directory whose sockets' paths are within a Unix socket's bound. It is under /tmp,
+// never $TMPDIR, since these tests need every directory to it root's or the test's account's and
+// no other account's to write (a sticky one aside), as the engine trusts its own.
+func shortDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("/tmp", "gbf") //nolint:usetesting // a Unix socket's path bound, under /tmp's own modes
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	return dir
+}
+
+// freshAt is a fresh engine's place in base, as the test's account, on a guest with no vsock.
+func freshAt(base string) freshPlace {
+	return freshPlace{dir: filepath.Join(base, "engine"), owner: uint32(os.Getuid()), vsock: filepath.Join(base, "no-vsock")}
+}
+
+// A FRESH CONTAINER'S ENGINE IS SERVED FRESH, its sockets made in a directory it makes its owner's
+// alone and holds locked exactly while it serves; a MicroVM's engine, or one in a guest with
+// vsock, is refused before anything is made.
+func TestAFreshContainersEngineIsServedFresh(t *testing.T) {
+	base := shortDir(t)
+	place := freshAt(base)
+
+	var got *Engine
+
+	err := serveFresh(t.Context(), Config{}, place, func(_ context.Context, e *Engine, ls Listeners) error {
+		got = e
+
+		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+			if l == nil {
+				t.Error("a listener was not made")
+			}
+		}
+
+		// HELD WHILE IT SERVES.
+		if _, err := freshListeners(t.Context(), place.dir, place.owner); !errors.Is(err, ErrFreshHeld) {
+			t.Errorf("a second engine while the first serves: %v, want ErrFreshHeld", err)
+		}
+
+		closeListeners(&ls)
+
+		return nil
+	})
+	if err != nil || got == nil || !got.freshBoot {
+		t.Fatalf("serveFresh = %v, engine %v; want a fresh engine served", err, got)
+	}
+
+	if info, err := os.Lstat(place.dir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("the directory: %v, %v; want its owner's alone", info, err)
+	}
+
+	// RELEASED ONCE IT HAS SERVED.
+	f, err := freshListeners(t.Context(), place.dir, place.owner)
+	if err != nil {
+		t.Fatalf("an engine after the first served: %v", err)
+	}
+
+	closeListeners(&f.ls)
+	f.unlock()
+
+	refused := func(cfg Config, place freshPlace) error {
+		return serveFresh(t.Context(), cfg, place, func(context.Context, *Engine, Listeners) error {
+			t.Error("a refused engine was served")
+
+			return nil
+		})
+	}
+
+	microvm := freshAt(shortDir(t))
+	if err := refused(Config{Launches: "/sys/fs/cgroup/x"}, microvm); !errors.Is(err, ErrFreshMicroVM) {
+		t.Errorf("a MicroVM's engine: %v, want ErrFreshMicroVM", err)
+	}
+
+	vm := freshAt(shortDir(t))
+	if err := os.WriteFile(vm.vsock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := refused(Config{}, vm); !errors.Is(err, ErrFreshVM) {
+		t.Errorf("a guest with vsock: %v, want ErrFreshVM", err)
+	}
+
+	// COULD NOT TELL whether it has vsock: refused, and said as that.
+	unread := freshAt(shortDir(t))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(unread.dir), "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unread.vsock = filepath.Join(filepath.Dir(unread.dir), "file", "vsock")
+
+	if err := refused(Config{}, unread); err == nil || errors.Is(err, ErrFreshVM) {
+		t.Errorf("a guest that cannot say whether it has vsock: %v, want a refusal that says so", err)
+	}
+
+	for _, p := range []freshPlace{microvm, vm, unread} {
+		if _, err := os.Lstat(p.dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a refusal made %s: %v", p.dir, err)
+		}
+	}
+}
+
+// A FRESH CONTAINER'S ENGINE LISTENS ON ITS FOUR SOCKETS IN ITS DIRECTORY, each made afresh and its
+// owner's alone, under a lock no second engine takes; a stale socket is cleared and anything else
+// under a socket's name refused, closing what was made and releasing the lock.
+func TestAFreshContainersEngineListensOnItsSocketsInItsDirectory(t *testing.T) {
+	dir := filepath.Join(shortDir(t), "engine")
+	owner := uint32(os.Getuid())
+
+	// WHAT AN EARLIER ENGINE LEFT: its directory, open to others, and a socket nothing listens on.
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, FreshCDPSocket), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stale.SetUnlinkOnClose(false)
+	_ = stale.Close()
+
+	f, err := freshListeners(t.Context(), dir, owner)
+	if err != nil {
+		t.Fatalf("freshListeners: %v", err)
+	}
+
+	if info, err := os.Lstat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the directory an earlier engine left: %v, %v; want its owner's alone", info, err)
+	}
+
+	for name, l := range map[string]net.Listener{FreshControlSocket: f.ls.Control, FreshCDPSocket: f.ls.CDP,
+		FreshViewSocket: f.ls.View, FreshInputSocket: f.ls.Input} {
+		path := filepath.Join(dir, name)
+
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Type() != os.ModeSocket || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, %v; want a socket of its owner's alone", name, info, err)
+		}
+
+		if l == nil || l.Addr().String() != path {
+			t.Errorf("%s: listener %v, want one on %s", name, l, path)
+		}
+	}
+
+	// A SECOND ENGINE ON THE SAME DIRECTORY takes nothing of the first's.
+	if _, err := freshListeners(t.Context(), dir, owner); !errors.Is(err, ErrFreshHeld) {
+		t.Errorf("a second engine: %v, want ErrFreshHeld", err)
+	}
+
+	if _, err := os.Lstat(filepath.Join(dir, FreshControlSocket)); err != nil {
+		t.Errorf("a second engine's refusal took the first's socket: %v", err)
+	}
+
+	closeListeners(&f.ls)
+	f.unlock()
+
+	// SOMETHING OTHER THAN A SOCKET under a socket's name is refused, and what was made is closed.
+	view := filepath.Join(dir, FreshViewSocket)
+	if err := os.WriteFile(view, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := freshListeners(t.Context(), dir, owner); !errors.Is(err, ErrFreshSockets) {
+		t.Errorf("a file under a socket's name: %v, want ErrFreshSockets", err)
+	}
+
+	for _, name := range []string{FreshControlSocket, FreshCDPSocket} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s was left listening after a refusal: %v", name, err)
+		}
+	}
+
+	if info, err := os.Lstat(view); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("the refused file was touched: %v, %v", info, err)
+	}
+
+	// THE REFUSAL RELEASED THE LOCK: once the file is gone, the next engine serves.
+	if err := os.Remove(view); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := freshListeners(t.Context(), dir, owner)
+	if err != nil {
+		t.Fatalf("an engine after a refusal: %v", err)
+	}
+
+	closeListeners(&again.ls)
+	again.unlock()
+
+	// A LINK FOR THE LOCK is never followed.
+	if err := os.Remove(filepath.Join(dir, freshLock)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(filepath.Dir(dir), "elsewhere"), filepath.Join(dir, freshLock)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := freshListeners(t.Context(), dir, owner); err == nil {
+		t.Error("a link for the lock was followed")
+	}
+
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(dir), "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the lock's link made what it leads to: %v", err)
+	}
+
+	// A SOCKET THAT CANNOT BE MADE (its path past a Unix socket's bound) releases the lock too.
+	long := filepath.Join(filepath.Dir(dir), strings.Repeat("l", 120))
+
+	if _, err := freshListeners(t.Context(), long, owner); err == nil || !strings.Contains(err.Error(), "listen on") {
+		t.Fatalf("a socket past its path's bound: %v, want its listen refused", err)
+	}
+
+	held, err := os.OpenFile(filepath.Join(long, freshLock), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = held.Close() }()
+
+	if err := unix.Flock(int(held.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Errorf("the lock after a refused listen: %v, want it released", err)
+	}
+}
+
+// A DIRECTORY THE ENGINE CANNOT TRUST holds nothing it makes: one not absolute and clean, one under
+// a directory another account may write, or one another account may write itself.
+func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
+	base := shortDir(t)
+	owner := uint32(os.Getuid())
+
+	t.Chdir(base)
+
+	open := filepath.Join(base, "open")
+	if err := os.Mkdir(open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{".", "new/engine", "/", base + "/.", base + "/../" + filepath.Base(base), open,
+		filepath.Join(open, "engine")} {
+		if _, err := freshListeners(t.Context(), bad, owner); !errors.Is(err, ErrFreshSockets) {
+			t.Errorf("%q: %v, want ErrFreshSockets", bad, err)
+		}
+	}
+
+	for _, made := range []string{"new", filepath.Join(open, "engine"), filepath.Join(base, FreshControlSocket),
+		filepath.Join(open, FreshControlSocket)} {
+		if _, err := os.Lstat(made); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a refusal made %s: %v", made, err)
+		}
+	}
+
+	// A DIRECTORY THAT COULD NOT BE READ is said as that, never as one the engine distrusts.
+	if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := trustedFresh(filepath.Join(base, "file", "x"), owner); err == nil || errors.Is(err, ErrFreshSockets) {
+		t.Errorf("an unreadable directory: %v, want it said as unread", err)
+	}
+}
+
+// A FRESH CONTAINER'S CHROME REACHES OUT THROUGH ITS GATEWAY, where it names one (#1031): its
+// launch is given the proxy, a fresh engine with none is given no proxy, and neither a fork's
+// engine nor a MicroVM's is given the fresh one.
+func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
+	t.Parallel()
+
+	proxied := func(e *Engine) []string {
+		var got []string
+
+		for _, a := range e.launchArgs(&browser{id: validIdentity(), profile: t.TempDir()}, Addition{}) {
+			if strings.HasPrefix(a, "--proxy-server=") || strings.HasPrefix(a, "--force-webrtc-ip-handling-policy=") {
+				got = append(got, a)
+			}
+		}
+
+		return got
+	}
+
+	fresh := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412"})
+	if got := proxied(fresh); len(got) != 2 || got[0] != "--proxy-server=http://172.18.0.1:8412" ||
+		got[1] != "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" {
+		t.Errorf("a fresh engine with a proxy starts Chrome with %v", got)
+	}
+
+	if got := proxied(newFreshEngine(Config{})); len(got) != 0 {
+		t.Errorf("a fresh engine with no proxy starts Chrome with %v", got)
+	}
+
+	if got := proxied(NewEngine(Config{Proxy: "http://172.18.0.1:8412"})); len(got) != 0 {
+		t.Errorf("a fork's engine starts Chrome with %v", got)
+	}
+
+	microvm := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412", Launches: "/sys/fs/cgroup/x", EgressPort: 9223})
+	if got := proxied(microvm); len(got) != 1 || got[0] != "--proxy-server=http://127.0.0.1:9223" {
+		t.Errorf("a MicroVM's engine starts Chrome with %v, want its relay alone", got)
 	}
 }

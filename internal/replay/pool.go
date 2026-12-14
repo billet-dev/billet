@@ -31,7 +31,7 @@ type PoolFleet struct {
 	// Archs are each architecture's floor and maximum.
 	Archs map[config.Arch]PoolArch
 	// Host is the shape of every host the pool orders; its Name and Arch are the
-	// order's.
+	// order's, and its Site is the pool's, where its hosts join.
 	Host Host
 	// LeadTime is how long an order takes to become a node that has joined, in
 	// simulated time.
@@ -301,6 +301,7 @@ func newPoolDriver(t *testing.T, fleet Fleet, trace Trace, tiers []config.Tier, 
 		Sources:   map[string]hostsource.Source{poolSourceName: src},
 		IdleAfter: pf.IdleAfter,
 		Tiers:     scaled,
+		Site:      pf.Host.Site,
 		Boot: func(_ context.Context, _ string, _ config.Arch, token string) ([]byte, error) {
 			return []byte(token), nil
 		},

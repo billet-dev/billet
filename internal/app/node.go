@@ -976,6 +976,10 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 		return ec2.New(deployment, ec2Config, ec2.WithLogger(slog.Default()))
 
 	case config.ProviderLambdaMicroVM:
+		if cfg.Node.LambdaMicroVM == nil {
+			return nil, errors.New("app: a lambda-microvm node needs node.lambda_microvm")
+		}
+
 		return newLambdaMicroVM(cfg, deployment, stsAccount(cfg.Node.LambdaMicroVM.Region))
 
 	case config.ProviderCodeBuild:
@@ -1053,6 +1057,11 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 		// report every job finished and run none.
 		return nil, errors.New("billet: the simulated backend exists for billet's own test " +
 			"harness and is never constructed by the CLI")
+
+	case config.ProviderDevDocker:
+		// UNREACHABLE THROUGH config.Load, WHICH REFUSES THE KIND: `billet dev browsers` builds
+		// its node's backend itself, and no configured node runs a developer's containers.
+		return nil, errors.New("billet: the dev-docker backend is built by `billet dev browsers` alone")
 
 	default:
 		return nil, fmt.Errorf("billet: unknown provider %q", cfg.Node.Provider)

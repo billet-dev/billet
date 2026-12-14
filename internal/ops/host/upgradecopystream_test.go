@@ -116,9 +116,10 @@ func streamedDigestOf(t *testing.T, path string) []byte {
 	return h.Sum(nil)
 }
 
-// A UNIT MASKED BY A LINK TO /dev/null IS COPIED AS os.ReadFile COPIED IT (#1595): the
-// preserved paths include the units under /etc/systemd/system, where a mask is such a
-// link, and a copy that refused a device would leave a masked host unable to upgrade.
+// A FILE'S COPY TAKES NO DEVICE, A MASK'S LINK INCLUDED, AND A MASKED HOST STILL UPGRADES
+// (#2011): followed to /dev/null, the copy took the device's mode and published a unit any
+// local user could write. copyFile refuses it, and copyEntry, which every preserved path but
+// the binary goes through, keeps the mask as its link.
 func TestTheTransactionsCopyTakesAMaskedUnit(t *testing.T) {
 	dir := t.TempDir()
 	from := filepath.Join(dir, "billet-node.service")
@@ -132,13 +133,63 @@ func TestTheTransactionsCopyTakesAMaskedUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := copyFile(from, to); err != nil {
-		t.Fatalf("copying a masked unit: %v", err)
+	if err := copyFile(from, to); err == nil {
+		t.Fatal("copyFile copied the device a mask links to")
 	}
 
-	info, err := os.Stat(to)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
-		t.Fatalf("the masked unit's copy is not an empty file (err %v, info %v)", err, info)
+	if _, err := os.Lstat(to); !os.IsNotExist(err) {
+		t.Fatalf("the refused copy published %s (lstat: %v)", to, err)
+	}
+
+	if err := copyEntryIfPresent(from, to); err != nil {
+		t.Fatalf("copying a masked unit by entry: %v", err)
+	}
+
+	requireLinkTo(t, to, os.DevNull)
+}
+
+// A WORLD-WRITABLE FILE IS COPIED WITHOUT THE WORLD'S WRITE (#2011): a unit an older billet
+// preserved from a mask is a regular file at 0666, and copyEntry, which restores it, puts
+// it back at 0664 with its bytes.
+func TestACopyNeverLeavesAFileWritableByEveryAccount(t *testing.T) {
+	dir := t.TempDir()
+	from := filepath.Join(dir, "billet-node.service")
+	to := filepath.Join(dir, "etc", "billet-node.service")
+
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.OpenFile(from, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.WriteString("[Unit]\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE MODE AN OLDER BILLET GAVE IT, set past the umask.
+	if err := os.Chmod(from, 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyEntry(from, to); err != nil {
+		t.Fatalf("copying a regular file by entry: %v", err)
+	}
+
+	info, err := os.Lstat(to)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o664 {
+		t.Fatalf("the copy is not a regular file at 0664 (err %v, info %v)", err, info)
+	}
+
+	body, err := os.ReadFile(to)
+	if err != nil || string(body) != "[Unit]\n" {
+		t.Fatalf("the copy holds %q (err %v), want the source's bytes", body, err)
 	}
 }
 

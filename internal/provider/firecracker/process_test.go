@@ -405,7 +405,12 @@ func TestMain(m *testing.M) {
 		os.Exit(2)
 	}
 
-	select {}
+	// ASLEEP ON A TIMER, NEVER ON NOTHING: a binary built without cgo, as billet ships, ends a
+	// process whose every goroutine blocks forever ("all goroutines are asleep - deadlock!"),
+	// so a bare select{} exits as soon as it is ready, which a cgo build never checks.
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 // standIn starts a process that stands in for a jailed VMM, carrying jailID the way a

@@ -81,6 +81,9 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **A client token names its MicroVM for good, and a replayed answer is the first one's.**
 - **A new MicroVM is listed and read at once, and TERMINATED comes in under two seconds.**
 - **A session is registered at the gateway only once its fork is proved and its forwarder holds its grant.**
+- **The agent's own state is root's alone under parents any account may search, and a session's start proves the engine's way to its forwarder.**
+- **A lambda-microvm node's parts and its gateway's refusals are proved by `billet check`, the refusals from inside the gateway's own unit.**
+- **A session's guest says what became of it only on its log stream, and only to a reader that asked.**
 - **The gateway's registrations are held by the node, since the gateway keeps them in memory.**
 - **One bridge connection of a class a session.**
 - **A grant asked again is answered as it was.**
@@ -90,7 +93,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 - **A golden's image is reclaimed only once its own owner tag proves it this deployment's and nothing uses it.**
 - **A node's grant holds its MicroVMs to its deployment's images by their owner tag, as AWS documents it, not as measured.**
 - **A session's run names the egress connector's version its launch proved.**
-- **A golden's image is built on Lambda's own egress, which the node may not pass, so the node cannot build one yet.**
+- **A golden's image is built on Lambda's own egress, which the node may not pass, so an image builder of its own creates it.**
 - **A bridge stream is handed to the node as a net.Conn whose passed deadline ends it.**
 - **A run's life is Lambda's whole eight hours, never a node's choice.**
 

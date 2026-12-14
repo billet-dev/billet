@@ -214,10 +214,12 @@ type agentRestart struct {
 	Held    bool   `json:"held"`
 	Task    bool   `json:"task"`
 	Mode    string `json:"mode"`
+	// Conversation is a new conversation an owner's start begins the agent on (#1526), "" for none.
+	Conversation string `json:"conversation"`
 }
 
 var restartMembers = map[string]bool{"attempt": true, "request": true, "settle": true, "owner": true,
-	"stop": true, "held": true, "task": true, "mode": true}
+	"stop": true, "held": true, "task": true, "mode": true, "conversation": true}
 
 // heldPath is where the start acting on the restart at path answers that a settle held it back.
 func heldPath(path string) string { return path + ".held" }
@@ -240,6 +242,9 @@ func readRestart(path string, rootOnly func(iofs.FileInfo) bool) (agentRestart, 
 	case r.Task != (r.Mode != "") || r.Task && (!r.Owner || !slices.Contains(agentPermissionModes, r.Mode)):
 		// A TASK ONLY AN OWNER'S, ALWAYS IN A MODE OF THE SET, and a mode only a task's.
 		return agentRestart{}, errors.New("the agent's restart names a task that is not an owner's in a mode it may run")
+	case r.Conversation != "" && (!r.Owner || r.Task || !conversationRe.MatchString(r.Conversation)):
+		// A NEW CONVERSATION ONLY AN OWNER'S START'S, never a task's, and named as the plane names one.
+		return agentRestart{}, errors.New("the agent's restart names a new conversation that is not an owner's start's")
 	}
 
 	return r, nil
@@ -254,6 +259,9 @@ type agentSupervisor struct {
 	// supervisor asks of its reload, marker a settle's, settleNote the attempt a settle ended, and
 	// lineage the attempt an owner's start began (#1462).
 	request, restartFile, marker, settleNote, lineage string
+	// conversationFile is where an owner's new conversation is recorded (#1526), which the supervisor
+	// reads over the request as the start does; "" reads none.
+	conversationFile string
 	// finished is where a scheduled run's finish is latched before its agent is started again
 	// (#1464), root's.
 	finished string
@@ -506,8 +514,9 @@ func (s *agentSupervisor) judge(ctx context.Context, attempt string) {
 		return
 	}
 
-	// ITS REQUEST READ ONCE for all it decides here: whose conversation, and whether a scheduled run's.
-	req, err := readRequestFile(s.request, s.c.rootOnly)
+	// ITS REQUEST READ ONCE for all it decides here: whose conversation, and whether a scheduled run's,
+	// an owner's new conversation over it (#1526).
+	req, err := s.effectiveRequest()
 
 	switch conversation := req.Conversation; {
 	case err != nil:
@@ -760,9 +769,34 @@ const settleStartWait = agentStartBound + agentEndWait
 // scheduled says the agent's start is a scheduled run's (#1464), its request carrying a prompt: a
 // request that cannot be read may be one, so its count is never cleared on a guess.
 func (s *agentSupervisor) scheduled() bool {
-	req, err := readRequestFile(s.request, s.c.rootOnly)
+	req, err := s.effectiveRequest()
 
 	return err != nil || req.Prompt != ""
+}
+
+// effectiveRequest is the agent's request as its start takes it: with an owner's new conversation
+// over it (#1526), which is no scheduled run's, its prompt and mode the run's own conversation's.
+// A record that cannot be read is an error, judged again.
+func (s *agentSupervisor) effectiveRequest() (agentRequest, error) {
+	req, err := readRequestFile(s.request, s.c.rootOnly)
+	if err != nil || s.conversationFile == "" {
+		return req, err
+	}
+
+	var r agentConversation
+
+	switch err := readRootRecord(s.conversationFile, s.c.rootOnly, conversationMembers, &r); {
+	case errors.Is(err, os.ErrNotExist):
+		return req, nil
+	case err != nil:
+		return agentRequest{}, fmt.Errorf("read the agent's new conversation: %w", err)
+	case !conversationRe.MatchString(r.Conversation):
+		return agentRequest{}, errors.New("the agent's new conversation is named as no conversation is")
+	}
+
+	req.Conversation, req.Resume, req.Prompt, req.PermissionMode = r.Conversation, false, "", ""
+
+	return req, nil
 }
 
 // exited records attempt as exited, how, and says why: decided only once it is recorded.
@@ -860,7 +894,7 @@ func agentSupervise(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet guest agent supervise", env.Stdout)
 
 	s := agentSupervisor{c: agentServeConfig{isCgroup2: isCgroup2, readEvents: readCgroupEvents, rootOnly: rootOnly},
-		log: env.Stderr}
+		log: env.Stderr, conversationFile: defaultAgentConversation}
 	unit := systemdUnit{}
 
 	fs.StringVar(&s.c.state, "state", defaultAgentState, "where the agent's command records how it ended")

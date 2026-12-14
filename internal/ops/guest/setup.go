@@ -131,7 +131,9 @@ func setupSteps(cloneDir, checkout string) guestgolden.SetupSteps {
 			})
 		},
 		Start: func(ctx context.Context, argv []string, checkout string) error {
-			return startArgv(ctx, systemctlRun, argv, checkout, defaultSecretsUser)
+			_, err := startArgv(ctx, systemctlRun, argv, checkout, defaultSecretsUser, false)
+
+			return err
 		},
 	}
 }

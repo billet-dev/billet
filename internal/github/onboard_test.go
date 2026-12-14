@@ -44,6 +44,8 @@ type fakeGitHub struct {
 	role AppRole
 	// pullRequests is whether the manifest is to ask for `pull_requests: read` (#1733).
 	pullRequests bool
+	// installationRaw, when set, is answered to the installation's read instead, its %d the installation id.
+	installationRaw string
 
 	// installed flips once the test "completes" the installation, so the poller
 	// sees the same not-installed-then-installed transition an operator produces.
@@ -230,6 +232,11 @@ func (g *fakeGitHub) handler() http.Handler {
 		}
 
 		w.WriteHeader(http.StatusOK)
+		if g.installationRaw != "" {
+			fmt.Fprintf(w, g.installationRaw, g.installationID)
+
+			return
+		}
 		fmt.Fprintf(w, `{"id":%d,"account":{"login":%q,"type":%q},"permissions":{`,
 			g.installationID, g.target.Owner, g.ownerType)
 

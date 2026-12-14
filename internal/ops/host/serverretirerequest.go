@@ -283,7 +283,7 @@ func retireRequestUnder(ctx context.Context, env cli.Env, m retireMode) (any, *r
 		}
 
 		if d != retirement.DispatchAdopt {
-			return resumeRetirement(ctx, m, shape, db, d, j, identity, row)
+			return resumeRetirement(ctx, m, shape, db, d, j, identity, row, in, cfg)
 		}
 
 		plan, r := judgeRetireRequest(ctx, m, in, obs, identity, row, db)
@@ -376,7 +376,7 @@ func describeRetireSteps(steps []retireStep) string {
 // driving it now, and a row still at `reserved` beside an `intent` journal (the
 // crash between the two intent writes) is advanced.
 func resumeRetirement(ctx context.Context, m retireMode, shape claimShape, db *state.DB, d retirement.Dispatch,
-	j retirement.Journal, identity string, row state.Retirement,
+	j retirement.Journal, identity string, row state.Retirement, in *retireInput, cfg *config.Config,
 ) (any, *retireRefusal) {
 	if r := validateRetireJournal(&j, m, shape, identity, row); r != nil {
 		return nil, r
@@ -410,7 +410,68 @@ func resumeRetirement(ctx context.Context, m retireMode, shape claimShape, db *s
 		}
 	}
 
+	if r := publishMissingIntentStatus(ctx, m, db, j, identity, row, in, cfg); r != nil {
+		return nil, r
+	}
+
 	return j, nil
+}
+
+// publishMissingIntentStatus publishes the intent's status a request that wrote the
+// journal never published (#1598): a refusal, a ledger error or a kill between the
+// journal's write and the status's left the host at intent with no status, and the
+// global lock released. A key command reads the status to refuse a key file on a
+// retiring host, so a key could have been made since; the survivor's keys are judged again
+// first, under the lock this request holds, against the survivor's report the role's
+// continuation collects for exactly this case, bound as a request's is, and the status is
+// published only once that judgement admits the host. A continuation that carries no
+// survivor report is could-not-tell. A status already published is left as it is, and one
+// that cannot be read refuses.
+func publishMissingIntentStatus(ctx context.Context, m retireMode, db *state.DB, j retirement.Journal,
+	identity string, row state.Retirement, in *retireInput, cfg *config.Config,
+) *retireRefusal {
+	if j.Phase != retirement.PhaseIntent {
+		return nil
+	}
+
+	_, presence, err := retirement.ReadStatus()
+
+	switch presence {
+	case retirement.StatusPresent:
+		return nil
+	case retirement.StatusAbsent:
+	default:
+		return retireUnknown(retireReasonStatus, "read the published status: "+err.Error(), "if the status file is "+
+			"damaged, remove "+retirement.StatusPath()+" and converge again: the continuation then collects the "+
+			"survivor's report and judges the keys before it publishes the status")
+	}
+
+	if in == nil || in.Survivor == nil {
+		return retireUnknown(retireReasonSurvivor, "this host's journal is at intent and its status was never published, "+
+			"so whether a key file made since is on the survivor must be judged again, and this continuation carries "+
+			"no survivor report", "converge again with a collection that collects the survivor's report for this "+
+			"continuation (retirement-continue.yml), with the survivor reachable")
+	}
+
+	if r := bindRetireInput(in, m, row.ReservedAt, retireNow(), m.reportMaxAge); r != nil {
+		return r
+	}
+
+	if _, r := judgeSealingKeys(ctx, db, in, cfg, identity); r != nil {
+		return r
+	}
+
+	if r := admitRetireOperations(ctx, j, retireServiceSequence(j, retirement.Decision{Action: retirement.ActionStop})); r != nil {
+		return r
+	}
+
+	noteRetireMutation("status", retirement.StatusPath())
+
+	if err := retirement.WriteStatus(retirement.PhaseIntent, j.Variant, retireNow()); err != nil {
+		return retirePersistenceError(retireReasonStatus, "publish the status: ", err)
+	}
+
+	return nil
 }
 
 // validateRetireJournal holds an incomplete journal to the retirement the row

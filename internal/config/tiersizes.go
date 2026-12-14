@@ -139,6 +139,7 @@ func expandOne(t Tier) ([]Tier, error) {
 		// the same entry produced.
 		sized.Workflows = slices.Clone(t.Workflows)
 		sized.Providers = slices.Clone(t.Providers)
+		sized.Sites = slices.Clone(t.Sites)
 		sized.Command = slices.Clone(t.Command)
 		sized.Launch = cloneLaunch(t.Launch)
 		if t.WritesTargets() {

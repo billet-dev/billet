@@ -542,7 +542,7 @@ func firecrackerTierSelection(cfg *config.Config) ([]tierImageUse, int, error) {
 		if cfg.Tiers[i].Node != "" && cfg.Tiers[i].Node != cfg.Node.Name {
 			continue
 		}
-		if cfg.Tiers[i].Site != "" && cfg.Tiers[i].Site != cfg.Node.Site {
+		if !cfg.Tiers[i].AllowsSite(cfg.Node.Site) {
 			continue
 		}
 		image := cfg.Tiers[i].ImageFor(config.ProviderFirecracker)
@@ -619,7 +619,7 @@ func tartLocalTiers(cfg *config.Config) ([]*config.Tier, error) {
 
 		switch {
 		case t.Node != "" && t.Node != cfg.Node.Name:
-		case t.Site != "" && t.Site != cfg.Node.Site:
+		case !t.AllowsSite(cfg.Node.Site):
 		case !t.AcceptsProvider(config.ProviderTart):
 		default:
 			tiers = append(tiers, t)

@@ -92,6 +92,9 @@ type Engine struct {
 	// which every launch is held to.
 	namespaced bool
 	browser    ids
+	// freshBoot is a container started fresh from its image (newFreshEngine), which no fork's
+	// engine is: nothing it holds was any other guest's, so a start asks no fork's proof of it.
+	freshBoot bool
 	// observedBy and exitedBy are the real tests' views: what a verification read, with
 	// the Accept-Language header Chrome sent for it, and
 	// a profile after its browser exited cleanly and before it is packed.
@@ -153,14 +156,18 @@ type browser struct {
 	// cg is the launch's leaf of the delegated subtree, in a MicroVM: every process of the
 	// launch starts into it, and it is removed only once nothing of it runs. Nil elsewhere,
 	// and once removed.
-	cg      *guestcgroup.Launch
-	cdp     *cdpConn
-	hub     *hub
-	port    int
-	path    string
-	scripts []string
-	cancel  context.CancelFunc
-	exited  chan struct{}
+	cg *guestcgroup.Launch
+	// rec is a recording launch's hosts (#1587), nil for one that records none; recording
+	// arms it once the start has verified its identity.
+	rec       *hostRecorder
+	recording atomic.Bool
+	cdp       *cdpConn
+	hub       *hub
+	port      int
+	path      string
+	scripts   []string
+	cancel    context.CancelFunc
+	exited    chan struct{}
 	// closedClean is whether Chrome closed cleanly when it was stopped, and saveAsked
 	// whether that stop asked for its profile, both kept for a stop asked again of a
 	// launch whose cleanup could not be proved.
@@ -451,7 +458,8 @@ func (e *Engine) Status() Report {
 
 // Start launches from id, restoring pack first when it is not nil; with learn, the
 // guest fields are read from the verification page rather than held to id's.
-func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []string, pack io.Reader) (Started, error) {
+func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []string, record bool, pack io.Reader,
+) (Started, error) {
 	if !e.op.TryLock() {
 		return Started{}, ErrBusy
 	}
@@ -476,19 +484,31 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 	// MicroVM the barrier is the agent's proof of a fork, which it makes before it starts the
 	// engine at all (guestmicrovm); a marker of root's could not be told from another's there.
 	switch {
-	case e.cfg.Launches == "":
+	case e.cfg.Launches != "":
+		if !e.namespaced {
+			e.cfg.Log.Warn("a MicroVM's engine not proved in its agent's namespace starts nothing")
+
+			return Started{}, ErrInternal
+		}
+	case e.freshBoot:
+		// A CONTAINER STARTED FRESH FROM ITS IMAGE (ServeFresh) shares no snapshot with any other
+		// guest: there is no fork to prove unique.
+	default:
 		if err := proveUnique(e.marker, e.markerOwner); err != nil {
 			return Started{}, err
 		}
-	case !e.namespaced:
-		e.cfg.Log.Warn("a MicroVM's engine not proved in its agent's namespace starts nothing")
-
-		return Started{}, ErrInternal
 	}
 
 	b, add, err := e.admit(id, learn, hosts)
 	if err != nil {
 		return Started{}, err
+	}
+
+	// A RECORDING LAUNCH (#1587) holds its recorder from its start, and records only once its
+	// start has verified its identity (armed below), so nothing of the engine's own pages is
+	// ever kept.
+	if record {
+		b.rec = newHostRecorder()
 	}
 
 	if err := e.prepare(ctx, b, pack); err != nil {
@@ -513,6 +533,10 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		e.removeDir(ctx, b)
 
 		return Started{}, err
+	}
+
+	if b.rec != nil {
+		b.recording.Store(true)
 	}
 
 	e.mu.Lock()
@@ -882,8 +906,16 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 		return Started{}, ErrStartFailed
 	}
 
+	// A RECORDING LAUNCH ATTACHES WORKERS TOO (#1587), whose requests a page's fetch from one
+	// names; they are given the Network domain and let run, nothing of a page's.
+	filter := []map[string]any{{"type": "page"}}
+	if b.rec != nil {
+		filter = append(filter, map[string]any{"type": "worker"}, map[string]any{"type": "shared_worker"},
+			map[string]any{"type": "service_worker"})
+	}
+
 	if err := b.cdp.Call(vctx, "", "Target.setAutoAttach", map[string]any{"autoAttach": true,
-		"waitForDebuggerOnStart": true, "flatten": true, "filter": []map[string]any{{"type": "page"}}}, nil); err != nil {
+		"waitForDebuggerOnStart": true, "flatten": true, "filter": filter}, nil); err != nil {
 		return Started{}, ErrStartFailed
 	}
 
@@ -978,6 +1010,13 @@ func (e *Engine) launchArgs(b *browser, add Addition) []string {
 	// served, measured 2026-12-09).
 	if e.cfg.Launches != "" {
 		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
+	}
+
+	// A FRESH CONTAINER'S ONE WAY OUT is its deployment's gateway, where it names one: its container's
+	// network reaches nothing else (#1031).
+	if e.freshBoot && e.cfg.Launches == "" && e.cfg.Proxy != "" {
+		// WEBRTC'S UDP NEVER GOES AROUND IT: Chrome sends none it cannot proxy.
+		args = append(args, "--proxy-server="+e.cfg.Proxy, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 	}
 
 	args = append(args, add.Args...)
@@ -1425,7 +1464,17 @@ func (e *Engine) events(ctx context.Context, b *browser) {
 				continue
 			}
 
+			if recordedChild(p.TargetInfo.Type) {
+				b.loops.Go(func() { e.setupWorker(ctx, b, p.SessionID, p.TargetInfo.Type == "iframe", p.Waiting) })
+
+				continue
+			}
+
 			b.loops.Go(func() { e.setupPage(ctx, b, p.SessionID, p.TargetInfo, p.Waiting) })
+		case "Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFailed",
+			"Network.loadingFinished", "Network.webSocketCreated", "Network.webSocketHandshakeResponseReceived",
+			"Network.webSocketClosed":
+			b.recordNetwork(ev)
 		case "Target.detachedFromTarget":
 			var p struct {
 				SessionID string `json:"sessionId"`
@@ -1503,6 +1552,12 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		if strings.HasPrefix(ev.Method, "Network.") {
+			ev.Armed = b.recording.Load()
+
+			return
+		}
+
 		if ev.Method != "Page.frameNavigated" || ev.Session == "" {
 			return
 		}
@@ -1564,6 +1619,13 @@ type pageStep struct {
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
 	steps := []pageStep{{"Page.enable", nil}}
+
+	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS AND ITS CHILDREN (#1587), best-effort and
+	// before anything of the identity, so a page whose recording failed still runs with all of
+	// its identity; a page's network events are not what Runtime.enable is, and no page can see them.
+	if b.rec != nil {
+		e.recordTarget(ctx, b, session, true)
+	}
 
 	for _, s := range b.scripts {
 		steps = append(steps, pageStep{"Page.addScriptToEvaluateOnNewDocument",
@@ -2683,4 +2745,328 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 
 	return ServeOn(ctx, NewEngine(cfg), ls)
+}
+
+// recordedChild says a target type is one a recording launch attaches beside its pages (#1587): a
+// worker, which the browser attaches when it is shared or a service worker's and a page attaches
+// when it is a page's own, and an out-of-process iframe, which its page or its parent iframe
+// attaches. Their requests are no page's, and only their own Network domain says them.
+func recordedChild(t string) bool {
+	return t == "worker" || t == "shared_worker" || t == "service_worker" || t == "iframe"
+}
+
+// recordedChildren is the auto-attach a recording launch's page or iframe asks of its own
+// session (#1587): its iframes and its dedicated workers, each held until it is given its
+// Network domain.
+var recordedChildren = map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+	"filter": []map[string]any{{"type": "iframe"}, {"type": "worker"}}}
+
+// networkRecording is the Network domain a recording launch's target is given (#1587): asking for
+// no request body in an event (maxPostDataSize 0; the engine reads only a request's URL, and
+// whether Chrome then leaves a form's body out is not measured), and the smallest buffers Chrome
+// keeps responses in, since the engine reads no response. Chrome takes these (measured 2026-12-13:
+// every page given them was recorded).
+var networkRecording = map[string]any{"maxPostDataSize": 0, "maxTotalBufferSize": 1,
+	"maxResourceBufferSize": 1}
+
+// setupWorker gives an attached worker or iframe of a recording launch its network events, and an
+// iframe its own children, and lets it run. One that could not be given them still runs: a record
+// is the guest's word, and a target held paused would break the page that started it.
+func (e *Engine) setupWorker(ctx context.Context, b *browser, session string, iframe, waiting bool) {
+	if b.rec != nil {
+		e.recordTarget(ctx, b, session, iframe)
+	}
+
+	// A FRESH BOUND FOR THE RESUME, whatever the recording's steps took of theirs: a target held
+	// paused holds the page that started it.
+	if waiting {
+		rctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
+		defer cancel()
+
+		_ = b.cdp.Call(rctx, session, "Runtime.runIfWaitingForDebugger", nil, nil) //nolint:errcheck // a target that cannot be let run is its page's to find out, as Chrome's own
+	}
+}
+
+// recordTarget gives a recording launch's target its Network domain and, for a page or an
+// iframe, its own children, each step best-effort within one bound (#1587): a target that could
+// not be given them runs unrecorded, since a record is the guest's word and decides nothing,
+// and is never closed or held for it.
+func (e *Engine) recordTarget(ctx context.Context, b *browser, session string, children bool) {
+	wctx, cancel := context.WithTimeout(ctx, e.firstStart(setupBound))
+	defer cancel()
+
+	_ = b.cdp.Call(wctx, session, "Network.enable", networkRecording, nil) //nolint:errcheck // a target not recorded still runs; the record is the guest's word
+
+	if children {
+		_ = b.cdp.Call(wctx, session, "Target.setAutoAttach", recordedChildren, nil) //nolint:errcheck // a target whose children are not recorded still runs
+	}
+}
+
+// recordNetwork puts one network event to a recording launch's record (#1587): a request's
+// URL, of which only the host is kept; a redirect, which answered the request's earlier
+// host; a response; and the request's end. A request id is unique within its target's
+// session, so it is keyed by both.
+func (b *browser) recordNetwork(ev cdpEvent) {
+	// ARMED WHEN IT WAS READ, not when it is handled (#1587).
+	if b.rec == nil || !ev.Armed {
+		return
+	}
+
+	var p struct {
+		RequestID string `json:"requestId"`
+		Request   struct {
+			URL string `json:"url"`
+		} `json:"request"`
+		Redirect json.RawMessage `json:"redirectResponse"`
+		// URL is a WebSocket's, which webSocketCreated names alone.
+		URL string `json:"url"`
+	}
+
+	if json.Unmarshal(ev.Params, &p) != nil || p.RequestID == "" {
+		return
+	}
+
+	id := ev.Session + "/" + p.RequestID
+
+	switch ev.Method {
+	case "Network.requestWillBeSent":
+		if len(p.Redirect) != 0 && string(p.Redirect) != "null" {
+			b.rec.answered(id)
+		}
+
+		b.rec.request(id, p.Request.URL)
+	case "Network.webSocketCreated":
+		b.rec.request(id, p.URL)
+	case "Network.responseReceived", "Network.webSocketHandshakeResponseReceived":
+		b.rec.answered(id)
+	default:
+		b.rec.finished(id)
+	}
+}
+
+// Hosts is what launch's requests named so far, for a recording launch (#1587).
+func (e *Engine) Hosts(_ context.Context, launch string) (RecordedHosts, error) {
+	e.mu.Lock()
+	b := e.cur
+	e.mu.Unlock()
+
+	switch {
+	case b == nil || b.launch != launch:
+		return RecordedHosts{}, ErrNotRunning
+	case b.rec == nil:
+		return RecordedHosts{}, ErrNotRecording
+	}
+
+	return b.rec.snapshot(), nil
+}
+
+// The refusals of a fresh container's engine, each before anything listens.
+var (
+	// ErrFreshMicroVM is a fresh start asked of a MicroVM's engine.
+	ErrFreshMicroVM = errors.New("guestbrowser: a fresh container's engine is no MicroVM's")
+	// ErrFreshVM is a fresh start asked in a guest whose /dev has vsock, which is a VM's and may be
+	// a fork's.
+	ErrFreshVM = errors.New("guestbrowser: a guest whose /dev has vsock is a VM's, never a fresh container")
+	// ErrFreshSockets is a directory for the sockets that is not one the engine makes and
+	// trusts: not absolute and clean, under a directory another account may write, or holding
+	// something other than a socket under a socket's name.
+	ErrFreshSockets = errors.New("guestbrowser: not a directory a fresh engine's sockets are made in")
+	// ErrFreshHeld is a directory another engine serves from.
+	ErrFreshHeld = errors.New("guestbrowser: another engine serves from this directory")
+)
+
+// The paths a fresh start reads: the lock it serves under, and vsock's device, whose presence says
+// the guest is a VM's.
+const (
+	freshLock   = "lock"
+	vsockDevice = "/dev/vsock"
+)
+
+// ServeFresh serves the engine of a container started fresh from its image, for local development:
+// never a fork of a snapshot, so nothing it holds was any other guest's and ADR-042's proof that a
+// fork was made unique has nothing to prove. Its four ports are Unix sockets in FreshSocketDir,
+// which it makes root's alone; a container has no vsock, and a guest whose /dev has vsock is refused, since
+// it is a VM's and may be a fork's. Its node reaches the sockets through the container.
+func ServeFresh(ctx context.Context, cfg Config) error {
+	return serveFresh(ctx, cfg, freshPlace{dir: FreshSocketDir, vsock: vsockDevice}, ServeOn)
+}
+
+// freshPlace is where a fresh engine serves: its sockets' directory, whose owner is root but in a
+// test, and the vsock device whose presence refuses it.
+type freshPlace struct {
+	dir   string
+	owner uint32
+	vsock string
+}
+
+// serveFresh is ServeFresh, in place, with what serves the engine its caller's.
+func serveFresh(ctx context.Context, cfg Config, place freshPlace, serve func(context.Context, *Engine, Listeners) error) error {
+	if cfg.Launches != "" {
+		return ErrFreshMicroVM
+	}
+
+	// NO VSOCK IN ITS /DEV, OR NO FRESH START: a guest that cannot show it has none is refused. A
+	// fork's own unit never asks for one: the image gate holds it to the engine without the flag.
+	switch _, err := os.Lstat(place.vsock); {
+	case err == nil:
+		return ErrFreshVM
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("guestbrowser: whether this guest has vsock: %w", err)
+	}
+
+	fresh, err := freshListeners(ctx, place.dir, place.owner)
+	if err != nil {
+		return err
+	}
+	defer fresh.unlock()
+
+	return serve(ctx, newFreshEngine(cfg), fresh.ls)
+}
+
+// newFreshEngine is a fresh container's engine: the only engine a start asks no fork's proof of.
+func newFreshEngine(cfg Config) *Engine {
+	e := NewEngine(cfg)
+	e.freshBoot = true
+
+	return e
+}
+
+// freshSockets are a fresh engine's listeners and the lock it serves its directory under.
+type freshSockets struct {
+	ls   Listeners
+	lock *os.File
+}
+
+// unlock closes the listeners' lock, once they are closed.
+func (f freshSockets) unlock() { _ = f.lock.Close() }
+
+// freshListeners makes a fresh container's four sockets in dir, an absolute, clean directory under
+// directories no other account could replace, which it makes owner's alone;
+// under a lock no other engine holds; each socket made afresh, a stale one cleared and anything
+// else under its name refused.
+func freshListeners(ctx context.Context, dir string, owner uint32) (freshSockets, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
+		return freshSockets{}, fmt.Errorf("%w: %q is not an absolute, clean directory", ErrFreshSockets, dir)
+	}
+
+	// WHAT LEADS TO IT IS PROVED BEFORE ANYTHING IS MADE THERE: no other account could have put a
+	// link or a directory of its own on the way.
+	parent := filepath.Dir(dir)
+
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return freshSockets{}, fmt.Errorf("guestbrowser: make %s: %w", parent, err)
+	}
+
+	if err := trustedFresh(parent, owner); err != nil {
+		return freshSockets{}, err
+	}
+
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return freshSockets{}, fmt.Errorf("guestbrowser: make %s: %w", dir, err)
+	}
+
+	if err := trustedFresh(dir, owner); err != nil {
+		return freshSockets{}, err
+	}
+
+	// NOBODY ELSE MAY REACH IN AT ALL, whatever an earlier engine left the directory as.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return freshSockets{}, fmt.Errorf("guestbrowser: hold %s to its owner: %w", dir, err)
+	}
+
+	lock, err := os.OpenFile(filepath.Join(dir, freshLock), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return freshSockets{}, fmt.Errorf("guestbrowser: open %s's lock: %w", dir, err)
+	}
+
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = lock.Close()
+
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return freshSockets{}, fmt.Errorf("%w: %s", ErrFreshHeld, dir)
+		}
+
+		return freshSockets{}, fmt.Errorf("guestbrowser: lock %s: %w", dir, err)
+	}
+
+	f := freshSockets{lock: lock}
+
+	sockets := []struct {
+		name string
+		into *net.Listener
+	}{{FreshControlSocket, &f.ls.Control}, {FreshCDPSocket, &f.ls.CDP}, {FreshViewSocket, &f.ls.View}, {FreshInputSocket, &f.ls.Input}}
+
+	for _, s := range sockets {
+		path := filepath.Join(dir, s.name)
+
+		if err := clearSocket(path); err != nil {
+			closeListeners(&f.ls)
+			f.unlock()
+
+			return freshSockets{}, err
+		}
+
+		l, err := (&net.ListenConfig{}).Listen(ctx, "unix", path)
+		if err != nil {
+			closeListeners(&f.ls)
+			f.unlock()
+
+			return freshSockets{}, fmt.Errorf("guestbrowser: listen on %s: %w", path, err)
+		}
+
+		*s.into = l
+
+		if err := os.Chmod(path, 0o600); err != nil {
+			closeListeners(&f.ls)
+			f.unlock()
+
+			return freshSockets{}, fmt.Errorf("guestbrowser: hold %s to its owner: %w", path, err)
+		}
+	}
+
+	return f, nil
+}
+
+// trustedFresh is trusted for a fresh engine's directory: one another account may write is
+// ErrFreshSockets, and one that could not be read is said as that, never as untrusted.
+func trustedFresh(dir string, owner uint32) error {
+	err := trusted(dir, owner)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errUntrustedDir):
+		return fmt.Errorf("%w: %w", ErrFreshSockets, err)
+	default:
+		return fmt.Errorf("guestbrowser: read what leads to %s: %w", dir, err)
+	}
+}
+
+// clearSocket removes what an earlier engine's socket left at path, and refuses anything else there.
+func clearSocket(path string) error {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("guestbrowser: read %s: %w", path, err)
+	case info.Mode().Type() != fs.ModeSocket:
+		return fmt.Errorf("%w: %s is no socket", ErrFreshSockets, path)
+	}
+
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("guestbrowser: clear %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// closeListeners closes whichever of ls were made.
+func closeListeners(ls *Listeners) {
+	for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+		if l != nil {
+			_ = l.Close()
+		}
+	}
 }

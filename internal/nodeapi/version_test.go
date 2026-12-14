@@ -316,6 +316,18 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"would be placed a listed session whose start it is never sent", VersionBrowserHosts,
 			alloc.BrowserHostsWireVersion)
 	}
+	if VersionBrowserRecordHosts != alloc.RecordHostsWireVersion {
+		t.Errorf("nodeapi.VersionBrowserRecordHosts = %d, alloc.RecordHostsWireVersion = %d: a host between the two "+
+			"would be placed a recording session it starts recording nothing", VersionBrowserRecordHosts,
+			alloc.RecordHostsWireVersion)
+	}
+
+	if MaxBrowserHosts != guestbrowser.MaxRecordedHosts {
+		t.Errorf("nodeapi.MaxBrowserHosts = %d, guestbrowser.MaxRecordedHosts = %d: a record the engine keeps "+
+			"whole would be refused by the plane, or the plane would read one the engine never keeps",
+			MaxBrowserHosts, guestbrowser.MaxRecordedHosts)
+	}
+
 	if MaxProfile != guestbrowser.MaxPack {
 		t.Errorf("nodeapi.MaxProfile = %d, guestbrowser.MaxPack = %d: a profile the engine packs would be "+
 			"refused on the wire, or the wire would carry one the engine refuses", MaxProfile, guestbrowser.MaxPack)

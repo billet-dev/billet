@@ -22,7 +22,7 @@ import { useEffect, useRef } from "react";
 
 import { bindTerminal } from "../terminal/bind";
 import { fitWhenShown } from "../terminal/fit";
-import { attachURL, type Ending } from "../terminal/session";
+import { attachURL, subjectOf, type Ending } from "../terminal/session";
 
 export const terminalOffered = true;
 
@@ -89,7 +89,7 @@ export function Terminal({ path, onEnded }: { path: string; onEnded: (ending: En
     <div
       ref={host}
       role="application"
-      aria-label="A terminal in the job's VM"
+      aria-label={subjectOf(path) === "workspace" ? "A terminal in the workspace" : "A terminal in the job's VM"}
       style={{
         width: "100%",
         height: 460,

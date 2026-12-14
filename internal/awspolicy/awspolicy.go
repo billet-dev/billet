@@ -464,6 +464,9 @@ type Inputs struct {
 	// LambdaMicroVMBuildRole, when non-nil, adds the statement of the role Lambda builds a
 	// golden's image as: another principal, never the node.
 	LambdaMicroVMBuildRole *LambdaMicroVMBuildRole
+	// LambdaMicroVMImageBuilder, when non-nil, adds the statements of the role a node assumes to
+	// create a golden's image: a third principal.
+	LambdaMicroVMImageBuilder *LambdaMicroVMImageBuilder
 	// Backup, when non-nil, adds the archive-store statements the CONTROL PLANE
 	// needs. On the recommended AWS topology the root module passes fleet-ec2's
 	// instance profile to the co-located controller, so one role carries both;
@@ -725,17 +728,36 @@ func (in Inputs) Build() (Policy, error) {
 		p.Statement = append(p.Statement, stmt)
 	}
 
-	if (in.LambdaMicroVM != nil || in.LambdaMicroVMBuildRole != nil) && !in.NoCompute {
+	microVMPrincipals := 0
+
+	for _, set := range []bool{in.LambdaMicroVM != nil, in.LambdaMicroVMBuildRole != nil,
+		in.LambdaMicroVMImageBuilder != nil} {
+		if set {
+			microVMPrincipals++
+		}
+	}
+
+	if microVMPrincipals > 0 && !in.NoCompute {
 		return Policy{}, errors.New("awspolicy: a lambda-microvm grant launches nothing of EC2's, so it is NoCompute")
 	}
 
-	if in.LambdaMicroVM != nil && in.LambdaMicroVMBuildRole != nil {
-		return Policy{}, errors.New("awspolicy: a lambda-microvm node and its build role are two principals, " +
-			"never one policy")
+	if microVMPrincipals > 1 {
+		return Policy{}, errors.New("awspolicy: a lambda-microvm node, its build role and its image builder are " +
+			"three principals, never one policy")
+	}
+
+	if in.LambdaMicroVMImageBuilder != nil {
+		stmts, err := lambdaMicroVMImageBuilderStatements(partition, suffix, in.Region, in.Owner,
+			*in.LambdaMicroVMImageBuilder)
+		if err != nil {
+			return Policy{}, err
+		}
+
+		p.Statement = append(p.Statement, stmts...)
 	}
 
 	if in.LambdaMicroVM != nil {
-		stmts, err := lambdaMicroVMStatements(partition, suffix, in.Region, in.Owner, *in.LambdaMicroVM)
+		stmts, err := lambdaMicroVMStatements(partition, in.Region, in.Owner, *in.LambdaMicroVM)
 		if err != nil {
 			return Policy{}, err
 		}

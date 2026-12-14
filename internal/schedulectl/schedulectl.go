@@ -102,6 +102,36 @@ type PullRequest struct {
 type PullRequests interface {
 	Find(ctx context.Context, repository string, repositoryID int64, branch string) PullRequest
 	Open(ctx context.Context, ask OpenAsk) Opened
+	// StartOf is the commit ref names in the repository now, the default branch's head where ref
+	// is empty (#1425).
+	StartOf(ctx context.Context, repository string, repositoryID int64, ref string) Start
+	// Compare is GitHub's comparison of head with from, both whole commits (#1425).
+	Compare(ctx context.Context, repository string, repositoryID int64, from, head string) Compared
+}
+
+// Start is the commit a schedule's ref names on GitHub (#1425): Told false is could-not-tell, Err
+// what could not be told, for the log alone.
+type Start struct {
+	Told   bool
+	Commit string
+	Err    error
+}
+
+// Compared is GitHub's comparison of a run's branch with the commit the run started from (#1425):
+// Told false is could-not-tell; Status GitHub's word (ahead, identical, behind, diverged); Listed
+// that Commits is every commit the branch adds.
+type Compared struct {
+	Told    bool
+	Status  string
+	Listed  bool
+	Commits []CommitBy
+}
+
+// CommitBy is who made one commit a run's branch adds: the emails git recorded for its author and
+// its committer, and the GitHub accounts GitHub maps them to, zero for none.
+type CommitBy struct {
+	AuthorEmail, CommitterEmail string
+	AuthorID, CommitterID       int64
 }
 
 // Controller is the schedule controller.
@@ -543,6 +573,23 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		return nil
 	}
 
+	// THE COMMIT ITS REF NAMES NOW (#1425), which its branch must hold and add to before billet
+	// publishes it: GitHub's word, and could-not-tell holds the run, asked again next pass until
+	// its deadline, as its proof's does.
+	startCtx, cancelStart := context.WithTimeout(ctx, githubBound)
+	from := c.prs.StartOf(startCtx, s.Repository, s.RepositoryID, s.Ref)
+
+	cancelStart()
+
+	if !from.Told {
+		c.log.Info("the commit a scheduled run starts from could not be read now; asked again next pass", "run",
+			run.ID, "error", from.Err)
+
+		return nil
+	}
+
+	start.StartCommit = from.Commit
+
 	// THE PROOF IS OF THIS REVISION OF THE SCHEDULE, and the start refuses another, so an
 	// edit between the two is proved again rather than started from both.
 	start.CreatedBy, start.ScheduleEpoch, start.Deadline = "schedule:"+s.ID, s.Epoch, deadline
@@ -629,6 +676,17 @@ func ownersAct(run schedule.Run, ws workspace.Workspace) bool {
 	}
 
 	return run.ComputeID != "" && ws.CurrentCompute != "" && ws.CurrentCompute != run.ComputeID
+}
+
+// startRefused says whether run's compute was refused, a start that never ran, an error where it
+// could not be read.
+func (c *Controller) startRefused(ctx context.Context, run schedule.Run) (bool, error) {
+	cmp, err := c.alloc.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		return false, err
+	}
+
+	return cmp.Phase == workspace.PhaseRefused, nil
 }
 
 // endedByBillet says a workspace being removed was ended by billet, not its owner: a start
@@ -1089,6 +1147,11 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		removal = schedule.RemovalRequested
 	case ws.RemovalRefusal != "" && definite(ws.RemovalRefusal):
 		removal, detail = schedule.RemovalRefused, string(ws.RemovalRefusal)
+	case ws.State == workspace.StateSuspended && run.Suspension != "":
+		// THE WORKSPACE SUSPENDED ONCE THE RUN'S END STOPPED ITS AGENT IS KEPT FOR ITS OWNER (#1429),
+		// never resumed to be removed, since that would start its agent again; its schedule's cap
+		// counts it, and why an earlier removal could not read its checkout is kept beside it.
+		removal, detail = schedule.RemovalKept, run.RemovalDetail
 	case run.RemovalDetail != "" && c.now().Sub(run.EndedAt) >= unreadFor:
 		// A RETRY OF AN UNREAD REFUSAL PAST ITS HOUR IS NEVER ASKED: the refusal is recorded.
 		removal, detail = schedule.RemovalRefused, run.RemovalDetail
@@ -1098,6 +1161,17 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case ws.State == workspace.StateSuspending, ws.State == workspace.StateResuming:
 		// UNDER WAY ON THE RUN'S COMPUTE, whoever asked it: decided from what it leaves.
 		return
+	case ws.State == workspace.StateDestroying && endedByBillet(ws):
+		// BILLET IS DESTROYING A START OF THE RUN'S THAT NEVER RAN (#1431): recorded removed once it
+		// is, or unread past unreadFor, since its storage's settling may wait on a host. An owner's
+		// removal of a workspace a recovery left its reason on is not, which the run's compute tells,
+		// refused only where its start never ran; could-not-tell waits.
+		refused, err := c.startRefused(ctx, run)
+		if err != nil || refused && c.now().Sub(run.EndedAt) < unreadFor {
+			return
+		}
+
+		removal = schedule.RemovalUnread
 	case ownersAct(run, ws):
 		removal = schedule.RemovalUnread
 	case ws.State == workspace.StateCreating, ws.State == workspace.StateRunning && ws.Request != workspace.RequestNone:

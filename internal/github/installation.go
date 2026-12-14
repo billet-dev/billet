@@ -409,11 +409,6 @@ func VerifyWorkspacesAppAt(ctx context.Context, client *http.Client, base string
 		return nil, err
 	}
 
-	if inst.Permissions == nil {
-		return nil, fmt.Errorf("%w: GitHub answered the workspaces App's installation without its permissions",
-			ErrAppUnverifiable)
-	}
-
 	if problems := inst.WorkspacesPermissionMismatches(); len(problems) > 0 {
 		return nil, fmt.Errorf("github: the workspaces App's installation holds other permissions than a "+
 			"workspace needs; every mismatch matters — a missing one refuses every workspace token, an "+
@@ -440,11 +435,6 @@ func VerifyCommentsAppAt(ctx context.Context, client *http.Client, base string, 
 		return nil, err
 	}
 
-	if inst.Permissions == nil {
-		return nil, fmt.Errorf("%w: GitHub answered the comments App's installation without its permissions",
-			ErrAppUnverifiable)
-	}
-
 	if problems := inst.CommentsPermissionMismatches(); len(problems) > 0 {
 		return nil, fmt.Errorf("github: the comments App's installation holds other permissions than a "+
 			"comment needs; every mismatch matters — a missing one refuses every comment, an extra one is a "+
@@ -453,6 +443,24 @@ func VerifyCommentsAppAt(ctx context.Context, client *http.Client, base string, 
 	}
 
 	return inst, nil
+}
+
+// installationUsable is what every App's installation must be before its permissions are judged, whether
+// read by a verification or at the end of onboarding: not suspended, a verdict; and answered with its
+// permissions, since an answer that leaves them out (or says null) says nothing of what the App holds, and
+// reading it as every grant missing would refuse an App for GitHub's silence: could-not-tell.
+func installationUsable(inst *Installation, target Target) error {
+	if inst.SuspendedAt != nil {
+		return fmt.Errorf("github: the installation on %q is SUSPENDED (since %s): every "+
+			"token request will fail until it is unsuspended on the owner's "+
+			"installation settings page", target, inst.SuspendedAt.Format(time.RFC3339))
+	}
+	if inst.Permissions == nil {
+		return fmt.Errorf("%w: GitHub answered the installation on %q without its permissions", ErrAppUnverifiable,
+			target)
+	}
+
+	return nil
 }
 
 // installedAt is what both Apps' verifications prove before their permissions: the
@@ -519,16 +527,16 @@ func installedAt(
 		return nil, err
 	}
 
-	if inst.SuspendedAt != nil {
-		return nil, fmt.Errorf("github: the installation on %q is SUSPENDED (since %s): every "+
-			"token request will fail until it is unsuspended on the owner's "+
-			"installation settings page", target, inst.SuspendedAt.Format(time.RFC3339))
-	}
-
+	// THE ID BEFORE THE PERMISSIONS: a proved mismatch is a verdict, never hidden by an answer that could not
+	// tell the grants.
 	if inst.ID != installationID {
 		return nil, fmt.Errorf("github: the App is installed on %q as installation %d, but the "+
 			"config says installation_id %d — update the config to %d (or re-run "+
 			"`billet github-app create`, which fills it in)", target, inst.ID, installationID, inst.ID)
+	}
+
+	if err := installationUsable(inst, target); err != nil {
+		return nil, err
 	}
 
 	return inst, nil

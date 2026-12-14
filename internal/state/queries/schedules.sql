@@ -9,13 +9,14 @@ INSERT INTO workspace_schedules
     golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
     rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
     next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch, made_by_client,
-    made_own_hand, changed_by_client, changed_own_hand, made_by_credential, changed_by_credential)
+    made_own_hand, changed_by_client, changed_own_hand, made_by_credential, changed_by_credential,
+    max_suspended)
 VALUES (@id, @owner, @organisation, @owner_id, @organisation_id, @repository, @repository_id,
         @name, @ref, @golden_id, @prompt, @agent, @permission_mode, @time_limit_s, @end_policy,
         @keep_hours, @rule_interval, @rule_unit, @rule_days, @rule_position, @rule_kind, @rule_at,
         @anchor, @timezone, @next_slot, @paused_at, '', @created_by, @created_at, @created_at, 0,
         @made_by_client, @made_own_hand, @made_by_client, @made_own_hand, @made_by_credential,
-        @made_by_credential);
+        @made_by_credential, @max_suspended);
 
 -- name: ReadWorkspaceSchedule :one
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
@@ -23,7 +24,7 @@ SELECT id, owner, organisation, owner_id, organisation_id, repository, repositor
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
        next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
        made_by_client, made_own_hand, changed_by_client, changed_own_hand, made_by_credential,
-       changed_by_credential, paused_by_revocation, paused_by_revocation_at
+       changed_by_credential, paused_by_revocation, paused_by_revocation_at, max_suspended
   FROM workspace_schedules WHERE id = @id;
 
 -- name: ListWorkspaceSchedulesOfOwner :many
@@ -33,7 +34,7 @@ SELECT id, owner, organisation, owner_id, organisation_id, repository, repositor
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
        next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
        made_by_client, made_own_hand, changed_by_client, changed_own_hand, made_by_credential,
-       changed_by_credential, paused_by_revocation, paused_by_revocation_at
+       changed_by_credential, paused_by_revocation, paused_by_revocation_at, max_suspended
   FROM workspace_schedules
  WHERE owner_id = @owner_id AND (CAST(@include_deleted AS BIGINT) = 1 OR deleted_at = '')
  ORDER BY name, created_at
@@ -75,7 +76,7 @@ UPDATE workspace_schedules
        deleted_at = @deleted_at, updated_at = @updated_at, changed_by_client = @changed_by_client,
        changed_own_hand = @changed_own_hand, changed_by_credential = @changed_by_credential,
        paused_by_revocation = @paused_by_revocation, paused_by_revocation_at = @paused_by_revocation_at,
-       epoch = epoch + 1
+       max_suspended = @max_suspended, epoch = epoch + 1
  WHERE id = @id AND epoch = @epoch;
 
 -- name: InsertWorkspaceScheduleRun :exec
@@ -91,7 +92,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs WHERE id = @id;
 
 -- name: ListWorkspaceScheduleRuns :many
@@ -101,7 +102,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE schedule_id = @schedule_id
  ORDER BY created_at DESC, id
@@ -114,7 +115,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE state <> 'ended'
  ORDER BY created_at, id;
@@ -126,7 +127,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE remove_after <> '' AND remove_after <= @now AND removal = ''
  ORDER BY remove_after, id;
@@ -139,7 +140,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE suspension IN ('due', 'requested', 'refused')
  ORDER BY created_at, id;
@@ -151,10 +152,24 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE removal = 'requested'
  ORDER BY created_at, id;
+
+-- name: CountSuspendedWorkspacesOfSchedule :one
+-- How many of an owner's workspaces a schedule's runs made are held suspended, which its cap counts
+-- (#1429): suspended or being suspended now, or owed a suspend its run's end recorded and has not
+-- carried (due, asked, or refused now and asked again, its agent stopped by nothing meanwhile),
+-- unless it is being removed or gone. By the owner's index, the schedule by the creator its runs
+-- record, its runs by the schedule's index.
+SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces w
+ WHERE w.owner_id = @owner_id AND w.created_by = @created_by
+   AND (w.state IN ('suspended', 'suspending')
+        OR (w.state NOT IN ('destroying', 'destroyed', 'failed') AND EXISTS (
+            SELECT 1 FROM workspace_schedule_runs r
+             WHERE r.schedule_id = @schedule_id AND r.workspace_id = w.id
+               AND r.suspension IN ('due', 'requested', 'refused'))));
 
 -- name: CountOpenRunsOfSchedule :one
 -- A schedule's runs not yet ended, which a slot it overlaps is skipped for.
@@ -165,6 +180,17 @@ SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedule_runs
 -- An owner's admitted runs not yet ended, which the concurrency quota counts.
 SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedule_runs
  WHERE owner_id = @owner_id AND admitted = 1 AND state <> 'ended';
+
+-- name: ReadScheduleRunStateOfCompute :one
+-- The state of schedule_id's run whose workspace's compute is compute_id (#1431), read by the
+-- schedule's index.
+SELECT state FROM workspace_schedule_runs WHERE schedule_id = @schedule_id AND compute_id = @compute_id;
+
+-- name: ListRunsNowOfOwner :many
+-- When each of an owner's runs asked now since a time was recorded, of every outcome, which the
+-- minute's rate counts (#1423).
+SELECT created_at FROM workspace_schedule_runs
+ WHERE owner_id = @owner_id AND manual = 1 AND created_at > @since;
 
 -- name: ListAdmittedRunStartsOfOwner :many
 -- When each of an owner's admitted runs since a time began, which the day's quota counts.
@@ -185,7 +211,7 @@ UPDATE workspace_schedule_runs
        removal = @removal, remove_after = @remove_after, removal_detail = @removal_detail,
        suspension = @suspension, agent_restarts = @agent_restarts, agent_owner_starts = @agent_owner_starts,
        agent_owner_start_request = @agent_owner_start_request, pr_by = @pr_by, publish = @publish,
-       publish_detail = @publish_detail, publish_since = @publish_since,
+       publish_detail = @publish_detail, publish_since = @publish_since, start_commit = @start_commit,
        epoch = epoch + 1
  WHERE id = @id AND epoch = @epoch;
 

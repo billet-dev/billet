@@ -6,6 +6,7 @@ What ran for real, when, and what it found. These are the evidence behind [What 
 :maxdepth: 1
 
 aws-acceptance
+ec2-handover
 site-acceptance
 restore-rehearsal
 host-rehearsals
@@ -64,6 +65,7 @@ docker-toolset-image
 | Record | Covers |
 |---|---|
 | [AWS acceptance](aws-acceptance.md) | cold end-to-end jobs on EC2 from a private repository, the `billet acceptance` command that turned the hand procedure into one, spot interruption, same-label failover, and what the CodeBuild API actually does |
+| [An EC2 node's handover](ec2-handover.md) | on 2026-12-13, an EC2 node with `node.stop: handoff` restarted under the converge guard with one job running: the old process ending `handed-off` without draining, the next adopting the job's instance about 74 ms later, its launch incarnation unchanged; CodeBuild's handover still unproven |
 | [EC2 cache probes](ec2-cache-probes.md) | what chose where an EC2 node keeps a cache's bytes: a store volume per archive against whole objects in S3 against GitHub's own store, from one host in one VPC |
 | [Site acceptance](site-acceptance.md) | the site boundary proved on real hosts: three nodes, two sites, one deployment, and the two defects only a real AWS could show |
 | [Restore rehearsal](restore-rehearsal.md) | why the two CI rehearsal legs exist, what each proves that the other cannot, and what neither proves |

@@ -74,6 +74,10 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 	// host's own files: a host a rollout alone upgraded keeps an older rule.
 	host.PrintGuestDisksRule(env, cfg)
 
+	// AND A SEALING KEY VALUES WAIT ON THAT THIS HOST PROVES ABSENT (#1599): non-fatal, as
+	// billet check's is, for a deployment no converge puts every controller's word together.
+	host.PrintUnheldSealingKeys(ctx, env, cfg, db)
+
 	// AND WHO THE DEPLOYMENT'S CONTROLLER IS, because the epoch beside it is a
 	// fence rather than a note. Every write is refused once that number moves, so
 	// an operator looking at a control plane that has gone quiet needs to be able

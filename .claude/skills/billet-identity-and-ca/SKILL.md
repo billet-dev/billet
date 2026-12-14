@@ -34,6 +34,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A deployment may hold no App at all (#557).**
 - **Every token billet mints is scoped to an installation, so losing the installation looks like nothing.**
 - **A target's workspaces App is a second App with its own exact set, never a wider runner App, and its key lives only in a file so far (#512, #991).**
+- **An App key path is a path and one App's alone, proved where it can be (#2015).**
 - **A target's comments App is a third App of its own exact set, created and checked by the same engine as the workspaces App, and its grant's patch read is said before it exists (#519).**
 
 ### The identity directory's exclusion: [references/identity-exclusion.md](references/identity-exclusion.md)

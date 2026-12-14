@@ -415,6 +415,12 @@ func TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing(
 
 	status := readFileOrEmpty(fmt.Sprintf("/proc/%d/status", pid))
 
+	// ITS ENVIRONMENT IS ITS OWN, whatever started it: no traceback of the stage holding the
+	// credential reaches the output the agent keeps for the node.
+	if got, want := readFileOrEmpty(fmt.Sprintf("/proc/%d/environ", pid)), "GOTRACEBACK=none\x00"; got != want {
+		t.Errorf("the narrowed forwarder's environment is %q, want %q", got, want)
+	}
+
 	for _, set := range []string{"CapEff", "CapPrm", "CapInh", "CapAmb", "CapBnd"} {
 		if got := capabilityBits(t, status, set); got != 0 {
 			t.Errorf("the forwarder's %s is %x, want none", set, got)

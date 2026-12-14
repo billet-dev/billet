@@ -218,6 +218,8 @@ const (
 	poolOrderClosed    = "this pool order admits no node"
 	poolOrderNotPlaced = "this pool host's order is not yet recorded as placed; ask again in a moment"
 	poolJoinWaits      = "this pool host's join waits; ask again in a moment"
+	poolTokenRelease   = "this pool host's join token was minted under another release of billet than this " +
+		"control plane runs; a person decides about its order"
 )
 
 // poolPending answers a pool host that waits for a person.
@@ -269,7 +271,7 @@ func (h *handler) admitPoolHost(
 // isPoolRefusal is an answer only a request under a pool order's token gets.
 func isPoolRefusal(err error) bool {
 	return errors.Is(err, alloc.ErrPoolOrderNotPlaced) || errors.Is(err, alloc.ErrPoolJoinHeld) ||
-		errors.Is(err, alloc.ErrPoolOrderClosed)
+		errors.Is(err, alloc.ErrPoolOrderClosed) || errors.Is(err, alloc.ErrPoolTokenRelease)
 }
 
 // poolRefusal answers what the ledger said of a pool host's enrollment, on either path:
@@ -296,6 +298,14 @@ func (h *handler) poolRefusal(w http.ResponseWriter, node, fingerprint string, e
 	case errors.Is(err, alloc.ErrPoolOrderClosed):
 		h.log.Warn("a pool host's enrollment was refused", "node", node, "fingerprint", fingerprint, "error", err)
 		writeErr(w, http.StatusConflict, nodeapi.CodeRefused, poolOrderClosed)
+	case errors.Is(err, alloc.ErrPoolTokenRelease):
+		// A TOKEN OF ANOTHER RELEASE NEVER BECOMES SPENDABLE (#1591), so the host is refused
+		// rather than asked again: the ledger held its order for a person, naming both releases,
+		// before answering this (a hold that failed is answered as a failure, which the host
+		// asks again after). Both are in the log too, and nothing is quoted to the host.
+		h.log.Warn("a pool host's enrollment was refused: its token was minted under another release",
+			"node", node, "fingerprint", fingerprint, "error", err)
+		writeErr(w, http.StatusConflict, nodeapi.CodeRefused, poolTokenRelease)
 	default:
 		h.log.Error("could not record a pool host's enrollment", "node", node, "error", err)
 		writeErr(w, http.StatusServiceUnavailable, nodeapi.CodeUnavailable, "billet could not record this request; try again")

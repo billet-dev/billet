@@ -184,8 +184,8 @@ func TestAnAdmittedConnectionCarriesItsClassesStreams(t *testing.T) {
 	g := serve(t, e, Options{})
 
 	for class, streams := range map[Class][2][]Stream{
-		Interactive: {{StreamControl, StreamCDP, StreamEgress}, {StreamView, StreamInput, "profile"}},
-		Bulk:        {{StreamView, StreamInput}, {StreamControl, StreamCDP, StreamEgress, ""}},
+		Interactive: {{StreamControl, StreamCDP, StreamEgress, StreamLog}, {StreamView, StreamInput, "profile"}},
+		Bulk:        {{StreamView, StreamInput}, {StreamControl, StreamCDP, StreamEgress, StreamLog, ""}},
 	} {
 		session, err := g.dial(t, class, secret)
 		if err != nil {
@@ -208,7 +208,7 @@ func TestAnAdmittedConnectionCarriesItsClassesStreams(t *testing.T) {
 		}
 	}
 
-	if n := e.count(); n != 5 {
+	if n := e.count(); n != 6 {
 		t.Errorf("the engine was dialled %d times, want each carried stream once", n)
 	}
 }

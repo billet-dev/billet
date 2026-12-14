@@ -1033,6 +1033,42 @@ func TestAttachToAnEdgeWithoutItSaysSo(t *testing.T) {
 	}
 }
 
+// AN EDGE THAT OFFERS NO TERMINAL FOR A REASON OF ITS OWN IS SAID IN ITS WORDS, never as an
+// edge that predates attach: a guest that serves no terminal yet is not the same as no attach.
+func TestAnAttachNotOfferedSaysTheEdgesReason(t *testing.T) {
+	t.Parallel()
+
+	const why = "this workspace's guest serves no terminal"
+
+	e := newFakeEdge(t)
+	inner := e.srv.Config.Handler
+	e.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/attach") {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": map[string]string{
+				"code": "not_offered", "message": why}})
+
+			return
+		}
+
+		inner.ServeHTTP(w, r)
+	})
+
+	env := testEnv(t, io.Discard, nil)
+	dir := configDir(t, env)
+	if err := saveCredentials(dir, &credentials{Server: e.srv.URL, LoginID: "one", AccessToken: "bat_first",
+		AccessExpiresAt: time.Now().Add(time.Hour), RefreshToken: "brt_first"}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	err := Run(ctx, env, []string{"attach", strings.Repeat("1", 32)})
+	if err == nil || errors.Is(err, errNotOffered) || err.Error() != why {
+		t.Errorf("attach the edge refused not_offered: %v, want the edge's own words %q", err, why)
+	}
+}
+
 // A SIGN-IN FILE OTHERS MAY READ IS NOT USED.
 func TestASignInOthersMayReadIsNotUsed(t *testing.T) {
 	t.Parallel()

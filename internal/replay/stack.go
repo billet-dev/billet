@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -174,6 +175,19 @@ func buildStack(t *testing.T, log *slog.Logger, fleet Fleet, tiers []config.Tier
 		Tiers:   tiers,
 	}
 
+	// EVERY SITE A HOST IS AT IS DECLARED, as a config must for its node to register; the
+	// store is never asked, since a simulated guest attaches no cache.
+	sited := slices.Clone(fleet.Hosts)
+	if fleet.Pool != nil {
+		sited = append(sited, fleet.Pool.Host)
+	}
+
+	for _, h := range sited {
+		if h.Site != "" && !slices.ContainsFunc(cfg.Sites, func(s config.SiteConfig) bool { return s.Name == h.Site }) {
+			cfg.Sites = append(cfg.Sites, config.SiteConfig{Name: h.Site, Store: config.SiteStoreCeph})
+		}
+	}
+
 	// A FLEET THAT DECLARES ITS TARGETS WRITES THEM AS A CONFIG DOES, so their
 	// weights reach the allocator through the one function the CLI's do.
 	for i, target := range fleet.Targets {
@@ -308,8 +322,14 @@ func buildStack(t *testing.T, log *slog.Logger, fleet Fleet, tiers []config.Tier
 		t: t, loops: &loops, addr: wire.Addr, deployment: ctl.Deployment(),
 		clock: clock, log: log, hurry: hurry,
 	}
+	// A HOST THAT JOINS LATER is started by its own event (Run), as a site coming back.
+	present := 0
+
 	for _, h := range fleet.Hosts {
-		nodes.start(nodeCtx, h)
+		if h.Joined.IsZero() {
+			nodes.start(nodeCtx, h)
+			present++
+		}
 	}
 
 	stopNodes := sync.OnceFunc(func() {
@@ -323,9 +343,9 @@ func buildStack(t *testing.T, log *slog.Logger, fleet Fleet, tiers []config.Tier
 	// escrow finds a partial fleet and the replay measures startup order.
 	deadline := time.Now().Add(registrationWait)
 
-	for len(wire.Plane().Nodes()) < len(fleet.Hosts) {
+	for len(wire.Plane().Nodes()) < present {
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d of %d hosts registered over the wire", len(wire.Plane().Nodes()), len(fleet.Hosts))
+			t.Fatalf("only %d of %d hosts registered over the wire", len(wire.Plane().Nodes()), present)
 		}
 
 		time.Sleep(20 * time.Millisecond)
@@ -381,6 +401,21 @@ func (o orderedSessions) Session(ctx context.Context, scaleSetID int, owner stri
 // A Run that ends before it is asked to is reported at once rather than at
 // stop, so a control plane that died at startup names itself instead of
 // whichever wait timed out first.
+// join starts a fixed host's node part way through the replay, as its site coming back,
+// and waits until the plane has it.
+func (s *stack) join(t *testing.T, h Host) {
+	t.Helper()
+	s.nodes.start(t.Context(), h)
+
+	deadline := time.Now().Add(registrationWait)
+	for !slices.Contains(s.plane.Nodes(), h.Name) {
+		if time.Now().After(deadline) {
+			t.Fatalf("replay: host %s never registered over the wire", h.Name)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func (s *stack) run(t *testing.T) func() {
 	t.Helper()
 

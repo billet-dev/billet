@@ -29,6 +29,8 @@ type fakeBrowsers struct {
 	// releasedBy is who each release named as asking.
 	releasedBy []string
 	err        error
+	// recording is the sessions that record their hosts (#1587).
+	recording map[string]bool
 }
 
 func (f *fakeBrowsers) Start(_ context.Context, req api.BrowserStart) (api.BrowserSessionView, error) {
@@ -57,7 +59,7 @@ func (f *fakeBrowsers) Session(_ context.Context, id string) (api.BrowserSession
 	}
 
 	return api.BrowserSessionView{Session: s, Identity: map[string]any{"locale": "en-US"},
-		GuestReport: map[string]any{"chrome": "158.0.8127.88"}}, nil
+		GuestReport: map[string]any{"chrome": "158.0.8127.88"}, RecordsHosts: f.recording[id]}, nil
 }
 
 func (f *fakeBrowsers) Sessions(_ context.Context, applicationID string, includeEnded bool, _ int,
@@ -145,6 +147,29 @@ func TestAKeyStartsASessionForItsApplication(t *testing.T) {
 		running.CDPURL != "wss://edge.example/api/v1/browser/sessions/"+wsID(20)+"/cdp" ||
 		running.GuestReport["chrome"] != "158.0.8127.88" || running.Identity["locale"] != "en-US" {
 		t.Errorf("a running session answered %d %s", code, body)
+	}
+}
+
+// A SESSION SAYS WHETHER IT RECORDS ITS HOSTS (#1587), and says it when it does not: the
+// field is always present, so an application never reads a missing flag as either.
+func TestASessionSaysWhetherItRecordsItsHosts(t *testing.T) {
+	t.Parallel()
+
+	b := twoApplications()
+	b.recording = map[string]bool{wsID(20): true}
+	a := browsersAPI(t, b)
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+
+	_, body := get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20))
+	if !strings.Contains(string(body), `"records_hosts":true`) {
+		t.Errorf("a recording session answered %s", body)
+	}
+
+	b.recording = nil
+
+	if _, body = get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20)); !strings.Contains(
+		string(body), `"records_hosts":false`) {
+		t.Errorf("a session that does not record answered %s", body)
 	}
 }
 

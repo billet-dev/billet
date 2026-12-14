@@ -267,11 +267,14 @@ func TestALiveViewsTokenIsWhatItsHashIsOf(t *testing.T) {
 // cdpLedgerFake is a ledger of one session, s1 of application app1 on compute c1, whose
 // reads a test can turn, and which counts the uses recorded.
 type cdpLedgerFake struct {
-	mu      sync.Mutex
-	session browser.Session
-	unread  bool
-	stall   bool
-	uses    int
+	// recordsHosts and recordErr are what SessionHostRecordOf answers (#1587).
+	recordsHosts bool
+	recordErr    error
+	mu           sync.Mutex
+	session      browser.Session
+	unread       bool
+	stall        bool
+	uses         int
 	// hang, when set, holds a read until it is closed, whatever its context says; then the
 	// read fails, or with lateRunning answers the session running.
 	hang        chan struct{}
@@ -400,6 +403,15 @@ func (l *cdpLedgerFake) MarkBrowserViewOpened(_ context.Context, applicationID, 
 	l.marked = append(l.marked, [2]string{applicationID, id})
 
 	return l.markErr
+}
+
+// SessionHostRecordOf answers that the session records its hosts where the fake says so, or
+// fails where it says that.
+func (l *cdpLedgerFake) SessionHostRecordOf(context.Context, string) (alloc.SessionHostRecord, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return alloc.SessionHostRecord{}, l.recordsHosts, l.recordErr
 }
 
 func newCDPLedger() *cdpLedgerFake {
@@ -855,6 +867,43 @@ func viewLedger() *cdpLedgerFake {
 	}
 
 	return l
+}
+
+// A VIEW SAYS WHETHER ITS SESSION RECORDS ITS HOSTS, AS THE LEDGER SAYS, AND SAYS IT RECORDS
+// WHERE THE LEDGER COULD NOT TELL (#1587): a disclosure that could not be told is made.
+func TestAViewSaysWhetherItsSessionRecordsItsHosts(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		records bool
+		err     error
+		want    bool
+	}{
+		"recording":     {true, nil, true},
+		"not recording": {false, nil, false},
+		"unread":        {false, errors.New("ledger busy"), true},
+	} {
+		l := viewLedger()
+		l.recordsHosts, l.recordErr = c.records, c.err
+		e := &edgeBrowserCDP{a: l, plane: &cdpStreamsFake{}, base: t.Context(), every: time.Minute,
+			log: slog.New(slog.DiscardHandler)}
+
+		ref, refused := e.ResolveView(t.Context(), "s1", "h-view")
+		if refused != nil {
+			t.Fatalf("%s: ResolveView: %v", name, refused)
+		}
+
+		st, refused := e.OpenView(t.Context(), ref)
+		if refused != nil {
+			t.Fatalf("%s: OpenView: %v", name, refused)
+		}
+
+		if st.RecordsHosts != c.want {
+			t.Errorf("%s: the view says records %t, want %t", name, st.RecordsHosts, c.want)
+		}
+
+		st.End()
+	}
 }
 
 // A LIVE VIEW'S TOKEN OPENS ITS SESSION'S VIEW, on the engine's port its mode names, held

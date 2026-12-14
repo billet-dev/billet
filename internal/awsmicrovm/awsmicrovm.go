@@ -462,6 +462,10 @@ var endpointRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.lamb
 // region and a 12-digit account.
 var imageARNRe = regexp.MustCompile(`^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:microvm-image:[^\s]+$`)
 
+// Source is the credential the client signs with, which an assembly's test holds to the principal
+// the client is to act as.
+func (c *Client) Source() awscreds.Source { return c.creds }
+
 // call sends one request of the MicroVM API and decodes a 2xx answer into out (nil for none).
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body any, out any) error {
 	return c.callAt(ctx, apiVersion, method, path, query, body, out)

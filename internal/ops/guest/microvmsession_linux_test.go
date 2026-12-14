@@ -275,3 +275,76 @@ func TestAGrantAskedAgainIsAnsweredAsItWas(t *testing.T) {
 		t.Errorf("a grant again where none serves: %v, want errGrantAgain", err)
 	}
 }
+
+// THE ENGINE'S WAY TO ITS FORWARDER IS PROVED SEARCHABLE AS THE KERNEL READS A MODE: the owner's
+// bits for its owner, the group's for its group, the others' for anyone else; one directory on the
+// way closed to the account is refused by name.
+func TestTheEnginesWayToItsForwarderIsProvedSearchable(t *testing.T) {
+	t.Parallel()
+
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	top := t.TempDir()
+	dir := filepath.Join(top, "billet", "egress")
+
+	// THE TEST'S OWN DIRECTORIES OPEN TO ANY ACCOUNT, the testing package making them its owner's
+	// alone, so the parent below is all that is judged.
+	for _, d := range []string{filepath.Dir(top), top} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := proveSearchable(dir, uid, gid); err != nil {
+		t.Fatalf("a way open to its owner: %v", err)
+	}
+
+	// THE EGRESS DIRECTORY ITSELF IS THE ONE JUDGED: its parents stay open, so it is read whatever
+	// its own mode, and the refusal is the proof's.
+	for _, tc := range []struct {
+		mode     os.FileMode
+		uid, gid uint32
+		want     bool
+	}{
+		{0o700, uid, gid, true},
+		{0o600, uid, gid, false},
+		// THE OWNER'S BITS ALONE FOR ITS OWNER, whatever the others' say.
+		{0o011, uid, gid, false},
+		{0o710, uid + 1, gid, true},
+		{0o700, uid + 1, gid, false},
+		// THE GROUP'S BITS ALONE FOR ITS GROUP, whatever the others' say.
+		{0o701, uid + 1, gid, false},
+		{0o701, uid + 1, gid + 1, true},
+		{0o770, uid + 1, gid + 1, false},
+	} {
+		if err := os.Chmod(dir, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+
+		err := proveSearchable(dir, tc.uid, tc.gid)
+		if got := err == nil; got != tc.want {
+			t.Errorf("a directory %v, the account %d:%d: %v, want searchable %v", tc.mode, tc.uid, tc.gid, err, tc.want)
+		}
+
+		if err != nil && !strings.Contains(err.Error(), "may not search "+dir+",") {
+			t.Errorf("the refusal is not the proof's of %s: %v", dir, err)
+		}
+	}
+
+	// A LINK ON THE WAY IS REFUSED, whatever it leads to.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(top, "link")
+	if err := os.Symlink(filepath.Join(top, "billet"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := proveSearchable(filepath.Join(link, "egress"), uid, gid); err == nil || !strings.Contains(err.Error(), "is no directory") {
+		t.Errorf("a way through a link: %v, want it refused", err)
+	}
+}

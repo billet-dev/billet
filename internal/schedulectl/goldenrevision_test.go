@@ -9,9 +9,9 @@ import (
 )
 
 // A RUN WHOSE GOLDEN IS RECORDED TOO OLD FOR A SCHEDULED RUN ENDS golden_too_old BEFORE ANYTHING IS
-// STARTED (#1321): every fork of it would be refused while held, so no workspace is made and no
-// compute placed. A golden recorded at the revision, or whose revision is not recorded, starts, its
-// fork judged at its restore.
+// STARTED (#1321, #1427): every fork of it would be refused while held, so no workspace is made and no
+// compute placed, and the day's run its quotas counted is given back. A golden recorded at the
+// revision, or whose revision is not recorded, starts, its fork judged at its restore.
 func TestARunOnAGoldenRecordedTooOldStartsNothing(t *testing.T) {
 	t.Parallel()
 
@@ -44,9 +44,10 @@ func TestARunOnAGoldenRecordedTooOldStartsNothing(t *testing.T) {
 
 		switch {
 		case c.refused && (run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeFailed ||
-			run.Reason != schedule.ReasonGoldenTooOld || run.WorkspaceID != "" || run.ComputeID != ""):
-			t.Errorf("%s: the run is %s/%s/%s on %q (%q), want ended failed golden_too_old with nothing started",
-				name, run.State, run.Outcome, run.Reason, run.WorkspaceID, run.ComputeID)
+			run.Reason != schedule.ReasonGoldenTooOld || run.WorkspaceID != "" || run.ComputeID != "" || run.Admitted):
+			t.Errorf("%s: the run is %s/%s/%s on %q (%q) admitted %t, want ended failed golden_too_old with nothing "+
+				"started and its day's run given back", name, run.State, run.Outcome, run.Reason, run.WorkspaceID,
+				run.ComputeID, run.Admitted)
 		case !c.refused && (run.State != schedule.RunStarting || run.WorkspaceID == ""):
 			t.Errorf("%s: the run is %s/%s/%s, want starting on a workspace", name, run.State, run.Outcome,
 				run.Reason)

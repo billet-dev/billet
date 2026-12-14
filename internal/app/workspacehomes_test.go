@@ -319,6 +319,48 @@ func TestAStartWaitsForItsHomeOrEndsWithoutOne(t *testing.T) {
 	}
 }
 
+// A START WAITS WHILE ITS OWNER'S HOME IS BEING REMOVED (#1465), asking no home of the
+// backend, so none is remade beside the removal; once the removal is proved done it goes on
+// with a home made after it.
+func TestAStartWaitsWhileItsOwnersHomeIsBeingRemoved(t *testing.T) {
+	t.Parallel()
+
+	ctl, wire, homes, clock, a := homesController(t, 30*time.Minute)
+
+	removal, err := a.BeginHomeRemoval(t.Context(), provedOctocat.Organisation, provedOctocat.User, config.HomesEFS,
+		"efs fs-0123", "operator")
+	if err != nil {
+		t.Fatalf("BeginHomeRemoval: %v", err)
+	}
+
+	ws := createdWorkspace(t, ctl, a, "during")
+	if ws.OrganisationID != provedOctocat.Organisation || ws.OwnerID != provedOctocat.User {
+		t.Fatalf("the workspace's owner is %d/%d, not the removal's", ws.OrganisationID, ws.OwnerID)
+	}
+
+	made := homes.made
+
+	passes(t, ctl, 3)
+
+	if n := wire.count(nodeapi.CommandWorkspaceLaunch); n != 0 || homes.made != made {
+		t.Fatalf("a start under its owner's home's removal sent %d launches and made %d homes; want none",
+			n, homes.made-made)
+	}
+
+	if err := a.FinishHomeRemoval(t.Context(), removal.ID, "removed"); err != nil {
+		t.Fatalf("FinishHomeRemoval: %v", err)
+	}
+
+	// PAST THE START'S BACK-OFF from the home it could not be given.
+	clock.advance(time.Hour)
+	passes(t, ctl, 3)
+
+	if got := wire.homesSent(nodeapi.CommandWorkspaceLaunch); len(got) != 1 || homes.made == made {
+		t.Fatalf("after the removal the start sent %d launches with a home and made %d; want its launch with one",
+			len(got), homes.made-made)
+	}
+}
+
 // A NODE THAT NO LONGER SAYS IT ATTACHES THE BACKEND IS SENT NO HOME: a start placed on it
 // waits, and a running workspace's renewal is not minted or sent.
 func TestANodeThatNoLongerAttachesTheBackendIsSentNoHome(t *testing.T) {

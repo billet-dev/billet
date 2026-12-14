@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -118,6 +120,17 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
+	}
+
+	// A PORT NO LISTENER CAN TAKE is refused before any key is reserved, which would otherwise be left behind
+	// to refuse the next run (#2015). Zero chooses one.
+	if *port < 0 || *port > 65535 {
+		return fmt.Errorf("--port %d is no TCP port; give one from 1 to 65535, or leave it out to have one chosen", *port)
+	}
+	// A KEY PASTED AS --key-path is refused before any App's create can render it (#2015).
+	if config.KeyPathHoldsAKey(*keyPath) {
+		return errors.New("--key-path is not a path: it holds a line break or a key; name the file the key " +
+			"is to be written to")
 	}
 
 	if *workspaces && *comments {
@@ -260,6 +273,25 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	// hold a registered app whose one-time private key had been thrown away.
 	// Creating the file with O_EXCL reduces the remaining failure surface to a
 	// write on a descriptor this process already owns.
+	// NO OTHER APP'S KEY PATH, even one whose file is missing (a restored host's second App), since config
+	// refuses two Apps naming one key only once this run has spent the new App's key there (#2015).
+	declared, err := config.PeekKeyPaths(plan.body, *targetName)
+	if err != nil {
+		return fmt.Errorf("%s: %w", plan.path, err)
+	}
+	// ANOTHER RUNNER KEY IS REFUSED BY SPELLING AS CONFIG REFUSES IT, cleaned alone; an absolute spelling of
+	// one is left to the host, which reads a `..` after a link as the kernel does.
+	lexical := slices.DeleteFunc(slices.Clone(declared), func(k config.KeyPath) bool {
+		return !strings.Contains(k.Where, "_app.") && filepath.Clean(k.Path) != filepath.Clean(*keyPath)
+	})
+	if where := config.KeyPathNamedBy(lexical, *keyPath); where != "" {
+		return fmt.Errorf("--key-path names the file %s already names: every App holds its own key, so pick "+
+			"another path", where)
+	}
+	if err := keyPathDistinctOnHost(*keyPath, declared); err != nil {
+		return err
+	}
+
 	keyFile, err := ReserveKeyFile(*keyPath)
 	if err != nil {
 		return err
@@ -1566,6 +1598,12 @@ func planConfigEdit(cfgPath string, identity GitHubBlock) (configEdit, error) {
 		return configEdit{}, fmt.Errorf("read --config %s: %w", cfgPath, err)
 	}
 
+	// A KEY PASTED AS ANY APP'S KEY PATH is refused by its field before the probe copies the config's bytes
+	// anywhere (#2015).
+	if err := config.PeekKeyPathShapes(raw); err != nil {
+		return configEdit{}, fmt.Errorf("--config %s: %w", cfgPath, err)
+	}
+
 	// BOTH SHAPES THE WRITE CAN TAKE, through the SAME render-and-verify it uses.
 	//
 	// An earlier version rendered with zero ids and skipped the read-back
@@ -2439,4 +2477,27 @@ func SetScalar(m *yaml.Node, key, value string) {
 	m.Content = append(m.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Value: key},
 		&yaml.Node{Kind: yaml.ScalarNode, Value: value})
+}
+
+// keyPathDistinctOnHost refuses a runner create's destination that this host resolves to another declared
+// App's key file, through a linked directory, a link or a hard link, before a key is spent there (#2015);
+// and one this host could not tell about, since a key is issued once.
+func keyPathDistinctOnHost(keyPath string, declared []config.KeyPath) error {
+	// PAIR BY PAIR, so what this host cannot tell between two other Apps decides nothing about this one.
+	var unread []string
+	for _, d := range declared {
+		shared, cannot := config.SharedKeyFiles([]config.KeyPath{{Where: "--key-path", Path: keyPath}, d})
+		if len(shared) > 0 {
+			return fmt.Errorf("%s: every App holds its own key, so pick another path", shared[0])
+		}
+		if len(cannot) > 0 {
+			unread = append(unread, d.Where)
+		}
+	}
+	if len(unread) > 0 {
+		return fmt.Errorf("could not tell whether --key-path is the file %s name on this host, and a key is "+
+			"issued once: make them readable, or pick another path", strings.Join(unread, ", "))
+	}
+
+	return nil
 }

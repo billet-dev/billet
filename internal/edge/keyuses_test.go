@@ -835,7 +835,7 @@ func TestKeysUsesAreInFlightFromBeforeAuthentication(t *testing.T) {
 	}
 
 	for _, mount := range []string{
-		`return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI))`,
+		`return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.keepingViewer(s.opts.API)), resourceAPI))`,
 		`return s.keyUsesInFlight(s.cdpGate(s.authenticated(s.countKeyUses(http.HandlerFunc(s.cdp)), resourceAPI)))`,
 	} {
 		if !strings.Contains(string(src), mount) {

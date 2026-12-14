@@ -84,6 +84,28 @@ func TestASitedTierCannotListCodeBuild(t *testing.T) {
 		}
 	})
 
+	// A LIST OF SITES IS REFUSED BESIDE CODEBUILD FOR THE SAME REASON (#1541), and the same
+	// list without codebuild loads.
+	t.Run("sites beside codebuild", func(t *testing.T) {
+		listed := func(providers string) string {
+			return strings.Replace(sitedFallbackTier(providers), "    site: home\n", "    sites: [home]\n", 1)
+		}
+
+		got := loadErr(t, replace(t, listed("firecracker, codebuild")))
+
+		if !strings.Contains(got, "tiers[0] (billet-4vcpu-ubuntu-2404): sites confines this tier") ||
+			!strings.Contains(got, "codebuild could never be placed for this tier") {
+			t.Errorf("the refusal does not name the tier's sites and why: %s", got)
+		}
+
+		tier := strings.Replace(listed("firecracker"),
+			"      codebuild:\n        image: aws/codebuild/amazonlinux-x86_64-standard:5.0\n", "", 1)
+
+		if _, err := Load(writeConfig(t, replace(t, tier))); err != nil {
+			t.Fatalf("a firecracker tier listing its sites no longer loads: %v", err)
+		}
+	})
+
 	// AND THE SAME TIER WITHOUT THE SITE LOADS, so the refusal is about the pairing
 	// and not about a multi-provider tier naming codebuild at all.
 	t.Run("the fallback tier loads without a site", func(t *testing.T) {

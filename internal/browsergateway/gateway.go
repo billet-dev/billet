@@ -57,15 +57,26 @@ type Config struct {
 	// Log is where the gateway says what it refused, by the refusal's kind alone: never a name or
 	// an address a session asked for.
 	Log *slog.Logger
+	// Held is whether this host holds or refuses an address now, asked of every address a session
+	// would reach: what it answers is refused, as Deny's is. A deployment's gateway leaves it nil,
+	// its unit denying it the host's own addresses (ProveRefusals); `billet dev browsers`' runs in
+	// the developer's own process, whose addresses change under it (#1031), and a Firecracker
+	// node's asks its guest's refusals as its rules hold them now (#1641).
+	Held func(netip.Addr) bool
+	// IPv4Only resolves and reaches IPv4 alone: a Firecracker node's sessions have no IPv6, and
+	// none of a node's refusals name it (#1641).
+	IPv4Only bool
 }
 
 // Gateway serves sessions' connections.
 type Gateway struct {
 	cfg   Config
 	slots chan struct{}
-	// reachable is whether a session may reach an address (admitted, against cfg.Deny), dial how
-	// the gateway reaches one, and idle how long a tunnel may carry nothing: what a test replaces.
+	// reachable is whether a session may reach an address (the public internet's, outside
+	// cfg.Deny and cfg.Held), public what the public internet is, dial how the gateway reaches one,
+	// and idle how long a tunnel may carry nothing: what a test replaces.
 	reachable func(netip.Addr) bool
+	public    func(netip.Addr) bool
 	dial      func(ctx context.Context, address string) (net.Conn, error)
 	idle      time.Duration
 	// head is how long a request's head may take, and exchange how long a plain request's body and
@@ -82,7 +93,16 @@ func New(cfg Config) (*Gateway, error) {
 	deny := unmapped(cfg.Deny)
 
 	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle, head: headWait, exchange: exchangeWait}
-	g.reachable = func(a netip.Addr) bool { return admitted(a, deny) }
+	g.public = public
+	g.reachable = func(a netip.Addr) bool {
+		a = a.Unmap()
+
+		if !g.public(a) || (cfg.IPv4Only && !a.Is4()) || denied(a, deny) {
+			return false
+		}
+
+		return cfg.Held == nil || !cfg.Held(a)
+	}
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialWait}).DialContext(ctx, "tcp", address)
 	}
@@ -93,6 +113,11 @@ func New(cfg Config) (*Gateway, error) {
 // Serve serves l, a TLS listener under the gateway's own key, until ctx ends, which ends every
 // connection it holds too; a connection past the gateway's bound is closed at once.
 func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
+	return g.serve(ctx, l, g.handle)
+}
+
+// serve accepts l's connections until ctx ends, each handled by handle within the gateway's bound.
+func (g *Gateway) serve(ctx context.Context, l net.Listener, handle func(context.Context, net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
 
@@ -132,7 +157,7 @@ func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
 			defer wg.Done()
 			defer func() { <-g.slots }()
 
-			g.handle(ctx, conn)
+			handle(ctx, conn)
 		}()
 	}
 }
@@ -208,6 +233,12 @@ func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 	}
 	defer release()
 
+	g.serveSession(cctx, conn, rule)
+}
+
+// serveSession serves conn's requests under rule, the session it was claimed for, until it ends or
+// cctx does.
+func (g *Gateway) serveSession(cctx context.Context, conn net.Conn, rule Rule) {
 	stop := context.AfterFunc(cctx, func() { _ = conn.Close() })
 	defer stop()
 
@@ -320,8 +351,13 @@ func (g *Gateway) judge(ctx context.Context, t target, rule Rule) ([]netip.AddrP
 	lctx, cancel := context.WithTimeout(ctx, lookupWait)
 	defer cancel()
 
+	network := "ip"
+	if g.cfg.IPv4Only {
+		network = "ip4"
+	}
+
 	// FULLY QUALIFIED, so no search domain of the host's makes it a name the rule never judged.
-	addrs, err := g.cfg.Resolver.LookupNetIP(lctx, "ip", t.host+".")
+	addrs, err := g.cfg.Resolver.LookupNetIP(lctx, network, t.host+".")
 	if err != nil {
 		return nil, refusedLookup
 	}
@@ -571,7 +607,8 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 	keep := !req.Close
 
 	// ITS HOST IS ITS AUTHORITY: Go's reader set req.Host to the absolute URL's host, whatever Host
-	// line the request carried (RFC 7230, 5.4), and req.Write sends it.
+	// line the request carried (RFC 7230, 5.4), or an intercepted request's reader set it to the name
+	// judged (interceptedRequest), and req.Write sends it.
 	stripHop(req.Header)
 	req.Close = true // ONE REQUEST AN ORIGIN CONNECTION: each is judged and dialled alone.
 

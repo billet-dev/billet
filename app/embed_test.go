@@ -131,7 +131,8 @@ func TestARouterWithNoRootIsRefused(t *testing.T) {
 }
 
 // THE APP THE BINARY CARRIES READS: its router, and an export whose page loads only files the
-// export holds, from the two prefixes the edge serves them under, and nothing inline.
+// export holds, from the prefixes the edge serves them under (its bundles and assets, and what installs
+// it, #519), and nothing inline.
 func TestTheEmbeddedAppReads(t *testing.T) {
 	t.Parallel()
 
@@ -150,14 +151,15 @@ func TestTheEmbeddedAppReads(t *testing.T) {
 	}
 
 	refs := regexp.MustCompile(`(?:src|href)="([^"]*)"`).FindAllStringSubmatch(string(page), -1)
-	if len(refs) < 2 {
-		t.Fatalf("the page loads %d files, want its bundle and its stylesheet:\n%s", len(refs), page)
+	if !regexp.MustCompile(`<script src="/_expo/[^"]+\.js"`).Match(page) ||
+		!regexp.MustCompile(`<link rel="stylesheet" href="/assets/[^"]+\.css"`).Match(page) {
+		t.Fatalf("the page loads no bundle or no stylesheet:\n%s", page)
 	}
 
 	for _, ref := range refs {
 		p := ref[1]
-		if !strings.HasPrefix(p, "/_expo/") && !strings.HasPrefix(p, "/assets/") {
-			t.Errorf("the page loads %s, outside /_expo/ and /assets/", p)
+		if !strings.HasPrefix(p, "/_expo/") && !strings.HasPrefix(p, "/assets/") && !strings.HasPrefix(p, "/install/") {
+			t.Errorf("the page loads %s, outside /_expo/, /assets/ and /install/", p)
 
 			continue
 		}

@@ -117,6 +117,12 @@ const attachShareRecheck = 5 * time.Minute
 // attachRecheckEvery is how often a terminal is asked again: the deployment's recheck, and
 // for a terminal on a share never less often than attachShareRecheck.
 func attachRecheckEvery(recheck time.Duration, shared bool) time.Duration {
+	return AttachRecheckEvery(recheck, shared)
+}
+
+// AttachRecheckEvery is how often a workspace's terminal is asked again, for the deployment's recheck
+// and whether it is a collaborator's: what a reused proof of its owner is dated against (#2099).
+func AttachRecheckEvery(recheck time.Duration, shared bool) time.Duration {
 	if shared {
 		return min(recheck, attachShareRecheck)
 	}

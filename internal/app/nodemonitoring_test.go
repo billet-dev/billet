@@ -632,8 +632,14 @@ func TestTheEgressHostIsToldTheNodesGuestBridges(t *testing.T) {
 
 	if start < 0 || end < 0 || !strings.Contains(body[start:start+end],
 		"egress.NewHost(EgressStateDir(cfg), slog.Default(),\n\t\t\tegress.WithGuestBridges(guestBridges(cfg)...), "+
-			"egress.WithOwnAddresses(OwnAddresses(cfg))))") {
+			"egress.WithOwnAddresses(OwnAddresses(cfg)),") {
 		t.Fatal("FirecrackerOptions does not give its egress host the node's guest bridges")
+	}
+
+	// AND THE GATEWAY THAT HOLDS A LISTED BROWSER SESSION'S TCP TO ITS NAMES (#1641), without which
+	// the host attaches no such session.
+	if !strings.Contains(body[start:start+end], "egress.WithInterceptor(browsergateway.NewNodeInterceptor(") {
+		t.Fatal("FirecrackerOptions does not give its egress host the node's interceptor")
 	}
 }
 

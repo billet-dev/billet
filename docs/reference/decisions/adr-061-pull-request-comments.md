@@ -20,7 +20,7 @@ A comment must also be about the right jobs. A job's repository was recorded by 
 **The installation is the opt-in.** It comments only on the repositories it is installed on, which their organisation's owner chooses on GitHub; "All repositories" opts in every one. The deployment turns comments on over all of them with `server.pull_request_comments.enabled`, refused while no target names a comments App.
 
 **Which pull request a run belongs to is read once, by the runner App, from the read it already makes.**
-- The repository-id sweep records the run's pull requests (number, base repository id) in the same transaction as its proof, with the run's read (migration 150).
+- The repository-id sweep records the run's pull requests (number, base repository id) in the same transaction as its proof, with the run's read (migration 156).
 - A run read listing none has a read and no pull request. A run with no read was never read, which is never "none": a list absent, malformed, naming a field twice or past 64 records nothing and proves the run's ids all the same.
 - A run read whole again replaces what it listed, so a pull request it no longer lists is no longer its. Each listing is keyed by its number and its base repository's id, since a number is its own repository's.
 - The comments App never reads a run: it would need `actions: read`.
@@ -64,6 +64,6 @@ Only a 422 naming the body is a refusal of it: that body is recorded by its dige
   - GitHub accepted bodies up to 262,144 characters and refused 262,145 with a 422 of field `data` and message "Body is too long", which billet reads as a refusal of the body;
   - names in code spans rendered as plain code, with no link, mention or reference.
 - **Not measured:** that a fork's pull request is listed by no run of its base repository, which needs a second account; a pull request no run lists gets no comment.
-- **Two kinds of run are never commented on.** A run proved before migration 150 was never read for its pull requests, so a pull request open across the upgrade is commented on from its next push. A pull request opened after its run's proof is listed by that run's next read alone, which does not happen, so it is commented on from its next push too.
+- **Two kinds of run are never commented on.** A run proved before migration 156 was never read for its pull requests, so a pull request open across the upgrade is commented on from its next push. A pull request opened after its run's proof is listed by that run's next read alone, which does not happen, so it is commented on from its next push too.
 - **The key is file-only**, as a workspaces App's is: refused under `aws-ssm` and `token_broker`, not archived ([#991](https://github.com/billet-dev/billet/issues/991)).
 - **A pull request whose jobs ran for two targets**, or one whose job's lease recorded another target than its tier maps to now, is commented on by neither, since which App speaks for it must not depend on the order its jobs were read or on how a tier is mapped today.

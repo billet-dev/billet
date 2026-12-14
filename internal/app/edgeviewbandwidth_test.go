@@ -8,7 +8,7 @@ import (
 	"github.com/billet-dev/billet/internal/edge"
 )
 
-// THE EDGE PACES EACH LIVE VIEW TO THE CONFIGURED BUDGET (#1026), or to the default
+// THE EDGE PACES EACH LIVE VIEW, AND EVERY VIEW TOGETHER, TO THE CONFIGURED BUDGETS (#1026, #1346), or to the defaults
 // where none is configured; an edge that serves no browser sessions is given no views.
 func TestTheEdgePacesViewsToTheConfiguredBandwidth(t *testing.T) {
 	t.Parallel()
@@ -23,15 +23,16 @@ func TestTheEdgePacesViewsToTheConfiguredBandwidth(t *testing.T) {
 		}}
 	}
 
-	configured := config.ByteSize(1 << 20)
+	configured, together := config.ByteSize(1<<20), config.ByteSize(64<<20)
 
 	for name, tc := range map[string]struct {
-		cfg  *config.Config
-		want int64
+		cfg                *config.Config
+		want, wantTogether int64
 	}{
-		"a configured budget": {cfg: served(&config.BrowsersConfig{ViewBandwidth: &configured}), want: 1 << 20},
+		"a configured budget": {cfg: served(&config.BrowsersConfig{ViewBandwidth: &configured,
+			EdgeViewBandwidth: &together}), want: 1 << 20, wantTogether: 64 << 20},
 		"no budget configured": {cfg: served(&config.BrowsersConfig{}),
-			want: int64(config.DefaultViewBandwidth)},
+			want: int64(config.DefaultViewBandwidth), wantTogether: int64(config.DefaultEdgeViewBandwidth)},
 	} {
 		var opts edge.Options
 		if edgeBrowserOptions(&opts, tc.cfg, a, nil, log) == nil || opts.Views == nil {
@@ -40,6 +41,11 @@ func TestTheEdgePacesViewsToTheConfiguredBandwidth(t *testing.T) {
 
 		if opts.ViewBandwidth != tc.want {
 			t.Errorf("%s: views paced to %d bytes a second, want %d", name, opts.ViewBandwidth, tc.want)
+		}
+
+		if opts.EdgeViewBandwidth != tc.wantTogether {
+			t.Errorf("%s: every view together paced to %d bytes a second, want %d", name, opts.EdgeViewBandwidth,
+				tc.wantTogether)
 		}
 	}
 

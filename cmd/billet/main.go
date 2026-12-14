@@ -17,6 +17,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/ops/host"
 
+	"github.com/billet-dev/billet/internal/ops/dev"
 	"github.com/billet-dev/billet/internal/ops/setup"
 	opsworkspaces "github.com/billet-dev/billet/internal/ops/workspaces"
 	"github.com/billet-dev/billet/internal/ops/ws"
@@ -73,6 +74,9 @@ func commands(lc *cli.Lifecycle) []cli.Command {
 		{Name: "sealing", Summary: "keep the keys that seal what billet holds at rest: status, init, rotate, retire, " +
 			"export and import",
 			Run: sealingops.Run},
+		{Name: "dev", Summary: "your own local deployments: browsers, an application's browser sessions in local " +
+			"Docker containers behind the API a deployment serves, with no GitHub",
+			Run: dev.Run},
 		{Name: "ws", Summary: "your own workspaces, from your own terminal: sign in to a control plane, then list, " +
 			"create, fork, suspend, resume, remove and attach to them",
 			Run: ws.Run},

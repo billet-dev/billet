@@ -171,6 +171,20 @@ var (
 // ownerTypes are GitHub's words for the accounts an application may belong to.
 var ownerTypes = []string{"User", "Organization"}
 
+// LocalOwnerType is the owner of an application `billet dev browsers` made in a developer's own
+// ledger (#1031): a local name, never a GitHub account. Its owner's id is LocalOwnerID, in the
+// Local owner's own space, which no GitHub id is compared with: a reader of an owner's id reads
+// its type first (TestAnApplicationOwnersIDIsReadWithItsType). Only CreateLocalApplication makes
+// one, and a control plane that is not `billet dev browsers`' refuses a ledger holding one.
+const LocalOwnerType = "Local"
+
+// MaxOwnerLogin is the longest owner's login an application takes: GitHub's, and a Local owner's too.
+const MaxOwnerLogin = 39
+
+// LocalOwnerID is a Local owner's id: 1 in the Local owner's own space, since the ledger holds
+// every owner's id above zero (migration 98).
+const LocalOwnerID = 1
+
 // actorShape bounds who a write names, which an operator's command and the edge
 // fill and nobody else.
 func checkActor(by string) error {
@@ -200,12 +214,35 @@ func CheckApplicationName(name string) error {
 // CreateApplication registers an application, refusing a name a standing one
 // holds, and records it, in one transaction.
 func (a *Allocator) CreateApplication(ctx context.Context, n NewApplication) (Application, error) {
+	if n.Owner.ID <= 0 || n.Owner.Login == "" || len(n.Owner.Login) > MaxOwnerLogin || !slices.Contains(ownerTypes, n.Owner.Type) {
+		return Application{}, errors.New("alloc: an application's owner is a GitHub account by its numeric id, " +
+			"its login and its type")
+	}
+
+	return a.createApplication(ctx, n)
+}
+
+// CreateLocalApplication registers an application owned by login, a developer's local name, never
+// a GitHub account, for `billet dev browsers` alone (#1031): its owner is LocalOwnerType with
+// LocalOwnerID.
+func (a *Allocator) CreateLocalApplication(ctx context.Context, name, login string, quotas,
+	ceilings application.Quotas, by string,
+) (Application, error) {
+	if login == "" || len(login) > MaxOwnerLogin || strings.ContainsAny(login, "\x00\r\n") {
+		return Application{}, errors.New("alloc: a local application's owner is a local name of 1 to 39 bytes " +
+			"on one line")
+	}
+
+	return a.createApplication(ctx, NewApplication{Name: name,
+		Owner:  ApplicationOwner{ID: LocalOwnerID, Login: login, Type: LocalOwnerType},
+		Quotas: quotas, Ceilings: ceilings, By: by})
+}
+
+// createApplication is an application's registration, its owner already held to its kind.
+func (a *Allocator) createApplication(ctx context.Context, n NewApplication) (Application, error) {
 	switch {
 	case CheckApplicationName(n.Name) != nil:
 		return Application{}, CheckApplicationName(n.Name)
-	case n.Owner.ID <= 0 || n.Owner.Login == "" || len(n.Owner.Login) > 39 || !slices.Contains(ownerTypes, n.Owner.Type):
-		return Application{}, errors.New("alloc: an application's owner is a GitHub account by its numeric id, " +
-			"its login and its type")
 	case n.Quotas.Validate(n.Ceilings) != nil:
 		return Application{}, fmt.Errorf("alloc: %w", n.Quotas.Validate(n.Ceilings))
 	case checkActor(n.By) != nil:
@@ -241,7 +278,8 @@ func (a *Allocator) CreateApplication(ctx context.Context, n NewApplication) (Ap
 		}
 
 		if err := a.recordApplicationEventTx(ctx, q, id, application.EventCreated, "", n.By,
-			"owner "+n.Owner.Login+" ("+strconv.FormatInt(n.Owner.ID, 10)+"), "+quotasDetail(n.Quotas)); err != nil {
+			"owner "+n.Owner.Type+" "+n.Owner.Login+" ("+strconv.FormatInt(n.Owner.ID, 10)+"), "+
+				quotasDetail(n.Quotas)); err != nil {
 			return err
 		}
 
@@ -840,6 +878,12 @@ func (a *Allocator) RemoveApplication(ctx context.Context, id, by string) (int64
 			return err
 		}
 
+		// AND ITS WINDOW FOR RECORDING HOSTS (#1587): its sessions' records are forgotten on their
+		// own schedule, seven days after each session ends.
+		if _, err := q.ClearApplicationHostRecording(ctx, id); err != nil {
+			return fmt.Errorf("alloc: clear application %s's host recording: %w", id, err)
+		}
+
 		return a.recordApplicationEventTx(ctx, q, id, application.EventRemoved, "", by,
 			strconv.FormatInt(revoked, 10)+" keys revoked")
 	})
@@ -1233,4 +1277,25 @@ func (a *Allocator) ApplicationEvents(ctx context.Context, applicationID string,
 	})
 
 	return out, err
+}
+
+// HoldsLocalApplications says whether db holds an application a developer's `billet dev browsers`
+// made, standing or removed, which only that command's control plane opens (#1031). It reads the
+// ledger as it was opened, before any allocator is built over it. A failed read is could-not-tell,
+// its error.
+func HoldsLocalApplications(ctx context.Context, db *state.DB) (bool, error) {
+	var n int64
+
+	err := db.View(ctx, func(q querier) error {
+		var err error
+
+		n, err = state.ReadQueries(q).CountApplicationsOwnedAs(ctx, LocalOwnerType)
+
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("alloc: count the local applications: %w", err)
+	}
+
+	return n > 0, nil
 }
