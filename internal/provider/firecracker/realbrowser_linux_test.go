@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
 	"github.com/billet-dev/billet/internal/guestbrowser"
@@ -106,7 +107,8 @@ func newRealBrowserGolden(ctx context.Context, t *testing.T, env realHost, pool,
 	cfg := env.cfg
 	cfg.WorkspaceNetwork = pool
 
-	host := egress.NewHost(t.TempDir(), slog.Default())
+	host := egress.NewHost(t.TempDir(), slog.Default(),
+		egress.WithInterceptor(browsergateway.NewNodeInterceptor(slog.Default())))
 	t.Cleanup(host.Close)
 	host.Prepare(ctx)
 

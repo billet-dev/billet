@@ -513,8 +513,8 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	}
 
 	script, err := workspacenet.HostScript(workspacenet.HostRules{
-		Pool: p.pool, StorageMark: egress.StorageMark, GuestNets: guests, OnLink: onLink, Own: own,
-		Tunnels: tunnels,
+		Pool: p.pool, StorageMark: egress.StorageMark, GuestMarkBase: egress.GuestMarkBase,
+		GuestMarkMask: egress.GuestMarkMask, GuestNets: guests, OnLink: onLink, Own: own, Tunnels: tunnels,
 	})
 	if err != nil {
 		return err

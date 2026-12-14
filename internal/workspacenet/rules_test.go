@@ -794,3 +794,36 @@ func TestTheRouteRulesRouteTheWorkspaceRange(t *testing.T) {
 		t.Errorf("the route rules %d and %d are not consecutive and ahead of a VPN's", RoutePref, UnreachablePref)
 	}
 }
+
+// THE HOST'S INPUT ADMITS WHAT EGRESS'S REDIRECT MARKED, AND ONLY WHERE IT IS TOLD THE MARKS (#1641): a
+// namespaced guest's redirected connection carrying a guest mark is accepted ahead of the input's
+// drop, and with no mask given no such rule is written, so none is admitted.
+func TestTheHostsInputAdmitsWhatEgresssRedirectMarked(t *testing.T) {
+	t.Parallel()
+
+	rules := HostRules{Pool: netip.MustParsePrefix("10.230.0.0/16"), StorageMark: 0xb1e80000,
+		GuestMarkBase: 0xb1e70000, GuestMarkMask: 0xffff0000}
+
+	script, err := HostScript(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `add rule inet billet_workspace input iifname "bw-*" ct status dnat ct mark and 0xffff0000 == 0xb1e70000 accept`
+
+	marked, drop := strings.Index(script, want), strings.Index(script, `input iifname "bw-*" counter drop`)
+	if marked < 0 || drop < 0 || marked > drop {
+		t.Errorf("the host's input does not admit egress's marked connections ahead of its drop:\n%s", script)
+	}
+
+	rules.GuestMarkBase, rules.GuestMarkMask = 0, 0
+
+	unmarked, err := HostScript(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(unmarked, "ct mark and") {
+		t.Errorf("a host told no guest marks admits a marked connection:\n%s", unmarked)
+	}
+}

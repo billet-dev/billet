@@ -285,10 +285,12 @@ type realNetwork struct {
 // guestCachePort is the node's guest cache's port in the role's guard.
 const guestCachePort = 7718
 
-// realUpstream answers as the host's dnsmasq would, on the gateway's port 53.
+// realUpstream answers as the host's dnsmasq would, on the gateway's port 53: every name with
+// answer, realAllowed unless a test says otherwise.
 type realUpstream struct {
-	mu    sync.Mutex
-	asked []string
+	mu     sync.Mutex
+	asked  []string
+	answer netip.Addr
 }
 
 func (u *realUpstream) names() []string {
@@ -298,7 +300,7 @@ func (u *realUpstream) names() []string {
 	return slices.Clone(u.asked)
 }
 
-func (u *realUpstream) answer(t *testing.T, q []byte) []byte {
+func (u *realUpstream) answerTo(t *testing.T, q []byte) []byte {
 	t.Helper()
 
 	read, ok := readQuestion(q)
@@ -310,9 +312,14 @@ func (u *realUpstream) answer(t *testing.T, q []byte) []byte {
 
 	u.mu.Lock()
 	u.asked = append(u.asked, read.name)
+	answer := u.answer
 	u.mu.Unlock()
 
-	return anAnswer(t, q, nil, realAllowed)
+	if !answer.IsValid() {
+		answer = realAllowed
+	}
+
+	return anAnswer(t, q, nil, answer)
 }
 
 func (u *realUpstream) serve(t *testing.T, gateway netip.Addr) {
@@ -357,7 +364,7 @@ func (u *realUpstream) serveOn(t *testing.T, addr netip.AddrPort) {
 				return
 			}
 
-			_, _ = udp.WriteToUDPAddrPort(u.answer(t, buf[:n]), from) //nolint:errcheck // a client that left fails for itself
+			_, _ = udp.WriteToUDPAddrPort(u.answerTo(t, buf[:n]), from) //nolint:errcheck // a client that left fails for itself
 		}
 	}()
 
@@ -371,7 +378,7 @@ func (u *realUpstream) serveOn(t *testing.T, addr netip.AddrPort) {
 			}
 
 			if q, err := readFrame(conn, maxQuery); err == nil {
-				_ = writeFrame(conn, u.answer(t, q)) //nolint:errcheck // a client that left fails for itself
+				_ = writeFrame(conn, u.answerTo(t, q)) //nolint:errcheck // a client that left fails for itself
 			}
 
 			_ = conn.Close()
@@ -706,12 +713,12 @@ func (n *realNetwork) mustBeRefused(addr netip.Addr, port uint16) {
 	}
 }
 
-func realHost(t *testing.T, dir string) *Host {
+func realHost(t *testing.T, dir string, opts ...Option) *Host {
 	t.Helper()
 
 	// ITS OWN EXCLUSION, never a file in the host's /run that outlives the namespace: one
 	// per state directory, so a host built again over it is that node's next process.
-	h := NewHost(dir, slog.Default(), WithExclusionFile(filepath.Clean(dir)+".lock"))
+	h := NewHost(dir, slog.Default(), append([]Option{WithExclusionFile(filepath.Clean(dir) + ".lock")}, opts...)...)
 	t.Cleanup(h.Close)
 
 	h.Prepare(t.Context())

@@ -180,6 +180,10 @@ type attached struct {
 	// admitted is what is in the guest's set already, so the common case of an
 	// answer holding nothing new runs no process.
 	admitted map[netip.Addr]struct{}
+	// refusals is what its rules refuse whatever its list as they were last written, which its
+	// intercepted TCP is refused too (#1641): set by every install, read by its gateway at every
+	// connection, never under a lock; nil until its rules are first written, which refuses all.
+	refusals atomic.Pointer[[]netip.Prefix]
 }
 
 // closeTarget is one interface a lost guest's drop is written on, and the table it is in.
@@ -215,7 +219,9 @@ type Host struct {
 	// every workspace beside the host's networks; nil for a node that learns none.
 	own    *OwnAddresses
 	forget func(mark uint32) error
-	files  durablefile.Installer
+	// intercept serves a listed browser guest's intercepted TCP (WithInterceptor, #1641).
+	intercept Interceptor
+	files     durablefile.Installer
 	// upstreamPort is where the host's resolver answers, upstreamDNSPort but in a test.
 	upstreamPort uint16
 	// owner is this network namespace's egress exclusion, taken before anything is read
@@ -1788,6 +1794,37 @@ func (h *Host) reopenStorage(ctx context.Context, a *attached, local hostNets) {
 	h.log.Info("a running guest's storage network is reached again, the host's guard proving it", "guest", a.Key)
 }
 
+// refuses says whether a's rules refuse addr now, as they were last written: could-not-tell (none
+// written yet, or closed since) refuses.
+func (a *attached) refuses(addr netip.Addr) bool {
+	refused := a.refusals.Load()
+	if refused == nil {
+		return true
+	}
+
+	addr = addr.Unmap()
+	for _, p := range *refused {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// interceptorOf is what serves guest's intercepted TCP, held to p's list, the upstream its names
+// were answered by and what its rules refuse as each connection is judged; nil for a guest with no
+// list of allowed hosts, or a host that serves none.
+func (h *Host) interceptorOf(guest *attached, p *Policy, upstream netip.AddrPort) func(context.Context, net.Listener) func() {
+	if !p.IsHosts() || h.intercept == nil {
+		return nil
+	}
+
+	return func(ctx context.Context, l net.Listener) func() {
+		return h.intercept.Serve(ctx, guest.Key, p.Hosts(), upstream, guest.refuses, l)
+	}
+}
+
 // binding is what a served guest's rules are made from, local as read now. A workspace's
 // refusal is the internal ranges, the host's own networks and its deny list; a public guest's
 // prefixes are every public destination but the host's own networks. Ranges that cannot be made
@@ -1796,7 +1833,8 @@ func (h *Host) reopenStorage(ctx context.Context, a *attached, local hostNets) {
 func (a *attached) binding(local hostNets) binding {
 	b := binding{
 		key: a.Key, iface: a.Interface, kind: a.Kind, gateway: a.gateway, mark: a.mark, port: a.fwd.port,
-		listed: a.listed, prefixes: a.policy.prefixes, storage: a.policy.Storage(), storageClosed: a.storageOff,
+		intercept: a.fwd.icptPort,
+		listed:    a.listed, prefixes: a.policy.prefixes, storage: a.policy.Storage(), storageClosed: a.storageOff,
 		local: local.addrs, public: a.policy.IsPublic(), tcpOnly: a.policy.IsHosts(),
 	}
 
@@ -1820,6 +1858,12 @@ func (a *attached) binding(local hostNets) binding {
 		}
 
 		b.byMain = local.byMainFor(a.Kind, a.gateway)
+	}
+
+	// A LIST WITH NO GATEWAY TO SEND ITS TCP TO IS NO BINDING: its rules would hold it by address alone
+	// (#1641).
+	if b.tcpOnly && b.intercept == 0 && b.err == nil {
+		b.err = errNoInterceptor
 	}
 
 	return b
@@ -1889,9 +1933,17 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	}
 
 	// WHAT IS IN FORCE IS UNKNOWN UNTIL NFT SAYS IT COMMITTED: nft can fail after the kernel took
-	// the script, so a failure leaves nothing a sweep may take for written.
+	// the script, so a failure leaves nothing a sweep may take for written. ITS GATEWAY IS HELD TO
+	// BOTH meanwhile: one transaction, so either the old rules or these are in force, and refusing
+	// what either refuses refuses no less than whichever it is. None written yet stays none, which
+	// refuses all.
 	a.applied = ""
 	a.mayByMain = a.mayByMain || b.byMain
+
+	if old := a.refusals.Load(); old != nil {
+		both := append(slices.Clone(*old), b.refused()...)
+		a.refusals.Store(&both)
+	}
 
 	if _, err := h.nft(ctx, baseScript()+attachScript(b), "-f", "-"); err != nil {
 		return err
@@ -1899,6 +1951,9 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 
 	a.applied, a.installed, a.closedByUs, a.closing = b.derived(), b, false, false
 	a.mayByMain = b.byMain
+
+	refused := b.refused()
+	a.refusals.Store(&refused)
 
 	return nil
 }
@@ -1912,6 +1967,10 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 func (h *Host) closeLive(ctx context.Context, a *attached, why error, gone bool) {
 	was := a.closing
 	a.applied, a.closing = "", true
+
+	// ITS GATEWAY REFUSES ALL until its rules are written again: what they refused is what this close
+	// found does not hold.
+	a.refusals.Store(nil)
 
 	// WHY IT IS CLOSED, said of a workspace (#1484): its own rules had gone and could not be put
 	// back, or they could not be proved in force nor written. KEPT ACROSS SWEEPS: a later sweep's
@@ -3190,7 +3249,8 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	}
 
 	guest.fwd, err = newForwarder(p, guest.rec, gateway, h.upstreamOf(a, gateway), h.log.With("guest", a.Key),
-		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) })
+		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) },
+		h.interceptorOf(guest, p, h.upstreamOf(a, gateway)))
 	if err != nil {
 		return err
 	}
@@ -4687,7 +4747,8 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 	guest.storageOff = !h.storageHolds(ctx, a.Key, attachment.Kind, p.Storage(), gateway.Masked())
 
 	guest.fwd, err = newForwarder(p, guest.rec, gateway, h.upstreamOf(attachment, gateway), h.log.With("guest", a.Key),
-		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) })
+		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) },
+		h.interceptorOf(guest, p, h.upstreamOf(attachment, gateway)))
 	if err != nil {
 		return fail("bind a resolver for", err)
 	}
