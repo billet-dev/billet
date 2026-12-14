@@ -57,6 +57,11 @@ type Config struct {
 	// Log is where the gateway says what it refused, by the refusal's kind alone: never a name or
 	// an address a session asked for.
 	Log *slog.Logger
+	// Held is whether this host holds an address now, asked of every address a session would reach:
+	// what it holds is refused, as Deny's is. A deployment's gateway leaves it nil, its unit
+	// denying it the host's own addresses (ProveRefusals); `billet dev browsers`' runs in the
+	// developer's own process, whose addresses change under it (#1031).
+	Held func(netip.Addr) bool
 }
 
 // Gateway serves sessions' connections.
@@ -82,7 +87,9 @@ func New(cfg Config) (*Gateway, error) {
 	deny := unmapped(cfg.Deny)
 
 	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle, head: headWait, exchange: exchangeWait}
-	g.reachable = func(a netip.Addr) bool { return admitted(a, deny) }
+	g.reachable = func(a netip.Addr) bool {
+		return admitted(a, deny) && (cfg.Held == nil || !cfg.Held(a.Unmap()))
+	}
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialWait}).DialContext(ctx, "tcp", address)
 	}
@@ -93,6 +100,11 @@ func New(cfg Config) (*Gateway, error) {
 // Serve serves l, a TLS listener under the gateway's own key, until ctx ends, which ends every
 // connection it holds too; a connection past the gateway's bound is closed at once.
 func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
+	return g.serve(ctx, l, g.handle)
+}
+
+// serve accepts l's connections until ctx ends, each handled by handle within the gateway's bound.
+func (g *Gateway) serve(ctx context.Context, l net.Listener, handle func(context.Context, net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
 
@@ -132,7 +144,7 @@ func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
 			defer wg.Done()
 			defer func() { <-g.slots }()
 
-			g.handle(ctx, conn)
+			handle(ctx, conn)
 		}()
 	}
 }
@@ -208,6 +220,12 @@ func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 	}
 	defer release()
 
+	g.serveSession(cctx, conn, rule)
+}
+
+// serveSession serves conn's requests under rule, the session it was claimed for, until it ends or
+// cctx does.
+func (g *Gateway) serveSession(cctx context.Context, conn net.Conn, rule Rule) {
 	stop := context.AfterFunc(cctx, func() { _ = conn.Close() })
 	defer stop()
 

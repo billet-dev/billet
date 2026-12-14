@@ -61,8 +61,9 @@ func devDockerfile() string {
 		devBrowserGID, devBrowserAccount, devBrowserUID, devBrowserGID, devBrowserAccount)
 	fmt.Fprintf(&b, "COPY billet %s\n", devImageBillet)
 	fmt.Fprintf(&b, "RUN chown root:root %s && chmod 0755 %s\n", devImageBillet, devImageBillet)
-	fmt.Fprintf(&b, "ENTRYPOINT [\"/bin/sh\", \"-c\", \"%s guest browser harden && exec %s guest browser serve --fresh-boot\"]\n",
-		devImageBillet, devImageBillet)
+	// THE ENGINE'S OWN FLAGS (its proxy) ARE THE CONTAINER'S ARGUMENTS, after the shell's own name.
+	fmt.Fprintf(&b, "ENTRYPOINT [\"/bin/sh\", \"-c\", \"%s guest browser harden && exec %s guest browser serve --fresh-boot \\\"$@\\\"\", "+
+		"\"billet-dev-browser\"]\n", devImageBillet, devImageBillet)
 
 	return b.String()
 }

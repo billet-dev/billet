@@ -62,6 +62,7 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 		for _, args := range []string{
 			"docker ps -aq --filter label=sh.billet.dev-browser.owner=" + owner + " | xargs -r docker rm -f",
 			"docker images -q --filter label=sh.billet.dev-browser.image=" + owner + " | xargs -r docker rmi -f",
+			"docker network ls -q --filter label=sh.billet.dev-browser.network=" + owner + " | xargs -r docker network rm",
 		} {
 			if out, err := exec.Command("sh", "-c", args).CombinedOutput(); err != nil { //nolint:noctx // a cleanup's own, past t.Context
 				t.Errorf("remove what the test left: %v: %s", err, out)
@@ -198,6 +199,42 @@ func TestDevBrowsersServesASessionThroughTheAPI(t *testing.T) {
 
 	waitUntilWithin(t, 3*time.Minute, "the dev session to be released", func() bool {
 		_, got := call(http.MethodGet, "/api/v1/browser/sessions/"+id, nil)
+
+		return stateOf(got) == "released"
+	})
+
+	// A SESSION NAMING ALLOWED HOSTS RUNS, behind the command's own gateway (#1031): placed on its node,
+	// which the plane counts as enforcing its list only where that gateway is served.
+	code, listed := call(http.MethodPost, "/api/v1/browser/sessions", map[string]any{"allowed_hosts": []string{"example.com"}})
+	if code != http.StatusCreated && code != http.StatusAccepted && code != http.StatusOK {
+		stop()
+		t.Fatalf("start a session naming allowed hosts through the API: %d %v", code, listed)
+	}
+
+	listedID, ok := listed["id"].(string)
+	if !ok || listedID == "" {
+		stop()
+		t.Fatalf("the listed session names no id: %v", listed)
+	}
+
+	waitUntilWithin(t, 3*time.Minute, "the listed dev session to run", func() bool {
+		code, got := call(http.MethodGet, "/api/v1/browser/sessions/"+listedID, nil)
+
+		if code != http.StatusOK || stateOf(got) == "released" || stateOf(got) == "failed" {
+			stop()
+			t.Fatalf("the listed dev session reads %d %v", code, got)
+		}
+
+		return stateOf(got) == "running"
+	})
+
+	if code, got := call(http.MethodPost, "/api/v1/browser/sessions/"+listedID+"/release", nil); code >= 300 {
+		stop()
+		t.Fatalf("release the listed dev session: %d %v", code, got)
+	}
+
+	waitUntilWithin(t, 3*time.Minute, "the listed dev session to be released", func() bool {
+		_, got := call(http.MethodGet, "/api/v1/browser/sessions/"+listedID, nil)
 
 		return stateOf(got) == "released"
 	})

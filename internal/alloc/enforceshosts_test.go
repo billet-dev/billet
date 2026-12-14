@@ -7,9 +7,8 @@ import (
 )
 
 // WHICH NODES ENFORCE A SESSION'S LIST OF ALLOWED HOSTS (#1031): a host that runs its guests
-// itself on its own network rules, and a lambda-microvm node through the deployment's gateway; a
-// dev-docker node, whose sessions sit on Docker's own bridge, does not yet, so a session with a
-// list is never placed on a developer's containers; and nothing that runs elsewhere does.
+// itself on its own network rules, a lambda-microvm node through the deployment's gateway, and a
+// dev-docker node through its own; nothing that runs elsewhere does.
 func TestOnlyANodeThatHoldsItsSessionsToTheirListEnforcesIt(t *testing.T) {
 	t.Parallel()
 
@@ -19,7 +18,7 @@ func TestOnlyANodeThatHoldsItsSessionsToTheirListEnforcesIt(t *testing.T) {
 		config.ProviderTart:          true,
 		config.ProviderSimulated:     true,
 		config.ProviderLambdaMicroVM: true,
-		config.ProviderDevDocker:     false,
+		config.ProviderDevDocker:     true,
 		config.ProviderEC2:           false,
 		config.ProviderCodeBuild:     false,
 	} {
