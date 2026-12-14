@@ -93,7 +93,8 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 
 	reg := browsergateway.NewRegistry()
 
-	gw, err := browsergateway.New(browsergateway.Config{Registry: reg, Resolver: gatewayResolver(resolvers), Deny: deny, Log: log})
+	gw, err := browsergateway.New(browsergateway.Config{Registry: reg, Resolver: gatewayResolver(resolvers), Deny: deny, Log: log,
+		ProbeOrigin: cfg.EdgeOrigin})
 	if err != nil {
 		return err
 	}
@@ -126,6 +127,12 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		Refusals: func(ctx context.Context, public []netip.Addr) []browsergateway.Refusal {
 			return browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(hostAddresses(), public), 2*time.Second)
 		}}
+
+	// A SESSION'S EGRESS PROBE, PRESENTED FROM THIS UNIT (#1565) as a session's traffic leaves, only
+	// at the edge its file names: with none, a probe is answered that it names none.
+	if cfg.EdgeOrigin != "" {
+		cs.Probe = gw.ProbeEgress
+	}
 
 	// EITHER'S END ENDS BOTH: a gateway that cannot take a node's registrations serves no session.
 	ctx, cancel := context.WithCancel(ctx)

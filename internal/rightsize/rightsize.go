@@ -459,42 +459,54 @@ func rightsizeRunOf(f *alloc.JobFact, d *alloc.JobDetail) (rightsizeRun, int, er
 		run.pressure, run.stalled = true, float64(u.CPUSomeMicros)/float64(u.WindowMillis*1000)
 	}
 
-	guest, err := d.Guest()
+	used, total, ok, err := guestPeakOf(d)
 	if err != nil {
 		return rightsizeRun{}, 0, err
 	}
-	if guest != nil {
-		run.guestFrac, run.guestNeed, run.guest = guestMemoryOf(f, guest)
+	if ok {
+		run.guestFrac, run.guestNeed, run.guest = guestMemoryOf(f, used, total)
 	}
 
 	return run, runMeasured, nil
 }
 
-// guestMemoryOf is the most of its memory the job's own VM said it used, as a
-// fraction of what it saw and as the charged memory that comes to, from a report the
-// node kept whole; false for any other, since a partial report may have lost the
-// peak. The VM's MemTotal is less than what was charged, by what its kernel keeps.
-func guestMemoryOf(f *alloc.JobFact, row *alloc.RecordedGuestReport) (float64, int64, bool) {
-	g := jobrecord.JudgeGuestHead(*row)
-	if g.Verdict != jobrecord.GuestComplete || g.Report == nil {
+// guestPeakOf is the memory peak of a run's guest report, as its used and total bytes, and whether there is
+// one: read from what its node derived as the report was recorded (or the backfill since), a small row,
+// where it is kept; otherwise from the report's head (#1043). A report not kept whole has none, since it may
+// have lost its peak.
+func guestPeakOf(d *alloc.JobDetail) (int64, int64, bool, error) {
+	memory, err := d.GuestMemory()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if memory != nil {
+		if !memory.KeptWhole {
+			return 0, 0, false, nil
+		}
+		used, total, ok := memory.Peak()
+
+		return used, total, ok, nil
+	}
+
+	guest, err := d.Guest()
+	if err != nil || guest == nil {
+		return 0, 0, false, err
+	}
+	peak, ok := jobrecord.GuestMemoryPeak(*guest)
+
+	return peak.UsedBytes, peak.TotalBytes, ok, nil
+}
+
+// guestMemoryOf is the most of its memory the job's own VM said it used, used of total, as a fraction of
+// what it saw and as the charged memory that comes to. The VM's MemTotal is less than what was charged, by
+// what its kernel keeps.
+func guestMemoryOf(f *alloc.JobFact, used, total int64) (float64, int64, bool) {
+	if used < 0 || total <= 0 {
 		return 0, 0, false
 	}
+	frac := float64(used) / float64(total)
 
-	best, need, seen := 0.0, int64(0), false
-	for i := range g.Report.Samples {
-		s := &g.Report.Samples[i]
-		total := s.MemUsedBytes + s.MemAvailableBytes
-		if s.MemUsedBytes < 0 || s.MemAvailableBytes < 0 || total <= 0 {
-			continue
-		}
-		frac := float64(s.MemUsedBytes) / float64(total)
-		if !seen || frac > best {
-			best, seen = frac, true
-			need = int64(math.Ceil(frac * float64(f.Memory)))
-		}
-	}
-
-	return best, need, seen
+	return frac, int64(math.Ceil(frac * float64(f.Memory))), true
 }
 
 // summarizeRuns is the job's figures over its measured runs.

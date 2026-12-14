@@ -2183,6 +2183,13 @@ func (h *handler) guestReport(w http.ResponseWriter, r *http.Request) {
 		req.Report = req.Report.WithoutTests()
 	}
 
+	// A MEMORY PEAK FROM A PAIRING BELOW ITS WIRE IS DROPPED (#1043): kept once, it would stand in for the
+	// report's head, on the word of a node its wire never said would derive it.
+	if wire, known := h.plane.NegotiatedWire(r.PathValue("node"),
+		r.Header.Get(nodeapi.HeaderIncarnation)); known && wire < nodeapi.VersionGuestMemory {
+		req.Report = req.Report.WithoutMemory()
+	}
+
 	if err := req.Report.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, nodeapi.CodeRefused, err.Error())
 

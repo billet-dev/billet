@@ -320,6 +320,20 @@ func TestAMountedHomeIsSyncedAndThenTheCheckout(t *testing.T) {
 	}
 }
 
+// A SYNC THAT RETURNED HAS LET GO OF THE ONE-SYNC GATE (#2112): one asked the moment the last
+// answered is never refused as an earlier sync that has not returned.
+//
+// Not parallel: every Sync shares the package's one-sync gate.
+func TestASyncAskedAsTheLastOneAnswersIsNotRefused(t *testing.T) {
+	a := SystemdAgent{Home: t.TempDir(), Checkout: t.TempDir(), syncDir: func(string) error { return nil }}
+
+	for i := range 100000 {
+		if err := a.Sync(t.Context()); err != nil {
+			t.Fatalf("sync %d, asked as the last one answered: %v", i, err)
+		}
+	}
+}
+
 // A RESTART THAT FAILED LEAVES THE START OWED: a later settle finding no agent keeps it, and
 // its refused removal starts the agent again.
 func TestARestartThatFailedLeavesItsStartOwed(t *testing.T) {
