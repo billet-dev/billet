@@ -137,8 +137,14 @@ type views struct {
 	// wait for it, viewPauseCap, which a test shortens.
 	budget   int64
 	pauseCap time.Duration
-	// waiting, nil outside a test, is told each budget's wait as it begins.
-	waiting func(time.Duration)
+	// edge is every view's bandwidth together (#1346), which each view's frames the engine
+	// keeps only the newest of wait for beside its own; input each view's budget for what its
+	// viewer sends its engine, in bytes a second.
+	edge  *sharedPace
+	input int64
+	// waiting and waitingInput, nil outside a test, are told each wait as it begins: a frame's
+	// to the viewer, and a frame's to the engine.
+	waiting, waitingInput func(time.Duration)
 }
 
 // The live view's bandwidth (#1026): each view's engine frames are held to its budget
@@ -148,7 +154,55 @@ type views struct {
 const (
 	viewPauseCap = time.Second
 	viewBurst    = time.Second
+	// viewInputBandwidth is each viewer's budget for what it sends its engine (#1346), and
+	// viewInputCharge the least each of its frames is charged, so it bounds a viewer's events as
+	// well as its bytes: a second of it is far past what a person types or moves.
+	viewInputBandwidth = 1 << 20
+	viewInputCharge    = 512
 )
+
+// The engine's kinds the edge carries (guestbrowser's live.go), each with the most a viewer reads of
+// its payload (sdk/live-view's view.js: MAX_FOCUS, MAX_PAGES) and whether the engine keeps only its
+// newest, so a wait for every view's budget holds nothing back that a later one does not carry: the
+// screencast frame, the focus and the pages are; the held, ended and refused, each tiny, are not.
+// A kind past its bound ends the view as a relay lost, as one past maxEngineFrame does (#1346); a
+// kind the engine sends that is not here is read and carried nowhere, so an engine newer than this
+// edge has its view go on.
+const kindScreencast byte = 'f'
+
+// engineKind is what the edge carries of one engine kind.
+type engineKind struct {
+	bound  int64
+	latest bool
+}
+
+var engineKinds = map[byte]engineKind{
+	kindScreencast: {bound: maxEngineFrame, latest: true},
+	'c':            {bound: 4096, latest: true},
+	't':            {bound: 2 << 20, latest: true},
+	'i':            {bound: 4096},
+	'e':            {},
+	'r':            {},
+}
+
+// sharedPace is every view's budget together (#1346): the pace of one view, under its own lock,
+// which a kind the engine keeps only the newest of waits for beside its view's own, the longer of
+// the two; the control kinds are tiny and wait for their view's own alone. Its waits are a view's,
+// at most a second: what a wait holds back the engine drops, carrying the newest after it, and no
+// engine's write is held past its own ten seconds. Once every view is down to a message a second,
+// the budget gives way rather than holding one longer.
+type sharedPace struct {
+	mu sync.Mutex
+	p  pace
+}
+
+// after is the shared pace's wait after a frame of n bytes, as pace.after.
+func (s *sharedPace) after(n int64, now time.Time) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.p.after(n, now)
+}
 
 // pace is one view's place against its budget: when the frames it has carried would
 // have finished at the budget's rate.
@@ -475,6 +529,7 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 	var wg sync.WaitGroup
 
 	budget := pace{rate: float64(s.views.budget), cap: s.views.pauseCap}
+	inputBudget := pace{rate: float64(s.views.input), cap: s.views.pauseCap}
 
 	// broke says the engine's stream failed: mid-frame, a frame past its bound, or between
 	// frames other than by its end. It is read before the view's own reset, which a read
@@ -534,13 +589,30 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 			engine := &gatedReader{r: st.Stream, may: may}
 
 			err := may()
-			var n int64
+			var (
+				n       int64
+				dropped bool
+				kind    engineKind
+				known   bool
+			)
 
 			if err == nil {
 				var head []byte
 
 				head, n, err = readEngineHead(first, engine)
-				if err == nil {
+				kind, known = engineKinds[first[0]]
+
+				switch {
+				case err != nil:
+				case !known:
+					// A KIND NO VIEWER READS (#1346): read whole and carried nowhere, under its view's
+					// own budget, since nothing went out.
+					dropped = true
+					_, err = io.CopyN(io.Discard, engine, n)
+				case n > kind.bound:
+					// PAST WHAT A VIEWER READS OF A KIND IT KNOWS: no engine of billet's sends one.
+					err = errEngineFrame
+				default:
 					write, cancel := context.WithDeadline(wire, by)
 					err = conn.WriteMessageFrom(write, head, n, engine, may)
 
@@ -559,9 +631,18 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 			}
 
 			// THE BUDGET, BETWEEN FRAMES AND NEVER INSIDE ONE: the engine keeps only each
-			// viewer's newest frame, so what this wait holds back is dropped there. A view's
-			// end ends the wait.
-			if wait := budget.after(5+n, time.Now()); wait > 0 {
+			// viewer's newest frame, focus and pages, so what this wait holds back is dropped there.
+			// Those wait for every view's budget together as well (#1346), the longer of the two; a
+			// control kind, and a frame carried nowhere, wait for the view's own alone. A view's end
+			// ends the wait.
+			now := time.Now()
+
+			wait := budget.after(5+n, now)
+			if !dropped && kind.latest {
+				wait = max(wait, s.views.edge.after(5+n, now))
+			}
+
+			if wait > 0 {
 				if s.views.waiting != nil {
 					s.views.waiting(wait)
 				}
@@ -605,6 +686,24 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 				}
 
 				return
+			}
+
+			// ITS INPUT'S BUDGET, BETWEEN FRAMES (#1346): one viewer never floods its engine's input
+			// port; it waits to be read, holding nothing of the engine's. A view's end ends the wait.
+			if wait := inputBudget.after(max(int64(len(msg)), viewInputCharge), time.Now()); wait > 0 {
+				if s.views.waitingInput != nil {
+					s.views.waitingInput(wait)
+				}
+
+				pause := time.NewTimer(wait)
+
+				select {
+				case <-pause.C:
+				case <-authority.Done():
+					pause.Stop()
+
+					return
+				}
 			}
 		}
 	})

@@ -834,3 +834,207 @@ func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
 		return ended == 1 && vr.srv.views.byApp[appID] == 0
 	})
 }
+
+// EVERY VIEW DRAWS ON ONE BUDGET TOGETHER (#1346): two views each within their own budget wait for
+// the edge's once their frames together pass it, and a busy edge's wait is a view's, at most its
+// cap, the debt past it given up rather than holding any view longer.
+func TestEveryViewDrawsOnOneBudgetTogether(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	edge := &sharedPace{p: pace{rate: 1000, cap: time.Second}}
+	one, two := pace{rate: 1000, cap: time.Second}, pace{rate: 1000, cap: time.Second}
+
+	wait := func(own *pace, n int64, at time.Time) time.Duration {
+		return max(own.after(n, at), edge.after(n, at))
+	}
+
+	// A SECOND'S BURST FOR THE EDGE, the first view's frame taking it all.
+	if got := wait(&one, 1000, start); got != 0 {
+		t.Errorf("the first view's frame within the edge's burst waits %s", got)
+	}
+
+	// THE SECOND VIEW IS WITHIN ITS OWN BURST, and still waits for the edge's.
+	if got := wait(&two, 500, start); got != 500*time.Millisecond {
+		t.Errorf("the second view's frame past the edge's budget waits %s, want 500ms", got)
+	}
+
+	// A BUSY EDGE'S WAIT IS A VIEW'S CAP, no longer.
+	if got := wait(&one, 60_000, start); got != time.Second {
+		t.Errorf("a frame far past the edge's budget waits %s, want its one-second cap", got)
+	}
+}
+
+// AN EDGE SERVING VIEWS NEEDS EVERY VIEW'S BUDGET TOGETHER, NO LESS THAN ONE'S (#1346): none, or
+// less than one view's, is refused; one view's exactly is taken.
+func TestAnEdgeServingViewsNeedsEveryViewsBudgetTogether(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+
+	for name, tc := range map[string]struct {
+		budget int64
+		ok     bool
+	}{"none": {0, false}, "less than one view's": {1 << 20, false}, "one view's": {2 << 20, true}} {
+		_, err := New(t.Context(), Options{Origin: origin, Secure: true, Lifetime: time.Hour, Recheck: time.Minute,
+			Store: r.store, GitHub: r.gh, API: r.api, Now: time.Now, Log: slog.New(slog.DiscardHandler),
+			Views: newFakeViews(t.Context(), false), ViewBandwidth: 2 << 20, EdgeViewBandwidth: tc.budget})
+
+		switch {
+		case tc.ok && err != nil:
+			t.Errorf("an edge serving views with %s for every view's budget was refused: %v", name, err)
+		case !tc.ok && (err == nil || !strings.Contains(err.Error(), "every view's together")):
+			t.Errorf("an edge serving views with %s for every view's budget answered %v", name, err)
+		}
+	}
+}
+
+// TWO VIEWS SHARE ONE BUDGET THROUGH THE RELAY, AND NOTHING THE ENGINE KEEPS IS LOST (#1346): one
+// view's pages message spends every view's budget; the other view's screencast frame, within its
+// own budget's burst and the shared one's alone, is carried whole and only then waits, which a
+// budget of its own would not have made it; a control kind waits for nothing shared; a kind no
+// viewer reads is carried nowhere; and a known kind past what a viewer reads of it ends the view.
+func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, false)
+	vr.srv.views.budget = 1 << 30
+	vr.srv.views.edge = &sharedPace{p: pace{rate: 10, cap: time.Hour}}
+
+	waited := make(chan time.Duration, 16)
+	vr.srv.views.waiting = func(d time.Duration) {
+		select {
+		case waited <- d:
+		default:
+		}
+	}
+
+	first, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	toldOfSession(t, first, false)
+	firstEngine := vr.engineEnd(t)
+
+	// A PAGES MESSAGE, not a frame, spends the shared budget's burst and more: ten bytes a second, so
+	// its debt of minutes outlasts the test.
+	pages := frame('t', `[`+strings.Repeat(`{"id":"x","title":"t"},`, 200)+`{"id":"y"}]`)
+
+	go func() { _, _ = firstEngine.Write(pages) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(first, len(pages), 5*time.Second); err != nil || !bytes.Equal(got, pages) {
+		t.Fatalf("the first view's pages: %q (%v)", got, err)
+	}
+
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first view's pages message never waited for every view's spent budget")
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	second, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the second view: %v", err)
+	}
+
+	toldOfSession(t, second, false)
+	secondEngine := vr.engineEnd(t)
+
+	// A FRAME WITHIN A SECOND'S BURST OF A BUDGET OF ITS OWN waits only for the first view's spending.
+	only := frame('f', "")
+
+	go func() { _, _ = secondEngine.Write(only) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(second, len(only), 5*time.Second); err != nil || !bytes.Equal(got, only) {
+		t.Fatalf("a view opened under a spent budget read %q (%v), want its one frame", got, err)
+	}
+
+	select {
+	case d := <-waited:
+		if d < time.Minute {
+			t.Errorf("the second view waited %s after its frame", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second view's frame waited for nothing, though another view had spent every view's budget")
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	third, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the third view: %v", err)
+	}
+
+	toldOfSession(t, third, false)
+	thirdEngine := vr.engineEnd(t)
+
+	// A CONTROL KIND, a kind no viewer reads, and a control kind again, none waiting for the spent
+	// shared budget, the unknown carried nowhere; then a focus, sent only once that is checked, which
+	// waits for it. A wait after a frame is reported before the next frame is read, so once the last
+	// control kind is read every wait before it has been.
+	held, unknown, released := frame('i', `{"held":true}`), frame('z', "ignored"), frame('i', `{"held":false}`)
+	focus := frame('c', `{"focused":true}`)
+
+	go func() {
+		for _, b := range [][]byte{held, unknown, released} {
+			if _, err := thirdEngine.Write(b); err != nil {
+				return
+			}
+		}
+	}()
+
+	for _, want := range [][]byte{held, released} {
+		if got, err := readWithin(third, len(want), 5*time.Second); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("the third view read %q (%v), want %q", got, err, want)
+		}
+	}
+
+	select {
+	case d := <-waited:
+		t.Errorf("a control kind waited %s for every view's budget", d)
+	default:
+	}
+
+	go func() { _, _ = thirdEngine.Write(focus) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(third, len(focus), 5*time.Second); err != nil || !bytes.Equal(got, focus) {
+		t.Fatalf("the third view read %q (%v), want its focus", got, err)
+	}
+
+	select {
+	case d := <-waited:
+		if d < time.Minute {
+			t.Errorf("the focus waited %s", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a focus waited for nothing, though every view's budget was spent")
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	fourth, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the fourth view: %v", err)
+	}
+
+	toldOfSession(t, fourth, false)
+	fourthEngine := vr.engineEnd(t)
+
+	// A FOCUS PAST WHAT A VIEWER READS OF ONE ends the view as a relay lost.
+	oversized := frame('c', strings.Repeat("x", 4097))
+
+	go func() { _, _ = fourthEngine.Write(oversized) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if _, err := readWithin(fourth, 1, 5*time.Second); websocket.CloseCode(err) != websocket.CloseRelayLost {
+		t.Errorf("a focus past a viewer's bound ended the view with %v, want relay lost", err)
+	}
+}

@@ -266,8 +266,9 @@ type Options struct {
 	// no view route and no viewer page.
 	Views ViewSource
 	// ViewBandwidth is each live view's budget, in bytes a second (server.browsers'
-	// view_bandwidth), required with Views.
-	ViewBandwidth int64
+	// view_bandwidth), and EdgeViewBandwidth every view's together (edge_view_bandwidth, #1346),
+	// no less than one view's; both required with Views.
+	ViewBandwidth, EdgeViewBandwidth int64
 	// Tokens, when set, is the edge's authorisation server and MCP endpoint
 	// (#517); nil serves neither.
 	Tokens *TokenOptions
@@ -398,8 +399,8 @@ func New(base context.Context, o Options) (*Server, error) {
 		return nil, errors.New("edge: tokens need a store, a refresh lifetime and GitHub sign-in")
 	case o.Applications != nil && o.Applications.Store == nil:
 		return nil, errors.New("edge: applications' keys need a store")
-	case o.Views != nil && o.ViewBandwidth <= 0:
-		return nil, errors.New("edge: live views need a bandwidth")
+	case o.Views != nil && (o.ViewBandwidth <= 0 || o.EdgeViewBandwidth < o.ViewBandwidth):
+		return nil, errors.New("edge: live views need a bandwidth, and every view's together no less than one's")
 	}
 
 	app, err := appRoutesOf()
@@ -434,7 +435,9 @@ func New(base context.Context, o Options) (*Server, error) {
 			recheckWait: attachRecheckWait},
 		cdps: cdps{byApp: map[string]int{}, slots: make(chan struct{}, cdpAll), wait: cdpHandshakeWait},
 		views: views{byApp: map[string]int{}, slots: make(chan struct{}, viewAll), frameWait: viewWriteWait,
-			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap},
+			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap,
+			edge:  &sharedPace{p: pace{rate: float64(o.EdgeViewBandwidth), cap: viewPauseCap}},
+			input: viewInputBandwidth},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
 		viewerWait: viewerReadWait, viewerSDK: sdk}, nil
 }
