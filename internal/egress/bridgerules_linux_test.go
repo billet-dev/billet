@@ -119,6 +119,11 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 				u32(fraPriority, 50), iif("billet9"))}, billetsListed...),
 			routed: true, lookup: true, unreachable: true,
 		},
+		"a rule out of a device that is gone, ahead": {
+			msgs: append([]nlMessage{localRule, ruleMsg(0, frActToTbl, fibRuleOifDetached, u32(fraTable, 65743),
+				u32(fraPriority, 50), ruleAttr{17, []byte("gone0\x00")})}, billetsListed...),
+			routed: true, lookup: true, unreachable: true,
+		},
 		"no local lookup, nothing for the bridge": {msgs: []nlMessage{lookupOn("billet0", 100)}, blocked: "local table"},
 		"nothing at all": {msgs: nil, blocked: "local table"},
 		"a lookup of local at priority 0 from one source": {
