@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -23,8 +24,14 @@ func PeekKeyPaths(data []byte, except string) (map[string]string, error) {
 	}
 
 	out := map[string]string{}
+	var shaped []error
 	add := func(path, where string) {
-		if path != "" {
+		switch {
+		case path == "":
+		case KeyPathHoldsAKey(path):
+			shaped = append(shaped, fmt.Errorf("%s is not a path: it holds a line break or a key; name the file "+
+				"the key is in, and never write the key into billet.yaml", where))
+		default:
 			out[filepath.Clean(path)] = where
 		}
 	}
@@ -43,7 +50,10 @@ func PeekKeyPaths(data []byte, except string) (map[string]string, error) {
 		block(DefaultTargetName, "github", peek.GitHub)
 	}
 	for i := range peek.Targets {
-		block(peek.Targets[i].Name, fmt.Sprintf("targets[%s]", peek.Targets[i].Name), &peek.Targets[i])
+		block(peek.Targets[i].Name, fmt.Sprintf("targets[%d]", i), &peek.Targets[i])
+	}
+	if len(shaped) > 0 {
+		return nil, errors.Join(shaped...)
 	}
 
 	return out, nil

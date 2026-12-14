@@ -262,3 +262,16 @@ func TestVerifyAppReadsNoPermissionsAsCouldNotTell(t *testing.T) {
 		}
 	}
 }
+
+// A PROVED INSTALLATION MISMATCH IS NEVER HIDDEN BY AN ANSWER WITHOUT PERMISSIONS (#2015): the id is compared
+// first, so the check still fails on it.
+func TestAnInstallationMismatchIsSaidWithoutPermissions(t *testing.T) {
+	t.Parallel()
+
+	srv, _ := verifyFake(t, http.StatusOK, `{"id": 43, "permissions": null}`)
+	_, err := VerifyAppAt(t.Context(), srv.Client(), srv.URL, 7, testAppKey(), OrganizationTarget("acme"), 42,
+		ActionsNone)
+	if err == nil || errors.Is(err, ErrAppUnverifiable) || !strings.Contains(err.Error(), "installation_id 42") {
+		t.Errorf("a mismatched installation without permissions: %v; want the mismatch, not could-not-tell", err)
+	}
+}

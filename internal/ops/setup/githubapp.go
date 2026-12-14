@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -268,6 +270,10 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	// write on a descriptor this process already owns.
 	// NO OTHER APP'S KEY PATH, even one whose file is missing (a restored host's second App), since config
 	// refuses two Apps naming one key only once this run has spent the new App's key there (#2015).
+	if config.KeyPathHoldsAKey(*keyPath) {
+		return errors.New("--key-path is not a path: it holds a line break or a key; name the file the key " +
+			"is to be written to")
+	}
 	declared, err := config.PeekKeyPaths(plan.body, *targetName)
 	if err != nil {
 		return fmt.Errorf("%s: %w", plan.path, err)
@@ -275,6 +281,9 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	if where := config.KeyPathNamedBy(declared, *keyPath); where != "" {
 		return fmt.Errorf("--key-path names the file %s already names: every App holds its own key, so pick "+
 			"another path", where)
+	}
+	if err := keyPathDistinctOnHost(*keyPath, declared); err != nil {
+		return err
 	}
 
 	keyFile, err := ReserveKeyFile(*keyPath)
@@ -2456,4 +2465,29 @@ func SetScalar(m *yaml.Node, key, value string) {
 	m.Content = append(m.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Value: key},
 		&yaml.Node{Kind: yaml.ScalarNode, Value: value})
+}
+
+// keyPathDistinctOnHost refuses a runner create's destination that this host resolves to another declared
+// App's key file, through a linked directory, a link or a hard link, before a key is spent there (#2015);
+// and one this host could not tell about, since a key is issued once.
+func keyPathDistinctOnHost(keyPath string, declared map[string]string) error {
+	paths := make([]config.KeyPath, 0, 1+len(declared))
+	paths = append(paths, config.KeyPath{Where: "--key-path", Path: keyPath})
+	for path, where := range declared {
+		paths = append(paths, config.KeyPath{Where: where, Path: path})
+	}
+	shared, unread := config.SharedKeyFiles(paths)
+	for _, pair := range shared {
+		if strings.HasPrefix(pair, "--key-path and ") {
+			return fmt.Errorf("%s: every App holds its own key, so pick another path", pair)
+		}
+	}
+	if len(unread) > 0 {
+		slices.Sort(unread)
+
+		return fmt.Errorf("could not tell whether --key-path is the file %s name on this host, and a key is "+
+			"issued once: make them readable, or pick another path", strings.Join(unread, ", "))
+	}
+
+	return nil
 }

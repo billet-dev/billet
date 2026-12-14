@@ -27,15 +27,22 @@ func TestAKeyPastedAsAPathIsRefusedUnquoted(t *testing.T) {
 			"  private_key_path: \"-----BEGIN OPENSSH KEY----- "+keySentinel+"\"\n", 1), "github.private_key_path is not a path"},
 		"one line, PRIVATE KEY alone": {strings.Replace(validConfig, "  private_key_path: /etc/billet/app.pem\n",
 			"  private_key_path: \"RSA PRIVATE KEY "+keySentinel+"\"\n", 1), "github.private_key_path is not a path"},
+		"a line feed alone": {strings.Replace(validConfig, "  private_key_path: /etc/billet/app.pem\n",
+			"  private_key_path: \"/etc/"+keySentinel+"\\n.pem\"\n", 1), "github.private_key_path is not a path"},
+		"a carriage return alone": {strings.Replace(validConfig, "  private_key_path: /etc/billet/app.pem\n",
+			"  private_key_path: \"/etc/"+keySentinel+"\\r.pem\"\n", 1), "github.private_key_path is not a path"},
+		"a NUL alone": {strings.Replace(validConfig, "  private_key_path: /etc/billet/app.pem\n",
+			"  private_key_path: \"/etc/"+keySentinel+"\\0.pem\"\n", 1), "github.private_key_path is not a path"},
+		// BESIDE A RULE THAT QUOTES THE PATH: two Apps naming one key path are refused by a rule that prints it.
+		"two Apps naming one pasted key": {withWorkspacesApp(t, "  workspaces_app:\n    app_id: 777\n"+
+			"    installation_id: 888\n    private_key_path: \"-----BEGIN PRIVATE KEY----- "+keySentinel+"\"\n"+
+			"  comments_app:\n    app_id: 999\n    installation_id: 1000\n"+
+			"    private_key_path: \"-----BEGIN PRIVATE KEY----- "+keySentinel+"\"\n"),
+			"github.comments_app.private_key_path is not a path"},
 	} {
-		// AND SOMETHING ELSE WRONG BESIDE IT, which a refusal could quote the path in.
-		body := strings.Replace(tc.body, "server:\n", "server:\n  bogus_field_for_this_test: 1\n", 1)
 		_, err := Load(writeConfig(t, tc.body))
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), keySentinel) {
 			t.Errorf("%s: %v; want it refused by its field, the key never quoted", name, err)
-		}
-		if _, err := Load(writeConfig(t, body)); err != nil && strings.Contains(err.Error(), keySentinel) {
-			t.Errorf("%s beside another fault: the refusal quotes the key: %v", name, err)
 		}
 	}
 

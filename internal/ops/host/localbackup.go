@@ -82,7 +82,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 
 	// ONE FILE NAMED AS TWO APPS' KEYS would be archived as the runner key while the backup says the other is
 	// not carried (#2015): refused before anything is archived.
-	if shared, _ := sharedKeyFiles(cfg.KeyPaths()); len(shared) > 0 {
+	if shared, _ := config.SharedKeyFiles(cfg.KeyPaths()); len(shared) > 0 {
 		return fmt.Errorf("two App keys are one file, and every App holds its own key: %s",
 			strings.Join(shared, "; "))
 	}

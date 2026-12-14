@@ -24,15 +24,30 @@ func TestARunnerCreateRefusesAnotherAppsKeyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(dir, linked); err != nil {
+		t.Fatal(err)
+	}
+	spelled := dir + "/./sub/../comments.pem"
+	if spelled == filepath.Clean(spelled) {
+		t.Fatal("the other spelling is the same string")
+	}
+
 	for name, tc := range map[string]struct{ path, want string }{
 		"the workspaces App's":         {wsKey, "github.workspaces_app.private_key_path"},
 		"the comments App's":           {commentsKey, "github.comments_app.private_key_path"},
-		"another spelling of the same": {filepath.Join(dir, ".", "sub", "..", "comments.pem"), "github.comments_app.private_key_path"},
+		"another spelling of the same": {spelled, "github.comments_app.private_key_path"},
+		"the same through a link":      {filepath.Join(linked, "comments.pem"), "--key-path and github.comments_app.private_key_path are one file"},
+		"a key pasted as the path":     {"-----BEGIN PRIVATE KEY----- " + "KEYSENTINEL", "--key-path is not a path"},
 	} {
 		calls := stubOnboard(t, testKey(t), errors.New("stop here"))
 		err := GitHubAppCreate(t.Context(), processEnv(), []string{"--org", "acme", "--config", cfgPath, "--key-path",
 			tc.path, "--no-browser"})
-		if err == nil || !strings.Contains(err.Error(), tc.want) || *calls != 0 {
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "KEYSENTINEL") ||
+			*calls != 0 {
 			t.Errorf("%s: %v with %d flows; want it refused naming %s before any flow", name, err, *calls, tc.want)
 		}
 		if _, err := os.Stat(StagingPath(tc.path)); !errors.Is(err, os.ErrNotExist) {

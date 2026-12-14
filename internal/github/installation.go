@@ -527,14 +527,16 @@ func installedAt(
 		return nil, err
 	}
 
-	if err := installationUsable(inst, target); err != nil {
-		return nil, err
-	}
-
+	// THE ID BEFORE THE PERMISSIONS: a proved mismatch is a verdict, never hidden by an answer that could not
+	// tell the grants.
 	if inst.ID != installationID {
 		return nil, fmt.Errorf("github: the App is installed on %q as installation %d, but the "+
 			"config says installation_id %d — update the config to %d (or re-run "+
 			"`billet github-app create`, which fills it in)", target, inst.ID, installationID, inst.ID)
+	}
+
+	if err := installationUsable(inst, target); err != nil {
+		return nil, err
 	}
 
 	return inst, nil
