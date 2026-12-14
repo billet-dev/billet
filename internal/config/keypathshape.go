@@ -39,7 +39,8 @@ func (c *Config) keyPathShapeErrors() []error {
 		blocks = append(blocks, block{"github", c.GitHub})
 	}
 	for i := range c.Targets {
-		blocks = append(blocks, block{fmt.Sprintf("targets[%s]", c.Targets[i].Name), &c.Targets[i]})
+		// THE INDEX, NEVER THE NAME, which is not validated yet and could be the key itself.
+		blocks = append(blocks, block{fmt.Sprintf("targets[%d]", i), &c.Targets[i]})
 	}
 
 	for _, b := range blocks {

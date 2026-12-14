@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // A RUNNER CREATE NEVER SPENDS ITS KEY ON ANOTHER APP'S KEY PATH (#2015), even where that key's file is missing,
@@ -135,9 +136,16 @@ func TestAPastedKeyInTheConfigIsRefusedBeforeItIsCopied(t *testing.T) {
 		"  private_key_path: \"-----BEGIN PRIVATE KEY----- KEYSENTINEL\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	probed := 0
+	prev := ownershipPreservable
+	t.Cleanup(func() { ownershipPreservable = prev })
+	ownershipPreservable = func(string, []byte) error { probed++; return nil }
 	calls := stubOnboard(t, testKey(t), errors.New("stop here"))
 	err := GitHubAppCreate(t.Context(), processEnv(), []string{"--org", "acme", "--config", cfgPath, "--key-path",
 		filepath.Join(dir, "new.pem"), "--no-browser"})
+	if probed != 0 {
+		t.Errorf("the ownership probe copied a config holding a pasted key %d times", probed)
+	}
 	// "--config" BEGINS ONLY THE REFUSAL MADE AS THE CONFIG IS READ, before the probe; the runner create's
 	// own peek, later, would refuse the same field without it.
 	if err == nil || !strings.HasPrefix(err.Error(), "--config ") ||
@@ -184,5 +192,20 @@ func TestARunnerCreateResolvesADeclaredKeyPathAsTheKernelDoes(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--key-path and github.comments_app.private_key_path are one file") ||
 		*calls != 0 {
 		t.Errorf("the comments key through link/..: %v with %d flows; want it refused first", err, *calls)
+	}
+}
+
+// WHAT THIS HOST CANNOT TELL BETWEEN TWO OTHER APPS DECIDES NOTHING ABOUT THE CREATE'S OWN DESTINATION, but
+// what it cannot tell about the destination refuses it.
+func TestARunnerCreateWeighsOnlyItsOwnPairs(t *testing.T) {
+	dir := t.TempDir()
+	declared := []config.KeyPath{{Where: "github.workspaces_app.private_key_path", Path: filepath.Join(dir, "Case.pem")},
+		{Where: "github.comments_app.private_key_path", Path: filepath.Join(dir, "case.pem")}}
+	if err := keyPathDistinctOnHost(filepath.Join(dir, "runner.pem"), declared); err != nil {
+		t.Errorf("a distinct destination beside two Apps this host cannot tell apart: %v", err)
+	}
+	if err := keyPathDistinctOnHost(filepath.Join(dir, "CASE.pem"), declared); err == nil ||
+		!strings.Contains(err.Error(), "could not tell") {
+		t.Errorf("a destination differing from both only in case: %v; want could-not-tell", err)
 	}
 }

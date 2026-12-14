@@ -78,6 +78,9 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 		"a dot inside a missing directory": {[]KeyPath{kp("github.workspaces_app.private_key_path",
 			realDir+"/new/./key.pem"), kp("github.comments_app.private_key_path", realDir+"/new/key.pem")},
 			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are one file"},
+		"a doubled separator inside a missing directory": {[]KeyPath{kp("github.workspaces_app.private_key_path",
+			realDir+"/fresh//key.pem"), kp("github.comments_app.private_key_path", realDir+"/fresh/key.pem")},
+			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are one file"},
 		"two missing keys of one name in two directories": {[]KeyPath{kp("github.workspaces_app.private_key_path",
 			filepath.Join(realDir, "k.pem")), kp("github.comments_app.private_key_path", filepath.Join(realDir, "sub", "k.pem"))},
 			""},
@@ -157,6 +160,12 @@ func TestPeekKeyPathShapesFindsAPastedKeyAnywhere(t *testing.T) {
 			pasted + "\n", "targets[1].comments_app.private_key_path is not a path"},
 		"a workspaces App through an alias": {"keys: &k " + pasted + "\ngithub:\n  workspaces_app:\n" +
 			"    private_key_path: *k\n", "github.workspaces_app.private_key_path is not a path"},
+		"a key spelled by an alias": {"k: &kp private_key_path\ngithub:\n  *kp : " + pasted + "\n",
+			"github.private_key_path is not a path"},
+		"a second private_key_path in one block": {"github:\n  comments_app:\n    private_key_path: /ok.pem\n" +
+			"    private_key_path: " + pasted + "\n", "github.comments_app.private_key_path is not a path"},
+		"a second document": {"github:\n  org: acme\n---\ngithub:\n  private_key_path: " + pasted + "\n",
+			"github.private_key_path is not a path"},
 		"a github block of another shape": {"github: [old]\n", ""},
 		"not YAML":                        {"github: [\n", ""},
 	} {
@@ -168,5 +177,20 @@ func TestPeekKeyPathShapesFindsAPastedKeyAnywhere(t *testing.T) {
 			strings.Contains(err.Error(), "KEYSENTINEL")):
 			t.Errorf("%s: %v; want %q, the key never quoted", name, err, tc.want)
 		}
+	}
+}
+
+// A RUNNER CREATE'S OWN KEY PATH IS EXEMPTED ONCE, in the first block of its target's name, the one the create
+// rewrites; a second block of that name is another App's.
+func TestPeekKeyPathsExemptsOnlyTheRewrittenBlock(t *testing.T) {
+	t.Parallel()
+
+	got, err := PeekKeyPaths([]byte("targets:\n  - name: a\n    private_key_path: /first.pem\n"+
+		"  - name: a\n    private_key_path: /second.pem\n"), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (KeyPath{Where: "targets[1].private_key_path", Path: "/second.pem"}) {
+		t.Errorf("the peek of two blocks named a: %v; want the second's key alone", got)
 	}
 }

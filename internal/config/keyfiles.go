@@ -81,21 +81,19 @@ func SharedKeyFiles(paths []KeyPath) ([]string, []string) {
 // locateKeyPath is where the kernel would open or create raw, a relative path read from the working
 // directory as the kernel reads it, never from a cleaned spelling, so a `..` follows the link before it.
 func locateKeyPath(raw string) (keyLocation, error) {
-	if raw == "" {
-		return keyLocation{}, errors.New("no path")
+	if raw == "" || strings.HasSuffix(raw, string(filepath.Separator)) {
+		return keyLocation{}, errors.New("not a file's path")
 	}
+	// FROM ".", NEVER $PWD: os.Getwd may answer a name for the working directory whose parent is not the
+	// kernel's, as at a bind mount's root.
 	if !filepath.IsAbs(raw) {
-		wd, err := os.Getwd()
-		if err != nil {
-			return keyLocation{}, err
-		}
-		raw = wd + string(filepath.Separator) + raw
+		raw = "." + string(filepath.Separator) + raw
 	}
 
 	return locate(raw, 0)
 }
 
-// locate is locateKeyPath for an absolute raw, following at most maxKeyPathLinks dangling links.
+// locate is locateKeyPath for a raw that is absolute or begins at ".", following at most maxKeyPathLinks dangling links.
 func locate(raw string, links int) (keyLocation, error) {
 	if links > maxKeyPathLinks {
 		return keyLocation{}, errors.New("too many links")
@@ -146,13 +144,15 @@ func locate(raw string, links int) (keyLocation, error) {
 	}
 }
 
-// splitRaw splits an absolute raw at its last separator without cleaning it, so a `..` stays where the
-// kernel reads it: the directory (the root for a name under it) and the name.
+// splitRaw splits raw at its last separator without cleaning it, so a `..` stays where the kernel reads it:
+// the directory, its repeated separators dropped as the kernel drops them (the root for a name under it), and
+// the name.
 func splitRaw(raw string) (string, string) {
 	i := strings.LastIndexByte(raw, filepath.Separator)
-	if i <= 0 {
-		return string(filepath.Separator), raw[i+1:]
+	dir := strings.TrimRight(raw[:max(i, 0)], string(filepath.Separator))
+	if dir == "" {
+		dir = string(filepath.Separator)
 	}
 
-	return raw[:i], raw[i+1:]
+	return dir, raw[i+1:]
 }

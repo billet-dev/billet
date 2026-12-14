@@ -2477,11 +2477,15 @@ func SetScalar(m *yaml.Node, key, value string) {
 // App's key file, through a linked directory, a link or a hard link, before a key is spent there (#2015);
 // and one this host could not tell about, since a key is issued once.
 func keyPathDistinctOnHost(keyPath string, declared []config.KeyPath) error {
-	paths := append([]config.KeyPath{{Where: "--key-path", Path: keyPath}}, declared...)
-	shared, unread := config.SharedKeyFiles(paths)
-	for _, pair := range shared {
-		if strings.HasPrefix(pair, "--key-path and ") {
-			return fmt.Errorf("%s: every App holds its own key, so pick another path", pair)
+	// PAIR BY PAIR, so what this host cannot tell between two other Apps decides nothing about this one.
+	var unread []string
+	for _, d := range declared {
+		shared, cannot := config.SharedKeyFiles([]config.KeyPath{{Where: "--key-path", Path: keyPath}, d})
+		if len(shared) > 0 {
+			return fmt.Errorf("%s: every App holds its own key, so pick another path", shared[0])
+		}
+		if len(cannot) > 0 {
+			unread = append(unread, d.Where)
 		}
 	}
 	if len(unread) > 0 {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 // it, but for the runner key of the target named except: `github-app create` runs against a config that is
 // not valid yet, and must refuse a destination another App's key is named at before it reserves it, even
 // where that key's file is missing (#2015). A runner create for a target may reuse its own runner key's path,
-// which it is replacing. Every field, the excepted one too, is refused by its name where it holds a key.
+// which it is replacing: the first block of that name alone, the one the create rewrites. Every field, the excepted one too, is refused by its name where it holds a key.
 // Bytes that are not YAML are an error: what they declare cannot be told.
 func PeekKeyPaths(data []byte, except string) ([]KeyPath, error) {
 	var peek struct {
@@ -37,8 +38,11 @@ func PeekKeyPaths(data []byte, except string) ([]KeyPath, error) {
 			out = append(out, KeyPath{Where: where, Path: path})
 		}
 	}
+	exempted := false
 	block := func(name, where string, g *GitHubConfig) {
-		add(g.PrivateKeyPath, where+".private_key_path", name == except)
+		own := !exempted && name == except
+		exempted = exempted || own
+		add(g.PrivateKeyPath, where+".private_key_path", own)
 		if g.WorkspacesApp != nil {
 			add(g.WorkspacesApp.PrivateKeyPath, where+".workspaces_app.private_key_path", false)
 		}
@@ -64,54 +68,72 @@ func PeekKeyPaths(data []byte, except string) ([]KeyPath, error) {
 // real reader refuses for another reason is left to that reader's own words: bytes that are not YAML, and a
 // block of another shape, are not this check's to refuse.
 func PeekKeyPathShapes(data []byte) error {
-	var doc yaml.Node
-	if yaml.Unmarshal(data, &doc) != nil || len(doc.Content) == 0 {
-		return nil //nolint:nilerr // bytes that are not YAML are the reader's to refuse, in its own words
+	var docs []*yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc yaml.Node
+		if err := dec.Decode(&doc); err != nil {
+			break // the end of the stream, or bytes that are not YAML, which are the reader's to refuse
+		}
+		if len(doc.Content) > 0 {
+			docs = append(docs, doc.Content[0])
+		}
 	}
 
-	get := func(m *yaml.Node, key string) *yaml.Node {
-		if m != nil && m.Kind == yaml.AliasNode {
-			m = m.Alias
+	deref := func(n *yaml.Node) *yaml.Node {
+		for i := 0; n != nil && n.Kind == yaml.AliasNode && i < 8; i++ {
+			n = n.Alias
 		}
+
+		return n
+	}
+	// all is every value under key in mapping m, a key spelled by an alias too: the reader decodes both.
+	all := func(m *yaml.Node, key string) []*yaml.Node {
+		m = deref(m)
 		if m == nil || m.Kind != yaml.MappingNode {
 			return nil
 		}
+		var out []*yaml.Node
 		for i := 0; i+1 < len(m.Content); i += 2 {
-			if m.Content[i].Value == key {
-				v := m.Content[i+1]
-				if v.Kind == yaml.AliasNode {
-					v = v.Alias
-				}
-
-				return v
+			if k := deref(m.Content[i]); k != nil && k.Value == key {
+				out = append(out, deref(m.Content[i+1]))
 			}
 		}
 
-		return nil
+		return out
 	}
 
 	var shaped []error
 	block := func(where string, g *yaml.Node) {
-		for _, app := range []struct{ key, where string }{{"", where}, {"workspaces_app", where + ".workspaces_app"},
-			{"comments_app", where + ".comments_app"}} {
-			b := g
-			if app.key != "" {
-				b = get(g, app.key)
-			}
-			if v := get(b, "private_key_path"); v != nil && v.Kind == yaml.ScalarNode && KeyPathHoldsAKey(v.Value) {
-				shaped = append(shaped, fmt.Errorf("%s.private_key_path is not a path: it holds a line break or a "+
-					"key; name the file the key is in, and never write the key into billet.yaml", app.where))
+		apps := []struct {
+			where string
+			nodes []*yaml.Node
+		}{{where, []*yaml.Node{g}}, {where + ".workspaces_app", all(g, "workspaces_app")},
+			{where + ".comments_app", all(g, "comments_app")}}
+		for _, app := range apps {
+			for _, b := range app.nodes {
+				for _, v := range all(b, "private_key_path") {
+					if v != nil && v.Kind == yaml.ScalarNode && KeyPathHoldsAKey(v.Value) {
+						shaped = append(shaped, fmt.Errorf("%s.private_key_path is not a path: it holds a line "+
+							"break or a key; name the file the key is in, and never write the key into billet.yaml",
+							app.where))
+					}
+				}
 			}
 		}
 	}
 
-	root := doc.Content[0]
-	if g := get(root, "github"); g != nil {
-		block("github", g)
-	}
-	if t := get(root, "targets"); t != nil && t.Kind == yaml.SequenceNode {
-		for i, g := range t.Content {
-			block(fmt.Sprintf("targets[%d]", i), g)
+	for _, root := range docs {
+		for _, g := range all(root, "github") {
+			block("github", g)
+		}
+		for _, t := range all(root, "targets") {
+			if t == nil || t.Kind != yaml.SequenceNode {
+				continue
+			}
+			for i, g := range t.Content {
+				block(fmt.Sprintf("targets[%d]", i), g)
+			}
 		}
 	}
 
