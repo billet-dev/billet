@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"slices"
 	"sync"
 	"testing"
@@ -150,10 +153,9 @@ func TestAnApplicationsKeysChangeItsOriginsAFewTimesAMinute(t *testing.T) {
 		t.Errorf("the refused change wrote %q", got.EmbedOrigins)
 	}
 
-	if events := mustRead[[]ApplicationEvent](t)(r.a.ApplicationEvents(ctx, r.app.ID, 100)); countKind(events,
-		application.EventEmbedOrigins) != application.EmbedOriginChangesPerMinute {
+	if events := mustRead[[]ApplicationEvent](t)(r.a.ApplicationEvents(ctx, r.app.ID, 100)); countEmbedChanges(events) != application.EmbedOriginChangesPerMinute {
 		t.Errorf("the refused change recorded an event: %d embed origins events, want %d",
-			countKind(events, application.EventEmbedOrigins), application.EmbedOriginChangesPerMinute)
+			countEmbedChanges(events), application.EmbedOriginChangesPerMinute)
 	}
 
 	// THE LIST KEPT, AGAIN, IS ANSWERED; an operator's change is taken.
@@ -357,12 +359,12 @@ func TestAChangeWhoseStampDoesNotReadCounts(t *testing.T) {
 	}
 }
 
-// countKind is how many of events are of kind.
-func countKind(events []ApplicationEvent, kind string) int {
+// countEmbedChanges is how many of events are changes of embed origins.
+func countEmbedChanges(events []ApplicationEvent) int {
 	n := 0
 
 	for _, e := range events {
-		if e.Kind == kind {
+		if e.Kind == application.EventEmbedOrigins {
 			n++
 		}
 	}
@@ -547,6 +549,181 @@ func TestAKeyRevokedWhileItsWriteWaitsChangesNothing(t *testing.T) {
 
 	if got := mustRead[Application](t)(r.a.Application(ctx, r.app.ID)); len(got.EmbedOrigins) != 0 {
 		t.Errorf("a key revoked while its write waited wrote %q", got.EmbedOrigins)
+	}
+}
+
+// THE KEY IS ASKED INSIDE THE WRITE'S OWN TRANSACTION (#1348): setEmbedOrigins calls
+// keyStandsTx only within the function it hands a.db.Tx, so a revocation committed while the
+// write waited for the writer is seen, whatever the scheduling the test above can only make
+// likely. Read from the source, as the order inside one call is what nothing else observes.
+func TestTheKeyIsAskedInsideTheWritesOwnTransaction(t *testing.T) {
+	t.Parallel()
+
+	fset := token.NewFileSet()
+
+	f, err := parser.ParseFile(fset, "applications.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var inside, outside, txs int
+
+	for _, decl := range f.Decls {
+		d, ok := decl.(*ast.FuncDecl)
+		if !ok || d.Name.Name != "setEmbedOrigins" {
+			continue
+		}
+
+		var txBody *ast.FuncLit
+
+		ast.Inspect(d.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Tx" {
+				if db, ok := sel.X.(*ast.SelectorExpr); ok && db.Sel.Name == "db" && len(call.Args) == 2 {
+					if lit, ok := call.Args[1].(*ast.FuncLit); ok {
+						txs++
+						txBody = lit
+					}
+				}
+			}
+
+			return true
+		})
+
+		ast.Inspect(d.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "keyStandsTx" {
+				if txBody != nil && call.Pos() >= txBody.Pos() && call.End() <= txBody.End() {
+					inside++
+				} else {
+					outside++
+				}
+			}
+
+			return true
+		})
+	}
+
+	if txs != 1 || inside != 1 || outside != 0 {
+		t.Errorf("setEmbedOrigins opens %d transactions and asks keyStandsTx %d times inside one and %d outside; "+
+			"want one transaction asking it once, and nowhere else", txs, inside, outside)
+	}
+}
+
+// AN UNCHANGED LIST TAKES NO WRITER (#1348): with the writer held by another transaction, a
+// key's list equal to the one kept is answered meanwhile, and changes nothing.
+func TestAnUnchangedListIsAnsweredWhileTheWriterIsHeld(t *testing.T) {
+	r := newViewRig(t)
+	ctx := t.Context()
+
+	*r.now = r.now.Add(time.Second)
+
+	if _, err := r.a.SetApplicationEmbedOriginsByKey(ctx, r.app.ID, r.key.ID, []string{"https://a.example"},
+		"application"); err != nil {
+		t.Fatal(err)
+	}
+
+	holding, release := make(chan struct{}), make(chan struct{})
+	held := make(chan error, 1)
+
+	var releaseOnce sync.Once
+
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
+
+	var workers sync.WaitGroup
+
+	t.Cleanup(func() {
+		letGo()
+		workers.Wait()
+	})
+
+	workers.Go(func() {
+		held <- r.a.db.Tx(ctx, func(*sql.Tx) error {
+			close(holding)
+			<-release
+
+			return nil
+		})
+	})
+
+	select {
+	case <-holding:
+	case err := <-held:
+		t.Fatalf("the holder ended before it held the writer: %v", err)
+	}
+
+	answered := make(chan error, 1)
+
+	workers.Go(func() {
+		got, err := r.a.SetApplicationEmbedOriginsByKey(ctx, r.app.ID, r.key.ID, []string{"https://A.example"},
+			"application")
+		if err == nil && !slices.Equal(got, []string{"https://a.example"}) {
+			err = fmt.Errorf("answered %q", got)
+		}
+
+		answered <- err
+	})
+
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Errorf("the unchanged list, the writer held: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("an unchanged list waited for the writer another transaction held")
+	}
+
+	letGo()
+
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// THE TRANSACTION'S BOUND IS THE ONE THAT HOLDS (#1348): a key whose changes reached the bound
+// after its read let it through is refused by the write's own judgement, and nothing is written
+// or recorded.
+func TestTheWritesOwnBoundRefusesAChangeTheReadLetThrough(t *testing.T) {
+	r := newViewRig(t)
+	ctx := t.Context()
+
+	first := r.now.Add(time.Second)
+
+	for i := range application.EmbedOriginChangesPerMinute {
+		*r.now = first.Add(time.Duration(i) * time.Second)
+
+		if _, err := r.a.SetApplicationEmbedOriginsByKey(ctx, r.app.ID, r.key.ID,
+			[]string{fmt.Sprintf("https://a%d.example", i)}, "application"); err != nil {
+			t.Fatalf("change %d: %v", i+1, err)
+		}
+	}
+
+	*r.now = r.now.Add(time.Second)
+
+	// THE WRITE ALONE, as it runs once the read has let a change through.
+	_, err := r.a.setEmbedOrigins(ctx, r.app.ID, []string{"https://next.example"}, "application", r.key.ID)
+
+	if exceeded, ok := errors.AsType[*application.Exceeded](err); !ok ||
+		exceeded.Which != application.QuotaEmbedOriginChanges {
+		t.Fatalf("the write past the bound answered %v, want it refused by its own judgement", err)
+	}
+
+	last := fmt.Sprintf("https://a%d.example", application.EmbedOriginChangesPerMinute-1)
+	if got := mustRead[Application](t)(r.a.Application(ctx, r.app.ID)); !slices.Equal(got.EmbedOrigins,
+		[]string{last}) {
+		t.Errorf("the refused write wrote %q", got.EmbedOrigins)
+	}
+
+	if events := mustRead[[]ApplicationEvent](t)(r.a.ApplicationEvents(ctx, r.app.ID, 100)); countEmbedChanges(events) != application.EmbedOriginChangesPerMinute {
+		t.Errorf("the refused write recorded an event: %d, want %d", countEmbedChanges(events), application.EmbedOriginChangesPerMinute)
 	}
 }
 

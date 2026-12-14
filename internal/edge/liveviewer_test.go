@@ -33,6 +33,33 @@ func (vr *viewRig) page(t *testing.T, path string) *httptest.ResponseRecorder {
 	return rec
 }
 
+// viewerPage is viewerSID's page, failing by name rather than hanging when it does not answer
+// within ten seconds: a page that waited for its source would otherwise hold the test to the
+// suite's timeout (#1348).
+func (vr *viewRig) viewerPage(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+
+	path := "/browser/sessions/" + viewerSID + "/live"
+
+	answered := make(chan *httptest.ResponseRecorder, 1)
+
+	go func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		rec := httptest.NewRecorder()
+		vr.h.ServeHTTP(rec, req)
+		answered <- rec
+	}()
+
+	select {
+	case rec := <-answered:
+		return rec
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the page %s did not answer within its bound", path)
+
+		return nil
+	}
+}
+
 // frameAncestors is a page's policy's frame-ancestors directive's sources.
 func frameAncestors(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
@@ -135,7 +162,7 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 	vr.views.originsGate = gate
 	vr.views.mu.Unlock()
 
-	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "'none'" {
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "'none'" {
 		t.Fatalf("a page whose read never answered framed %q", got)
 	}
 
@@ -143,7 +170,7 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 	// answers within its bound without reading, while the read is still held (the gate is
 	// closed only below, so each answer here came while it was).
 	for range 3 {
-		if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "'none'" {
+		if got := frameAncestors(t, vr.viewerPage(t)); got != "'none'" {
 			t.Errorf("a page beside a read in flight framed %q", got)
 		}
 	}
@@ -152,15 +179,23 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 	vr.srv.viewerWait = time.Hour
 
 	for range viewerWaiters {
-		vr.srv.viewerWaiting <- struct{}{}
+		select {
+		case vr.srv.viewerWaiting <- struct{}{}:
+		default:
+			t.Fatal("a place in the line was taken while no page waited")
+		}
 	}
 
-	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "'none'" {
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "'none'" {
 		t.Errorf("a page past the line framed %q", got)
 	}
 
 	for range viewerWaiters {
-		<-vr.srv.viewerWaiting
+		select {
+		case <-vr.srv.viewerWaiting:
+		default:
+			t.Fatal("a place in the line was given back by nobody who took it")
+		}
 	}
 
 	vr.views.mu.Lock()
@@ -186,7 +221,7 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 
 	vr.srv.viewerWait = 2 * time.Second
 
-	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "https://app.example" {
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "https://app.example" {
 		t.Errorf("once the read returned, a page framed %q, want the application's origin", got)
 	}
 }
@@ -535,6 +570,42 @@ func TestAnEarlierReadNeverOverwritesALaterOne(t *testing.T) {
 
 	if got := c.get(viewerSID, now); len(got) != 1 || got[0] != "https://new.example" {
 		t.Errorf("after an earlier read finished second, the cache keeps %q", got)
+	}
+}
+
+// A PAGE'S READ IS KEPT FROM WHEN IT BEGAN, not when it answered (#1348): a source that took
+// most of the bound leaves an entry kept viewerKeep from before its wait, so a change committed
+// while it read reaches a page within viewerKeep of the change. Judged from the times around
+// the page, never from a race: the read began before the source's delay, so its keep ends a
+// whole delay before one counted from its answer would.
+func TestAPagesReadIsKeptFromWhenItBegan(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+
+	const delay = 1500 * time.Millisecond
+
+	vr.views.mu.Lock()
+	vr.views.origins = map[string][]string{viewerSID: {"https://app.example"}}
+	vr.views.originsLate = delay
+	vr.views.mu.Unlock()
+
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "https://app.example" {
+		t.Fatalf("the page whose source took most of its bound framed %q", got)
+	}
+
+	answered := time.Now()
+
+	vr.srv.viewerKept.mu.Lock()
+	k, ok := vr.srv.viewerKept.kept[viewerSID]
+	vr.srv.viewerKept.mu.Unlock()
+
+	if !ok {
+		t.Fatal("the read kept nothing")
+	}
+
+	if latest := answered.Add(viewerKeep - delay); !k.until.Before(latest) {
+		t.Errorf("the read is kept until %s, past %s: counted from its answer, not its start", k.until, latest)
 	}
 }
 
