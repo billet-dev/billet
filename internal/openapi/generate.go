@@ -820,7 +820,16 @@ func (g *generator) oneOf(t reflect.Type, props map[string]any, groups [][]strin
 	}
 
 	out := make([]any, 0, len(groups))
+	seen := map[string]bool{}
 	for _, group := range groups {
+		// THE SAME ALTERNATIVE TWICE, in whatever order, would match every body it matches twice.
+		key := strings.Join(slices.Sorted(slices.Values(group)), "\x00")
+		if seen[key] {
+			g.problems = append(g.problems, fmt.Errorf("%s names the alternative %v twice", name(t), group))
+
+			continue
+		}
+		seen[key] = true
 		// A GROUP NAMES ONE MEMBER OR MORE, each once: JSON Schema's required is an array of unique names.
 		if len(group) == 0 || len(slices.Compact(slices.Sorted(slices.Values(group)))) != len(group) {
 			g.problems = append(g.problems, fmt.Errorf("%s names an alternative %v that is empty or names a member "+

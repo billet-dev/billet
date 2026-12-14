@@ -62,6 +62,14 @@ func ValidateRequest(document []byte, method, pattern string, body []byte) error
 	if !ok {
 		return fmt.Errorf("openapi: the document describes no request body for %s %s", method, pattern)
 	}
+	// AN OPTIONAL BODY MAY BE LEFT OUT; a required one may not.
+	if len(bytes.TrimSpace(body)) == 0 {
+		if dig(d, "paths", pattern, strings.ToLower(method), "requestBody", "required") == false {
+			return nil
+		}
+
+		return fmt.Errorf("openapi: %s %s requires a request body", method, pattern)
+	}
 
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
@@ -159,7 +167,10 @@ func (c *validator) check(schema map[string]any, v any, at string) error {
 			continue
 		}
 
+		// EVERY BRANCH IS READ, so a branch the document got wrong is its fault whatever order the branches
+		// are in, never hidden behind one that matched.
 		var errs []string
+		matched := false
 		for _, s := range list {
 			sub, ok := s.(map[string]any)
 			if !ok {
@@ -167,15 +178,17 @@ func (c *validator) check(schema map[string]any, v any, at string) error {
 			}
 			err := c.check(sub, v, at)
 			switch {
+			case errors.Is(err, errDocument):
+				return err
 			case key == "allOf" && err != nil:
 				return err
-			case key == "anyOf" && err == nil:
-				return nil
-			case err != nil:
+			case err == nil:
+				matched = true
+			default:
 				errs = append(errs, err.Error())
 			}
 		}
-		if key == "anyOf" {
+		if key == "anyOf" && !matched {
 			return fmt.Errorf("%s: matches none of %d choices: %s", at, len(list), strings.Join(errs, "; "))
 		}
 
