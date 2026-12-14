@@ -203,7 +203,10 @@ func readRule(data []byte) (policyRule, error) {
 // judgeRules reads a rule dump's messages in the kernel's order, which is the order they are asked:
 // billet's two rules, and anything that would decide a packet before them.
 func judgeRules(msgs []nlMessage) (RouteRules, error) {
-	var out RouteRules
+	var (
+		out   RouteRules
+		local bool
+	)
 
 	block := func(format string, args ...any) {
 		if out.Blocked == "" {
@@ -232,6 +235,8 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 			if r.pref != 0 || !r.plain || r.src.IsValid() || r.hasMark || r.action != frActToTbl ||
 				r.table != rtTableLocal {
 				block("a policy rule at priority %d decides before billet's", r.pref)
+			} else {
+				local = true
 			}
 		case r.pref == workspacenet.RoutePref:
 			if ours && r.action == frActToTbl && r.table == rtTableMain && !out.Main {
@@ -254,6 +259,13 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 
 			block("another policy rule holds priority %d", r.pref)
 		}
+	}
+
+	// THE KERNEL'S LOOKUP OF THE LOCAL TABLE FIRST, SEEN, never taken as there: without it, the host's own
+	// addresses (a guest's resolver, a storage daemon on the host) would be looked up in main or answered
+	// unreachable before they are delivered.
+	if !local && (out.Main || out.Unreachable) {
+		block("no lookup of the local table comes before billet's rules")
 	}
 
 	return out, nil

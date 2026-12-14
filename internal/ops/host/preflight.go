@@ -669,17 +669,19 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 // routingReads is what judgeWorkspaceRouting reads of this host: billet's policy rules, how the main
 // table leaves it, and which table its own routing reaches each of its storage networks by (#2088).
 type routingReads struct {
-	rules   func() (egress.RouteRules, error)
-	exit    func() (egress.MainExit, error)
-	storage func() (map[netip.Addr]string, error)
+	rules         func() (egress.RouteRules, error)
+	exit          func() (egress.MainExit, error)
+	storage       func() (map[netip.Addr]string, error)
+	storageTables func() ([]uint32, error)
 }
 
 // hostRoutingReads reads them from this host: the kernel over rtnetlink, the guard's storage set, and
 // `ip route get`.
 func hostRoutingReads(ctx context.Context) routingReads {
 	return routingReads{
-		rules: egress.ReadRouteRules,
-		exit:  egress.ReadMainExit,
+		rules:         egress.ReadRouteRules,
+		exit:          egress.ReadMainExit,
+		storageTables: func() ([]uint32, error) { return egress.ReadStorageTables(ctx) },
 		storage: func() (map[netip.Addr]string, error) {
 			addrs, err := egress.ReadStorageAddresses(ctx)
 			if err != nil {
@@ -760,19 +762,23 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 		}
 	}
 
+	switch tables, err := read.storageTables(); {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and which tables route into "+
+			"this host's storage network could not be read: %w", err))
+	case len(tables) > 0:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and table %d routes into this "+
+			"host's storage network, so a guest routed by main would not reach all of it as the host does", tables[0]))
+	}
+
 	e, err := read.exit()
 
-	switch {
+	switch why := e.Fit(); {
 	case err != nil:
 		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and how the main table "+
 			"leaves this host could not be read: %w", err))
-	case len(e.Devices) == 0:
-		errs = append(errs, errors.New("node.firecracker.workspace_routing is main, and the main table has no "+
-			"default route, so a guest in a namespace of its own reaches nothing beyond this host's networks"))
-	case !e.Ethernet:
-		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and the main table's default "+
-			"route leaves by %s, not only Ethernet devices, which the host's rules refuse every such guest's "+
-			"packet", strings.Join(e.Devices, ", ")))
+	case why != "":
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s", why))
 	default:
 		fmt.Fprintf(env.Stdout, "         the main table's default route leaves by %s\n", strings.Join(e.Devices, ", "))
 	}

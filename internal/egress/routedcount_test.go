@@ -37,6 +37,24 @@ func TestAnyGuestWhoseRulesMayBeMainsIsCounted(t *testing.T) {
 		t.Error("a bridge guest an earlier process left is counted")
 	}
 
+	// ONE FIRST FOUND ON A BRIDGE, ALSO DISPATCHED FROM A ROUTED INTERFACE: counted by what it holds, not
+	// its first kind.
+	h.mu.Lock()
+	delete(h.foundOnStart, "billet-bridge")
+	h.bookFoundLocked(&attached{
+		Attachment: Attachment{Key: "billet-both", Kind: BridgePort},
+		dispatches: []closeTarget{{"tap7", BridgePort}, {"bw-9", Routed}},
+	})
+	h.mu.Unlock()
+
+	if !h.AnyRoutedByMain() {
+		t.Error("a guest an earlier process left on a routed interface beside a bridge's is not counted")
+	}
+
+	h.mu.Lock()
+	delete(h.foundOnStart, "billet-both")
+	h.mu.Unlock()
+
 	// ONE WRITTEN NARROWED, then closed by its drop.
 	h.SetRoutedByMain(true)
 

@@ -204,8 +204,12 @@ type Host struct {
 	// rules reads this host's policy rules for a guest's route by main (#2088), and routedByMain is
 	// its provider's word that the rules around its namespaced guests mark them for it, written and
 	// proved in force (SetRoutedByMain): only both together narrow what such a guest is refused.
-	rules        func() (RouteRules, error)
-	routedByMain atomic.Bool
+	rules func() (RouteRules, error)
+	// mainExit reads how the main table leaves this host (ReadMainExit), for the provider's proof.
+	mainExit func() (MainExit, error)
+	// storageTables, set by a test, says which tables route into the storage networks (StorageTables).
+	storageTables func(ctx context.Context) ([]uint32, error)
+	routedByMain  atomic.Bool
 	// own is this node's own public addresses as its probe answered them (#1437), refused to
 	// every workspace beside the host's networks; nil for a node that learns none.
 	own    *OwnAddresses
@@ -410,7 +414,7 @@ func WithGateway(addrOf func(iface string) (netip.Prefix, error)) Option {
 // It is not ready until Prepare has said so.
 func NewHost(stateDir string, log *slog.Logger, opts ...Option) *Host {
 	h := &Host{
-		log: log, stateDir: stateDir, addrOf: InterfaceAddress, locals: localAddresses, routes: linkRoutes, mainRoutes: mainLinkRoutes, rules: readRouteRules, forget: forgetConnections, upstreamPort: upstreamDNSPort,
+		log: log, stateDir: stateDir, addrOf: InterfaceAddress, locals: localAddresses, routes: linkRoutes, mainRoutes: mainLinkRoutes, rules: readRouteRules, mainExit: ReadMainExit, forget: forgetConnections, upstreamPort: upstreamDNSPort,
 		linkPresent: kernelLinkPresent,
 		notReady:    fmt.Errorf("%w: it has not been prepared", ErrNotReady),
 		live:        map[string]*attached{}, foundOnStart: map[string]*attached{}, byIface: map[string]string{},
@@ -534,17 +538,19 @@ func (n hostNets) onMain() []netip.Prefix {
 	return slices.Concat(out, n.mainRoutes, n.own)
 }
 
-// byMainFor says whether a guest of kind whose veth holds gateway is routed by main: a routed guest in
-// the range billet's policy rules route by main, while they are proved (#2088).
-func (n hostNets) byMainFor(kind Kind, gateway netip.Addr) bool {
-	return kind == Routed && n.byMain && n.source.Contains(gateway)
+// byMainFor says whether a guest of kind on the veth whose network is gateway is routed by main: a routed
+// guest whose whole veth network, the namespace's end the masquerade sends from among it, is in the range
+// billet's policy rules route by main, while they are proved (#2088).
+func (n hostNets) byMainFor(kind Kind, gateway netip.Prefix) bool {
+	return kind == Routed && n.byMain && gateway.IsValid() && n.source.Bits() <= gateway.Bits() &&
+		n.source.Contains(gateway.Masked().Addr())
 }
 
 // onLinkFor is what a guest of kind whose veth holds gateway is refused of the host's networks: main's
 // and local's alone while it is routed by main, since another table's networks (a VPN's, routing the
 // host's own traffic by a policy of its own) are none of what it reaches; every table's otherwise, or
 // could-not-tell where those could not be read.
-func (n hostNets) onLinkFor(kind Kind, gateway netip.Addr) ([]netip.Prefix, error) {
+func (n hostNets) onLinkFor(kind Kind, gateway netip.Prefix) ([]netip.Prefix, error) {
 	if n.byMainFor(kind, gateway) {
 		return n.onMain(), nil
 	}
@@ -1141,7 +1147,7 @@ func (a *attached) interfaces() []string {
 func (h *Host) bookFoundLocked(a *attached) {
 	// RULES AN EARLIER PROCESS LEFT MAY BE MAIN'S (#2088), and stay so taken, wherever this entry goes,
 	// until a write of this process's replaces them or its drop goes in.
-	a.mayByMain = a.mayByMain || a.Kind == Routed
+	a.mayByMain = a.mayByMain || a.anyRouted()
 	h.foundOnStart[a.Key] = a
 
 	for _, iface := range a.interfaces() {
@@ -1573,7 +1579,7 @@ func (h *Host) verify(ctx context.Context) {
 		// ONLY A REFUSED GUEST NEEDS THE ROUTES, a listed workspace or a refusing bridge guest (#1454):
 		// an open routed guest's rules (a browser session an older node started) are its DNS alone.
 		netsErr := addrsErr
-		if a.refusing() && netsErr == nil && !local.byMainFor(a.Kind, a.gateway.Addr()) {
+		if a.refusing() && netsErr == nil && !local.byMainFor(a.Kind, a.gateway) {
 			netsErr = routesErr
 		}
 
@@ -1764,7 +1770,7 @@ func (a *attached) binding(local hostNets) binding {
 	}
 
 	if a.refusing() || b.public {
-		onLink, err := local.onLinkFor(a.Kind, a.gateway.Addr())
+		onLink, err := local.onLinkFor(a.Kind, a.gateway)
 
 		switch {
 		case err != nil:
@@ -1782,7 +1788,7 @@ func (a *attached) binding(local hostNets) binding {
 			b.prefixes, b.err = workspacenet.PublicRanges(onLink)
 		}
 
-		b.byMain = local.byMainFor(a.Kind, a.gateway.Addr())
+		b.byMain = local.byMainFor(a.Kind, a.gateway)
 	}
 
 	return b
@@ -3108,7 +3114,7 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 		}
 
 		if a.Kind == Routed || p.Refuses() || p.IsPublic() {
-			onLink, err := local.onLinkFor(a.Kind, a.Gateway.Addr())
+			onLink, err := local.onLinkFor(a.Kind, a.Gateway)
 			if err != nil {
 				return err
 			}
@@ -4758,7 +4764,7 @@ func (h *Host) handBack(ctx context.Context, a *attached) {
 		h.log.Warn("could not remove the network rules an earlier process left", "guest", a.Key, "error", err)
 
 		h.mu.Lock()
-		a.mayByMain = a.mayByMain || a.Kind == Routed
+		a.mayByMain = a.mayByMain || a.anyRouted()
 		h.foundOnStart[a.Key] = a
 		h.byIface[a.Interface] = a.Key
 		h.mu.Unlock()

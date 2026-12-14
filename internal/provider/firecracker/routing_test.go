@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"os"
@@ -109,11 +110,18 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 		return egress.RouteRules{Main: true, Unreachable: true, Source: netip.MustParsePrefix(src)}
 	}
 
-	setUp := func(t *testing.T, routing string, rules *fakeRouteRules) (*harness, *workspaceHost, string) {
+	uplink := func() (egress.MainExit, error) {
+		return egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true, Covered: true}, nil
+	}
+
+	setUp := func(t *testing.T, routing string, rules *fakeRouteRules, opts ...egress.Option) (*harness, *workspaceHost, string) {
 		t.Helper()
 
-		h, w, _ := workspaceHarness(t, egress.WithTableRoutes([]netip.Prefix{lan, vpn}, []netip.Prefix{lan}),
-			egress.WithRouteRules(rules.read))
+		h, w, _ := workspaceHarness(t, append([]egress.Option{
+			egress.WithTableRoutes([]netip.Prefix{lan, vpn}, []netip.Prefix{lan}),
+			egress.WithRouteRules(rules.read), egress.WithMainExit(uplink),
+			egress.WithStorageTables(func(context.Context) ([]uint32, error) { return nil, nil }),
+		}, opts...)...)
 		rules.h = h
 		h.p.cfg.WorkspaceRouting = routing
 
@@ -213,8 +221,9 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 
 		h, w, _ := setUp(t, config.WorkspaceRoutingMain, &fakeRouteRules{blocked: "a policy rule at priority 50 decides first"})
 
-		if err := h.p.ensureHostRules(t.Context()); err != nil {
-			t.Fatal(err)
+		// MAIN NOT IN PLACE REFUSES THE CALLER, its rules written as they can be.
+		if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "priority 50 decides first") {
+			t.Fatalf("a write whose routing by main is not in place answered %v, want refused", err)
 		}
 
 		if got, _, _ := ipRules(h); len(got) != 0 {
@@ -234,8 +243,9 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 
 		h, w, _ := setUp(t, config.WorkspaceRoutingMain, &fakeRouteRules{err: errors.New("netlink is busy")})
 
-		if err := h.p.ensureHostRules(t.Context()); err != nil {
-			t.Fatal(err)
+		// MAIN NOT IN PLACE REFUSES THE CALLER, its rules written as they can be.
+		if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "netlink is busy") {
+			t.Fatalf("a write whose routing by main is not in place answered %v, want refused", err)
 		}
 
 		notByMain(t, h, w)
@@ -247,8 +257,9 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 
 		h, w, pool := setUp(t, config.WorkspaceRoutingMain, &fakeRouteRules{fixed: true})
 
-		if err := h.p.ensureHostRules(t.Context()); err != nil {
-			t.Fatal(err)
+		// MAIN NOT IN PLACE REFUSES THE CALLER, its rules written as they can be.
+		if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "does not read back") {
+			t.Fatalf("a write whose routing by main is not in place answered %v, want refused", err)
 		}
 
 		// THE LOOKUP NEVER, ITS UNREACHABLE RULE NOT READ BACK: a lookup alone would hand on what main
@@ -283,6 +294,28 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 		}
 	})
 
+	t.Run("rules for a range given before, a guest running", func(t *testing.T) {
+		t.Parallel()
+
+		h, _, _ := setUp(t, config.WorkspaceRoutingMain, &fakeRouteRules{start: proved("10.240.0.0/18")})
+
+		if err := h.p.egress.Attach(t.Context(), egress.Attachment{
+			Key: "billet-guest", Interface: "bw-7", Network: "bw-7", Kind: egress.Routed,
+			Gateway: netip.MustParsePrefix("127.0.0.1/30"), Upstream: netip.MustParseAddrPort("127.0.0.1:5353"),
+			Made: true,
+		}, egress.Observe()); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "replaced only once") {
+			t.Fatalf("rules for another range under a running guest answered %v, want refused", err)
+		}
+
+		if got, _, _ := ipRules(h); len(got) != 0 {
+			t.Errorf("rules a running guest's veth is routed by were changed under it: %q", got)
+		}
+	})
+
 	t.Run("a storage network another table reaches", func(t *testing.T) {
 		t.Parallel()
 
@@ -300,12 +333,52 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 		}
 		h.mu.Unlock()
 
-		if err := h.p.ensureHostRules(t.Context()); err != nil {
-			t.Fatal(err)
+		// MAIN NOT IN PLACE REFUSES THE CALLER, its rules written as they can be.
+		if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "by table") {
+			t.Fatalf("a write whose routing by main is not in place answered %v, want refused", err)
 		}
 
 		if got, _, _ := ipRules(h); len(got) != 0 {
 			t.Errorf("billet's rules were added on a host whose storage another table reaches: %q", got)
+		}
+
+		notByMain(t, h, w)
+	})
+
+	t.Run("a route into storage by another table", func(t *testing.T) {
+		t.Parallel()
+
+		h, w, _ := setUp(t, config.WorkspaceRoutingMain, &fakeRouteRules{},
+			egress.WithStorageTables(func(context.Context) ([]uint32, error) { return []uint32{52}, nil }))
+
+		// MAIN NOT IN PLACE REFUSES THE CALLER, its rules written as they can be.
+		if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "table 52") {
+			t.Fatalf("a write on a host with a mesh route into its storage answered %v, want refused", err)
+		}
+
+		if got, _, _ := ipRules(h); len(got) != 0 {
+			t.Errorf("billet's rules were added on a host with a mesh route into its storage: %q", got)
+		}
+
+		notByMain(t, h, w)
+	})
+
+	t.Run("a tunnel in main", func(t *testing.T) {
+		t.Parallel()
+
+		h, w, _ := setUp(t, config.WorkspaceRoutingMain, &fakeRouteRules{},
+			egress.WithMainExit(func() (egress.MainExit, error) {
+				return egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true, Covered: true,
+					Tunnels: []string{"wg0"}}, nil
+			}))
+
+		// MAIN NOT IN PLACE REFUSES THE CALLER, its rules written as they can be.
+		if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "by wg0") {
+			t.Fatalf("a write on a host whose main routes public addresses by a tunnel answered %v, want refused", err)
+		}
+
+		if got, _, _ := ipRules(h); len(got) != 0 {
+			t.Errorf("billet's rules were added on a host whose main reaches public addresses by a tunnel: %q", got)
 		}
 
 		notByMain(t, h, w)

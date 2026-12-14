@@ -118,7 +118,11 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 		"as written, a VPN's after": {
 			msgs: []nlMessage{localRule, billetMain, billetUnreachable, vpnRule}, proved: true, main: true, unreachable: true,
 		},
-		"none":                       {msgs: []nlMessage{localRule, vpnRule}},
+		"none": {msgs: []nlMessage{localRule, vpnRule}},
+		"no lookup of local": {
+			msgs: []nlMessage{billetMain, billetUnreachable}, main: true, unreachable: true,
+			blocked: "no lookup of the local table",
+		},
 		"the lookup alone":           {msgs: []nlMessage{localRule, billetMain, vpnRule}, main: true},
 		"the unreachable rule alone": {msgs: []nlMessage{localRule, billetUnreachable}, unreachable: true},
 		"a plain lookup of local at priority 50": {

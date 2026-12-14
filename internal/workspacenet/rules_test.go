@@ -60,7 +60,7 @@ func TestTheNamespaceRulesAdmitOnlyWhatAWorkspaceNeeds(t *testing.T) {
 	// EVERY CHAIN HOLDS WHAT THE POLICY NEEDS AND NOTHING ELSE, counted by hand, so a rule
 	// added or lost in rendering is seen here and not only on a real kernel.
 	want := RuleCounts{
-		"inet billet_ws prerouting": 1, "inet billet_ws postrouting": 1, "inet billet_ws forward": 2,
+		"inet billet_ws prerouting": 1, "inet billet_ws postrouting": 1, "inet billet_ws forward": 3,
 		"inet billet_ws input": 3, "inet billet_ws output": 4,
 	}
 
@@ -72,6 +72,12 @@ func TestTheNamespaceRulesAdmitOnlyWhatAWorkspaceNeeds(t *testing.T) {
 				t.Errorf("chain %s holds %d rules, want %d", chain, got[chain], n)
 			}
 		}
+	}
+
+	// NOTHING CONNTRACK CANNOT TRACK LEAVES, first, so no packet it does not NAT leaves under the guest's
+	// own source (#2088).
+	if !strings.Contains(s, "add rule inet billet_ws forward ct state invalid counter drop\nadd rule inet billet_ws forward ct state established") {
+		t.Errorf("the namespace does not drop what conntrack cannot track ahead of what it admits:\n%s", s)
 	}
 
 	// NOTHING FROM THE VETH TOWARD THE GUEST BUT A REPLY: no forward rule names the veth
@@ -196,6 +202,7 @@ func TestRulesAreInForceOnlyWhenEveryChainHoldsThem(t *testing.T) {
 	whole := []string{
 		rule("inet", "billet_workspace", "forward"), rule("inet", "billet_workspace", "forward"),
 		rule("inet", "billet_workspace", "forward"), rule("inet", "billet_workspace", "forward"),
+		rule("inet", "billet_workspace", "forward"),
 		rule("inet", "billet_workspace", "input"), rule("inet", "billet_workspace", "input"),
 		rule("inet", "billet_workspace", "input"),
 		rule("inet", "billet_workspace", "output"),
@@ -229,7 +236,7 @@ func TestRulesAreInForceOnlyWhenEveryChainHoldsThem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := short.Holds(script); err == nil || !strings.Contains(err.Error(), "billet_workspace forward holds 3") {
+	if err := short.Holds(script); err == nil || !strings.Contains(err.Error(), "billet_workspace forward holds 4") {
 		t.Errorf("a forward chain short of its refusal is in force: %v", err)
 	}
 
@@ -306,13 +313,13 @@ func TestAHeldGuestReachesNothingBeyondItsNamespace(t *testing.T) {
 		t.Errorf("a held guest's rules let it out, or do not drop what they do not admit:\n%s", closed)
 	}
 
-	// A HELD FORWARD CHAIN IS EMPTY, so its policy drops everything; the other chains are
-	// the open ones'.
+	// A HELD FORWARD CHAIN HOLDS ITS DROP OF WHAT CONNTRACK CANNOT TRACK ALONE, so its policy drops
+	// everything else; the other chains are the open ones'.
 	heldRules, opened := ScriptRules(closed), ScriptRules(open)
 	for chain, n := range opened {
 		want := n
 		if chain == namespaceTable+" forward" {
-			want = 0
+			want = 1
 		}
 
 		if heldRules[chain] != want {
@@ -320,7 +327,7 @@ func TestAHeldGuestReachesNothingBeyondItsNamespace(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(closed, "forward ct state") {
+	if strings.Contains(closed, "forward ct state established") {
 		t.Errorf("a held guest's forward chain admits an established flow:\n%s", closed)
 	}
 

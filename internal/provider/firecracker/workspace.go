@@ -455,6 +455,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		onLink    []netip.Prefix
 		onLinkErr error
 		routeMain bool
+		routeErr  error
 		tunnels   bool
 	)
 
@@ -472,10 +473,13 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 				err = installEmpty(p.cfg.ChrootBase, routedMarker)
 			}
 
+			// MAIN ASKED FOR AND NOT IN PLACE REFUSES THE CALLER once the host's rules are written as they
+			// can be, every table's networks refused and any way out but an Ethernet device: a launch is
+			// not started on a routing the node was not asked for, and a sweep says why.
 			if err != nil {
-				p.log.Warn("billet's policy rules for routing guests by main are not in place, so guests in "+
-					"namespaces of their own are refused every table's networks, as with the host's routing, and "+
-					"still any way out but an Ethernet device, until they are", "error", err)
+				routeErr = fmt.Errorf("firecracker: node.firecracker.workspace_routing is main, and billet's policy "+
+					"rules are not in place, so guests in namespaces of their own are refused every table's networks: "+
+					"%w", err)
 			} else {
 				routeMain = true
 			}
@@ -555,7 +559,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return routeErr
 }
 
 // tunnelsRefused is what of the host's rules refuses a guest a tunnel (workspacenet.HostRules.Tunnels):

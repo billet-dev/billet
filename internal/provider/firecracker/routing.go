@@ -116,13 +116,24 @@ func (p *Provider) storageByMain(ctx context.Context) error {
 		}
 	}
 
+	// AND NOTHING INSIDE IT BY ANOTHER TABLE: a mesh's route to one daemon within a network main reaches.
+	tables, err := p.egress.StorageTables(ctx)
+	if err != nil {
+		return fmt.Errorf("firecracker: read which tables route into this host's storage network: %w", err)
+	}
+
+	if len(tables) > 0 {
+		return fmt.Errorf("firecracker: table %d routes into this host's storage network, so a guest routed by main "+
+			"would not reach all of it as the host does", tables[0])
+	}
+
 	return nil
 }
 
 // ensureRouteRules puts billet's two policy rules for the workspace range in place where they are
 // missing and proves them as the kernel reads them back: both there as billet writes them, for this
 // range, nothing ahead of them but the local table's plain lookup, and no unicast route in the local
-// table; and the storage network reached by main. Anything else where they would decide is refused
+// table; the storage network reached by main; and main's own way out fit (egress.MainExit.Fit). Anything else where they would decide is refused
 // untouched, since only an operator knows what it is for, and so is a host whose rules cannot be read.
 // Billet's rules for another range, a range this node was given before, are taken away first.
 //
@@ -134,12 +145,30 @@ func (p *Provider) ensureRouteRules(ctx context.Context) error {
 		return err
 	}
 
+	// MAIN'S WAY OUT BY ETHERNET ALONE, every address covered and none refused, and no public network it
+	// reaches by a tunnel: what a guest routed by main is promised.
+	exit, err := p.egress.MainExit()
+	if err != nil {
+		return fmt.Errorf("firecracker: read how the main table leaves this host: %w", err)
+	}
+
+	if why := exit.Fit(); why != "" {
+		return fmt.Errorf("firecracker: %s", why)
+	}
+
 	rules, err := p.readRouteRules()
 	if err != nil {
 		return err
 	}
 
 	if rules.Source.IsValid() && rules.Source != p.pool.Masked() {
+		// NOT UNDER A RUNNING GUEST: its veth, in both ranges, is routed by them, and would be by nothing
+		// between their delete and the new rules' add.
+		if p.egress.AnyRouted() {
+			return fmt.Errorf("firecracker: billet's policy rules route %s, not %s, and are replaced only once no "+
+				"guest in a namespace of its own runs", rules.Source, p.pool.Masked())
+		}
+
 		if err := p.deleteRouteRules(ctx, rules.Source); err != nil {
 			return err
 		}

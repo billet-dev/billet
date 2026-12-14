@@ -110,23 +110,37 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 	resolve()
 	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main to an address its list admits")
 
-	// A PACKET THE NAMESPACE'S MASQUERADE DOES NOT TRANSLATE, its source the guest's own: dropped by the host
-	// for its source, never routed by the VPN's rule, which a source outside the range would meet.
-	bySource := func() int64 {
-		return hostCounterOf(t, "forward", func(expr string) bool { return strings.Contains(expr, "saddr") })
+	// A PACKET CONNTRACK DOES NOT TRACK, ITS SOURCE THE GUEST'S OWN, the host's workspace table flushed so
+	// nothing of the host's would stop it: dropped in the namespace's own table, which no flush on the host
+	// reaches, before the masquerade it would have escaped; and never handed to the VPN's tun (checked at the
+	// end with everything else the guest sent).
+	sh(t, "nft", "flush", "table", "inet", "billet_workspace")
+
+	invalid := func() int64 {
+		out, err := exec.CommandContext(t.Context(), "nsenter", "--net="+a.net.ns.Path(), "--", "nft", "-j", "list",
+			"chain", "inet", "billet_ws", "forward").Output()
+		if err != nil {
+			t.Fatalf("list the namespace's forward chain: %v", err)
+		}
+
+		return counterOf(t, out, func(expr string) bool { return strings.Contains(expr, "invalid") })
 	}
 
-	spoofedBefore := bySource()
+	invalidBefore := invalid()
 	sendSpoofed(t, a.guestNS, netip.MustParseAddr("198.51.100.77"), admitted)
 
 	deadline := time.Now().Add(2 * time.Second)
-	for bySource() <= spoofedBefore && time.Now().Before(deadline) {
+	for invalid() <= invalidBefore && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	if got := bySource(); got <= spoofedBefore {
-		t.Errorf("the host's refusal of a source outside the range counted %d, then %d: a spoofed packet passed",
-			spoofedBefore, got)
+	if got := invalid(); got <= invalidBefore {
+		t.Errorf("the namespace's drop of what conntrack cannot track counted %d, then %d: a spoofed packet passed",
+			invalidBefore, got)
+	}
+
+	if err := n.p.ensureHostRules(t.Context()); err != nil {
+		t.Fatalf("put the host's workspace table back: %v", err)
 	}
 
 	// THE KERNEL'S RULES ROUTE IT BY ITS SOURCE, the host's workspace table flushed: its way by main needs

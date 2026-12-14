@@ -68,6 +68,12 @@ func TestARoutedGuestIsRefusedOnlyWhatMainReachesWhileBothHalvesHold(t *testing.
 		hostNarrowed bool
 	}{
 		"both halves": {routedByMain: true, rules: provedRules, hostNarrowed: true},
+		"rules routing the host's end of the veth alone": {
+			routedByMain: true, refused: true, hostNarrowed: true,
+			rules: func() (RouteRules, error) {
+				return RouteRules{Main: true, Unreachable: true, Source: netip.MustParsePrefix("127.0.0.1/32")}, nil
+			},
+		},
 		"rules routing another range": {
 			routedByMain: true, refused: true, hostNarrowed: true,
 			rules: func() (RouteRules, error) {

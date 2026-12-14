@@ -264,6 +264,12 @@ func NamespaceScript(b Binding) (string, error) {
 	rule("postrouting", "oifname %s masquerade", uplink)
 
 	line("add chain %s forward { type filter hook forward priority filter; policy drop; }", namespaceTable)
+	// NOTHING CONNTRACK CANNOT TRACK LEAVES (#2088): it NATs no packet it judges invalid (a SYN with a FIN,
+	// a segment out of its window), which would leave by the uplink with whatever source the guest wrote,
+	// past the host's rules that route the workspace range by main. Here, in the namespace's own table,
+	// no flush of the host's tables takes it away.
+	rule("forward", "ct state invalid counter drop")
+
 	// THE GUEST'S ONLY WAY OUT, ITS RESOLVER'S INCLUDED, and none while it is held: not
 	// even a flow a namespace's earlier rules admitted.
 	if !b.Held {

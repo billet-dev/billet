@@ -1,10 +1,15 @@
 package egress
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"syscall"
+
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // ReadMainExit reads the main table's default routes and the devices they leave by, over rtnetlink.
@@ -16,7 +21,7 @@ func ReadMainExit() (MainExit, error) {
 		return MainExit{}, err
 	}
 
-	indexes, err := mainDefaultIndexes(routes)
+	read, err := mainRoutesOf(routes)
 	if err != nil {
 		return MainExit{}, err
 	}
@@ -31,33 +36,33 @@ func ReadMainExit() (MainExit, error) {
 		return MainExit{}, err
 	}
 
-	return mainExitOf(indexes, kinds)
+	return mainExitOf(read, kinds)
 }
 
-// mainExitOf names each device of indexes and says whether every one is Ethernet; one the link dump
-// did not name is could-not-tell.
-func mainExitOf(indexes []int32, kinds map[int32]linkKind) (MainExit, error) {
-	out := MainExit{Ethernet: len(indexes) > 0}
-
-	for _, i := range indexes {
-		k, ok := kinds[i]
-		if !ok {
-			return MainExit{}, fmt.Errorf("egress: the main table's default route leaves by device %d, which this "+
-				"host's devices do not name", i)
-		}
-
-		out.Devices = append(out.Devices, k.name)
-		out.Ethernet = out.Ethernet && k.arphrd == syscall.ARPHRD_ETHER
-	}
-
-	return out, nil
+// mainRead is what the main table's IPv4 routes say of its way out: the devices its default and its
+// catch-alls (a full-tunnel VPN's 0.0.0.0/1 and 128.0.0.0/1, which win over the default) leave by, each
+// next hop's of a multipath one; whether they cover every address; whether one refuses (a blackhole,
+// unreachable or prohibit route); and every other unicast route's network and devices.
+type mainRead struct {
+	defaults []int32
+	covered  bool
+	refusing bool
+	others   []mainRoute
 }
 
-// mainDefaultIndexes is every device index the main table's IPv4 default routes leave by, and its
-// catch-alls (a full-tunnel VPN's 0.0.0.0/1 and 128.0.0.0/1, which win over the default), each next hop's
-// of a multipath one.
-func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
-	var out []int32
+// mainRoute is one unicast route of the main table: its network and the devices it leaves by.
+type mainRoute struct {
+	dst  netip.Prefix
+	oifs []int32
+}
+
+// mainRoutesOf reads a route dump's main table: a route through a nexthop object, whose device is in the
+// object, is could-not-tell, never a route that leaves by nothing.
+func mainRoutesOf(msgs []nlMessage) (mainRead, error) {
+	var (
+		out            mainRead
+		low, high, all bool
+	)
 
 	for i := range msgs {
 		data := msgs[i].data
@@ -66,21 +71,22 @@ func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
 		}
 
 		if len(data) < syscall.SizeofRtMsg {
-			return nil, errors.New("egress: a route that is shorter than its header")
+			return mainRead{}, errors.New("egress: a route that is shorter than its header")
 		}
 
-		family, dstLen, table, kind := data[0], data[1], uint32(data[4]), data[7]
-		if family != syscall.AF_INET || dstLen > 1 || kind != syscall.RTN_UNICAST {
+		family, dstLen, table, kind := data[0], int(data[1]), uint32(data[4]), data[7]
+		if family != syscall.AF_INET || dstLen > 32 {
 			continue
 		}
 
 		attrs, err := nlAttrs(data[syscall.SizeofRtMsg:])
 		if err != nil {
-			return nil, fmt.Errorf("egress: read a route's attributes: %w", err)
+			return mainRead{}, fmt.Errorf("egress: read a route's attributes: %w", err)
 		}
 
 		var (
 			oifs    []int32
+			dst     = netip.IPv4Unspecified()
 			nexthop bool
 		)
 
@@ -88,20 +94,27 @@ func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
 			switch a.kind {
 			case syscall.RTA_TABLE:
 				if len(a.value) != 4 {
-					return nil, errors.New("egress: a route's table is not a number")
+					return mainRead{}, errors.New("egress: a route's table is not a number")
 				}
 
 				table = binary.NativeEndian.Uint32(a.value)
+			case syscall.RTA_DST:
+				addr, ok := netip.AddrFromSlice(a.value)
+				if !ok || !addr.Is4() {
+					return mainRead{}, errors.New("egress: a route's destination is not an IPv4 address")
+				}
+
+				dst = addr
 			case syscall.RTA_OIF:
 				if len(a.value) != 4 {
-					return nil, errors.New("egress: a route's device is not a number")
+					return mainRead{}, errors.New("egress: a route's device is not a number")
 				}
 
 				oifs = append(oifs, int32(binary.NativeEndian.Uint32(a.value)))
 			case syscall.RTA_MULTIPATH:
 				hops, err := hopIndexes(a.value)
 				if err != nil {
-					return nil, err
+					return mainRead{}, err
 				}
 
 				oifs = append(oifs, hops...)
@@ -114,17 +127,92 @@ func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
 			continue
 		}
 
-		// A NEXTHOP OBJECT NAMES ITS DEVICE IN THE OBJECT, which this does not read: could-not-tell, never
-		// a default that leaves by nothing.
 		if nexthop {
-			return nil, errors.New("egress: the main table's default route goes through a nexthop object, whose " +
+			return mainRead{}, errors.New("egress: a main table's route goes through a nexthop object, whose " +
 				"device this node does not read")
 		}
 
-		out = append(out, oifs...)
+		prefix := netip.PrefixFrom(dst, dstLen).Masked()
+
+		switch {
+		case dstLen > 1 && kind == syscall.RTN_UNICAST:
+			out.others = append(out.others, mainRoute{dst: prefix, oifs: oifs})
+		case dstLen > 1:
+		case kind == syscall.RTN_UNICAST:
+			out.defaults = append(out.defaults, oifs...)
+			all = all || dstLen == 0
+			low = low || (dstLen == 1 && prefix.Addr().As4()[0] < 128)
+			high = high || (dstLen == 1 && prefix.Addr().As4()[0] >= 128)
+		default:
+			// A DEFAULT OR A CATCH-ALL THAT REFUSES (blackhole, unreachable, prohibit) may win over one
+			// that leaves, and refuses every guest whatever device the other names.
+			out.refusing = true
+		}
+	}
+
+	out.covered = all || (low && high)
+
+	return out, nil
+}
+
+// mainExitOf names each device of read's default and catch-alls and says whether every one is Ethernet,
+// whether they cover every address, whether one refuses, and which other route of main leaves by a device
+// that is not Ethernet (nor loopback) toward a network not wholly internal: a tunnel a guest routed by
+// main would reach a public address by. A device the link dump did not name is could-not-tell.
+func mainExitOf(read mainRead, kinds map[int32]linkKind) (MainExit, error) {
+	out := MainExit{Ethernet: len(read.defaults) > 0, Covered: read.covered, Refusing: read.refusing}
+
+	name := func(i int32) (linkKind, error) {
+		k, ok := kinds[i]
+		if !ok {
+			return linkKind{}, fmt.Errorf("egress: a main table's route leaves by device %d, which this host's "+
+				"devices do not name", i)
+		}
+
+		return k, nil
+	}
+
+	for _, i := range read.defaults {
+		k, err := name(i)
+		if err != nil {
+			return MainExit{}, err
+		}
+
+		out.Devices = append(out.Devices, k.name)
+		out.Ethernet = out.Ethernet && k.arphrd == syscall.ARPHRD_ETHER
+	}
+
+	for _, r := range read.others {
+		if whollyInternal(r.dst) {
+			continue
+		}
+
+		for _, i := range r.oifs {
+			k, err := name(i)
+			if err != nil {
+				return MainExit{}, err
+			}
+
+			if k.arphrd != syscall.ARPHRD_ETHER && k.arphrd != syscall.ARPHRD_LOOPBACK &&
+				!slices.Contains(out.Tunnels, k.name) {
+				out.Tunnels = append(out.Tunnels, k.name)
+			}
+		}
 	}
 
 	return out, nil
+}
+
+// whollyInternal says whether p lies wholly inside one of the internal ranges no guest is let into.
+func whollyInternal(p netip.Prefix) bool {
+	for _, raw := range workspacenet.InternalRanges() {
+		r := netip.MustParsePrefix(raw)
+		if r.Bits() <= p.Bits() && r.Contains(p.Addr()) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // hopIndexes is the device index of every next hop of an RTA_MULTIPATH value.
@@ -201,4 +289,85 @@ func trimNUL(b []byte) []byte {
 	}
 
 	return b
+}
+
+// storageTablesOf is the tables, other than main and local, that hold a unicast route more specific than
+// a default overlapping one of storage (#2088): a mesh's route to a storage daemon inside a network main
+// otherwise reaches, which the host's own traffic there may take and a guest routed by main would not.
+func storageTablesOf(msgs []nlMessage, storage []interval) ([]uint32, error) {
+	var out []uint32
+
+	for i := range msgs {
+		data := msgs[i].data
+		if msgs[i].kind != syscall.RTM_NEWROUTE {
+			continue
+		}
+
+		if len(data) < syscall.SizeofRtMsg {
+			return nil, errors.New("egress: a route that is shorter than its header")
+		}
+
+		family, dstLen, table, kind := data[0], int(data[1]), uint32(data[4]), data[7]
+		if family != syscall.AF_INET || dstLen == 0 || dstLen > 32 || kind != syscall.RTN_UNICAST {
+			continue
+		}
+
+		attrs, err := nlAttrs(data[syscall.SizeofRtMsg:])
+		if err != nil {
+			return nil, fmt.Errorf("egress: read a route's attributes: %w", err)
+		}
+
+		dst := netip.IPv4Unspecified()
+
+		for _, a := range attrs {
+			switch a.kind {
+			case syscall.RTA_TABLE:
+				if len(a.value) != 4 {
+					return nil, errors.New("egress: a route's table is not a number")
+				}
+
+				table = binary.NativeEndian.Uint32(a.value)
+			case syscall.RTA_DST:
+				addr, ok := netip.AddrFromSlice(a.value)
+				if !ok || !addr.Is4() {
+					return nil, errors.New("egress: a route's destination is not an IPv4 address")
+				}
+
+				dst = addr
+			}
+		}
+
+		if table == syscall.RT_TABLE_MAIN || table == syscall.RT_TABLE_LOCAL {
+			continue
+		}
+
+		p := netip.PrefixFrom(dst, dstLen).Masked()
+		if slices.ContainsFunc(storage, func(iv interval) bool { return iv.overlaps(p) }) && !slices.Contains(out, table) {
+			out = append(out, table)
+		}
+	}
+
+	return out, nil
+}
+
+// ReadStorageTables is storageTablesOf read from this host for the guard's storage networks.
+func ReadStorageTables(ctx context.Context) ([]uint32, error) {
+	return readStorageTables(ctx, runNft)
+}
+
+// readStorageTables reads the guard's storage networks through run, then the routes.
+func readStorageTables(ctx context.Context, run runFunc) ([]uint32, error) {
+	_, g, err := readGuardTable(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+
+	storage := g.held
+
+	routes, err := nlDump(syscall.RTM_GETROUTE, syscall.AF_INET, routesWhat)
+	if err != nil {
+		return nil, err
+	}
+
+	return storageTablesOf(routes, storage)
 }

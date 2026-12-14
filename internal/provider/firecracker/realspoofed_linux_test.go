@@ -2,6 +2,8 @@ package firecracker
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"net/netip"
 	"testing"
 
@@ -43,4 +45,39 @@ func sendSpoofed(t *testing.T, ns string, src netip.Addr, dst netip.AddrPort) {
 	if sendErr != nil {
 		t.Fatalf("send a spoofed packet from %s: %v", ns, sendErr)
 	}
+}
+
+// counterOf is the packet count of the first rule in an nft JSON listing whose expression match accepts.
+func counterOf(t *testing.T, listing []byte, match func(expr string) bool) int64 {
+	t.Helper()
+
+	var doc struct {
+		Nftables []struct {
+			Rule *struct {
+				Expr []map[string]any `json:"expr"`
+			} `json:"rule"`
+		} `json:"nftables"`
+	}
+
+	if err := json.Unmarshal(listing, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range doc.Nftables {
+		if entry.Rule == nil || !match(fmt.Sprint(entry.Rule.Expr)) {
+			continue
+		}
+
+		for _, expr := range entry.Rule.Expr {
+			if c, ok := expr["counter"].(map[string]any); ok {
+				if packets, ok := c["packets"].(float64); ok {
+					return int64(packets)
+				}
+			}
+		}
+	}
+
+	t.Fatalf("no counted rule of that kind in: %s", listing)
+
+	return 0
 }

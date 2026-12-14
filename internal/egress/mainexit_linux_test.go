@@ -2,6 +2,7 @@ package egress
 
 import (
 	"encoding/binary"
+	"net/netip"
 	"slices"
 	"strings"
 	"syscall"
@@ -36,15 +37,17 @@ func mainDefault(table uint32, attrs ...ruleAttr) nlMessage {
 	return routeMsg(0, syscall.RTN_UNICAST, table, attrs...)
 }
 
-// THE MAIN TABLE'S DEFAULT ROUTE IS WHERE A GUEST ROUTED BY MAIN LEAVES, AND ONLY AN ETHERNET DEVICE
-// LETS IT OUT (#2088): a VPN's default in a table of its own is not main's, a multipath default leaves
-// by every hop and is Ethernet only if every one is, a tunnel (ARPHRD_NONE) is no Ethernet device, and a
-// device the link dump does not name, or a default through a nexthop object this does not read, is
-// could-not-tell.
-func TestTheMainTablesExitIsReadFromItsDefaultRoutes(t *testing.T) {
+// THE MAIN TABLE'S WAY OUT IS WHERE A GUEST ROUTED BY MAIN LEAVES, AND ONLY ETHERNET LETS IT OUT (#2088):
+// a VPN's default in a table of its own is not main's; a multipath default leaves by every hop and is
+// Ethernet only if every one is; a tunnel (ARPHRD_NONE) is no Ethernet device; a default, or both /1s,
+// must cover every address; a default that refuses refuses every guest; a route in main to a public network
+// by a tunnel is one more way out, one to an internal network none; and a device the link dump does not
+// name, or a route through a nexthop object this does not read, is could-not-tell.
+func TestTheMainTablesExitIsReadFromItsRoutes(t *testing.T) {
 	t.Parallel()
 
 	links := []nlMessage{
+		linkMsg(1, syscall.ARPHRD_LOOPBACK, "lo"),
 		linkMsg(2, syscall.ARPHRD_ETHER, "eno2np1"), linkMsg(3, syscall.ARPHRD_ETHER, "eno1"),
 		linkMsg(9, syscall.ARPHRD_NONE, "CloudflareWARP"),
 	}
@@ -54,71 +57,110 @@ func TestTheMainTablesExitIsReadFromItsDefaultRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	uplink := mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 2))
+	half := func(dst string, oif uint32) nlMessage {
+		return routeMsg(1, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN, addr4(syscall.RTA_DST, dst), u32(syscall.RTA_OIF, oif))
+	}
+
 	for name, c := range map[string]struct {
-		routes   []nlMessage
-		devices  []string
-		ethernet bool
+		routes  []nlMessage
+		devices []string
+		fit     string
+		tunnels []string
 	}{
 		"by the uplink, a VPN's default in its own table": {
-			routes: []nlMessage{
-				mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 2)),
-				mainDefault(65743, u32(syscall.RTA_OIF, 9)),
-				routeMsg(24, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 9)),
-			},
-			devices: []string{"eno2np1"}, ethernet: true,
+			routes:  []nlMessage{uplink, mainDefault(65743, u32(syscall.RTA_OIF, 9))},
+			devices: []string{"eno2np1"},
 		},
 		"multipath by two uplinks": {
 			routes:  []nlMessage{mainDefault(syscall.RT_TABLE_MAIN, hops(2, 3))},
-			devices: []string{"eno2np1", "eno1"}, ethernet: true,
+			devices: []string{"eno2np1", "eno1"},
 		},
 		"multipath by an uplink and a tunnel": {
 			routes:  []nlMessage{mainDefault(syscall.RT_TABLE_MAIN, hops(9, 2))},
-			devices: []string{"CloudflareWARP", "eno2np1"},
+			devices: []string{"CloudflareWARP", "eno2np1"}, fit: "not only Ethernet",
 		},
 		"by the uplink, a full-tunnel VPN's catch-alls in main": {
-			routes: []nlMessage{
-				mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 2)),
-				routeMsg(1, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 9)),
-				routeMsg(1, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN, addr4(syscall.RTA_DST, "128.0.0.0"), u32(syscall.RTA_OIF, 9)),
-			},
-			devices: []string{"eno2np1", "CloudflareWARP", "CloudflareWARP"},
+			routes:  []nlMessage{uplink, half("0.0.0.0", 9), half("128.0.0.0", 9)},
+			devices: []string{"eno2np1", "CloudflareWARP", "CloudflareWARP"}, fit: "not only Ethernet",
 		},
-		"by a tunnel in main": {
-			routes:  []nlMessage{mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 9))},
-			devices: []string{"CloudflareWARP"},
+		"both halves by the uplink": {
+			routes:  []nlMessage{half("0.0.0.0", 2), half("128.0.0.0", 2)},
+			devices: []string{"eno2np1", "eno2np1"},
 		},
-		"no default in main": {
-			routes: []nlMessage{mainDefault(65743, u32(syscall.RTA_OIF, 9))},
+		"one half by the uplink": {
+			routes: []nlMessage{half("0.0.0.0", 2)}, devices: []string{"eno2np1"}, fit: "only part",
 		},
+		"a blackhole default": {
+			routes:  []nlMessage{uplink, routeMsg(0, syscall.RTN_BLACKHOLE, syscall.RT_TABLE_MAIN)},
+			devices: []string{"eno2np1"}, fit: "refuses",
+		},
+		"a public network in main by a tunnel": {
+			routes: []nlMessage{uplink, routeMsg(24, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN,
+				addr4(syscall.RTA_DST, "203.0.113.0"), u32(syscall.RTA_OIF, 9))},
+			devices: []string{"eno2np1"}, fit: "by CloudflareWARP", tunnels: []string{"CloudflareWARP"},
+		},
+		"an internal network in main by a tunnel, and loopback": {
+			routes: []nlMessage{uplink, routeMsg(16, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN,
+				addr4(syscall.RTA_DST, "10.99.0.0"), u32(syscall.RTA_OIF, 9)), routeMsg(8, syscall.RTN_UNICAST,
+				syscall.RT_TABLE_MAIN, addr4(syscall.RTA_DST, "198.18.0.0"), u32(syscall.RTA_OIF, 1))},
+			devices: []string{"eno2np1"},
+		},
+		"no default in main": {routes: []nlMessage{mainDefault(65743, u32(syscall.RTA_OIF, 9))}, fit: "no default"},
 	} {
-		indexes, err := mainDefaultIndexes(c.routes)
+		read, err := mainRoutesOf(c.routes)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 
 			continue
 		}
 
-		got, err := mainExitOf(indexes, kinds)
+		got, err := mainExitOf(read, kinds)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 
 			continue
 		}
 
-		if !slices.Equal(got.Devices, c.devices) || got.Ethernet != c.ethernet {
-			t.Errorf("%s: read as %+v, want devices %v, Ethernet %v", name, got, c.devices, c.ethernet)
+		fit := got.Fit()
+		if !slices.Equal(got.Devices, c.devices) || !slices.Equal(got.Tunnels, c.tunnels) ||
+			(c.fit == "") != (fit == "") || !strings.Contains(fit, c.fit) {
+			t.Errorf("%s: read as %+v, fit %q; want devices %v, tunnels %v, fit %q", name, got, fit, c.devices,
+				c.tunnels, c.fit)
 		}
 	}
 
-	if _, err := mainExitOf([]int32{7}, kinds); err == nil || !strings.Contains(err.Error(), "do not name") {
+	read, err := mainRoutesOf([]nlMessage{uplink})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mainExitOf(read, map[int32]linkKind{}); err == nil || !strings.Contains(err.Error(), "do not name") {
 		t.Errorf("a default route by a device the link dump does not name read as %v", err)
 	}
 
-	nexthop := []nlMessage{
-		mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 2)),
-		mainDefault(syscall.RT_TABLE_MAIN, u32(rtaNHID, 5)),
+	if _, err := mainRoutesOf([]nlMessage{uplink, mainDefault(syscall.RT_TABLE_MAIN, u32(rtaNHID, 5))}); err == nil ||
+		!strings.Contains(err.Error(), "nexthop object") {
+		t.Errorf("a main route through a nexthop object read as %v", err)
 	}
-	if _, err := mainDefaultIndexes(nexthop); err == nil || !strings.Contains(err.Error(), "nexthop object") {
-		t.Errorf("a default route through a nexthop object read as %v", err)
+}
+
+// A ROUTE INTO A STORAGE NETWORK BY ANOTHER TABLE IS FOUND, HOWEVER NARROW (#2088): a mesh's /32 to one
+// daemon inside a network main reaches; a VPN's default in its own table, a route elsewhere, and main's and
+// local's own are not.
+func TestARouteIntoStorageByAnotherTableIsFound(t *testing.T) {
+	t.Parallel()
+
+	storage := []interval{intervalOf(netip.MustParsePrefix("10.20.0.0/24"))}
+	route := func(dst string, bits uint8, table uint32) nlMessage {
+		return routeMsg(bits, syscall.RTN_UNICAST, table, addr4(syscall.RTA_DST, dst), u32(syscall.RTA_OIF, 9))
+	}
+
+	got, err := storageTablesOf([]nlMessage{
+		route("10.20.0.0", 24, syscall.RT_TABLE_MAIN), route("10.20.0.5", 32, syscall.RT_TABLE_LOCAL),
+		mainDefault(65743, u32(syscall.RTA_OIF, 9)), route("10.30.0.0", 24, 52), route("10.20.0.7", 32, 52),
+	}, storage)
+	if err != nil || !slices.Equal(got, []uint32{52}) {
+		t.Errorf("the tables routing into storage read as %v (%v), want [52]", got, err)
 	}
 }

@@ -27,7 +27,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 	pool := netip.MustParsePrefix("10.231.0.0/18")
 	proved := egress.RouteRules{Main: true, Unreachable: true, Source: pool}
 	elsewhere := egress.RouteRules{Main: true, Unreachable: true, Source: netip.MustParsePrefix("10.240.0.0/18")}
-	uplink := egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true}
+	uplink := egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true, Covered: true}
 	storage := netip.MustParseAddr("192.168.1.0")
 	unread := errors.New("netlink is busy")
 
@@ -39,6 +39,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		exitErr    error
 		storage    map[netip.Addr]string
 		storageErr error
+		tables     []uint32
 		wantErr    string
 		wantLine   string
 	}{
@@ -63,14 +64,33 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
 			storage: map[netip.Addr]string{storage: "52"}, wantErr: "by table 52",
 		},
+		"main, a route into storage by another table": {
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
+			storage: map[netip.Addr]string{storage: "main"}, tables: []uint32{52}, wantErr: "table 52 routes into",
+		},
 		"main, storage unread": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, storageErr: unread,
 			wantErr: "storage network could not be read",
 		},
 		"main, no default": {routing: config.WorkspaceRoutingMain, rules: proved, wantErr: "no default route"},
 		"main, by a tunnel": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: egress.MainExit{Devices: []string{"wg0"}},
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: egress.MainExit{Devices: []string{"wg0"}, Covered: true},
 			wantErr: "leaves by wg0",
+		},
+		"main, half the space covered": {
+			routing: config.WorkspaceRoutingMain, rules: proved,
+			exit: egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true}, wantErr: "only part",
+		},
+		"main, a default that refuses": {
+			routing: config.WorkspaceRoutingMain, rules: proved,
+			exit:    egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true, Covered: true, Refusing: true},
+			wantErr: "refuses",
+		},
+		"main, public addresses by a tunnel": {
+			routing: config.WorkspaceRoutingMain, rules: proved,
+			exit: egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true, Covered: true,
+				Tunnels: []string{"wg0"}},
+			wantErr: "by wg0",
 		},
 		"main, its exit unread": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exitErr: unread, wantErr: "leaves this host could not be read",
@@ -90,9 +110,10 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 			err := judgeWorkspaceRouting(env, config.FirecrackerConfig{
 				WorkspaceRouting: c.routing, WorkspaceNetwork: pool.String(),
 			}, routingReads{
-				rules:   func() (egress.RouteRules, error) { return c.rules, c.rulesErr },
-				exit:    func() (egress.MainExit, error) { return c.exit, c.exitErr },
-				storage: func() (map[netip.Addr]string, error) { return c.storage, c.storageErr },
+				rules:         func() (egress.RouteRules, error) { return c.rules, c.rulesErr },
+				exit:          func() (egress.MainExit, error) { return c.exit, c.exitErr },
+				storage:       func() (map[netip.Addr]string, error) { return c.storage, c.storageErr },
+				storageTables: func() ([]uint32, error) { return c.tables, nil },
 			})
 
 			if c.wantErr == "" && err != nil {
