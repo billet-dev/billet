@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -93,7 +94,8 @@ type Document struct {
 
 // Generate is the document, as indented JSON with a trailing newline.
 func Generate(d Document) ([]byte, error) {
-	g := &generator{schemas: map[string]any{}, docs: map[string]typeDoc{}, variants: map[string]string{}}
+	g := &generator{schemas: map[string]any{}, docs: map[string]typeDoc{}, variants: map[string]string{},
+		enums: map[string][]string{}}
 	if err := g.readDocs(d.Sources); err != nil {
 		return nil, err
 	}
@@ -220,6 +222,9 @@ type typeDoc struct {
 type generator struct {
 	schemas map[string]any
 	docs    map[string]typeDoc
+	// enums are the values of each named string type that declares constants of its own type (#1328), in
+	// the order they are declared: a member of that type takes those values and no other.
+	enums map[string][]string
 	// variants is the withheld paths each reader's component was written for, so
 	// a second route withholding other members of one type is refused rather
 	// than handed the first route's schema.
@@ -279,10 +284,68 @@ func (g *generator) readDocs(sources map[string]string) error {
 				}
 			}
 			g.docs[pkg.Name+"."+t.Name] = td
+
+			values, err := enumOf(t)
+			if err != nil {
+				return fmt.Errorf("openapi: %s.%s: %w", pkg.Name, t.Name, err)
+			}
+			if len(values) > 0 {
+				g.enums[pkg.Name+"."+t.Name] = values
+			}
 		}
 	}
 
 	return nil
+}
+
+// enumOf is the values of t's own constants where t is a named string type (#1328): what a member of the
+// type may be, declared once beside it. A constant of the type whose value is not a string literal is
+// refused, since the document could not say it.
+func enumOf(t *doc.Type) ([]string, error) {
+	if len(t.Consts) == 0 || !isStringType(t) {
+		return nil, nil
+	}
+
+	var values []string
+	for _, c := range t.Consts {
+		for _, spec := range c.Decl.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, n := range vs.Names {
+				if i >= len(vs.Values) {
+					return nil, fmt.Errorf("constant %s has no value of its own", n.Name)
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					return nil, fmt.Errorf("constant %s is not a string literal", n.Name)
+				}
+				v, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					return nil, fmt.Errorf("constant %s: %w", n.Name, err)
+				}
+				if !slices.Contains(values, v) {
+					values = append(values, v)
+				}
+			}
+		}
+	}
+
+	return values, nil
+}
+
+// isStringType says t is declared as a string.
+func isStringType(t *doc.Type) bool {
+	for _, spec := range t.Decl.Specs {
+		if ts, ok := spec.(*ast.TypeSpec); ok {
+			if id, ok := ts.Type.(*ast.Ident); ok && id.Name == "string" {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // clean is a doc comment as one paragraph.
@@ -309,6 +372,18 @@ func (g *generator) ref(t reflect.Type) map[string]any {
 	case reflect.Map:
 		return map[string]any{"type": []any{"object", "null"}, "additionalProperties": g.ref(t.Elem())}
 	case reflect.String:
+		// A NAMED STRING TYPE WITH CONSTANTS OF ITS OWN TAKES THOSE VALUES ALONE (#1328).
+		if t.Name() != "" && t.PkgPath() != "" {
+			if values, ok := g.enums[name(t)]; ok {
+				enum := make([]any, len(values))
+				for i, v := range values {
+					enum[i] = v
+				}
+
+				return map[string]any{"type": "string", "enum": enum}
+			}
+		}
+
 		return map[string]any{"type": "string"}
 	case reflect.Bool:
 		return map[string]any{"type": "boolean"}

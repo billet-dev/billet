@@ -110,6 +110,11 @@ func (c *validator) check(schema map[string]any, v any, at string) error {
 		return fmt.Errorf("%s: %s is not of type %v", at, kindOf(v), t)
 	}
 
+	// A CLOSED MEMBER TAKES ITS SET'S VALUES ALONE (#1328).
+	if enum, ok := schema["enum"].([]any); ok && !slices.Contains(enum, v) {
+		return fmt.Errorf("%s: %v is not one of %v", at, v, enum)
+	}
+
 	switch x := v.(type) {
 	case map[string]any:
 		return c.object(schema, x, at)
