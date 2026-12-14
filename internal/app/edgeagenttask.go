@@ -41,6 +41,11 @@ func (e *edgeWorkspaces) GiveTask(ctx context.Context, ws workspace.Workspace, t
 // heldBySchedule refuses ws while a scheduled run of its is open, and where that cannot be
 // read.
 func (e *edgeWorkspaces) heldBySchedule(ctx context.Context, ws workspace.Workspace) error {
+	return e.heldByScheduleSaying(ctx, ws, refuseTaskScheduled)
+}
+
+// heldByScheduleSaying is heldBySchedule, refusing a workspace a run holds as held says.
+func (e *edgeWorkspaces) heldByScheduleSaying(ctx context.Context, ws workspace.Workspace, held *api.Refusal) error {
 	runs, err := e.a.OpenScheduleRuns(ctx)
 	if err != nil {
 		return refuseTaskRunsUnread
@@ -48,7 +53,7 @@ func (e *edgeWorkspaces) heldBySchedule(ctx context.Context, ws workspace.Worksp
 
 	for i := range runs {
 		if runs[i].WorkspaceID == ws.ID {
-			return refuseTaskScheduled
+			return held
 		}
 	}
 

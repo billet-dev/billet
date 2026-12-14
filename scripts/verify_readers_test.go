@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -35,9 +36,17 @@ func trackedFiles(t *testing.T, root string) map[string]bool {
 	cmd := exec.CommandContext(t.Context(), "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	cmd.Dir = root
 
+	// THE SUITE READS THE TREE THROUGH GIT, as verify-changed.sh does, so it runs in a
+	// git checkout: premerge.sh makes one of the copy it is handed (#1294).
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("git ls-files: %v", err)
+		var stderr []byte
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			stderr = exit.Stderr
+		}
+
+		t.Fatalf("git ls-files in %s: %v (%s); the scripts suite reads the tree through git, so run it in a git "+
+			"checkout", root, err, strings.TrimSpace(string(stderr)))
 	}
 
 	tracked := map[string]bool{}

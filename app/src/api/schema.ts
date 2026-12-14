@@ -392,7 +392,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked */
         get: operations["getJobTrends"];
         put?: never;
         post?: never;
@@ -567,7 +567,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Fire one of the caller's schedules now; the run is recorded whatever its quotas say */
+        /** Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere */
         post: operations["runScheduleNow"];
         delete?: never;
         options?: never;
@@ -903,6 +903,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/terminal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether you may open a terminal in a running workspace now, as its owner or a collaborator, and where */
+        get: operations["getWorkspaceTerminal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -968,12 +985,15 @@ export interface components {
             prefix: string;
             scopes: string[] | null;
         };
-        /** @description ApplicationOwner is a GitHub account. */
+        /** @description ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name. */
         "api.ApplicationOwner": {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner, never GitHub's: read Type first.
+             */
             id: number;
             login: string;
-            /** @description Type is User or Organization. */
+            /** @description Type is User or Organization, or Local for an application `billet dev browsers` made, owned by a developer's local name. */
             type: string;
         };
         /** @description ApplicationQuotas are an application's quotas. */
@@ -1135,6 +1155,8 @@ export interface components {
             persist?: boolean;
             /** @description Product is the browser's own report of itself, as Chrome/<build>. */
             product?: string;
+            /** @description RecordsHosts says the session records the hostnames its requests name, and nothing else of them, for its application's operator (#1587): decided when it was made, while its operator's window was open, and never changed. Never a path, query, header or body. */
+            records_hosts: boolean;
             /** @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not). */
             release_reason?: string;
             /**
@@ -1540,7 +1562,10 @@ export interface components {
             buckets: components["schemas"]["api.TrendBucket"][] | null;
             /** @description Partial says the jobs you may see in the window are more than one read takes, so their oldest are left out. */
             partial: boolean;
+            series: components["schemas"]["api.TrendSeries"][];
             since: string;
+            /** @description Split is what the jobs are split by, tier or workflow, empty where no split was asked; Series is the split's busiest groups by jobs, at most eight, each over the same buckets as Buckets, busiest first, then the rest of the jobs as one series with Rest set, where there are more groups. Empty where no split was asked; every job of Total is in exactly one series. */
+            split: string;
             /** @description Total is the whole window, as one bucket starting at Since. */
             total: components["schemas"]["api.TrendBucket"];
             until: string;
@@ -1600,6 +1625,12 @@ export interface components {
             session_id?: string;
             slot: string;
         };
+        /** @description LogHistogram is a search's matches counted by stretch: BucketMillis each, the first from the window's start, the last holding any line that reached the control plane after its end; Counts add up to Matches. */
+        "api.LogHistogram": {
+            /** Format: int64 */
+            bucket_ms: number;
+            counts: number[];
+        };
         /** @description LogRange is an inclusive range of a job's line numbers. */
         "api.LogRange": {
             /** Format: int64 */
@@ -1610,6 +1641,8 @@ export interface components {
         /** @description LogSearch is what a search of the logs of the jobs the caller may see found: the lines that matched, newest first, each with the text its node gave back or why there is none. Every count is over the jobs the caller may see and nothing else. */
         "api.LogSearch": {
             at_least: boolean;
+            /** @description Histogram is the matches counted, stretch by stretch of the window, by when each line reached the control plane: an hour of a day, six hours of a week. Where the search stopped counting (AtLeast) or is partial, any stretch may hold more than it says: the search reads the index in its own order, which is not when the lines arrived, and a job left out may have written in any. */
+            histogram: components["schemas"]["api.LogHistogram"];
             lines: components["schemas"]["api.LogSearchLine"][] | null;
             /**
              * Format: int64
@@ -1948,6 +1981,13 @@ export interface components {
             wait_p50_ms: number | null;
             wait_p90_ms: number | null;
         };
+        /** @description TrendSeries is one group of a split: its name (a tier, or a workflow as owner/name/path), or the rest of the jobs, and its jobs over the window and bucket by bucket. */
+        "api.TrendSeries": {
+            buckets: components["schemas"]["api.TrendBucket"][] | null;
+            group: string;
+            rest: boolean;
+            total: components["schemas"]["api.TrendBucket"];
+        };
         /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
         "api.UsagePoint": {
             /** Format: int64 */
@@ -1989,6 +2029,11 @@ export interface components {
             jobs: number;
             run: components["schemas"]["api.Percentiles"];
             workflow: string;
+        };
+        /** @description WorkspaceTerminal is what the preflight answers: where the terminal is opened. */
+        "api.WorkspaceTerminal": {
+            /** @description Attach is the path of the WebSocket the terminal is opened on, at the edge's own origin, upgraded with the billet.attach.v1 subprotocol. */
+            attach: string;
         };
         /** @description AgentState is what a workspace's coding agent is doing, as its guest reports it: whether its session is up (up, down, unknown, or, as its guest's supervisor says (#1391), restarting after an unexpected end or exited for good), what its hooks last recorded (none, working, waiting, finished, unknown) with the hook's event (UserPromptSubmit, Notification, Stop, other) and when, by the guest's clock. Beside restarting and exited alone, Exit says how the agent ended (deliberate: it exited by its own choice, its owner's /exit among them; stopped: it was told to stop; crashed; unknown); Restarts is how many times in a row its supervisor has started it again (over the whole run, for a scheduled run's agent, #1464), at most 5, after which it is left exited, beside any session once it is one or more. Beside restarting, the state is none, or the finished of the agent that ended, never of the one started again. StartRequest is the last start of the agent its owner asked (#1462), by the identity its start's answer named, and StartOutcome what became of it: starting, started, ended (it ended as it started), not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's attempt whose agent recorded it finished before it ended and was started again, and when (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the workspace's own task superseded. Only a read the guest answered says any of them. */
         "apiwire.AgentState": {
@@ -2202,7 +2247,7 @@ export interface components {
             publish?: string;
             publish_detail?: string;
             reason?: string;
-            /** @description Removal is what became of its workspace's removal (requested, removed, refused or unread), RemovalDetail why one was refused, and RemoveAfter when a kept one is due. */
+            /** @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due. */
             removal?: string;
             removal_detail?: string;
             remove_after?: string;
@@ -2217,6 +2262,8 @@ export interface components {
             state: string;
             /** @description Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it. */
             suspension?: string;
+            /** @description SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init. */
+            suspension_detail?: string;
             /** @description WorkspaceID and WorkspaceName are the run's workspace, Renamed its name suffixed past one taken. */
             workspace_id?: string;
             workspace_name?: string;
@@ -2236,6 +2283,7 @@ export interface components {
             end?: string | null;
             golden?: string | null;
             keep_hours?: number | null;
+            max_suspended?: number | null;
             paused?: boolean | null;
             permission_mode?: string | null;
             prompt?: string | null;
@@ -2254,6 +2302,11 @@ export interface components {
             golden?: string;
             /** Format: int64 */
             keep_hours?: number;
+            /**
+             * Format: int64
+             * @description MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429), within the caller's workspace cap; absent, 2.
+             */
+            max_suspended?: number;
             name: string;
             permission_mode?: string;
             prompt: string;
@@ -2281,6 +2334,11 @@ export interface components {
             keep_hours?: number;
             /** @description MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record. */
             made_by: components["schemas"]["apiwire.ScheduleAttribution"];
+            /**
+             * Format: int64
+             * @description MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429): a run past it is refused suspended_held.
+             */
+            max_suspended?: number;
             name: string;
             /** @description NextRunAt is the next slot, RFC 3339 in UTC, empty when paused; NextRunIn says how far it is in the editor's words, "in 14 hours". */
             next_run_at?: string;
@@ -2292,6 +2350,8 @@ export interface components {
             prompt: string;
             ref?: string;
             repository: string;
+            /** @description RevocationNote is said beside a schedule billet paused when the session or token that made or last changed it was revoked (#1421), naming that credential: it runs nothing until its owner resumes it by their own hand. */
+            revocation_note?: string;
             rule: components["schemas"]["apiwire.ScheduleRule"];
             time_limit: string;
             /** @description Timezone is the zone the rule is read in, the deployment's. */
@@ -2339,12 +2399,15 @@ export interface components {
             share: components["schemas"]["apiwire.WorkspaceShare"];
             workspace: string;
         };
-        /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. A body is optional. */
+        /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. With NewConversation, its owner's alone (#1526), the agent begins a new conversation billet chooses and records as the workspace's, and the one it held stays resumable by a create (resume); a running agent's is asked with Restart. A body is optional. */
         "apiwire.StartAgentRequest": {
+            new_conversation?: boolean;
             restart?: boolean;
         };
         /** @description StartAgentResponse is a start its workspace's guest accepted: Request is the identity it is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome on GET /api/v1/workspaces/{id}). */
         "apiwire.StartAgentResponse": {
+            /** @description NewConversation says the start begins a new conversation (#1526), which the workspace's show names as its conversation. */
+            new_conversation?: boolean;
             request: string;
             restart: boolean;
             workspace: string;
@@ -5442,8 +5505,10 @@ export interface operations {
                 repository?: string;
                 /** @description only this tier */
                 tier?: string;
-                /** @description before: the same figures over the window just before this one, where they compare */
+                /** @description before, and nothing else, taken for the statistics' sake and changing nothing: the trends compare no window */
                 compare?: string;
+                /** @description tier or workflow, nothing else: the busiest eight groups of the jobs by it, each a series of the same buckets, and the rest of the jobs as one more */
+                split?: string;
             };
             header?: never;
             path?: never;
@@ -5451,7 +5516,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6474,7 +6539,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Fire one of the caller's schedules now; the run is recorded whatever its quotas say */
+            /** @description Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -6512,6 +6577,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8610,6 +8683,99 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["apiwire.WaitingTask"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getWorkspaceTerminal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether you may open a terminal in a running workspace now, as its owner or a collaborator, and where */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.WorkspaceTerminal"];
                 };
             };
             /** @description the request is not one this route understands */

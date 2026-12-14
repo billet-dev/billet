@@ -61,4 +61,8 @@ type Config struct {
 	// not DevTools', and the socket an absolute, clean path.
 	EgressPort   int
 	EgressSocket string
+	// Proxy is the one way out of a fresh container's Chrome (`billet dev browsers`' gateway, #1031),
+	// http://IP:port, which ServeFresh's engine starts Chrome with; empty, Chrome reaches out as its
+	// container's network lets it. A fork's or a MicroVM's engine never reads it.
+	Proxy string
 }

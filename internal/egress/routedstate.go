@@ -79,3 +79,70 @@ func (l loss) closedWhy() ClosedWhy {
 
 	return ClosedUnread
 }
+
+// AnyRoutedByMain says whether any routed guest's own rules in force may refuse it only what the main
+// table reaches (#2088): one this process wrote so or may have (mayByMain), one an earlier process left
+// that this one has not yet taken up (foundOnStart), or any at all before this host has read its tables.
+// A guest whose drop went in is none. The host's rules refuse such a guest any way out but an Ethernet
+// device, and billet's policy rules stay, for as long as this says so, whatever the node's routing is
+// now. Under the lifecycle lock, so a sweep or a launch under way is counted as written.
+func (h *Host) AnyRoutedByMain() bool {
+	h.lifecycle.Lock()
+	defer h.lifecycle.Unlock()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if !h.scanned {
+		return true
+	}
+
+	for _, a := range h.live {
+		if a.mayByMain {
+			return true
+		}
+	}
+
+	for _, a := range h.foundOnStart {
+		if a.anyRouted() {
+			return true
+		}
+	}
+
+	return false
+}
+
+// anyRouted says whether a guest's rules dispatch from a routed interface by its kind or by any element a
+// scan found for it, which an earlier process's state can hold beside a bridge port's (#2088).
+func (a *attached) anyRouted() bool {
+	return a.Kind == Routed || slices.ContainsFunc(a.dispatches, func(t closeTarget) bool { return t.kind == Routed })
+}
+
+// AnyRouted says whether any routed guest may run (#2088): one this process serves or books, one an
+// earlier process left, or any at all before this host has read its tables. Billet's policy rules for a
+// range given before route such a guest's veth, and are not replaced under it.
+func (h *Host) AnyRouted() bool {
+	h.lifecycle.Lock()
+	defer h.lifecycle.Unlock()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if !h.scanned {
+		return true
+	}
+
+	for _, a := range h.live {
+		if a.anyRouted() || a.mayByMain {
+			return true
+		}
+	}
+
+	for _, a := range h.foundOnStart {
+		if a.anyRouted() {
+			return true
+		}
+	}
+
+	return false
+}

@@ -54,6 +54,14 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 		return nil, fmt.Errorf("billet: node.lambda_microvm.build.artifact_bucket: %w", err)
 	}
 
+	// AN IMAGE IS CREATED AS THE BUILDER ROLE, assumed by the node's own credential: an image's build
+	// has Lambda's own egress, which the node's grant denies (measured 2026-12-12).
+	builder, err := awssts.New(b.Region, "", awscreds.Default(), nil).Role(b.Build.BuilderRole, "billet-image-builder",
+		time.Hour)
+	if err != nil {
+		return nil, fmt.Errorf("billet: node.lambda_microvm.build.builder_role: %w", err)
+	}
+
 	// THE CONNECTOR'S NETWORK, read from EC2 with the node's own credential for its proof (ADR-057).
 	network, err := ec2.NewReader(deployment, b.Region, "", ec2.WithCredentials(awscreds.Default()))
 	if err != nil {
@@ -74,8 +82,9 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 		Log:     slog.Default(),
 		Build: &lambdamicrovm.BuildConfig{
 			Deployment: deployment, BaseImage: b.Build.BaseImage, BuildRole: b.Build.Role, Bucket: b.Build.Bucket,
-			Put: artifactPut(artifacts.Put),
-			Get: artifacts.Get,
+			Creator: awsmicrovm.New(b.Region, "", builder, nil),
+			Put:     artifactPut(artifacts.Put),
+			Get:     artifacts.Get,
 			// READ AT EACH BUILD, so a billet the operator replaced is the one the next image runs:
 			// a regular file, bounded, never a FIFO or a device.
 			Billet: func() ([]byte, error) {

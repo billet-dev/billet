@@ -22,7 +22,54 @@ import (
 // the file between it and the plan's read, which the plan's own parse must catch.
 var loadWorkspacesConfig = config.Load
 
-// workspacesCreate is `billet github-app create --workspaces`, as its flags said.
+// secondApp is what differs between the Apps a target holds beside its runner App,
+// each of its own exact set: a workspaces App (#512) and a comments App (#519). One
+// create serves both, so each refuses what the other does, in the same order.
+type secondApp struct {
+	role github.AppRole
+	// flag is the create's flag, and noun what the App is called in what it says.
+	flag, noun string
+	// block is the key the App's block is written under, in the target's block.
+	block string
+	// keyFile is the App key's default name beside the config, for a target.
+	keyFile func(target string) string
+	// of is the App the config holds for the target, as a block, and whether it holds one.
+	of func(cfg *config.Config, target string) (SecondAppBlock, bool)
+	// say discloses the App's set before anything is created; an error is a disclosure not made.
+	say func(w io.Writer, target config.GitHubTarget) error
+}
+
+var workspacesApp = secondApp{
+	role: github.RoleWorkspaces, flag: "--workspaces", noun: "workspaces App", block: "workspaces_app",
+	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions,
+	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
+		t, ok := cfg.GitHubTarget(target)
+		if !ok || t.WorkspacesApp == nil {
+			return SecondAppBlock{}, false
+		}
+
+		w := t.WorkspacesApp
+
+		return SecondAppBlock{Target: target, AppID: w.AppID, ClientID: w.ClientID, InstallationID: w.InstallationID,
+			PrivateKeyPath: w.PrivateKeyPath}, true
+	},
+}
+
+var commentsApp = secondApp{
+	role: github.RoleComments, flag: "--comments", noun: "comments App", block: "comments_app",
+	keyFile: commentsKeyFile, say: sayCommentsPermissions,
+	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
+		c, ok := cfg.CommentsAppOf(target)
+		if !ok {
+			return SecondAppBlock{}, false
+		}
+
+		return SecondAppBlock{Target: target, AppID: c.AppID, ClientID: c.ClientID, InstallationID: c.InstallationID,
+			PrivateKeyPath: c.PrivateKeyPath}, true
+	},
+}
+
+// workspacesCreate is `billet github-app create --workspaces` or `--comments`, as its flags said.
 type workspacesCreate struct {
 	cfgPath   string
 	target    string
@@ -32,8 +79,8 @@ type workspacesCreate struct {
 	port      int
 }
 
-// WorkspacesBlock is a target's workspaces App identity, as `workspaces_app` takes it.
-type WorkspacesBlock struct {
+// SecondAppBlock is a target's workspaces or comments App identity, as its block takes it.
+type SecondAppBlock struct {
 	Target         string
 	AppID          int64
 	ClientID       string
@@ -41,7 +88,7 @@ type WorkspacesBlock struct {
 	PrivateKeyPath string
 }
 
-// githubAppCreateWorkspaces creates a target's workspaces App by the manifest flow
+// githubAppCreateSecond creates a target's workspaces App by the manifest flow
 // and records it under the target's block (ADR-017, #512).
 //
 // A SECOND APP FOR A TARGET THE CONFIG ALREADY DECLARES. Its scope is the target's,
@@ -49,31 +96,35 @@ type WorkspacesBlock struct {
 // another owner than the runners it sits beside. Everything this can refuse is
 // refused before github.Onboard, as the runner App's create does, because the App's
 // private key is issued once.
-func githubAppCreateWorkspaces(ctx context.Context, env cli.Env, o workspacesCreate) error {
+//
+// A comments App (#519) is created the same way, as k says.
+func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate, k secondApp) error {
 	if o.cfgPath == "" {
-		return errors.New("--workspaces needs --config: a workspaces App belongs to a target the config declares")
+		return fmt.Errorf("%s needs --config: a %s belongs to a target the config declares", k.flag, k.noun)
 	}
 
 	cfg, err := loadWorkspacesConfig(o.cfgPath)
 	if err != nil {
-		return fmt.Errorf("--workspaces needs a config that loads, with the target's runner App in it: %w", err)
+		return fmt.Errorf("%s needs a config that loads, with the target's runner App in it: %w", k.flag, err)
 	}
 
 	target, ok := cfg.GitHubTarget(o.target)
 	if !ok {
-		return fmt.Errorf("%s declares no target %q to give a workspaces App", o.cfgPath, o.target)
+		return fmt.Errorf("%s declares no target %q to give a %s", o.cfgPath, o.target, k.noun)
 	}
+
+	existing, has := k.of(cfg, target.Name)
 
 	switch {
 	case cfg.Server != nil && cfg.Server.TokenBroker != nil:
-		return fmt.Errorf("%s has server.token_broker, and a workspaces App's key is kept only in a file on "+
-			"this host so far (%s)", o.cfgPath, config.WorkspacesAppKeyFollowUp)
+		return fmt.Errorf("%s has server.token_broker, and a %s's key is kept only in a file on "+
+			"this host so far (%s)", o.cfgPath, k.noun, config.WorkspacesAppKeyFollowUp)
 	case cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM:
-		return fmt.Errorf("%s keeps its keys in Parameter Store, and a workspaces App's key is kept only in a "+
-			"file so far (%s)", o.cfgPath, config.WorkspacesAppKeyFollowUp)
-	case target.WorkspacesApp != nil:
-		return fmt.Errorf("%s already has a workspaces App (%d); remove its workspaces_app block first to "+
-			"replace it", target.Where(), target.WorkspacesApp.AppID)
+		return fmt.Errorf("%s keeps its keys in Parameter Store, and a %s's key is kept only in a "+
+			"file so far (%s)", o.cfgPath, k.noun, config.WorkspacesAppKeyFollowUp)
+	case has:
+		return fmt.Errorf("%s already has a %s (%d); remove its %s block first to "+
+			"replace it", target.Where(), k.noun, existing.AppID, k.block)
 	}
 
 	// THE SAME PREFLIGHT AS THE RUNNER APP'S: a symlink resolved, the directory
@@ -93,24 +144,34 @@ func githubAppCreateWorkspaces(ctx context.Context, env cli.Env, o workspacesCre
 		return fmt.Errorf("%s changed while it was read, and no longer loads: %w", plan.path, err)
 	}
 
-	if again, ok := planned.GitHubTarget(target.Name); !ok || again.WorkspacesApp != nil ||
+	if _, has := k.of(planned, target.Name); has {
+		return fmt.Errorf("%s changed while it was read: its target %s already has a %s; run it again",
+			plan.path, target.Name, k.noun)
+	}
+
+	if again, ok := planned.GitHubTarget(target.Name); !ok ||
 		again.Org != target.Org || again.Repository != target.Repository || again.AppID != target.AppID {
 		return fmt.Errorf("%s changed while it was read: its target %s is not the one this run decided on; "+
 			"run it again", plan.path, target.Name)
 	}
 
-	// A PROBE'S APP IS NO RUNNER'S: one past every runner App the file names, since
-	// config refuses a workspaces App that is any target's runner App.
+	// A PROBE'S APP IS NO OTHER'S: one past every App the file names, since config
+	// refuses a second App that is any target's runner, workspaces or comments App.
 	var probeApp int64
 
 	for _, t := range planned.GitHubTargets() {
 		probeApp = max(probeApp, t.AppID)
+		for _, other := range []secondApp{workspacesApp, commentsApp} {
+			if b, ok := other.of(planned, t.Name); ok {
+				probeApp = max(probeApp, b.AppID)
+			}
+		}
 	}
 
 	probeApp++
 
 	if o.keyPath == "" {
-		o.keyPath = filepath.Join(filepath.Dir(plan.path), workspacesKeyFile(target.Name))
+		o.keyPath = filepath.Join(filepath.Dir(plan.path), k.keyFile(target.Name))
 	}
 
 	// ABSOLUTE, because the service reads it from its own working directory, which
@@ -123,14 +184,29 @@ func githubAppCreateWorkspaces(ctx context.Context, env cli.Env, o workspacesCre
 
 	// AND THE BLOCK ITSELF, rendered into this file and loaded back as billet loads
 	// it, in both shapes the real write can take, before the App exists.
-	for _, probe := range []WorkspacesBlock{
+	for _, probe := range []SecondAppBlock{
 		{Target: target.Name, AppID: probeApp, ClientID: "probe", InstallationID: 1, PrivateKeyPath: o.keyPath},
 		{Target: target.Name, AppID: probeApp, InstallationID: 1, PrivateKeyPath: o.keyPath},
 	} {
-		if _, err := renderWorkspacesApp(plan.body, probe); err != nil {
-			return fmt.Errorf("%s cannot take the workspaces App: %w\n\nRefused now rather than after the App "+
-				"exists: GitHub issues its private key exactly once", plan.path, err)
+		if _, err := renderSecondApp(k, plan.body, probe); err != nil {
+			return fmt.Errorf("%s cannot take the %s: %w\n\nRefused now rather than after the App "+
+				"exists: GitHub issues its private key exactly once", plan.path, k.noun, err)
 		}
+	}
+
+	// SAID WHOLE BEFORE ANYTHING IS SPENT: a disclosure that could not be written opens no browser.
+	if err := k.say(env.Stdout, target); err != nil {
+		return fmt.Errorf("could not say what the %s will hold, so it was not created: %w", k.noun, err)
+	}
+
+	// NO OTHER APP'S KEY FILE ON THIS HOST, through a link or a missing file's directory (#2015): the
+	// rendered config compares spellings alone.
+	declared, err := config.PeekKeyPaths(plan.body, "")
+	if err != nil {
+		return fmt.Errorf("%s: %w", plan.path, err)
+	}
+	if err := keyPathDistinctOnHost(o.keyPath, declared); err != nil {
+		return err
 	}
 
 	keyFile, err := ReserveKeyFile(o.keyPath)
@@ -139,8 +215,6 @@ func githubAppCreateWorkspaces(ctx context.Context, env cli.Env, o workspacesCre
 	}
 
 	defer keyFile.Close()
-
-	sayWorkspacesPermissions(env.Stdout, target)
 
 	open := openBrowser
 	if o.noBrowser {
@@ -152,7 +226,7 @@ func githubAppCreateWorkspaces(ctx context.Context, env cli.Env, o workspacesCre
 	var created *github.App
 
 	result, err := Onboard(ctx, github.OnboardOptions{
-		Role:        github.RoleWorkspaces,
+		Role:        k.role,
 		Target:      app.GitHubTargetOf(target),
 		Name:        o.name,
 		Port:        o.port,
@@ -172,20 +246,21 @@ func githubAppCreateWorkspaces(ctx context.Context, env cli.Env, o workspacesCre
 		// THE APP EXISTS ONCE ITS CREDENTIALS DID, and what is known of it is said, so
 		// the record survives what failed after: as the runner App's create does.
 		if created != nil {
-			fmt.Fprintf(env.Stderr, "\nThe workspaces App %d was created", created.ID)
+			fmt.Fprintf(env.Stderr, "\nThe %s %d was created", k.noun, created.ID)
 
 			if keyWritten {
 				fmt.Fprintf(env.Stderr, " and its key saved to %s", o.keyPath)
 			}
 
-			fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its workspaces_app "+
-				"block under %s with the installation's id; then run `billet check`.\n", target.Path(), target.Where())
+			fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
+				"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
+				target.Where())
 		}
 
 		return err
 	}
 
-	block := WorkspacesBlock{Target: target.Name, AppID: result.App.ID, ClientID: result.App.ClientID,
+	block := SecondAppBlock{Target: target.Name, AppID: result.App.ID, ClientID: result.App.ClientID,
 		InstallationID: result.Installation.ID, PrivateKeyPath: o.keyPath}
 
 	fmt.Fprintf(env.Stdout, "\nDone.\n\n  private key      %s\n", o.keyPath)
@@ -194,8 +269,8 @@ func githubAppCreateWorkspaces(ctx context.Context, env cli.Env, o workspacesCre
 	// non-zero exit reads as "run it again", which would mint a second one. AGAINST
 	// THE FILE AS IT WAS PLANNED: one another run or an operator changed meanwhile is
 	// left as it is, never overwritten with an edit of what it used to say.
-	if err := writeWorkspacesApp(env, plan.path, plan.body, block); err != nil {
-		reportWorkspacesBlock(block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
+	if err := writeSecondApp(env, k, plan.path, plan.body, block); err != nil {
+		reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
 			"command again, whatever the line above advises: add the block below to the file by hand.\n",
 			plan.path, err), env.Stderr, env.Stdout)
 
@@ -221,10 +296,37 @@ func workspacesKeyFile(target string) string {
 	return "workspaces-app-private-key-" + target + ".pem"
 }
 
-// sayWorkspacesPermissions discloses the workspaces set before anything is created.
-func sayWorkspacesPermissions(w io.Writer, target config.GitHubTarget) {
-	perms := github.WorkspacesPermissions()
+// commentsKeyFile is a target's comments App key's default name beside the config, a name of its own as
+// workspacesKeyFile's is.
+func commentsKeyFile(target string) string {
+	if target == "" || target == config.DefaultTargetName {
+		return "comments-app-private-key.pem"
+	}
 
+	return "comments-app-private-key-" + target + ".pem"
+}
+
+// sayCommentsPermissions discloses the comments set, and what holding it reads, before anything is
+// created.
+func sayCommentsPermissions(w io.Writer, target config.GitHubTarget) error {
+	if err := sayPermissions(w, target, "comments", github.CommentsPermissions()); err != nil {
+		return err
+	}
+
+	_, err := fmt.Fprintf(w, "\nPull requests write lets billet write one comment on a pull request saying how its own\n"+
+		"jobs ran. GitHub's grant is wider than that: it also reads every pull request on the\n"+
+		"repositories the App is installed on, each changed file's patch included, though billet\n"+
+		"reads none of it. The runner App keeps no write to pull requests.\n"+
+		"THE INSTALLATION IS THE OPT-IN: billet comments only on the repositories you install it on,\n"+
+		"so choose them one by one; \"All repositories\" opts in every repository, today's and\n"+
+		"tomorrow's. Nothing is written until server.pull_request_comments.enabled is true.\n"+
+		"GitHub allows one hour to finish; if it lapses, just run this again.\n\n")
+
+	return err
+}
+
+// sayPermissions lists an App's set, for the target, in a stable order.
+func sayPermissions(w io.Writer, target config.GitHubTarget, kind string, perms map[string]string) error {
 	names := make([]string, 0, len(perms))
 	for name := range perms {
 		names = append(names, name)
@@ -232,24 +334,36 @@ func sayWorkspacesPermissions(w io.Writer, target config.GitHubTarget) {
 
 	sort.Strings(names)
 
-	fmt.Fprintf(w, "billet requests exactly these permissions for %s's workspaces App:\n", target.Path())
-
+	text := fmt.Sprintf("billet requests exactly these permissions for %s's %s App:\n", target.Path(), kind)
 	for _, name := range names {
-		fmt.Fprintf(w, "  %-32s %s\n", name, perms[name])
+		text += fmt.Sprintf("  %-32s %s\n", name, perms[name])
 	}
 
-	fmt.Fprintf(w, "\nContents write lets a workspace push a branch, and it is the App's alone: the runner App\n"+
+	_, err := io.WriteString(w, text)
+
+	return err
+}
+
+// sayWorkspacesPermissions discloses the workspaces set before anything is created.
+func sayWorkspacesPermissions(w io.Writer, target config.GitHubTarget) error {
+	if err := sayPermissions(w, target, "workspaces", github.WorkspacesPermissions()); err != nil {
+		return err
+	}
+
+	_, err := fmt.Fprintf(w, "\nContents write lets a workspace push a branch, and it is the App's alone: the runner App\n"+
 		"keeps no Contents permission. billet mints each workspace a token for its one repository,\n"+
 		"for an hour, and only after GitHub says the workspace's owner may write to that repository.\n"+
 		"Install it on the repositories workspaces may be made for, and no others.\n"+
 		"GitHub allows one hour to finish; if it lapses, just run this again.\n\n")
+
+	return err
 }
 
-// writeWorkspacesApp records the block in the config at path, in place, rendered
+// writeSecondApp records the block in the config at path, in place, rendered
 // from planned, the bytes the preflight read: ReplaceConfig refuses a file that no
 // longer says them.
-func writeWorkspacesApp(env cli.Env, path string, planned []byte, b WorkspacesBlock) error {
-	rendered, err := renderWorkspacesApp(planned, b)
+func writeSecondApp(env cli.Env, k secondApp, path string, planned []byte, b SecondAppBlock) error {
+	rendered, err := renderSecondApp(k, planned, b)
 	if err != nil {
 		return err
 	}
@@ -257,9 +371,9 @@ func writeWorkspacesApp(env cli.Env, path string, planned []byte, b WorkspacesBl
 	return ReplaceConfig(env, path, planned, rendered)
 }
 
-// renderWorkspacesApp sets a target's workspaces_app in a config's bytes, leaving
+// renderSecondApp sets a target's block for k in a config's bytes, leaving
 // everything else as it was, and proves the result loads with exactly that block.
-func renderWorkspacesApp(raw []byte, b WorkspacesBlock) ([]byte, error) {
+func renderSecondApp(k secondApp, raw []byte, b SecondAppBlock) ([]byte, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
@@ -286,7 +400,7 @@ func renderWorkspacesApp(raw []byte, b WorkspacesBlock) ([]byte, error) {
 		return nil, err
 	}
 
-	ws, err := mappingFor(gh, "workspaces_app")
+	ws, err := mappingFor(gh, k.block)
 	if err != nil {
 		return nil, err
 	}
@@ -318,45 +432,47 @@ func renderWorkspacesApp(raw []byte, b WorkspacesBlock) ([]byte, error) {
 	// loads as something else, is found here rather than at the next start.
 	cfg, err := config.Parse("rendered config", out.Bytes())
 	if err != nil {
-		return nil, fmt.Errorf("the config would not load with the workspaces App in it: %w", err)
+		return nil, fmt.Errorf("the config would not load with the %s in it: %w", k.noun, err)
 	}
 
-	t, ok := cfg.GitHubTarget(b.Target)
-	if b.Target == "" {
-		t, ok = cfg.GitHubTarget(config.DefaultTargetName)
+	name := b.Target
+	if name == "" {
+		name = config.DefaultTargetName
 	}
 
-	if !ok || t.WorkspacesApp == nil || *t.WorkspacesApp != (config.WorkspacesAppConfig{AppID: b.AppID,
-		ClientID: b.ClientID, InstallationID: b.InstallationID, PrivateKeyPath: b.PrivateKeyPath}) {
-		return nil, errors.New("the workspaces App does not survive being written into this file")
+	want := b
+	want.Target = name
+
+	if got, ok := k.of(cfg, name); !ok || got != want {
+		return nil, fmt.Errorf("the %s does not survive being written into this file", k.noun)
 	}
 
 	return out.Bytes(), nil
 }
 
-// reportWorkspacesBlock writes why and the block to the first stream that takes them
+// reportSecondBlock writes why and the block to the first stream that takes them
 // whole: the only record of an App that exists, so a stream that fails is not the end.
-func reportWorkspacesBlock(b WorkspacesBlock, why string, streams ...io.Writer) {
+func reportSecondBlock(k secondApp, b SecondAppBlock, why string, streams ...io.Writer) {
 	for _, w := range streams {
 		if _, err := io.WriteString(w, why); err != nil {
 			continue
 		}
 
-		if printWorkspacesBlock(w, b) == nil {
+		if printSecondBlock(k, w, b) == nil {
 			return
 		}
 	}
 }
 
-// printWorkspacesBlock writes the block as YAML for an operator to paste, indented
+// printSecondBlock writes the block as YAML for an operator to paste, indented
 // for where it goes: under `github:`, or inside the target's `targets:` entry.
-func printWorkspacesBlock(w io.Writer, b WorkspacesBlock) error {
+func printSecondBlock(k secondApp, w io.Writer, b SecondAppBlock) error {
 	where, indent := "Add this under github:", "  "
 	if b.Target != "" && b.Target != config.DefaultTargetName {
 		where, indent = "Add this inside the targets entry named "+b.Target+":", "    "
 	}
 
-	text := where + "\n\n" + indent + "workspaces_app:\n" + indent + "  app_id: " + strconv.FormatInt(b.AppID, 10) + "\n"
+	text := where + "\n\n" + indent + k.block + ":\n" + indent + "  app_id: " + strconv.FormatInt(b.AppID, 10) + "\n"
 
 	if b.ClientID != "" {
 		text += indent + "  client_id: " + strconv.Quote(b.ClientID) + "\n"

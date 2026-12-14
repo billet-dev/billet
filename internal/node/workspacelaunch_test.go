@@ -157,9 +157,11 @@ type suspendingHost struct {
 	// resumeErr is what a resume answers instead, its instance ended when endFound is set too.
 	endFound  bool
 	resumeErr error
-	// resumedSecrets and resumedTokenUnsupported are what a resume's instance says.
+	// resumedSecrets and resumedTokenUnsupported are what a resume's instance says, and
+	// resumedSpec what the last resume was handed.
 	resumedSecrets          provider.SecretsOutcome
 	resumedTokenUnsupported bool
+	resumedSpec             provider.Spec
 }
 
 func (h *suspendingHost) TakeView(context.Context, string, string, string) (string, error) {
@@ -186,6 +188,7 @@ func (h *suspendingHost) ResumeWorkspace(_ context.Context, spec provider.Spec, 
 	defer h.mu.Unlock()
 
 	h.resumed++
+	h.resumedSpec = spec
 
 	if h.resumeErr != nil {
 		if h.endFound {
@@ -1134,6 +1137,11 @@ func TestAFirstResumeSaysWhatBecameOfItsTokenAndSet(t *testing.T) {
 	cmd := withGenerationKey(aLaunch())
 	cmd.GenerationEvidence = &nodeapi.GenerationEvidence{}
 
+	// A TOKEN AND A SET, which reach the backend's resume (#1420): one dropped on the way would
+	// leave nothing for the outcomes below to say.
+	cmd.Repository = "acme/web"
+	cmd.Deliveries = []nodeapi.WorkspaceDelivery{aDelivered(), aSet()}
+
 	for _, c := range []struct{ unheld, notReceived bool }{{true, false}, {false, true}, {false, false}} {
 		host := &suspendingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
 			kind: config.ProviderFirecracker, live: map[string]*provider.Instance{}}},
@@ -1146,6 +1154,24 @@ func TestAFirstResumeSaysWhatBecameOfItsTokenAndSet(t *testing.T) {
 			res.Workspace.SecretsNotReceived != c.notReceived {
 			t.Errorf("a first resume whose instance says %+v answered %+v (%s) after %d resumes", c,
 				res.Workspace, res.Error, host.resumed)
+		}
+
+		host.mu.Lock()
+		spec := host.resumedSpec
+		host.mu.Unlock()
+
+		if spec.Workspace == nil {
+			t.Fatalf("the resume was handed no workspace: %+v", spec)
+		}
+
+		got := spec.Workspace.Deliveries
+		if got.RepositoryToken == nil || got.RepositoryToken.Token != "ghs_delivered" ||
+			got.RepositoryToken.Repository != "acme/web" {
+			t.Errorf("the resume was handed token %+v, want the delivered one for acme/web", got.RepositoryToken)
+		}
+
+		if got.Secrets == nil || len(got.Secrets.Entries) != 2 || got.Secrets.Epoch != 5 || got.Secrets.Sequence != 2 {
+			t.Errorf("the resume was handed set %+v, want the delivered set of two, numbered 5.2", got.Secrets)
 		}
 	}
 }

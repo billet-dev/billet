@@ -635,3 +635,172 @@ test("a field nobody is typing into is made anew for a text area, in its place",
   assert.equal(wrap.children[0], view.field, "the new field is where the old one was, before what follows it");
   assert.equal(field.parentNode, null);
 });
+
+// A DISCARDED COMPOSITION STAYS DISCARDED ACROSS A SECOND CHANGE OF FIELD KIND (#1348): what was
+// composed for the first field is dropped when a second takes it, stays dropped when a third
+// takes the second (clearField carries it), its end and its trailing commit (by beforeinput)
+// send nothing, and what the person types next is sent.
+test("a composition dropped for one change of field kind stays dropped through a second", () => {
+  const { view, field, compose, focus } = tapped();
+  focus({ tag: "input", type: "email" });
+  compose();
+  field.value = SENTINEL + "\u3042";
+  focus({ tag: "textarea" });
+  assert.equal(view.mirror.discarding, "composing", "dropped at the first change");
+
+  focus({ tag: "textarea", autocomplete: "street-address" });
+  assert.equal(view.field, field, "the same field, for the keyboard");
+  assert.equal(view.mirror.discarding, "composing", "still dropped at the second change, never begun again");
+
+  // ITS END SENDS NOTHING, and its commit is awaited to be dropped.
+  field.value = SENTINEL + "\u3042";
+  field.dispatch("compositionend");
+  assert.equal(view.mirror.discarding, "ended");
+
+  // A THIRD CHANGE, THE COMPOSITION OVER: what waits for its commit is carried whole (that it was
+  // discarded among it), never begun again as a composition being dropped.
+  focus({ tag: "textarea", autocomplete: "address-line1" });
+  assert.equal(view.field, field);
+  assert.equal(view.mirror.discarding, "ended", "still waiting for the commit, not dropping a composition again");
+
+  // ITS TRAILING COMMIT, as beforeinput describes it, is stopped and not sent.
+  let prevented = 0;
+  field.dispatch("beforeinput", { inputType: "insertText", data: "\u3042", isComposing: false, cancelable: true,
+    preventDefault: () => prevented++ });
+  assert.equal(prevented, 1, "the commit is stopped");
+  assert.deepEqual(sent().filter((f) => f.kind === KIND.text), [], "nothing composed for another field is sent");
+
+  // WHAT THE PERSON TYPES NEXT IS THEIRS.
+  field.dispatch("beforeinput", { inputType: "insertText", data: "b", isComposing: false, cancelable: true,
+    preventDefault() {} });
+  assert.deepEqual(sent().filter((f) => f.kind === KIND.text).map((f) => f.value.text), ["b"]);
+});
+
+// A FIELD REPLACED SAYS NOTHING MORE (#1348): a late event of the old field (its input, its
+// beforeinput, a composition ending as it leaves the page) reaches neither the new field's
+// state nor the page.
+test("a replaced field's late events reach neither the new field's state nor the page", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "textarea" });
+  focus({ tag: "input", type: "password", autocomplete: "current-password" });
+  assert.notEqual(view.field, field, "replaced");
+  assert.equal(view.field.type, "password", "by the page's password field, not ended");
+  const mirror = view.mirror;
+
+  // THE NEW FIELD COMPOSING: the old field's composition ending as it leaves must not end it.
+  view.field.dispatch("compositionstart");
+
+  field.dispatch("compositionstart");
+  field.value = SENTINEL + "x";
+  field.dispatch("input", { isComposing: false, inputType: "insertText" });
+  field.dispatch("beforeinput", { inputType: "insertText", data: "y", isComposing: false, cancelable: true,
+    preventDefault() {} });
+  field.dispatch("compositionend");
+  field.dispatch("keydown", { key: "Enter", isComposing: false, preventDefault() {} });
+
+  assert.equal(view.mirror, mirror, "the new field's state is its own");
+  assert.equal(view.mirror.composing, true, "the new field's composition goes on");
+  assert.equal(view.mirror.discarding, "");
+  assert.deepEqual(sent().filter((f) => f.kind === KIND.text || f.kind === KIND.key), [], "nothing is sent");
+
+  // THE NEW FIELD'S OWN TYPING IS SENT, once its composition ends: the view sends in this state.
+  view.field.value = SENTINEL;
+  view.field.dispatch("compositionend");
+  view.field.dispatch("beforeinput", { inputType: "insertText", data: "z", isComposing: false, cancelable: true,
+    preventDefault() {} });
+  assert.deepEqual(sent().filter((f) => f.kind === KIND.text).map((f) => f.value.text), ["z"]);
+});
+
+// pointing is a view connected and holding input, showing a document, whose picture is drawn at
+// 400 by 800 client pixels; press, move and release are a mouse's events on its surface.
+function pointing() {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.meta = { ...META };
+  const box = () => ({ left: 0, top: 0, right: 400, bottom: 800, width: 400, height: 800 });
+  view.canvas.getBoundingClientRect = box;
+  view.stage.getBoundingClientRect = box;
+  const captured = [];
+  view.surface.setPointerCapture = (id) => captured.push(id);
+  const event = (id, x, y, buttons) => ({ pointerId: id, pointerType: "mouse", button: 0, buttons, clientX: x,
+    clientY: y, preventDefault() {} });
+  const press = (id, x, y) => view.surface.dispatch("pointerdown", event(id, x, y, 1));
+  const move = (id, x, y, buttons = 0) => view.surface.dispatch("pointermove", event(id, x, y, buttons));
+  const release = (id, x, y) => view.surface.dispatch("pointerup", event(id, x, y, 0));
+  const pointers = () => sent().filter((f) => f.kind === KIND.pointer).map((f) => f.value);
+  return { view, press, move, release, pointers, captured };
+}
+
+// THE CLICK COUNT IS THE VIEWER'S OWN (#1348): presses near in time and place count up, the count
+// sent on the press and carried by its release; one late or far counts from one.
+test("a press carries its click count, and its release the same", () => {
+  const { press, release, pointers, captured } = pointing();
+  const click = (x, y) => {
+    press(1, x, y);
+    release(1, x, y);
+  };
+  // ONE; FAR AWAY, one again; NEAR, two; LATE, one again; NEAR AND SOON, two then three. Neither
+  // the far press nor the late one follows a third, so no count wraps to one by itself.
+  click(100, 100);
+  tick(100);
+  click(300, 600);
+  tick(100);
+  click(302, 601);
+  tick(1000);
+  click(301, 600);
+  tick(100);
+  click(300, 600);
+  tick(100);
+  click(301, 601);
+  assert.deepEqual(pointers().map((p) => [p.type, p.clicks]),
+    [["down", 1], ["up", 1], ["down", 1], ["up", 1], ["down", 2], ["up", 2], ["down", 1], ["up", 1],
+      ["down", 2], ["up", 2], ["down", 3], ["up", 3]]);
+  assert.ok(captured.length > 0 && captured.every((id) => id === 1), `each press captured its own pointer: ${captured}`);
+});
+
+// A HOVER IS HELD BACK WHILE ANOTHER POINTER'S PRESS IS LIVE (#1348): the remote page has one
+// mouse, which that press's drag is making; once it is released, a hover goes again.
+test("a hover is held back while another pointer's press is live", () => {
+  const { view, press, move, release, pointers } = pointing();
+  move(2, 50, 50);
+  press(1, 100, 100);
+  move(2, 60, 60);
+  move(2, 70, 70);
+  release(1, 100, 100);
+  move(2, 80, 80);
+  assert.deepEqual(pointers().map((p) => [p.type, p.button]),
+    [["move", "none"], ["down", "left"], ["up", "left"], ["move", "none"]]);
+
+  // A PRESS DROPPED (input let go and held again) holds no hover back: the remote mouse is no
+  // longer its.
+  press(1, 100, 100);
+  view.onMessage(message(KIND.input, { held: false }));
+  view.onMessage(message(KIND.input, { held: true }));
+  const before = pointers().length;
+  move(2, 90, 90);
+  assert.deepEqual(pointers().slice(before).map((p) => [p.type, p.button]), [["move", "none"]]);
+});
+
+test("the edge's first frame says whether the session records the sites it loads, and only the first", () => {
+  const { view, events } = connected();
+  view.onMessage(message(KIND.session, { records_hosts: true }));
+  assert.deepEqual(events.filter((e) => e.type === "session"), [{ type: "session", records_hosts: true }]);
+  assert.equal(view.recordingNote.hidden, false, "the notice shows");
+
+  // ONE LATER IS NOT THE EDGE'S: it changes nothing, and is told nobody.
+  view.onMessage(message(KIND.input, { held: false }));
+  view.onMessage(message(KIND.session, { records_hosts: false }));
+  assert.equal(events.filter((e) => e.type === "session").length, 1);
+  assert.equal(view.recordingNote.hidden, false, "the notice still shows");
+
+  const other = connected();
+  other.view.onMessage(message(KIND.session, { records_hosts: "yes" }));
+  assert.deepEqual(other.events.filter((e) => e.type === "session"), [{ type: "session", records_hosts: false }]);
+  assert.equal(other.view.recordingNote.hidden, true, "a session that does not record shows no notice");
+});
+
+test("the edge's session kind is none the engine or a viewer speaks", () => {
+  const kinds = Object.values(KIND);
+  assert.equal(new Set(kinds).size, kinds.length, "every kind is one letter of its own");
+  assert.equal(KIND.session, "n");
+});

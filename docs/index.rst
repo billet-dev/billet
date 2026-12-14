@@ -37,6 +37,7 @@
    deploying/hybrid-owned-hardware
    deploying/postgres-and-active-passive
    deploying/efs-homes
+   deploying/aws-lambda-microvm
    deploying/browser-gateway
    deploying/reaching-hosts
    deploying/many-deployments
@@ -67,6 +68,7 @@
    operating/egress
    operating/credential-homes
    operating/workspaces-app
+   operating/comments-app
    operating/sealing
    operating/compatibility
    operating/upgrades

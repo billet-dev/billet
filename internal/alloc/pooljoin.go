@@ -24,6 +24,33 @@ var ErrPoolOrderNotPlaced = errors.New("alloc: this pool order's host is not yet
 // ErrPoolJoinHeld is a join from an order a person has to look at first (ADR-030).
 var ErrPoolJoinHeld = errors.New("alloc: this pool order's join is held for a person")
 
+// ErrPoolTokenRelease is a join under a pool order's token that a plane of another release
+// minted (#1591), or one a plane minted before tokens recorded their release, which only an
+// older release did. A PoolTokenReleaseError carries both releases.
+var ErrPoolTokenRelease = errors.New("alloc: this pool order's join token was minted under another release")
+
+// PoolTokenReleaseError says which release minted a pool order's token and which plane
+// refused it. Minted is empty for a token from before migration 149.
+type PoolTokenReleaseError struct {
+	Order, Minted, Plane string
+}
+
+func (e *PoolTokenReleaseError) Error() string {
+	minted := e.Minted
+	if minted == "" {
+		minted = "a release from before tokens recorded theirs"
+	}
+
+	return fmt.Sprintf("alloc: pool order %s's join token was minted under %s, and this control plane is %s",
+		e.Order, minted, e.Plane)
+}
+
+func (e *PoolTokenReleaseError) Unwrap() error { return ErrPoolTokenRelease }
+
+// errNoRelease refuses a pool token's mint or spend by an allocator not told its release.
+var errNoRelease = errors.New("alloc: this allocator was not given its release, so it mints and spends no " +
+	"pool order's join token")
+
 // PoolNodeName is the name a node that joins from a pool order takes. It is the one
 // place the name is derived: the boot that orders the host and the admission that
 // names its node both read it here, so a request naming anything else is refused.
@@ -42,6 +69,10 @@ func IsPoolNodeName(name string) bool { return strings.HasPrefix(name, poolNodeP
 func (a *Allocator) NewPoolJoinToken(ctx context.Context, order string, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		return "", errors.New("alloc: a join token needs a positive lifetime")
+	}
+
+	if a.release == "" {
+		return "", errNoRelease
 	}
 
 	token, err := newJoinTokenSecret()
@@ -65,7 +96,7 @@ func (a *Allocator) NewPoolJoinToken(ctx context.Context, order string, ttl time
 			return fmt.Errorf("%w: pool order %s is %s", ErrPoolOrderClosed, order, row.State)
 		}
 
-		return insertJoinTokenTx(ctx, q, token, "pool order "+order, order, 1, now, ttl)
+		return insertJoinTokenTx(ctx, q, token, "pool order "+order, order, a.release, 1, now, ttl)
 	})
 
 	return token, err
@@ -403,6 +434,12 @@ func (a *Allocator) AdmitPoolEnrollment(ctx context.Context, adm PoolAdmission) 
 			return nil
 		case existing.Fingerprint == adm.Fingerprint && existing.State == EnrollPending &&
 			existing.PoolOrder == adm.Order:
+			// A REQUEST RECORDED PENDING UNDER ANOTHER RELEASE IS NOT APPROVED UNDER THIS ONE
+			// (#1591): it spent its token then, so the spend's check is not made again here.
+			if err := a.requireTokenReleaseTx(ctx, tx, adm.Order, adm.Token); err != nil {
+				return err
+			}
+
 			if err := approvePendingPoolTx(ctx, q, name, adm, now); err != nil {
 				return err
 			}
@@ -442,7 +479,7 @@ func (a *Allocator) AdmitPoolEnrollment(ctx context.Context, adm PoolAdmission) 
 		return err
 	})
 	if err != nil {
-		return Enrollment{}, err
+		return Enrollment{}, a.heldForOtherRelease(ctx, err)
 	}
 
 	if conflict != "" {
@@ -490,14 +527,104 @@ func openPoolOrderTx(ctx context.Context, q state.WriteOps, id string) (ledgerdb
 	return row, nil
 }
 
-// spendPoolJoinTokenTx consumes one use of a live token of this order.
+// requireTokenReleaseTx refuses a pool order's token minted under a release other than
+// this allocator's, naming both (#1591): its host was booted held to the release that
+// minted it (#1558), so this plane changed release while the host prepared. A token that
+// names none was minted before tokens recorded one, by an older release, and is refused the
+// same way. Spent or not and live or not, since a host presents the token it booted with at
+// every ask: a request recorded pending under one release is approved under no other. No
+// such token, or another order's, is ErrBadJoinToken.
+func (a *Allocator) requireTokenReleaseTx(ctx context.Context, tx *sql.Tx, order, token string) error {
+	if a.release == "" {
+		return errNoRelease
+	}
+
+	row, err := state.WriteQueries(tx).ReadJoinTokenOrder(ctx, ledgerdb.ReadJoinTokenOrderParams{
+		TokenSha256: hashJoinToken(token), Now: ts(a.now().UTC()),
+	})
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows) || (err == nil && row.PoolOrder != order):
+		return ErrBadJoinToken
+	case err != nil:
+		return fmt.Errorf("alloc: read which release minted a join token: %w", err)
+	case row.MintedRelease != a.release:
+		return &PoolTokenReleaseError{Order: order, Minted: row.MintedRelease, Plane: a.release}
+	}
+
+	return nil
+}
+
+// holdForOtherRelease holds a pool order whose host presented a token of another release,
+// in a transaction of its own after the refusal rolled back the one that judged it, so the
+// pool stops counting the host as on its way and orders another, and a person reads why
+// (#1591). The order is read and held in one transaction; one already held, joined or no
+// longer placed is left as it is.
+func (a *Allocator) holdForOtherRelease(ctx context.Context, refusal *PoolTokenReleaseError) error {
+	minted := refusal.Minted
+	if minted == "" {
+		minted = "a release from before tokens recorded theirs"
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		row, err := q.ReadPoolOrder(ctx, refusal.Order)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("alloc: read pool order %s: %w", refusal.Order, err)
+		}
+
+		if _, err := q.HoldPoolOrderJoin(ctx, ledgerdb.HoldPoolOrderJoinParams{
+			OrderID: refusal.Order, UpdatedAt: ts(a.now().UTC()), Seen: row.UpdatedAt,
+			JoinHold: fmt.Sprintf("its host's join token was minted under %s, and this control plane is %s, so "+
+				"its billet is held to another release than the plane's; the host was refused and asks no more, so "+
+				"release it or replace it rather than lifting this hold", minted, refusal.Plane),
+		}); err != nil {
+			return fmt.Errorf("alloc: hold pool order %s: %w", refusal.Order, err)
+		}
+
+		return nil
+	})
+}
+
+// heldForOtherRelease is err, with the order held when err refuses a token of another
+// release. A HOLD THAT FAILED IS NOT THE REFUSAL: the host stops asking at a refusal, and
+// an order left unheld would be counted as on its way, so the hold's failure is answered
+// instead, which the host asks again after, and the next ask holds it.
+func (a *Allocator) heldForOtherRelease(ctx context.Context, err error) error {
+	refusal, ok := errors.AsType[*PoolTokenReleaseError](err)
+	if !ok {
+		return err
+	}
+
+	if herr := a.holdForOtherRelease(ctx, refusal); herr != nil {
+		return fmt.Errorf("alloc: pool order %s's host presented a token of another release, and its order "+
+			"could not be held: %w", refusal.Order, herr)
+	}
+
+	return err
+}
+
+// spendPoolJoinTokenTx consumes one use of a live token of this order, minted under this
+// allocator's release.
 func (a *Allocator) spendPoolJoinTokenTx(ctx context.Context, tx *sql.Tx, order, token string) error {
 	if token == "" {
 		return ErrBadJoinToken
 	}
 
-	res, err := state.WriteQueries(tx).SpendPoolJoinToken(ctx, ledgerdb.SpendPoolJoinTokenParams{
-		TokenSha256: hashJoinToken(token), PoolOrder: order, Now: ts(a.now().UTC()),
+	if err := a.requireTokenReleaseTx(ctx, tx, order, token); err != nil {
+		return err
+	}
+
+	q := state.WriteQueries(tx)
+	now := ts(a.now().UTC())
+
+	res, err := q.SpendPoolJoinToken(ctx, ledgerdb.SpendPoolJoinTokenParams{
+		TokenSha256: hashJoinToken(token), PoolOrder: order, MintedRelease: a.release, Now: now,
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: spend a join token: %w", err)

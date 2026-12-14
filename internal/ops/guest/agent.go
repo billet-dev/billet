@@ -234,6 +234,54 @@ type agentStartConfig struct {
 	// turn is where an owner's task asks its conversation's next turn (#1623), root's, its
 	// prompt, empty for none: this start's alone, never its request's, so no later start asks it.
 	turn string
+	// conversationFile is where an owner's new conversation is recorded (#1526), root's: every
+	// start after its request reads it, and goes on with that conversation in place of the
+	// request's, which is never rewritten (#1391).
+	conversationFile string
+}
+
+// defaultAgentConversation is where an owner's start records the new conversation it began
+// (#1526), root's.
+const defaultAgentConversation = "/run/billet/agent-conversation"
+
+// agentConversation is the record of an owner's new conversation (#1526).
+type agentConversation struct {
+	Conversation string `json:"conversation"`
+}
+
+var conversationMembers = map[string]bool{"conversation": true}
+
+// takeConversation puts the new conversation an owner's start recorded at c.conversationFile in c
+// in place of its request's (#1526): none recorded leaves c as its request says, and a record that
+// cannot be read, or names no conversation as the plane names one, starts nothing.
+func takeConversation(c *agentStartConfig, roots func(iofs.FileInfo) bool) error {
+	var r agentConversation
+
+	err := readRootRecord(c.conversationFile, roots, conversationMembers, &r)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the agent's new conversation: %w", err)
+	case !conversationRe.MatchString(r.Conversation):
+		return errors.New("the agent's new conversation is named as no conversation is")
+	}
+
+	*c = onConversation(*c, r.Conversation)
+
+	return nil
+}
+
+// onConversation is c on a new conversation its owner began (#1526): begun under its id, as the
+// request's own conversation is where it was begun here, so a start of one Claude Code keeps already
+// resumes it (startAndWatch's fallback); and none of a scheduled run's, whose prompt, task and mode
+// were its own conversation's, never this one's.
+func onConversation(c agentStartConfig, conversation string) agentStartConfig {
+	c.conversation, c.resume, c.beganHere = conversation, false, false
+	c.prompt, c.task, c.permissionMode, c.scheduled, c.continued = "", "", "", false, false
+
+	return c
 }
 
 // ownerTaskFile is where an owner's task leaves its prompt, root's, for the agent's command to
@@ -650,6 +698,10 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--attempt, --prompt-file, --lineage and --finished are absolute paths")
 	}
 
+	// ONE PLACE FOR AN OWNER'S NEW CONVERSATION (#1526), the one the checkout service records and the
+	// supervisor reads: never a flag of the start's alone.
+	c.conversationFile = defaultAgentConversation
+
 	// THIS BINARY, which reads a scheduled run's prompt for the agent's command (#1321).
 	exe, err := os.Executable()
 	if err != nil {
@@ -660,6 +712,11 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 
 	if *request != "" {
 		if err := readAgentRequest(*request, &c); err != nil {
+			return err
+		}
+
+		// AN OWNER'S NEW CONVERSATION OVER ITS REQUEST'S (#1526), for every start after it.
+		if err := takeConversation(&c, startRoots); err != nil {
 			return err
 		}
 	}
@@ -754,6 +811,15 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 
 		if ok {
 			c, ticket = owned, taken
+		}
+	}
+
+	// AN OWNER'S NEW CONVERSATION IS RECORDED AGAIN BY THE START THAT TAKES ITS TICKET UP (#1526), the
+	// accepted start having recorded it first: one that start could not record is still every later
+	// start's.
+	if ticket.Owner && ticket.Conversation != "" {
+		if err := writeRootRecord(c.conversationFile, agentConversation{Conversation: ticket.Conversation}); err != nil {
+			return fmt.Errorf("record the agent's new conversation: %w", err)
 		}
 	}
 
@@ -852,12 +918,13 @@ func startAdmitted(ctx context.Context, env cli.Env, c agentStartConfig, ticket 
 	// A SETTLE'S RESTART WAITS OUT THE AGENT ITS SETTLE ENDED (#1463), whose end its own bound may
 	// not have seen: a session still ending is no agent that runs, and a restart that gave up on it
 	// would leave it ended with nothing to start it again. Bounded, past the agent's command's own
-	// grace.
-	running, err := agentRunning(ctx, c, account, environment)
+	// grace, its first question within the bound (#1508).
+	ask := func(ctx context.Context) (bool, error) { return agentRunning(ctx, c, account, environment) }
+
+	var running bool
+
 	if ticket.Settle {
-		running, err = settleWaits(ctx, running, err, func(ctx context.Context) (bool, error) {
-			return agentRunning(ctx, c, account, environment)
-		})
+		running, err = settleWaits(ctx, ask)
 
 		// AN EXIT ITS OWNER CHOSE AS IT WAITED stands: its session gone, its end is recorded.
 		if err == nil && !running && ticket.Attempt != "" {
@@ -865,6 +932,8 @@ func startAdmitted(ctx context.Context, env cli.Env, c agentStartConfig, ticket 
 				return err
 			}
 		}
+	} else {
+		running, err = ask(ctx)
 	}
 
 	if err != nil || running {
@@ -1287,8 +1356,16 @@ func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) 
 	error,
 ) {
 	c, r, err := restartOfTicket(c, path, roots)
-	if err != nil || !r.Task {
+
+	switch {
+	case err != nil:
 		return c, r, err
+	case r.Conversation != "":
+		// AN OWNER'S NEW CONVERSATION (#1526) IS BEGUN by this start under the id its ticket names,
+		// never resumed: no earlier start began it.
+		return onConversation(c, r.Conversation), r, nil
+	case !r.Task:
+		return c, r, nil
 	}
 
 	c.turn, c.permissionMode, c.continued, c.prompt = ownerTaskFile, r.Mode, false, ""
@@ -1308,6 +1385,12 @@ func restartOfTicket(c agentStartConfig, path string, roots func(iofs.FileInfo) 
 	r, err := readRestart(path, roots)
 	if err != nil {
 		return c, r, fmt.Errorf("read the agent's restart: %w", err)
+	}
+
+	// AN OWNER'S NEW CONVERSATION (#1526) IS THE ONE THIS START IS ON, judged as such below, a
+	// request that names none among them.
+	if r.Conversation != "" {
+		c = onConversation(c, r.Conversation)
 	}
 
 	// AN OWNER'S START IS THE OWNER'S, its attempts a lineage of their own (#1462), under its request.
@@ -1514,33 +1597,48 @@ func ownerChose(ctx context.Context, state, attempt string) error {
 	return nil
 }
 
-// settleWaits asks running again, every agentWatchEvery, while it answers a session that runs,
-// for at most agentEndWait and within ctx, from what was first answered: a settle's restart waits
-// out the session its settle ended, past the agent's command's own grace.
-func settleWaits(ctx context.Context, running bool, err error, ask func(context.Context) (bool, error)) (bool,
-	error,
-) {
-	// ITS BOUND HOLDS EVERY QUESTION ASKED IN IT, never one begun just before it ends.
-	ctx, cancel := context.WithTimeout(ctx, agentEndWait)
+// settleWaits asks running, then again every agentWatchEvery while it answers a session that
+// runs, for at most agentEndWait and within ctx: a settle's restart waits out the session its
+// settle ended, past the agent's command's own grace. A session that runs at the bound runs; a
+// question the bound or ctx ended, or a wait ctx ended, could not tell (#1508).
+func settleWaits(ctx context.Context, ask func(context.Context) (bool, error)) (bool, error) {
+	// ITS BOUND HOLDS EVERY QUESTION ASKED IN IT, the first among them, never one begun just before
+	// it ends.
+	bounded, cancel := context.WithTimeout(ctx, agentEndWait)
 	defer cancel()
 
 	tick := time.NewTicker(agentWatchEvery)
 	defer tick.Stop()
 
-	for err == nil && running {
-		select {
-		case <-ctx.Done():
-			return running, nil
-		case <-tick.C:
-		}
+	for {
+		// A TICK THAT CAME WITH THE BOUND asks nothing more: a session that runs at the bound runs.
+		if bounded.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				return false, fmt.Errorf("could not tell whether the agent's session ended: %w", err)
+			}
 
-		running, err = ask(ctx)
-		if err != nil && ctx.Err() != nil {
 			return true, nil
 		}
-	}
 
-	return running, err
+		running, err := ask(bounded)
+
+		switch {
+		case err != nil && bounded.Err() != nil:
+			return false, fmt.Errorf("could not tell whether the agent's session ended within its wait: %w", err)
+		case err != nil || !running:
+			return running, err
+		}
+
+		select {
+		case <-bounded.Done():
+			if err := ctx.Err(); err != nil {
+				return false, fmt.Errorf("could not tell whether the agent's session ended: %w", err)
+			}
+
+			return true, nil
+		case <-tick.C:
+		}
+	}
 }
 
 // agentWatch is how long a started agent must stay up to be reported started, and how

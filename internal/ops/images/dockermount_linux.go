@@ -10,18 +10,27 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // reclaimRecordedMount takes down the mount at mnt that a pull recorded, once it is
 // proved to be one, and answers nil when nothing of a pull's is mounted there any
-// more. NOTHING ON THE WAY IS A LINK: the path is opened with RESOLVE_NO_SYMLINKS, the
+// more. NOTHING ON THE WAY IS A LINK: the path is opened following none (regularfile.OpenDirBeneathRoot), the
 // mount it reaches is judged by its id, and it is detached through that same
 // descriptor, so a path changed after the judgement detaches nothing else.
 func reclaimRecordedMount(mnt string) error {
-	fd, err := unix.Openat2(unix.AT_FDCWD, mnt, &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
-	})
+	// NO PATH IS NO MOUNT, as it was when the path was opened from the working directory: never the
+	// root, which a path cleaned beneath it would otherwise name. One that is not absolute is no
+	// pull's.
+	switch {
+	case mnt == "":
+		return nil
+	case !filepath.IsAbs(mnt):
+		return fmt.Errorf("a pull's mount is an absolute path, not %q", mnt)
+	}
+
+	fd, err := regularfile.OpenDirBeneathRoot(mnt)
 	if errors.Is(err, unix.ENOENT) {
 		return nil
 	}

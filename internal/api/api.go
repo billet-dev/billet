@@ -126,8 +126,9 @@ func baseRoutes() []Route {
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/trends", OperationID: "getJobTrends",
 			Summary: "How the jobs the caller may see that started in a window went over it, bucket by " +
-				"bucket: results, and wait and run at p50 and p90", Response: JobTrends{},
-			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+				"bucket: results, and wait and run at p50 and p90, and split by tier or workflow where asked",
+			Response:   JobTrends{},
+			Parameters: trendsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/energy", OperationID: "getJobEnergy",
 			Summary: "The energy of the jobs the caller may see that started in a window, each source apart: " +
 				"the whole window, bucket by bucket, and by tier, workflow, repository and host", Response: JobEnergy{},
@@ -222,6 +223,12 @@ func baseRoutes() []Route {
 			PathParameter: "id", Status: http.StatusAccepted, Request: ForkWorkspaceRequest{},
 			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/workspaces/{id}/terminal", OperationID: "getWorkspaceTerminal",
+			Summary: "Whether you may open a terminal in a running workspace now, as its owner or a collaborator, " +
+				"and where", Response: WorkspaceTerminal{}, PathParameter: "id",
+			Refusals: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+				http.StatusConflict, http.StatusTooManyRequests, http.StatusNotImplemented,
+				http.StatusServiceUnavailable}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/suspend", OperationID: "suspendWorkspace",
 			Summary: "Record a request to suspend one of the caller's workspaces; with end_holders, the processes " +
 				"holding its home are ended rather than the suspension refused for them",
@@ -331,10 +338,11 @@ func baseRoutes() []Route {
 			PathParameter: "id", Refusals: []int{http.StatusNotFound, http.StatusConflict,
 				http.StatusNotImplemented, http.StatusServiceUnavailable}},
 		{Method: http.MethodPost, Pattern: "/api/v1/schedules/{id}/run", OperationID: "runScheduleNow",
-			Summary:  "Fire one of the caller's schedules now; the run is recorded whatever its quotas say",
+			Summary: "Fire one of the caller's schedules now; the run is recorded whatever its quotas say, " +
+				"at most six a minute, a call past them refused and recorded nowhere",
 			Response: RunResponse{}, PathParameter: "id", Status: http.StatusAccepted,
-			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusNotImplemented,
-				http.StatusServiceUnavailable}},
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
+				http.StatusNotImplemented, http.StatusServiceUnavailable}},
 		{Method: http.MethodGet, Pattern: "/api/v1/schedules/{id}/runs", OperationID: "listScheduleRuns",
 			Summary: "One of the caller's schedules' runs, newest first", Response: RunList{}, PathParameter: "id",
 			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented, http.StatusServiceUnavailable}},
@@ -437,6 +445,15 @@ type API struct {
 	// terminalAsks bounds a person's preflights.
 	terminals    JobTerminals
 	terminalAsks perPerson
+	// wsTerminals decides workspaces' terminals' preflight, nil where none is offered, and
+	// wsTerminalAsks bounds a person's preflights.
+	wsTerminals    WorkspaceTerminals
+	wsTerminalAsks perPerson
+	wsTerminalsAll perPerson
+	// wsTerminalHourAsks bounds a person's preflights an hour, so no one person spends the deployment's.
+	wsTerminalHourAsks perPerson
+	// wsTerminalsHour bounds the deployment's preflights an hour, for GitHub's hourly allowance.
+	wsTerminalsHour perPerson
 	// alerts is the deployment's alert rules (#537), nil where it names none.
 	alerts *alertsReader
 	// fleet is the deployment's fleet and who sees it (#519 phase 5), nil where nobody does.
@@ -616,6 +633,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.suspendWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
 	handle("POST /api/v1/workspaces/{id}/recover", person(on(a.recoverWorkspace)))
+	handle("GET /api/v1/workspaces/{id}/terminal", person(on(a.workspaceTerminal)))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))

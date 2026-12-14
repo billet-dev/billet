@@ -287,15 +287,20 @@ func TestASurgeIsSizedOnlyForWorkMoreHostsCouldBuy(t *testing.T) {
 func TestATierAtAnotherSiteIsNoDemandOfThePools(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		site string
-		want int
+		site  string
+		sites []string
+		want  int
 	}{
-		"another site":    {"home", 0},
-		"the pool's site": {"aws-a", 2},
-		"no site at all":  {"", 2},
+		"another site":    {site: "home", want: 0},
+		"the pool's site": {site: "aws-a", want: 2},
+		"no site at all":  {want: 2},
+		// #1541: A TIER LISTING THE POOL'S SITE AMONG ITS SITES IS THE POOL'S DEMAND once it
+		// is short, and one listing only others is not.
+		"listing the pool's site second": {sites: []string{"home", "aws-a"}, want: 2},
+		"listing only other sites":       {sites: []string{"home", "lab"}, want: 0},
 	} {
 		tier := shapedTier("t")
-		tier.Site = c.site
+		tier.Site, tier.Sites = c.site, c.sites
 		r := newRig(t, Policy{Max: 20, Choices: []Choice{sizedChoice()}}, tier)
 		r.pool.cfg.Site = "aws-a"
 		r.reportShort("t", jobs(8))

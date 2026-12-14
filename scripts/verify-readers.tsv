@@ -51,6 +51,7 @@ app/bundled.json	scripts/mknotices
 app/package.json	internal/edge
 app/src/api/	internal/edge
 app/src/ui/terminal.web.tsx	internal/edge
+app/src/workspaces/sharenotice.json	internal/workspace
 billet.example.yaml	internal/config
 deploy/	internal/ops/host
 deploy/billet.yaml	internal/config
@@ -92,6 +93,8 @@ internal/imagesource/testdata/signed-manifest.json	scripts/verifyguestset
 internal/imagesource/testdata/signed-manifest.sigstore.json	scripts/verifyguestset
 internal/imagesource/trustedroot/LICENSE	scripts/mknotices
 internal/imagesource/trustedroot/trusted_root.json	scripts/mknotices
+internal/provider/docker/devseccomp/LICENSE	scripts/mknotices
+internal/provider/docker/devseccomp/default.json	scripts/mknotices
 internal/nodeapi/testdata/wire/	internal/nodeplane
 internal/notices/THIRD_PARTY_NOTICES	scripts/mknotices
 internal/provider/firecracker/	internal/app
@@ -159,3 +162,4 @@ deploy/billet-gateway.service	internal/config
 deploy/billet-gateway.socket	internal/config
 deploy/gateway.yaml	internal/config
 scripts/unit-sandboxes.sh	internal/ops/host
+sdk/live-view/viewer/view.js	internal/guestbrowser

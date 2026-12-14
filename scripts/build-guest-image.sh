@@ -2133,8 +2133,10 @@ start_agent() {
 	local request=${BILLET_AGENT_REQUEST:-/run/billet/agent-start.json} home=false resume=false resume_read resume_value
 	# NO REQUEST BUT THIS START'S: one a golden or an earlier start left would otherwise be
 	# read by a restart of the unit whatever this start decides, and one that cannot be
-	# removed starts no agent.
-	if ! rm -f "$request" "$request.tmp" "$request.prompt"; then
+	# removed starts no agent; nor an owner's new conversation an earlier start left (#1526),
+	# which every start reads over the request.
+	if ! rm -f "$request" "$request.tmp" "$request.prompt" \
+		"${BILLET_AGENT_CONVERSATION_FILE:-/run/billet/agent-conversation}"; then
 		log "an earlier coding agent's request could not be removed, so no coding agent starts"
 		return 0
 	fi
@@ -2905,6 +2907,9 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 	agent_owner_start=${BILLET_AGENT_OWNER_START_FILE:-/run/billet/agent-owner-start}
 	# AND A SCHEDULED RUN'S FINISH ITS GUEST LATCHED (#1464): a snapshot's is another run's.
 	agent_finished=${BILLET_AGENT_FINISHED_FILE:-/run/billet/agent-finished}
+	# AND AN OWNER'S NEW CONVERSATION (#1526): a snapshot's is its source's, never this workspace's,
+	# whose request names its own.
+	agent_conversation=${BILLET_AGENT_CONVERSATION_FILE:-/run/billet/agent-conversation}
 	# EACH RECORD BY ITS OWN rm, AND ONLY A RECORD'S NAME (state.json, state.<32 hex>.json or
 	# exit.<32 hex>.json, as the agent's start judges one): no argument list a full directory
 	# could overflow, and no file of the account's that is not a record. Each rm's own status
@@ -2924,7 +2929,7 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 	}
 	if [ -x "${GUEST_BILLET:-/usr/libexec/billet/billet}" ]; then
 		if ! rm -f -- "$agent_attempt" || ! rm -f -- "$agent_supervision" "$agent_restart" "$agent_lineage" \
-			"$agent_owner_start" "$agent_finished" || ! clear_agent_records; then
+			"$agent_owner_start" "$agent_finished" "$agent_conversation" || ! clear_agent_records; then
 			log "an earlier attempt or record of the coding agent's state could not be removed, so its state service and its supervisor do not start"
 		else
 			if systemctl start --no-block billet-guest-agent-state.service 2>/dev/null; then

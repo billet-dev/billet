@@ -134,10 +134,14 @@ SELECT token_id, ended_at
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: DeleteEdgeTokensBefore :execrows
--- Forgets grants that expired, or ended, before @before.
+-- Forgets grants that expired, or ended, before @before: never one a schedule not deleted names as
+-- its maker or its last changer, which revoking its person must still reach (#1421).
 DELETE FROM edge_tokens
- WHERE expires_at < CAST(@before AS TEXT)
-    OR (ended_at <> '' AND ended_at < CAST(@before AS TEXT));
+ WHERE (expires_at < CAST(@before AS TEXT) OR (ended_at <> '' AND ended_at < CAST(@before AS TEXT)))
+   AND NOT EXISTS (SELECT 1 FROM workspace_schedules
+                    WHERE deleted_at = ''
+                      AND (made_by_credential = 'token:' || edge_tokens.token_id
+                           OR changed_by_credential = 'token:' || edge_tokens.token_id));
 
 -- name: DeleteRetiredEdgeTokensOfNoGrant :execrows
 -- Forgets the retired refresh tokens of grants already forgotten.
@@ -153,3 +157,20 @@ SELECT token_id
    AND substr(token_id, 1, length(CAST(@prefix AS TEXT))) = CAST(@prefix AS TEXT)
  ORDER BY token_id
  LIMIT 2;
+
+-- name: ListEdgeTokenIDsOfSubject :many
+-- Every grant of one person by their login the ledger still keeps, ended or not: what revoking
+-- their tokens pauses the schedules of (#1421).
+SELECT token_id FROM edge_tokens WHERE subject = @subject;
+
+-- name: ListEdgeTokenIDsOfSubjectID :many
+-- Every grant of one person by GitHub's id made at or before @made_by the ledger still keeps, ended
+-- or not, as EndEdgeTokensOfSubjectID ends them (#1421).
+SELECT token_id FROM edge_tokens WHERE subject_id = @subject_id AND created_at <= CAST(@made_by AS TEXT);
+
+-- name: EdgeCredentialTokenStands :one
+-- Whether a grant by its id stands at @now and was made after @made_after: what a schedule's write
+-- by it asks in its own transaction (#1421).
+SELECT CAST(COUNT(*) AS BIGINT) FROM edge_tokens
+ WHERE token_id = @token_id AND ended_at = '' AND expires_at > CAST(@now AS TEXT)
+   AND created_at > CAST(@made_after AS TEXT);

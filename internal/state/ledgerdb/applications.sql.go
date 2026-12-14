@@ -102,6 +102,21 @@ func (q *Queries) ApplicationKeyEventsSince(ctx context.Context, arg Application
 	return items, nil
 }
 
+const countApplicationsOwnedAs = `-- name: CountApplicationsOwnedAs :one
+SELECT CAST(COUNT(*) AS BIGINT) AS applications
+  FROM applications
+ WHERE owner_type = $1
+`
+
+// How many applications, standing or removed, an owner of a type owns: a ledger holding a Local
+// one is a developer's own `billet dev browsers`' (#1031), which no other control plane opens.
+func (q *Queries) CountApplicationsOwnedAs(ctx context.Context, ownerType string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countApplicationsOwnedAs, ownerType)
+	var applications int64
+	err := row.Scan(&applications)
+	return applications, err
+}
+
 const countStandingApplicationKeys = `-- name: CountStandingApplicationKeys :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM application_keys
  WHERE application_id = $1 AND revoked_at = ''

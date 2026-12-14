@@ -185,6 +185,7 @@ func amd64Billet() []byte {
 }
 
 type buildRig struct {
+	creator *countingCreator
 	*rig
 	images *fakeImages
 	puts   map[string][]byte
@@ -207,9 +208,11 @@ func newBuildRig(t *testing.T) *buildRig {
 
 	var mu sync.Mutex
 
+	br.creator = &countingCreator{inner: br.images}
+
 	r.p.cfg.Build = &BuildConfig{
 		Deployment: "deployment-1", BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
-		BuildRole: "arn:aws:iam::111122223333:role/billet-build", Bucket: "artifacts",
+		BuildRole: "arn:aws:iam::111122223333:role/billet-build", Bucket: "artifacts", Creator: br.creator,
 		Put: func(_ context.Context, key string, body []byte) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -1429,5 +1432,54 @@ func TestABuildsImageAndArtifactAreWhatItsGrantNames(t *testing.T) {
 
 	if len(in.Tags) != 1 || in.Tags[OwnerTagKey] != "deployment-1" {
 		t.Errorf("the image is created with tags %v, want the owner tag alone", in.Tags)
+	}
+}
+
+// countingCreator is the builder role's creator: it counts the creates asked of it, and answers
+// as the fake Lambda does.
+type countingCreator struct {
+	inner   ImageCreator
+	mu      sync.Mutex
+	creates int
+}
+
+func (c *countingCreator) CreateImage(ctx context.Context, in awsmicrovm.ImageInput) (awsmicrovm.ImageVersion, error) {
+	c.mu.Lock()
+	c.creates++
+	c.mu.Unlock()
+
+	return c.inner.CreateImage(ctx, in)
+}
+
+// AN IMAGE IS CREATED AS THE BUILDER ROLE, NEVER AS THE NODE: the create goes through the build's
+// creator, the node's own Lambda client being denied the egress an image's build needs.
+func TestAnImageIsCreatedAsTheBuilderRole(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	br.creator.mu.Lock()
+	creates := br.creator.creates
+	br.creator.mu.Unlock()
+
+	if creates != 1 {
+		t.Errorf("the builder role was asked %d creates, want the build's one", creates)
+	}
+}
+
+// A NODE THAT BUILDS GOLDENS WITH NO BUILDER ROLE IS REFUSED AT ITS START.
+func TestANodeBuildingWithNoBuilderRoleIsRefused(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	cfg := r.p.cfg
+	cfg.Build = &BuildConfig{Deployment: "deployment-1"}
+
+	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "builder role") {
+		t.Errorf("New: %v, want a node building with no builder role refused", err)
 	}
 }

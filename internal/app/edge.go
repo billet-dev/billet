@@ -105,7 +105,7 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 	}
 
 	served, err := serveEdge(ctx, cp.cfg, cp.allocator, plane, cp.steering, os.Getenv, slog.Default(),
-		c.loops.Background, observer, edgeTerminals{targets: cp.targets, book: book})
+		c.loops.Background, observer, edgeTerminals{targets: cp.targets, book: book}, cp.dev)
 	if err != nil {
 		slog.Error("the edge is not served: sign-in and the API are unavailable until it is fixed and the "+
 			"control plane restarted", "error", err)
@@ -128,7 +128,7 @@ type edgeTerminals struct {
 // and its loops through background until their context ends.
 func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	steering Steering, getenv func(string) string, log *slog.Logger, background func(string, func(context.Context)),
-	observer edge.PreviewObserver, terminals edgeTerminals,
+	observer edge.PreviewObserver, terminals edgeTerminals, applicationsOnly bool,
 ) (*ServingEdge, error) {
 	e := cfg.Server.Edge
 	bound := steering.EdgeListener
@@ -149,6 +149,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		return nil, err
 	}
 
+	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031): no person signs in to it.
+	opts.ApplicationsOnly = applicationsOnly
+
 	// EACH ISSUER'S GRANT RESOLVED TO GITHUB'S IDS (#519), now and every few minutes, read by the
 	// edge without waiting on GitHub.
 	grants := newIssuerGrants(terminals.targets, log)
@@ -162,7 +165,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
 	// the node wire is served, and previews where they are configured.
 	var bindings *edgePreviews
-	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx}
+	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
+		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
+	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
+	workspaces.terminal = attach
 
 	if plane != nil {
 		bindings = newEdgePreviews(a, plane, cfg.Server.Workspaces, log)
@@ -186,6 +192,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// ATTACH IS SERVED WHETHER OR NOT A NODE WIRE IS: one that is not answers not offered,
 	// once the person is known to own the workspace.
 	opts.Attach = attach
+	// AND WHAT IT KEEPS OF A PERSON GOES WITH THEIR SESSION (#2099).
+	opts.PeopleSignedOut = attach.owners.forget
 
 	// AND A JOB'S, ON THE API'S DECISION, which answers not offered without a node wire once the
 	// person is known to be the one its run's triggering user.
@@ -345,6 +353,7 @@ func edgeBrowserOptions(opts *edge.Options, cfg *config.Config, a *alloc.Allocat
 	opts.Browsers = cdp
 	opts.Views = cdp
 	opts.ViewBandwidth = int64(cfg.Server.Browsers.EffectiveViewBandwidth())
+	opts.EdgeViewBandwidth = int64(cfg.Server.Browsers.EffectiveEdgeViewBandwidth())
 
 	return cdp
 }
@@ -438,6 +447,9 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	if opt, ok := jobLogsOption(cfg, a, plane); ok {
 		apiOpts = append(apiOpts, opt)
 	}
+
+	// WORKSPACES' TERMINALS' PREFLIGHT, the edge's attach's decision once serveEdge has built it.
+	apiOpts = append(apiOpts, api.WithWorkspaceTerminals(workspaces))
 
 	// JOBS' TERMINALS WHERE A TIER OFFERS ONE (#533), decided by the SSH gateway's authority.
 	if terminals != nil {

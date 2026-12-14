@@ -2,6 +2,7 @@ package schedulectl
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"sync"
@@ -112,6 +113,21 @@ func (pulls) Find(context.Context, string, int64, string) PullRequest {
 
 func (pulls) Open(context.Context, OpenAsk) Opened { return Opened{} }
 
+func (pulls) StartOf(context.Context, string, int64, string) Start {
+	return Start{Told: true, Commit: fakeStart}
+}
+
+func (pulls) Compare(context.Context, string, int64, string, string) Compared { return ownCommits }
+
+// fakeStart is the commit the fakes' runs start from.
+const fakeStart = "1111111111111111111111111111111111111111"
+
+// ownCommits is GitHub's comparison of a run's own branch: ahead of its start by one commit its
+// guest made under its owner's noreply identity.
+var ownCommits = Compared{Told: true, Status: "ahead", Listed: true,
+	Commits: []CommitBy{{AuthorEmail: "583231+octocat@users.noreply.github.com",
+		CommitterEmail: "583231+octocat@users.noreply.github.com"}}}
+
 // fakeHead is the commit the fakes' branch points at.
 const fakeHead = "0123456789abcdef0123456789abcdef01234567"
 
@@ -135,6 +151,8 @@ func (c *clock) now() time.Time  { return *c.at.Load() }
 // harness is a ledger with one host and a published golden of acme/test, the owner proved
 // signed in from a workspace, a schedule of theirs every day at 09:00 UTC, and a controller.
 type harness struct {
+	// db is the ledger a holds, for a test that stages a row as no caller writes one.
+	db     *state.DB
 	a      *alloc.Allocator
 	epoch  int64
 	clock  *clock
@@ -201,7 +219,7 @@ func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, seale
 		t.Fatalf("NewRequests: %v", err)
 	}
 
-	h := &harness{a: a, epoch: epoch, clock: clk, access: acc, agents: &agents{}, req: req}
+	h := &harness{a: a, db: db, epoch: epoch, clock: clk, access: acc, agents: &agents{}, req: req}
 	h.publish(t)
 	h.signIn(t)
 
@@ -642,8 +660,8 @@ func TestALaterEmptyReadNeverClearsAnAgentSeenWorking(t *testing.T) {
 }
 
 // A RUN NOT PROVED RUNNING BY ITS START BOUND FAILS, AND ITS WORKSPACE IS NEVER REMOVED WITHOUT
-// ITS GUARD: one whose start was never proved may have run its agent, so its guarded removal
-// is asked once it runs, and nothing is asked before.
+// ITS GUARD: one whose launch was sent and whose start was never proved may have run its agent,
+// so its guarded removal is asked once it runs, and nothing is asked before.
 func TestAStartTimeoutNeverRemovesWithoutTheGuard(t *testing.T) {
 	t.Parallel()
 
@@ -655,6 +673,16 @@ func TestAStartTimeoutNeverRemovesWithoutTheGuard(t *testing.T) {
 	h.pass(t)
 
 	run := h.only(t)
+
+	// SENT, ITS OUTCOME UNKNOWN.
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.a.MarkComputeLaunching(ctx, cmp.ID, cmp.Epoch, holder); err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
 
 	h.clock.set(run.StartBy.Add(time.Second))
 	h.pass(t)
@@ -1579,6 +1607,12 @@ func (otherPulls) Find(context.Context, string, int64, string) PullRequest {
 
 func (otherPulls) Open(context.Context, OpenAsk) Opened { return Opened{} }
 
+func (otherPulls) StartOf(context.Context, string, int64, string) Start {
+	return Start{Told: true, Commit: fakeStart}
+}
+
+func (otherPulls) Compare(context.Context, string, int64, string, string) Compared { return ownCommits }
+
 // A HARNESS'S PULL REQUEST READER REPLACES THE DEPLOYMENT'S: a controller built with
 // WithPullRequests records the pull request that reader names, never its Deps' own.
 func TestAHarnessesPullRequestReaderReplacesTheDeployments(t *testing.T) {
@@ -1776,5 +1810,897 @@ func TestAnAttemptsOwnFinishedOutranksALatch(t *testing.T) {
 	if run := h.only(t); run.Outcome != schedule.OutcomeFinished || run.AgentEvent != "Stop" || !run.AgentAt.Equal(own) {
 		t.Errorf("a run whose attempt recorded it finished is %s, its agent %q at %v, want finished, Stop at %v",
 			run.Outcome, run.AgentEvent, run.AgentAt, own)
+	}
+}
+
+// A SCHEDULE WHOSE FIRING FAILS EVERY PASS STARVES NO OTHER (#1424): the pass reads past it, a page at
+// a time, and fires the schedule after it in the same pass. Staged with a schedule whose slot already
+// holds a run, which the ledger's index refuses every time, read one schedule at a time.
+func TestAScheduleWhoseFiringFailsIsReadPast(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+
+	stuck, err := h.a.CreateSchedule(ctx, alloc.ScheduleRequest{
+		Owner: "octocat", Organisation: "acme", OwnerID: ownerID, OrganisationID: orgID, Repository: repository,
+		RepositoryID: repoID, Name: "early", Prompt: "Fix the flaky test.", Agent: schedule.AgentClaudeCode,
+		PermissionMode: schedule.PermissionAcceptEdits, TimeLimit: time.Hour, End: schedule.EndDestroy,
+		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 8*60 + 30},
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
+	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	slotOf := func(id string) (slot string) {
+		t.Helper()
+
+		if err := h.db.Tx(ctx, func(tx *sql.Tx) error {
+			return tx.QueryRowContext(ctx, `SELECT next_slot FROM workspace_schedules WHERE id = $1`, id).Scan(&slot)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		return slot
+	}
+
+	// ITS 08:30 SLOT FIRED ONCE, then put back as its next: every firing of it now fails.
+	first := slotOf(stuck.ID)
+
+	h.clock.set(time.Date(2026, 12, 3, 8, 30, 30, 0, time.UTC))
+
+	if _, fired, err := h.a.FireSlot(ctx, stuck.ID, h.c.firing()); err != nil || !fired {
+		t.Fatalf("FireSlot: %t, %v", fired, err)
+	}
+
+	if err := h.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workspace_schedules SET next_slot = $1 WHERE id = $2`, first, stuck.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h.clock.set(time.Date(2026, 12, 3, 9, 1, 0, 0, time.UTC))
+
+	if _, _, err := h.a.FireSlot(ctx, stuck.ID, h.c.firing()); err == nil {
+		t.Fatal("the stuck schedule's firing did not fail; the test stages nothing")
+	}
+
+	h.c.dueAtOnce = 1
+
+	if _, err := h.c.fireDue(ctx); err != nil {
+		t.Fatalf("fireDue: %v", err)
+	}
+
+	runs, err := h.a.ScheduleRuns(ctx, h.s.ID, 10)
+	if err != nil || len(runs) != 1 || !runs[0].Slot.Equal(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)) {
+		t.Fatalf("the schedule after the stuck one has runs %+v (%v), want its 09:00 slot fired in the same pass",
+			runs, err)
+	}
+}
+
+// fenced is the controller's requests, each recording the compute it was fenced on, and, where the
+// test says the workspace moved between the controller's read and its request, asking the real
+// request fenced on a compute it does not run on, as one it moved away from is.
+type fenced struct {
+	*workspacectl.Requests
+
+	removalMoved, suspendMoved bool
+	on                         []string
+}
+
+func (f *fenced) RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error {
+	f.on = append(f.on, compute)
+	if f.removalMoved {
+		compute = "moved-from-" + compute
+	}
+
+	return f.Requests.RemoveOn(ctx, id, compute, by, guarded)
+}
+
+func (f *fenced) SuspendOn(ctx context.Context, id, compute, by string) error {
+	f.on = append(f.on, compute)
+	if f.suspendMoved {
+		compute = "moved-from-" + compute
+	}
+
+	return f.Requests.SuspendOn(ctx, id, compute, by)
+}
+
+// A RUN'S REMOVAL AND SUSPEND ARE FENCED ON ITS COMPUTE (#1426): each is asked on the compute the run
+// was created on, and one refused because its owner resumed the workspace onto another since it was
+// read is its owner's act: the removal unread, the suspend done, neither asked again.
+func TestARunsRemovalAndSuspendAreFencedOnItsCompute(t *testing.T) {
+	t.Parallel()
+
+	for _, suspend := range []bool{false, true} {
+		t.Run(map[bool]string{false: "removal", true: "suspend"}[suspend], func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, schedule.EndDestroy, 0)
+			ctx := t.Context()
+			slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+			f := &fenced{Requests: h.req, removalMoved: !suspend, suspendMoved: suspend}
+
+			c, err := New(Deps{Alloc: h.a, Proofs: h.req, Removals: f, Agents: h.agents, Branches: branches{},
+				PullRequests: pulls{}, Publishes: publishes{}, Homes: true, Settings: config.ScheduleSettings{Timezone: "UTC",
+					MaxPerOwner: 10, ConcurrentRuns: 2, RunsPerDay: 24, Grace: 15 * time.Minute}},
+				WithClock(h.clock.now))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			h.c = c
+
+			ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)},
+				62*time.Minute)
+			h.pass(t)
+
+			run := h.only(t)
+
+			if suspend {
+				// ITS REMOVAL TAKEN AND REFUSED FOR UNSAVED WORK, so its suspend is due.
+				asked, err := h.a.Workspace(ctx, ws.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if err := h.a.RefuseRemoval(ctx, ws.ID, asked.Epoch, workspace.RemovalUnsaved); err != nil {
+					t.Fatalf("RefuseRemoval: %v", err)
+				}
+
+				h.clock.set(slot.Add(63 * time.Minute))
+				h.pass(t)
+				h.clock.set(slot.Add(64 * time.Minute))
+				h.pass(t)
+
+				run = h.only(t)
+				if run.Suspension != schedule.SuspensionDone {
+					t.Errorf("a suspend refused for a workspace its owner resumed elsewhere left the run %+v, want its "+
+						"suspend done", run)
+				}
+			} else if run.Removal != schedule.RemovalUnread {
+				t.Errorf("a removal refused for a workspace its owner resumed elsewhere left the run %+v, want it "+
+					"unread", run)
+			}
+
+			if len(f.on) == 0 {
+				t.Fatal("the controller asked nothing fenced")
+			}
+
+			// NEITHER ASKED AGAIN, its refusal recorded.
+			asked := len(f.on)
+			h.clock.set(slot.Add(70 * time.Minute))
+			h.pass(t)
+			h.pass(t)
+
+			if len(f.on) != asked {
+				t.Errorf("the refused request was asked again: %v", f.on)
+			}
+
+			for _, compute := range f.on {
+				if compute != run.ComputeID || compute == "" {
+					t.Errorf("a request was fenced on %q, want the run's compute %q", compute, run.ComputeID)
+				}
+			}
+
+			after, err := h.a.Workspace(ctx, ws.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if suspend && after.Request == workspace.RequestSuspend || !suspend && after.Request != workspace.RequestNone {
+				t.Errorf("the workspace asks %q by %q, want nothing the refused request asked", after.Request,
+					after.RequestedBy)
+			}
+		})
+	}
+}
+
+// A TIMED-OUT RUN WHOSE LAUNCH WAS NEVER SENT RELEASES ITS WORKSPACE (#1431): its compute, placed and
+// never sent to a host, is refused in the write that ends the run, so its charge is released and
+// its workspace destroyed as a restore that never started, and the run's removal is recorded once
+// it is gone, never left unread.
+func TestATimedOutRunWhoseLaunchWasNeverSentReleasesItsWorkspace(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	placed, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil || placed.Phase != workspace.PhasePlaced {
+		t.Fatalf("the run's compute is %s (%v), want placed", placed.Phase, err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	if run = h.only(t); run.State != schedule.RunEnded || run.Reason != schedule.ReasonStartTimeout {
+		t.Fatalf("past its start bound the run is %+v, want ended start_timeout", run)
+	}
+
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil || cmp.Phase != workspace.PhaseRefused || cmp.Phase.Charged() || cmp.Detail != alloc.UnsentRunDetail {
+		t.Fatalf("the never-sent compute is %s %q (%v), want refused and uncharged as never sent", cmp.Phase,
+			cmp.Detail, err)
+	}
+
+	// A DISPATCH THAT READ IT BEFORE IS FENCED OUT, and its task is gone.
+	if _, err := h.a.MarkComputeLaunching(ctx, placed.ID, placed.Epoch, holder); !errors.Is(err, alloc.ErrFenced) {
+		t.Errorf("a dispatch of the compute as it was read before answered %v, want fenced", err)
+	}
+
+	if _, _, found, err := h.a.WorkspaceTask(ctx, run.WorkspaceID); err != nil || found {
+		t.Errorf("the ended run's workspace has its task %t (%v), want none", found, err)
+	}
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil || ws.State != workspace.StateDestroying || ws.Request == workspace.RequestDestroy {
+		t.Fatalf("the run's workspace is %s asking %q (%v), want destroying by billet, nothing asked", ws.State,
+			ws.Request, err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != "" {
+		t.Fatalf("while billet destroys its workspace the run's removal is %q, want none yet", run.Removal)
+	}
+
+	if err := h.a.FinishDestroy(ctx, ws.ID, ws.Epoch, workspace.DestroyDiscarded); err != nil {
+		t.Fatalf("FinishDestroy: %v", err)
+	}
+
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalRemoved {
+		t.Errorf("once its workspace is destroyed the run's removal is %q, want removed", run.Removal)
+	}
+}
+
+// A START ITS HOST DID NOT ATTEMPT AFTER ITS RUN ENDED IS RELEASED TOO (#1431): the run timed out while
+// its compute was launching, which is left as it is, and the host's not-attempted answer, which would
+// put it back to placed, releases it in the same write as one never sent.
+func TestAnUnattemptedStartAfterItsRunEndedIsReleased(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launching, err := h.a.MarkComputeLaunching(ctx, cmp.ID, cmp.Epoch, holder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	if cmp, err = h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhaseLaunching {
+		t.Fatalf("a launching compute is %s (%v) after its run ended, want left launching", cmp.Phase, err)
+	}
+
+	if err := h.a.MarkComputeUnattempted(ctx, cmp.ID, launching); err != nil {
+		t.Fatalf("MarkComputeUnattempted: %v", err)
+	}
+
+	if cmp, err = h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhaseRefused ||
+		cmp.Phase.Charged() {
+		t.Fatalf("a compute its host did not attempt after its run ended is %s (%v), want refused and uncharged",
+			cmp.Phase, err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Minute))
+	h.pass(t)
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil || ws.State != workspace.StateDestroying {
+		t.Fatalf("the run's workspace is %s (%v), want destroying", ws.State, err)
+	}
+
+	if err := h.a.FinishDestroy(ctx, ws.ID, ws.Epoch, workspace.DestroyDiscarded); err != nil {
+		t.Fatalf("FinishDestroy: %v", err)
+	}
+
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalRemoved {
+		t.Errorf("once its workspace is destroyed the run's removal is %q, want removed", run.Removal)
+	}
+}
+
+// AN OWNER'S GUARDED REMOVAL IS ANSWERED BY ITS OWN PATH FIRST (#1431): a compute its host did not
+// attempt after its run ended, under that removal, is left to it, and released once the removal is
+// refused, never sent again with no run to bound it.
+func TestAnUnsentComputeUnderAGuardedRemovalIsReleasedOnceItIsRefused(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launching, err := h.a.MarkComputeLaunching(ctx, cmp.ID, cmp.Epoch, holder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	if err := h.a.RequestRemovalOn(ctx, run.WorkspaceID, cmp.ID, "octocat", true); err != nil {
+		t.Fatalf("RequestRemovalOn: %v", err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	if run = h.only(t); run.State != schedule.RunEnded || run.Reason != schedule.ReasonStartTimeout {
+		t.Fatalf("past its start bound the run is %+v, want ended start_timeout", run)
+	}
+
+	if err := h.a.MarkComputeUnattempted(ctx, cmp.ID, launching); err != nil {
+		t.Fatalf("MarkComputeUnattempted: %v", err)
+	}
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil || ws.State != workspace.StateCreating || !ws.GuardedRemoval() {
+		t.Fatalf("the workspace is %s guarded %t (%v), want creating under its owner's guarded removal", ws.State,
+			ws.GuardedRemoval(), err)
+	}
+
+	if cmp, err = h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhasePlaced {
+		t.Fatalf("a compute under its owner's guarded removal is %s (%v), want left placed", cmp.Phase, err)
+	}
+
+	// REFUSED AS THE WORKSPACE CONTROLLER REFUSES ONE ON A WORKSPACE NOT RUNNING.
+	if err := h.a.RefuseRemoval(ctx, ws.ID, ws.Epoch, workspace.RemovalNotRunning); err != nil {
+		t.Fatalf("RefuseRemoval: %v", err)
+	}
+
+	if cmp, err = h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhaseRefused {
+		t.Errorf("once its owner's removal is refused the compute is %s (%v), want refused", cmp.Phase, err)
+	}
+
+	if ws, err = h.a.Workspace(ctx, run.WorkspaceID); err != nil || ws.State != workspace.StateDestroying {
+		t.Errorf("once its owner's removal is refused the workspace is %s (%v), want destroying", ws.State, err)
+	}
+}
+
+// A BILLET DESTROY WHOSE STORAGE NEVER SETTLES LEAVES THE RUN'S REMOVAL UNREAD AFTER AN HOUR (#1431): its
+// discard may wait on a host for good, and the run's record never waits with it.
+func TestABilletDestroyThatNeverSettlesIsUnreadAfterAnHour(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	h.clock.set(run.StartBy.Add(30 * time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != "" {
+		t.Fatalf("within its hour the run's removal is %q, want none yet", run.Removal)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Hour + 2*time.Second))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalUnread {
+		t.Errorf("past its hour the run's removal is %q, want unread", run.Removal)
+	}
+}
+
+// A RUN THAT KEEPS ITS WORKSPACE RELEASES ONE NEVER SENT AT ITS END (#1431): no removal of the run's ever
+// comes under keep, so the write that ends the run is what releases its compute.
+func TestAKeepingRunReleasesItsNeverSentWorkspaceAtItsEnd(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	if run = h.only(t); run.State != schedule.RunEnded || run.Reason != schedule.ReasonStartTimeout {
+		t.Fatalf("past its start bound the run is %+v, want ended start_timeout", run)
+	}
+
+	if cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhaseRefused {
+		t.Errorf("a keeping run's never-sent compute is %s (%v) at its end, want refused", cmp.Phase, err)
+	}
+
+	if ws, err := h.a.Workspace(ctx, run.WorkspaceID); err != nil || ws.State != workspace.StateDestroying ||
+		ws.Request == workspace.RequestSuspend || run.Suspension != "" {
+		t.Errorf("a keeping run's never-sent workspace is %s asking %q, its run's suspension %q (%v), want "+
+			"destroying, nothing suspended", ws.State, ws.Request, run.Suspension, err)
+	}
+}
+
+// AN OWNER'S REMOVAL OF A WORKSPACE A RECOVERY LEFT ITS REASON ON IS THE OWNER'S (#1431): the run's
+// compute ended without being refused, so the run's removal is recorded unread, never waiting on a
+// destroy that is not billet's.
+func TestAnOwnersRemovalAfterARecoveryIsNotBillets(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launching, err := h.a.MarkComputeLaunching(ctx, cmp.ID, cmp.Epoch, holder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Second))
+	h.pass(t)
+
+	if err := h.a.MarkComputeGone(ctx, cmp.ID, launching, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil || ws.State != workspace.StateNeedsRecovery || ws.Recovery == "" {
+		t.Fatalf("the run's workspace is %s (%q, %v), want needs_recovery with its reason", ws.State, ws.Recovery, err)
+	}
+
+	if err := h.a.RequestRemoval(ctx, ws.ID, "octocat", false); err != nil {
+		t.Fatalf("RequestRemoval: %v", err)
+	}
+
+	// BEGUN AS THE WORKSPACE CONTROLLER BEGINS IT.
+	if ws, err = h.a.Workspace(ctx, run.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.BeginDestroy(ctx, ws.ID, ws.Epoch); err != nil {
+		t.Fatalf("BeginDestroy: %v", err)
+	}
+
+	if ws, err = h.a.Workspace(ctx, run.WorkspaceID); err != nil || ws.State != workspace.StateDestroying ||
+		ws.Recovery == "" {
+		t.Fatalf("the owner's removal left the workspace %s (%q, %v), want destroying, its reason kept", ws.State,
+			ws.Recovery, err)
+	}
+
+	h.clock.set(run.StartBy.Add(time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalUnread {
+		t.Errorf("after its owner's removal the run's removal is %q, want unread", run.Removal)
+	}
+}
+
+// A START ITS HOST DID NOT ATTEMPT WHILE ITS RUN STILL WAITS IS ASKED AGAIN (#1431): only a run that
+// has ended releases its compute, and one still starting gets it back placed, to be sent again.
+func TestAnUnattemptedStartOfARunStillStartingIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	ctx := t.Context()
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	h.clock.set(slot)
+	h.pass(t)
+
+	run := h.only(t)
+
+	cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	launching, err := h.a.MarkComputeLaunching(ctx, cmp.ID, cmp.Epoch, holder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	if err := h.a.MarkComputeUnattempted(ctx, cmp.ID, launching); err != nil {
+		t.Fatalf("MarkComputeUnattempted: %v", err)
+	}
+
+	if cmp, err = h.a.WorkspaceCompute(ctx, run.ComputeID); err != nil || cmp.Phase != workspace.PhasePlaced {
+		t.Errorf("a start not attempted while its run is %s left its compute %s (%v), want placed", h.only(t).State,
+			cmp.Phase, err)
+	}
+}
+
+// suspended carries ws's suspend to its end as its node would: its generation complete and its
+// compute proved gone, so the workspace is suspended.
+func (h *harness) suspended(t *testing.T, id string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	ws, err := h.a.Workspace(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ws.State == workspace.StateRunning {
+		if ws.Request != workspace.RequestSuspend {
+			if err := h.a.RequestWorkspace(ctx, id, workspace.RequestSuspend, "octocat"); err != nil {
+				t.Fatalf("RequestWorkspace suspend: %v", err)
+			}
+
+			if ws, err = h.a.Workspace(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if _, err := h.a.BeginSuspend(ctx, id, ws.Epoch); err != nil {
+			t.Fatalf("BeginSuspend: %v", err)
+		}
+	}
+
+	ws, err = h.a.Workspace(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmp, err := h.a.WorkspaceCompute(ctx, ws.CurrentCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gens, err := h.a.Generations(ctx, id)
+	if err != nil || len(gens) == 0 {
+		t.Fatalf("the workspace's generations: %v (%v)", gens, err)
+	}
+
+	gen := gens[len(gens)-1]
+
+	golden, err := h.a.Golden(ctx, ws.GoldenID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.CompleteGeneration(ctx, gen.ID, workspace.GenerationEvidence{
+		Workspace: id, Generation: gen.ID, Source: cmp.ID, Fingerprint: golden.Evidence.Fingerprint, Record: "r",
+		State: "s", Memory: "m", SystemSnap: "sys@g", VolumeSnap: "vol@g",
+	}); err != nil {
+		t.Fatalf("CompleteGeneration: %v", err)
+	}
+
+	if err := h.a.MarkComputeGone(ctx, cmp.ID, cmp.Epoch, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	if ws, err = h.a.Workspace(ctx, id); err != nil || ws.State != workspace.StateSuspended {
+		t.Fatalf("the workspace is %s (%v), want suspended", ws.State, err)
+	}
+}
+
+// A SCHEDULE'S RUNS HOLD AT MOST ITS CAP OF SUSPENDED WORKSPACES (#1429): once they hold that many,
+// a run is refused suspended_held, admitted nowhere and starting nothing, until its owner frees one
+// or raises the cap.
+func TestASchedulesRunsHoldAtMostItsCapOfSuspendedWorkspaces(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+
+	if h.s.MaxSuspended != schedule.DefaultMaxSuspended {
+		t.Fatalf("a new schedule holds %d suspended, want %d", h.s.MaxSuspended, schedule.DefaultMaxSuspended)
+	}
+
+	s, err := h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 1
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	h.clock.set(slot)
+	h.pass(t)
+
+	first := h.only(t)
+	h.running(t, first)
+	h.suspended(t, first.WorkspaceID)
+
+	// ITS OWNER'S SUSPEND ENDS THE RUN, its workspace kept suspended.
+	h.clock.set(slot.Add(time.Minute))
+	h.pass(t)
+
+	if first = h.only(t); first.State != schedule.RunEnded {
+		t.Fatalf("a run whose workspace its owner suspended is %s, want ended", first.State)
+	}
+
+	// THE NEXT SLOT, ITS ONE SUSPENDED WORKSPACE HELD.
+	h.clock.set(slot.Add(24 * time.Hour))
+	h.pass(t)
+
+	runs, err := h.a.ScheduleRuns(ctx, h.s.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(runs) != 2 {
+		t.Fatalf("after the next slot the schedule has %d runs, want 2", len(runs))
+	}
+
+	held := runs[0]
+	if held.ID == first.ID {
+		held = runs[1]
+	}
+
+	if held.State != schedule.RunEnded || held.Outcome != schedule.OutcomeRefused ||
+		held.Reason != schedule.ReasonSuspendedHeld || held.Admitted || held.WorkspaceID != "" {
+		t.Fatalf("a run past the cap is %s/%s/%s admitted %t on %q, want refused suspended_held, nothing started",
+			held.State, held.Outcome, held.Reason, held.Admitted, held.WorkspaceID)
+	}
+
+	// ITS CAP RAISED, THE SLOT AFTER STARTS.
+	if h.s, err = h.a.Schedule(ctx, h.s.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if h.s, err = h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 2
+
+		return nil
+	}); err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.clock.set(slot.Add(48 * time.Hour))
+	h.pass(t)
+
+	all, err := h.a.ScheduleRuns(ctx, h.s.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started := false
+
+	for _, r := range all {
+		if r.Slot.Equal(slot.Add(48*time.Hour)) && r.State == schedule.RunStarting && r.WorkspaceID != "" {
+			started = true
+		}
+	}
+
+	if !started {
+		t.Errorf("once its cap was raised the next slot started nothing: %+v", all)
+	}
+}
+
+// A WORKSPACE A RUN'S END SUSPENDED IS KEPT, ITS HOURS PASSED (#1429): never resumed to be removed,
+// since that would start its agent again, and recorded kept, not unread.
+func TestAKeptRunsSuspendedWorkspaceIsRecordedKept(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeepHours, 1)
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)}, 62*time.Minute)
+	h.pass(t)
+
+	if run := h.only(t); run.Outcome != schedule.OutcomeTimedOut || run.Suspension != schedule.SuspensionRequested {
+		t.Fatalf("a timed-out kept run is %+v, want timed out, its suspend asked", run)
+	}
+
+	h.suspended(t, ws.ID)
+	h.pass(t)
+
+	run := h.only(t)
+	h.clock.set(run.RemoveAfter.Add(time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalKept {
+		t.Errorf("past its hours the run's removal is %q, want kept", run.Removal)
+	}
+
+	if after, err := h.a.Workspace(t.Context(), ws.ID); err != nil || after.State != workspace.StateSuspended ||
+		after.Request != workspace.RequestNone {
+		t.Errorf("the kept workspace is %s asking %q (%v), want suspended, nothing asked", after.State, after.Request,
+			err)
+	}
+}
+
+// A SUSPEND A RUN'S END OWES COUNTS AGAINST ITS SCHEDULE'S CAP, CARRIED OR NOT (#1429): a run asked now
+// while a timed-out run's suspend is still due is refused, so a burst never slips past one in flight.
+func TestASuspendStillOwedCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+
+	s, err := h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 1
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)}, 62*time.Minute)
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeTimedOut ||
+		run.Suspension == "" {
+		t.Fatalf("the timed-out run is %+v, want ended, its suspend owed", run)
+	}
+
+	if got, err := h.a.Workspace(ctx, ws.ID); err != nil || got.State != workspace.StateRunning {
+		t.Fatalf("the run's workspace is %s (%v), want still running, its suspend not carried", got.State, err)
+	}
+
+	run, err := h.a.RunNow(ctx, h.s.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}})
+	if err != nil || run.Reason != schedule.ReasonSuspendedHeld || run.Admitted {
+		t.Errorf("a run asked now while a suspend is owed is %+v (%v), want refused suspended_held", run, err)
+	}
+}
+
+// A WORKSPACE ITS OWNER SUSPENDED AFTER A RUN THAT FINISHED IS THEIRS, NOT KEPT (#1429): the run's end
+// stopped no agent there, so its removal due reads unread, as before.
+func TestAnOwnersSuspendAfterAFinishedRunIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeepHours, 1)
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "finished", At: slot.Add(3 * time.Minute)}, 5*time.Minute)
+	h.pass(t)
+
+	run := h.only(t)
+	if run.State != schedule.RunEnded || run.Suspension != "" {
+		t.Fatalf("the finished run is %+v, want ended with no suspend owed", run)
+	}
+
+	h.suspended(t, ws.ID)
+
+	h.clock.set(run.RemoveAfter.Add(time.Minute))
+	h.pass(t)
+
+	if run = h.only(t); run.Removal != schedule.RemovalUnread {
+		t.Errorf("a removal due on a workspace its owner suspended reads %q, want unread", run.Removal)
+	}
+}
+
+// A WORKSPACE BEING SUSPENDED COUNTS AGAINST THE CAP (#1429), as one suspended does.
+func TestAWorkspaceBeingSuspendedCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+
+	s, err := h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 1
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	h.clock.set(slot)
+	h.pass(t)
+
+	first := h.only(t)
+	h.running(t, first)
+	h.suspend(t, first)
+
+	h.clock.set(slot.Add(time.Minute))
+	h.pass(t)
+
+	if got, err := h.a.Workspace(ctx, first.WorkspaceID); err != nil || got.State != workspace.StateSuspending {
+		t.Fatalf("the first run's workspace is %s (%v), want suspending", got.State, err)
+	}
+
+	run, err := h.a.RunNow(ctx, h.s.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}})
+	if err != nil || run.Reason != schedule.ReasonSuspendedHeld || run.Admitted {
+		t.Errorf("a run asked now while a workspace is being suspended is %+v (%v), want refused suspended_held", run,
+			err)
+	}
+}
+
+// A WORKSPACE BEING REMOVED NO LONGER COUNTS AGAINST THE CAP (#1429), whatever suspend its run's end
+// owed it: its owner's removal frees the schedule at once.
+func TestAWorkspaceBeingRemovedNoLongerCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+	ctx := t.Context()
+
+	s, err := h.a.EditSchedule(ctx, h.s.ID, h.s.Epoch, cliHand, func(s *schedule.Schedule) error {
+		s.MaxSuspended = 1
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	ws := h.endRunning(t, slot, Agent{Read: true, State: "working", At: slot.Add(3 * time.Minute)}, 62*time.Minute)
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Suspension == "" {
+		t.Fatalf("the timed-out run is %+v, want ended, its suspend owed", run)
+	}
+
+	// ITS OWNER REMOVES IT, as the workspace controller begins a removal.
+	if err := h.a.RequestRemoval(ctx, ws.ID, "octocat", false); err != nil {
+		t.Fatalf("RequestRemoval: %v", err)
+	}
+
+	got, err := h.a.Workspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.a.BeginDestroy(ctx, ws.ID, got.Epoch); err != nil {
+		t.Fatalf("BeginDestroy: %v", err)
+	}
+
+	quotas := alloc.Firing{Grace: 15 * time.Minute, Homes: true,
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}}
+
+	if run, err := h.a.RunNow(ctx, h.s.ID, quotas); err != nil || run.Reason == schedule.ReasonSuspendedHeld ||
+		!run.Admitted {
+		t.Errorf("a run asked now once the owed workspace is being removed is %+v (%v), want admitted", run, err)
 	}
 }

@@ -32,11 +32,12 @@ type Proofs interface {
 	ProveRun(ctx context.Context, p workspacectl.RunProof) (alloc.ScheduledStart, error)
 }
 
-// Removals ask a workspace's removal and its other requests: workspacectl.Requests's
-// Remove and Request.
+// Removals ask a workspace's removal and its suspend, each fenced on the compute its run was
+// created on (#1426): workspacectl.Requests's RemoveOn and SuspendOn, refused with
+// alloc.ErrWorkspaceMoved where the workspace no longer runs on it.
 type Removals interface {
-	Remove(ctx context.Context, id, by string, guarded bool) error
-	Request(ctx context.Context, id string, req workspace.Request, by string) error
+	RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error
+	SuspendOn(ctx context.Context, id, compute, by string) error
 }
 
 // Agent is what a workspace's agent is doing, as its guest reports it: Read false is a read
@@ -101,16 +102,48 @@ type PullRequest struct {
 type PullRequests interface {
 	Find(ctx context.Context, repository string, repositoryID int64, branch string) PullRequest
 	Open(ctx context.Context, ask OpenAsk) Opened
+	// StartOf is the commit ref names in the repository now, the default branch's head where ref
+	// is empty (#1425).
+	StartOf(ctx context.Context, repository string, repositoryID int64, ref string) Start
+	// Compare is GitHub's comparison of head with from, both whole commits (#1425).
+	Compare(ctx context.Context, repository string, repositoryID int64, from, head string) Compared
+}
+
+// Start is the commit a schedule's ref names on GitHub (#1425): Told false is could-not-tell, Err
+// what could not be told, for the log alone.
+type Start struct {
+	Told   bool
+	Commit string
+	Err    error
+}
+
+// Compared is GitHub's comparison of a run's branch with the commit the run started from (#1425):
+// Told false is could-not-tell; Status GitHub's word (ahead, identical, behind, diverged); Listed
+// that Commits is every commit the branch adds.
+type Compared struct {
+	Told    bool
+	Status  string
+	Listed  bool
+	Commits []CommitBy
+}
+
+// CommitBy is who made one commit a run's branch adds: the emails git recorded for its author and
+// its committer, and the GitHub accounts GitHub maps them to, zero for none.
+type CommitBy struct {
+	AuthorEmail, CommitterEmail string
+	AuthorID, CommitterID       int64
 }
 
 // Controller is the schedule controller.
 type Controller struct {
-	alloc    *alloc.Allocator
-	proofs   Proofs
-	removals Removals
-	agents   AgentStates
-	branches Branches
-	prs      PullRequests
+	alloc *alloc.Allocator
+	// dueAtOnce is how many due schedules a pass reads at once.
+	dueAtOnce int
+	proofs    Proofs
+	removals  Removals
+	agents    AgentStates
+	branches  Branches
+	prs       PullRequests
 	// publishes read and push a finished run's branch through its guest (#1321).
 	publishes Publishes
 	settings  config.ScheduleSettings
@@ -174,8 +207,10 @@ type Deps struct {
 const (
 	// defaultInterval is how often a pass runs.
 	defaultInterval = 10 * time.Second
-	// dueAtOnce bounds the schedules fired in one pass.
+	// dueAtOnce is how many due schedules a pass reads at once, and readPast how many reads of
+	// them it goes on to past schedules whose firing failed (#1424).
 	dueAtOnce = 100
+	readPast  = 10
 	// agentReadEvery is how often a running run's agent is read.
 	agentReadEvery = 30 * time.Second
 	// proveBound and githubBound bound a run's proof and its pull request's read.
@@ -207,7 +242,7 @@ func New(d Deps, opts ...Option) (*Controller, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	c := &Controller{alloc: d.Alloc, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
+	c := &Controller{alloc: d.Alloc, dueAtOnce: dueAtOnce, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
 		prs: d.PullRequests, publishes: d.Publishes, settings: d.Settings, homes: d.Homes, log: log, now: time.Now, every: defaultInterval,
 		reads: map[string]time.Time{}, asked: map[string]time.Time{}, restarted: map[string]bool{},
 		publishAsked: map[string]time.Time{}, publishing: map[string]*inflight{}, tooOld: map[string]bool{}, stale: map[string]bool{}}
@@ -340,17 +375,50 @@ func (c *Controller) firing() alloc.Firing {
 // fireDue fires every schedule whose slot has come, and answers the runs it fired that are
 // firing. A missed stretch is fired again at once, so the slot still within its grace after
 // it is fired in the same breath.
+//
+// A SCHEDULE WHOSE FIRING FAILED IS READ PAST (#1424), never left at the head of the list for every
+// pass: the list goes on after it, up to readPast reads, so one that fails every time starves no
+// other. One the allocator found would fail every time it paused.
 func (c *Controller) fireDue(ctx context.Context) ([]schedule.Run, error) {
-	due, err := c.alloc.DueSchedules(ctx, c.now(), dueAtOnce)
-	if err != nil {
-		return nil, fmt.Errorf("schedulectl: read the due schedules: %w", err)
+	var (
+		firing []schedule.Run
+		after  alloc.DueSchedule
+	)
+
+	for range readPast {
+		due, err := c.alloc.DueSchedules(ctx, c.now(), after, c.dueAtOnce)
+		if err != nil {
+			return firing, fmt.Errorf("schedulectl: read the due schedules: %w", err)
+		}
+
+		firing = append(firing, c.fireEach(ctx, due)...)
+
+		if len(due) < c.dueAtOnce {
+			break
+		}
+
+		after = due[len(due)-1]
 	}
 
+	return firing, nil
+}
+
+// fireEach fires each of due, and answers the runs it fired that are firing.
+func (c *Controller) fireEach(ctx context.Context, due []alloc.DueSchedule) []schedule.Run {
 	var firing []schedule.Run
 
 	for i := range due {
 		for {
 			run, fired, err := c.alloc.FireSlot(ctx, due[i].ID, c.firing())
+			if errors.Is(err, alloc.ErrScheduleUnreadable) {
+				// PAUSED FOR GOOD by its firing, its row no longer read: said here, since no run of it
+				// can be recorded.
+				c.log.Error("a schedule whose record no longer reads was paused; an operator removes or repairs "+
+					"it", "schedule", due[i].ID, "error", err)
+
+				break
+			}
+
 			if err != nil {
 				c.log.Warn("a schedule's slot was not fired; the next pass asks again", "schedule", due[i].ID,
 					"error", err)
@@ -375,7 +443,7 @@ func (c *Controller) fireDue(ctx context.Context) ([]schedule.Run, error) {
 		}
 	}
 
-	return firing, nil
+	return firing
 }
 
 // carry moves run one step.
@@ -505,6 +573,23 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		return nil
 	}
 
+	// THE COMMIT ITS REF NAMES NOW (#1425), which its branch must hold and add to before billet
+	// publishes it: GitHub's word, and could-not-tell holds the run, asked again next pass until
+	// its deadline, as its proof's does.
+	startCtx, cancelStart := context.WithTimeout(ctx, githubBound)
+	from := c.prs.StartOf(startCtx, s.Repository, s.RepositoryID, s.Ref)
+
+	cancelStart()
+
+	if !from.Told {
+		c.log.Info("the commit a scheduled run starts from could not be read now; asked again next pass", "run",
+			run.ID, "error", from.Err)
+
+		return nil
+	}
+
+	start.StartCommit = from.Commit
+
 	// THE PROOF IS OF THIS REVISION OF THE SCHEDULE, and the start refuses another, so an
 	// edit between the two is proved again rather than started from both.
 	start.CreatedBy, start.ScheduleEpoch, start.Deadline = "schedule:"+s.ID, s.Epoch, deadline
@@ -591,6 +676,17 @@ func ownersAct(run schedule.Run, ws workspace.Workspace) bool {
 	}
 
 	return run.ComputeID != "" && ws.CurrentCompute != "" && ws.CurrentCompute != run.ComputeID
+}
+
+// startRefused says whether run's compute was refused, a start that never ran, an error where it
+// could not be read.
+func (c *Controller) startRefused(ctx context.Context, run schedule.Run) (bool, error) {
+	cmp, err := c.alloc.WorkspaceCompute(ctx, run.ComputeID)
+	if err != nil {
+		return false, err
+	}
+
+	return cmp.Phase == workspace.PhaseRefused, nil
 }
 
 // endedByBillet says a workspace being removed was ended by billet, not its owner: a start
@@ -1051,6 +1147,11 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 		removal = schedule.RemovalRequested
 	case ws.RemovalRefusal != "" && definite(ws.RemovalRefusal):
 		removal, detail = schedule.RemovalRefused, string(ws.RemovalRefusal)
+	case ws.State == workspace.StateSuspended && run.Suspension != "":
+		// THE WORKSPACE SUSPENDED ONCE THE RUN'S END STOPPED ITS AGENT IS KEPT FOR ITS OWNER (#1429),
+		// never resumed to be removed, since that would start its agent again; its schedule's cap
+		// counts it, and why an earlier removal could not read its checkout is kept beside it.
+		removal, detail = schedule.RemovalKept, run.RemovalDetail
 	case run.RemovalDetail != "" && c.now().Sub(run.EndedAt) >= unreadFor:
 		// A RETRY OF AN UNREAD REFUSAL PAST ITS HOUR IS NEVER ASKED: the refusal is recorded.
 		removal, detail = schedule.RemovalRefused, run.RemovalDetail
@@ -1060,6 +1161,17 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case ws.State == workspace.StateSuspending, ws.State == workspace.StateResuming:
 		// UNDER WAY ON THE RUN'S COMPUTE, whoever asked it: decided from what it leaves.
 		return
+	case ws.State == workspace.StateDestroying && endedByBillet(ws):
+		// BILLET IS DESTROYING A START OF THE RUN'S THAT NEVER RAN (#1431): recorded removed once it
+		// is, or unread past unreadFor, since its storage's settling may wait on a host. An owner's
+		// removal of a workspace a recovery left its reason on is not, which the run's compute tells,
+		// refused only where its start never ran; could-not-tell waits.
+		refused, err := c.startRefused(ctx, run)
+		if err != nil || refused && c.now().Sub(run.EndedAt) < unreadFor {
+			return
+		}
+
+		removal = schedule.RemovalUnread
 	case ownersAct(run, ws):
 		removal = schedule.RemovalUnread
 	case ws.State == workspace.StateCreating, ws.State == workspace.StateRunning && ws.Request != workspace.RequestNone:
@@ -1067,14 +1179,21 @@ func (c *Controller) carryRemoval(ctx context.Context, run schedule.Run) {
 	case ws.State != workspace.StateRunning:
 		removal = schedule.RemovalUnread
 	default:
-		if err := c.removals.Remove(ctx, ws.ID, by, true); err != nil {
+		err := c.removals.RemoveOn(ctx, ws.ID, run.ComputeID, by, true)
+
+		switch {
+		case errors.Is(err, alloc.ErrWorkspaceMoved):
+			// NO LONGER ON THE RUN'S COMPUTE since it was read (#1426), suspended, recovering or
+			// resumed onto another: as above.
+			removal = schedule.RemovalUnread
+		case err != nil:
 			c.log.Info("a scheduled run's workspace's removal was not asked now; asked again next pass", "run", run.ID,
 				"error", err)
 
 			return
+		default:
+			removal = schedule.RemovalRequested
 		}
-
-		removal = schedule.RemovalRequested
 	}
 
 	c.recordRemoval(ctx, run, removal, detail)
@@ -1189,11 +1308,15 @@ func (c *Controller) carrySuspensions(ctx context.Context) error {
 			continue
 		default:
 			c.asked[run.ID] = now
-			err := c.removals.Request(ctx, ws.ID, workspace.RequestSuspend, "schedule:"+run.ScheduleID)
+			err := c.removals.SuspendOn(ctx, ws.ID, run.ComputeID, "schedule:"+run.ScheduleID)
 
 			switch {
 			case err == nil:
 				suspension = schedule.SuspensionRequested
+			case errors.Is(err, alloc.ErrWorkspaceMoved):
+				// NO LONGER ON THE RUN'S COMPUTE since it was read (#1426), suspended, recovering or
+				// resumed onto another: no longer the run's agent to stop, as stopped says.
+				suspension = schedule.SuspensionDone
 			case errors.Is(err, alloc.ErrHostCannot), errors.Is(err, alloc.ErrNoSealingKey):
 				// SAID FOR GOOD NOW, by its host or by a deployment with no key to seal a
 				// suspension under: asked again each askAgainEvery, never every pass.

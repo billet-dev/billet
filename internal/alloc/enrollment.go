@@ -127,7 +127,7 @@ func (a *Allocator) RequestEnrollmentWithToken(
 		return err
 	})
 
-	return out, err
+	return out, a.heldForOtherRelease(ctx, err)
 }
 
 // isKnownEnrollmentTx reports whether this exact request has already been

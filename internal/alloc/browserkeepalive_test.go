@@ -761,3 +761,24 @@ func TestAProvedSignInWhoseSessionEndedSaysItsSaveWasLost(t *testing.T) {
 		}
 	}
 }
+
+// A KEEP-ALIVE'S SESSION RECORDS NO HOSTS, EVEN INSIDE ITS APPLICATION'S WINDOW (#1587): it is
+// billet's own probe of the operator's own URL, and nothing of it is the application's flow.
+func TestAKeepAlivesSessionRecordsNoHosts(t *testing.T) {
+	f := newKeepAliveFixture(t)
+	c := f.readyContext(t, "user-1")
+	k := f.set(t, c)
+
+	if err := f.a.SetHostRecording(t.Context(), f.app.ID, f.a.now().Add(time.Hour), "operator ops"); err != nil {
+		t.Fatalf("SetHostRecording: %v", err)
+	}
+
+	s, _, err := f.a.FireKeepAlive(t.Context(), f.fireOf(t, k, time.Hour, 10))
+	if err != nil {
+		t.Fatalf("FireKeepAlive: %v", err)
+	}
+
+	if _, ok, err := f.a.SessionHostRecordOf(t.Context(), s.ID); err != nil || ok {
+		t.Errorf("a keep-alive's session made a host record: %t, %v", ok, err)
+	}
+}

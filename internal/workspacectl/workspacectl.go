@@ -206,6 +206,9 @@ type Controller struct {
 	// builds is every application build's tokens this process minted, by builder compute
 	// (buildtoken.go). Only the pass reads or writes them.
 	builds map[string]*buildTokens
+	// suspendPaces is every suspend whose node did not answer, by workspace: asked again only at
+	// its pace, never every pass. Only the pass reads or writes them.
+	suspendPaces map[string]suspendPace
 	// renewNext is where the next pass's renewals begin, so a pass that ran out of time
 	// leaves none to wait behind the same ones again.
 	renewNext int
@@ -1364,6 +1367,17 @@ func (c *Requests) Suspend(ctx context.Context, id, by string, endHolders bool) 
 // held, reports the checkout saved.
 func (c *Requests) Remove(ctx context.Context, id, by string, guarded bool) error {
 	return c.alloc.RequestRemoval(ctx, id, by, guarded)
+}
+
+// RemoveOn is Remove fenced on compute (#1426): refused with alloc.ErrWorkspaceMoved unless the
+// workspace still runs on it as the removal is recorded.
+func (c *Requests) RemoveOn(ctx context.Context, id, compute, by string, guarded bool) error {
+	return c.alloc.RequestRemovalOn(ctx, id, compute, by, guarded)
+}
+
+// SuspendOn is a suspend fenced on compute, as RemoveOn is (#1426).
+func (c *Requests) SuspendOn(ctx context.Context, id, compute, by string) error {
+	return c.alloc.RequestSuspendOn(ctx, id, compute, by, false)
 }
 
 // Resume records a resume of a suspended workspace once its owner is proved, by the

@@ -57,6 +57,13 @@ type ApplicationEvent struct {
 	Uses          int64
 }
 
+type ApplicationHostRecording struct {
+	ApplicationID string
+	Until         string
+	SetBy         string
+	SetAt         string
+}
+
 type ApplicationWebhook struct {
 	ApplicationID     string
 	Version           int64
@@ -190,6 +197,24 @@ type BrowserSession struct {
 	FromVersion    string
 	KeepAliveRun   string
 	AllowedHosts   string
+}
+
+type BrowserSessionHost struct {
+	SessionID string
+	Host      string
+	Requests  int64
+	Answered  int64
+}
+
+type BrowserSessionHostRecord struct {
+	SessionID     string
+	ApplicationID string
+	State         string
+	Reason        string
+	NotHostnames  int64
+	Dropped       int64
+	CreatedAt     string
+	ReadAt        string
 }
 
 type CacheBlock struct {
@@ -328,6 +353,19 @@ type GoldenRequest struct {
 	DecidedBy      string
 	DecidedAt      string
 	Detail         string
+}
+
+type HomeRemoval struct {
+	ID          string
+	OrgID       int64
+	UserID      int64
+	Backend     string
+	Place       string
+	RequestedBy string
+	RequestedAt string
+	State       string
+	Detail      string
+	FinishedAt  string
 }
 
 type IssuedCert struct {
@@ -659,41 +697,46 @@ type WorkspaceGeneration struct {
 }
 
 type WorkspaceSchedule struct {
-	ID              string
-	Owner           string
-	Organisation    string
-	OwnerID         int64
-	OrganisationID  int64
-	Repository      string
-	RepositoryID    int64
-	Name            string
-	Ref             string
-	GoldenID        string
-	Prompt          string
-	Agent           string
-	PermissionMode  string
-	TimeLimitS      int64
-	EndPolicy       string
-	KeepHours       int64
-	RuleInterval    int64
-	RuleUnit        string
-	RuleDays        int64
-	RulePosition    string
-	RuleKind        string
-	RuleAt          int64
-	Anchor          string
-	Timezone        string
-	NextSlot        string
-	PausedAt        string
-	DeletedAt       string
-	CreatedBy       string
-	CreatedAt       string
-	UpdatedAt       string
-	Epoch           int64
-	MadeByClient    string
-	MadeOwnHand     int64
-	ChangedByClient string
-	ChangedOwnHand  int64
+	ID                   string
+	Owner                string
+	Organisation         string
+	OwnerID              int64
+	OrganisationID       int64
+	Repository           string
+	RepositoryID         int64
+	Name                 string
+	Ref                  string
+	GoldenID             string
+	Prompt               string
+	Agent                string
+	PermissionMode       string
+	TimeLimitS           int64
+	EndPolicy            string
+	KeepHours            int64
+	RuleInterval         int64
+	RuleUnit             string
+	RuleDays             int64
+	RulePosition         string
+	RuleKind             string
+	RuleAt               int64
+	Anchor               string
+	Timezone             string
+	NextSlot             string
+	PausedAt             string
+	DeletedAt            string
+	CreatedBy            string
+	CreatedAt            string
+	UpdatedAt            string
+	Epoch                int64
+	MadeByClient         string
+	MadeOwnHand          int64
+	ChangedByClient      string
+	ChangedOwnHand       int64
+	MadeByCredential     string
+	ChangedByCredential  string
+	PausedByRevocation   string
+	PausedByRevocationAt string
+	MaxSuspended         int64
 }
 
 type WorkspaceScheduleRun struct {
@@ -739,6 +782,7 @@ type WorkspaceScheduleRun struct {
 	Publish                string
 	PublishDetail          string
 	PublishSince           string
+	StartCommit            string
 }
 
 type WorkspaceSecretEvent struct {

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,7 +38,14 @@ const (
 	opForget     = "forget"
 	opRegistered = "registered"
 	opIdentity   = "identity"
+	// opRefusals asks the gateway to prove, from inside its own unit, what it cannot reach: the
+	// metadata service, loopback, this host's own addresses and the public ones the node names,
+	// and billet's state. Read-only, and asked by `billet check`.
+	opRefusals = "refusals"
 )
+
+// maxRefusalAddresses bounds the public addresses a refusals request names.
+const maxRefusalAddresses = 8
 
 // controlRequest is one request on the control channel. A registration names its session's digest
 // and either Open (every public host) or Hosts (its list), never both and never neither.
@@ -46,13 +54,17 @@ type controlRequest struct {
 	Digest string   `json:"digest,omitempty"`
 	Open   bool     `json:"open,omitempty"`
 	Hosts  []string `json:"hosts,omitempty"`
+	// Addresses is a refusals request's: this host's public addresses, which the gateway cannot
+	// see on its own interfaces, to prove it cannot dial.
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 // controlAnswer is the gateway's answer: an error's kind, or what was asked.
 type controlAnswer struct {
-	Error    string   `json:"error,omitempty"`
-	Digests  []string `json:"digests,omitempty"`
-	Identity string   `json:"identity,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Digests  []string  `json:"digests,omitempty"`
+	Identity string    `json:"identity,omitempty"`
+	Refusals []Refusal `json:"refusals,omitempty"`
 }
 
 // The kinds of a refusal on the control channel.
@@ -74,6 +86,9 @@ type ControlServer struct {
 	Identity [32]byte
 	Admit    func(uid int) bool
 	Log      *slog.Logger
+	// Refusals proves, from inside the gateway's own unit, what it cannot reach, beside public, the
+	// host's public addresses its node named; nil refuses the request.
+	Refusals func(ctx context.Context, public []netip.Addr) []Refusal
 }
 
 // Serve serves l until ctx ends.
@@ -101,12 +116,12 @@ func (s *ControlServer) Serve(ctx context.Context, l *net.UnixListener) error {
 			continue
 		}
 
-		wg.Go(func() { s.handle(conn) })
+		wg.Go(func() { s.handle(ctx, conn) })
 	}
 }
 
 // handle is one control connection: its peer proved and admitted, then one request answered.
-func (s *ControlServer) handle(conn *net.UnixConn) {
+func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 	defer conn.Close()
 
 	if err := conn.SetDeadline(time.Now().Add(controlWait)); err != nil {
@@ -137,7 +152,14 @@ func (s *ControlServer) handle(conn *net.UnixConn) {
 		return
 	}
 
+	// A REFUSALS REQUEST WITHIN THE CONNECTION'S OWN BOUND, its dials made under ctx.
 	ans := s.answer(registrant, req)
+	if req.Op == opRefusals && ans.Error == "" {
+		proveCtx, cancel := context.WithTimeout(ctx, controlWait-time.Second)
+		ans = s.refusals(proveCtx, req)
+
+		cancel()
+	}
 	if ans.Error != "" {
 		s.Log.Info("the gateway's control channel refused a request", "op", opName(req.Op), "why", ans.Error)
 	}
@@ -148,7 +170,7 @@ func (s *ControlServer) handle(conn *net.UnixConn) {
 // opName is op as a log may say it: one of the operations, or "other", never a peer's words.
 func opName(op string) string {
 	switch op {
-	case opRegister, opForget, opRegistered, opIdentity:
+	case opRegister, opForget, opRegistered, opIdentity, opRefusals:
 		return op
 	}
 
@@ -157,7 +179,19 @@ func opName(op string) string {
 
 // answer carries out req for registrant.
 func (s *ControlServer) answer(registrant string, req controlRequest) controlAnswer {
+	if req.Op != opRefusals && req.Addresses != nil {
+		return controlAnswer{Error: controlRefusedRequest}
+	}
+
 	switch req.Op {
+	case opRefusals:
+		// ITS PROOF IS MADE BY handle, under the connection's context, once nothing here refuses it.
+		if req.Digest != "" || req.Open || req.Hosts != nil || len(req.Addresses) > maxRefusalAddresses ||
+			s.Refusals == nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		return controlAnswer{}
 	case opIdentity:
 		if req.Digest != "" || req.Open || req.Hosts != nil {
 			return controlAnswer{Error: controlRefusedRequest}
@@ -449,6 +483,52 @@ func (c *Control) Registered(ctx context.Context) ([]Digest, error) {
 	}
 
 	return out, nil
+}
+
+// refusals answers a refusals request answer admitted: each public address parsed exactly, and the
+// proof made from inside this process's own unit, under ctx.
+func (s *ControlServer) refusals(ctx context.Context, req controlRequest) controlAnswer {
+	public := make([]netip.Addr, 0, len(req.Addresses))
+
+	for _, a := range req.Addresses {
+		addr, err := netip.ParseAddr(a)
+		if err != nil || addr.String() != a || addr.Zone() != "" {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		public = append(public, addr)
+	}
+
+	return controlAnswer{Refusals: s.Refusals(ctx, public)}
+}
+
+// Refusals asks the gateway to prove what it cannot reach from inside its own unit, public among
+// it: this host's public addresses, which it cannot see itself. An answer with a verdict outside
+// the closed set is refused whole.
+func (c *Control) Refusals(ctx context.Context, public []netip.Addr) ([]Refusal, error) {
+	addrs := make([]string, 0, len(public))
+	for _, a := range public {
+		addrs = append(addrs, a.String())
+	}
+
+	ans, err := c.ask(ctx, controlRequest{Op: opRefusals, Addresses: addrs})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(ans.Refusals) == 0 {
+		return nil, fmt.Errorf("%w: a refusals answer that proves nothing", ErrControl)
+	}
+
+	for _, r := range ans.Refusals {
+		switch r.Verdict {
+		case RefusalRefused, RefusalNoAnswer, RefusalUnreachable, RefusalOpen, RefusalCouldNotTell:
+		default:
+			return nil, fmt.Errorf("%w: a refusal's verdict that is not one", ErrControl)
+		}
+	}
+
+	return ans.Refusals, nil
 }
 
 // Identity is the SHA-256 of the gateway's key's public key, which a session's grant pins.

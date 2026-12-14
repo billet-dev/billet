@@ -28,6 +28,8 @@ type fakeApplications struct {
 	// hosts and hostsUnreadable are the application's allowed hosts as its ledger reads them.
 	hosts           []string
 	hostsUnreadable bool
+	// originsUnreadable says its embed origins are a list billet did not write.
+	originsUnreadable bool
 }
 
 func (f *fakeApplications) SetEmbedOrigins(_ context.Context, id, keyID string, origins []string, by string,
@@ -64,7 +66,8 @@ func (f *fakeApplications) Application(_ context.Context, id, keyID string) (api
 		OwnerType: "Organization", Quotas: application.Quotas{Contexts: 1000, ConcurrentSessions: 5,
 			SessionsPerMinute: 30}, KeyID: keyID, KeyPrefix: "bak_abcdefgh", KeyLabel: "production",
 		KeyScopes: []string{webauth.ScopeBrowserSessions}, KeyCreated: now, EmbedOrigins: f.origins,
-		AllowedHosts: f.hosts, AllowedHostsUnreadable: f.hostsUnreadable,
+		EmbedOriginsUnreadable: f.originsUnreadable,
+		AllowedHosts:           f.hosts, AllowedHostsUnreadable: f.hostsUnreadable,
 		Webhook: api.WebhookView{Configured: true, Pending: 2, Failed: 1, LastFailureAt: now,
 			LastFailure: "alerts: the destination answered 500"}}, nil
 }
@@ -179,6 +182,32 @@ func TestAnApplicationShowsItsAllowedHosts(t *testing.T) {
 
 		if c.hosts == nil && strings.Contains(string(body), `"allowed_hosts":`) {
 			t.Errorf("an application with no list answered one: %s", body)
+		}
+	}
+}
+
+// AN APPLICATION'S DAMAGED EMBED ORIGINS ARE ANSWERED UNREADABLE, never as none (#1348), and a
+// readable list carries no flag.
+func TestAnApplicationShowsItsEmbedOriginsUnreadable(t *testing.T) {
+	t.Parallel()
+
+	for _, unreadable := range []bool{false, true} {
+		apps := &fakeApplications{originsUnreadable: unreadable}
+		if !unreadable {
+			apps.origins = []string{"https://a.example"}
+		}
+
+		code, body := get(t, applicationsAPI(t, apps), keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions),
+			"/api/v1/application", "/api/v1/application")
+
+		var got api.ApplicationResponse
+		if code != http.StatusOK || json.Unmarshal(body, &got) != nil {
+			t.Fatalf("its own application: %d %s", code, body)
+		}
+
+		if got.EmbedOriginsUnreadable != unreadable ||
+			strings.Contains(string(body), `"embed_origins_unreadable"`) != unreadable {
+			t.Errorf("unreadable %v: answered %s", unreadable, body)
 		}
 	}
 }

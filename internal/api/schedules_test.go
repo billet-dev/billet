@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/schedule"
 )
 
@@ -26,6 +28,11 @@ type fakeSchedules struct {
 	full  bool
 	// goldenTooOld is what GoldenTooOld answers of every schedule.
 	goldenTooOld bool
+	// noSealingKey is what NoSealingKey answers, and sealingAsked how often it was asked.
+	noSealingKey bool
+	sealingAsked int
+	// ranBy are the grants each run asked now was handed, in order (#1421).
+	ranBy []schedule.Attribution
 }
 
 func scheduleID(n int) string { return strings.Repeat("a", 31) + string(rune('0'+n)) }
@@ -119,9 +126,13 @@ func (f *fakeSchedules) Edit(_ context.Context, id string, _ int64, by schedule.
 	return s, nil
 }
 
-func (f *fakeSchedules) RunNow(_ context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run,
+func (f *fakeSchedules) RunNow(_ context.Context, id string, by schedule.Attribution, guard func(schedule.Schedule) error) (schedule.Run,
 	error,
 ) {
+	f.mu.Lock()
+	f.ranBy = append(f.ranBy, by)
+	f.mu.Unlock()
+
 	if guard != nil {
 		f.mu.Lock()
 		s := f.rows[id]
@@ -164,6 +175,16 @@ func (f *fakeSchedules) Run(_ context.Context, id string) (schedule.Run, error) 
 func (f *fakeSchedules) Timezone() string { return "UTC" }
 
 func (f *fakeSchedules) GoldenTooOld(context.Context, *schedule.Schedule) bool { return f.goldenTooOld }
+
+// NoSealingKey answers noSealingKey, counting each time it is asked.
+func (f *fakeSchedules) NoSealingKey(context.Context) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.sealingAsked++
+
+	return f.noSealingKey
+}
 
 func schedulesAPI(t *testing.T, s api.Schedules) *api.API {
 	t.Helper()
@@ -231,7 +252,7 @@ func TestAScheduleIsRecordedOnlyAsItsRulesAllow(t *testing.T) {
 	if code != http.StatusCreated || len(f.created) != 1 ||
 		f.created[0].Rule != (schedule.Rule{Interval: 2, Unit: schedule.UnitWeek,
 			Days: schedule.Monday | schedule.Friday, At: 570}) || f.created[0].TimeLimit != time.Hour ||
-		f.created[0].End != schedule.EndDestroy {
+		f.created[0].End != schedule.EndDestroy || f.created[0].MaxSuspended != 0 {
 		t.Fatalf("a good schedule answered %d %s, asked %+v", code, body, f.created)
 	}
 
@@ -245,6 +266,7 @@ func TestAScheduleIsRecordedOnlyAsItsRulesAllow(t *testing.T) {
 		"a name with capitals": strings.Replace(good, `"nightly-2"`, `"Nightly"`, 1),
 		"a ref git refuses":    strings.Replace(good, `"prompt"`, `"ref":"a..b","prompt"`, 1),
 		"an unknown member":    strings.Replace(good, `"prompt"`, `"cron":"* * * * *","prompt"`, 1),
+		"no suspended held":    strings.Replace(good, `"prompt"`, `"max_suspended":-1,"prompt"`, 1),
 	} {
 		if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", bad); code !=
 			http.StatusBadRequest {
@@ -312,5 +334,113 @@ func TestAnEdgeWithoutSchedulesSaysSo(t *testing.T) {
 	if code, body := send(t, workspacesAPI(t, backend()), person(t, ""), http.MethodGet, "/api/v1/schedules",
 		"/api/v1/schedules", ""); code != http.StatusNotImplemented {
 		t.Errorf("an edge without schedules answered %d %s, want 501", code, body)
+	}
+}
+
+// A SCHEDULE'S CAP OF SUSPENDED WORKSPACES IS ITS OWNER'S TO SET (#1429): given, it reaches the backend
+// as given; absent, it is two; an edit changes it, a cap below one refused.
+func TestASchedulesSuspendedCapIsItsOwnersToSet(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSchedules()
+	a := schedulesAPI(t, f)
+	g := person(t, "")
+
+	body := `{"name":"nightly-3","repository":"acme/api","prompt":"Fix it.","permission_mode":"acceptEdits",` +
+		`"max_suspended":5,"rule":{"interval":1,"unit":"day","days":["monday"],"at":"09:00"}}`
+
+	if code, out := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", body); code !=
+		http.StatusCreated || len(f.created) != 1 || f.created[0].MaxSuspended != 5 {
+		t.Fatalf("a schedule holding 5 suspended answered %d %s, asked %+v", code, out, f.created)
+	}
+
+	mine := "/api/v1/schedules/" + scheduleID(1)
+
+	if code, out := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"max_suspended":4}`); code !=
+		http.StatusOK || f.rows[scheduleID(1)].MaxSuspended != 4 {
+		t.Errorf("an edit to 4 answered %d %s, the schedule holding %d", code, out, f.rows[scheduleID(1)].MaxSuspended)
+	}
+
+	if code, out := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"max_suspended":0}`); code !=
+		http.StatusBadRequest || f.rows[scheduleID(1)].MaxSuspended != 4 {
+		t.Errorf("an edit to 0 answered %d %s, the schedule holding %d; want refused, 4 kept", code, out,
+			f.rows[scheduleID(1)].MaxSuspended)
+	}
+}
+
+// A RUN WHOSE SUSPEND IS REFUSED SAYS THE DEPLOYMENT HOLDS NO SEALING KEY WHERE IT HOLDS NONE (#1459):
+// in the list of runs and in one run alike, asked of the ledger once for the list, only for a refused
+// suspend, and said nowhere where the ledger holds one or cannot tell.
+func TestARefusedSuspendNamesAMissingSealingKey(t *testing.T) {
+	t.Parallel()
+
+	for _, missing := range []bool{true, false} {
+		f := newFakeSchedules()
+		f.noSealingKey = missing
+
+		refused := func(n int) schedule.Run {
+			return schedule.Run{ID: strings.Repeat("c", 31) + strconv.Itoa(n), ScheduleID: scheduleID(1),
+				State: schedule.RunEnded, Outcome: schedule.OutcomeTimedOut, Suspension: schedule.SuspensionRefused,
+				Slot: now, CreatedAt: now}
+		}
+
+		done := refused(3)
+		done.Suspension = schedule.SuspensionDone
+
+		f.mu.Lock()
+		f.runs[refused(1).ID], f.runs[refused(2).ID], f.runs[done.ID] = refused(1), refused(2), done
+		f.mu.Unlock()
+
+		a := schedulesAPI(t, f)
+		g := person(t, "")
+		mine := "/api/v1/schedules/" + scheduleID(1)
+
+		want := ""
+		if missing {
+			want = api.SuspensionNoSealingKey
+		}
+
+		code, body := send(t, a, g, http.MethodGet, "/api/v1/schedules/{id}/runs", mine+"/runs", "")
+
+		var list apiwire.RunList
+		if code != http.StatusOK || json.Unmarshal(body, &list) != nil {
+			t.Fatalf("missing %t: the runs answered %d %s", missing, code, body)
+		}
+
+		judged := 0
+
+		for _, r := range list.Runs {
+			if r.ID != refused(1).ID && r.ID != refused(2).ID && r.ID != done.ID {
+				continue
+			}
+
+			judged++
+
+			wantHere := want
+			if r.Suspension != string(schedule.SuspensionRefused) {
+				wantHere = ""
+			}
+
+			if r.SuspensionDetail != wantHere {
+				t.Errorf("missing %t: a run whose suspend is %q says %q, want %q", missing, r.Suspension,
+					r.SuspensionDetail, wantHere)
+			}
+		}
+
+		if judged != 3 {
+			t.Fatalf("missing %t: the runs listed %d of the three made", missing, judged)
+		}
+
+		if f.sealingAsked != 1 {
+			t.Errorf("missing %t: the list asked the ledger %d times, want once", missing, f.sealingAsked)
+		}
+
+		code, body = send(t, a, g, http.MethodGet, "/api/v1/schedules/{id}/runs/{run}",
+			mine+"/runs/"+refused(1).ID, "")
+
+		var one apiwire.RunResponse
+		if code != http.StatusOK || json.Unmarshal(body, &one) != nil || one.SuspensionDetail != want {
+			t.Errorf("missing %t: one run answered %d %s, want its detail %q", missing, code, body, want)
+		}
 	}
 }

@@ -39,6 +39,16 @@ var engineEvents = map[string]bool{
 	"Target.targetInfoChanged":  true,
 	"Page.screencastFrame":      true,
 	"Page.frameNavigated":       true,
+	// A recording launch's network events (#1587), which only its Network.enable makes
+	// Chrome send.
+	"Network.requestWillBeSent": true,
+	"Network.responseReceived":  true,
+	"Network.loadingFailed":     true,
+	"Network.loadingFinished":   true,
+	// A WebSocket's, which Chrome never says as a request (#1587).
+	"Network.webSocketCreated":                   true,
+	"Network.webSocketHandshakeResponseReceived": true,
+	"Network.webSocketClosed":                    true,
 }
 
 // cdpCaller is what the engine asks Chrome through: a command in a session ("" is the
@@ -62,6 +72,9 @@ type cdpEvent struct {
 	// Doc is what the engine stamped the event with as it was read: for a screencast
 	// frame, the document its page was then.
 	Doc uint64
+	// Armed is a network event read once its launch's record was armed (#1587), so one read
+	// before it (the verification page's, queued) is never counted, whenever it is handled.
+	Armed bool
 }
 
 // cdpConn is the engine's CDP connection over Chrome's --remote-debugging-pipe:

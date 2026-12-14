@@ -223,7 +223,7 @@ func TestTheServerRetireFixturesAreTheCommandsOwn(t *testing.T) {
 		"dry-run-continue-stopped", "dry-run-continue-archived", "dry-run-continue-done-settled",
 		"dry-run-continue-done-unsettled", "dry-run-continue-retained-intent",
 		"dry-run-continue-retained-archived", "dry-run-continue-retained-done",
-		"dry-run-continue-retained-done-unsettled",
+		"dry-run-continue-retained-done-unsettled", "dry-run-continue-unpublished",
 		"dry-run-hold-status-only", "dry-run-hold-stage-only", "dry-run-other-host-row",
 		"dry-run-other-host-row-requested", "dry-run-ordinary-node-only-unreadable-row",
 		"dry-run-ordinary-never-commissioned", "dry-run-hold-abnormal-claim",
@@ -697,6 +697,9 @@ func TestServerRetireDryRunReportsWithoutALock(t *testing.T) {
 		mustOK(t, db.ReleaseRetirement(t.Context(), f.identity, "control-a", "ci-1"))
 	})
 	f.journalAt(t, retirement.PhaseIntent, "ci-1")
+	// ITS STATUS PUBLISHED, as a request leaves an intent: an intent with none is the one
+	// continuation that collects (#1598), and this one is about its dispatch.
+	mustOK(t, retirement.WriteStatus(retirement.PhaseIntent, retirement.VariantServerOnly, retireNow()))
 
 	out, code = f.run(t, "", "--dry-run", "--retiring-host", "control-a")
 	m = expectRetire(t, out, code, "dry-run-unknown-journal", retireOutcomeReported, "")

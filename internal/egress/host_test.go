@@ -263,6 +263,7 @@ func aHost(t *testing.T, f *fakeNft, opts ...Option) *Host {
 	opts = append([]Option{
 		WithExclusionFile(lock),
 		WithLinkProbe(func(string) (bool, error) { return true, nil }),
+		WithInterceptor(&recordingInterceptor{}),
 	}, opts...)
 
 	h := NewHost(stateDir, slog.Default(), append(opts, WithRunner(f.run),

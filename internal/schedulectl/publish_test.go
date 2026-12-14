@@ -2,6 +2,7 @@ package schedulectl
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,73 @@ type scriptedPulls struct {
 	asked  []OpenAsk
 	repoID []int64
 	repos  []string
+	// start answers every StartOf, starts each in turn where set (the last repeated), fakeStart
+	// where neither is; compare answers every Compare, compareBy each pair by "from...head" where
+	// set, the run's own branch where neither is; compared records each pair asked.
+	start     *Start
+	starts    []Start
+	nStart    int
+	compare   *Compared
+	compareBy map[string]Compared
+	compared  []string
+	// strict answers a pair compareBy does not name as could-not-tell; refs records each StartOf by
+	// "repository id ref".
+	strict bool
+	refs   []string
+}
+
+func (p *scriptedPulls) StartOf(_ context.Context, repository string, repositoryID int64, ref string) Start {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.refs = append(p.refs, fmt.Sprintf("%s %d %s", repository, repositoryID, ref))
+
+	switch {
+	case len(p.starts) > 0:
+		got := p.starts[min(p.nStart, len(p.starts)-1)]
+		p.nStart++
+
+		return got
+	case p.start != nil:
+		return *p.start
+	}
+
+	return Start{Told: true, Commit: fakeStart}
+}
+
+func (p *scriptedPulls) Compare(_ context.Context, _ string, _ int64, from, head string) Compared {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.compared = append(p.compared, from+"..."+head)
+
+	if got, ok := p.compareBy[from+"..."+head]; ok {
+		return got
+	}
+
+	if p.strict {
+		return Compared{}
+	}
+
+	if p.compare != nil {
+		return *p.compare
+	}
+
+	return ownCommits
+}
+
+func (p *scriptedPulls) startRefs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return append([]string(nil), p.refs...)
+}
+
+func (p *scriptedPulls) comparisons() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return append([]string(nil), p.compared...)
 }
 
 func (p *scriptedPulls) Find(_ context.Context, repository string, repositoryID int64, branch string) PullRequest {
@@ -189,6 +257,7 @@ func TestAFinishedRunsBranchIsPublishedByBillet(t *testing.T) {
 		finds         []PullRequest
 		head, push    PublishAnswer
 		open          Opened
+		compare       *Compared
 		publish       schedule.Publish
 		detail        string
 		by            schedule.PRBy
@@ -233,6 +302,70 @@ func TestAFinishedRunsBranchIsPublishedByBillet(t *testing.T) {
 			push:    PublishAnswer{Told: true, Refused: schedule.PublishNodeTooOld},
 			publish: schedule.PublishRefused, detail: schedule.PublishNodeTooOld, branchPushed: schedule.NotPushed,
 			pushes: 1},
+		"an open pull request of another's commits": {finds: []PullRequest{pushedAt(fakeHead, 42, true)}, head: atHead,
+			compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				{AuthorEmail: "9+mona@users.noreply.github.com", AuthorID: 9}}},
+			publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns, branchPushed: schedule.Pushed,
+			heads: 1},
+		"one of its commits another's": {finds: []PullRequest{pushedAt(fakeHead, 41, false)}, head: atHead,
+			compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				ownCommits.Commits[0], {AuthorEmail: "mona@example.com", CommitterEmail: "mona@example.com", AuthorID: 9}}},
+			publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns, branchPushed: schedule.Pushed,
+			heads: 1},
+		"commits its owner's account made": {finds: []PullRequest{pushedAt(fakeHead, 42, true)}, head: atHead,
+			compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				{AuthorEmail: "octocat@example.com", CommitterEmail: "noreply@github.com", AuthorID: ownerID}}},
+			publish: schedule.PublishFound, by: schedule.PRByFound, number: 42,
+			url: "https://github.com/acme/test/pull/42", branchPushed: schedule.Pushed, heads: 1},
+		"commits committed under its guest's identity, opened": {finds: []PullRequest{pushedAt(fakeHead, 41, false)},
+			head: atHead, open: opened, compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				{AuthorEmail: "mona@example.com", CommitterEmail: "583231+OctoCat@users.noreply.github.com",
+					AuthorID: 9}}},
+			publish: schedule.PublishOpened, by: schedule.PRByBillet, number: 50,
+			url: "https://github.com/acme/test/pull/50", branchPushed: schedule.Pushed, heads: 1, opens: 1},
+		"a pull request found open of another's commits its owner committed": {
+			finds: []PullRequest{pushedAt(fakeHead, 42, true)}, head: atHead,
+			compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				{AuthorEmail: "mona@example.com", CommitterEmail: "octocat@example.com", AuthorID: 9,
+					CommitterID: ownerID}}},
+			publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns, branchPushed: schedule.Pushed,
+			heads: 1},
+		"commits authored under its guest's identity, committed by another": {
+			finds: []PullRequest{pushedAt(fakeHead, 42, true)}, head: atHead,
+			compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				{AuthorEmail: "583231+octocat@users.noreply.github.com", CommitterEmail: "noreply@github.com",
+					CommitterID: 19864447}}},
+			publish: schedule.PublishFound, by: schedule.PRByFound, number: 42,
+			url: "https://github.com/acme/test/pull/42", branchPushed: schedule.Pushed, heads: 1},
+		"commits its owner's account committed, opened": {finds: []PullRequest{pushedAt(fakeHead, 41, false)},
+			head: atHead, open: opened, compare: &Compared{Told: true, Status: "ahead", Listed: true,
+				Commits: []CommitBy{{AuthorEmail: "mona@example.com", CommitterEmail: "octocat@example.com", AuthorID: 9,
+					CommitterID: ownerID}}},
+			publish: schedule.PublishOpened, by: schedule.PRByBillet, number: 50,
+			url: "https://github.com/acme/test/pull/50", branchPushed: schedule.Pushed, heads: 1, opens: 1},
+		"a branch not built on the run's start": {finds: []PullRequest{pushedAt(fakeHead, 42, true)}, head: atHead,
+			compare: &Compared{Told: true, Status: "diverged", Listed: true, Commits: ownCommits.Commits},
+			publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns, branchPushed: schedule.Pushed,
+			heads: 1},
+		"a branch that adds nothing": {finds: []PullRequest{pushedAt(fakeHead, 42, true)}, head: atHead,
+			compare: &Compared{Told: true, Status: "identical", Listed: true}, publish: schedule.PublishRefused,
+			detail: schedule.PublishNotTheRuns, branchPushed: schedule.Pushed, heads: 1},
+		"a comparison GitHub could not list whole": {finds: []PullRequest{pushedAt(fakeHead, 42, true)}, head: atHead,
+			compare: &Compared{Told: true, Status: "ahead", Commits: ownCommits.Commits},
+			publish: schedule.PublishRefused, detail: schedule.PublishCommitsUnlisted, branchPushed: schedule.Pushed,
+			heads: 1},
+		"pushed by its guest, of another's commits its owner committed": {
+			finds: []PullRequest{notPushed, pushedAt(fakeHead, 0, false)}, push: atHead, open: opened,
+			compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				{AuthorEmail: "mona@example.com", CommitterEmail: "583231+octocat@users.noreply.github.com",
+					AuthorID: 9}}},
+			publish: schedule.PublishOpened, by: schedule.PRByBillet, number: 50,
+			url: "https://github.com/acme/test/pull/50", branchPushed: schedule.Pushed, pushes: 1, opens: 1},
+		"pushed by its guest, of another's commits": {finds: []PullRequest{notPushed, pushedAt(fakeHead, 0, false)},
+			push: atHead, compare: &Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+				{AuthorEmail: "mona@example.com", CommitterEmail: "mona@example.com", AuthorID: 9}}},
+			publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns, branchPushed: schedule.Pushed,
+			pushes: 1},
 		"the default branch": {branch: "main", finds: []PullRequest{pushedAt(fakeHead, 0, false)}, head: atHead,
 			publish: schedule.PublishRefused, detail: schedule.PublishBaseBranch, branchPushed: schedule.Pushed},
 		"the schedule's ref": {branch: baseRef, finds: []PullRequest{pushedAt(fakeHead, 0, false)}, head: atHead,
@@ -248,12 +381,31 @@ func TestAFinishedRunsBranchIsPublishedByBillet(t *testing.T) {
 				branch = "billet/fix-flaky"
 			}
 
-			prs := &scriptedPulls{finds: tc.finds, open: tc.open}
+			prs := &scriptedPulls{finds: tc.finds, open: tc.open, compare: tc.compare}
 			pubs := &scriptedPublishes{head: tc.head, push: tc.push}
 			h.rebuild(t, branchOf(branch), prs, pubs)
 			h.finish(t)
 
 			run := h.only(t)
+			if run.StartCommit != fakeStart {
+				t.Errorf("the run started from %q, want GitHub's %q", run.StartCommit, fakeStart)
+			}
+
+			// EVERY START ASKED IS OF THE REF THE RUN'S WORKSPACE WAS MADE AT, IN ITS REPOSITORY.
+			for _, ref := range prs.startRefs() {
+				if want := fmt.Sprintf("%s %d %s", h.s.Repository, h.s.RepositoryID, baseRef); ref != want {
+					t.Errorf("GitHub was asked the start of %q, want %q", ref, want)
+				}
+			}
+
+			// EVERY COMPARISON IS OF THE VERY COMMIT GITHUB AND THE GUEST AGREED ON WITH THE ONE THE RUN
+			// STARTED FROM, never a name GitHub would resolve again; the base has not moved, so one does.
+			for _, c := range prs.comparisons() {
+				if c != fakeStart+"..."+fakeHead {
+					t.Errorf("GitHub was asked to compare %q, want %q", c, fakeStart+"..."+fakeHead)
+				}
+			}
+
 			if run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeFinished || run.Publish != tc.publish ||
 				run.PublishDetail != tc.detail || run.PRBy != tc.by || run.PRNumber != tc.number || run.PRURL != tc.url ||
 				run.BranchPushed != tc.branchPushed {
@@ -782,5 +934,194 @@ func TestOnlyAFinishedRunIsPublished(t *testing.T) {
 
 	if heads, pushes := pubs.asked(); len(heads) != 0 || len(pushes) != 0 || len(prs.opens()) != 0 {
 		t.Errorf("a timed-out run asked %q, %q and %d opens", heads, pushes, len(prs.opens()))
+	}
+}
+
+// A RUN WHOSE START WAS NEVER RECORDED PUBLISHES NOTHING (#1425): nothing proves its branch its own, so
+// it is refused before anything is pushed, read of its guest or compared.
+func TestARunWithNoStartRecordedIsNeverPublished(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	prs := &scriptedPulls{finds: []PullRequest{notPushed}, start: &Start{Told: true}}
+	pubs := &scriptedPublishes{push: PublishAnswer{Told: true, Head: fakeHead}}
+	h.rebuild(t, branchOf("billet/fix-flaky"), prs, pubs)
+	h.finish(t)
+
+	run := h.only(t)
+	if run.State != schedule.RunEnded || run.Publish != schedule.PublishRefused ||
+		run.PublishDetail != schedule.PublishNotTheRuns || run.StartCommit != "" {
+		t.Errorf("a run with no start is %s, published %q (%q), started from %q; want ended, refused %q", run.State,
+			run.Publish, run.PublishDetail, run.StartCommit, schedule.PublishNotTheRuns)
+	}
+
+	if heads, pushes := pubs.asked(); len(heads)+len(pushes)+len(prs.comparisons())+len(prs.opens()) != 0 {
+		t.Errorf("a run with no start asked heads %q, pushes %q, comparisons %q and %d opens; want none", heads,
+			pushes, prs.comparisons(), len(prs.opens()))
+	}
+}
+
+// A COMPARISON GITHUB COULD NOT ANSWER HOLDS THE RUN IN ENDING (#1425): could-not-tell, never a refusal,
+// and nothing is opened.
+func TestAComparisonThatCannotBeToldHoldsItsRun(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	prs := &scriptedPulls{finds: []PullRequest{pushedAt(fakeHead, 41, false)}, compare: &Compared{},
+		open: Opened{Told: true, Number: 50, URL: "https://github.com/acme/test/pull/50"}}
+	pubs := &scriptedPublishes{head: PublishAnswer{Told: true, Head: fakeHead}}
+	h.rebuild(t, branchOf("billet/fix-flaky"), prs, pubs)
+	h.finish(t)
+
+	if run := h.only(t); run.State != schedule.RunEnding || run.Publish != "" || len(prs.opens()) != 0 {
+		t.Errorf("a comparison GitHub could not answer left the run %s, published %q, %d opens; want ending, nothing "+
+			"recorded or opened", run.State, run.Publish, len(prs.opens()))
+	}
+}
+
+// A RUN'S START GITHUB COULD NOT READ HOLDS IT FIRING (#1425): no workspace is made for a run whose start
+// is unknown, and the next pass that reads it starts it from that commit.
+func TestARunWhoseStartCannotBeReadIsHeld(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	prs := &scriptedPulls{finds: []PullRequest{notPushed}, start: &Start{}}
+	h.rebuild(t, branchOf("billet/fix-flaky"), prs, &scriptedPublishes{})
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	h.clock.set(slot)
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunFiring || run.WorkspaceID != "" {
+		t.Fatalf("a run whose start GitHub could not read is %s on %q, want firing with no workspace", run.State,
+			run.WorkspaceID)
+	}
+
+	prs.mu.Lock()
+	prs.start = &Start{Told: true, Commit: fakeHead}
+	prs.mu.Unlock()
+
+	h.clock.set(slot.Add(time.Minute))
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunStarting || run.StartCommit != fakeHead {
+		t.Errorf("once GitHub answered the run is %s from %q, want starting from %s", run.State, run.StartCommit,
+			fakeHead)
+	}
+}
+
+// A RUN'S BRANCH IS JUDGED ONLY BY WHAT ITS BASE DOES NOT HOLD NOW (#1425): the base's own commits since
+// the run started, cloned in or merged in, are never the run's to prove, so a base that moved publishes
+// the run's own work; a branch not built on the run's start, or one adding another's commits the base
+// does not hold, is refused.
+func TestARunsBranchIsJudgedOnlyByWhatItsBaseDoesNotHold(t *testing.T) {
+	t.Parallel()
+
+	const baseNow = "2222222222222222222222222222222222222222"
+
+	teammates := Compared{Told: true, Status: "ahead", Listed: true, Commits: []CommitBy{
+		{AuthorEmail: "mona@example.com", CommitterEmail: "mona@example.com", AuthorID: 9}, ownCommits.Commits[0]}}
+
+	for name, tc := range map[string]struct {
+		fromStart, fromBase Compared
+		baseUnread          bool
+		// startOnly is refused on the start's comparison, before the base is read.
+		startOnly bool
+		publish   schedule.Publish
+		detail    string
+	}{
+		"the base's head now GitHub could not read":     {fromStart: teammates, fromBase: ownCommits, baseUnread: true},
+		"the base's comparison GitHub could not answer": {fromStart: teammates, fromBase: Compared{}},
+		"more than GitHub lists added to the base": {fromStart: teammates,
+			fromBase: Compared{Told: true, Status: "ahead", Commits: ownCommits.Commits},
+			publish:  schedule.PublishRefused, detail: schedule.PublishCommitsUnlisted},
+		"the base moved, the run's own work on it": {fromStart: teammates, fromBase: ownCommits,
+			publish: schedule.PublishFound},
+		"the base moved and diverged, the run's own work on it": {fromStart: teammates,
+			fromBase: Compared{Told: true, Status: "diverged", Listed: true, Commits: ownCommits.Commits},
+			publish:  schedule.PublishFound},
+		"another's work the base does not hold": {fromStart: teammates, fromBase: teammates,
+			publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns},
+		"not built on the run's start": {fromStart: Compared{Told: true, Status: "diverged", Listed: true,
+			Commits: ownCommits.Commits}, fromBase: ownCommits, startOnly: true,
+			publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns},
+		"nothing the base does not hold": {fromStart: teammates, fromBase: Compared{Told: true, Status: "behind",
+			Listed: true}, publish: schedule.PublishRefused, detail: schedule.PublishNotTheRuns},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, schedule.EndDestroy, 0)
+
+			now := Start{Told: true, Commit: baseNow}
+			if tc.baseUnread {
+				now = Start{}
+			}
+
+			prs := &scriptedPulls{finds: []PullRequest{pushedAt(fakeHead, 42, true)},
+				starts: []Start{{Told: true, Commit: fakeStart}, now}, strict: true,
+				compareBy: map[string]Compared{fakeStart + "..." + fakeHead: tc.fromStart,
+					baseNow + "..." + fakeHead: tc.fromBase}}
+			h.rebuild(t, branchOf("billet/fix-flaky"), prs,
+				&scriptedPublishes{head: PublishAnswer{Told: true, Head: fakeHead}})
+			h.finish(t)
+
+			run := h.only(t)
+			if run.Publish != tc.publish || run.PublishDetail != tc.detail || run.StartCommit != fakeStart {
+				t.Errorf("the run from %q published %q (%q), want %q (%q); GitHub was asked %q", run.StartCommit,
+					run.Publish, run.PublishDetail, tc.publish, tc.detail, prs.comparisons())
+			}
+
+			// COULD-NOT-TELL HOLDS THE RUN IN ENDING, never a refusal.
+			if tc.publish == "" && run.State != schedule.RunEnding {
+				t.Errorf("a publish GitHub could not answer left the run %s, want ending", run.State)
+			}
+
+			// THE START FIRST, THEN THE BASE'S HEAD NOW, BOTH OF THE REF THE RUN'S WORKSPACE WAS MADE AT.
+			want := fmt.Sprintf("%s %d %s", h.s.Repository, h.s.RepositoryID, baseRef)
+			reads := 2
+			if tc.startOnly {
+				reads = 1
+			}
+
+			if refs := prs.startRefs(); len(refs) != reads || refs[0] != want || refs[reads-1] != want {
+				t.Errorf("GitHub was asked the starts of %q, want %q %d times", refs, want, reads)
+			}
+
+			asked := prs.comparisons()
+
+			switch {
+			case len(asked) == 0 || asked[0] != fakeStart+"..."+fakeHead:
+				t.Errorf("GitHub was asked to compare %q, want the start's first", asked)
+			case tc.startOnly || tc.baseUnread:
+				if len(asked) != 1 {
+					t.Errorf("GitHub was asked to compare %q, want the start's alone", asked)
+				}
+			case len(asked) != 2 || asked[1] != baseNow+"..."+fakeHead:
+				t.Errorf("GitHub was asked to compare %q, want the start's, then the base's now", asked)
+			}
+		})
+	}
+}
+
+// A COMPARISON GITHUB COULD NOT ANSWER AFTER THE GUEST'S PUSH HOLDS THE RUN (#1425): the branch is
+// pushed, and nothing is opened or refused until GitHub answers.
+func TestAComparisonAfterAPushThatCannotBeToldHoldsItsRun(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	prs := &scriptedPulls{finds: []PullRequest{notPushed, pushedAt(fakeHead, 0, false)}, compare: &Compared{},
+		open: Opened{Told: true, Number: 50, URL: "https://github.com/acme/test/pull/50"}}
+	pubs := &scriptedPublishes{push: PublishAnswer{Told: true, Head: fakeHead}}
+	h.rebuild(t, branchOf("billet/fix-flaky"), prs, pubs)
+	h.finish(t)
+
+	if _, pushes := pubs.asked(); len(pushes) == 0 {
+		t.Fatal("the guest was asked no push")
+	}
+
+	if run := h.only(t); run.State != schedule.RunEnding || run.Publish != "" || len(prs.opens()) != 0 {
+		t.Errorf("a comparison GitHub could not answer after a push left the run %s, published %q, %d opens; want "+
+			"ending, nothing recorded or opened", run.State, run.Publish, len(prs.opens()))
 	}
 }

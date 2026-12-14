@@ -317,6 +317,39 @@ func TestNormalizingAnAbsentFirecrackerBlockIsSafe(t *testing.T) {
 	f.Normalize()
 }
 
+// A WORKSPACE'S ROUTING IS THE HOST'S OR MAIN'S, or none, and anything else is refused here
+// rather than reaching the provider as a routing it would take for the host's (#2088).
+func TestAWorkspaceRoutingIsHostMainOrNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		routing string
+		refused bool
+	}{
+		{"", false},
+		{WorkspaceRoutingHost, false},
+		{WorkspaceRoutingMain, false},
+		{"Main", true},
+		{"table", true},
+	} {
+		f := validFirecracker()
+		f.WorkspaceRouting = tc.routing
+
+		got := firecrackerErrors(f)
+		if refused := strings.Contains(got, "workspace_routing"); refused != tc.refused {
+			t.Errorf("workspace_routing %q: refused %v, want %v (%s)", tc.routing, refused, tc.refused, got)
+		}
+	}
+
+	f := validFirecracker()
+	f.WorkspaceRouting = " main "
+	f.Normalize()
+
+	if f.WorkspaceRouting != WorkspaceRoutingMain {
+		t.Errorf("a padded routing normalized to %q, want %q", f.WorkspaceRouting, WorkspaceRoutingMain)
+	}
+}
+
 // A CPU PLACEMENT IS ONE OF THREE NAMED SHAPES, or none, and anything else is
 // refused here rather than reaching the provider as a placement it ignores.
 func TestACPUPlacementIsCompactSpreadPackedOrNothing(t *testing.T) {

@@ -31,6 +31,9 @@ type ScheduleRequest struct {
 	End            string       `json:"end,omitempty"`
 	KeepHours      int          `json:"keep_hours,omitempty"`
 	Rule           ScheduleRule `json:"rule"`
+	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
+	// nothing more (#1429), within the caller's workspace cap; absent, 2.
+	MaxSuspended int `json:"max_suspended,omitempty"`
 }
 
 // ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent
@@ -45,6 +48,7 @@ type ScheduleEdit struct {
 	KeepHours      *int          `json:"keep_hours,omitempty"`
 	Rule           *ScheduleRule `json:"rule,omitempty"`
 	Paused         *bool         `json:"paused,omitempty"`
+	MaxSuspended   *int          `json:"max_suspended,omitempty"`
 }
 
 // ScheduleResponse is one of the caller's schedules.
@@ -61,6 +65,9 @@ type ScheduleResponse struct {
 	End            string       `json:"end"`
 	KeepHours      int          `json:"keep_hours,omitempty"`
 	Rule           ScheduleRule `json:"rule"`
+	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
+	// nothing more (#1429): a run past it is refused suspended_held.
+	MaxSuspended int `json:"max_suspended,omitempty"`
 	// Description is the rule as the editor's row reads.
 	Description string `json:"description"`
 	// Timezone is the zone the rule is read in, the deployment's.
@@ -82,8 +89,12 @@ type ScheduleResponse struct {
 	// scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said
 	// only on a recorded revision, never on could-not-tell.
 	GoldenNote string `json:"golden_note,omitempty"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	// RevocationNote is said beside a schedule billet paused when the session or token that made or
+	// last changed it was revoked (#1421), naming that credential: it runs nothing until its owner
+	// resumes it by their own hand.
+	RevocationNote string `json:"revocation_note,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 	// MadeBy and ChangedBy are billet's record of the grants that made the schedule and last
 	// changed it (#1656), shown labelled as billet's record.
 	MadeBy    ScheduleAttribution `json:"made_by"`
@@ -156,8 +167,9 @@ type RunResponse struct {
 	PRBy          string `json:"pr_by,omitempty"`
 	Publish       string `json:"publish,omitempty"`
 	PublishDetail string `json:"publish_detail,omitempty"`
-	// Removal is what became of its workspace's removal (requested, removed, refused or
-	// unread), RemovalDetail why one was refused, and RemoveAfter when a kept one is due.
+	// Removal is what became of its workspace's removal (requested, removed, refused, unread or
+	// kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a
+	// kept one is due.
 	Removal       string `json:"removal,omitempty"`
 	RemovalDetail string `json:"removal_detail,omitempty"`
 	RemoveAfter   string `json:"remove_after,omitempty"`
@@ -166,7 +178,11 @@ type RunResponse struct {
 	// workspace its run suspended stays, counted against its owner's workspace cap, until
 	// they resume or remove it.
 	Suspension string `json:"suspension,omitempty"`
-	CreatedAt  string `json:"created_at"`
+	// SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459):
+	// no_sealing_key, the deployment holding no sealing key, which an operator makes with billet
+	// sealing key init.
+	SuspensionDetail string `json:"suspension_detail,omitempty"`
+	CreatedAt        string `json:"created_at"`
 }
 
 // RunList is one schedule's runs, newest first.

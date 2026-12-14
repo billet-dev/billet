@@ -15,7 +15,12 @@
 #   - go vet ./... for darwin/arm64 and linux/amd64, and go mod tidy -diff;
 #   - scripts/verify-changed.sh against BASE: the changed packages' tests, vet and
 #     lint, and everything else the check while working selects, its
-#     timing-sensitive packages last and under the heavy lock (below);
+#     timing-sensitive packages last and under the heavy lock (below), and the root
+#     module's changed packages again under the race detector, after them and under the
+#     same lock (VERIFY_RACE, #2068);
+#   - the ledger's tests against a throwaway PostgreSQL when internal/state (its
+#     migrations and queries) or internal/alloc changed against BASE (THE LEDGER ON
+#     POSTGRESQL);
 #   - lint.sh (golangci-lint over the module, for the host and each of darwin/arm64
 #     and linux/amd64 it is not) and lint-custom.sh (billetlint
 #     -defaulthttp -forksafe -parallelshared -rawsql ./... for darwin/arm64 and
@@ -35,8 +40,9 @@
 #     pull request's own CI's to run green before it merges (THE HOST ROLE).
 # golangci-lint and sqlc are held to their pins: either one at another version fails
 # the run, and neither lint.sh nor sqlc diff is then asked for a verdict.
-# CI runs more (the race suite, PostgreSQL, the rehearsals, terraform); this is the
-# part of it a change most often breaks main on, run where it may run whole.
+# CI runs more (the whole race suite, the command and retirement suites on PostgreSQL,
+# the rehearsals, terraform); this is the part of it a change most often breaks main on,
+# run where it may run whole.
 #
 # A CHECKOUT GIT CAN READ, which verify-changed.sh and the reader map's tests ask.
 # A tree rsync'd without .git gets one here, made for this gate and marked as its
@@ -49,16 +55,17 @@
 # repository (a worktree's .git file, whose directory did not travel) is refused.
 # GIT_DIR is never exported: the tests run in an ordinary checkout.
 #
-# IN A GATE SLOT, NEVER UNDER THE HEAVY LOCK: nothing here runs -race, a mutation, a
-# benchmark or a measurement, which are what /srv/billet/heavy.lock is for, so the run
-# takes one of the host's gate slots (/srv/billet/gate-slot.1 to .4, PREMERGE_SLOTS
+# IN A GATE SLOT, NEVER UNDER THE HEAVY LOCK: nothing here runs a mutation, a benchmark
+# or a measurement, and its -race only under the lock below, which are what
+# /srv/billet/heavy.lock is for, so the run takes one of the host's gate slots (/srv/billet/gate-slot.1 to .4, PREMERGE_SLOTS
 # naming others, space-separated) and runs under nice -n 10. Without slots or flock (a
 # developer's own machine), it takes the lock every repository's gate shares
 # (scripts/with-check-lock.sh).
 #
-# BUT ITS TIMING-SENSITIVE PACKAGES UNDER IT: a changed package scripts/verify-heavy.tsv
-# lists (one that starts real containers, or whose wall-clock bounds missed under
-# load) is tested last, by verify-changed.sh, under PREMERGE_HEAVY_LOCK
+# BUT ITS TIMING-SENSITIVE PACKAGES AND ITS RACE UNDER IT: a changed package
+# scripts/verify-heavy.tsv lists (one that starts real containers, or whose wall-clock
+# bounds missed under load) is tested last, by verify-changed.sh, and then the changed
+# packages under -race, each under PREMERGE_HEAVY_LOCK
 # (/srv/billet/heavy.lock where /srv/billet is; set it empty for none), waited for at
 # most PREMERGE_HEAVY_WAIT seconds (1800) while the run keeps its slot; past that they
 # are not tested, and the run fails. A run started under the heavy lock would wait on
@@ -301,7 +308,13 @@ unset PREMERGE_LOCKED PREMERGE_MARK
 if ! lint_cache=$(mktemp -d "${TMPDIR:-/tmp}/premerge-golangci.XXXXXX"); then
 	cannot_tell "could not make a golangci-lint cache for this run"
 fi
-trap 'rm -rf "$lint_cache"' EXIT
+# AND THE LEDGER'S POSTGRESQL, once one was started (THE LEDGER ON POSTGRESQL), on any exit.
+pg_container=
+cleanup() {
+	rm -rf "$lint_cache"
+	[ -z "$pg_container" ] || docker rm -f "$pg_container" >/dev/null 2>&1
+}
+trap cleanup EXIT
 export GOLANGCI_LINT_CACHE=$lint_cache
 
 # THE CHECKOUT, read before anything runs.
@@ -426,6 +439,14 @@ if ! app_diff=$(git diff --name-only --no-renames "$base" -- "${app_inputs[@]}")
 	cannot_tell "could not read what changed of what the app is built from against $base"
 fi
 
+# WHETHER THE LEDGER CHANGED: internal/state, its migrations and queries among it, and
+# internal/alloc, whose SQL is the ledger's. Read with its status, as docs/ is.
+ledger_inputs=(internal/state internal/alloc)
+if ! ledger_diff=$(git diff --name-only --no-renames "$base" -- "${ledger_inputs[@]}") ||
+	! ledger_new=$(git ls-files --others --exclude-standard -- "${ledger_inputs[@]}"); then
+	cannot_tell "could not read what changed of the ledger against $base"
+fi
+
 say "checking $gates_root against $base"
 
 failed=()
@@ -548,8 +569,59 @@ else
 fi
 app_path=()
 [ -z "$node_bin" ] || app_path=(PATH="$node_bin:$PATH")
-step "the changed packages" env VERIFY_BASE="$base" VERIFY_REQUIRE_APP=1 ${app_path[@]+"${app_path[@]}"} \
+step "the changed packages" env VERIFY_BASE="$base" VERIFY_REQUIRE_APP=1 VERIFY_RACE=1 ${app_path[@]+"${app_path[@]}"} \
 	${heavy_env[@]+"${heavy_env[@]}"} "$gates_root/scripts/verify-changed.sh"
+
+# THE LEDGER ON POSTGRESQL, when it changed: #2062's SQL that only PostgreSQL refuses
+# reached main through this gate, which ran none (#2068). internal/state's tests with
+# BILLET_TEST_POSTGRES_DSN and internal/alloc's with BILLET_TEST_LEDGER=postgres, as CI's
+# test-postgres job runs them, against a container of CI's own image (pg_image, which
+# scripts/premerge_test.go holds to that job's service) with CI's max_locks_per_transaction,
+# on a loopback port Docker picks, named for this run and removed after it, whatever its
+# end. In the gate slot: these are plain tests, without -race (verify-changed.sh's race
+# already took internal/state and internal/alloc where they changed). A Docker that cannot
+# start it, or a server not ready within a minute, fails the step rather than skipping it.
+pg_image=postgres:18-alpine
+ledger_on_postgres() {
+	local name ready=0 i hostport dsn ok=0
+	if ! command -v docker >/dev/null 2>&1; then
+		say "docker is not here, so the ledger was NOT tested against PostgreSQL"
+		return 1
+	fi
+	name=premerge-pg-$$-$RANDOM
+	say "starting $name from $pg_image"
+	if ! docker run -d --rm --name "$name" --label billet-premerge=ledger \
+		-e POSTGRES_USER=billet -e POSTGRES_PASSWORD=billet -e POSTGRES_DB=billet \
+		-p 127.0.0.1::5432 "$pg_image" -c max_locks_per_transaction=1024 >/dev/null; then
+		say "docker could not start $pg_image"
+		return 1
+	fi
+	pg_container=$name
+	for i in $(seq 60); do
+		if docker exec "$name" pg_isready -q -h 127.0.0.1 -U billet -d billet >/dev/null 2>&1; then
+			ready=1
+			break
+		fi
+		sleep 1
+	done
+	if [ "$ready" -ne 1 ] || ! hostport=$(docker port "$name" 5432/tcp) || [ -z "$hostport" ]; then
+		say "$name was not ready, or named no port, within a minute"
+		return 1
+	fi
+	hostport=${hostport%%$'\n'*}
+	dsn="postgres://billet:billet@127.0.0.1:${hostport##*:}/billet?sslmode=disable"
+	say "internal/state and internal/alloc against $name (127.0.0.1:${hostport##*:})"
+	env BILLET_TEST_POSTGRES_DSN="$dsn" ${nice_cmd[@]+"${nice_cmd[@]}"} go test -count=1 -timeout 35m ./internal/state/ || ok=1
+	env BILLET_TEST_POSTGRES_DSN="$dsn" BILLET_TEST_LEDGER=postgres ${nice_cmd[@]+"${nice_cmd[@]}"} \
+		go test -count=1 -timeout 20m ./internal/alloc/ || ok=1
+	docker rm -f "$name" >/dev/null 2>&1 && pg_container=
+	return "$ok"
+}
+if [ -n "$ledger_diff$ledger_new" ]; then
+	step "the ledger on PostgreSQL" ledger_on_postgres
+else
+	say "neither internal/state nor internal/alloc changed against $base; the ledger is not tested against PostgreSQL"
+fi
 if [ "$pinned" -eq 1 ]; then
 	step lint "$here/lint.sh"
 	step sqlc sqlc diff

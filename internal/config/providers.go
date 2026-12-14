@@ -53,15 +53,20 @@ const (
 	// Lambda MicroVM of its own (ADR-057), and no job: a tier never names it. Its
 	// sessions run in a region rather than on this host, so its capacity is what the
 	// node declares (its share of the account's MicroVM memory quota), and it buys no
-	// shape. Until its sessions can prove their fork and reach only the deployment's
-	// gateway (#1031), a configuration naming it is refused; the ledger and the wire
-	// take it, so a test registers one.
+	// shape. Its sessions reach only the deployment's gateway, measured end to end
+	// against AWS (#1031, 2026-12-13).
 	ProviderLambdaMicroVM ProviderKind = "lambda-microvm"
+	// ProviderDevDocker runs an application's browser sessions, each in a local Docker
+	// container started fresh from a browser image built on this host, for `billet dev
+	// browsers` (#1031) and nothing else: a developer's own machine, never a deployment's. It
+	// runs no job, and a configuration that names it anywhere is REFUSED at load (DevOnly), since
+	// only that command builds its node, in code.
+	ProviderDevDocker ProviderKind = "dev-docker"
 )
 
 var allProviders = []ProviderKind{
 	ProviderFirecracker, ProviderTart, ProviderEC2, ProviderCodeBuild, ProviderDocker,
-	ProviderSimulated, ProviderLambdaMicroVM,
+	ProviderSimulated, ProviderLambdaMicroVM, ProviderDevDocker,
 }
 
 // Valid reports whether this is a known provider. Exported because alloc.New
@@ -98,7 +103,7 @@ func (p ProviderKind) Valid() bool {
 // causal, which an authoritative in-memory store is.
 func (p ProviderKind) RunsOnHost() bool {
 	switch p {
-	case ProviderDocker, ProviderFirecracker, ProviderTart, ProviderSimulated:
+	case ProviderDocker, ProviderFirecracker, ProviderTart, ProviderSimulated, ProviderDevDocker:
 		return true
 	case ProviderEC2, ProviderCodeBuild, ProviderLambdaMicroVM:
 		return false
@@ -108,12 +113,13 @@ func (p ProviderKind) RunsOnHost() bool {
 }
 
 // RunsJobs reports whether this backend runs GitHub's jobs, which a tier may name it
-// for. Only lambda-microvm runs none: its compute is an application's browser sessions.
+// for. lambda-microvm and dev-docker run none: their compute is an application's browser
+// sessions.
 //
 // A DENYLIST, so a backend nobody adds here runs jobs, and a remote one that runs jobs
 // buys shapes (BuysShapes): the direction that charges a lease the shape it buys
 // rather than the smaller tier request.
-func (p ProviderKind) RunsJobs() bool { return p != ProviderLambdaMicroVM }
+func (p ProviderKind) RunsJobs() bool { return p != ProviderLambdaMicroVM && p != ProviderDevDocker }
 
 // BuysShapes reports whether this backend's job buys a shape from an ordered catalogue
 // somewhere other than this host, which its node registers and a lease is charged.
@@ -170,6 +176,11 @@ func RemoteProviders() []ProviderKind {
 // per-tier and per-node rules alloc.New re-applies, so a catalogue built in code
 // can still name it.
 func (p ProviderKind) TestOnly() bool { return p == ProviderSimulated }
+
+// DevOnly reports whether this backend exists for `billet dev browsers` alone, which builds
+// its node in code, and may not be named in a configuration: a developer's local containers,
+// which no deployment's sessions may be placed on.
+func (p ProviderKind) DevOnly() bool { return p == ProviderDevDocker }
 
 func (p ProviderKind) ShapeField() string {
 	switch p {

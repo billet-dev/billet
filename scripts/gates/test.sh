@@ -24,7 +24,9 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 
 profile=${COVERPROFILE:-coverage.out}
 
-${nice_cmd[@]+"${nice_cmd[@]}"} go test ${test_p[@]+"${test_p[@]}"} -race -count=1 -timeout 35m \
+# CGO ON FOR THIS BUILD ALONE: the race detector needs it, and env.sh turns it off for every
+# other gate, as billet ships.
+CGO_ENABLED=1 ${nice_cmd[@]+"${nice_cmd[@]}"} go test ${test_p[@]+"${test_p[@]}"} -race -count=1 -timeout 35m \
 	-covermode=atomic -coverprofile="$profile" ./...
 
 if [ "${1-}" = --report ]; then

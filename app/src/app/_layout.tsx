@@ -1,8 +1,10 @@
-import { Stack, usePathname } from "expo-router";
-import { useEffect, useRef } from "react";
+import { Stack, usePathname, useRouter, type Href } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { StyleSheet, View } from "react-native";
 
 import { api, ask } from "../api/browser";
 import { useLoad } from "../ui/load";
+import { Palette, usePaletteKey } from "../ui/palette";
 import { Shell } from "../ui/shell";
 import { colors } from "../ui/theme";
 
@@ -27,13 +29,28 @@ export default function Layout() {
     void refresh();
   }, [path, refresh]);
 
+  // THE COMMAND PALETTE, over every screen, opened by its button or Ctrl+K / ⌘K.
+  const router = useRouter();
+  const [palette, setPalette] = useState(false);
+  const openPalette = useCallback(() => setPalette(true), []);
+  usePaletteKey(openPalette);
+  const fleet = session.state === "ok" && session.value.fleet;
+
   return (
-    <Shell
-      path={path}
-      fleet={session.state === "ok" && session.value.fleet}
-      unresolved={session.state === "ok" ? session.value.scope.unresolved : []}
-    >
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.page } }} />
-    </Shell>
+    <View style={styles.page}>
+      <Shell
+        path={path}
+        fleet={fleet}
+        unresolved={session.state === "ok" ? session.value.scope.unresolved : []}
+        onPalette={openPalette}
+      >
+        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.page } }} />
+      </Shell>
+      {palette ? <Palette fleet={fleet} onGo={(href) => router.push(href as Href)} onClose={() => setPalette(false)} /> : null}
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+});

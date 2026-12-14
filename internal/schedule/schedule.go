@@ -3,6 +3,7 @@ package schedule
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -29,9 +30,16 @@ type Schedule struct {
 	Timezone                string
 	NextSlot                time.Time
 	PausedAt, DeletedAt     time.Time
-	CreatedBy               string
-	CreatedAt, UpdatedAt    time.Time
-	Epoch                   int64
+	// PausedBy is the credential whose revocation paused the schedule (#1421), and RevokedAt when,
+	// empty for one not paused so; its owner's own hand resumes it, through a credential made since.
+	PausedBy             string
+	RevokedAt            time.Time
+	CreatedBy            string
+	CreatedAt, UpdatedAt time.Time
+	Epoch                int64
+	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
+	// nothing more (#1429), DefaultMaxSuspended until its owner sets it, within their workspace cap.
+	MaxSuspended int
 	// MadeBy and ChangedBy are the grants that made the schedule and last changed it (#1656),
 	// billet's record, unrecorded for a schedule written before billet kept one.
 	MadeBy, ChangedBy Attribution
@@ -46,7 +54,48 @@ type Schedule struct {
 type Attribution struct {
 	Client  string
 	OwnHand bool
+	// Credential is the session or token the grant came from, by its ledger row (#1421):
+	// SessionCredential's or TokenCredential's, whose revocation pauses the schedule. Empty is a
+	// grant billet keeps no row of (an issuer's or a proxy's token), which no revocation reaches.
+	Credential string
 }
+
+// SessionCredential and TokenCredential name an edge session and a billet-minted token by their
+// ledger rows' ids, as a schedule records the credential that made or changed it (#1421).
+func SessionCredential(id string) string { return credentialSession + id }
+
+// TokenCredential is SessionCredential's for a token.
+func TokenCredential(id string) string { return credentialToken + id }
+
+// SessionCredentials and TokenCredentials match every credential of their kind, as a LIKE pattern:
+// what revoking every session or every token pauses the schedules of (#1421).
+const (
+	SessionCredentials = credentialSession + "%"
+	TokenCredentials   = credentialToken + "%"
+)
+
+// CredentialRow is the kind ("session" or "token") and the ledger row's id a recorded credential
+// names, false for none or one not of billet's grammar.
+func CredentialRow(c string) (string, string, bool) {
+	if checkCredential(c) != nil || c == "" {
+		return "", "", false
+	}
+
+	if id, ok := strings.CutPrefix(c, credentialSession); ok {
+		return "session", id, true
+	}
+
+	id, _ := strings.CutPrefix(c, credentialToken)
+
+	return "token", id, true
+}
+
+const (
+	credentialSession = "session:"
+	credentialToken   = "token:"
+	// maxCredential bounds a recorded credential: a prefix and a row's id.
+	maxCredential = 256
+)
 
 // Recorded says billet's record names the grant.
 func (a Attribution) Recorded() bool { return a.Client != "" }
@@ -67,6 +116,31 @@ func (a Attribution) Check() error {
 	for i := range len(a.Client) {
 		if c := a.Client[i]; c < 0x21 || c > 0x7e {
 			return errors.New("the grant's client is not printable ASCII")
+		}
+	}
+
+	return checkCredential(a.Credential)
+}
+
+// checkCredential holds a recorded credential to its grammar: none, or a session's or a token's
+// row id after its prefix, printable ASCII within its bound.
+func checkCredential(c string) error {
+	if c == "" {
+		return nil
+	}
+
+	id, ok := strings.CutPrefix(c, credentialSession)
+	if !ok {
+		id, ok = strings.CutPrefix(c, credentialToken)
+	}
+
+	if !ok || id == "" || len(c) > maxCredential {
+		return errors.New("the grant's credential is not a session's or a token's")
+	}
+
+	for i := range len(id) {
+		if ch := id[i]; ch < 0x21 || ch > 0x7e || ch == ':' {
+			return errors.New("the grant's credential is not printable ASCII")
 		}
 	}
 
@@ -134,6 +208,10 @@ type Run struct {
 	// PRBy is who opened the pull request it records (#1321): PRByBillet only from GitHub's
 	// own 201 to billet's open, PRByFound for one GitHub already had open for the branch.
 	PRBy PRBy
+	// StartCommit is the commit the run's ref named on GitHub when the run started (#1425), which
+	// its branch must hold and add to before billet publishes it; empty for a run started before it
+	// was recorded, whose branch is never published.
+	StartCommit string
 	// Publish is what billet's publish of a finished run's branch came to, PublishDetail why
 	// it refused (a closed reason), and PublishSince when it began, which bounds how long the
 	// run is held in ending while it cannot be told.
@@ -201,6 +279,15 @@ const (
 	PublishNodeTooOld = "node_too_old"
 	// PublishNoWriteAccess is an owner GitHub no longer lets write the repository.
 	PublishNoWriteAccess = "no_write_access"
+	// PublishNotTheRuns is a branch billet cannot prove the run's own (#1425): it is not built on
+	// the commit the run started from, adds nothing its base does not hold, or adds a commit
+	// neither authored nor committed under the identity the run's guest commits as or by its
+	// owner's account (authored, for a pull request found open); or the run's start was never
+	// recorded.
+	PublishNotTheRuns = "not_the_runs"
+	// PublishCommitsUnlisted is a branch adding more commits than GitHub lists in one comparison
+	// (100), so not every one could be judged (#1425).
+	PublishCommitsUnlisted = "commits_unlisted"
 )
 
 // What GitHub said of a run's branch.

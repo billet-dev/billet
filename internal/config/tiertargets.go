@@ -168,6 +168,7 @@ func ExpandTierTargets(tiers []Tier, targets []string) ([]Tier, error) {
 			// target's tier must not share another's backing storage.
 			one.Workflows = slices.Clone(t.Workflows)
 			one.Providers = slices.Clone(t.Providers)
+			one.Sites = slices.Clone(t.Sites)
 			one.Command = slices.Clone(t.Command)
 			one.Launch = cloneLaunch(t.Launch)
 

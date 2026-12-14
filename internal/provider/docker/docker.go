@@ -429,10 +429,16 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 
 // list runs `docker ps` with billet's owner label plus any extra filters.
 func (p *Provider) list(ctx context.Context, filters ...string) ([]*Instance, error) {
+	return p.listBy(ctx, ownerLabel, filters...)
+}
+
+// listBy runs `docker ps` with label naming this deployment plus any extra filters: a job's owner
+// label, or a dev browser's (devOwnerLabel), which is never the other's.
+func (p *Provider) listBy(ctx context.Context, label string, filters ...string) ([]*Instance, error) {
 	args := make([]string, 0, 6+2*len(filters))
 	args = append(args,
 		"ps", "--all",
-		"--filter", "label="+ownerLabel+"="+p.owner,
+		"--filter", "label="+label+"="+p.owner,
 		// Tab-separated rather than JSON: the format is billet's own, so there is
 		// nothing to parse defensively, and a name cannot contain a tab.
 		"--format", "{{.ID}}\t{{.Names}}\t{{.State}}",

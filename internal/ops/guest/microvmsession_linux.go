@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -102,6 +103,9 @@ type microvmSession struct {
 	limits guestcgroup.Limits
 	// bridge is the listener the bridge serves on: the port the MicroVM's endpoint reaches.
 	bridge net.Listener
+	// logs, when set, is the tail of the agent's and its engine's output a log stream answers; a
+	// session without one refuses the stream.
+	logs *logTail
 	// engineLog is where the engine writes: a file, so a wait for the engine never waits on what
 	// its children hold of it.
 	engineLog *os.File
@@ -330,6 +334,11 @@ func (m *microvmSession) beginAs(ctx context.Context, machineID, word string, en
 		return err
 	}
 
+	// THE ENGINE'S WAY TO ITS FORWARDER, which nothing else of the start would see closed.
+	if err := proveSearchable(m.layout.Egress, engine.UID, engine.GID); err != nil {
+		return err
+	}
+
 	// ROOT'S OWN PATHS PROVED, AS ROOT, before the engine starts: the programs it runs, its fonts,
 	// and every directory the session made its own under. A session that ever starts an engine
 	// another way (/validate's) proves them the same way first.
@@ -507,6 +516,49 @@ func (m *microvmSession) makeLayout(engine, browser guestmicrovm.Account) error 
 	return nil
 }
 
+// proveSearchable proves every directory from the root down to dir lets the account uid:gid search
+// it, read as the kernel reads a mode (the owner's bits for its owner, the group's for its group,
+// the others' for anyone else), and is a directory, not a link, so the path judged is the path
+// dialled: the engine dials its forwarder's socket under dir, and a parent it cannot search denies
+// every dial, failing a session's every page and reaching nothing.
+func proveSearchable(dir string, uid, gid uint32) error {
+	for p := dir; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return fmt.Errorf("billet guest microvm: %s: %w", p, err)
+		}
+
+		if !info.IsDir() {
+			return fmt.Errorf("billet guest microvm: %s, on the engine's way to its forwarder, is no directory", p)
+		}
+
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("billet guest microvm: %s has no owner to read", p)
+		}
+
+		var bit os.FileMode
+
+		switch mode := info.Mode().Perm(); {
+		case st.Uid == uid:
+			bit = mode & 0o100
+		case st.Gid == gid:
+			bit = mode & 0o010
+		default:
+			bit = mode & 0o001
+		}
+
+		if bit == 0 {
+			return fmt.Errorf("billet guest microvm: the engine's account may not search %s, so its relay could "+
+				"not reach the forwarder", p)
+		}
+
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
+}
+
 // makeDirAfresh removes path whole if it is there, makes it as uid:gid with mode, and proves it
 // so: a directory, not a link, its owner and mode as made.
 func makeDirAfresh(path string, uid, gid uint32, mode os.FileMode) error {
@@ -672,26 +724,7 @@ func (m *microvmSession) startEngine(ctx context.Context, engine, browser guestm
 // openBridge serves the bridge on its listener, for the session whose secret's SHA-256 is digest:
 // each stream the node opens is joined to the engine's socket of its name.
 func (m *microvmSession) openBridge(digest [32]byte) {
-	sockets := m.layout.Sockets
-	dial := func(ctx context.Context, s microvmbridge.Stream) (io.ReadWriteCloser, error) {
-		// THE AGENT'S OWN STREAM, never the engine's: the node's grant for the forwarder.
-		if s == microvmbridge.StreamEgress {
-			ours, theirs := net.Pipe()
-			go m.acceptGrant(context.WithoutCancel(ctx), ours)
-
-			return theirs, nil
-		}
-
-		for _, known := range engineStreams {
-			if s == known {
-				return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sockets, string(s)))
-			}
-		}
-
-		return nil, fmt.Errorf("billet guest microvm: no engine port %q", s)
-	}
-
-	m.b = microvmbridge.NewBridge(digest, dial, microvmbridge.Options{})
+	m.b = microvmbridge.NewBridge(digest, m.dialStream, microvmbridge.Options{})
 	m.server = m.b.Server("")
 	m.served = make(chan struct{})
 
@@ -702,6 +735,44 @@ func (m *microvmSession) openBridge(digest [32]byte) {
 			m.log.Warn("the bridge stopped serving", "error", err)
 		}
 	}()
+}
+
+// logStream is a log stream's far end: what it was opened on, read once; anything the node
+// writes is taken and dropped.
+type logStream struct{ *bytes.Reader }
+
+func (logStream) Write(p []byte) (int, error) { return len(p), nil }
+
+func (logStream) Close() error { return nil }
+
+// dialStream joins a stream the node opens: the agent's own two, the egress grant's and the log's,
+// or the engine's socket of its name.
+func (m *microvmSession) dialStream(ctx context.Context, s microvmbridge.Stream) (io.ReadWriteCloser, error) {
+	switch s {
+	case microvmbridge.StreamEgress:
+		// THE NODE'S GRANT FOR THE FORWARDER, never the engine's.
+		ours, theirs := net.Pipe()
+		go m.acceptGrant(context.WithoutCancel(ctx), ours)
+
+		return theirs, nil
+	case microvmbridge.StreamLog:
+		if m.logs == nil {
+			return nil, errors.New("billet guest microvm: no log is kept")
+		}
+
+		// THE TAIL AS IT IS NOW, read whole, then the end of the stream: never a timer's cut, which
+		// the node would read as a whole log short of its newest lines. The bridge and the
+		// session bound a reader that never reads.
+		return logStream{bytes.NewReader(m.logs.Snapshot())}, nil
+	}
+
+	for _, known := range engineStreams {
+		if s == known {
+			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(m.layout.Sockets, string(s)))
+		}
+	}
+
+	return nil, fmt.Errorf("billet guest microvm: no engine port %q", s)
 }
 
 // Stop ends the session, whatever Start reached: the bridge closed, the engine asked to end and,

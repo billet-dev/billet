@@ -60,10 +60,13 @@ type Reason string
 
 // The reasons.
 const (
-	ReasonOverlap           Reason = "overlap"
-	ReasonConcurrentRuns    Reason = "quota_concurrent_runs"
-	ReasonRunsPerDay        Reason = "quota_runs_per_day"
-	ReasonNoHome            Reason = "no_home"
+	ReasonOverlap        Reason = "overlap"
+	ReasonConcurrentRuns Reason = "quota_concurrent_runs"
+	ReasonRunsPerDay     Reason = "quota_runs_per_day"
+	ReasonNoHome         Reason = "no_home"
+	// ReasonSuspendedHeld is a run its schedule's cap of suspended workspaces refused (#1429): its
+	// runs hold that many suspended, which its owner resumes or removes.
+	ReasonSuspendedHeld     Reason = "suspended_held"
 	ReasonNoWriteAccess     Reason = "no_write_access"
 	ReasonGitHubUnanswered  Reason = "github_unanswered"
 	ReasonNoCapacity        Reason = "no_capacity"
@@ -96,6 +99,10 @@ const (
 	// schedule is saved in any more (#1321): its owner saves it in auto, acceptEdits or
 	// bypassPermissions, never billet in their stead.
 	ReasonModeUnsaved Reason = "mode_unsaved"
+	// ReasonScheduleUnreadable is a slot of a schedule whose timezone or rule gives no next slot
+	// (#1424): its firing would fail every time, so billet refused the slot and paused the
+	// schedule, which its owner saves again to resume it.
+	ReasonScheduleUnreadable Reason = "schedule_unreadable"
 )
 
 // EndPolicy is what becomes of a run's workspace when the run ends.
@@ -125,7 +132,30 @@ const (
 	RemovalRefused Removal = "refused"
 	// RemovalUnread is a removal due on a workspace that no longer runs, left to its owner.
 	RemovalUnread Removal = "unread"
+	// RemovalKept is a removal due on a workspace suspended once the run's end stopped its agent
+	// (#1429), whatever its policy: kept for its owner, suspended, never resumed to be removed, since
+	// that would start its agent again, with why an earlier removal could not read its checkout, if
+	// one could not.
+	RemovalKept Removal = "kept"
 )
+
+// DefaultMaxSuspended is how many of a schedule's runs' workspaces may be suspended at once
+// before it fires nothing more, until its owner sets another (#1429).
+const DefaultMaxSuspended = 2
+
+// CheckMaxSuspended holds a schedule's cap of suspended workspaces to at least one, and to at most
+// workspaces, its owner's workspace cap, where that is set (#1429).
+func CheckMaxSuspended(n, workspaces int) error {
+	switch {
+	case n < 1:
+		return fmt.Errorf("schedule: a schedule's runs may hold 1 or more suspended workspaces, not %d", n)
+	case workspaces > 0 && n > workspaces:
+		return fmt.Errorf("schedule: a schedule's runs may hold at most your %d workspaces suspended, not %d",
+			workspaces, n)
+	}
+
+	return nil
+}
 
 // Suspension is what became of the suspend that stops the agent of a run billet ended
 // before its agent finished, whose workspace stays: a closed set. A suspend stops the
@@ -209,7 +239,7 @@ var closed = struct {
 		ReasonGitHubUnanswered, ReasonNoCapacity, ReasonNoGolden, ReasonWorkspaceCap, ReasonStartWindowPassed,
 		ReasonStartTimeout, ReasonWorkspaceFailed, ReasonAgentNotStarted, ReasonAgentExited, ReasonScheduleDeleted,
 		ReasonSchedulePaused, ReasonGoldenNetwork, ReasonGoldenTooOld, ReasonNodeTooOld, ReasonModeUnsaved,
-		ReasonGoldenStale},
+		ReasonGoldenStale, ReasonScheduleUnreadable, ReasonSuspendedHeld},
 	policies: []EndPolicy{EndDestroy, EndKeepHours, EndKeep},
 	modes:    []PermissionMode{PermissionDefault, PermissionAcceptEdits, PermissionAuto, PermissionBypass},
 	agents:   []Agent{AgentClaudeCode},
@@ -356,7 +386,33 @@ const (
 	QuotaSchedules      = "schedules"
 	QuotaConcurrentRuns = "concurrent_runs"
 	QuotaRunsPerDay     = "runs_per_day"
+	// QuotaRunsNow is the runs an owner may ask now in a minute (#1423), refused calls recording
+	// nothing, so a client in a loop grows no history.
+	QuotaRunsNow = "runs_now"
 )
+
+// RunsNowPerMinute is how many runs an owner may ask now in a minute, recorded ones of every
+// outcome (#1423).
+const RunsNowPerMinute = 6
+
+// AdmitRunNow is the rule a run asked now is admitted by: asked, when each of the owner's runs
+// asked now in the minute up to now was recorded. Nil admits; an *Exceeded refuses, saying when
+// the earliest leaves the minute.
+func AdmitRunNow(asked []time.Time, now time.Time) error {
+	if len(asked) < RunsNowPerMinute {
+		return nil
+	}
+
+	sorted := slices.Clone(asked)
+	slices.SortFunc(sorted, func(a, b time.Time) int { return a.Compare(b) })
+
+	retry := sorted[len(sorted)-RunsNowPerMinute].Add(time.Minute).Sub(now)
+	if retry < time.Second {
+		retry = time.Second
+	}
+
+	return &Exceeded{Which: QuotaRunsNow, Limit: RunsNowPerMinute, RetryAfter: retry}
+}
 
 // Exceeded is a request an owner's quota refused: which quota, its limit, and for a rate
 // how long until it would be admitted. The API answers it with 429 naming Which.
@@ -375,15 +431,22 @@ func (e *Exceeded) Error() string {
 		return "you have " + strconv.Itoa(e.Limit) + " scheduled runs open at once, your quota"
 	case QuotaRunsPerDay:
 		return "your schedules started " + strconv.Itoa(e.Limit) + " runs in the last day, your quota"
+	case QuotaRunsNow:
+		return "you asked " + strconv.Itoa(e.Limit) + " runs now across your schedules in the last minute, as " +
+			"many as a minute takes; try again in " + strconv.Itoa(int((e.RetryAfter+time.Second-1)/time.Second)) + "s"
 	}
 
 	return "your " + e.Which + " quota refused the request"
 }
 
-// Reason is the run reason e's quota refuses a run with.
+// Reason is the run reason e's quota refuses a run with. The runs-now rate refuses before anything is
+// recorded (#1423), so no run is ever refused with it.
 func (e *Exceeded) Reason() Reason {
-	if e.Which == QuotaRunsPerDay {
+	switch e.Which {
+	case QuotaRunsPerDay:
 		return ReasonRunsPerDay
+	case QuotaConcurrentRuns:
+		return ReasonConcurrentRuns
 	}
 
 	return ReasonConcurrentRuns

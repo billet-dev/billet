@@ -2,8 +2,10 @@ package guestcheckout
 
 import (
 	"context"
+	"errors"
 	"io"
 	"regexp"
+	"strings"
 )
 
 // AN OWNER'S START OF THE CODING AGENT (#1462). The workspace's owner, or a collaborator the
@@ -27,10 +29,13 @@ type Starter interface {
 
 // StartAsk is what an owner asked of the agent: a start, a restart (one that may still run, its
 // session ended first), or a task its conversation is asked next (#1623), which a task's
-// Interrupt alone lets end an agent that says it is working.
+// Interrupt alone lets end an agent that says it is working. Conversation, where a start or a
+// restart names one, is a new conversation the agent begins on (#1526), the id the control plane
+// chose and recorded, and every later start of the agent goes on with.
 type StartAsk struct {
-	Restart bool
-	Task    *Task
+	Restart      bool
+	Task         *Task
+	Conversation string
 }
 
 // Admission is an owner's start admitted or refused: Why, one of the unsettled reasons, refuses
@@ -45,6 +50,39 @@ type Admission struct {
 
 // startRequestRe is a start's identity: 32 lower-case hexadecimal digits.
 var startRequestRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// conversationRe is a conversation's id as the control plane names one: a UUID in lower case.
+var conversationRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// StartRequest is the line an owner's start of the agent is asked by: RequestStartAgent, or
+// RequestRestartAgent where restart, followed, where conversation names one, by the new
+// conversation the agent begins on (#1526). A conversation that is not a lower-case UUID is refused.
+func StartRequest(restart bool, conversation string) (string, error) {
+	request := RequestStartAgent
+	if restart {
+		request = RequestRestartAgent
+	}
+
+	switch {
+	case conversation == "":
+		return request, nil
+	case !conversationRe.MatchString(conversation):
+		return "", errors.New("guestcheckout: a new conversation is named by its id, a lower-case UUID")
+	}
+
+	return request + " " + conversation, nil
+}
+
+// parseStartLine reads line as an owner's start that names a new conversation (#1526): the
+// start's or the restart's word, one space, and a lower-case UUID, nothing else.
+func parseStartLine(line string) (StartAsk, bool) {
+	word, conversation, ok := strings.Cut(line, " ")
+	if !ok || (word != RequestStartAgent && word != RequestRestartAgent) || !conversationRe.MatchString(conversation) {
+		return StartAsk{}, false
+	}
+
+	return StartAsk{Restart: word == RequestRestartAgent, Conversation: conversation}, true
+}
 
 // IsStartRequest says s is a start's identity as an Accepted answer names one.
 func IsStartRequest(s string) bool { return startRequestRe.MatchString(s) }

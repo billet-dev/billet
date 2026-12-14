@@ -125,7 +125,7 @@ func (c *Computes) recordHome(ctx context.Context, id string, cmp workspace.Comp
 			"its last writes is could-not-tell", "workspace", id, "compute", cmp.ID, "node", cmp.Node, "reason", why)
 	}
 
-	return c.ledger.SetHomeUnsettled(ctx, id, why)
+	return c.ledger.SetStopHomeUnsettled(ctx, id, why)
 }
 
 // homeOwed is whether workspace id keeps its conversation in its owner's home, by its own
@@ -156,7 +156,7 @@ func (c *Computes) endedUnsettled(ctx context.Context, cmp workspace.Compute) er
 		}
 	}
 
-	return c.ledger.SetHomeUnsettled(ctx, cmp.WorkspaceID, nodeapi.HomeUnanswered)
+	return c.ledger.SetStopHomeUnsettled(ctx, cmp.WorkspaceID, nodeapi.HomeUnanswered)
 }
 
 // homeUnanswered records workspace id's home pending before a stop of cmp that names it is
@@ -394,6 +394,24 @@ var errHomeElsewhere = errors.New("workspacectl: the home's key was given somewh
 func (c *Controller) makeStartHome(ctx context.Context, ws workspace.Workspace, cmp workspace.Compute) (
 	nodeapi.HomeDelivery, error,
 ) {
+	// NO HOME IS MADE UNDER ITS REMOVAL (#1465): a workspace created while its owner's home is
+	// being removed waits for the removal to be proved done, and is given a new home after
+	// it, never the one going, and never one remade beside the removal.
+	if ws.OrganisationID > 0 && ws.OwnerID > 0 {
+		removal, open, err := c.alloc.OpenHomeRemoval(ctx, ws.OrganisationID, ws.OwnerID)
+
+		switch {
+		case err != nil:
+			return nodeapi.HomeDelivery{}, fmt.Errorf("whether the owner's home is being removed could not be told: %w",
+				err)
+		// ON THIS BACKEND ALONE: a removal open on one the deployment no longer uses removes
+		// nothing a start here would be given, and an operator abandons it.
+		case open && removal.Backend == c.homes.Backend():
+			return nodeapi.HomeDelivery{}, fmt.Errorf("the owner's home is being removed (removal %s), and a start "+
+				"waits until that is proved done", removal.ID)
+		}
+	}
+
 	r, revokes := c.homes.(HomeRevoker)
 	if !revokes {
 		return c.homes.Home(ctx, ws, cmp)

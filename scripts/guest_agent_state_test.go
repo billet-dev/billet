@@ -101,7 +101,8 @@ func runAgentStateGate(t *testing.T, unit string, links []string) string {
 // runUnitGate executes check-guest-image.sh's block between marker's BEGIN and END against an
 // image root holding unit ("" for none) as name, each of others by its name, and, for each of
 // links, an enabling link, and answers what it said. A link named "no-lib" removes
-// usr/lib/systemd, so the search fails.
+// usr/lib/systemd, so the search fails; "alias:<name>" is a link of that name to the unit, and
+// "link:<path>=<target>" a link at that path beneath the image's root.
 func runUnitGate(t *testing.T, marker, name, unit string, links []string, others map[string]string) string {
 	t.Helper()
 
@@ -161,6 +162,20 @@ func runUnitGate(t *testing.T, marker, name, unit string, links []string, others
 
 		if link == "no-lib" {
 			if err := os.RemoveAll(filepath.Join(mnt, "usr", "lib", "systemd")); err != nil {
+				t.Fatal(err)
+			}
+
+			continue
+		}
+
+		// A LINK IN THE IMAGE, link:<path beneath its root>=<target>, as the image holds it.
+		if spec, ok := strings.CutPrefix(link, "link:"); ok {
+			path, target, _ := strings.Cut(spec, "=")
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(mnt, path)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink(target, filepath.Join(mnt, path)); err != nil {
 				t.Fatal(err)
 			}
 
@@ -238,6 +253,29 @@ func TestTheImageGateRefusesAnAgentStateServiceItCannotVouchFor(t *testing.T) {
 		"an alias": {unit: good, links: []string{"alias:billet-guest-agent-shadow.service"}},
 		"a unit that shadows it": {unit: good, others: map[string]string{
 			"/run/systemd/transient/billet-guest-agent-state.service": "[Service]\nExecStart=/bin/true\n"}},
+		// #1508: A LOAD DIRECTORY LINKED WHERE ONLY THE IMAGE RESOLVES IT, which the host would read as
+		// its own path, and a lib that leads anywhere but usr/lib.
+		"a load directory linked by an absolute path": {unit: good,
+			links: []string{"link:etc/systemd/system.attached=/billet-image-only/attached"},
+			others: map[string]string{
+				"/billet-image-only/attached/billet-guest-agent-state.service.d/user.conf": "[Service]\nUser=runner\n"}},
+		"a load directory's parent linked": {unit: good,
+			links: []string{"link:run=/billet-image-only/run"},
+			others: map[string]string{
+				"/billet-image-only/run/systemd/system/billet-guest-agent-state.service.d/user.conf": "[Service]\n" +
+					"User=runner\n"}},
+		"a lib that leads elsewhere": {unit: good, links: []string{"link:lib=/billet-image-only/lib"}},
+		// A RELATIVE LINK that climbs out of the image's root, past it whatever its depth.
+		"a load directory linked out of the image": {unit: good, links: []string{
+			"link:etc/systemd/system.attached=" + strings.Repeat("../", 40) + "billet-image-only/attached"}},
+		// A LIB THAT ONLY READS AS UBUNTU'S once a substitution drops its target's last newline.
+		"a lib that leads to usr/lib and a newline": {unit: good, links: []string{"link:lib=usr/lib\n"},
+			others: map[string]string{
+				"/usr/lib\n/systemd/system/billet-guest-agent-state.service.d/user.conf": "[Service]\nUser=runner\n"}},
+		// UBUNTU'S LIB sets aside lib alone: usr/lib is searched itself.
+		"a drop-in in usr/lib beside Ubuntu's lib": {unit: good, links: []string{"link:lib=usr/lib"},
+			others: map[string]string{
+				"/usr/lib/systemd/system/billet-guest-.service.d/user.conf": "[Service]\nUser=runner\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -251,6 +289,13 @@ func TestTheImageGateRefusesAnAgentStateServiceItCannotVouchFor(t *testing.T) {
 
 	if got := runAgentStateGate(t, good, nil); got != "PASS" {
 		t.Errorf("the image gate answers %q for a good unit, want PASS", got)
+	}
+
+	// UBUNTU'S OWN LIB, a link to usr/lib, which is searched itself (#1508).
+	for _, lib := range []string{"usr/lib", "/usr/lib"} {
+		if got := runAgentStateGate(t, good, []string{"link:lib=" + lib}); got != "PASS" {
+			t.Errorf("the image gate answers %q for a good unit beside a lib that leads to %s, want PASS", got, lib)
+		}
 	}
 }
 
@@ -309,6 +354,7 @@ func TestTheWorkspaceStartsItsAgentStateServiceAndGoesOn(t *testing.T) {
 			lineage := filepath.Join(dir, "agent-lineage")
 			ownerStart := filepath.Join(dir, "agent-owner-start")
 			finished := filepath.Join(dir, "agent-finished")
+			conversation := filepath.Join(dir, "agent-conversation")
 			scoped := filepath.Join(agentDir, "state."+strings.Repeat("ab", 16)+".json")
 			exited := filepath.Join(agentDir, "exit."+strings.Repeat("ab", 16)+".json")
 			kept := filepath.Join(dir, "kept.json")
@@ -322,8 +368,8 @@ func TestTheWorkspaceStartsItsAgentStateServiceAndGoesOn(t *testing.T) {
 			}
 
 			if !tc.empty {
-				for _, f := range []string{kept, attempt, supervision, restart, lineage, ownerStart, finished, scoped,
-					exited, stray, strayExit} {
+				for _, f := range []string{kept, attempt, supervision, restart, lineage, ownerStart, finished,
+					conversation, scoped, exited, stray, strayExit} {
 					if err := os.WriteFile(f, []byte(`{"state":"finished"}`), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -393,6 +439,7 @@ echo after >>"$CALLS"
 				"BILLET_AGENT_ATTEMPT_FILE="+attempt, "BILLET_AGENT_SUPERVISION_FILE="+supervision,
 				"BILLET_AGENT_RESTART_FILE="+restart, "BILLET_AGENT_LINEAGE_FILE="+lineage,
 				"BILLET_AGENT_OWNER_START_FILE="+ownerStart, "BILLET_AGENT_FINISHED_FILE="+finished,
+				"BILLET_AGENT_CONVERSATION_FILE="+conversation,
 				"START="+map[bool]string{false: "0", true: "1"}[tc.startFails])
 
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -418,8 +465,8 @@ echo after >>"$CALLS"
 
 			cleared := !tc.noBillet && !tc.stuck && !tc.attemptStuck && !tc.supervisionStuck && !tc.empty &&
 				!tc.unlisted
-			for _, f := range []string{record, attempt, supervision, restart, lineage, ownerStart, finished, scoped,
-				exited} {
+			for _, f := range []string{record, attempt, supervision, restart, lineage, ownerStart, finished,
+				conversation, scoped, exited} {
 				if _, err := os.Lstat(f); cleared && !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("the snapshot's %s is still there: %v", filepath.Base(f), err)
 				}
