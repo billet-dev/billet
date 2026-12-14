@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/billet-dev/billet/internal/config"
@@ -32,10 +33,15 @@ const BasisOwner = "owner"
 // ErrBadRole is a role that is not viewer or collaborator.
 var ErrBadRole = errors.New("workspace: a share's role is viewer or collaborator")
 
+// roles is every role a share may give.
+var roles = []Role{RoleViewer, RoleCollaborator}
+
+// Roles is every role a share may give: the closed set CheckRole admits.
+func Roles() []Role { return slices.Clone(roles) }
+
 // CheckRole refuses anything but a role this package names.
 func CheckRole(r Role) error {
-	switch r {
-	case RoleViewer, RoleCollaborator:
+	if slices.Contains(roles, r) {
 		return nil
 	}
 

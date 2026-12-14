@@ -2400,11 +2400,19 @@ export interface components {
             acknowledge_owner_access?: boolean;
             /** @description Login is the person's GitHub login, resolved to GitHub's id once, here. */
             login?: string;
-            /** @description Role is viewer (the workspace and its previews) or collaborator (a terminal too, which drives its agent on the owner's sign-in). */
-            role: string;
+            /**
+             * @description Role is viewer (the workspace and its previews) or collaborator (a terminal too, which drives its agent on the owner's sign-in).
+             * @enum {string}
+             */
+            role: "viewer" | "collaborator";
             /** @description Writers, true, names everyone GitHub says may write the workspace's repository, each proved when they use it. */
             writers?: boolean;
-        };
+        } & ({
+            login: unknown;
+        } | {
+            /** @constant */
+            writers: true;
+        });
         /** @description ShareResponse is a share made, changed or revoked. */
         "apiwire.ShareResponse": {
             /** @description Notice is what a share means for its owner, said at every share made or changed: a collaborator drives their agent on their sign-in, can read and write their home and read the workspace's secrets, and what they leave there outlives revoking them. */
@@ -2557,8 +2565,11 @@ export interface components {
             grantee: string;
             /** @description Login and GitHubID are a person's: the login as it was when the share was made, and GitHub's id for them, which decides. Empty for the writers. */
             login?: string;
-            /** @description Role is viewer or collaborator. */
-            role: string;
+            /**
+             * @description Role is viewer or collaborator.
+             * @enum {string}
+             */
+            role: "viewer" | "collaborator";
             updated_at: string;
         };
         /** @description CaseResult is one test case: its class and its name, what it came to, how long the result file says it took (nil where it does not say, never zero), and the message of its failure or error, cut to MaxCaseMessageBytes. THE MESSAGE IS WHAT THE JOB WROTE TO A FILE, PAST GITHUB'S MASKING. The runner masks what reaches the job's log and not what a test writes to disk, so a message can hold a secret a test printed: it is an operator's to read, and goes nowhere else. */

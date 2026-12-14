@@ -8,9 +8,11 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Validate checks a JSON answer against the response schema the document gives
@@ -39,6 +41,34 @@ func Validate(document []byte, method, pattern string, status int, answer []byte
 	// not an answer the schema describes.
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("openapi: the answer holds more than one JSON value")
+	}
+
+	return (&validator{doc: d}).check(schema, v, "$")
+}
+
+// ValidateRequest checks a JSON request body against the schema the document gives method and pattern's
+// request, as Validate checks an answer: what a client generated from the document would send.
+func ValidateRequest(document []byte, method, pattern string, body []byte) error {
+	var d map[string]any
+	if err := json.Unmarshal(document, &d); err != nil {
+		return fmt.Errorf("openapi: the document is not JSON: %w", err)
+	}
+
+	schema, ok := dig(d, "paths", pattern, strings.ToLower(method), "requestBody", "content", "application/json",
+		"schema").(map[string]any)
+	if !ok {
+		return fmt.Errorf("openapi: the document describes no request body for %s %s", method, pattern)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return fmt.Errorf("openapi: the request is not JSON: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("openapi: the request holds more than one JSON value")
 	}
 
 	return (&validator{doc: d}).check(schema, v, "$")
@@ -155,6 +185,30 @@ func (c *validator) check(schema map[string]any, v any, at string) error {
 	// A CLOSED MEMBER TAKES ITS SET'S VALUES ALONE (#1328).
 	if enum, ok := schema["enum"].([]any); ok && !slices.Contains(enum, v) {
 		return fmt.Errorf("%s: %v is not one of %v", at, v, enum)
+	}
+	if want, ok := schema["const"]; ok && !reflect.DeepEqual(want, v) {
+		return fmt.Errorf("%s: %v is not %v", at, v, want)
+	}
+	if n, ok := schema["minLength"].(float64); ok {
+		if s, isString := v.(string); isString && float64(utf8.RuneCountInString(s)) < n {
+			return fmt.Errorf("%s: %q is shorter than %v", at, s, n)
+		}
+	}
+	// EXACTLY ONE OF ITS ALTERNATIVES (#1334): none, or two, is refused.
+	if list, ok := schema["oneOf"].([]any); ok {
+		matched := 0
+		for _, s := range list {
+			sub, ok := s.(map[string]any)
+			if !ok {
+				return fmt.Errorf("%s: the document's oneOf holds a schema that is not an object", at)
+			}
+			if c.check(sub, v, at) == nil {
+				matched++
+			}
+		}
+		if matched != 1 {
+			return fmt.Errorf("%s: matches %d of its %d alternatives, not exactly one", at, matched, len(list))
+		}
 	}
 
 	switch x := v.(type) {

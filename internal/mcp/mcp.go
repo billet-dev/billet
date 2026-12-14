@@ -299,7 +299,7 @@ func tools(ops *api.WorkspaceOps) []tool {
 			Annotations: &sdk.ToolAnnotations{Title: "Share a workspace", DestructiveHint: boolPtr(true),
 				IdempotentHint: true, OpenWorldHint: boolPtr(true)}},
 			func(ctx context.Context, g *webauth.Grant, in shareArgs) (api.ShareResponse, *api.Refusal) {
-				return ops.Share(ctx, g, in.ID, api.ShareRequest{Login: in.Login, Writers: in.Writers, Role: in.Role,
+				return ops.Share(ctx, g, in.ID, api.ShareRequest{Login: in.Login, Writers: in.Writers, Role: api.ShareRole(in.Role),
 					AcknowledgeOwnerAccess: in.Ack})
 			}),
 		add(sdk.Tool{Name: "unshare_workspace", Description: "Revoke a share of one of your workspaces: the " +

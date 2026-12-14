@@ -59,13 +59,13 @@ func share(ctx context.Context, env cli.Env, args []string) error {
 
 	var out apiwire.ShareResponse
 	if err := cl.do(ctx, http.MethodPut, "/api/v1/workspaces/"+id+"/shares",
-		apiwire.ShareRequest{Login: *with, Writers: *writers, Role: *role,
+		apiwire.ShareRequest{Login: *with, Writers: *writers, Role: apiwire.ShareRole(*role),
 			AcknowledgeOwnerAccess: *role == string(workspace.RoleCollaborator) && *yes}, &out); err != nil {
 		return err
 	}
 
 	// AN ANSWER FOR ANOTHER WORKSPACE, GRANTEE OR ROLE, OR NONE, is not this request's.
-	if out.Workspace != id || out.Revoked || !answersFor(out.Share, *with, 0, *writers) || out.Share.Role != *role {
+	if out.Workspace != id || out.Revoked || !answersFor(out.Share, *with, 0, *writers) || string(out.Share.Role) != *role {
 		return fmt.Errorf("the control plane's answer to the share names another; whether it was recorded is " +
 			"not known")
 	}

@@ -4712,6 +4712,28 @@
       "apiwire.ShareRequest": {
         "additionalProperties": false,
         "description": "ShareRequest is a share asked by a workspace's owner: whom it names, exactly one of a person by login or the writers, and the role it gives.",
+        "oneOf": [
+          {
+            "properties": {
+              "login": {
+                "minLength": 1
+              }
+            },
+            "required": [
+              "login"
+            ]
+          },
+          {
+            "properties": {
+              "writers": {
+                "const": true
+              }
+            },
+            "required": [
+              "writers"
+            ]
+          }
+        ],
         "properties": {
           "acknowledge_owner_access": {
             "description": "AcknowledgeOwnerAccess, true, is the owner's acknowledgement of what a collaborator reaches (workspace.ShareNotice), which a collaborator share requires; a viewer's needs none.",
@@ -4723,6 +4745,10 @@
           },
           "role": {
             "description": "Role is viewer (the workspace and its previews) or collaborator (a terminal too, which drives its agent on the owner's sign-in).",
+            "enum": [
+              "viewer",
+              "collaborator"
+            ],
             "type": "string"
           },
           "writers": {
@@ -5223,6 +5249,10 @@
           },
           "role": {
             "description": "Role is viewer or collaborator.",
+            "enum": [
+              "viewer",
+              "collaborator"
+            ],
             "type": "string"
           },
           "updated_at": {
