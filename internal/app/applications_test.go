@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,7 +23,63 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/edge"
 	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
+
+// A DAMAGED EMBED ORIGINS ROW REACHES THE API UNREADABLE (#1348): the store the API reads an
+// application through carries the ledger's flag, and no origins, never a list read as none.
+func TestTheApplicationsStoreCarriesUnreadableEmbedOrigins(t *testing.T) {
+	t.Parallel()
+
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	store := edgeApplications{a: a, now: time.Now}
+	ctx := t.Context()
+
+	app, err := a.CreateApplication(ctx, alloc.NewApplication{Name: "embedder",
+		Owner:    alloc.ApplicationOwner{ID: 1, Login: "acme", Type: "Organization"},
+		Quotas:   application.Quotas{Contexts: 1, ConcurrentSessions: 1, SessionsPerMinute: 1},
+		Ceilings: application.Quotas{Contexts: 1, ConcurrentSessions: 1, SessionsPerMinute: 1},
+		By:       "operator test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256([]byte("bak_unreadable1"))
+
+	k, err := a.CreateApplicationKey(ctx, alloc.NewApplicationKey{ApplicationID: app.ID,
+		Hash: hex.EncodeToString(sum[:]), Prefix: "bak_unreadab", Scopes: []string{"browser:embed"},
+		By: "operator test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE applications SET embed_origins = ? WHERE application_id = ?`,
+			"https://a.example\nhttps://b.example", app.ID)
+
+		return err
+	}); err != nil {
+		t.Fatalf("damage the row: %v", err)
+	}
+
+	v, err := store.Application(ctx, app.ID, k.ID)
+	if err != nil || !v.EmbedOriginsUnreadable || len(v.EmbedOrigins) != 0 {
+		t.Errorf("the application over a damaged row = origins %q, unreadable %t, %v; want none, said unreadable",
+			v.EmbedOrigins, v.EmbedOriginsUnreadable, err)
+	}
+}
 
 // THE API'S WRITE OF AN APPLICATION'S EMBED ORIGINS SAYS WHAT IT ANSWERS BY (#1026): its
 // own standing key's change is kept and read back; a key revoked, or an application

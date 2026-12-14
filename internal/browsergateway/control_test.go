@@ -9,10 +9,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -24,6 +26,17 @@ type controlRig struct {
 	path     string
 	client   *Control
 	identity [32]byte
+	// refusals is what the rig's gateway proves on a refusals request, set by the test through
+	// setRefusals, under refusalsMu, since its server reads it on a goroutine of its own.
+	refusalsMu sync.Mutex
+	refusals   func(ctx context.Context, public []netip.Addr) []Refusal
+}
+
+func (r *controlRig) setRefusals(f func(ctx context.Context, public []netip.Addr) []Refusal) {
+	r.refusalsMu.Lock()
+	defer r.refusalsMu.Unlock()
+
+	r.refusals = f
 }
 
 func newControlRig(t *testing.T, admit func(int) bool) *controlRig {
@@ -66,7 +79,18 @@ func newControlRigAs(t *testing.T, admit func(int) bool, asRoot bool) *controlRi
 	}
 
 	r := &controlRig{reg: NewRegistry(), path: path, identity: sha256.Sum256([]byte("the gateway's key"))}
-	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.DiscardHandler)}
+	s := &ControlServer{Registry: r.reg, Identity: r.identity, Admit: admit, Log: slog.New(slog.DiscardHandler),
+		Refusals: func(ctx context.Context, public []netip.Addr) []Refusal {
+			r.refusalsMu.Lock()
+			f := r.refusals
+			r.refusalsMu.Unlock()
+
+			if f == nil {
+				return nil
+			}
+
+			return f(ctx, public)
+		}}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})

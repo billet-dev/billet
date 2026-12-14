@@ -105,7 +105,7 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 	}
 
 	served, err := serveEdge(ctx, cp.cfg, cp.allocator, plane, cp.steering, os.Getenv, slog.Default(),
-		c.loops.Background, observer, edgeTerminals{targets: cp.targets, book: book})
+		c.loops.Background, observer, edgeTerminals{targets: cp.targets, book: book}, cp.dev)
 	if err != nil {
 		slog.Error("the edge is not served: sign-in and the API are unavailable until it is fixed and the "+
 			"control plane restarted", "error", err)
@@ -128,7 +128,7 @@ type edgeTerminals struct {
 // and its loops through background until their context ends.
 func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	steering Steering, getenv func(string) string, log *slog.Logger, background func(string, func(context.Context)),
-	observer edge.PreviewObserver, terminals edgeTerminals,
+	observer edge.PreviewObserver, terminals edgeTerminals, applicationsOnly bool,
 ) (*ServingEdge, error) {
 	e := cfg.Server.Edge
 	bound := steering.EdgeListener
@@ -148,6 +148,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	if err != nil {
 		return nil, err
 	}
+
+	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031): no person signs in to it.
+	opts.ApplicationsOnly = applicationsOnly
 
 	// A WORKSPACE IS REACHED ONLY OVER ITS NODE'S RELAY CHANNEL, and what reaches it is
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
@@ -330,6 +333,7 @@ func edgeBrowserOptions(opts *edge.Options, cfg *config.Config, a *alloc.Allocat
 	opts.Browsers = cdp
 	opts.Views = cdp
 	opts.ViewBandwidth = int64(cfg.Server.Browsers.EffectiveViewBandwidth())
+	opts.EdgeViewBandwidth = int64(cfg.Server.Browsers.EffectiveEdgeViewBandwidth())
 
 	return cdp
 }

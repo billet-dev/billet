@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -253,9 +254,15 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 // (#1031), and a lambda-microvm node does through the deployment's gateway (ADR-057), at which
 // it registers each session with its list before the session answers, the gateway refusing
 // every name the list does not hold. No lambda-microvm node ran a session before it did: the
-// kind was refused in a configuration until then.
+// kind was refused in a configuration until then. A dev-docker node does through its own gateway,
+// its sessions' containers on a network that reaches nothing else (#1031).
 func enforcesHosts(provider config.ProviderKind) bool {
 	return provider.RunsOnHost() || provider == config.ProviderLambdaMicroVM
+}
+
+// enforces is enforcesHosts, less the kinds this allocator was told enforce none.
+func (a *Allocator) enforces(provider config.ProviderKind) bool {
+	return enforcesHosts(provider) && !slices.Contains(a.hostsUnenforced, provider)
 }
 
 // lambdaMicroVMStopMargin is what a session on a Lambda MicroVM keeps of its MicroVM's life
@@ -296,7 +303,7 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (boo
 	}
 
 	for _, n := range nodes {
-		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && enforcesHosts(n.provider) &&
+		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && a.enforces(n.provider) &&
 			a.browserSiteOffered(n.site) {
 			return true, nil
 		}

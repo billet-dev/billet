@@ -1,0 +1,37 @@
+---
+# One case of sealing-holders.yml: each controller's answerer for the case (none for an
+# empty name), then the role's own tasks, and whether they failed as the case says.
+- name: Give the {{ billet_scenario_case.name }} case's controllers their answerers
+  ansible.builtin.set_fact:
+    billet_exclusion_answerer: >-
+      {{ (billet_scenario_dir ~ '/' ~ billet_scenario_case[item[-1]]) if billet_scenario_case[item[-1]] else '' }}
+  delegate_to: "{{ item }}"
+  delegate_facts: true
+  loop: [control-a, control-b]
+
+- name: Run the role's tasks for the {{ billet_scenario_case.name }} case
+  block:
+    - name: Judge the {{ billet_scenario_case.name }} case
+      ansible.builtin.include_tasks: "{{ billet_scenario_tasks }}"
+      vars:
+        billet_sealing_keys_lost: "{{ billet_scenario_case.lost }}"
+
+    - name: Record that the {{ billet_scenario_case.name }} case passed
+      ansible.builtin.set_fact:
+        billet_scenario_failed: false
+  rescue:
+    - name: Record that the {{ billet_scenario_case.name }} case failed, and why
+      ansible.builtin.set_fact:
+        billet_scenario_failed: true
+        billet_scenario_why: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Require the {{ billet_scenario_case.name }} case to fail exactly as it says
+  ansible.builtin.assert:
+    that:
+      - billet_scenario_failed == billet_scenario_case.fails
+      - not billet_scenario_case.fails or 'k1' in billet_scenario_why
+      - billet_sealing_judgement.lost == (['k1'] if billet_scenario_case.a == 'lacks' and billet_scenario_case.b == 'lacks' else [])
+      - (billet_sealing_judgement.silent | length > 0) == (billet_scenario_case.warned | default(false))
+    fail_msg: >-
+      {{ billet_scenario_case.name }}: failed {{ billet_scenario_failed }} ({{ billet_scenario_why | default('') }}),
+      judged {{ billet_sealing_judgement }}

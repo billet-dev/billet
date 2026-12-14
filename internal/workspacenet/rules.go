@@ -38,6 +38,10 @@ type HostRules struct {
 	// StorageMark is the egress package's StorageMark, given because this package imports
 	// none of billet's but config.
 	StorageMark uint32
+	// GuestMarkBase and GuestMarkMask are the egress package's guest marks (#1641): a connection
+	// its redirect sent to the host carries one, and the host's input admits it, a listed browser
+	// session's intercepted TCP as well as its DNS. A zero mask admits no such connection.
+	GuestMarkBase, GuestMarkMask uint32
 	// GuestNets are the node's bridges' subnets, which no workspace enters.
 	GuestNets []netip.Prefix
 	// OnLink is every network the host is on, its interfaces' and its link routes', refused
@@ -352,6 +356,13 @@ func HostScript(r HostRules) (string, error) {
 		storageMark, strings.Join(refusedSet, ", "))
 	chain(hostTable, "input", "type filter hook input priority filter; policy accept;")
 	line("add rule %s input iifname %s ct status dnat ct original proto-dst 53 accept", hostTable, links)
+
+	// WHAT EGRESS'S REDIRECT MARKED, and only that: a guest cannot set a connection's mark, and
+	// the redirect stamps its owner's on what it sends here.
+	if r.GuestMarkMask != 0 {
+		line("add rule %s input iifname %s ct status dnat ct mark and %#x == %#x accept", hostTable, links,
+			r.GuestMarkMask, r.GuestMarkBase&r.GuestMarkMask)
+	}
 	line("add rule %s input iifname %s meta mark %#x ip daddr != { %s } accept", hostTable, links, storageMark,
 		guestSet)
 	line("add rule %s input iifname %s counter drop", hostTable, links)

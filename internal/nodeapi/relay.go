@@ -161,6 +161,10 @@ type StreamOpen struct {
 	// Task is its owner's task for the agent (StreamWorkspaceAgentTask, VersionAgentTask): the
 	// owner's own words, which the node hands its guest alone and never logs.
 	Task *AgentTask `json:"task,omitempty"`
+	// Conversation is a new conversation an owner's start or restart begins the agent on
+	// (StreamWorkspaceAgentStart, StreamWorkspaceAgentRestart, VersionAgentConversation, #1526): the
+	// id the plane chose and recorded, a lower-case UUID.
+	Conversation string `json:"conversation,omitempty"`
 }
 
 // AgentTask is a task its owner gives a running workspace's agent (#1623): its prompt, at most

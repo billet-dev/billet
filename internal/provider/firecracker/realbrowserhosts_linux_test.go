@@ -120,7 +120,7 @@ func TestRealFirecrackerHoldsABrowserSessionToItsAllowedHosts(t *testing.T) {
 		s := restoreRealSessionUnder(t.Context(), t, p, env, snapshot, evidence, egress.Public())
 
 		realEngineCall(t.Context(), t, p, s.name, s.session, func(conn net.Conn) error {
-			_, err := guestbrowser.StartHeld(t.Context(), conn, realHostsIdentity, true, hosts, nil, 0)
+			_, err := guestbrowser.StartHeld(t.Context(), conn, realHostsIdentity, true, hosts, false, nil, 0)
 
 			return err
 		})

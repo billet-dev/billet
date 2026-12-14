@@ -514,6 +514,9 @@ type HomesReport struct {
 	// PoolQuota is each data pool's quota in bytes, 0 for none.
 	PoolQuota map[string]int64
 	Monitors  []netip.AddrPort
+	// Removal is nil when a home can be removed (RemovalAvailable): ErrRemovalUnavailable
+	// for an identity without the cap, or could-not-tell. It fails no check.
+	Removal error
 }
 
 // Check proves what the control plane needs before it provisions a home: the volume and the
@@ -573,6 +576,9 @@ func (h *Homes) Check(ctx context.Context) (HomesReport, error) {
 	}
 
 	errs = append(errs, h.checkNarrow(ctx)...)
+
+	// ADVISORY: an identity provisioned before removal was still makes and revokes homes.
+	report.Removal = h.RemovalAvailable(ctx)
 
 	return report, errors.Join(errs...)
 }
@@ -813,6 +819,12 @@ func (h *Homes) checkNarrow(ctx context.Context) []error {
 		{"authorize a key outside its homes' prefix", []string{"fs", "subvolume", "authorize", h.cfg.FS,
 			checkAbsentSubvolume, "billet-check-probe", "--group_name", h.cfg.Group, "--access_level", "r"}},
 		{"list every volume", []string{"fs", "volume", "ls"}},
+		// A REMOVAL IN ANOTHER GROUP, of a subvolume no home is named: refused by `rm`'s
+		// `group_name=<group>`, and by an identity without `rm` at all; answered ENOENT by
+		// caps that name the volume alone, which could remove another deployment's group's
+		// homes. Harmless either way, because the subvolume does not exist.
+		{"remove a subvolume in another group", []string{"fs", "subvolume", "rm", h.cfg.FS, checkAbsentSubvolume,
+			"--group_name", h.cfg.Group + "x"}},
 	} {
 		_, err := h.cmd(ctx, probe.command...)
 
@@ -831,9 +843,11 @@ func (h *Homes) checkNarrow(ctx context.Context) []error {
 }
 
 // provisioningCommands are the volumes module's commands the control plane runs: Ensure's,
-// Revoke's and Check's, and no other, so it can neither remove a home nor list them.
+// Revoke's, Remove's (#1465) and Check's, and no other, so it cannot list the homes. An
+// identity granted these before Remove's was is still accepted: its homes are made and
+// revoked as before, and Check reports their removal unavailable (RemovalAvailable).
 var provisioningCommands = []string{"fs subvolume create", "fs subvolume info", "fs subvolume authorize",
-	"fs subvolume deauthorize", "fs subvolume evict", "fs subvolumegroup getpath"}
+	"fs subvolume deauthorize", "fs subvolume evict", "fs subvolume rm", "fs subvolumegroup getpath"}
 
 // volumeCommands are the listings Check reads to prove the volume is this
 // deployment's alone, granted in the volume and no further.
@@ -851,10 +865,24 @@ var volumeCommands = []string{"fs subvolumegroup ls", "fs subvolume ls"}
 // client.admin's key that way. `auth_id prefix` confines it to client.billet-home-
 // <group>-, and an authorize of any other id is refused (EACCES, measured).
 func ProvisioningCaps(fs, group string) (string, string) {
+	return provisioningCaps(fs, group, provisioningCommands)
+}
+
+// ProvisioningCapsBeforeRemoval is the caps an identity was granted before a home could be
+// removed (#1465): ProvisioningCaps without `fs subvolume rm`. The host role accepts an
+// identity holding exactly these, which still makes and revokes homes, and says how to add
+// the cap; it never sets an identity's caps itself.
+func ProvisioningCapsBeforeRemoval(fs, group string) (string, string) {
+	return provisioningCaps(fs, group, slices.DeleteFunc(slices.Clone(provisioningCommands), func(c string) bool {
+		return c == "fs subvolume rm"
+	}))
+}
+
+func provisioningCaps(fs, group string, commands []string) (string, string) {
 	mon := `allow r, allow command "auth get" with entity prefix client.` + EntityPrefix(fs, group)
 
-	grants := make([]string, 0, len(provisioningCommands)+len(volumeCommands))
-	for _, c := range provisioningCommands {
+	grants := make([]string, 0, len(commands)+len(volumeCommands))
+	for _, c := range commands {
 		grant := `allow command "` + c + `" with vol_name=` + fs + ` group_name=` + group
 		if c == "fs subvolume authorize" {
 			grant += ` auth_id prefix ` + EntityPrefix(fs, group)

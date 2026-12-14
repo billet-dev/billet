@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 	"github.com/billet-dev/billet/internal/workspacesecret"
@@ -61,6 +62,10 @@ type secretsFixture struct {
 	clock  *tokenClock
 	sets   *fakeSets
 	epoch  int64
+	// db is the controller's handle on its ledger, whose process a successor outlives, and dir the
+	// ledger's state directory, which the successor opens.
+	db  *state.DB
+	dir string
 }
 
 // secretsController is tokenController delivering secrets fakeSets opens, under a
@@ -72,7 +77,7 @@ func secretsController(t *testing.T) secretsFixture {
 	access := &tokenAccess{clock: clock}
 	sets := &fakeSets{entries: twoSecrets()}
 
-	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	ctl, a, wire, db, dir := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithWriteAccess(access), workspacectl.WithClock(clock.now), workspacectl.WithSecrets(sets))
 
@@ -81,7 +86,8 @@ func secretsController(t *testing.T) secretsFixture {
 		t.Fatalf("claim the controller: %v", err)
 	}
 
-	return secretsFixture{ctl: ctl, a: a, wire: wire, access: access, clock: clock, sets: sets, epoch: claim.Epoch}
+	return secretsFixture{ctl: ctl, a: a, wire: wire, access: access, clock: clock, sets: sets, epoch: claim.Epoch,
+		db: db, dir: dir}
 }
 
 // setsSent is the set each command of kind carried, nil for one that carried none.
@@ -1535,6 +1541,8 @@ func TestASuccessorCarriesADispatchedStartsOwedRemovalAtTheReceiversWire(t *test
 	if n := emptySetsSince(t, f.wire, sets); n == 0 {
 		t.Error("a successor GitHub did not answer sent no removal the ledger owes a dispatched start")
 	}
+
+	removedPastTheLostStart(t, f, sets)
 }
 
 // A CONTROLLER THAT STARTED BETWEEN A START'S HAND-OFF AND ITS OWNER'S REFUSAL REMOVES WHAT
@@ -1558,6 +1566,8 @@ func TestARestartBetweenAHandOffAndARefusalStillRemovesTheSet(t *testing.T) {
 	if n := emptySetsSince(t, f.wire, sets); n == 0 {
 		t.Error("a controller that started after a start's hand-off sent no removal on its owner's refusal")
 	}
+
+	removedPastTheLostStart(t, f, sets)
 }
 
 // A REMOVAL THAT KEEPS FAILING NEVER SKIPS A DUE PROOF (#1380): GitHub proving the owner again
@@ -1657,11 +1667,39 @@ func TestADispatchedStartsOwnerIsNotAskedAgainWithinItsMintsCadence(t *testing.T
 	}
 }
 
-// successorOf is a controller over f's ledger, wire, access and secrets that took over.
+// successorOf is a controller that took over f's ledger as a successor does (#1420): f's
+// process gone, its handle closed, the ledger opened by a handle and an allocator of the
+// successor's own, which claimed the controller after f's, so every set it sends is numbered
+// under its own, later epoch; with f's wire, access and secrets.
 func successorOf(t *testing.T, f secretsFixture) *workspacectl.Controller {
 	t.Helper()
 
-	successor, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	if err := f.db.Close(); err != nil {
+		t.Fatalf("close the predecessor's handle: %v", err)
+	}
+
+	db, err := state.Open(t.Context(), f.dir)
+	if err != nil {
+		t.Fatalf("open the successor's handle on the ledger: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	claim, err := db.ClaimController(t.Context(), "successor", ctlDeployment)
+	if err != nil {
+		t.Fatalf("the successor's claim: %v", err)
+	}
+
+	if claim.Epoch <= f.epoch {
+		t.Fatalf("the successor claimed epoch %d, want one past its predecessor's %d", claim.Epoch, f.epoch)
+	}
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("the successor's alloc.New: %v", err)
+	}
+
+	successor, err := workspacectl.New(a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment, nil,
 		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
 		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
@@ -1832,5 +1870,120 @@ func TestARemovalThatKeepsFailingNeverSkipsADueMint(t *testing.T) {
 	if removalAt >= tokenAt || tokenAt >= findAt {
 		t.Errorf("the removal was sent at %d and the token handed over at %d, the pass's find at %d: want the "+
 			"removal, then the mint, both in the first sweep", removalAt, tokenAt, findAt)
+	}
+}
+
+// A REMOVAL A NODE TOO OLD TO CARRY IT HOLDS IS SAID ONCE PER REFUSAL (#1418), not at every pace it
+// is asked again, and again only once the node's wire changes.
+func TestARemovalAnOldNodeHoldsIsSaidOncePerRefusal(t *testing.T) {
+	t.Parallel()
+
+	f := secretsController(t)
+	_ = runningWorkspace(t, f.ctl, f.a)
+
+	var logged bytes.Buffer
+
+	ctl, err := workspacectl.New(f.a, f.wire, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, ctlDeployment,
+		slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelError})),
+		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(f.access),
+		workspacectl.WithClock(f.clock.now), workspacectl.WithSecrets(f.sets))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	said := func() int { return strings.Count(logged.String(), "too old to be asked to remove its secrets") }
+
+	f.wire.mu.Lock()
+	f.wire.wires = map[string]int{ctlNode: nodeapi.VersionWorkspaceSecrets - 1}
+	f.wire.mu.Unlock()
+
+	f.access.set(fmt.Errorf("github: proved acme/web: %w", github.ErrNoWriteAccess))
+	f.clock.advance(time.Hour - github.RepositoryTokenRenewal + time.Second)
+	passes(t, ctl, 1)
+
+	if n := said(); n != 1 {
+		t.Fatalf("a removal an old node holds was said %d times, want once:\n%s", n, logged.String())
+	}
+
+	// ITS PACE COMES ROUND SIX TIMES: never said again.
+	for range 6 {
+		f.clock.advance(11 * time.Minute)
+		passes(t, ctl, 1)
+	}
+
+	if n := said(); n != 1 {
+		t.Errorf("over an hour of its pace the removal was said %d times, want once", n)
+	}
+
+	// THE NODE'S WIRE CHANGES, STILL TOO OLD: said again, once.
+	f.wire.mu.Lock()
+	f.wire.wires = map[string]int{ctlNode: nodeapi.VersionWorkspaceSecrets - 2}
+	f.wire.mu.Unlock()
+
+	for range 3 {
+		f.clock.advance(11 * time.Minute)
+		passes(t, ctl, 1)
+	}
+
+	if n := said(); n != 2 {
+		t.Errorf("once the node's wire changed the removal was said %d times in all, want twice", n)
+	}
+
+	// A NEW REFUSAL: the owner proved again, then refused again, is said again, once.
+	f.access.set(nil)
+	f.clock.advance(time.Hour)
+	passes(t, ctl, 1)
+
+	f.access.set(fmt.Errorf("github: proved acme/web: %w", github.ErrNoWriteAccess))
+
+	for range 3 {
+		f.clock.advance(time.Hour)
+		passes(t, ctl, 1)
+	}
+
+	if n := said(); n != 3 {
+		t.Errorf("after a new refusal the removal was said %d times in all, want three", n)
+	}
+}
+
+// removedPastTheLostStart holds every set sent by deliver since sets, the successor's, to an
+// epoch past the one the lost start's set was numbered under, which a guest holding that set
+// would otherwise take as no newer than it (#1420).
+func removedPastTheLostStart(t *testing.T, f secretsFixture, sets int) {
+	t.Helper()
+
+	var lost int64
+
+	// THE FIRST LAUNCH, whose answer was lost: a successor may send its start again, under its own.
+	for _, set := range f.wire.setsSent(nodeapi.CommandWorkspaceLaunch) {
+		if set != nil {
+			lost = set.Epoch
+
+			break
+		}
+	}
+
+	if lost == 0 {
+		t.Fatal("the lost start carried no set")
+	}
+
+	judged := 0
+
+	for _, set := range f.wire.setsSent(nodeapi.CommandWorkspaceDeliver)[sets:] {
+		if set == nil {
+			continue
+		}
+
+		judged++
+
+		if set.Epoch <= lost || set.Epoch <= f.epoch {
+			t.Errorf("the successor's removal was numbered under epoch %d, want one past the lost start's %d and "+
+				"its predecessor's claim's %d", set.Epoch, lost, f.epoch)
+		}
+	}
+
+	if judged == 0 {
+		t.Fatal("the successor delivered no set whose epoch could be judged")
 	}
 }

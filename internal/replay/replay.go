@@ -178,6 +178,13 @@ func Run(t *testing.T, fleet Fleet, trace Trace, opts Options) *Report {
 		actions.schedule(event{at: a.At, kind: eventArrival, seq: a.Seq})
 	}
 
+	// A FIXED HOST THAT JOINS LATER starts its node at its own instant.
+	for i := range fleet.Hosts {
+		if h := &fleet.Hosts[i]; !h.Joined.IsZero() {
+			actions.schedule(event{at: h.Joined, kind: eventHostJoin, seq: int64(i)})
+		}
+	}
+
 	// THE POOL STEPS FROM THE START, so its floor is ordered before the first job, and
 	// at its interval after that, in simulated time.
 	var hosts *poolDriver
@@ -240,6 +247,9 @@ func Run(t *testing.T, fleet Fleet, trace Trace, opts Options) *Report {
 				}
 			case eventPoolReady:
 				hosts.observe(t.Context())
+				settle(describe(ev))
+			case eventHostJoin:
+				st.join(t, fleet.Hosts[ev.seq])
 				settle(describe(ev))
 			default:
 				lastActivity = ev.at
@@ -335,6 +345,8 @@ func describe(ev event) string {
 		return "a pool step at " + ev.at.Format(time.RFC3339)
 	case eventPoolReady:
 		return "a pool host ready at " + ev.at.Format(time.RFC3339)
+	case eventHostJoin:
+		return "host " + itoa(ev.seq) + " joining at " + ev.at.Format(time.RFC3339)
 	default:
 		return "an event"
 	}

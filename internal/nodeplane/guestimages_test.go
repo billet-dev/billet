@@ -86,6 +86,11 @@ func TestARegistrationAsksAFirecrackerNodeAboutItsTiersVerifiedImages(t *testing
 			Site: "s2"},
 		{Label: "s", Provider: config.ProviderFirecracker, Arch: config.ArchX64, Image: "mine@verified",
 			Node: "n1", Site: "s1"},
+		// #1541: A TIER LISTING s1 AMONG ITS SITES may run here; one listing only others never.
+		{Label: "t", Provider: config.ProviderFirecracker, Arch: config.ArchX64, Image: "listed@verified",
+			Sites: []string{"s2", "s1"}},
+		{Label: "u", Provider: config.ProviderFirecracker, Arch: config.ArchX64, Image: "unlisted@verified",
+			Sites: []string{"s2", "s3"}},
 	}))
 
 	ask := func(version int, kind config.ProviderKind, archs ...config.Arch) nodeapi.RegisterResponse {
@@ -94,11 +99,11 @@ func TestARegistrationAsksAFirecrackerNodeAboutItsTiersVerifiedImages(t *testing
 	}
 
 	if got, want := ask(nodeapi.VersionGuestImages, config.ProviderFirecracker, config.ArchX64).GuestImages,
-		[]string{"browser-base", "mine", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
+		[]string{"browser-base", "listed", "mine", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
 		t.Errorf("an x64 node is asked about %v, want %v", got, want)
 	}
 	if got, want := ask(nodeapi.VersionGuestImages, config.ProviderFirecracker, config.ArchARM64, config.ArchX64).GuestImages,
-		[]string{"browser-base", "mine", "ubuntu-2404-arm64", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
+		[]string{"browser-base", "listed", "mine", "ubuntu-2404-arm64", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
 		t.Errorf("a node of both is asked about %v, want %v", got, want)
 	}
 	if got, want := ask(nodeapi.VersionGuestImages, config.ProviderFirecracker).GuestImages,

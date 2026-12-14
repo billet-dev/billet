@@ -446,7 +446,9 @@ server:
   # interactive session, one a person signs in through its live view, idles for
   # interactive_idle_timeout instead, up to max_interactive_idle_timeout. Time only
   # asks: the session ends when its VMM is proved gone. Each at least 30s. Each live
-  # view's screencast is held to view_bandwidth a second (#1026), from 256KiB to 64MiB.
+  # view's screencast is held to view_bandwidth a second (#1026), from 256KiB to 64MiB,
+  # and every view's together to edge_view_bandwidth (#1346), from 4MiB to 16GiB, until
+  # every view is down to a message a second.
   # browsers:
   #   golden_images: [chrome@verified]
   #   max_vcpu: 2
@@ -459,6 +461,7 @@ server:
   #   max_lifetime: 24h
   #   start_timeout: 3m
   #   view_bandwidth: 4MiB
+  #   edge_view_bandwidth: 256MiB
   #   # Refuse a session whose application, context and request name no list of
   #   # allowed hosts (#1031); an application's operator sets its list with
   #   # `billet applications allowed-hosts`. A listed session runs only on a node
@@ -1948,6 +1951,21 @@ tiers:
 #   - label: billet-4vcpu-ubuntu-2404-home
 #     provider: firecracker
 #     site: home
+#     vcpu: 4
+#     memory: 16GiB
+#     image: ubuntu-2404-x64@g1
+#
+# Or list several, in the order the tier fills them (#1541): a job goes to the
+# first listed site with room, and only then to the next, with `placement`
+# deciding among the hosts of one site. Under `pack`, a smaller host at a second
+# site would otherwise win while the first is idle, starting every job there
+# with cold caches. A provider's preference still ranks above a site's; `sites`
+# and `site` are never written together, and a site the list leaves out is never
+# a fallback:
+#
+#   - label: billet-4vcpu-ubuntu-2404
+#     provider: firecracker
+#     sites: [home, aws-us-west-2]
 #     vcpu: 4
 #     memory: 16GiB
 #     image: ubuntu-2404-x64@g1

@@ -268,9 +268,9 @@ func (a *Allocator) eligibleFrom(rows []nodeRow, t config.Tier, minWire int) []n
 			continue
 		}
 
-		// A SITE CONFINES WITHOUT PINNING: the tier may run on any machine there,
-		// which is what keeps the fallback a fleet buys.
-		if t.Site != "" && n.site != t.Site {
+		// A SITE CONFINES WITHOUT PINNING: the tier may run on any machine there (or at any
+		// site it lists), which is what keeps the fallback a fleet buys.
+		if !t.AllowsSite(n.site) {
 			continue
 		}
 
@@ -646,7 +646,7 @@ func (a *Allocator) NodesWaitingForImages(ctx context.Context) ([]ImagesWaited, 
 				t := a.tiers[label]
 				name, verified := t.FirecrackerVerifiedName()
 				if !verified || !t.AcceptsProvider(n.provider) || (t.Node != "" && t.Node != n.name) ||
-					(t.Site != "" && t.Site != n.site) ||
+					!t.AllowsSite(n.site) ||
 					(t.Arch != "" && !slices.Contains(n.architectures, t.Arch)) || n.bootsImageFor(t) ||
 					slices.Contains(lacking, name) {
 					continue

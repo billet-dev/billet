@@ -57,6 +57,7 @@ type scheduleFlags struct {
 	unit, on, onThe, day, at              *string
 	prompt, promptFile, ref, golden, mode *string
 	timeLimit, after                      *string
+	maxSuspended                          *int
 }
 
 func addScheduleFlags(fs *flag.FlagSet) scheduleFlags {
@@ -78,6 +79,9 @@ func addScheduleFlags(fs *flag.FlagSet) scheduleFlags {
 		timeLimit: fs.String("time-limit", "", "how long a run may run, a Go duration of 5m to 24h; absent, 1h"),
 		after: fs.String("after", "", "what becomes of a run's workspace: destroy (guarded), keep, or keep:<N>h "+
 			"(then guarded); absent, destroy"),
+		maxSuspended: fs.Int("max-suspended", 0, "how many of its runs' workspaces may be suspended at once before "+
+			"it runs nothing more, 1 or more within your workspace cap; absent, 2 or your workspace cap where that is "+
+			"less"),
 	}
 }
 
@@ -352,6 +356,10 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 		lines = append(lines, "confirm:     "+s.Confirmation)
 	}
 
+	if s.RevocationNote != "" {
+		lines = append(lines, "revoked:     "+s.RevocationNote)
+	}
+
 	if s.GoldenNote != "" {
 		lines = append(lines, "golden:      "+s.GoldenNote)
 	}
@@ -377,6 +385,13 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 	if held := suspendedBy(runs); len(held) > 0 {
 		lines = append(lines, "stopped:     "+strings.Join(held, ", ")+" (no longer running their runs' agents; "+
 			"each still suspended counts against your workspace cap until you resume or remove it)")
+	}
+
+	// ITS CAP OF SUSPENDED WORKSPACES (#1429), and what to do once its runs hold that many.
+	if s.MaxSuspended > 0 {
+		lines = append(lines, "suspended:   it runs nothing more while "+strconv.Itoa(s.MaxSuspended)+" of its runs' "+
+			"workspaces are suspended (suspended_held); resume or remove one (billet ws resume, billet ws rm), or "+
+			"raise it with --max-suspended")
 	}
 
 	for _, l := range lines {
@@ -464,6 +479,10 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 			name += " (no longer running the run's agent; if suspended, counts against your cap)"
 		case "refused":
 			name += " (not suspended yet: it cannot be suspended now)"
+			if r.SuspensionDetail == "no_sealing_key" {
+				name += " (this deployment holds no sealing key, so no workspace can be suspended; an operator " +
+					"makes one with billet sealing key init)"
+			}
 		}
 
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Slot, r.State, outcome, name, pr, session)
@@ -531,6 +550,15 @@ func scheduleNew(ctx context.Context, env cli.Env, args []string) error {
 
 	req := apiwire.ScheduleRequest{Name: *name, Repository: *repository, Ref: *f.ref, Golden: *f.golden,
 		Prompt: prompt, PermissionMode: *f.mode, TimeLimit: *f.timeLimit, Rule: rule}
+
+	// A CAP GIVEN IS 1 OR MORE, as an edit's is; absent, the control plane's default.
+	if given(fs)["max-suspended"] {
+		if *f.maxSuspended < 1 {
+			return fmt.Errorf("--max-suspended is 1 or more, not %d", *f.maxSuspended)
+		}
+
+		req.MaxSuspended = *f.maxSuspended
+	}
 
 	if *f.after != "" {
 		if req.End, req.KeepHours, err = f.end(); err != nil {
@@ -606,6 +634,10 @@ func scheduleEdit(ctx context.Context, env cli.Env, args []string) error {
 		}
 
 		edit.End, edit.KeepHours = &end, &hours
+	}
+
+	if set["max-suspended"] {
+		edit.MaxSuspended = f.maxSuspended
 	}
 
 	return scheduleChange(ctx, env, c, ref, edit)
@@ -784,6 +816,11 @@ func publishWords(detail string) string {
 		return "its node is too old to publish; an operator upgrades it"
 	case "no_write_access":
 		return "GitHub no longer lets you write the repository"
+	case "not_the_runs":
+		return "GitHub does not show its branch as the run's own: built on the commit the run started from, every " +
+			"commit it adds made under your identity"
+	case "commits_unlisted":
+		return "its branch adds more commits than GitHub lists in one comparison, so billet could not judge them all"
 	default:
 		return "for a reason this billet does not name"
 	}

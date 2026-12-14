@@ -2604,6 +2604,12 @@ func execute(
 			// a save or a profile, and the answer would carry what that plane cannot read.
 			res.Error = fmt.Sprintf("command %q carries a browser context, which needs protocol %d, and this "+
 				"registration negotiated %d", cmd.Kind, nodeapi.VersionBrowserContexts, negotiated)
+		case (cmd.Kind == nodeapi.CommandBrowserHosts || (cmd.Workspace.Browser != nil &&
+			cmd.Workspace.Browser.RecordHosts)) && negotiated < nodeapi.VersionBrowserRecordHosts:
+			// A RECORD ONLY ON THE WIRE THAT CARRIES IT (#1587): a plane below it never sends one,
+			// and the answer would carry what that plane cannot read.
+			res.Error = fmt.Sprintf("command %q records a browser session's hosts, which needs protocol %d, and "+
+				"this registration negotiated %d", cmd.Kind, nodeapi.VersionBrowserRecordHosts, negotiated)
 		case cmd.Kind == nodeapi.CommandBrowserProbe && negotiated < nodeapi.VersionBrowserProbe:
 			// A PROBE ONLY ON THE WIRE THAT CARRIES IT (#1032): a plane below it never sends one,
 			// and its answer would carry what that plane cannot read.

@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/retirement"
 	"github.com/billet-dev/billet/internal/sealing"
 )
 
@@ -455,6 +456,10 @@ var (
 func initKeyFile(ctx context.Context, out io.Writer, cfg *config.Config, deployment string, a *alloc.Allocator,
 	by string, notTheController bool,
 ) ([]string, error) {
+	if err := refuseOnRetiringHost(); err != nil {
+		return nil, err
+	}
+
 	var fence []alloc.SealingWriteOption
 
 	switch _, err := a.CurrentSealingKey(ctx); {
@@ -494,6 +499,10 @@ func initKeyFile(ctx context.Context, out io.Writer, cfg *config.Config, deploym
 func rotateKeyFile(ctx context.Context, out io.Writer, cfg *config.Config, deployment string, a *alloc.Allocator,
 	by string, notTheController bool,
 ) ([]string, error) {
+	if err := refuseOnRetiringHost(); err != nil {
+		return nil, err
+	}
+
 	fence, err := claimFence(ctx, out, cfg, deployment, a, notTheController, claimRecordDir)
 	if err != nil {
 		return nil, err
@@ -775,4 +784,42 @@ func dash(s string) string {
 	}
 
 	return s
+}
+
+// retirementHere is whether this platform has the global exclusion a retirement needs: a
+// variable so a test on a platform without it still reads the status.
+var retirementHere = retirement.SupportedHere
+
+// errRetiringHost refuses a key file made on a host a retirement is taking out of service.
+var errRetiringHost = errors.New("this host is retiring")
+
+// refuseOnRetiringHost refuses a key file made on a host whose retirement has written its
+// intent (#1598), from the status it publishes beside the global lock: a key made between
+// the intent and the stop would be in the retired archive alone, never on the survivor,
+// since the request judged the survivor's keys before the intent and a continuation judges
+// nothing again. Asked under the global lock every key command holds (withKeys), which the
+// request also holds from that judgement through writing the intent and its status, so a
+// key either exists before the judgement sees the host's files or meets the status here.
+// What cannot be read refuses, as a host whose retirement could not be told; --not-the-
+// controller does not lift it.
+func refuseOnRetiringHost() error {
+	// A PLATFORM WITHOUT THE GLOBAL EXCLUSION HAS NO RETIREMENT to publish a status, as the
+	// authority's own admission reads it.
+	if !retirementHere() {
+		return nil
+	}
+
+	st, presence, err := retirement.ReadStatus()
+
+	switch presence {
+	case retirement.StatusAbsent:
+		return nil
+	case retirement.StatusPresent:
+		return fmt.Errorf("%w: its retirement is at %s, so a key file made here now would be in the retired archive "+
+			"alone and never on the survivor; make it on the survivor once its billet server holds the claim",
+			errRetiringHost, st.Phase)
+	default:
+		return fmt.Errorf("whether this host is retiring could not be told (%w), so no key file is made here: a key "+
+			"made on a retiring host is in the retired archive alone", err)
+	}
 }

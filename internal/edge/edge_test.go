@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -45,9 +46,11 @@ func (c *clock) advance(d time.Duration) {
 
 // memStore is a session store in memory, which can be made to fail.
 type memStore struct {
-	mu        sync.Mutex
-	byHash    map[string]*Session
-	byID      map[string]*Session
+	mu     sync.Mutex
+	byHash map[string]*Session
+	byID   map[string]*Session
+	// why is each session's end as it was written, by its id (#1421).
+	why       map[string]string
 	now       func() time.Time
 	readErr   error
 	createErr error
@@ -322,7 +325,7 @@ func (m *memStore) Read(_ context.Context, hash string) (Session, error) {
 	return row, nil
 }
 
-func (m *memStore) End(_ context.Context, id, _, _ string) (bool, error) {
+func (m *memStore) End(_ context.Context, id, why, _ string) (bool, error) {
 	m.mu.Lock()
 	before := m.beforeEnd
 	m.beforeEnd = nil
@@ -348,6 +351,11 @@ func (m *memStore) End(_ context.Context, id, _, _ string) (bool, error) {
 		return false, nil
 	}
 	s.EndedAt = m.now()
+
+	if m.why == nil {
+		m.why = map[string]string{}
+	}
+	m.why[id] = why
 
 	return true, nil
 }
@@ -598,6 +606,8 @@ type whoAPI struct {
 	// deadlines is the deadline each held-open request's context had as it
 	// entered, zero for none, and whether it was already over.
 	deadlines chan entry
+	// minted is the status a live view's mint is answered with, 201 when zero.
+	minted atomic.Int32
 }
 
 // entry is what a held-open request's context said as it entered the API.
@@ -628,6 +638,17 @@ func (a *whoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/live-view") {
+		code := int(a.minted.Load())
+		if code == 0 {
+			code = http.StatusCreated
+		}
+
+		w.WriteHeader(code)
+
+		return
+	}
+
 	login, _ := g.Principal.GitHubLogin()
 	id, _ := g.Principal.GitHubID()
 	encodeAnswer(w, map[string]any{"subject": g.Principal.Subject, "kind": g.Principal.Kind,
@@ -1348,6 +1369,17 @@ func TestWhatAPersonMaySeeIsReadAgain(t *testing.T) {
 	if rec := r.do(http.MethodGet, "/api/v1/x", b.send); rec.Code != http.StatusUnauthorized ||
 		codeOf(rec) != "sign_in_again" || r.store.only().EndedAt.IsZero() {
 		t.Errorf("a token GitHub refused: %d %s, ended %v", rec.Code, codeOf(rec), r.store.only().EndedAt)
+	}
+
+	// BILLET'S OWN END, never a revocation, which would pause what the session made (#1421).
+	id := r.store.only().ID
+
+	r.store.mu.Lock()
+	why := r.store.why[id]
+	r.store.mu.Unlock()
+
+	if why != EndAccessLost {
+		t.Errorf("a session GitHub no longer vouches for ended %q, want %q", why, EndAccessLost)
 	}
 
 	n := newRig(t, nil)

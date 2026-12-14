@@ -257,6 +257,13 @@ type Allocator struct {
 	// requireAllowedHosts refuses a browser session that would run with no list of allowed
 	// hosts (server.browsers.require_allowed_hosts, #1031); see WithAllowedHostsRequired.
 	requireAllowedHosts bool
+	// hostsUnenforced are the kinds of node no session with a list is placed on (WithHostsUnenforced).
+	hostsUnenforced []config.ProviderKind
+
+	// release is the build of the billet this allocator runs in (WithRelease): what a pool
+	// order's join token is minted under, and the one release such a token is spent under
+	// (#1591). Empty mints no pool token and spends none.
+	release string
 
 	// now is injectable so expiry can be tested without sleeping.
 	now func() time.Time
@@ -301,11 +308,26 @@ func WithBrowserSites(sites []string) Option {
 	return func(a *Allocator) { a.browserSites = slices.Clone(sites) }
 }
 
+// WithHostsUnenforced places no session naming a list of allowed hosts on a node of kind, whatever
+// the kind enforces elsewhere: `billet dev browsers` whose gateway could not be served (#1031).
+func WithHostsUnenforced(kind config.ProviderKind) Option {
+	return func(a *Allocator) { a.hostsUnenforced = append(a.hostsUnenforced, kind) }
+}
+
 // WithAllowedHostsRequired refuses a browser session whose application, context and request
 // name no list of allowed hosts (server.browsers.require_allowed_hosts, #1031), so none
 // reaches every public destination.
 func WithAllowedHostsRequired(require bool) Option {
 	return func(a *Allocator) { a.requireAllowedHosts = require }
+}
+
+// WithRelease names the build of the billet this allocator runs in (version.Build), which
+// a pool order's join token is minted under and must be spent under (#1591): a host boots
+// held to its plane's release (#1558), and a token minted under another one is a plane
+// that changed release while its host prepared. Without it the allocator mints and spends
+// no pool token.
+func WithRelease(release string) Option {
+	return func(a *Allocator) { a.release = release }
 }
 
 // WithClock replaces the clock. Test-only in practice.

@@ -235,6 +235,10 @@ func ParseUnvalidated(name string, data []byte) (*Config, error) {
 	if err := checkBrowserSitesWritten(data); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", name, err)
 	}
+
+	if err := checkTierSitesWritten(data); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", name, err)
+	}
 	// A second document would otherwise be silently ignored, which for a config
 	// that assigns capacity is a quiet way to run something other than intended.
 	//
@@ -548,7 +552,7 @@ func (c *Config) validateNoTestOnlyBackend() []error {
 	var errs []error
 
 	refuse := func(where string, p ProviderKind) {
-		errs = append(errs, testOnlyProviderError(where, p))
+		errs = append(errs, notConfiguredProviderError(where, p))
 	}
 
 	if err := c.testOnlyNodeProvider(); err != nil {
@@ -560,7 +564,7 @@ func (c *Config) validateNoTestOnlyBackend() []error {
 		where := fmt.Sprintf("tiers[%d]", i)
 
 		for _, p := range t.AcceptableProviders() {
-			if p.TestOnly() {
+			if p.TestOnly() || p.DevOnly() {
 				refuse(where, p)
 			}
 		}
@@ -568,19 +572,15 @@ func (c *Config) validateNoTestOnlyBackend() []error {
 		// A launch block for the kind is refused on its own, because a tier that
 		// does not accept the kind still carries a spelling nothing should read.
 		for p := range t.Launch {
-			if p.TestOnly() {
+			if p.TestOnly() || p.DevOnly() {
 				refuse(where+".launch", p)
 			}
 		}
 	}
 
 	for i, n := range c.Nodes {
-		if n.Provider.TestOnly() {
+		if n.Provider.TestOnly() || n.Provider.DevOnly() {
 			refuse(fmt.Sprintf("nodes[%d]", i), n.Provider)
-		}
-
-		if n.Provider == ProviderLambdaMicroVM {
-			errs = append(errs, lambdaMicroVMUnavailable(fmt.Sprintf("nodes[%d]", i)))
 		}
 	}
 

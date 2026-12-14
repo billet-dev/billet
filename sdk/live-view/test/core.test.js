@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import {
   KIND,
+  MAX_FRAME_META,
   MAX_INSERT_TEXT,
   MAX_VIEWER_FRAME,
   Mirror,
@@ -83,6 +84,7 @@ test("a screencast frame's meta names its page and document, and anything else i
     JSON.stringify({ page: "T1", doc: 0, width: 1, height: 1 }),
     JSON.stringify({ page: "T1", doc: 1.5, width: 1, height: 1 }),
     JSON.stringify({ page: "T1", doc: 1, width: 0, height: 1 }),
+    JSON.stringify({ page: "T1", doc: 1, width: 1, height: 0 }),
     "{not json",
   ]) {
     assert.equal(decodeScreen(screenPayload(bad, jpeg)), null, bad);
@@ -91,6 +93,15 @@ test("a screencast frame's meta names its page and document, and anything else i
   const lying = screenPayload(JSON.stringify(meta), jpeg);
   new DataView(lying.buffer).setUint32(0, lying.length, false);
   assert.equal(decodeScreen(lying), null, "a meta length past the payload");
+
+  // A META PAST ITS BOUND, whole within the payload and good JSON but for its length (padded
+  // with spaces JSON allows), is dropped; one at the bound is read (#1348).
+  const padded = (n) => {
+    const m = JSON.stringify(meta);
+    return m + " ".repeat(n - new TextEncoder().encode(m).length);
+  };
+  assert.ok(decodeScreen(screenPayload(padded(MAX_FRAME_META), jpeg)), "a meta at its bound");
+  assert.equal(decodeScreen(screenPayload(padded(MAX_FRAME_META + 1), jpeg)), null, "a meta past its bound");
 });
 
 test("a point on the picture is the page's point in its CSS pixels, at any zoom", () => {

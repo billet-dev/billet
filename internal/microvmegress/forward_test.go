@@ -3,11 +3,16 @@ package microvmegress
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http/httptest"
+	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -772,5 +777,123 @@ func TestNoDeadlineOutlivesWhatItBounded(t *testing.T) {
 	// THE BROWSER'S WRITE WAS ITSELF BETWEEN A SET AND ITS CLEAR, never written without its bound.
 	if !slices.Contains(events[3:], "wrote") || !slices.Equal(events[len(events)-3:], []string{"write:set", "wrote", "write:cleared"}) {
 		t.Errorf("the browser's write: %v, want it set, written and cleared", events)
+	}
+}
+
+// A GATEWAY THAT REFUSES OR ENDS THE HANDSHAKE IS SAID AS SUCH, from what crypto/tls really
+// answers through the pinned dialer: an alert it sent, a peer that speaks no TLS, one that hangs
+// up before it answers, and one holding another key.
+func TestAFailedHandshakeIsSaidByWhatTheGatewayDid(t *testing.T) {
+	t.Parallel()
+
+	serve := func(t *testing.T, answer func(context.Context, net.Conn)) netip.AddrPort {
+		t.Helper()
+
+		ctx := t.Context()
+
+		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = l.Close() })
+
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+
+				go func() {
+					defer func() { _ = c.Close() }()
+
+					answer(ctx, c)
+				}()
+			}
+		}()
+
+		return netip.MustParseAddrPort(l.Addr().String())
+	}
+
+	gw := httptest.NewUnstartedServer(nil)
+	gw.StartTLS()
+	t.Cleanup(gw.Close)
+
+	cert := gw.TLS.Certificates
+	pinned := sha256.Sum256(gw.Certificate().RawSubjectPublicKeyInfo)
+
+	for name, tc := range map[string]struct {
+		answer   func(context.Context, net.Conn)
+		identity [32]byte
+		want     string
+	}{
+		// TLS 1.2 AT MOST, which the dialer's 1.3 refuses: the gateway sends protocol_version.
+		"alert": {answer: func(ctx context.Context, c net.Conn) {
+			_ = tls.Server(c, &tls.Config{Certificates: cert, MaxVersion: tls.VersionTLS12}).HandshakeContext(ctx) //nolint:errcheck // its failure is the case
+		}, identity: pinned, want: "tls"},
+		"not TLS": {answer: func(_ context.Context, c net.Conn) {
+			_, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n")) //nolint:errcheck // the case
+		}, identity: pinned, want: "tls"},
+		// THE HELLO READ WHOLE, then a close: one with the hello unread is a reset, as the kernel
+		// answers a close over unread bytes.
+		"hung up": {answer: func(_ context.Context, c net.Conn) {
+			var header [5]byte
+			if _, err := io.ReadFull(c, header[:]); err != nil {
+				return
+			}
+
+			_, _ = io.CopyN(io.Discard, c, int64(header[3])<<8|int64(header[4])) //nolint:errcheck // then the close
+		}, identity: pinned, want: "eof"},
+		"another key": {answer: func(ctx context.Context, c net.Conn) {
+			_ = tls.Server(c, &tls.Config{Certificates: cert}).HandshakeContext(ctx) //nolint:errcheck // the client refuses it
+		}, want: "identity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			addr := serve(t, tc.answer)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			c, err := PinnedDialer(Grant{Credential: marked(t), Gateway: addr, Identity: tc.identity})(ctx)
+			if err == nil {
+				_ = c.Close()
+
+				t.Fatal("the handshake was taken")
+			}
+
+			if got := dialClass(err); got != tc.want {
+				t.Errorf("dialClass(%v) = %q, want %q", err, got, tc.want)
+			}
+		})
+	}
+}
+
+// A FAILED DIAL IS SAID IN A CLOSED WORD THAT TELLS ITS HOPS APART, never its text, which may
+// name the gateway's address: the one line a MicroVM's log gives the node to read.
+func TestAFailedDialIsSaidInAWordThatTellsWhereItFailed(t *testing.T) {
+	t.Parallel()
+
+	dial := func(err error) error { return &net.OpError{Op: "dial", Net: "tcp", Err: err} }
+
+	for err, want := range map[error]string{
+		fmt.Errorf("handshake: %w", ErrGatewayIdentity):   "identity",
+		dial(context.DeadlineExceeded):                    "timeout",
+		dial(os.ErrDeadlineExceeded):                      "timeout",
+		dial(syscall.ECONNREFUSED):                        "refused",
+		dial(syscall.ENETUNREACH):                         "unreachable",
+		dial(syscall.EHOSTUNREACH):                        "unreachable",
+		dial(syscall.EPERM):                               "denied",
+		dial(syscall.EACCES):                              "denied",
+		&net.OpError{Op: "read", Err: syscall.ECONNRESET}: "reset",
+		&net.OpError{Op: "write", Err: syscall.EPIPE}:     "reset",
+		dial(syscall.EADDRNOTAVAIL):                       "dial",
+		errors.New("anything else"):                       "other",
+	} {
+		if got := dialClass(err); got != want {
+			t.Errorf("dialClass(%v) = %q, want %q", err, got, want)
+		}
 	}
 }

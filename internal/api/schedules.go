@@ -38,6 +38,9 @@ type ScheduleCreate struct {
 	End                                     schedule.EndPolicy
 	KeepHours                               int
 	Rule                                    schedule.Rule
+	// MaxSuspended is its cap of suspended workspaces (#1429), zero where the request named none,
+	// which the backend defaults within its owner's workspace cap.
+	MaxSuspended int
 	// Paused records it paused, awaiting its owner's confirmation (CreatePaused, #1321).
 	Paused bool
 	// By is the grant that makes it (#1656), set from the caller's grant once any guard has
@@ -57,9 +60,11 @@ type Schedules interface {
 	// Edit changes the schedule, recording by as the grant that last changed it (#1656).
 	Edit(ctx context.Context, id string, epoch int64, by schedule.Attribution,
 		edit func(*schedule.Schedule) error) (schedule.Schedule, error)
-	// RunNow fires the schedule now, refused by guard, when set, as the schedule stands in
-	// the firing's own transaction.
-	RunNow(ctx context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run, error)
+	// RunNow fires the schedule now for the grant by, which the backend holds to the credential it
+	// names (#1421), refused by guard, when set, as the schedule stands in the firing's own
+	// transaction.
+	RunNow(ctx context.Context, id string, by schedule.Attribution, guard func(schedule.Schedule) error) (
+		schedule.Run, error)
 	Runs(ctx context.Context, scheduleID string, limit int) ([]schedule.Run, error)
 	Run(ctx context.Context, id string) (schedule.Run, error)
 	// Timezone is the zone every schedule is read in, the deployment's.
@@ -67,6 +72,36 @@ type Schedules interface {
 	// GoldenTooOld reports whether the golden s's next run would start from is recorded too old
 	// for a scheduled run (#1321); false where it cannot tell, or s names no golden there is.
 	GoldenTooOld(ctx context.Context, s *schedule.Schedule) bool
+	// NoSealingKey reports whether the ledger holds no current sealing key (#1459), with which
+	// every suspend is refused; false where it cannot tell.
+	NoSealingKey(ctx context.Context) bool
+}
+
+// SuspensionNoSealingKey is why a run's suspend is refused where the deployment holds no sealing
+// key (#1459): every suspend is refused until an operator makes one with billet sealing key init.
+const SuspensionNoSealingKey = "no_sealing_key"
+
+// suspensionDetail says why a refused suspend of a run is refused, where the ledger can say it:
+// the deployment's missing sealing key, asked once however many runs need it (#1459).
+type suspensionDetail struct {
+	s      Schedules
+	asked  bool
+	answer string
+}
+
+func (d *suspensionDetail) of(ctx context.Context, r *schedule.Run) string {
+	if r.Suspension != schedule.SuspensionRefused {
+		return ""
+	}
+
+	if !d.asked {
+		d.asked = true
+		if d.s.NoSealingKey(ctx) {
+			d.answer = SuspensionNoSealingKey
+		}
+	}
+
+	return d.answer
 }
 
 // PermissionBypass is the permission mode that lets an unattended agent do anything, which
@@ -380,12 +415,15 @@ func (o *ScheduleOps) RunNowGuarded(ctx context.Context, g *webauth.Grant, id st
 		}
 	}
 
-	run, err := o.s.RunNow(ctx, s.ID, check)
+	run, err := o.s.RunNow(ctx, s.ID, attributionOf(g), check)
 	if err != nil {
 		return RunResponse{}, scheduleRefusal(err)
 	}
 
-	return runResponse(&run), nil
+	out := runResponse(&run)
+	out.SuspensionDetail = (&suspensionDetail{s: o.s}).of(ctx, &run)
+
+	return out, nil
 }
 
 // Runs is one of the caller's schedules' runs, newest first.
@@ -406,10 +444,13 @@ func (o *ScheduleOps) Runs(ctx context.Context, g *webauth.Grant, id string) (Ru
 	}
 
 	out := RunList{Runs: make([]RunResponse, 0, len(runs))}
+	detail := &suspensionDetail{s: o.s}
 
 	for i := range runs {
 		if runs[i].ScheduleID == s.ID {
-			out.Runs = append(out.Runs, runResponse(&runs[i]))
+			r := runResponse(&runs[i])
+			r.SuspensionDetail = detail.of(ctx, &runs[i])
+			out.Runs = append(out.Runs, r)
 		}
 	}
 
@@ -441,7 +482,10 @@ func (o *ScheduleOps) Run(ctx context.Context, g *webauth.Grant, id, runID strin
 		return RunResponse{}, scheduleRefusal(err)
 	}
 
-	return runResponse(&run), nil
+	out := runResponse(&run)
+	out.SuspensionDetail = (&suspensionDetail{s: o.s}).of(ctx, &run)
+
+	return out, nil
 }
 
 // response is s as its owner reads it.
@@ -449,8 +493,9 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 	out := ScheduleResponse{
 		ID: s.ID, Name: s.Name, Repository: s.Repository, Ref: s.Ref, Golden: s.GoldenID, Prompt: s.Prompt,
 		Agent: string(s.Agent), PermissionMode: string(s.PermissionMode), TimeLimit: s.TimeLimit.String(),
-		End: string(s.End), KeepHours: s.KeepHours, Rule: wireRule(s.Rule), Description: s.Rule.Describe(),
-		Timezone: s.Timezone, Paused: s.Paused(), Deleted: s.Deleted(), CreatedAt: stampAt(s.CreatedAt),
+		End: string(s.End), KeepHours: s.KeepHours, MaxSuspended: s.MaxSuspended, Rule: wireRule(s.Rule),
+		Description: s.Rule.Describe(),
+		Timezone:    s.Timezone, Paused: s.Paused(), Deleted: s.Deleted(), CreatedAt: stampAt(s.CreatedAt),
 		UpdatedAt: stampAt(s.UpdatedAt), MadeBy: wireAttribution(s.MadeBy, "made"),
 		ChangedBy: wireAttribution(s.ChangedBy, "changed"),
 	}
@@ -463,6 +508,11 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 	// (#1321, #1623).
 	if Unattended(string(s.PermissionMode)) && s.Paused() && !s.Deleted() {
 		out.Confirmation = AwaitingConfirmation(s.Name)
+	}
+
+	// PAUSED BY A REVOCATION, said with the credential revoked, until its owner resumes it (#1421).
+	if s.PausedBy != "" && s.Paused() && !s.Deleted() {
+		out.RevocationNote = RevokedNote(s.Name, s.PausedBy)
 	}
 
 	// A GOLDEN RECORDED TOO OLD FOR A SCHEDULED RUN, said before its next run ends so (#1321).
@@ -482,8 +532,19 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 }
 
 // attributionOf is g as a schedule records the grant that made or changed it (#1656).
+// Its credential is the session or token billet keeps a row of, whose revocation pauses the schedule
+// (#1421); an issuer's or a proxy's token names none.
 func attributionOf(g *webauth.Grant) schedule.Attribution {
-	return schedule.Attribution{Client: g.Client(), OwnHand: g.OwnHand()}
+	a := schedule.Attribution{Client: g.Client(), OwnHand: g.OwnHand()}
+
+	switch {
+	case g.Principal.TokenID != "":
+		a.Credential = schedule.TokenCredential(g.Principal.TokenID)
+	case g.Principal.SessionID != "":
+		a.Credential = schedule.SessionCredential(g.Principal.SessionID)
+	}
+
+	return a
 }
 
 // wireAttribution is billet's record a as the owner reads it, act ("made" or "changed") naming
@@ -639,7 +700,7 @@ func parseCreate(req ScheduleRequest) (ScheduleCreate, error) {
 
 	c := ScheduleCreate{Name: req.Name, Repository: req.Repository, Ref: req.Ref, GoldenID: req.Golden,
 		Prompt: req.Prompt, Agent: agent, PermissionMode: mode, TimeLimit: limit, End: end, KeepHours: req.KeepHours,
-		Rule: rule}
+		Rule: rule, MaxSuspended: req.MaxSuspended}
 
 	if err := checkCreate(&c); err != nil {
 		return ScheduleCreate{}, err
@@ -674,6 +735,13 @@ func checkCreate(c *ScheduleCreate) error {
 
 	if err := schedule.CheckPrompt(c.Prompt); err != nil {
 		return err
+	}
+
+	// NOT NAMED IS ZERO, which the backend defaults within its owner's workspace cap.
+	if c.MaxSuspended != 0 {
+		if err := schedule.CheckMaxSuspended(c.MaxSuspended, 0); err != nil {
+			return err
+		}
 	}
 
 	return schedule.CheckEnd(c.TimeLimit, c.End, c.KeepHours)
@@ -726,6 +794,14 @@ func applyEdit(s *schedule.Schedule, edit ScheduleEdit, now time.Time) error {
 
 	if edit.KeepHours != nil {
 		s.KeepHours = *edit.KeepHours
+	}
+
+	if edit.MaxSuspended != nil {
+		if err := schedule.CheckMaxSuspended(*edit.MaxSuspended, 0); err != nil {
+			return fmt.Errorf("%w: %w", alloc.ErrScheduleRefused, err)
+		}
+
+		s.MaxSuspended = *edit.MaxSuspended
 	}
 
 	if edit.Rule != nil {
@@ -884,6 +960,14 @@ func (a *API) listScheduleRuns(w http.ResponseWriter, r *http.Request, g *webaut
 func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	run, err := a.schedules.Run(r.Context(), g, r.PathValue("id"), r.PathValue("run"))
 	a.scheduleAnswer(w, http.StatusOK, run, err)
+}
+
+// RevokedNote is what a schedule paused by credential's revocation says (#1421): which credential, and
+// that only its owner's own hand resumes it.
+func RevokedNote(name, credential string) string {
+	return "billet paused this schedule when the " + strings.Replace(credential, ":", " ", 1) + " that made or " +
+		"last changed it was revoked or its refresh token presented again: nothing runs until you resume it yourself, signed in again since, in " +
+		"billet's app or with `billet ws schedule resume " + name + "`, never through MCP or another client."
 }
 
 // AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing

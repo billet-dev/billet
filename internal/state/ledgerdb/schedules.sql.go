@@ -75,6 +75,34 @@ func (q *Queries) CountProvedHomesOfOwner(ctx context.Context, arg CountProvedHo
 	return column_1, err
 }
 
+const countSuspendedWorkspacesOfSchedule = `-- name: CountSuspendedWorkspacesOfSchedule :one
+SELECT CAST(COUNT(*) AS BIGINT) FROM workspaces w
+ WHERE w.owner_id = $1 AND w.created_by = $2
+   AND (w.state IN ('suspended', 'suspending')
+        OR (w.state NOT IN ('destroying', 'destroyed', 'failed') AND EXISTS (
+            SELECT 1 FROM workspace_schedule_runs r
+             WHERE r.schedule_id = $3 AND r.workspace_id = w.id
+               AND r.suspension IN ('due', 'requested', 'refused'))))
+`
+
+type CountSuspendedWorkspacesOfScheduleParams struct {
+	OwnerID    int64
+	CreatedBy  string
+	ScheduleID string
+}
+
+// How many of an owner's workspaces a schedule's runs made are held suspended, which its cap counts
+// (#1429): suspended or being suspended now, or owed a suspend its run's end recorded and has not
+// carried (due, asked, or refused now and asked again, its agent stopped by nothing meanwhile),
+// unless it is being removed or gone. By the owner's index, the schedule by the creator its runs
+// record, its runs by the schedule's index.
+func (q *Queries) CountSuspendedWorkspacesOfSchedule(ctx context.Context, arg CountSuspendedWorkspacesOfScheduleParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSuspendedWorkspacesOfSchedule, arg.OwnerID, arg.CreatedBy, arg.ScheduleID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countWorkspaceSchedulesOfOwner = `-- name: CountWorkspaceSchedulesOfOwner :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM workspace_schedules
  WHERE owner_id = $1 AND deleted_at = ''
@@ -120,45 +148,49 @@ INSERT INTO workspace_schedules
     golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
     rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
     next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch, made_by_client,
-    made_own_hand, changed_by_client, changed_own_hand)
+    made_own_hand, changed_by_client, changed_own_hand, made_by_credential, changed_by_credential,
+    max_suspended)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11, $12, $13, $14, $15,
         $16, $17, $18, $19, $20, $21, $22,
         $23, $24, $25, $26, '', $27, $28, $28, 0,
-        $29, $30, $29, $30)
+        $29, $30, $29, $30, $31,
+        $31, $32)
 `
 
 type InsertWorkspaceScheduleParams struct {
-	ID             string
-	Owner          string
-	Organisation   string
-	OwnerID        int64
-	OrganisationID int64
-	Repository     string
-	RepositoryID   int64
-	Name           string
-	Ref            string
-	GoldenID       string
-	Prompt         string
-	Agent          string
-	PermissionMode string
-	TimeLimitS     int64
-	EndPolicy      string
-	KeepHours      int64
-	RuleInterval   int64
-	RuleUnit       string
-	RuleDays       int64
-	RulePosition   string
-	RuleKind       string
-	RuleAt         int64
-	Anchor         string
-	Timezone       string
-	NextSlot       string
-	PausedAt       string
-	CreatedBy      string
-	CreatedAt      string
-	MadeByClient   string
-	MadeOwnHand    int64
+	ID               string
+	Owner            string
+	Organisation     string
+	OwnerID          int64
+	OrganisationID   int64
+	Repository       string
+	RepositoryID     int64
+	Name             string
+	Ref              string
+	GoldenID         string
+	Prompt           string
+	Agent            string
+	PermissionMode   string
+	TimeLimitS       int64
+	EndPolicy        string
+	KeepHours        int64
+	RuleInterval     int64
+	RuleUnit         string
+	RuleDays         int64
+	RulePosition     string
+	RuleKind         string
+	RuleAt           int64
+	Anchor           string
+	Timezone         string
+	NextSlot         string
+	PausedAt         string
+	CreatedBy        string
+	CreatedAt        string
+	MadeByClient     string
+	MadeOwnHand      int64
+	MadeByCredential string
+	MaxSuspended     int64
 }
 
 // Workspace schedules, their runs, and the task a create asks its workspace's agent to do
@@ -197,6 +229,8 @@ func (q *Queries) InsertWorkspaceSchedule(ctx context.Context, arg InsertWorkspa
 		arg.CreatedAt,
 		arg.MadeByClient,
 		arg.MadeOwnHand,
+		arg.MadeByCredential,
+		arg.MaxSuspended,
 	)
 	return err
 }
@@ -311,7 +345,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE removal = 'requested'
  ORDER BY created_at, id
@@ -370,6 +404,7 @@ func (q *Queries) ListAskedWorkspaceScheduleRemovals(ctx context.Context) ([]Wor
 			&i.Publish,
 			&i.PublishDetail,
 			&i.PublishSince,
+			&i.StartCommit,
 		); err != nil {
 			return nil, err
 		}
@@ -390,7 +425,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE remove_after <> '' AND remove_after <= $1 AND removal = ''
  ORDER BY remove_after, id
@@ -449,6 +484,7 @@ func (q *Queries) ListDueWorkspaceScheduleRemovals(ctx context.Context, now stri
 			&i.Publish,
 			&i.PublishDetail,
 			&i.PublishSince,
+			&i.StartCommit,
 		); err != nil {
 			return nil, err
 		}
@@ -522,7 +558,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE state <> 'ended'
  ORDER BY created_at, id
@@ -581,6 +617,7 @@ func (q *Queries) ListOpenWorkspaceScheduleRuns(ctx context.Context) ([]Workspac
 			&i.Publish,
 			&i.PublishDetail,
 			&i.PublishSince,
+			&i.StartCommit,
 		); err != nil {
 			return nil, err
 		}
@@ -601,7 +638,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE suspension IN ('due', 'requested', 'refused')
  ORDER BY created_at, id
@@ -661,10 +698,46 @@ func (q *Queries) ListOpenWorkspaceScheduleSuspensions(ctx context.Context) ([]W
 			&i.Publish,
 			&i.PublishDetail,
 			&i.PublishSince,
+			&i.StartCommit,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunsNowOfOwner = `-- name: ListRunsNowOfOwner :many
+SELECT created_at FROM workspace_schedule_runs
+ WHERE owner_id = $1 AND manual = 1 AND created_at > $2
+`
+
+type ListRunsNowOfOwnerParams struct {
+	OwnerID int64
+	Since   string
+}
+
+// When each of an owner's runs asked now since a time was recorded, of every outcome, which the
+// minute's rate counts (#1423).
+func (q *Queries) ListRunsNowOfOwner(ctx context.Context, arg ListRunsNowOfOwnerParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRunsNowOfOwner, arg.OwnerID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var created_at string
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -681,7 +754,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs
  WHERE schedule_id = $1
  ORDER BY created_at DESC, id
@@ -746,6 +819,7 @@ func (q *Queries) ListWorkspaceScheduleRuns(ctx context.Context, arg ListWorkspa
 			&i.Publish,
 			&i.PublishDetail,
 			&i.PublishSince,
+			&i.StartCommit,
 		); err != nil {
 			return nil, err
 		}
@@ -765,7 +839,8 @@ SELECT id, owner, organisation, owner_id, organisation_id, repository, repositor
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
        next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
-       made_by_client, made_own_hand, changed_by_client, changed_own_hand
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand, made_by_credential,
+       changed_by_credential, paused_by_revocation, paused_by_revocation_at, max_suspended
   FROM workspace_schedules
  WHERE owner_id = $1 AND (CAST($2 AS BIGINT) = 1 OR deleted_at = '')
  ORDER BY name, created_at
@@ -824,6 +899,11 @@ func (q *Queries) ListWorkspaceSchedulesOfOwner(ctx context.Context, arg ListWor
 			&i.MadeOwnHand,
 			&i.ChangedByClient,
 			&i.ChangedOwnHand,
+			&i.MadeByCredential,
+			&i.ChangedByCredential,
+			&i.PausedByRevocation,
+			&i.PausedByRevocationAt,
+			&i.MaxSuspended,
 		); err != nil {
 			return nil, err
 		}
@@ -859,12 +939,119 @@ func (q *Queries) PauseUnreadableWorkspaceSchedule(ctx context.Context, arg Paus
 	return result.RowsAffected()
 }
 
+const pauseWorkspaceSchedulesOfCredential = `-- name: PauseWorkspaceSchedulesOfCredential :many
+UPDATE workspace_schedules
+   SET paused_at = CASE WHEN paused_at = '' THEN CAST($1 AS TEXT) ELSE paused_at END,
+       updated_at = CAST($1 AS TEXT), paused_by_revocation = CAST($2 AS TEXT),
+       paused_by_revocation_at = CAST($1 AS TEXT), epoch = epoch + 1
+ WHERE deleted_at = '' AND CAST($2 AS TEXT) <> ''
+   AND (made_by_credential = CAST($2 AS TEXT) OR changed_by_credential = CAST($2 AS TEXT))
+   AND paused_by_revocation <> CAST($2 AS TEXT)
+RETURNING id
+`
+
+type PauseWorkspaceSchedulesOfCredentialParams struct {
+	PausedAt   string
+	Credential string
+}
+
+// Pause every schedule not deleted that @credential made or last changed, which its revocation names
+// in the revocation's own transaction (#1421): a schedule outlives the grant that made it, so a
+// revoked credential's recurring request stops with it until its owner resumes it by their own
+// hand. One paused already keeps its pause's time and records the revocation too, so its owner
+// reads it before they confirm it.
+func (q *Queries) PauseWorkspaceSchedulesOfCredential(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, pauseWorkspaceSchedulesOfCredential, arg.PausedAt, arg.Credential)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pauseWorkspaceSchedulesOfCredentialKind = `-- name: PauseWorkspaceSchedulesOfCredentialKind :many
+UPDATE workspace_schedules
+   SET paused_at = CASE WHEN paused_at = '' THEN CAST($1 AS TEXT) ELSE paused_at END,
+       updated_at = CAST($1 AS TEXT),
+       paused_by_revocation = CASE WHEN changed_by_credential LIKE CAST($2 AS TEXT) THEN changed_by_credential
+                                   ELSE made_by_credential END,
+       paused_by_revocation_at = CAST($1 AS TEXT), epoch = epoch + 1
+ WHERE deleted_at = ''
+   AND (made_by_credential LIKE CAST($2 AS TEXT) OR changed_by_credential LIKE CAST($2 AS TEXT))
+   AND paused_by_revocation NOT LIKE CAST($2 AS TEXT)
+RETURNING id
+`
+
+type PauseWorkspaceSchedulesOfCredentialKindParams struct {
+	PausedAt string
+	Kind     string
+}
+
+// Pause every schedule not deleted that any credential of one kind made or last changed, @kind its
+// prefix and a wildcard ('session:%' or 'token:%'): what revoking every session or every token
+// asks (#1421), named by the credential of that kind that last changed it, or else made it.
+func (q *Queries) PauseWorkspaceSchedulesOfCredentialKind(ctx context.Context, arg PauseWorkspaceSchedulesOfCredentialKindParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, pauseWorkspaceSchedulesOfCredentialKind, arg.PausedAt, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readScheduleRunStateOfCompute = `-- name: ReadScheduleRunStateOfCompute :one
+SELECT state FROM workspace_schedule_runs WHERE schedule_id = $1 AND compute_id = $2
+`
+
+type ReadScheduleRunStateOfComputeParams struct {
+	ScheduleID string
+	ComputeID  string
+}
+
+// The state of schedule_id's run whose workspace's compute is compute_id (#1431), read by the
+// schedule's index.
+func (q *Queries) ReadScheduleRunStateOfCompute(ctx context.Context, arg ReadScheduleRunStateOfComputeParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, readScheduleRunStateOfCompute, arg.ScheduleID, arg.ComputeID)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
 const readWorkspaceSchedule = `-- name: ReadWorkspaceSchedule :one
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,
        golden_id, prompt, agent, permission_mode, time_limit_s, end_policy, keep_hours,
        rule_interval, rule_unit, rule_days, rule_position, rule_kind, rule_at, anchor, timezone,
        next_slot, paused_at, deleted_at, created_by, created_at, updated_at, epoch,
-       made_by_client, made_own_hand, changed_by_client, changed_own_hand
+       made_by_client, made_own_hand, changed_by_client, changed_own_hand, made_by_credential,
+       changed_by_credential, paused_by_revocation, paused_by_revocation_at, max_suspended
   FROM workspace_schedules WHERE id = $1
 `
 
@@ -907,6 +1094,11 @@ func (q *Queries) ReadWorkspaceSchedule(ctx context.Context, id string) (Workspa
 		&i.MadeOwnHand,
 		&i.ChangedByClient,
 		&i.ChangedOwnHand,
+		&i.MadeByCredential,
+		&i.ChangedByCredential,
+		&i.PausedByRevocation,
+		&i.PausedByRevocationAt,
+		&i.MaxSuspended,
 	)
 	return i, err
 }
@@ -917,7 +1109,7 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
        created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
-       publish_since
+       publish_since, start_commit
   FROM workspace_schedule_runs WHERE id = $1
 `
 
@@ -967,6 +1159,7 @@ func (q *Queries) ReadWorkspaceScheduleRun(ctx context.Context, id string) (Work
 		&i.Publish,
 		&i.PublishDetail,
 		&i.PublishSince,
+		&i.StartCommit,
 	)
 	return i, err
 }
@@ -996,34 +1189,40 @@ UPDATE workspace_schedules
        rule_position = $11, rule_kind = $12, rule_at = $13,
        anchor = $14, timezone = $15, next_slot = $16, paused_at = $17,
        deleted_at = $18, updated_at = $19, changed_by_client = $20,
-       changed_own_hand = $21, epoch = epoch + 1
- WHERE id = $22 AND epoch = $23
+       changed_own_hand = $21, changed_by_credential = $22,
+       paused_by_revocation = $23, paused_by_revocation_at = $24,
+       max_suspended = $25, epoch = epoch + 1
+ WHERE id = $26 AND epoch = $27
 `
 
 type SetWorkspaceScheduleParams struct {
-	Ref             string
-	GoldenID        string
-	Prompt          string
-	PermissionMode  string
-	TimeLimitS      int64
-	EndPolicy       string
-	KeepHours       int64
-	RuleInterval    int64
-	RuleUnit        string
-	RuleDays        int64
-	RulePosition    string
-	RuleKind        string
-	RuleAt          int64
-	Anchor          string
-	Timezone        string
-	NextSlot        string
-	PausedAt        string
-	DeletedAt       string
-	UpdatedAt       string
-	ChangedByClient string
-	ChangedOwnHand  int64
-	ID              string
-	Epoch           int64
+	Ref                  string
+	GoldenID             string
+	Prompt               string
+	PermissionMode       string
+	TimeLimitS           int64
+	EndPolicy            string
+	KeepHours            int64
+	RuleInterval         int64
+	RuleUnit             string
+	RuleDays             int64
+	RulePosition         string
+	RuleKind             string
+	RuleAt               int64
+	Anchor               string
+	Timezone             string
+	NextSlot             string
+	PausedAt             string
+	DeletedAt            string
+	UpdatedAt            string
+	ChangedByClient      string
+	ChangedOwnHand       int64
+	ChangedByCredential  string
+	PausedByRevocation   string
+	PausedByRevocationAt string
+	MaxSuspended         int64
+	ID                   string
+	Epoch                int64
 }
 
 // Write a schedule's mutable facts, fenced on its epoch: the grant that last changed it as the
@@ -1051,6 +1250,10 @@ func (q *Queries) SetWorkspaceSchedule(ctx context.Context, arg SetWorkspaceSche
 		arg.UpdatedAt,
 		arg.ChangedByClient,
 		arg.ChangedOwnHand,
+		arg.ChangedByCredential,
+		arg.PausedByRevocation,
+		arg.PausedByRevocationAt,
+		arg.MaxSuspended,
 		arg.ID,
 		arg.Epoch,
 	)
@@ -1072,9 +1275,9 @@ UPDATE workspace_schedule_runs
        removal = $22, remove_after = $23, removal_detail = $24,
        suspension = $25, agent_restarts = $26, agent_owner_starts = $27,
        agent_owner_start_request = $28, pr_by = $29, publish = $30,
-       publish_detail = $31, publish_since = $32,
+       publish_detail = $31, publish_since = $32, start_commit = $33,
        epoch = epoch + 1
- WHERE id = $33 AND epoch = $34
+ WHERE id = $34 AND epoch = $35
 `
 
 type SetWorkspaceScheduleRunParams struct {
@@ -1110,6 +1313,7 @@ type SetWorkspaceScheduleRunParams struct {
 	Publish                string
 	PublishDetail          string
 	PublishSince           string
+	StartCommit            string
 	ID                     string
 	Epoch                  int64
 }
@@ -1149,6 +1353,7 @@ func (q *Queries) SetWorkspaceScheduleRun(ctx context.Context, arg SetWorkspaceS
 		arg.Publish,
 		arg.PublishDetail,
 		arg.PublishSince,
+		arg.StartCommit,
 		arg.ID,
 		arg.Epoch,
 	)

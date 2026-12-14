@@ -396,7 +396,7 @@ func lambdaGoldenSession(t *testing.T, loseCreate bool) {
 			},
 			Build: &lambdamicrovm.BuildConfig{
 				Deployment: deployment, BaseImage: "arn:aws:lambda:us-west-2:aws:microvm-image:al2023-1",
-				BuildRole: "arn:aws:iam::111122223333:role/billet-build", Bucket: "artifacts",
+				BuildRole: "arn:aws:iam::111122223333:role/billet-build", Bucket: "artifacts", Creator: lambda,
 				Put: func(_ context.Context, key string, body []byte) error {
 					putMu.Lock()
 					defer putMu.Unlock()

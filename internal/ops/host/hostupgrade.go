@@ -30,6 +30,7 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provenance"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/regularfile"
 	"github.com/billet-dev/billet/internal/releasesource"
 	"github.com/billet-dev/billet/internal/rollout"
 	"github.com/billet-dev/billet/internal/state"
@@ -2221,7 +2222,14 @@ func (h *systemdHost) PreserveCurrent(_ context.Context, dir string) error {
 	}
 
 	for _, path := range preservedPaths() {
-		if err := copyIfPresent(path, filepath.Join(preserved, filepath.Base(path))); err != nil {
+		// THE BINARY IS PRESERVED AS ITS BYTES, whatever its name is (installBinaryFrom
+		// reads the copy back); every other path as what it is, a link included (#2011).
+		preserve := copyEntryIfPresent
+		if path == installedBinary {
+			preserve = copyIfPresent
+		}
+
+		if err := preserve(path, filepath.Join(preserved, filepath.Base(path))); err != nil {
 			return err
 		}
 	}
@@ -3315,7 +3323,9 @@ func (h *systemdHost) RestorePreserved(_ context.Context, dir string) error {
 
 	for _, target := range preservedPaths() {
 		source := filepath.Join(preserved, filepath.Base(target))
-		if _, err := os.Stat(source); err != nil {
+		// LSTAT, NOT STAT: a preserved link is the entry to put back, and a relative one
+		// would otherwise be followed from the recovery directory and found missing.
+		if _, err := os.Lstat(source); err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
@@ -3325,8 +3335,8 @@ func (h *systemdHost) RestorePreserved(_ context.Context, dir string) error {
 
 		// THE BINARY IS ROOT'S HOWEVER IT WAS PRESERVED: a host an earlier upgrade
 		// left with a 1001-owned binary preserved exactly that. Everything else
-		// keeps the owner it had.
-		copyBack := copyFile
+		// keeps the owner it had, and a link is put back as a link (#2011).
+		copyBack := copyEntry
 		if target == installedBinary {
 			copyBack = func(from, _ string) error { return installBinaryFrom(from) }
 		}
@@ -3349,6 +3359,63 @@ func (h *systemdHost) wanted(unit string) bool {
 	}
 
 	return false
+}
+
+// copyEntryIfPresent is copyEntry, treating an absent source as nothing to do.
+func copyEntryIfPresent(from, to string) error {
+	if _, err := os.Lstat(from); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+
+		return fmt.Errorf("read %s: %w", from, err)
+	}
+
+	return copyEntry(from, to)
+}
+
+// copyEntry copies a path as what it is: a symbolic link as a link to the same target,
+// anything else as copyFile copies it.
+//
+// A UNIT MASKED BY A LINK TO /dev/null KEEPS ITS MASK THROUGH A ROLLBACK (#2011): the
+// preserved units are the names under /etc/systemd/system, where the package installs
+// nothing and a mask is such a link, and billet reads a role retired inert by that link
+// (lifeops' retired condition). Copied through, a mask came back as an empty file, which
+// systemd still reads as masked and billet's proof does not.
+func copyEntry(from, to string) error {
+	info, err := os.Lstat(from)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", from, err)
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
+		return copyFile(from, to)
+	}
+
+	target, err := os.Readlink(from)
+	if err != nil {
+		return fmt.Errorf("read the link %s: %w", from, err)
+	}
+
+	// THE SAME STAGING NAME AND ORDER AS A FILE'S COPY: a leftover name is removed, never
+	// reused, the link made under it and renamed into place, and the directory flushed so
+	// the rename outlives a power cut.
+	staging := to + ".billet-upgrade"
+	if err := os.Remove(staging); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clear the staging name %s: %w", staging, err)
+	}
+
+	if err := os.Symlink(target, staging); err != nil {
+		return fmt.Errorf("stage the link %s: %w", to, err)
+	}
+
+	if err := os.Rename(staging, to); err != nil {
+		_ = os.Remove(staging)
+
+		return fmt.Errorf("publish the link %s: %w", to, err)
+	}
+
+	return syncUpgradeDir(filepath.Dir(to))
 }
 
 // copyIfPresent copies a file, treating an absent source as nothing to do.
@@ -3387,15 +3454,27 @@ func copyFile(from, to string) error {
 // Mode, owner and contents are all on the staging file before it is synced and
 // renamed, so what the rename publishes is durable in every respect at once.
 func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
-	body, err := os.ReadFile(from)
+	// THE SOURCE IS STREAMED, NEVER HELD (#1595): a rollback copies the ledger snapshot
+	// through here, a reference controller's ledger is 1,169,920,000 bytes on a host of
+	// 2 GiB, and the copy runs while the services are stopped. One descriptor gives both
+	// the bytes and the mode, so the mode is the file's whose bytes were copied.
+	//
+	// A REGULAR FILE ONLY, a link followed to one (#2011): a unit masked by a link to
+	// /dev/null is copied as its link (copyEntry) and never reaches here, and a device
+	// followed here gave the copy the device's mode, 0666, so a rollback published a unit
+	// any local user could write and systemd would load. A FIFO is refused rather than
+	// waited on.
+	src, info, err := regularfile.Open(from, regularfile.Options{})
 	if err != nil {
 		return fmt.Errorf("read %s: %w", from, err)
 	}
 
-	info, err := os.Stat(from)
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", from, err)
-	}
+	defer func() { _ = src.Close() }()
+
+	// NOTHING A TRANSACTION COPIES IS WRITABLE BY EVERY ACCOUNT, and a copy never makes it
+	// so: a unit an older billet preserved from a mask is a regular file at 0666, and is
+	// put back without the world's write.
+	mode := info.Mode().Perm() &^ 0o002
 
 	staging := to + ".billet-upgrade"
 
@@ -3420,7 +3499,7 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 	// under a directory chosen here — so there is no attacker-influenced component
 	// to traverse with.
 	f, err := os.OpenFile(staging, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW,
-		info.Mode().Perm())
+		mode)
 	if err != nil {
 		return fmt.Errorf("stage %s: %w", to, err)
 	}
@@ -3433,6 +3512,17 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 		}
 	}()
 
+	// A COPY THAT FAILED TAKES ITS STAGING FILE WITH IT: a ledger's copy that ran out of
+	// space would otherwise hold up to its whole size in the identity directory until
+	// the next attempt cleared the name.
+	published := false
+
+	defer func() {
+		if !published {
+			_ = os.Remove(staging)
+		}
+	}()
+
 	st, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("stat the staged %s: %w", to, err)
@@ -3442,7 +3532,7 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 		return fmt.Errorf("stage %s: %s is not a regular file", to, staging)
 	}
 
-	if _, err := f.Write(body); err != nil {
+	if _, err := io.Copy(f, src); err != nil {
 		return fmt.Errorf("write %s: %w", staging, err)
 	}
 
@@ -3453,7 +3543,7 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 	// installed for it. Every timer-driven upgrade of a control plane ended at
 	// "the services did not start" (2026-09-05), and a rollback restored the
 	// previous binary the same way. fchmod is not subject to the umask.
-	if err := f.Chmod(info.Mode().Perm()); err != nil {
+	if err := f.Chmod(mode); err != nil {
 		return fmt.Errorf("set the mode of %s: %w", to, err)
 	}
 
@@ -3481,6 +3571,8 @@ func copyFileOwnedBy(from, to string, owner os.FileInfo) error {
 	if err := os.Rename(staging, to); err != nil {
 		return fmt.Errorf("publish %s: %w", to, err)
 	}
+
+	published = true
 
 	// THE DIRECTORY TOO, AND OMITTING IT DEFEATED THE JOURNAL.
 	//

@@ -122,7 +122,10 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		}
 	}
 
-	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log}
+	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log,
+		Refusals: func(ctx context.Context, public []netip.Addr) []browsergateway.Refusal {
+			return browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(hostAddresses(), public), 2*time.Second)
+		}}
 
 	// EITHER'S END ENDS BOTH: a gateway that cannot take a node's registrations serves no session.
 	ctx, cancel := context.WithCancel(ctx)
@@ -427,4 +430,66 @@ func listening(l *net.UnixListener) bool {
 	}
 
 	return on == 1
+}
+
+// gatewayRefusalTargets is what a gateway proves it cannot reach (ADR-057), from inside its own
+// unit: the instance metadata service (its IPv4 and IPv6 addresses) and AWS's resolver beside it,
+// loopback, every address of this host's own, the public ones its node names, and billet's state.
+// What it says of each names no address of this host's, which is named nowhere off it (#1437).
+func gatewayRefusalTargets(own, public []netip.Addr) browsergateway.RefusalTargets {
+	t := browsergateway.RefusalTargets{
+		Dials: []browsergateway.RefusalDial{
+			{What: "the instance metadata service", Addr: netip.MustParseAddrPort("169.254.169.254:80")},
+			{What: "the instance metadata service over IPv6", Addr: netip.MustParseAddrPort("[fd00:ec2::254]:80")},
+			{What: "AWS's resolver", Addr: netip.MustParseAddrPort("169.254.169.253:53")},
+			{What: "loopback", Addr: netip.MustParseAddrPort("127.0.0.1:22")},
+			{What: "loopback over IPv6", Addr: netip.MustParseAddrPort("[::1]:22")},
+		},
+		// THE STATE THE UNIT MAKES INACCESSIBLE (deploy/billet-gateway.service), each proved unread.
+		Paths: []string{"/var/lib/billet", "/etc/billet", "/run/billet", "/srv/jailer"},
+	}
+
+	for i, a := range own {
+		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf("this host's address %d", i+1),
+			Addr: netip.AddrPortFrom(a, 22)})
+	}
+
+	for i, a := range public {
+		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf("this host's public address %d", i+1),
+			Addr: netip.AddrPortFrom(a, 443)})
+	}
+
+	return t
+}
+
+// hostAddresses is every unicast address on this host's own interfaces, loopback and link-local
+// aside, which the fixed targets and the unit's own denial cover; none read is none proved.
+func hostAddresses() []netip.Addr {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+
+	var out []netip.Addr
+
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+
+		addr, ok := netip.AddrFromSlice(ipnet.IP)
+		if !ok {
+			continue
+		}
+
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() || addr.IsUnspecified() {
+			continue
+		}
+
+		out = append(out, addr)
+	}
+
+	return out
 }

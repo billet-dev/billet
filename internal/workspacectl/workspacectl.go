@@ -206,6 +206,9 @@ type Controller struct {
 	// builds is every application build's tokens this process minted, by builder compute
 	// (buildtoken.go). Only the pass reads or writes them.
 	builds map[string]*buildTokens
+	// suspendPaces is every suspend whose node did not answer, by workspace: asked again only at
+	// its pace, never every pass. Only the pass reads or writes them.
+	suspendPaces map[string]suspendPace
 	// renewNext is where the next pass's renewals begin, so a pass that ran out of time
 	// leaves none to wait behind the same ones again.
 	renewNext int

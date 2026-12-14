@@ -154,3 +154,33 @@ func TestAListedSessionWhoseOnlyEnforcingHostCannotRunItIsNoRoomForItsGolden(t *
 			"for its golden, with no host enforcing its list", err)
 	}
 }
+
+// A KIND TOLD IT ENFORCES NO LIST IS PLACED NO LISTED SESSION (#1031): `billet dev browsers` whose
+// gateway could not be served. Its host takes a session with no list, so its room was there, and a
+// listed one is refused as enforced nowhere.
+func TestAKindToldItEnforcesNoListIsPlacedNoListedSession(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newBrowserAllocator(t, nil)
+	WithHostsUnenforced(config.ProviderFirecracker)(a)
+
+	g := publishedBrowserGolden(t, a, epoch)
+	app := newApp(t, a)
+
+	registerBrowserHostAt(t, a, BrowserHostsWireVersion, 8)
+
+	listed := aSessionRequest(app, g)
+	listed.AllowedHosts = []string{"www.amazon.com"}
+
+	if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
+		t.Errorf("a listed session on a kind told it enforces none answered %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	if err := a.JudgeSessionAllowedHosts(t.Context(), listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
+		t.Errorf("the read's judgement answered %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	if _, cmp, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g)); err != nil || cmp.Node != wsHost {
+		t.Errorf("a session with no list answered %v on %q, want it placed on %s", err, cmp.Node, wsHost)
+	}
+}

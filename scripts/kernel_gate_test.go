@@ -124,6 +124,25 @@ func TestTheKernelGateRefusesAConfigMissingARequiredBuiltIn(t *testing.T) {
 func TestTheKernelGateRefusesAGuestKernelWithoutTUN(t *testing.T) {
 	t.Parallel()
 
+	refusesAGuestKernelWithout(t, "TUN", "DEVTMPFS", "DEVTMPFS_MOUNT")
+}
+
+// A WORKSPACE'S EFS HOME NEEDS THE NFS 4.1 CLIENT BUILT IN, on both machines (#1181): the
+// guest mounts it as nfs4 with vers=4.1 through the mount system call alone, and
+// make olddefconfig keeps NFS_V4_1 only with each option of its chain enabled
+// (measured on 6.1.155, 2026-12-13).
+func TestTheKernelGateRefusesAGuestKernelWithoutNFS41(t *testing.T) {
+	t.Parallel()
+
+	refusesAGuestKernelWithout(t, "NETWORK_FILESYSTEMS", "NFS_FS", "NFS_V4", "NFS_V4_1")
+}
+
+// refusesAGuestKernelWithout holds each committed config to the gate, and each of options
+// to being refused by the required list, by name, whether absent or a module; the lists
+// are the committed ones whatever the environment names.
+func refusesAGuestKernelWithout(t *testing.T, options ...string) {
+	t.Helper()
+
 	lists := []string{
 		"REQUIRED_BUILTINS=" + absPath(t, "kernel/required-builtins.txt"),
 		"REQUIRED_BUILTINS_AARCH64=" + absPath(t, "kernel/required-builtins-aarch64.txt"),
@@ -141,7 +160,7 @@ func TestTheKernelGateRefusesAGuestKernelWithoutTUN(t *testing.T) {
 			}
 		})
 
-		for _, option := range []string{"TUN", "DEVTMPFS", "DEVTMPFS_MOUNT"} {
+		for _, option := range options {
 			line := "\nCONFIG_" + option + "=y\n"
 			if !strings.Contains(good, line) {
 				t.Fatalf("the committed %s config does not build %s in", name, option)

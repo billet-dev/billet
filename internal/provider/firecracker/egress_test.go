@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/egress"
 )
 
@@ -107,6 +108,7 @@ func egressHarnessIn(t *testing.T, k *egressKernel, dir string, opts ...egress.O
 	// and no device holding any interface.
 	// THE HOST'S NETWORKS FIXED, never the machine's own, which a test's options replace.
 	host := egress.NewHost(dir, slog.Default(), append([]egress.Option{egress.WithRunner(k.run),
+		egress.WithInterceptor(browsergateway.NewNodeInterceptor(nil)),
 		egress.WithLocalAddresses(func() ([]netip.Prefix, error) {
 			return []netip.Prefix{netip.MustParsePrefix("10.200.0.5/24")}, nil
 		}),

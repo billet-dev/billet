@@ -875,7 +875,8 @@ func (b *blockers) blocks(c Choice, known bool) bool {
 }
 
 // servesPool reports whether a tier's work is the pool's: a Firecracker tier, pinned to no
-// node, at the pool's site or none, that some choice's host could place (placeable).
+// node, that may run at the pool's site (naming none, naming it, or listing it among its
+// sites, #1541), that some choice's host could place (placeable).
 func (p *Pool) servesPool(t *config.Tier) bool {
 	// A TIER PINNED TO ONE NODE IS NO POOL'S DEMAND: no host the pool orders is that node,
 	// so growing for it would order hosts its work can never run on, up to the maximum,
@@ -883,9 +884,9 @@ func (p *Pool) servesPool(t *config.Tier) bool {
 	if !servesFirecracker(t) || t.Node != "" {
 		return false
 	}
-	// NOR IS A TIER CONFINED TO ANOTHER SITE: the pool's hosts join at its own, and would
+	// NOR IS A TIER CONFINED TO OTHER SITES: the pool's hosts join at its own, and would
 	// place none of its work.
-	if t.Site != "" && t.Site != p.cfg.Site {
+	if !t.AllowsSite(p.cfg.Site) {
 		return false
 	}
 	// NOR IS A TIER NO CHOICE'S HOST COULD EVER PLACE (one wider than every pool host, which

@@ -86,9 +86,12 @@ type Rotation struct {
 // Why a grant ended early, as the store records it.
 const (
 	EndTokenRevoked = "revoked"
-	EndTokenReused  = "refresh_reused"
-	EndTokenLost    = "access_lost"
-	EndTokenSpent   = "refreshes_spent"
+	// EndTokenClientRevoked is a client's own revocation of its token (RFC 7009), a sign-out: an
+	// ordinary end, unlike a revocation (#1421).
+	EndTokenClientRevoked = "client_revoked"
+	EndTokenReused        = "refresh_reused"
+	EndTokenLost          = "access_lost"
+	EndTokenSpent         = "refreshes_spent"
 )
 
 // TokenStore is where grants are kept: the ledger, in a deployment.

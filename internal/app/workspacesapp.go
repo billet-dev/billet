@@ -277,6 +277,31 @@ func (a *WorkspaceAccess) BranchState(ctx context.Context, repository string, re
 	return tokens.BranchState(ctx, repository, repositoryID, branch)
 }
 
+// CommitOf reads which commit ref names in repository, the default branch's head where ref is
+// empty, through the workspaces App serving it: a scheduled run's start (#1425).
+func (a *WorkspaceAccess) CommitOf(ctx context.Context, repository string, repositoryID int64, ref string,
+) (string, error) {
+	tokens, err := a.tokensFor(repository)
+	if err != nil {
+		return "", err
+	}
+
+	return tokens.CommitOf(ctx, repository, repositoryID, ref)
+}
+
+// RunCommitsOf reads how head relates to from, both whole commits of repository, and the commits it
+// adds, through the workspaces App serving it (#1425).
+func (a *WorkspaceAccess) RunCommitsOf(ctx context.Context, repository string, repositoryID int64, from,
+	head string,
+) (github.RunCommits, error) {
+	tokens, err := a.tokensFor(repository)
+	if err != nil {
+		return github.RunCommits{}, err
+	}
+
+	return tokens.RunCommitsOf(ctx, repository, repositoryID, from, head)
+}
+
 // OpenPullRequest opens a scheduled run's pull request (#1321) through the workspaces App
 // serving its repository, its owner proved again by req's ids, with a token of its own that
 // may only write pull requests and read its contents.

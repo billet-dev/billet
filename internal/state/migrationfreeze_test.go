@@ -172,6 +172,13 @@ var migrationsAreFrozen = map[int]struct{ Name, Sum string }{
 	145: {"job_series_retention", "d517b60a69d833093547ba0bf353ba9c2fc72a6be4c81dd4a49c017a98acec2c"},
 	146: {"workspace_egress_closed", "3afc896efe7a2a856c51beb9d0e5fad0b3dab8cc21f040fb17d2bb5fe8bd9851"},
 	147: {"job_repository_ids", "4c18adb14b58cad918a9f6949776b08b22a9aeac22db929a9f219bfbcd3b2735"},
+	148: {"schedule_credentials", "3ff21bd8275ede0c220f13b8896de08f9d485ad52d17dcd1742cac56c28305d8"},
+	149: {"pool_join_token_release", "5f631303282e4cdba12a5e8a12308b55805ffc50d5dd9e9749dba263ac009243"},
+	151: {"schedule_max_suspended", "eca8de6f87755d636abbf1b91f3a19b7f6a2293fd8269ad2d785fe3fa20f2518"},
+	152: {"workspace_conversations", "e3b1c28a1f516ef0ebf97690d772c3bf529badf9ddc5f486273907eb73e126ce"},
+	153: {"home_removals", "17297b28fdd185a4d72aa3dd7e26238a01d7a5c08bdc827f0c44476055f09188"},
+	154: {"browser_session_hosts", "ce1fa9ff45b32c581464eec91e0583f5c2fb4fe15ddb17705ff278a9e72b2c95"},
+	150: {"schedule_run_start_commit", "2e87fec04c4a38e126fccf54f72268e500587c124a7f8bd44693294b9338b89d"},
 }
 
 func TestNoShippedMigrationHasBeenEdited(t *testing.T) {

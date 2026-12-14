@@ -56,8 +56,14 @@ type scriptedWire struct {
 	// launchStopped answers every launch as one that left no VMM and a checkout that
 	// may hold a guest's writes.
 	launchStopped bool
-	// badSuspend answers every suspend stopped, with evidence naming another generation.
-	badSuspend bool
+	// badSuspend answers every suspend stopped, with evidence naming another generation, and
+	// suspendSilent answers every suspend not done, as a node whose undo could not be proved does.
+	badSuspend    bool
+	suspendSilent bool
+	// suspendLost loses every suspend's answer, as a delivery that timed out does, and
+	// suspendNotStopped answers every suspend captured but its VMM not proved stopped.
+	suspendLost       bool
+	suspendNotStopped bool
 	// echoKey answers every suspend stopped, its evidence's record the key it was sent.
 	echoKey bool
 	// shareFails and fetchFails answer every share and every fetch with a failure.
@@ -306,9 +312,17 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 		return nodeapi.CommandResult{Error: "the store refused"}, incarnation, nil
 	}
 
+	if w.suspendLost && kind == nodeapi.CommandWorkspaceSuspend {
+		return nodeapi.CommandResult{}, incarnation, errors.New("the suspend's answer was not heard in time")
+	}
+
+	if w.suspendSilent && kind == nodeapi.CommandWorkspaceSuspend {
+		return nodeapi.CommandResult{Error: "its undo could not be proved"}, incarnation, nil
+	}
+
 	if w.badSuspend && kind == nodeapi.CommandWorkspaceSuspend {
 		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{
-			Stopped: true, Generation: &nodeapi.GenerationEvidence{
+			Stopped: !w.suspendNotStopped, Generation: &nodeapi.GenerationEvidence{
 				Workspace: body.Workspace, Generation: strings.Repeat("e", 32), Source: body.Compute,
 				Fingerprint: "sha256:fp", Record: "r", State: "s", Memory: "m", SystemSnap: "sys", VolumeSnap: "vol",
 			},
@@ -330,7 +344,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			return nodeapi.CommandResult{Error: "the capture was undone", Workspace: res.Workspace}, incarnation, nil
 		}
 
-		res.Workspace.Stopped = true
+		res.Workspace.Stopped = !w.suspendNotStopped
 		if body.Home != nil {
 			res.Workspace.HomeSettled, res.Workspace.HomeUnsettled = !w.homeSilent && w.homeUnsettled == "", w.homeUnsettled
 		}

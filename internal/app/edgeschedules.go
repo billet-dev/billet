@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -22,6 +23,9 @@ type edgeSchedules struct {
 	req      *workspacectl.Requests
 	settings config.ScheduleSettings
 	homes    bool
+	// workspaces is an owner's workspace cap, which a schedule's cap of suspended workspaces is
+	// held within (#1429); zero is none.
+	workspaces int
 }
 
 var _ api.Schedules = (*edgeSchedules)(nil)
@@ -35,7 +39,7 @@ func newEdgeSchedules(cfg *config.Config, a *alloc.Allocator, req *workspacectl.
 	}
 
 	return &edgeSchedules{a: a, req: req, settings: cfg.Server.Workspaces.ScheduleSettings(),
-		homes: cfg.Server.Workspaces.Homes != nil}
+		homes: cfg.Server.Workspaces.Homes != nil, workspaces: cfg.Server.Workspaces.MaxPerOwner}
 }
 
 // The refusals a schedule's proof answers with, in billet's words.
@@ -60,6 +64,16 @@ func (e *edgeSchedules) quotas() schedule.Quotas {
 func (e *edgeSchedules) Create(ctx context.Context, owner api.WorkspaceOwner, req api.ScheduleCreate) (
 	schedule.Schedule, error,
 ) {
+	// A CAP OF SUSPENDED WORKSPACES WITHIN THE OWNER'S WORKSPACE CAP (#1429), refused before GitHub is
+	// asked anything.
+	limit, err := e.suspendedCap(req.MaxSuspended)
+	if err != nil {
+		return schedule.Schedule{}, &api.Refusal{Status: http.StatusBadRequest, Code: api.CodeBadRequest,
+			Message: err.Error()}
+	}
+
+	req.MaxSuspended = limit
+
 	organisation, _, _ := config.SplitRepository(req.Repository)
 
 	proved, err := e.req.ProveNewOwner(ctx, owner.Login, organisation, req.Repository)
@@ -79,9 +93,27 @@ func (e *edgeSchedules) Create(ctx context.Context, owner api.WorkspaceOwner, re
 		Owner: owner.Login, Organisation: organisation, OwnerID: proved.User, OrganisationID: proved.Organisation,
 		Repository: req.Repository, RepositoryID: proved.Repository, Name: req.Name, Ref: req.Ref,
 		GoldenID: req.GoldenID, Prompt: req.Prompt, Agent: req.Agent, PermissionMode: req.PermissionMode,
-		TimeLimit: req.TimeLimit, End: req.End, KeepHours: req.KeepHours, Rule: req.Rule,
+		TimeLimit: req.TimeLimit, End: req.End, KeepHours: req.KeepHours, MaxSuspended: req.MaxSuspended,
+		Rule:     req.Rule,
 		Timezone: e.settings.Timezone, CreatedBy: strings.ToLower(owner.Login), Paused: req.Paused, By: req.By,
 	}, e.quotas())
+}
+
+// suspendedCap is a new schedule's cap of suspended workspaces (#1429): n where named, held within its
+// owner's workspace cap; where not, the default, or the workspace cap where that is less.
+func (e *edgeSchedules) suspendedCap(n int) (int, error) {
+	if n == 0 {
+		n = schedule.DefaultMaxSuspended
+		if e.workspaces > 0 {
+			n = min(n, e.workspaces)
+		}
+	}
+
+	if err := schedule.CheckMaxSuspended(n, e.workspaces); err != nil {
+		return 0, err
+	}
+
+	return n, nil
 }
 
 func (e *edgeSchedules) Schedule(ctx context.Context, id string) (schedule.Schedule, error) {
@@ -104,9 +136,17 @@ func (e *edgeSchedules) Edit(ctx context.Context, id string, epoch int64, by sch
 	// changed since the schedule was made; AND SO IS ONE WHOSE ZONE NO LONGER LOADS (#1424), which
 	// billet paused, so its owner's save resumes it.
 	return e.a.EditSchedule(ctx, id, epoch, by, func(s *schedule.Schedule) error {
-		before := s.Rule
+		before, wasCap := s.Rule, s.MaxSuspended
 		if err := edit(s); err != nil {
 			return err
+		}
+
+		// A CAP CHANGED IS HELD WITHIN THE OWNER'S WORKSPACE CAP NOW (#1429); one left as it was is
+		// not judged again by a cap lowered since.
+		if s.MaxSuspended != wasCap {
+			if err := schedule.CheckMaxSuspended(s.MaxSuspended, e.workspaces); err != nil {
+				return fmt.Errorf("%w: %w", alloc.ErrScheduleRefused, err)
+			}
 		}
 
 		if _, err := time.LoadLocation(s.Timezone); s.Rule != before || err != nil {
@@ -117,12 +157,19 @@ func (e *edgeSchedules) Edit(ctx context.Context, id string, epoch int64, by sch
 	})
 }
 
+// NoSealingKey says the ledger holds no current sealing key (#1459), false where it cannot tell.
+func (e *edgeSchedules) NoSealingKey(ctx context.Context) bool {
+	_, err := e.a.CurrentSealingKey(ctx)
+
+	return errors.Is(err, alloc.ErrNoSealingKey)
+}
+
 // RunNow fires the schedule now, judged as the controller judges a slot.
-func (e *edgeSchedules) RunNow(ctx context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run,
-	error,
-) {
+func (e *edgeSchedules) RunNow(ctx context.Context, id string, by schedule.Attribution,
+	guard func(schedule.Schedule) error,
+) (schedule.Run, error) {
 	return e.a.RunNow(ctx, id, alloc.Firing{Grace: e.settings.Grace, Quotas: e.quotas(), Homes: e.homes,
-		Guard: guard})
+		Guard: guard, By: by})
 }
 
 func (e *edgeSchedules) Runs(ctx context.Context, scheduleID string, limit int) ([]schedule.Run, error) {

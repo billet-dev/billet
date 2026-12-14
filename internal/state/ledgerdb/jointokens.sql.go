@@ -12,8 +12,8 @@ import (
 
 const insertJoinToken = `-- name: InsertJoinToken :exec
 
-INSERT INTO join_tokens (token_sha256, note, uses_remaining, created_at, expires_at, pool_order)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO join_tokens (token_sha256, note, uses_remaining, created_at, expires_at, pool_order, minted_release)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 `
 
 type InsertJoinTokenParams struct {
@@ -23,6 +23,7 @@ type InsertJoinTokenParams struct {
 	CreatedAt     string
 	ExpiresAt     string
 	PoolOrder     string
+	MintedRelease string
 }
 
 // Join tokens: the short-lived credential that lets a machine ASK to enroll.
@@ -30,7 +31,8 @@ type InsertJoinTokenParams struct {
 // The token is never stored. What the table holds is its sha256, which is why
 // every statement here takes a hash rather than a secret.
 // Mint one join token. pool_order is the order a pool minted it for, and empty for
-// one an operator minted (migration 76).
+// one an operator minted (migration 76); minted_release is the build of the plane that
+// minted a pool's, and empty for an operator's (migration 149).
 func (q *Queries) InsertJoinToken(ctx context.Context, arg InsertJoinTokenParams) error {
 	_, err := q.db.ExecContext(ctx, insertJoinToken,
 		arg.TokenSha256,
@@ -39,6 +41,7 @@ func (q *Queries) InsertJoinToken(ctx context.Context, arg InsertJoinTokenParams
 		arg.CreatedAt,
 		arg.ExpiresAt,
 		arg.PoolOrder,
+		arg.MintedRelease,
 	)
 	return err
 }
@@ -137,7 +140,7 @@ func (q *Queries) LiveJoinTokenExists(ctx context.Context, arg LiveJoinTokenExis
 }
 
 const readJoinTokenOrder = `-- name: ReadJoinTokenOrder :one
-SELECT pool_order,
+SELECT pool_order, minted_release,
        CAST(CASE WHEN uses_remaining > 0 AND expires_at > $1 THEN 1 ELSE 0 END AS BIGINT) AS live
   FROM join_tokens WHERE token_sha256 = $2
 `
@@ -148,18 +151,19 @@ type ReadJoinTokenOrderParams struct {
 }
 
 type ReadJoinTokenOrderRow struct {
-	PoolOrder string
-	Live      int64
+	PoolOrder     string
+	MintedRelease string
+	Live          int64
 }
 
-// The pool order a token was minted for, spent or not, and whether it could still be
-// spent: a host polls with the token it booted with long after the admission spent
-// it, and its poll is still the order's. Empty for an operator's token;
-// sql.ErrNoRows for no such token.
+// The pool order a token was minted for, spent or not, the release of the plane that
+// minted it, and whether it could still be spent: a host polls with the token it booted
+// with long after the admission spent it, and its poll is still the order's. Empty for
+// an operator's token; sql.ErrNoRows for no such token.
 func (q *Queries) ReadJoinTokenOrder(ctx context.Context, arg ReadJoinTokenOrderParams) (ReadJoinTokenOrderRow, error) {
 	row := q.db.QueryRowContext(ctx, readJoinTokenOrder, arg.Now, arg.TokenSha256)
 	var i ReadJoinTokenOrderRow
-	err := row.Scan(&i.PoolOrder, &i.Live)
+	err := row.Scan(&i.PoolOrder, &i.MintedRelease, &i.Live)
 	return i, err
 }
 
@@ -199,17 +203,25 @@ func (q *Queries) SpendJoinToken(ctx context.Context, arg SpendJoinTokenParams) 
 const spendPoolJoinToken = `-- name: SpendPoolJoinToken :execresult
 UPDATE join_tokens SET uses_remaining = uses_remaining - 1
  WHERE token_sha256 = $1 AND pool_order = $2
-   AND uses_remaining > 0 AND expires_at > $3
+   AND minted_release = $3 AND minted_release != ''
+   AND uses_remaining > 0 AND expires_at > $4
 `
 
 type SpendPoolJoinTokenParams struct {
-	TokenSha256 string
-	PoolOrder   string
-	Now         string
+	TokenSha256   string
+	PoolOrder     string
+	MintedRelease string
+	Now           string
 }
 
-// Consume one use of a token, only while it is live AND minted for this order, in
-// one statement, so a token of one order never admits another's host.
+// Consume one use of a token, only while it is live AND minted for this order by a
+// plane of this release, in one statement, so a token of one order never admits
+// another's host, nor one minted under another release this plane's (#1591).
 func (q *Queries) SpendPoolJoinToken(ctx context.Context, arg SpendPoolJoinTokenParams) (sql.Result, error) {
-	return q.db.ExecContext(ctx, spendPoolJoinToken, arg.TokenSha256, arg.PoolOrder, arg.Now)
+	return q.db.ExecContext(ctx, spendPoolJoinToken,
+		arg.TokenSha256,
+		arg.PoolOrder,
+		arg.MintedRelease,
+		arg.Now,
+	)
 }

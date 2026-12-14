@@ -20,16 +20,18 @@ import (
 type agentStartProvider struct {
 	*fakeProvider
 
-	openErr  error
-	opened   []string
-	restarts []bool
+	openErr       error
+	opened        []string
+	restarts      []bool
+	conversations []string
 }
 
-func (p *agentStartProvider) OpenAgentStart(_ context.Context, instance string, restart bool) (io.ReadWriteCloser,
-	error,
+func (p *agentStartProvider) OpenAgentStart(_ context.Context, instance string, restart bool, conversation string) (
+	io.ReadWriteCloser, error,
 ) {
 	p.opened = append(p.opened, instance)
 	p.restarts = append(p.restarts, restart)
+	p.conversations = append(p.conversations, conversation)
 
 	if p.openErr != nil {
 		return nil, p.openErr
@@ -50,18 +52,25 @@ func TestAnAgentStartStreamReachesOnlyAWorkspaceHere(t *testing.T) {
 	compute := aWorkspaceCompute()
 	golden := aJobLease
 
+	const id = "0c9e6a52-4b1f-4e8d-9a3c-7f2d1e5b8a60"
+
 	for name, tc := range map[string]struct {
-		kind      nodeapi.StreamKind
-		compute   string
-		noStarter bool
-		openErr   error
-		ledgerErr error
-		want      string
+		kind         nodeapi.StreamKind
+		compute      string
+		conversation string
+		noStarter    bool
+		openErr      error
+		ledgerErr    error
+		want         string
 	}{
 		"a ledger that cannot say": {kind: nodeapi.StreamWorkspaceAgentStart, compute: compute,
 			ledgerErr: errors.New("the ledger did not answer"), want: nodeapi.StreamUnavailable},
-		"a start":            {kind: nodeapi.StreamWorkspaceAgentStart, compute: compute},
-		"a restart":          {kind: nodeapi.StreamWorkspaceAgentRestart, compute: compute},
+		"a start":   {kind: nodeapi.StreamWorkspaceAgentStart, compute: compute},
+		"a restart": {kind: nodeapi.StreamWorkspaceAgentRestart, compute: compute},
+		// A NEW CONVERSATION (#1526), handed to the backend as the open names it.
+		"a new conversation": {kind: nodeapi.StreamWorkspaceAgentRestart, compute: compute, conversation: id},
+		"a golden that cannot begin one": {kind: nodeapi.StreamWorkspaceAgentStart, compute: compute, conversation: id,
+			openErr: fmt.Errorf("x: %w", provider.ErrGuestCannotBeginConversation), want: nodeapi.StreamGoldenTooOld},
 		"a golden build":     {kind: nodeapi.StreamWorkspaceAgentStart, compute: golden, want: nodeapi.StreamNotFound},
 		"no compute":         {kind: nodeapi.StreamWorkspaceAgentStart, compute: "../x", want: nodeapi.StreamNotFound},
 		"no backend asks it": {kind: nodeapi.StreamWorkspaceAgentRestart, compute: compute, noStarter: true, want: nodeapi.StreamUnavailable},
@@ -90,7 +99,8 @@ func TestAnAgentStartStreamReachesOnlyAWorkspaceHere(t *testing.T) {
 				compute: workspace.KindWorkspace, golden: workspace.KindGoldenBuild,
 			}, err: tc.ledgerErr}, host, &fakeJIT{setID: 7}, p, nil)
 
-			stream, err := r.OpenStream(t.Context(), nodeapi.StreamOpen{Kind: tc.kind, Compute: tc.compute})
+			stream, err := r.OpenStream(t.Context(), nodeapi.StreamOpen{Kind: tc.kind, Compute: tc.compute,
+				Conversation: tc.conversation})
 
 			if tc.want == "" {
 				if err != nil {
@@ -100,9 +110,10 @@ func TestAnAgentStartStreamReachesOnlyAWorkspaceHere(t *testing.T) {
 				defer stream.Close()
 
 				restart := tc.kind == nodeapi.StreamWorkspaceAgentRestart
-				if len(sp.opened) != 1 || sp.opened[0] != provider.InstanceName(compute) || sp.restarts[0] != restart {
-					t.Fatalf("the backend was asked %v as restarts %v, want %s once as %t", sp.opened, sp.restarts,
-						provider.InstanceName(compute), restart)
+				if len(sp.opened) != 1 || sp.opened[0] != provider.InstanceName(compute) || sp.restarts[0] != restart ||
+					sp.conversations[0] != tc.conversation {
+					t.Fatalf("the backend was asked %v as restarts %v on %q, want %s once as %t on %q", sp.opened,
+						sp.restarts, sp.conversations, provider.InstanceName(compute), restart, tc.conversation)
 				}
 
 				// THE PLANE ONLY READS.

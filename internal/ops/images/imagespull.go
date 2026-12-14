@@ -618,7 +618,7 @@ func refuseImageOfAnotherMachine(cfg *config.Config, image string) error {
 			continue
 		}
 
-		if cfg.Node != nil && tier.Site != "" && tier.Site != cfg.Node.Site {
+		if cfg.Node != nil && !tier.AllowsSite(cfg.Node.Site) {
 			continue
 		}
 

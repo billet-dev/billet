@@ -567,7 +567,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Fire one of the caller's schedules now; the run is recorded whatever its quotas say */
+        /** Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere */
         post: operations["runScheduleNow"];
         delete?: never;
         options?: never;
@@ -968,12 +968,15 @@ export interface components {
             prefix: string;
             scopes: string[] | null;
         };
-        /** @description ApplicationOwner is a GitHub account. */
+        /** @description ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name. */
         "api.ApplicationOwner": {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner, never GitHub's: read Type first.
+             */
             id: number;
             login: string;
-            /** @description Type is User or Organization. */
+            /** @description Type is User or Organization, or Local for an application `billet dev browsers` made, owned by a developer's local name. */
             type: string;
         };
         /** @description ApplicationQuotas are an application's quotas. */
@@ -1135,6 +1138,8 @@ export interface components {
             persist?: boolean;
             /** @description Product is the browser's own report of itself, as Chrome/<build>. */
             product?: string;
+            /** @description RecordsHosts says the session records the hostnames its requests name, and nothing else of them, for its application's operator (#1587): decided when it was made, while its operator's window was open, and never changed. Never a path, query, header or body. */
+            records_hosts: boolean;
             /** @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not). */
             release_reason?: string;
             /**
@@ -2216,7 +2221,7 @@ export interface components {
             publish?: string;
             publish_detail?: string;
             reason?: string;
-            /** @description Removal is what became of its workspace's removal (requested, removed, refused or unread), RemovalDetail why one was refused, and RemoveAfter when a kept one is due. */
+            /** @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due. */
             removal?: string;
             removal_detail?: string;
             remove_after?: string;
@@ -2231,6 +2236,8 @@ export interface components {
             state: string;
             /** @description Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it. */
             suspension?: string;
+            /** @description SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init. */
+            suspension_detail?: string;
             /** @description WorkspaceID and WorkspaceName are the run's workspace, Renamed its name suffixed past one taken. */
             workspace_id?: string;
             workspace_name?: string;
@@ -2250,6 +2257,7 @@ export interface components {
             end?: string | null;
             golden?: string | null;
             keep_hours?: number | null;
+            max_suspended?: number | null;
             paused?: boolean | null;
             permission_mode?: string | null;
             prompt?: string | null;
@@ -2268,6 +2276,11 @@ export interface components {
             golden?: string;
             /** Format: int64 */
             keep_hours?: number;
+            /**
+             * Format: int64
+             * @description MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429), within the caller's workspace cap; absent, 2.
+             */
+            max_suspended?: number;
             name: string;
             permission_mode?: string;
             prompt: string;
@@ -2295,6 +2308,11 @@ export interface components {
             keep_hours?: number;
             /** @description MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record. */
             made_by: components["schemas"]["apiwire.ScheduleAttribution"];
+            /**
+             * Format: int64
+             * @description MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires nothing more (#1429): a run past it is refused suspended_held.
+             */
+            max_suspended?: number;
             name: string;
             /** @description NextRunAt is the next slot, RFC 3339 in UTC, empty when paused; NextRunIn says how far it is in the editor's words, "in 14 hours". */
             next_run_at?: string;
@@ -2306,6 +2324,8 @@ export interface components {
             prompt: string;
             ref?: string;
             repository: string;
+            /** @description RevocationNote is said beside a schedule billet paused when the session or token that made or last changed it was revoked (#1421), naming that credential: it runs nothing until its owner resumes it by their own hand. */
+            revocation_note?: string;
             rule: components["schemas"]["apiwire.ScheduleRule"];
             time_limit: string;
             /** @description Timezone is the zone the rule is read in, the deployment's. */
@@ -2353,12 +2373,15 @@ export interface components {
             share: components["schemas"]["apiwire.WorkspaceShare"];
             workspace: string;
         };
-        /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. A body is optional. */
+        /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. With NewConversation, its owner's alone (#1526), the agent begins a new conversation billet chooses and records as the workspace's, and the one it held stays resumable by a create (resume); a running agent's is asked with Restart. A body is optional. */
         "apiwire.StartAgentRequest": {
+            new_conversation?: boolean;
             restart?: boolean;
         };
         /** @description StartAgentResponse is a start its workspace's guest accepted: Request is the identity it is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome on GET /api/v1/workspaces/{id}). */
         "apiwire.StartAgentResponse": {
+            /** @description NewConversation says the start begins a new conversation (#1526), which the workspace's show names as its conversation. */
+            new_conversation?: boolean;
             request: string;
             restart: boolean;
             workspace: string;
@@ -6490,7 +6513,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Fire one of the caller's schedules now; the run is recorded whatever its quotas say */
+            /** @description Fire one of the caller's schedules now; the run is recorded whatever its quotas say, at most six a minute, a call past them refused and recorded nowhere */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -6528,6 +6551,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -6,6 +6,7 @@ The cross-shard execution inventory covers both route and fresh-request sections
 import argparse
 import collections
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -34,7 +35,7 @@ ROLE_SHARDS = {
 }
 # Count invocations of the case runner, not protocol calls inside a case. The
 # settled parser has two batched cases; recovery keeps both passes in one case.
-ROLE_CASES = {'parser': 60, 'routes': 15, 'compatibility': 74,
+ROLE_CASES = {'parser': 60, 'routes': 16, 'compatibility': 74,
               'retained': 10, 'recovery': 21, 'settled': 14,
               'parity-basic': 8, 'parity-network': 8, 'parity-negative': 4, 'resume': 2,
               'request-evidence': 12, 'request-collection': 12,
@@ -207,8 +208,11 @@ def main():
         require_partition(discovered, groups)
         pattern = '^(' + '|'.join(groups[args.run]) + ')$'
         start = time.monotonic()
+        # CGO ON FOR THE RACE DETECTOR ALONE, which needs it; every other build is without it,
+        # as billet ships.
         result = subprocess.run(['go', 'test', '-race', '-count=1', '-timeout', '60m', '-vet=off',
-                                 '-run', pattern, '-json', './internal/ops/host/'], cwd=ROOT, check=False)
+                                 '-run', pattern, '-json', './internal/ops/host/'], cwd=ROOT, check=False,
+                                env={**os.environ, 'CGO_ENABLED': '1'})
         print(f'{args.run}: {len(groups[args.run])} tests; elapsed={time.monotonic() - start:.1f}s; exit={result.returncode}', file=sys.stderr)
         return result.returncode
     return 0

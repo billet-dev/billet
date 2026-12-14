@@ -200,6 +200,9 @@ const (
 	// EventAllowedHosts is its allowed hosts set or cleared by its operator (#1031): the
 	// list it now names, or none.
 	EventAllowedHosts = "allowed_hosts"
+	// EventRecordHosts is its operator opening or moving the window in which its sessions
+	// record their hosts, or closing it (#1587): the window's end, or off.
+	EventRecordHosts = "record_hosts"
 )
 
 // What the audit records of what an application did, or was done for it, with what
