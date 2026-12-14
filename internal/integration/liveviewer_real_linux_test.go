@@ -125,7 +125,7 @@ func TestRealLiveViewOnAPhone(t *testing.T) {
 		Recheck: 5 * time.Minute, Served: webauth.NewScope([]string{"acme"}, nil), Store: noSessions{},
 		GitHub: noGitHub{}, API: http.NotFoundHandler(), Schema: []byte(`{}`), Now: time.Now,
 		Log: slog.New(slog.DiscardHandler), Applications: &edge.ApplicationOptions{Store: phoneKey{hash: key.Hash()}},
-		Browsers: src, Views: src, ViewBandwidth: 4 << 20})
+		Browsers: src, Views: src, ViewBandwidth: 4 << 20, EdgeViewBandwidth: 256 << 20})
 	if err != nil {
 		t.Fatalf("edge.New: %v", err)
 	}

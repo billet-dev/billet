@@ -1370,14 +1370,17 @@ func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
 	}
 }
 
-// A VIEWER'S INPUT IS HELD TO ITS OWN BUDGET (#1346): frames past it wait to be read, each wait within
-// the view's cap, so one viewer never floods its engine's input port.
+// A VIEWER'S INPUT IS HELD TO ITS OWN BUDGET (#1346): a frame past it waits to be read, and the
+// engine is sent nothing more while it waits; each frame is charged at least viewInputCharge, so a
+// flood of tiny frames is held too; and the view's end ends the wait.
 func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 	t.Parallel()
 
+	// ONE BYTE A SECOND, so a frame's least charge is owed for minutes and only the view's end ends
+	// the wait.
 	vr := newViewRig(t, true)
-	vr.srv.views.input = 100
-	vr.srv.views.pauseCap = 200 * time.Millisecond
+	vr.srv.views.input = 1
+	vr.srv.views.pauseCap = time.Hour
 
 	waits := make(chan time.Duration, 8)
 	vr.srv.views.waitingInput = func(d time.Duration) {
@@ -1392,25 +1395,89 @@ func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	// THE ENGINE READS WHAT IT IS SENT, so the relay's write never waits on it.
 	engine := vr.engineEnd(t)
 
-	go func() { _, _ = io.Copy(io.Discard, engine) }() //nolint:errcheck // the engine's end, read until the view ends
+	got := make(chan []byte, 16)
 
-	frame := append([]byte{'k', 0, 0, 0, 100}, make([]byte, 100)...)
+	go func() {
+		buf := make([]byte, 64)
+
+		for {
+			n, err := engine.Read(buf)
+			if err != nil {
+				close(got)
+
+				return
+			}
+
+			got <- slices.Clone(buf[:n])
+		}
+	}()
+
+	// TINY FRAMES: the first is carried, charged its least, and the viewer then waits.
+	tiny := []byte{'k', 0, 0, 0, 1, 'a'}
 
 	for range 3 {
-		if _, err := s.Write(frame); err != nil {
+		if _, err := s.Write(tiny); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 	}
 
 	select {
 	case d := <-waits:
-		if d <= 0 || d > 200*time.Millisecond {
-			t.Errorf("a viewer past its input's budget waited %s, want a wait within its cap", d)
+		if d <= 0 {
+			t.Errorf("a viewer past its input's budget waited %s", d)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("a viewer past its input's budget never waited")
+		t.Fatal("a viewer flooding tiny frames never waited")
 	}
+
+	// THE ENGINE WAS SENT THE FRAMES BEFORE THE WAIT AND NOTHING AFTER IT, while it holds.
+	var sent int
+
+	for drained := false; !drained; {
+		select {
+		case b, ok := <-got:
+			if !ok {
+				drained = true
+
+				break
+			}
+
+			sent += len(b)
+		case <-time.After(500 * time.Millisecond):
+			drained = true
+		}
+	}
+
+	if sent != len(tiny) {
+		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, len(tiny))
+	}
+
+	// THE VIEW'S END ENDS THE WAIT: its session stopping is answered at once, not held for minutes.
+	vr.views.stop()
+
+	done := make(chan struct{})
+
+	go func() {
+		for b := range got {
+			_ = b
+		}
+
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Error("a view's end did not end its viewer's wait")
+	}
+
+	// AND ITS VIEW IS OVER WHOLE: its relay returned, so its application's slot is free again.
+	waitFor(t, func() bool {
+		vr.srv.views.mu.Lock()
+		defer vr.srv.views.mu.Unlock()
+
+		return len(vr.srv.views.byApp) == 0
+	})
 }

@@ -835,98 +835,130 @@ func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
 	})
 }
 
-// EVERY VIEW DRAWS ON ONE BUDGET TOGETHER (#1346): two views each within their own budget wait for
-// the edge's once their frames together pass it, and a busy edge's wait is held to its own cap,
-// longer than one view's, the debt past it given up rather than ending a view.
+// EVERY VIEW DRAWS ON ONE BUDGET TOGETHER (#1346): within a second's burst a screencast frame is
+// carried and charged; past it one is refused and charged nothing, never waited for; a frame
+// always carried is charged; and once the budget has caught up with what was carried, frames are
+// carried again.
 func TestEveryViewDrawsOnOneBudgetTogether(t *testing.T) {
 	t.Parallel()
 
 	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	edge := &sharedPace{p: pace{rate: 1000, cap: 5 * time.Second}}
-	one, two := pace{rate: 1000, cap: time.Second}, pace{rate: 1000, cap: time.Second}
+	edge := &sharedPace{rate: 1000}
 
-	wait := func(own *pace, n int64, at time.Time) time.Duration {
-		return max(own.after(n, at), edge.after(n, at))
+	if !edge.take(1000, start) {
+		t.Error("a frame within the budget's burst was refused")
 	}
 
-	// A SECOND'S BURST FOR THE EDGE, the first view's frame taking it all.
-	if got := wait(&one, 1000, start); got != 0 {
-		t.Errorf("the first view's frame within the edge's burst waits %s", got)
+	if !edge.take(1000, start) {
+		t.Error("a second frame within the budget's burst was refused")
 	}
 
-	// THE SECOND VIEW IS WITHIN ITS OWN BURST, and still waits for the edge's.
-	if got := wait(&two, 500, start); got != 500*time.Millisecond {
-		t.Errorf("the second view's frame past the edge's budget waits %s, want 500ms", got)
+	if edge.take(1, start) {
+		t.Error("a frame past every view's budget was carried")
 	}
 
-	// A BUSY EDGE'S WAIT IS ITS OWN CAP, past one view's.
-	if got := wait(&one, 60_000, start); got != 5*time.Second {
-		t.Errorf("a frame far past the edge's budget waits %s, want its five-second cap", got)
+	edge.charge(500, start.Add(time.Second))
+
+	if edge.take(1, start.Add(1400*time.Millisecond)) {
+		t.Error("a frame was carried before the budget caught up with a frame always carried")
+	}
+
+	if !edge.take(1, start.Add(1500*time.Millisecond)) {
+		t.Error("a frame was refused once the budget caught up")
+	}
+
+	if !(&sharedPace{}).take(1<<30, start) {
+		t.Error("no budget refused a frame")
 	}
 }
 
-// AN EDGE SERVING VIEWS NEEDS EVERY VIEW'S BUDGET TOGETHER, NO LESS THAN ONE'S (#1346).
+// AN EDGE SERVING VIEWS NEEDS EVERY VIEW'S BUDGET TOGETHER, NO LESS THAN ONE'S (#1346): none, or
+// less than one view's, is refused; one view's exactly is taken.
 func TestAnEdgeServingViewsNeedsEveryViewsBudgetTogether(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, nil)
 
-	for name, edgeBudget := range map[string]int64{"none": 0, "less than one view's": 1 << 20} {
-		if _, err := New(t.Context(), Options{Origin: origin, Secure: true, Lifetime: time.Hour, Recheck: time.Minute,
+	for name, tc := range map[string]struct {
+		budget int64
+		ok     bool
+	}{"none": {0, false}, "less than one view's": {1 << 20, false}, "one view's": {2 << 20, true}} {
+		_, err := New(t.Context(), Options{Origin: origin, Secure: true, Lifetime: time.Hour, Recheck: time.Minute,
 			Store: r.store, GitHub: r.gh, API: r.api, Now: time.Now, Log: slog.New(slog.DiscardHandler),
-			Views: newFakeViews(t.Context(), false), ViewBandwidth: 2 << 20, EdgeViewBandwidth: edgeBudget}); err == nil {
-			t.Errorf("an edge serving views with %s for every view's budget was built", name)
+			Views: newFakeViews(t.Context(), false), ViewBandwidth: 2 << 20, EdgeViewBandwidth: tc.budget})
+
+		switch {
+		case tc.ok && err != nil:
+			t.Errorf("an edge serving views with %s for every view's budget was refused: %v", name, err)
+		case !tc.ok && (err == nil || !strings.Contains(err.Error(), "every view's together")):
+			t.Errorf("an edge serving views with %s for every view's budget answered %v", name, err)
 		}
 	}
 }
 
-// THE RELAY WAITS FOR EVERY VIEW'S BUDGET TOGETHER (#1346): a view whose own budget is ample still
-// waits between frames once the edge's, which every view draws on, is spent.
-func TestTheRelayWaitsForEveryViewsBudgetTogether(t *testing.T) {
+// TWO VIEWS SHARE ONE BUDGET THROUGH THE RELAY, AND A SMALL MESSAGE IS NEVER DROPPED (#1346): once
+// one view's screencast frame spent every view's budget, the other view's next screencast frame is
+// dropped at the edge, never reaching its viewer, while a small message after it still does; and
+// neither view waits for it.
+func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 	t.Parallel()
 
 	vr := newViewRig(t, false)
 	vr.srv.views.budget = 1 << 30
-	vr.srv.views.edge = &sharedPace{p: pace{rate: 1, cap: 200 * time.Millisecond}}
+	vr.srv.views.edge = &sharedPace{rate: 100}
 
-	waits := make(chan time.Duration, 8)
+	waited := make(chan time.Duration, 8)
 	vr.srv.views.waiting = func(d time.Duration) {
 		select {
-		case waits <- d:
+		case waited <- d:
 		default:
 		}
 	}
 
-	s, err := vr.open(t, viewToken)
+	first, err := vr.open(t, viewToken)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 
-	toldOfSession(t, s, false)
+	toldOfSession(t, first, false)
+	firstEngine := vr.engineEnd(t)
 
-	engine := vr.engineEnd(t)
-	sent := frame('f', strings.Repeat("j", 100))
+	// THE FIRST VIEW'S FRAME TAKES THE WHOLE BURST AND MORE.
+	big := frame('f', strings.Repeat("j", 200))
+
+	go func() { _, _ = firstEngine.Write(big) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(first, len(big), 5*time.Second); err != nil || !bytes.Equal(got, big) {
+		t.Fatalf("the first view's frame within the budget's burst: %q (%v)", got, err)
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	second, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the second view: %v", err)
+	}
+
+	toldOfSession(t, second, false)
+	secondEngine := vr.engineEnd(t)
+
+	// ITS SCREENCAST FRAME IS DROPPED, its focus message after it carried.
+	dropped, small := frame('f', strings.Repeat("d", 50)), frame('c', `{"focused":true}`)
 
 	go func() {
-		for range 2 {
-			if _, err := engine.Write(sent); err != nil {
-				return
-			}
-		}
+		_, _ = secondEngine.Write(dropped) //nolint:errcheck // what the viewer reads is the test's
+		_, _ = secondEngine.Write(small)   //nolint:errcheck // what the viewer reads is the test's
 	}()
 
-	for i := range 2 {
-		if got, err := readWithin(s, len(sent), 5*time.Second); err != nil || !bytes.Equal(got, sent) {
-			t.Fatalf("frame %d: the viewer read %q (%v)", i+1, got, err)
-		}
+	if got, err := readWithin(second, len(small), 5*time.Second); err != nil || !bytes.Equal(got, small) {
+		t.Errorf("the second view read %q (%v), want its small message alone, its frame dropped", got, err)
 	}
 
 	select {
-	case d := <-waits:
-		if d <= 0 || d > 200*time.Millisecond {
-			t.Errorf("a view past the edge's budget waited %s, want a wait within the edge's cap", d)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a view within its own budget never waited for the edge's")
+	case d := <-waited:
+		t.Errorf("a view waited %s for every view's budget, which drops rather than waits", d)
+	default:
 	}
 }
