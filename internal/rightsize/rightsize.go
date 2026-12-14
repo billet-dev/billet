@@ -492,9 +492,9 @@ func guestPeakOf(d *alloc.JobDetail) (int64, int64, bool, error) {
 	if err != nil || guest == nil {
 		return 0, 0, false, err
 	}
-	used, total, ok := jobrecord.GuestMemoryPeak(*guest)
+	peak, ok := jobrecord.GuestMemoryPeak(*guest)
 
-	return used, total, ok, nil
+	return peak.UsedBytes, peak.TotalBytes, ok, nil
 }
 
 // guestMemoryOf is the most of its memory the job's own VM said it used, used of total, as a fraction of

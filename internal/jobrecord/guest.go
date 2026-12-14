@@ -97,18 +97,16 @@ func JudgeGuestHead(row alloc.RecordedGuestReport) *Guest {
 }
 
 // GuestMemoryPeak is the memory peak of a guest report the node kept whole, read from its head (#1043):
-// the sample whose memory in use was the largest fraction of what its VM saw, as its used and total bytes,
-// and false for a report anything less than complete, which may have lost its peak. The node derives the
-// same from the report it encoded, by the same rules (guestreport.KeptWhole, guestreport.PeakMemory).
-func GuestMemoryPeak(row alloc.RecordedGuestReport) (used, total int64, ok bool) {
+// the sample whose memory in use was the largest fraction of what its VM saw, and false for a report anything
+// less than complete, which may have lost its peak. The node derives the same from the report it encoded, by
+// the same rules (guestreport.KeptWhole, guestreport.PeakMemory).
+func GuestMemoryPeak(row alloc.RecordedGuestReport) (guestreport.MemoryPeak, bool) {
 	g := JudgeGuestHead(row)
 	if g.Verdict != GuestComplete || g.Report == nil {
-		return 0, 0, false
+		return guestreport.MemoryPeak{}, false
 	}
 
-	peak, seen := guestreport.PeakMemory(g.Report)
-
-	return peak.UsedBytes, peak.TotalBytes, seen
+	return guestreport.PeakMemory(g.Report)
 }
 
 func judgeGuest(row alloc.RecordedGuestReport, decode func([]byte) (guestreport.Report, error)) *Guest {
