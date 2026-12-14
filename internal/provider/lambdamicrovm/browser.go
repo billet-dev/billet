@@ -131,13 +131,24 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) {
 		p.cfg.Log.Warn("a browser session's egress probe was refused: its address is recorded already, its probe "+
 			"is unknown, or the edge saw an address no session leaves from", "session", spec.Browser.SessionID,
 			"took", took)
-	case ctx.Err() == nil && errors.Is(pctx.Err(), context.DeadlineExceeded):
+	case ctx.Err() != nil:
+		p.cfg.Log.Warn("a browser session's launch ended before its egress probe was answered", "session",
+			spec.Browser.SessionID, "took", took)
+	case boundPassed(pctx):
 		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its gateway did not answer its "+
 			"probe within its bound, though the edge may yet record it", "session", spec.Browser.SessionID, "took", took)
 	default:
 		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its gateway could not present "+
 			"its probe", "session", spec.Browser.SessionID, "took", took, "error", err)
 	}
+}
+
+// boundPassed is whether ctx's deadline has passed, by the clock: a read woken at a connection's
+// deadline can return before the context itself says so.
+func boundPassed(ctx context.Context) bool {
+	d, ok := ctx.Deadline()
+
+	return ok && !time.Now().Before(d)
 }
 
 // runFor is spec's run, recorded: the one its record names while its MicroVM has not ended, or

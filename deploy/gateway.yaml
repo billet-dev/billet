@@ -32,7 +32,8 @@ resolvers:
 deny: []
 
 # The control plane's edge, as an https origin with no path (its
-# server.edge.public_url's), at which the gateway presents its sessions' egress
+# server.edge.public_url's: a name or a public IPv4 address, never IPv6, the
+# default port left out), at which the gateway presents its sessions' egress
 # probes where server.browsers.egress_probe is set (#1565): the one place its
 # own probe may reach though deny names it, never a session. Left out, it
 # presents none, and its sessions' egress addresses are unknown.

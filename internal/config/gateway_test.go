@@ -61,6 +61,11 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		"an edge's odd name":       {"edge_origin: https://plane.example:8443", "edge_origin: https://pl_ane.example:8443", "edge_origin"},
 		"an edge at IPv6":          {"edge_origin: https://plane.example:8443", "edge_origin: https://[2001:db8::1]:8443", "edge_origin"},
 		"an edge at a mapped IPv4": {"edge_origin: https://plane.example:8443", "edge_origin: https://[::ffff:1.2.3.4]:8443", "edge_origin"},
+		"an http loopback edge":    {"edge_origin: https://plane.example:8443", "edge_origin: http://127.0.0.1:8443", "edge_origin"},
+		"an http localhost edge":   {"edge_origin: https://plane.example:8443", "edge_origin: http://localhost:8443", "edge_origin"},
+		"an edge on loopback":      {"edge_origin: https://plane.example:8443", "edge_origin: https://127.0.0.1:8443", "edge_origin"},
+		"an edge at a private one": {"edge_origin: https://plane.example:8443", "edge_origin: https://10.0.0.5", "edge_origin"},
+		"an edge with a password":  {"edge_origin: https://plane.example:8443", "edge_origin: https://u:pw@plane.example", "not repeated"},
 	} {
 		bad := strings.Replace(goodGateway, c.from, c.to, 1)
 		if bad == goodGateway {
@@ -69,6 +74,19 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 
 		if _, err := ParseGateway("gateway.yaml", []byte(bad)); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want refused naming %s", why, err, c.says)
+		}
+	}
+}
+
+// AN EDGE A GATEWAY'S FILE MAY NAME (#1565): a name with a port or none, and a public IPv4 address.
+func TestAGatewaysEdgeIsANameOrAPublicIPv4Address(t *testing.T) {
+	t.Parallel()
+
+	for _, edge := range []string{"https://plane.example:8443", "https://plane.example", "https://9.9.9.9:8443", "https://9.9.9.9"} {
+		good := strings.Replace(goodGateway, "edge_origin: https://plane.example:8443", "edge_origin: "+edge, 1)
+
+		if cfg, err := ParseGateway("gateway.yaml", []byte(good)); err != nil || cfg.EdgeOrigin != edge {
+			t.Errorf("edge_origin %s: %v", edge, err)
 		}
 	}
 }

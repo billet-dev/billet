@@ -104,7 +104,7 @@ type ControlServer struct {
 	// host's public addresses its node named; nil refuses the request.
 	Refusals func(ctx context.Context, public []netip.Addr) []Refusal
 	// Probe presents a session's egress probe at its edge (#1565, Gateway.ProbeEgress); nil, for a
-	// gateway configured with no edge, refuses the request.
+	// gateway configured with no edge, answers that it names none (controlProbeEdge).
 	Probe func(ctx context.Context, url string, probe *egressprobe.Secret) error
 }
 

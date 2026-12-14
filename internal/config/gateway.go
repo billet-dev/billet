@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -111,8 +112,15 @@ func (c *GatewayConfig) Validate() error {
 	}
 
 	if c.EdgeOrigin != "" && !httpsOrigin(c.EdgeOrigin) {
-		return fmt.Errorf("edge_origin %q is not an https origin, as the edge's public_url names it, in lower case with "+
-			"no path", c.EdgeOrigin)
+		// NOT REPEATED WHEN IT HOLDS AN @, which may be a credential somebody pasted.
+		shown := strconv.Quote(c.EdgeOrigin)
+		if strings.Contains(c.EdgeOrigin, "@") {
+			shown = "(not repeated: it holds an @)"
+		}
+
+		return fmt.Errorf("edge_origin %s is not the edge's origin as its public_url names it: https, the host in "+
+			"lower case and no path, the default port left out, and a name or a public IPv4 address, never IPv6",
+			shown)
 	}
 
 	return nil
@@ -133,9 +141,11 @@ func httpsOrigin(o string) bool {
 		return false
 	}
 
+	// A NAME, OR A PUBLIC IPv4 ADDRESS: an address the probe could never reach is refused here, not
+	// at every start.
 	a, err := netip.ParseAddr(u.Hostname())
 
-	return err != nil || a.Is4()
+	return err != nil || a.Is4() && publicResolver(a)
 }
 
 // sharedAddressSpace is RFC 6598's, a carrier's, which netip calls neither private nor loopback.

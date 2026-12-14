@@ -1757,3 +1757,26 @@ func TestAStartWhoseProbeHoldsNoProbeSaysSo(t *testing.T) {
 		t.Errorf("a start with no probe logged %q and asked the gateway %q", logs, r.g.probes)
 	}
 }
+
+// A LAUNCH THAT ENDS BEFORE ITS PROBE IS ANSWERED SAYS SO, never that its gateway's bound passed
+// (#1565): its own context's deadline, shorter than the probe's bound, ends the probe.
+func TestALaunchThatEndsBeforeItsProbeIsAnsweredSaysSo(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.g.probeBlock = true
+
+	spec := browserSpec(t, "billet-ws-ended", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+		Probe: provider.NewProbeSecret("the-probe")}
+
+	ctx, cancel := context.WithTimeout(t.Context(), provider.EgressProbeWithin/10)
+	defer cancel()
+
+	r.p.probeEgress(ctx, spec)
+
+	if logs := r.logs.String(); !strings.Contains(logs, "launch ended before its egress probe was answered") ||
+		strings.Contains(logs, "within its bound") {
+		t.Errorf("a launch that ended before its probe logged %q", logs)
+	}
+}

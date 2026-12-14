@@ -129,7 +129,7 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		}}
 
 	// A SESSION'S EGRESS PROBE, PRESENTED FROM THIS UNIT (#1565) as a session's traffic leaves, only
-	// at the edge its file names: with none, a probe request is refused.
+	// at the edge its file names: with none, a probe is answered that it names none.
 	if cfg.EdgeOrigin != "" {
 		cs.Probe = gw.ProbeEgress
 	}

@@ -475,8 +475,20 @@ func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
 			egressprobe.Within)
 	}
 
-	// A GATEWAY CONFIGURED WITH NO EDGE (no Probe) SAYS SO, and its node hears it said apart.
+	// A GATEWAY CONFIGURED WITH NO EDGE (no Probe) SAYS SO, and its node hears it said apart; a
+	// malformed probe is refused as a request first.
 	none := &ControlServer{Registry: NewRegistry(), Log: slog.New(slog.DiscardHandler)}
+
+	for _, bad := range []controlRequest{
+		{Op: opProbe, URL: "https://edge.example/x"}, {Op: opProbe, Probe: "p"},
+		{Op: opProbe, URL: "https://edge.example/x", Probe: "p", Open: true},
+		{Op: opProbe, URL: "https://edge.example/x", Probe: "p", Hosts: []string{}},
+	} {
+		if ans := none.answer("uid:0", bad); ans.Error != controlRefusedRequest {
+			t.Errorf("a gateway with no edge answered %+v to %+v, want the request refused", ans, bad)
+		}
+	}
+
 	if ans := none.answer("uid:0", controlRequest{Op: opProbe, URL: "https://edge.example/x", Probe: "p"}); ans.Error !=
 		controlProbeEdge {
 		t.Errorf("a gateway with no edge answered %+v, want %s", ans, controlProbeEdge)
