@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -159,7 +160,7 @@ func TestAWorkspacesTerminalPreflightIsBoundedPerPersonAndDeployment(t *testing.
 }
 
 // THE DEPLOYMENT'S PREFLIGHTS ARE BOUNDED A MINUTE AND AN HOUR, across people and workspaces, and a
-// refused one asks nothing: exactly sixty in a fresh minute, and three hundred in an hour.
+// refused one asks nothing: exactly sixty in a fresh minute, and a hundred in an hour.
 func TestAWorkspacesTerminalPreflightIsBoundedForTheDeployment(t *testing.T) {
 	t.Parallel()
 
@@ -213,20 +214,22 @@ func TestAWorkspacesTerminalPreflightIsBoundedForTheDeployment(t *testing.T) {
 			len(terminals.asked()), decided)
 	}
 
-	// AN HOUR'S THREE HUNDRED: four more minutes of sixty, then the next minute refused.
-	for range 4 {
-		mu.Lock()
-		clock = clock.Add(time.Minute)
-		mu.Unlock()
-		if got := ok(minute(10)); got != 60 {
-			t.Fatalf("a minute within the hour: %d answered yes", got)
-		}
+	// AN HOUR'S HUNDRED: forty more the next minute, then the next minute refused, and said for the hour.
+	mu.Lock()
+	clock = clock.Add(time.Minute)
+	mu.Unlock()
+	codes := minute(7)
+	if got := ok(codes); got != 40 {
+		t.Fatalf("the second minute: %d answered yes; want the hour's last 40", got)
 	}
 	mu.Lock()
 	clock = clock.Add(time.Minute)
 	mu.Unlock()
-	if got := ok(minute(1)); got != 0 {
-		t.Errorf("past three hundred in an hour: %d answered yes; want none", got)
+	g := personGrant(t, webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "p", SubjectID: "4242",
+		SessionID: "s"}, "acme/api")
+	if code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget); code != http.StatusTooManyRequests ||
+		!strings.Contains(messageOf(t, body), "this hour") {
+		t.Errorf("past a hundred in an hour: %d %s; want 429 said for the hour", code, body)
 	}
 }
 
@@ -302,5 +305,21 @@ func TestAWorkspacesTerminalPreflightReadsTheGrantsDeadline(t *testing.T) {
 	t.Cleanup(g.End)
 	if code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget); code != http.StatusUnauthorized {
 		t.Errorf("a grant past its deadline: %d %s; want 401", code, body)
+	}
+}
+
+// A GRANT ALREADY PAST ITS DEADLINE is answered 401 before anything else: no query refusal, no bound
+// counted, nothing decided.
+func TestAWorkspacesTerminalPreflightAnswersAnEndedGrantFirst(t *testing.T) {
+	t.Parallel()
+
+	terminals := &fakeWorkspaceTerminals{}
+	a := workspaceTerminalsAPI(t, terminals)
+	g := webauth.NewGrant(t.Context(), session7, webauth.NewScope(nil, []string{"acme/api"}), now.Add(-time.Second))
+	t.Cleanup(g.End)
+	if code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget+"?x=1"); code !=
+		http.StatusUnauthorized || len(terminals.asked()) != 0 {
+		t.Errorf("an ended grant with a query: %d %s, asked %v; want 401 and nothing asked", code, body,
+			terminals.asked())
 	}
 }

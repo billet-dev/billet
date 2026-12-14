@@ -191,3 +191,19 @@ func TestATerminalsPreflightAsksAgainWhatTheProofChanged(t *testing.T) {
 		t.Errorf("a workspace that moved during the proof: %+v; want moved", refused)
 	}
 }
+
+// A NO-WIRE REFUSAL IS SAID ONLY TO A PERSON WHO STILL SEES THE WORKSPACE, read again after it.
+func TestANoWirePreflightAsksAgainWhoSeesTheWorkspace(t *testing.T) {
+	t.Parallel()
+
+	reads := 0
+	gone := aRunningPreviewWorkspace()
+	gone.OwnerID = 3003
+	a, _ := anAttach(attachProver{}, &attachStreams{})
+	a.plane, a.bindings = nil, nil
+	a.ops = api.NewWorkspaceOps(movingWorkspaces{attachWorkspaces: attachWorkspaces{ws: aRunningPreviewWorkspace()},
+		reads: &reads, moved: gone})
+	if refused := a.Check(t.Context(), theOwner(t), previewWS); refused == nil || refused.Status != http.StatusNotFound {
+		t.Errorf("no node wire, and the person no longer sees it: %+v; want 404", refused)
+	}
+}

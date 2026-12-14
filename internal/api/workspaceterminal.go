@@ -27,13 +27,14 @@ type WorkspaceTerminal struct {
 }
 
 // The preflight's bounds: each yes proves the workspace's owner through GitHub, about three reads, on the
-// workspaces App's allowance (5,000 an hour) that every standing terminal's recheck shares, so a person
-// asks it at most a few times a minute, the deployment at most a minute's worth of terminals opened by
-// hand, and at most 300 an hour, under a fifth of the allowance, leaving the rest to the rechecks.
+// workspaces App's allowance (5,000 an hour) that every standing terminal's recheck shares (128 open
+// terminals' five-minute rechecks alone come to about 4,600), so a person asks it at most a few times a
+// minute, the deployment at most a minute's worth of terminals opened by hand, and at most 100 an hour,
+// about 300 reads, leaving the rest to the rechecks.
 const (
 	workspaceTerminalsPerPerson = 6
 	workspaceTerminalsAll       = 60
-	workspaceTerminalsHour      = 300
+	workspaceTerminalsHour      = 100
 	// workspaceTerminalsAllKey is the deployment's own count in the bound's window.
 	workspaceTerminalsAllKey = "\x00all"
 )
@@ -45,6 +46,8 @@ var (
 		"you asked about terminals too often; try again in a minute"}
 	refuseWorkspaceTerminalsBusy = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
 		"the control plane was asked about terminals too often; try again in a minute"}
+	refuseWorkspaceTerminalsHour = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"the control plane was asked about terminals as often as it may this hour; try again within the hour"}
 )
 
 // WithWorkspaceTerminals decides workspaces' terminals with t.
@@ -59,6 +62,13 @@ func WithWorkspaceTerminals(t WorkspaceTerminals) Option {
 
 // workspaceTerminal serves GET /api/v1/workspaces/{id}/terminal.
 func (a *API) workspaceTerminal(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
+	// AN AUTHORISATION ALREADY ENDED is why, before anything else is said or counted.
+	if !g.HoldsAt(a.now()) {
+		WriteError(w, http.StatusUnauthorized, CodeUnauthenticated, "the authorisation ended; sign in again")
+
+		return
+	}
+
 	if len(r.URL.Query()) != 0 {
 		WriteError(w, http.StatusBadRequest, CodeBadRequest, "a workspace's terminal takes no parameter")
 
@@ -76,8 +86,13 @@ func (a *API) workspaceTerminal(w http.ResponseWriter, r *http.Request, g *webau
 
 		return
 	}
-	if !a.wsTerminalsAll.take(workspaceTerminalsAllKey) || !a.wsTerminalsHour.take(workspaceTerminalsAllKey) {
+	if !a.wsTerminalsAll.take(workspaceTerminalsAllKey) {
 		a.writeRefusal(w, refuseWorkspaceTerminalsBusy)
+
+		return
+	}
+	if !a.wsTerminalsHour.take(workspaceTerminalsAllKey) {
+		a.writeRefusal(w, refuseWorkspaceTerminalsHour)
 
 		return
 	}

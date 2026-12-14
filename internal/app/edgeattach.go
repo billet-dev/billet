@@ -168,7 +168,7 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
 	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
 	// workspace, as the API says every other refusal.
 	if e.plane == nil {
-		return api.Access{}, workspace.Compute{}, refuseAttachNoWire
+		return access, workspace.Compute{}, refuseAttachNoWire
 	}
 
 	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
