@@ -1649,6 +1649,8 @@ export interface components {
              * @description Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says the search may have missed lines: the window held more of the deployment's jobs than one read takes (as the statistics say it, the deployment's), or the search matched as many of their rows as one search reads, or ran out of its time, or the index holds no day as early as the window's start.
              */
             matches: number;
+            /** @description MatchesInexact says Matches may be no exact count of what the caller may see (#519): it may count lines of a job found, once its lines were read, to be one the caller may no longer see, whose lines are left out, or of a job admitted by its recorded name alone, which may since have been proved another repository's. */
+            matches_inexact: boolean;
             notice: string;
             partial: boolean;
             since: string;
@@ -1811,6 +1813,8 @@ export interface components {
         "api.ScopeResponse": {
             owners: string[] | null;
             repositories: string[] | null;
+            /** @description Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names whose lookup has not been answered within the time an answer is believed. Lists and figures may leave out jobs of them until GitHub answers (another binding, an owner granted whole, may still admit some), and a job of them no other binding admits answers that it could not be told. Never null; empty for a sign-in with GitHub, whose every name comes with its id. */
+            unresolved: string[];
         };
         /** @description SecretDeclaration is one declaration as the API answers it: what a workspace receives and the state of its value, never the value. */
         "api.SecretDeclaration": {

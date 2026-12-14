@@ -1,4 +1,4 @@
--- migration 155: job_guest_memory (PostgreSQL)
+-- migration 157: job_guest_memory (PostgreSQL)
 --
 -- The SQLite migration's twin; its prose says what the table is for.
 --

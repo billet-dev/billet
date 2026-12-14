@@ -150,21 +150,44 @@ function Foot({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
 export function Shell({
   path,
   fleet = false,
+  unresolved = [],
   onPalette,
   children,
 }: {
   path: string;
   fleet?: boolean;
+  unresolved?: string[];
   onPalette?: () => void;
   children: ReactNode;
 }) {
   const { width } = useWindowDimensions();
 
   return (
-    <Frame path={path} wide={width >= wideFrom} fleet={fleet} onPalette={onPalette}>
+    <Frame path={path} wide={width >= wideFrom} fleet={fleet} unresolved={unresolved} onPalette={onPalette}>
       {children}
     </Frame>
   );
+}
+
+// unresolvedShown is how many names the banner lists before counting the rest, and unresolvedLength how
+// long each may be before it is cut, so a grant of many names, or of long ones, never pushes the screen
+// out of reach.
+const unresolvedShown = 3;
+const unresolvedLength = 40;
+
+function cut(name: string): string {
+  return name.length > unresolvedLength ? `${name.slice(0, unresolvedLength - 1)}…` : name;
+}
+
+// unresolvedWords says which of the names a person may see GitHub has not resolved to its ids, and
+// that lists and figures may leave out jobs of them until it does (#1996).
+export function unresolvedWords(names: string[]): string {
+  const shown = names.slice(0, unresolvedShown).map(cut);
+  const more = names.length - shown.length;
+  const parts = more > 0 ? [...shown, `${more} more`] : shown;
+  const listed = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
+  return `GitHub has not resolved ${listed}, so job lists and figures may be incomplete until it does.`;
 }
 
 // PaletteButton opens the command palette, which Ctrl+K or ⌘K also opens.
@@ -185,12 +208,14 @@ export function Frame({
   path,
   wide,
   fleet = false,
+  unresolved = [],
   onPalette,
   children,
 }: {
   path: string;
   wide: boolean;
   fleet?: boolean;
+  unresolved?: string[];
   onPalette?: () => void;
   children: ReactNode;
 }) {
@@ -237,6 +262,14 @@ export function Frame({
         </View>
       ) : null}
       <View key="main" style={styles.main}>
+        {/* A LIVE REGION MOUNTED FROM THE FIRST RENDER, so a screen reader hears the words it is given. */}
+        <View testID="unresolved" role="status" style={unresolved.length > 0 ? styles.unresolved : undefined}>
+          {unresolved.length > 0 ? (
+            <Text numberOfLines={3} style={styles.unresolvedText}>
+              {unresolvedWords(unresolved)}
+            </Text>
+          ) : null}
+        </View>
         {children}
       </View>
     </View>
@@ -244,6 +277,14 @@ export function Frame({
 }
 
 const styles = StyleSheet.create({
+  unresolved: {
+    backgroundColor: colors.warnSoft,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.warn,
+    paddingVertical: space.s,
+    paddingHorizontal: space.l,
+  },
+  unresolvedText: { color: colors.text, fontSize: type.body },
   palette: {
     flexDirection: "row",
     justifyContent: "space-between",

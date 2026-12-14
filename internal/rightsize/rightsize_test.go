@@ -1,10 +1,12 @@
 package rightsize
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/usage"
 )
 
@@ -83,5 +85,42 @@ func TestAGapInsideARunCountsAgainstIt(t *testing.T) {
 
 	if _, measured := runCores(tl, at.Add(time.Second), at.Add(201*time.Second)); measured {
 		t.Error("a run whose whole intervals the host saw 175 s of 200 was measured")
+	}
+}
+
+// noDetails is a window with no run's detail.
+type noDetails struct{}
+
+func (noDetails) JobDetails(context.Context, time.Time, time.Time, func(*alloc.JobDetail) error) error {
+	return nil
+}
+
+// TWO HOLDERS OF ONE NAME ARE TWO JOBS (#519): runs recorded under one repository name, workflow, job and
+// tier but proved to two repositories by GitHub's ids are recommended apart, each holder's own runs alone.
+func TestTwoHoldersOfOneNameAreTwoJobs(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	run := func(lease string, ids alloc.RepositoryIDs) alloc.JobFact {
+		return alloc.JobFact{LeaseID: lease, Repo: "acme/api", Tier: "small", JobName: "test",
+			WorkflowRef: "acme/api/.github/workflows/ci.yml@refs/heads/main", Result: "succeeded",
+			StartedAt: at, ResultAt: at.Add(time.Minute),
+			Admission: alloc.JobRepository{Name: "acme/api", IDs: ids}}
+	}
+	old, later := alloc.RepositoryIDs{RepositoryID: 501, OwnerID: 10}, alloc.RepositoryIDs{RepositoryID: 777, OwnerID: 10}
+	facts := []alloc.JobFact{run("l1", old), run("l2", old), run("l3", old), run("l4", later)}
+
+	report, err := Build(t.Context(), noDetails{}, []config.Tier{{Label: "small"}}, facts, false, at.Add(-time.Hour),
+		at.Add(time.Hour), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := map[alloc.RepositoryIDs]int{}
+	for _, j := range report.Jobs {
+		runs[j.Admission.IDs] += j.Samples + j.NoReport + j.NoSeries + j.Uncovered
+	}
+	if len(report.Jobs) != 2 || runs[old] != 3 || runs[later] != 1 {
+		t.Errorf("two holders of acme/api = %d jobs, runs by holder %v; want two jobs, 3 runs and 1", len(report.Jobs),
+			runs)
 	}
 }

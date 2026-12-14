@@ -20,7 +20,10 @@ type JobFact struct {
 	Node    string
 	// Repo is owner/name. WorkflowRef is GitHub's owner/name/path@ref, and JobName
 	// the name GitHub shows, with its matrix values.
-	Repo        string
+	Repo string
+	// Admission is what a reader is admitted to the job by: its repository's ids
+	// proved for its run, and Repo (#519).
+	Admission   JobRepository
 	WorkflowRef string
 	JobName     string
 	// RunID is the run that started on the runner, and RunAttempt which attempt
@@ -149,7 +152,8 @@ func (a *Allocator) jobFacts(ctx context.Context, from, until time.Time, limit i
 
 func jobFactOf(r *ledgerdb.ListJobFactsRow) JobFact {
 	fact := JobFact{
-		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo, WorkflowRef: r.WorkflowRef,
+		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo,
+		Admission: repositoryAdmission(r.Repo, r.ProvedRepositoryID, r.ProvedOwnerID), WorkflowRef: r.WorkflowRef,
 		JobName: r.JobName, RunID: r.RunID, RunAttempt: r.RunAttempt, Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, StartedAt: parseStamp(r.StartedAt),
 		ResultAt: parseStamp(r.ResultAt), GitHubQueuedAt: parseStamp(r.GithubQueuedAt),

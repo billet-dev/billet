@@ -37,10 +37,16 @@ func (c JobCursor) Zero() bool { return c.QueuedAt == "" }
 // JobSummary is one job as a list shows it. Every empty string and zero is "not
 // recorded"; QueuedAt and the other times are the ledger's stamps, verbatim.
 type JobSummary struct {
-	LeaseID     string
-	Tier        string
-	Node        string
-	Repo        string
+	LeaseID string
+	Tier    string
+	// GitHubTarget is the GitHub path of the owner whose runner the lease held, recorded as the
+	// lease closed (migration 72); empty while it runs, and where no list reads it.
+	GitHubTarget string
+	Node         string
+	Repo         string
+	// Admission is what a reader is admitted to the job by: its repository's ids
+	// proved for its run, and Repo (#519).
+	Admission   JobRepository
 	WorkflowRef string
 	JobName     string
 	// GitHubRunID is the run of the job that started, zero while none is known;
@@ -143,10 +149,10 @@ func (a *Allocator) ListJobs(ctx context.Context, f JobFilter, after JobCursor, 
 }
 
 // ListRunJobs reads at most limit of the jobs that started in one of GitHub's
-// workflow runs in one repository, an ASCII owner/name compared without case,
-// every attempt's, oldest assignment first (ListRunJobSummaries). The caller
-// bounds and judges what it may show.
-func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, repo string, limit int) ([]JobSummary, error) {
+// workflow runs, which GitHub numbers once across every repository, every
+// attempt's, oldest assignment first (ListRunJobSummaries). The caller admits
+// each by its repository's proved ids and judges what it may show.
+func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, limit int) ([]JobSummary, error) {
 	if runID <= 0 {
 		return nil, fmt.Errorf("alloc: run %d is not one GitHub numbers", runID)
 	}
@@ -158,7 +164,7 @@ func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, repo string, l
 
 	err := a.db.View(ctx, func(q querier) error {
 		rows, err := state.ReadQueries(q).ListRunJobSummaries(ctx, ledgerdb.ListRunJobSummariesParams{
-			RunID: runID, Repo: strings.ToLower(repo), MaxRows: int64(limit),
+			RunID: runID, MaxRows: int64(limit),
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: list the jobs of run %d: %w", runID, err)
@@ -178,7 +184,8 @@ func (a *Allocator) ListRunJobs(ctx context.Context, runID int64, repo string, l
 
 func jobSummaryOf(r *ledgerdb.ListJobSummariesRow) JobSummary {
 	s := JobSummary{
-		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo, WorkflowRef: r.WorkflowRef,
+		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo,
+		Admission: repositoryAdmission(r.Repo, r.ProvedRepositoryID, r.ProvedOwnerID), WorkflowRef: r.WorkflowRef,
 		JobName: r.JobName, GitHubRunID: r.GithubRunID, RunAttempt: r.RunAttempt, HeadSHA: r.HeadSha,
 		HeadBranch: r.HeadBranch, Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt, AssignedAt: r.AssignedAt,

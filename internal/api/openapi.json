@@ -2219,6 +2219,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "matches_inexact": {
+            "description": "MatchesInexact says Matches may be no exact count of what the caller may see (#519): it may count lines of a job found, once its lines were read, to be one the caller may no longer see, whose lines are left out, or of a job admitted by its recorded name alone, which may since have been proved another repository's.",
+            "type": "boolean"
+          },
           "notice": {
             "type": "string"
           },
@@ -2241,6 +2245,7 @@
           "histogram",
           "lines",
           "matches",
+          "matches_inexact",
           "notice",
           "partial",
           "since",
@@ -2845,11 +2850,19 @@
               "array",
               "null"
             ]
+          },
+          "unresolved": {
+            "description": "Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names whose lookup has not been answered within the time an answer is believed. Lists and figures may leave out jobs of them until GitHub answers (another binding, an owner granted whole, may still admit some), and a job of them no other binding admits answers that it could not be told. Never null; empty for a sign-in with GitHub, whose every name comes with its id.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
           "owners",
-          "repositories"
+          "repositories",
+          "unresolved"
         ],
         "type": "object"
       },

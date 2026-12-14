@@ -53,6 +53,9 @@ type Admission struct {
 	// Node and Tier are for the audit line.
 	Node string
 	Tier string
+	// Key is the key the client proved it holds, base64 of its wire form, set only once it has
+	// (Authorize), so what is decided of the account can be bound to that key.
+	Key string
 }
 
 // Authority answers who may attach to a lease, in two steps. Admit says whose keys may,
@@ -455,12 +458,13 @@ func (s *Server) verified(ctx context.Context, conn ssh.ConnMetadata, key ssh.Pu
 	return permissions, nil
 }
 
-// admissionOf is the identity a handshake's permissions carry, without its keys.
+// admissionOf is the identity a handshake's permissions carry, with the key it proved and without the
+// list it was found in.
 func admissionOf(p *ssh.Permissions) Admission {
 	id, _ := strconv.ParseInt(p.Extensions[extUserID], 10, 64) //nolint:errcheck // approve wrote it from an int64
 
 	return Admission{Login: p.Extensions[extLogin], UserID: id, Node: p.Extensions[extNode],
-		Tier: p.Extensions[extTier]}
+		Tier: p.Extensions[extTier], Key: p.Extensions[extKey]}
 }
 
 // refused keeps why a connection was refused, the last reason winning, for the one line
@@ -1387,6 +1391,8 @@ func (s *Server) stillAdmitted(ctx context.Context, id identity) string {
 		return "the key this terminal was opened with is no longer listed on the user's GitHub account"
 	}
 
+	// AUTHORIZED FOR THE KEY THE TERMINAL WAS OPENED WITH, which its handshake proved.
+	admission.Key = id.key
 	if err := s.cfg.Authority.Authorize(ctx, id.lease, admission); err != nil {
 		return err.Error()
 	}

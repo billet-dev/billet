@@ -183,6 +183,43 @@ func installationBudgets(targets map[string]Target) map[string][]RESTHeadroom {
 	return budgets
 }
 
+// InstallationBudget is the budget target's client counts against as every one of targets counting
+// against the same installation last saw it (#519): the statement holding the reserve where any does,
+// else target's own, so a reader asking it before a request spends nothing a sibling target saw spent.
+func InstallationBudget(targets []Target, target Target) RESTHeadroom {
+	b := installationBudget{}
+	if h, ok := target.Provisioner.(RESTHeadroom); ok {
+		b.own = h
+	}
+	for i := range targets {
+		if installationOf(targets[i]) != installationOf(target) {
+			continue
+		}
+		if h, ok := targets[i].Provisioner.(RESTHeadroom); ok {
+			b.siblings = append(b.siblings, h)
+		}
+	}
+
+	return b
+}
+
+// installationBudget is InstallationBudget's answer.
+type installationBudget struct {
+	own      RESTHeadroom
+	siblings []RESTHeadroom
+}
+
+func (b installationBudget) RESTHeadroom() (int64, int64, time.Time, bool) {
+	if remaining, limit, reset, held := inReserve(b.siblings, time.Now()); held {
+		return remaining, limit, reset, true
+	}
+	if b.own == nil {
+		return 0, 0, time.Time{}, false
+	}
+
+	return b.own.RESTHeadroom()
+}
+
 // inReserve says whether an installation's budget is down to its reserve for
 // the rest of the hour, as any of its targets' clients last saw it: each keeps
 // the statement its own requests drew, and within an hour the lowest of them is

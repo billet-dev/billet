@@ -63,6 +63,7 @@ func TestAWindowsJobsAreCountedByWhatTheirStateIsWordedFrom(t *testing.T) {
 		{Repo: "acme/web", Tier: "small", Result: "", Jobs: 2},
 		{Repo: "acme/web", Tier: "small", Result: "", Started: true, Jobs: 1},
 	}
+	unprovedCounts(want)
 	if !slices.Equal(counts, want) {
 		t.Errorf("counts =\n%+v\nwant\n%+v", counts, want)
 	}
@@ -91,9 +92,18 @@ func TestAWindowsJobsAreCountedByWhatTheirStateIsWordedFrom(t *testing.T) {
 		{Repo: "acme/web", Tier: "small", Result: "", Jobs: 2},
 		{Repo: "acme/web", Tier: "small", Result: "", Started: true, Jobs: 1},
 	}
+	unprovedCounts(wantCut)
 	if err != nil || !partial || !slices.Equal(cut, wantCut) {
 		t.Errorf("a window over the bound: partial %v, %v, counts\n%+v\nwant the newest seven\n%+v", partial, err,
 			cut, wantCut)
+	}
+}
+
+// unprovedCounts gives each count the admission of jobs whose repository's ids were never proved:
+// its name alone.
+func unprovedCounts(counts []JobStateCount) {
+	for i := range counts {
+		counts[i].Admission = JobRepository{Name: counts[i].Repo}
 	}
 }
 

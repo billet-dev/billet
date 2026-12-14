@@ -1,4 +1,4 @@
--- migration 155: job_guest_memory
+-- migration 157: job_guest_memory
 --
 -- A JOB'S GUEST MEMORY PEAK, KEPT SMALL BESIDE ITS REPORT (#1043), so `billet jobs rightsize`
 -- reads a row a run rather than decode the head of each run's guest report, which a cold

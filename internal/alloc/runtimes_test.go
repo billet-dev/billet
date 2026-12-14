@@ -113,7 +113,7 @@ func TestAMatrixJobsBaseNameIsItsNameWithoutTheLastParentheses(t *testing.T) {
 // sample is one finished job, given directly rather than run through a ledger.
 func sample(tier, repo, name string, started time.Time, ran time.Duration) RuntimeSample {
 	return RuntimeSample{
-		Key:     JobKeyOf(tier, repo, repo+"/.github/workflows/ci.yml@refs/heads/main", name),
+		Key:     JobKeyOf(tier, JobRepository{Name: repo}, repo+"/.github/workflows/ci.yml@refs/heads/main", name),
 		Started: started, Finished: started.Add(ran),
 	}
 }
@@ -164,16 +164,16 @@ func TestAPredictionFallsBackFromTheJobToItsNameToItsTierToTheDefault(t *testing
 		median, p90 time.Duration
 		samples     int
 	}{
-		{"the job itself, with three of its own, from any branch", JobKeyOf("small", "acme/api",
+		{"the job itself, with three of its own, from any branch", JobKeyOf("small", JobRepository{Name: "acme/api"},
 			"acme/api/.github/workflows/ci.yml@refs/heads/feature", "build (ubuntu, 1.22)"),
 			RuntimeByJob, 5 * time.Minute, 6 * time.Minute, 3},
-		{"the job's name as GitHub padded it", JobKeyOf("small", "acme/api",
+		{"the job's name as GitHub padded it", JobKeyOf("small", JobRepository{Name: "acme/api"},
 			"acme/api/.github/workflows/ci.yml@refs/heads/main", "build (ubuntu, 1.22) "),
 			RuntimeByJob, 5 * time.Minute, 6 * time.Minute, 3},
-		{"a matrix cell with two of its own falls to its base name", JobKeyOf("small", "acme/api",
+		{"a matrix cell with two of its own falls to its base name", JobKeyOf("small", JobRepository{Name: "acme/api"},
 			"acme/api/.github/workflows/ci.yml@refs/heads/main", "build (macos, 1.22)"),
 			RuntimeByName, 6 * time.Minute, 30 * time.Minute, 5},
-		{"a job never seen falls to its tier", JobKeyOf("small", "acme/api",
+		{"a job never seen falls to its tier", JobKeyOf("small", JobRepository{Name: "acme/api"},
 			"acme/api/.github/workflows/ci.yml@refs/heads/main", "deploy"),
 			RuntimeByTier, 4 * time.Minute, 30 * time.Minute, 8},
 		{"a job with no repository on record is its tier's", JobKey{Tier: "partial", Workflow: wf,
@@ -224,7 +224,7 @@ func TestOnlyJobsFinishedInsideTheWindowAreLearned(t *testing.T) {
 
 	p := LearnRuntimes(samples, asOf)
 
-	if got := p.Estimate(JobKeyOf("small", "acme/api", "acme/api/.github/workflows/ci.yml",
+	if got := p.Estimate(JobKeyOf("small", JobRepository{Name: "acme/api"}, "acme/api/.github/workflows/ci.yml",
 		"build (x)")); got.Samples != 3 || got.Median != 3*time.Minute {
 		t.Errorf("the job learned %+v; want its three 3m runs inside the window and finished before it", got)
 	}
@@ -959,5 +959,59 @@ func TestALeaseArchivedBeforeItStartedHasEnded(t *testing.T) {
 	}
 	if !got.End.Equal(archived) || got.Started || got.Overdue {
 		t.Errorf("a lease archived before it started predicted %+v; want it ended at %s", got, archived)
+	}
+}
+
+// A PROVED JOB'S HISTORY IS LEARNED UNDER ITS REPOSITORY'S ID (#519): two repositories GitHub knows apart
+// that held one name are two histories, and neither is the history of a job not proved under that name.
+func TestAProvedJobsHistoryIsLearnedUnderItsRepositorysID(t *testing.T) {
+	t.Parallel()
+
+	const workflow = "acme/api/.github/workflows/ci.yml@refs/heads/main"
+	earlier := JobKeyOf("small", JobRepository{Name: "acme/api", IDs: RepositoryIDs{RepositoryID: 111, OwnerID: 10}},
+		workflow, "test")
+	later := JobKeyOf("small", JobRepository{Name: "acme/api", IDs: RepositoryIDs{RepositoryID: 222, OwnerID: 10}},
+		workflow, "test")
+	named := JobKeyOf("small", JobRepository{Name: "acme/api"}, workflow, "test")
+	if earlier == later || earlier == named || later == named {
+		t.Errorf("keys %+v, %+v and %+v; want three histories", earlier, later, named)
+	}
+	if renamed := JobKeyOf("small", JobRepository{Name: "acme/renamed",
+		IDs: RepositoryIDs{RepositoryID: 222, OwnerID: 10}}, "acme/renamed/.github/workflows/ci.yml@refs/heads/main",
+		"test"); renamed != later {
+		t.Errorf("one repository under its new name = %+v; want its history, %+v", renamed, later)
+	}
+}
+
+// ANOTHER REPOSITORY'S WORKFLOW KEEPS ITS WHOLE NAME (#519): a reusable workflow of acme/shared run by
+// acme/api is not acme/api's own.
+func TestAnotherRepositorysWorkflowKeepsItsWholeName(t *testing.T) {
+	t.Parallel()
+
+	api := JobRepository{Name: "acme/api", IDs: RepositoryIDs{RepositoryID: 222, OwnerID: 10}}
+	own := JobKeyOf("small", api, "acme/api/.github/workflows/ci.yml@refs/heads/main", "test")
+	shared := JobKeyOf("small", api, "acme/shared/.github/workflows/ci.yml@refs/heads/main", "test")
+	if own.Workflow != "./.github/workflows/ci.yml" || shared.Workflow != "acme/shared/.github/workflows/ci.yml" {
+		t.Errorf("workflows keyed %q and %q; want the job's own by its path and acme/shared's whole", own.Workflow,
+			shared.Workflow)
+	}
+}
+
+// A REPOSITORY TRANSFERRED IS ANOTHER JOB'S HISTORY (#519): the same repository id under another owner id
+// is another key, so what it ran under its old owner is no prediction its new owner's readers are shown.
+func TestARepositoryTransferredIsAnotherJobsHistory(t *testing.T) {
+	t.Parallel()
+
+	before := JobKeyOf("small", JobRepository{Name: "old/api", IDs: RepositoryIDs{RepositoryID: 501, OwnerID: 10}},
+		"old/api/.github/workflows/ci.yml@refs/heads/main", "test")
+	after := JobKeyOf("small", JobRepository{Name: "new/api", IDs: RepositoryIDs{RepositoryID: 501, OwnerID: 11}},
+		"new/api/.github/workflows/ci.yml@refs/heads/main", "test")
+	renamed := JobKeyOf("small", JobRepository{Name: "old/core", IDs: RepositoryIDs{RepositoryID: 501, OwnerID: 10}},
+		"old/core/.github/workflows/ci.yml@refs/heads/main", "test")
+	if before == after {
+		t.Errorf("one repository under two owners is one key %+v", before)
+	}
+	if before != renamed {
+		t.Errorf("a repository renamed under its owner = %+v and %+v; want one key", before, renamed)
 	}
 }

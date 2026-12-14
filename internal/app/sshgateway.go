@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -71,6 +73,8 @@ type gatewayLedger interface {
 // attachRecords is what the gateway reads of GitHub through a tier's target's App client.
 type attachRecords interface {
 	billetgithub.AttachRecords
+	billetgithub.PermissionsByID
+	billetgithub.NameIdentities
 	server.RESTHeadroom
 }
 
@@ -127,6 +131,9 @@ type attemptAnswer struct {
 	owner, repository string
 	actor             billetgithub.Actor
 	records           attachRecords
+	// proved is GitHub's ids for the repository the job ran in, proved for its run (#519), zero
+	// where they never were.
+	proved alloc.RepositoryIDs
 }
 
 func newGatewayAuthority(stop <-chan struct{}, cfg *config.Config, jobs gatewayLedger, targets []server.Target,
@@ -307,7 +314,8 @@ func (g *gatewayAuthority) Admit(ctx context.Context, leaseID string) (sshattach
 
 	login := attempt.actor.Login
 
-	keys, err := keptRead(ctx, g, g.keysOf, "keys/"+login, maxAdmissions, keepFor(admissionFor, couldNotTellFor),
+	keys, err := keptRead(ctx, g, g.keysOf, "keys/"+login+"/"+strconv.FormatInt(attempt.actor.ID, 10), maxAdmissions,
+		keepFor(admissionFor, couldNotTellFor),
 		func(ctx context.Context) ([]string, error) {
 			keys, err := g.keys.Keys(ctx, login)
 
@@ -342,6 +350,37 @@ func (g *gatewayAuthority) Authorize(ctx context.Context, leaseID string, admiss
 		return refused("%s is not who triggered this job's run attempt", admission.Login)
 	}
 
+	// THE LOGIN WHOSE KEY WAS PROVED STILL THE TRIGGERING ACCOUNT'S (#519): keys are listed by login,
+	// which GitHub gives another account once it is renamed, and a key of whoever holds the login now
+	// admits nobody. Asked only once a key is proved, within the installation's reserve.
+	// KEPT FOR THE KEY IT VOUCHED FOR, the one the client proved: another key, such as one of whoever
+	// holds the login since, is asked about again.
+	if admission.Key == "" {
+		return refused("no key was proved for %s", admission.Login)
+	}
+	listed := sha256.Sum256([]byte(admission.Key))
+	_, err = keptRead(ctx, g, g.permits, "login/"+leaseID+"/"+admission.Login+"/"+
+		strconv.FormatInt(attempt.actor.ID, 10)+"/"+hex.EncodeToString(listed[:]), maxAdmissions,
+		keepFor(admissionFor, couldNotTellFor),
+		func(ctx context.Context) (struct{}, error) {
+			if server.InReserve(attempt.records, g.now()) {
+				return struct{}{}, errReserve
+			}
+			id, err := attempt.records.OwnerIdentity(ctx, admission.Login)
+			switch {
+			case err != nil:
+				return struct{}{}, fmt.Errorf("read which account %s names: %w", admission.Login, err)
+			case id != attempt.actor.ID:
+				return struct{}{}, refused("the login %s now names another account than the one that triggered "+
+					"this job", admission.Login)
+			}
+
+			return struct{}{}, nil
+		})
+	if err != nil {
+		return err
+	}
+
 	return g.permit(ctx, leaseID, attempt)
 }
 
@@ -366,17 +405,27 @@ func (g *gatewayAuthority) Triggered(ctx context.Context, leaseID string, id int
 func (g *gatewayAuthority) permit(ctx context.Context, leaseID string, attempt attemptAnswer) error {
 	owner, repository, login, records := attempt.owner, attempt.repository, attempt.actor.Login, attempt.records
 
+	// THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): its name is given to another
+	// repository once its holder is renamed or deleted, so the permission is read of the
+	// repository's id the job was proved in, and of the triggering account by its id; a job never
+	// proved is could-not-tell.
+	if attempt.proved == (alloc.RepositoryIDs{}) {
+		return errors.New("the job's repository is not yet proved by GitHub's ids")
+	}
+
 	// WRITE ACCESS NOW, whatever started the run: pull_request_target, issue_comment and
 	// workflow_run run the base repository's code for whoever triggered them, and an
 	// outside contributor typing into a trusted tier's VM is what attach refuses.
-	_, err := keptRead(ctx, g, g.permits, "permit/"+leaseID+"/"+login, maxAdmissions,
+	_, err := keptRead(ctx, g, g.permits,
+		"permit/"+leaseID+"/"+login+"/"+strconv.FormatInt(attempt.proved.RepositoryID, 10), maxAdmissions,
 		keepFor(admissionFor, couldNotTellFor),
 		func(ctx context.Context) (struct{}, error) {
 			if server.InReserve(records, g.now()) {
 				return struct{}{}, errReserve
 			}
 
-			permission, err := records.RepositoryPermission(ctx, owner, repository, login)
+			permission, err := records.RepositoryPermissionByID(ctx, attempt.proved.RepositoryID, login,
+				attempt.actor.ID)
 			if err != nil {
 				return struct{}{}, fmt.Errorf("read %s's permission on %s/%s: %w", login, owner, repository, err)
 			}
@@ -440,6 +489,7 @@ func (g *gatewayAuthority) attempt(ctx context.Context, leaseID string) (*alloc.
 
 	// THE CLIENT IS THIS CALL'S, not the kept answer's: a target's client can be rebuilt.
 	answer.records = records
+	answer.proved = job.Repository().IDs
 
 	return lease, answer, nil
 }
@@ -456,7 +506,24 @@ func (g *gatewayAuthority) records(tier *config.Tier) (attachRecords, error) {
 		return nil, fmt.Errorf("target %s cannot read GitHub's record of a run", target.Name)
 	}
 
-	return records, nil
+	// ITS BUDGET IS ITS INSTALLATION'S, as every target counting against it last saw it (#519).
+	all := make([]server.Target, 0, len(g.targets))
+	for name := range g.targets {
+		all = append(all, g.targets[name])
+	}
+
+	return installationRecords{attachRecords: records,
+		budget: server.InstallationBudget(all, g.targets[target.Name])}, nil
+}
+
+// installationRecords is a target's client whose budget is its installation's.
+type installationRecords struct {
+	attachRecords
+	budget server.RESTHeadroom
+}
+
+func (r installationRecords) RESTHeadroom() (int64, int64, time.Time, bool) {
+	return r.budget.RESTHeadroom()
 }
 
 // readAttempt reads the run attempt the job on this lease's runner ran in and refuses what
@@ -469,6 +536,11 @@ func readAttempt(ctx context.Context, records attachRecords, job alloc.JobRecord
 		return attemptAnswer{}, err
 	}
 
+	// THE RESERVE ASKED AGAIN BEFORE THE SECOND READ: the job's record may have spent the installation
+	// down to it.
+	if server.InReserve(records, time.Now()) {
+		return attemptAnswer{}, errReserve
+	}
 	record, err := records.RunAttempt(ctx, owner, repository, runID, attempt)
 	if err != nil {
 		return attemptAnswer{}, fmt.Errorf("read the run attempt: %w", err)

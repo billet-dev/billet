@@ -36,6 +36,34 @@ github:
     private_key_path: /etc/billet/comments-app-private-key.pem
 ```
 
+## What a comment says
+
+One comment a pull request, edited in place as its jobs progress, at most once a minute ([ADR-061](../reference/decisions/adr-061-pull-request-comments.md)). For each workflow's newest run attempt it shows:
+- each job's name, its tier and its state;
+- how long it waited and ran, by the rules the API counts by;
+- whether billet disrupted it, and whether it is a later attempt;
+- a link to the job's page in the app, where the edge is served over https.
+
+A line of totals counts the pull request's own jobs and nothing else.
+
+It never shows anything a job wrote, a host, or a figure over more than the pull request's own jobs. Every name GitHub gave (a workflow's, a job's) is shown as code, so a name cannot mention anyone, reference an issue or a commit, or make a link.
+
+**Whose jobs.** A job is shown only where all three hold:
+- its repository is proved by GitHub's ids from the record of the run it started in;
+- those ids are the pull request's repository's;
+- that run's record lists the pull request.
+
+The repository-id sweep reads that record already, through the runner App, and records the run's pull requests with its proof; the comments App never reads a run. A run proved before this was installed was never read for its pull requests, so a pull request is commented on from its next push. A fork's pull request is listed by no run of its base repository, so it gets no comment.
+
+**Never twice.** Every write first looks among the pull request's comments for the one the comments App wrote that opens with billet's marker, and edits that one; a comment is created only where there is none, and only once the create is recorded, so a controller that hands over mid-write leaves one comment, not two.
+
+**When nothing is written.**
+- A body that has not changed is not sent, and a comment is written at most once a minute. Pull requests are looked at in turn, up to a hundred a minute, so on a busy deployment a comment may follow its jobs by a few minutes.
+- A pull request the App's installation does not reach, or whose conversation is locked, is left for an hour.
+- A body GitHub refused is not sent again.
+- A pull request whose jobs ran for two targets, or whose job's lease recorded another target than its tier maps to now, is commented on by neither.
+- A pull request holding two comments that look like billet's is left alone.
+
 ## What `billet check` says
 
 `billet check` proves each target's comments App the way it proves a workspaces App:
@@ -49,4 +77,4 @@ A mismatch fails the check. GitHub not answering is reported as UNVERIFIED and d
 ## What is not here yet
 
 - The key is kept only in a file under the file identity backend: `comments_app` is refused under `server.identity.backend: aws-ssm` and under `server.token_broker`, and `billet local backup` does not archive it (it says so) ([#991](https://github.com/billet-dev/billet/issues/991)).
-- The comments themselves come with the loop that writes them: the switch is read by nothing yet.
+- What a comment rests on was measured against GitHub on 2026-12-13 and 2026-12-14 ([Pull request comments](../reference/records/pull-request-comments.md)). Not measured: that a fork's pull request is listed by no run of its base repository, which needs a second account; a pull request no run lists gets no comment.

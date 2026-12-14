@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
@@ -31,8 +33,10 @@ const (
 // rightsize` decides it (internal/rightsize). A figure with nothing behind it is null, never zero.
 type RightsizeJob struct {
 	Repository string `json:"repository"`
-	Workflow   string `json:"workflow"`
-	Job        string `json:"job"`
+	// Admission is what a reader is admitted to the job by (#519), never encoded.
+	Admission alloc.JobRepository `json:"-"`
+	Workflow  string              `json:"workflow"`
+	Job       string              `json:"job"`
 	// Tier is the current tier, the tier of the job's newest run, and VCPU and MemoryBytes the
 	// shape that run was charged, null where it was not recorded.
 	Tier        string `json:"tier"`
@@ -93,7 +97,7 @@ type RightsizeReport struct {
 // Since and Until in a report are not read: the API sets them.
 type Rightsizer interface {
 	Report(ctx context.Context, since, until time.Time) (RightsizeReport, error)
-	ScopedReport(ctx context.Context, since, until time.Time, owners, repos []string) (RightsizeReport, error)
+	ScopedReport(ctx context.Context, since, until time.Time, scope alloc.ReadScope) (RightsizeReport, error)
 }
 
 // ownReports keeps the callers' own reports for the shared span, by window and scope, so a
@@ -170,13 +174,16 @@ func (a *API) gatedRightsize(ctx context.Context, build func() (RightsizeReport,
 // the shared span, or made now under a computing place.
 func (a *API) ownRightsize(ctx context.Context, g *webauth.Grant, window string, read windowRead[RightsizeReport],
 ) (windowRead[RightsizeReport], error) {
-	scope := g.Scope()
-	key := window + "\x00" + strings.Join(scope.Owners(), ",") + "\x00" + strings.Join(scope.Repositories(), ",")
+	// KEYED BY WHAT IS READ (#519): the ids, and the names read for jobs not proved, so two grants
+	// naming one repository GitHub knows by two ids, or one shown jobs not proved and one not, are two.
+	scope := a.readScopeOf(g)
+	key := window + "\x00" + strings.Join(scope.Owners, ",") + "\x00" + strings.Join(scope.Repos, ",") +
+		"\x00" + fmt.Sprint(scope.OwnerIDs) + "\x00" + fmt.Sprint(scope.RepositoryIDs)
 	if r, ok := a.ownRightsizes.get(key, a.now()); ok {
 		return r, nil
 	}
 	rep, err := a.gatedRightsize(ctx, func() (RightsizeReport, error) {
-		return a.rightsize.ScopedReport(ctx, read.since, read.until, scope.Owners(), scope.Repositories())
+		return a.rightsize.ScopedReport(ctx, read.since, read.until, scope)
 	})
 	if err != nil {
 		return windowRead[RightsizeReport]{}, err
@@ -264,19 +271,19 @@ func (a *API) jobRightsize(w http.ResponseWriter, r *http.Request, g *webauth.Gr
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, rightsizeFor(g, q, read))
+	WriteJSON(w, http.StatusOK, a.rightsizeFor(g, q, read))
 }
 
 // rightsizeFor is the report's jobs the grant sees and the caller asked for, by repository and
 // current tier, under the read's window.
-func rightsizeFor(g *webauth.Grant, q statsQuery, read windowRead[RightsizeReport]) RightsizeReport {
-	scope := g.Scope()
+func (a *API) rightsizeFor(g *webauth.Grant, q statsQuery, read windowRead[RightsizeReport]) RightsizeReport {
+	admit := a.admitJobs(g)
 	out := RightsizeReport{Window: q.window, Since: read.since.Format(time.RFC3339),
 		Until: read.until.Format(time.RFC3339), Partial: read.partial, Thresholds: read.value.Thresholds,
 		Covers: read.value.Covers, Jobs: []RightsizeJob{}}
 	for i := range read.value.Jobs {
 		j := &read.value.Jobs[i]
-		if scope.Sees(j.Repository) && (q.repository == "" || strings.EqualFold(j.Repository, q.repository)) &&
+		if admit(j.Admission) && (q.repository == "" || strings.EqualFold(j.Repository, q.repository)) &&
 			(q.tier == "" || j.Tier == q.tier) {
 			out.Jobs = append(out.Jobs, *j)
 		}

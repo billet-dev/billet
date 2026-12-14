@@ -132,10 +132,15 @@ type LogSearch struct {
 	// it, the deployment's), or the search matched as many of their rows as one search
 	// reads, or ran out of its time, or the index holds no day as early as the window's
 	// start.
-	Matches int             `json:"matches"`
-	AtLeast bool            `json:"at_least"`
-	Partial bool            `json:"partial"`
-	Lines   []LogSearchLine `json:"lines"`
+	Matches int  `json:"matches"`
+	AtLeast bool `json:"at_least"`
+	// MatchesInexact says Matches may be no exact count of what the caller may see (#519): it may count
+	// lines of a job found, once its lines were read, to be one the caller may no longer see, whose lines
+	// are left out, or of a job admitted by its recorded name alone, which may since have been proved
+	// another repository's.
+	MatchesInexact bool            `json:"matches_inexact"`
+	Partial        bool            `json:"partial"`
+	Lines          []LogSearchLine `json:"lines"`
 	// Histogram is the matches counted, stretch by stretch of the window, by when each line reached
 	// the control plane: an hour of a day, six hours of a week. Where the search stopped counting
 	// (AtLeast) or is partial, any stretch may hold more than it says: the search reads the index in
@@ -286,7 +291,7 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
 	// figures nor whether they are partial say anything of another's jobs.
-	if read, err = ownRead(r.Context(), g, read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
+	if read, err = ownRead(r.Context(), a.readScopeOf(g), read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
 		if r.Context().Err() == nil {
 			a.writeRefusal(w, refuseLogSearchUnreadable)
 		}
@@ -370,7 +375,11 @@ func (a *API) logSearch(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 			ReceivedAt: h.ReceivedAt.UTC().Format(time.RFC3339Nano)})
 	}
 
-	out.Lines = a.searchText(r.Context(), g, out.Lines)
+	var dropped bool
+	out.Lines, dropped = a.searchText(r.Context(), g, out.Lines)
+	// A COUNT A JOB ADMITTED BY ITS NAME ALONE CONTRIBUTED TO is no exact one: it may have been proved,
+	// since it was read, to a repository the caller does not see.
+	out.MatchesInexact = dropped || (found.Matches > 0 && nameAdmitted(jobs))
 	if r.Context().Err() != nil {
 		return
 	}
@@ -389,7 +398,7 @@ func (a *API) searchedJobs(ctx context.Context, g *webauth.Grant, q logSearchQue
 	}
 	defer func() { <-a.stats.computing }()
 
-	seen := seenFacts(g, statsQuery{window: q.window, repository: q.repository, span: q.span}, read)
+	seen := a.seenFacts(g, statsQuery{window: q.window, repository: q.repository, span: q.span}, read)
 	jobs := make(map[string]*alloc.JobFact, len(seen))
 	for _, f := range seen {
 		jobs[f.LeaseID] = f
@@ -398,11 +407,22 @@ func (a *API) searchedJobs(ctx context.Context, g *webauth.Grant, q logSearchQue
 	return jobs, true
 }
 
+// nameAdmitted says whether any of the jobs searched was admitted by its recorded name alone.
+func nameAdmitted(jobs map[string]*alloc.JobFact) bool {
+	for _, f := range jobs {
+		if f.Admission.IDs == (alloc.RepositoryIDs{}) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // searchText reads back each line's text, a job at a time, from the node that ran it, the job's
 // lines in one read, within a budget in all and for each job, under the search's own place:
 // what is not read says why, from a closed set, and is never a line that does not exist. A
 // line whose job the caller may no longer see, or that the ledger no longer holds, is left out.
-func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearchLine) []LogSearchLine {
+func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearchLine) ([]LogSearchLine, bool) {
 	ctx, cancel := context.WithTimeout(ctx, logSearchTextBudget)
 	defer cancel()
 
@@ -428,7 +448,12 @@ func (a *API) searchText(ctx context.Context, g *webauth.Grant, lines []LogSearc
 		gone[lease] = !a.leaseText(ctx, g, lease, lines, at)
 	}
 
-	return slices.DeleteFunc(lines, func(l LogSearchLine) bool { return gone[l.Lease] })
+	dropped := false
+	for _, g := range gone {
+		dropped = dropped || g
+	}
+
+	return slices.DeleteFunc(lines, func(l LogSearchLine) bool { return gone[l.Lease] }), dropped
 }
 
 // leaseText reads one job's lines' text, in one read of its node; false is a job the caller
@@ -444,7 +469,7 @@ func (a *API) leaseText(ctx context.Context, g *webauth.Grant, lease string, lin
 	slices.Sort(numbers)
 	numbers = slices.Compact(numbers)
 
-	got, err := a.logs.logs.LinesAt(ctx, lease, g.Scope().Sees, numbers)
+	got, err := a.logs.logs.LinesAt(ctx, lease, a.admitJobs(g), numbers)
 	why := ""
 	switch {
 	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):

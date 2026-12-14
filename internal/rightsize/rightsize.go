@@ -143,7 +143,11 @@ type Report struct {
 // A figure with nothing behind it is nil, never zero.
 type Job struct {
 	Repository, Workflow, Job string
-	Tier                      string
+	// Admission is what a reader is admitted to the job by: its repository's ids
+	// proved for its runs, and Repository (#519). One name's jobs under two
+	// repositories GitHub knows apart are two jobs.
+	Admission alloc.JobRepository
+	Tier      string
 	// RunsOn is the tier's name on its target, and VCPU and Memory the job's
 	// charged shape, from its newest run; RunsOn is empty for a tier this
 	// configuration does not hold.
@@ -232,12 +236,16 @@ func Build(ctx context.Context, details Details, tiers []config.Tier, facts []al
 		progress = quiet{}
 	}
 
-	type jobKey struct{ repo, workflow, job string }
+	type jobKey struct {
+		repo          string
+		ids           alloc.RepositoryIDs
+		workflow, job string
+	}
 
 	grouped := map[jobKey][]*alloc.JobFact{}
 	for i := range facts {
 		f := &facts[i]
-		k := jobKey{f.Repo, f.Workflow(), f.JobName}
+		k := jobKey{f.Repo, f.Admission.IDs, f.Workflow(), f.JobName}
 		grouped[k] = append(grouped[k], f)
 	}
 
@@ -292,11 +300,12 @@ func Build(ctx context.Context, details Details, tiers []config.Tier, facts []al
 
 	out := Report{From: from, Until: until, Partial: partial}
 	for k, runs := range grouped {
-		out.Jobs = append(out.Jobs, rightsizeJobOf(k.repo, k.workflow, k.job, newest[k], runs, read, tiers))
+		out.Jobs = append(out.Jobs, rightsizeJobOf(alloc.JobRepository{Name: k.repo, IDs: k.ids}, k.workflow, k.job,
+			newest[k], runs, read, tiers))
 	}
 	slices.SortFunc(out.Jobs, func(x, y Job) int {
 		return cmp.Or(cmp.Compare(x.Repository, y.Repository), cmp.Compare(x.Workflow, y.Workflow),
-			cmp.Compare(x.Job, y.Job))
+			cmp.Compare(x.Job, y.Job), cmp.Compare(x.Admission.IDs.RepositoryID, y.Admission.IDs.RepositoryID))
 	})
 
 	return out, nil
@@ -318,11 +327,11 @@ type rightsizeRead struct {
 
 // rightsizeJobOf decides for one job from its runs and what their detail came to.
 // A run whose detail was wanted and never read had none kept.
-func rightsizeJobOf(repo, workflow, job string, newest *alloc.JobFact, runs []*alloc.JobFact,
-	read map[string]rightsizeRead, tiers []config.Tier,
+func rightsizeJobOf(admission alloc.JobRepository, workflow, job string, newest *alloc.JobFact,
+	runs []*alloc.JobFact, read map[string]rightsizeRead, tiers []config.Tier,
 ) Job {
-	out := Job{Repository: repo, Workflow: workflow, Job: job, Tier: newest.Tier, VCPU: newest.VCPU,
-		Memory: newest.Memory}
+	out := Job{Repository: admission.Name, Admission: admission, Workflow: workflow, Job: job, Tier: newest.Tier,
+		VCPU: newest.VCPU, Memory: newest.Memory}
 
 	var measured []rightsizeRun
 	for _, f := range runs {
