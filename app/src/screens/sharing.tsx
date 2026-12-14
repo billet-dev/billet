@@ -18,10 +18,24 @@ export type ShareAsk = { login?: string; writers?: boolean; role: string; acknow
 
 // What a revocation names: a person by GitHub's id (which a login renamed and taken cannot confuse), or
 // the writers' share.
-export type UnshareAsk = { githubID?: number; writers?: boolean };
+export type UnshareAsk = { githubID: number } | { writers: true };
 
+// idOf is a person's share's GitHub id where it can be asked exactly: positive and within what a
+// JavaScript number holds without rounding, never one rounded to another account's.
+function idOf(s: Share): number | undefined {
+  const id = s.github_id;
+
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+// whoOf names a share as its revocation will: the writers, or a person by the login it was made for and
+// the GitHub id that decides, since a login can be renamed and taken by someone else.
 function whoOf(s: Share, repository: string): string {
-  return s.grantee === "writers" ? `Everyone who may write ${repository}` : (s.login ?? `GitHub user ${s.github_id}`);
+  if (s.grantee === "writers") {
+    return `Everyone who may write ${repository}`;
+  }
+
+  return `${s.login ?? "a person"} (GitHub id ${s.github_id ?? "unknown"})`;
 }
 
 export function SharingView({
@@ -49,26 +63,48 @@ export function SharingView({
       {shares.length === 0 ? (
         <Body muted>Shared with nobody.</Body>
       ) : (
-        shares.map((s) => (
-          <Row key={s.grantee === "writers" ? "writers" : `p${s.github_id}`}>
-            <Body>{`${whoOf(s, repository)}, as ${s.role}`}</Body>
-            <ConfirmButton
-              title="Stop sharing"
-              confirm="Press again to stop sharing"
-              disabled={busy}
-              onPress={() => onUnshare(s.grantee === "writers" ? { writers: true } : { githubID: s.github_id })}
-            />
-          </Row>
-        ))
+        shares.map((s) => {
+          const id = idOf(s);
+          const writersShare = s.grantee === "writers";
+
+          return (
+            <Row key={writersShare ? "writers" : `p${s.github_id}`}>
+              <Body>{`${whoOf(s, repository)}, as ${s.role}`}</Body>
+              {writersShare || id !== undefined ? (
+                <ConfirmButton
+                  title="Stop sharing"
+                  confirm={`Press again to stop sharing with ${whoOf(s, repository)}`}
+                  disabled={busy}
+                  onPress={() => onUnshare(writersShare ? { writers: true } : { githubID: id! })}
+                />
+              ) : (
+                <Body muted>Its GitHub id cannot be read here; stop sharing it with `billet ws unshare --github-id`.</Body>
+              )}
+            </Row>
+          );
+        })
       )}
 
       <Choice
         label="Share with"
         options={["a person", "everyone who may write it"]}
         chosen={[writers ? "everyone who may write it" : "a person"]}
-        onChoose={(o) => setWriters(o !== "a person")}
+        onChoose={(o) => {
+          setWriters(o !== "a person");
+          // AN ACKNOWLEDGEMENT IS FOR THE SHARE IT WAS GIVEN FOR: a new recipient asks it again.
+          setUnderstood(false);
+        }}
       />
-      {writers ? null : <Input label="GitHub login" value={login} onChange={setLogin} />}
+      {writers ? null : (
+        <Input
+          label="GitHub login"
+          value={login}
+          onChange={(v) => {
+            setLogin(v);
+            setUnderstood(false);
+          }}
+        />
+      )}
       <Choice
         label="As"
         options={shareRoles}
@@ -81,7 +117,12 @@ export function SharingView({
       {collaborator ? (
         <>
           <Body>{shareNotice}</Body>
-          <Button title="I understand" pressed={understood} disabled={busy} onPress={() => setUnderstood(!understood)} />
+          <Button
+            title="I understand"
+            pressed={understood}
+            disabled={busy || (!writers && login.trim() === "")}
+            onPress={() => setUnderstood(!understood)}
+          />
         </>
       ) : (
         <Body muted>A viewer sees the workspace and its previews, and nothing more.</Body>

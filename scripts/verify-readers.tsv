@@ -51,7 +51,7 @@ app/bundled.json	scripts/mknotices
 app/package.json	internal/edge
 app/src/api/	internal/edge
 app/src/ui/terminal.web.tsx	internal/edge
-app/src/workspaces/sharenotice.ts	internal/workspace
+app/src/workspaces/sharenotice.json	internal/workspace
 billet.example.yaml	internal/config
 deploy/	internal/ops/host
 deploy/billet.yaml	internal/config

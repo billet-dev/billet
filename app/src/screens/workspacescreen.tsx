@@ -305,7 +305,7 @@ function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { a
                 api.DELETE("/api/v1/workspaces/{id}/shares", {
                   params: {
                     path: { id: ws.value.id },
-                    query: share.writers ? { writers: "true" } : { github_id: String(share.githubID) },
+                    query: "writers" in share ? { writers: "true" } : { github_id: String(share.githubID) },
                   },
                 }),
               ),
