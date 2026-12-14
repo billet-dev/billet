@@ -404,12 +404,37 @@ func (s *CacheService) TakeGuestReport(ctx context.Context, instance string) (al
 		}
 	}
 
+	// ITS MEMORY PEAK, READ FROM THE BYTES THE LEDGER WILL KEEP (#1043): the head a reader would decode,
+	// judged by the readers' own rules, so what is kept beside it is what they would read of it.
+	report.Memory = guestMemoryOf(&report)
+
 	s.log.Info("what a job's guest reported, as this node counted it", "instance", instance,
 		"hello", report.Hello, "accepted", report.Accepted, "refused", report.Refused,
 		"rate_limited", limited, "node_busy", busy, "dropped_bytes", report.DroppedBytes,
 		"final", report.FinalSeen, "node_restarted", report.NodeRestarted, "bytes", len(report.Data))
 
 	return report, true
+}
+
+// guestMemoryOf is report's memory peak as its head decodes, nil for a report with no bytes or a head that
+// does not decode, which a reader then judges itself.
+func guestMemoryOf(report *alloc.GuestReport) *alloc.GuestMemory {
+	if len(report.Data) == 0 || report.Codec != alloc.GuestReportCodec {
+		return nil
+	}
+
+	head, err := guestreport.DecodeHead(report.Data)
+	if err != nil {
+		return nil
+	}
+
+	m := guestreport.MemoryOf(&head, report.Accepted, report.FinalSeen, report.NodeRestarted)
+	out := &alloc.GuestMemory{KeptWhole: m.KeptWhole, Samples: m.Samples}
+	if m.HasPeak {
+		out.PeakUsedBytes, out.PeakTotalBytes = m.Peak.UsedBytes, m.Peak.TotalBytes
+	}
+
+	return out
 }
 
 // encodeGuestReport merges batches into report's Data, with the agent's version

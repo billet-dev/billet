@@ -96,6 +96,21 @@ func JudgeGuestHead(row alloc.RecordedGuestReport) *Guest {
 	return judgeGuest(row, guestreport.DecodeHead)
 }
 
+// GuestMemoryPeak is the memory peak of a guest report the node kept whole, read from its head (#1043):
+// the sample whose memory in use was the largest fraction of what its VM saw, as its used and total bytes,
+// and false for a report anything less than complete, which may have lost its peak. The node derives the
+// same from the report it encoded, by the same rules (guestreport.KeptWhole, guestreport.PeakMemory).
+func GuestMemoryPeak(row alloc.RecordedGuestReport) (used, total int64, ok bool) {
+	g := JudgeGuestHead(row)
+	if g.Verdict != GuestComplete || g.Report == nil {
+		return 0, 0, false
+	}
+
+	peak, seen := guestreport.PeakMemory(g.Report)
+
+	return peak.UsedBytes, peak.TotalBytes, seen
+}
+
 func judgeGuest(row alloc.RecordedGuestReport, decode func([]byte) (guestreport.Report, error)) *Guest {
 	g := &Guest{Row: row, Readable: true}
 	switch {
@@ -134,7 +149,7 @@ func judgeGuest(row alloc.RecordedGuestReport, decode func([]byte) (guestreport.
 	// the kept and the repeated account for all of them, since a batch the merge
 	// refused, a resend with other content and one dropped past the assembly each
 	// leave one unaccounted for.
-	whole := r.Batches+r.Duplicates == row.Accepted
+	whole := guestreport.Whole(&r, row.Accepted)
 	g.FinalKept = row.FinalSeen && whole
 	notKept := fmt.Sprintf("not every batch the node accepted is in the report (%d accepted, %d kept, %d "+
 		"refused by the merge), so it may end before the job did", row.Accepted, r.Batches, r.Refused)

@@ -246,11 +246,34 @@ func (d *JobDetail) Series() (*UsageSeries, error) {
 	return &series, nil
 }
 
-// Guest is the job's guest report, nil where none is kept. A row the ledger cannot
-// read back is an error naming the lease, never no report.
+// GuestMemory is the job's guest memory peak as its node or the backfill read it from its report (#1043),
+// nil where none is kept: not known, never no peak, and its report is then for a reader to read.
+func (d *JobDetail) GuestMemory() (*GuestMemory, error) {
+	r := d.row
+	if r.HasMemory != 1 {
+		return nil, nil //nolint:nilnil // no peak kept is a state, not an error
+	}
+
+	m := GuestMemory{KeptWhole: r.MemoryKeptWhole == 1, Samples: r.MemorySamples}
+	if r.MemoryPeakUsedBytes.Valid != r.MemoryPeakTotalBytes.Valid {
+		return nil, fmt.Errorf("alloc: the guest memory peak of lease %s has one of its sizes", r.LeaseID)
+	}
+	if r.MemoryPeakTotalBytes.Valid {
+		m.PeakUsedBytes, m.PeakTotalBytes = r.MemoryPeakUsedBytes.Int64, r.MemoryPeakTotalBytes.Int64
+	}
+	if err := m.Validate(); err != nil {
+		return nil, fmt.Errorf("lease %s: %w", r.LeaseID, err)
+	}
+
+	return &m, nil
+}
+
+// Guest is the job's guest report, nil where none is kept, and nil where its memory peak is (GuestMemory),
+// since the page reads no report's bytes then. A row the ledger cannot read back is an error naming the
+// lease, never no report.
 func (d *JobDetail) Guest() (*RecordedGuestReport, error) {
 	r := d.row
-	if r.HasGuest != 1 {
+	if r.HasGuest != 1 || r.HasMemory == 1 {
 		return nil, nil //nolint:nilnil // no report kept is a state, not an error
 	}
 

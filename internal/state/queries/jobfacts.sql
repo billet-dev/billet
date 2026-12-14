@@ -135,6 +135,10 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
 --
 -- has_series and has_guest SAY WHETHER A ROW EXISTS, because every column below
 -- them is empty both for a row that holds nothing and for no row at all.
+--
+-- A GUEST REPORT WHOSE MEMORY PEAK IS KEPT (#1043) IS NOT READ: has_memory says
+-- the small row is there, and guest_data is then empty, so a cold ledger reads no
+-- page of the report's bytes; the reader takes the peak from the row.
 SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        CAST(CASE WHEN s.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_series,
        CAST(COALESCE(s.codec, 0) AS BIGINT) AS series_codec,
@@ -144,17 +148,22 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        COALESCE(g.agent_version, '') AS guest_agent_version,
        CAST(COALESCE(g.agent_schema, 0) AS BIGINT) AS guest_agent_schema,
        CAST(COALESCE(g.codec, 0) AS BIGINT) AS guest_codec,
-       COALESCE(g.data, '') AS guest_data,
+       CASE WHEN m.lease_id IS NULL THEN COALESCE(g.data, '') ELSE '' END AS guest_data,
        CAST(COALESCE(g.accepted, 0) AS BIGINT) AS guest_accepted,
        CAST(COALESCE(g.refused, 0) AS BIGINT) AS guest_refused,
        CAST(COALESCE(g.dropped_bytes, 0) AS BIGINT) AS guest_dropped_bytes,
        CAST(COALESCE(g.hello, 0) AS BIGINT) AS guest_hello,
        CAST(COALESCE(g.final_seen, 0) AS BIGINT) AS guest_final_seen,
        CAST(COALESCE(g.node_restarted, 0) AS BIGINT) AS guest_node_restarted,
-       g.first_received_at AS guest_first_received_at, g.last_received_at AS guest_last_received_at
+       g.first_received_at AS guest_first_received_at, g.last_received_at AS guest_last_received_at,
+       CAST(CASE WHEN m.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_memory,
+       CAST(COALESCE(m.kept_whole, 0) AS BIGINT) AS memory_kept_whole,
+       CAST(COALESCE(m.samples, 0) AS BIGINT) AS memory_samples,
+       m.peak_used_bytes AS memory_peak_used_bytes, m.peak_total_bytes AS memory_peak_total_bytes
   FROM job_history h
   LEFT JOIN job_series s ON s.lease_id = h.lease_id
   LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id
+  LEFT JOIN job_guest_memory m ON m.lease_id = h.lease_id
  WHERE h.started_at IS NOT NULL
    AND h.started_at >= CAST(@since AS TEXT)
    AND h.started_at <= CAST(@before_at AS TEXT)
