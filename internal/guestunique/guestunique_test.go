@@ -3692,19 +3692,30 @@ func TestANewcomerSystemdNamesNoCgroupRefuses(t *testing.T) {
 // the run of five it sits in the middle of, and whose cron the bus's restart has ended: systemd names it
 // no cgroup, and the cgroup the barrier found holds no process; again answers its second read of cron's
 // cgroup, "" for none.
-func batchedCron(t *testing.T, again string) (*aGuest, *int) {
+func batchedCron(t *testing.T, again string, populated bool) (*aGuest, *int, *[]string) {
 	t.Helper()
 
 	g := newGuest(t)
 	asked := 0
 
-	if err := os.WriteFile(g.b.path(cgroupRoot+"/system.slice/cron.service/cgroup.events"), []byte("populated 0\n"),
+	var reads []string
+
+	events := "populated 0\n"
+	if populated {
+		events = "populated 1\n"
+	}
+
+	if err := os.WriteFile(g.b.path(cgroupRoot+"/system.slice/cron.service/cgroup.events"), []byte(events),
 		0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if len(args) == 4 && args[0] == "show" && args[1] == "--property=ControlGroup" {
+			reads = append(reads, args[3])
+		}
+
 		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value cron.service" {
 			asked++
 			if asked == 1 || again == "" {
@@ -3727,7 +3738,7 @@ func batchedCron(t *testing.T, again string) (*aGuest, *int) {
 		return answer, err
 	}
 
-	return g, &asked
+	return g, &asked, &reads
 }
 
 // A UNIT THE BUS ENDED JOINS ITS BATCH (#939): systemd names it no cgroup once the bus's restart has ended
@@ -3737,10 +3748,23 @@ func batchedCron(t *testing.T, again string) (*aGuest, *int) {
 func TestAUnitTheBusEndedJoinsItsBatch(t *testing.T) {
 	t.Parallel()
 
-	g, asked := batchedCron(t, "")
+	g, asked, reads := batchedCron(t, "", false)
 
 	if refusal := g.prove(t); refusal != "" {
 		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	// CRON ASKED AGAIN ONLY ONCE THE WHOLE RUN WAS READ: after timesyncd, last in its run.
+	again := -1
+
+	for i, unit := range *reads {
+		if unit == "cron.service" {
+			again = i
+		}
+	}
+
+	if first := slices.Index(*reads, "systemd-timesyncd.service"); first < 0 || again < first {
+		t.Errorf("cron's cgroup was asked again before the run was read whole: %q", *reads)
 	}
 
 	var restarts []string
@@ -3779,7 +3803,7 @@ func TestAUnitTheBusEndedJoinsItsBatch(t *testing.T) {
 func TestAUnitReadAgainInAnotherCgroupRefusesBeforeAnyKill(t *testing.T) {
 	t.Parallel()
 
-	g, _ := batchedCron(t, "/other.slice/cron.service")
+	g, _, _ := batchedCron(t, "/other.slice/cron.service", false)
 
 	if refusal := g.prove(t); refusal != guesthold.RefusedServices {
 		t.Errorf("a unit read again in another cgroup: Prove = %q, want %q", refusal, guesthold.RefusedServices)
@@ -3936,5 +3960,26 @@ func TestEveryRefusalOfProvesIsRecorded(t *testing.T) {
 
 	if !found {
 		t.Fatal("no Prove in guestunique.go")
+	}
+}
+
+// A UNIT STILL WITH NO CGROUP WHOSE FOUND CGROUP HOLDS A PROCESS REFUSES BEFORE ANY OF ITS BATCH IS KILLED
+// (#939): its emptiness is the last read before the kills, so no unit of the batch lies dead for it.
+func TestAPopulatedUnitWithNoCgroupRefusesBeforeAnyKill(t *testing.T) {
+	t.Parallel()
+
+	g, _, _ := batchedCron(t, "", true)
+
+	if refusal := g.prove(t); refusal != guesthold.RefusedServices {
+		t.Errorf("a unit with no cgroup whose found cgroup holds a process: Prove = %q, want %q", refusal,
+			guesthold.RefusedServices)
+	}
+
+	for _, unit := range []string{"rsyslog.service", "systemd-journald.service", "systemd-networkd.service",
+		"systemd-timesyncd.service"} {
+		if raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill")); err != nil ||
+			string(raw) == "1" {
+			t.Errorf("%s was killed (%q, %v) though its batch's reads refused", unit, raw, err)
+		}
 	}
 }

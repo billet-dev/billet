@@ -2261,22 +2261,28 @@ func (b *Barrier) killFound(p, group string) error {
 	// A UNIT SYSTEMD GIVES NO CGROUP holds no process only if the cgroup the barrier found
 	// is gone or empty: one systemd does not own is not one it ended.
 	if group == "" {
-		populated, err := cgroupPopulated(b.path(filepath.Join(cgroupRoot, p)))
-		if errors.Is(err, fs.ErrNotExist) {
-			if _, lerr := os.Lstat(b.path(filepath.Join(cgroupRoot, p))); errors.Is(lerr, fs.ErrNotExist) {
-				return nil
-			}
-		}
-
-		if err != nil || populated {
-			return fmt.Errorf("%s holds processes in a cgroup systemd does not name as its own", name)
-		}
-
-		return nil
+		return b.foundEmpty(p)
 	}
 
 	if err := killGroup(b.path(filepath.Join(cgroupRoot, group))); err != nil {
 		return fmt.Errorf("kill %s: %w", name, err)
+	}
+
+	return nil
+}
+
+// foundEmpty says a unit systemd names no cgroup holds no process: the cgroup the barrier found is gone,
+// or empty, or it refuses, since one systemd does not own is not one it ended.
+func (b *Barrier) foundEmpty(p string) error {
+	populated, err := cgroupPopulated(b.path(filepath.Join(cgroupRoot, p)))
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(b.path(filepath.Join(cgroupRoot, p))); errors.Is(lerr, fs.ErrNotExist) {
+			return nil
+		}
+	}
+
+	if err != nil || populated {
+		return fmt.Errorf("%s holds processes in a cgroup systemd does not name as its own", filepath.Base(p))
 	}
 
 	return nil
@@ -3190,8 +3196,9 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 		return nil
 	}
 
-	// THE UNITS WITH NO CGROUP ASKED AGAIN, the last reads before the kills, which follow one another
-	// with nothing between.
+	// THE UNITS WITH NO CGROUP ASKED AGAIN, and one still with none proved to hold no process, the last
+	// reads before the kills, which follow one another with nothing between: no unit lies dead while
+	// another is read, and a refusal here comes before anything of the batch is killed.
 	groups = slices.Clone(groups)
 
 	for i, p := range run {
@@ -3203,16 +3210,26 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 		if groups[i], err = b.groupOf(ctx, p); err != nil {
 			return err
 		}
+
+		if groups[i] == "" {
+			if err := b.foundEmpty(p); err != nil {
+				return checked("kill", filepath.Base(p), err)
+			}
+		}
 	}
 
 	names := make([]string, 0, len(run))
 
 	for i, p := range run {
+		names = append(names, filepath.Base(p))
+
+		if groups[i] == "" {
+			continue
+		}
+
 		if err := b.killFound(p, groups[i]); err != nil {
 			return checked("kill", filepath.Base(p), err)
 		}
-
-		names = append(names, filepath.Base(p))
 	}
 
 	b.part("restart", "batch-kill", lap)
