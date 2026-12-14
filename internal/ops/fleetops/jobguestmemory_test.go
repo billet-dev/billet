@@ -91,9 +91,14 @@ func TestTheBackfillKeepsEveryReportsPeakByTheNodesRules(t *testing.T) {
 			p.Codec++
 		case 4:
 			p.Data = nil
+		case 5:
+			p.FinalSeen = false
 		}
 		store.reports = append(store.reports, p)
 	}
+	// A LEASE ID THE RECORD CANNOT HOLD, after every other in lease order: skipped, never a batch refused.
+	store.reports = append(store.reports, alloc.PendingGuestMemory{LeaseID: "zz not a lease id",
+		Codec: alloc.GuestReportCodec, Data: encodedReport(t, 3, 1, 1), Accepted: 3, FinalSeen: true})
 
 	var out bytes.Buffer
 	if err := backfillGuestMemory(t.Context(), store, &out); err != nil {
@@ -101,27 +106,33 @@ func TestTheBackfillKeepsEveryReportsPeakByTheNodesRules(t *testing.T) {
 	}
 
 	if len(store.kept) != total-3 {
-		t.Errorf("kept %d peaks, want every report but the three it cannot read", len(store.kept))
+		t.Errorf("kept %d peaks, want every report but the four it cannot read", len(store.kept))
 	}
 	for _, i := range []int{2, 3, 4} {
 		if m, ok := store.kept[fmt.Sprintf("%032x", i)]; ok {
 			t.Errorf("report %d, which it cannot read, kept %+v", i, m)
 		}
 	}
+	if m, ok := store.kept["zz not a lease id"]; ok {
+		t.Errorf("a lease id the record cannot hold kept %+v", m)
+	}
 	want := alloc.GuestMemory{KeptWhole: true, Samples: 3, PeakUsedBytes: 50, PeakTotalBytes: 150}
 	if got := store.kept[fmt.Sprintf("%032x", 50)]; got != want {
 		t.Errorf("report 50 kept %+v, want %+v", got, want)
 	}
-	if got := store.kept[fmt.Sprintf("%032x", 1)]; got.KeptWhole {
-		t.Errorf("a report whose node restarted was kept whole: %+v", got)
+	if got := store.kept[fmt.Sprintf("%032x", 1)]; got.KeptWhole || got.Samples != 3 {
+		t.Errorf("a report whose node restarted was kept %+v, want its samples and not whole", got)
+	}
+	if got := store.kept[fmt.Sprintf("%032x", 5)]; got.KeptWhole || got.Samples != 3 {
+		t.Errorf("a report whose last batch was missed was kept %+v, want its samples and not whole", got)
 	}
 	// The first report's middle sample is 0 of 100, so its first, 1 of 10, is its peak.
 	if got := store.kept[fmt.Sprintf("%032x", 0)]; got.PeakUsedBytes != 1 || got.PeakTotalBytes != 10 {
 		t.Errorf("report 0 kept %+v, want its peak 1 of 10", got)
 	}
-	if !strings.Contains(out.String(), fmt.Sprintf("read %d guest reports", total)) ||
+	if !strings.Contains(out.String(), fmt.Sprintf("read %d guest reports", total+1)) ||
 		!strings.Contains(out.String(), fmt.Sprintf("kept %d", total-3)) ||
-		!strings.Contains(out.String(), "3 could not be read") {
+		!strings.Contains(out.String(), "4 could not be read") {
 		t.Errorf("the backfill said %q", out.String())
 	}
 	if store.writes != 3 {
@@ -132,8 +143,8 @@ func TestTheBackfillKeepsEveryReportsPeakByTheNodesRules(t *testing.T) {
 	if err := backfillGuestMemory(t.Context(), store, &out); err != nil {
 		t.Fatalf("backfillGuestMemory (again): %v", err)
 	}
-	if !strings.Contains(out.String(), "read 3 guest reports") || !strings.Contains(out.String(), "kept 0") {
-		t.Errorf("a second run said %q, want only the three it cannot read, read again and kept none", out.String())
+	if !strings.Contains(out.String(), "read 4 guest reports") || !strings.Contains(out.String(), "kept 0") {
+		t.Errorf("a second run said %q, want only the four it cannot read, read again and kept none", out.String())
 	}
 }
 
