@@ -663,7 +663,51 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 		return err
 	}
 
+	// THE GUEST BRIDGES' WAY OUT (GHSA-7m25), SAID AND NEVER FATAL, as the node never refuses a launch on it.
+	exits, exitsErr := p.CheckBridgeExit(ctx)
+	sayBridgeExit(env, *cfg.Node.Firecracker, exits, exitsErr)
+
 	return checkRootPool(ctx, env, cfg, thinpool.Exec, isRoot(), hostRootPoolOps)
+}
+
+// sayBridgeExit says how each guest bridge's forwarded packets leave the host (GHSA-7m25): routed by main
+// or nowhere and never by a device that is not Ethernet, by the host's own routing as asked or because
+// main itself leaves by a tunnel, or WARNING what is not as the node keeps it.
+func sayBridgeExit(env cli.Env, fc config.FirecrackerConfig, report firecracker.BridgeExitReport, err error) {
+	if fc.Bridge != "" && fc.BridgeRouting == config.BridgeRoutingHost {
+		fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by this host's own routing, as "+
+			"node.firecracker.bridge_routing asks\n", fc.Bridge)
+	}
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "bridges  WARNING: whether guests on the bridges leave only by the main table could "+
+			"not be told: %v\n", err)
+
+		return
+	case report.NotFit != "":
+		fmt.Fprintf(env.Stdout, "bridges  guests on the bridges leave by this host's own routing, since %s\n",
+			report.NotFit)
+
+		return
+	}
+
+	for _, bridge := range report.Bridges {
+		switch route := report.Routed[bridge]; {
+		case !report.Dropped:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: no drop keeps guests on %s from leaving by a device that is "+
+				"not Ethernet; the node writes it at its start, each launch and each sweep\n", bridge)
+		case !route.Routed && route.Blocked != "":
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table, since %s; "+
+				"they never leave by a device that is not Ethernet\n", bridge, route.Blocked)
+		case !route.Routed:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table until the node "+
+				"puts its rules in place; they never leave by a device that is not Ethernet\n", bridge)
+		default:
+			fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by the main table alone, and never by a device "+
+				"that is not Ethernet\n", bridge)
+		}
+	}
 }
 
 // routingReads is what judgeWorkspaceRouting reads of this host: billet's policy rules, how the main

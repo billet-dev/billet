@@ -197,6 +197,7 @@ The per-sample series a node reports with each job records the wall time of its 
 | `root_pool` | absent, which keeps RBD clones | a dm-thin pool on a drive of its own for the node's root disks (`metadata`, `data`, `fill_limit_percent`, `direct_loops`); see below |
 | `workspace_network` | absent, which runs no workspace on the node | the IPv4 range each workspace's veth takes a /30 of; see below |
 | `workspace_routing` | `host` | how a guest in a namespace of its own (a workspace, a browser session, a runner's fork) leaves the host: `host`, by the host's own policy routing, or `main`, by the main table alone; see below |
+| `bridge_routing` | `main` | how a guest on the trusted bridge leaves the host: `main`, by the main table alone and never by a device that is not Ethernet, or `host`, by the host's own policy routing; the untrusted bridge is always `main`; see below |
 | `free_page_reporting` | `false` | attach a deflated balloon with free page reporting to every guest the node boots, so memory a guest frees goes back to the host; needs Firecracker v1.14 or later, which the node and `billet check` prove; a fork restored from a golden built without it has none (#753) |
 | `workspace_volume` | `32GiB` | the size a workspace's checkout volume is created at in the site's Ceph cache pool on its first launch, 1 GiB to 16 TiB; RBD allocates only what is written, and a volume that exists keeps its size ([ADR-017](decisions/adr-017-workspaces.md)) |
 
@@ -242,6 +243,16 @@ They hold in the kernel, independent of any firewall table. Then:
 - main's default route leaves by a device that is not Ethernet, or main reaches any network by one (a loopback device aside).
 
 With `host`, it fails when billet's unreachable rule is left without its lookup of main, which answers every such guest unreachable.
+
+`bridge_routing` says how a guest on a bridge leaves the host. A guest on the bridges is a CI job's runner booted cold. On a host whose VPN routes by a policy rule and a table of its own (Cloudflare WARP in Include mode, for example), the host's own routing would send such a guest's packet to an address the VPN routes through the VPN's tunnel, under the host's own enrolled identity. So wherever the main table's own way out is Ethernet (its default route, or both `/1` halves, by Ethernet devices alone), the node keeps each routed bridge's guests off any tunnel:
+- **A drop**, the guarantee: a packet the bridge forwards out of any device that is not Ethernet is dropped, in nftables table `inet billet_bridge_exit`.
+- **Two policy rules per bridge**, so such a guest leaves by main rather than not at all: `priority 100 iif <bridge> lookup main` and `priority 101 iif <bridge> unreachable`, protocol 177. An operator's identical rules serve as well, and are left alone.
+
+The node writes both at its start, before each bridge launch and at every sweep, and refuses no launch on them: what it cannot do it says. The untrusted bridge is always routed so. The trusted bridge is too unless `bridge_routing: host`, for an operator who sends trusted jobs through a VPN on purpose; billet's rules for it then come off. On a host whose main table itself leaves by a tunnel, the host's only way out, neither is written, and guests leave as the host does.
+
+**What it does not cover:** a VPN on an Ethernet-type device, such as a TAP (ZeroTier's, or OpenVPN's `dev tap`), or policy-based IPsec.
+
+`billet check` says how each bridge's guests leave, and warns, never fails, when the drop is not in force, another rule decides a bridge's packets first, or the rules cannot be read.
 
 ### `node.ceph` (required for firecracker, refused otherwise)
 

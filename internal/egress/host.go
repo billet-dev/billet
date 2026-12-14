@@ -212,6 +212,8 @@ type Host struct {
 	rules func() (RouteRules, error)
 	// mainExit reads how the main table leaves this host (ReadMainExit), for the provider's proof.
 	mainExit func() (MainExit, error)
+	// bridgeRules, set by a test, judges the guest bridges' policy rules (BridgeRules).
+	bridgeRules func(map[string]netip.Prefix) (BridgeRules, error)
 	// storageTables, set by a test, says which tables route into the storage networks (StorageTables).
 	storageTables func(ctx context.Context) ([]string, error)
 	routedByMain  atomic.Bool

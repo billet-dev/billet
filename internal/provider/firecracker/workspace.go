@@ -1508,6 +1508,10 @@ func (p *Provider) notTheHosts(ns netNamespace) error {
 // and each list still hold without them, but a flush that took them took the masquerade
 // and the host's refusal of new connections toward every workspace with it.
 func (p *Provider) KeepWorkspaces(ctx context.Context, running []*provider.Instance) {
+	// THE GUEST BRIDGES' WAY OUT, put back at every sweep whatever runs (GHSA-7m25): a flush of its
+	// table, or a rule taken away, holds only until then.
+	p.keepBridgeExit(ctx)
+
 	// A NODE WITH NO RANGE RUNS NO WORKSPACE: New refuses to start one without a range
 	// while a veth of billet's is on the host.
 	if !p.pool.IsValid() {

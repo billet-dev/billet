@@ -1050,6 +1050,15 @@ node:
     #
     # workspace_routing: main
 
+    # HOW A GUEST ON THE TRUSTED BRIDGE LEAVES THE HOST. `main`, the default, routes
+    # it by the main table alone and drops any of its packets leaving by a device
+    # that is not Ethernet, so a VPN that routes by a table of its own (WARP in
+    # Include mode) never carries it under the host's identity. `host` leaves it to
+    # the host's own routing, for trusted jobs sent through a VPN on purpose. The
+    # untrusted bridge is always routed by main. Only where main leaves by Ethernet.
+    #
+    # bridge_routing: host
+
     # GIVE A GUEST'S FREED MEMORY BACK TO THE HOST (#753). Every guest this node
     # boots gets a balloon left deflated, with free page reporting on, so memory a
     # guest frees stops being resident here instead of staying until its VMM ends.

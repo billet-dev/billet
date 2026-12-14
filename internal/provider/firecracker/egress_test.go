@@ -107,7 +107,12 @@ func egressHarnessIn(t *testing.T, k *egressKernel, dir string, opts ...egress.O
 	// THE EXCLUSION A FILE OF ITS OWN, never the host's namespace's under /run/billet/locks,
 	// and no device holding any interface.
 	// THE HOST'S NETWORKS FIXED, never the machine's own, which a test's options replace.
+	// MAIN'S WAY OUT UNREAD, never the machine's own, so a guest bridge's way out is left as it is
+	// (GHSA-7m25) unless a test's options say how main leaves.
 	host := egress.NewHost(dir, slog.Default(), append([]egress.Option{egress.WithRunner(k.run),
+		egress.WithMainExit(func() (egress.MainExit, error) {
+			return egress.MainExit{}, errors.New("main's way out is not read in this test")
+		}),
 		egress.WithInterceptor(browsergateway.NewNodeInterceptor(nil)),
 		egress.WithLocalAddresses(func() ([]netip.Prefix, error) {
 			return []netip.Prefix{netip.MustParsePrefix("10.200.0.5/24")}, nil

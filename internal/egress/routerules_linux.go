@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"syscall"
 
 	"github.com/billet-dev/billet/internal/workspacenet"
@@ -93,6 +94,7 @@ const (
 	fibRulePermanent = 0x1
 
 	fraSrc               = 2
+	fraIifname           = 3
 	fraPriority          = 6
 	fraFwmark            = 10
 	fraSuppressIfgroup   = 13
@@ -119,6 +121,11 @@ type policyRule struct {
 	src netip.Prefix
 	// protocol is who added it (FRA_PROTOCOL), which is how billet's are told from another manager's.
 	protocol uint8
+	// iif is the input device it selects, "" for none; others says it selects anything but a source and an
+	// input device, or matches otherwise than as written (an inversion, a device not there, a destination
+	// or a TOS, a suppression).
+	iif    string
+	others bool
 }
 
 // readRule reads one rule dump message's body, every attribute: one that does not read is
@@ -141,11 +148,12 @@ func readRule(data []byte) (policyRule, error) {
 	}
 
 	r := policyRule{table: uint32(table), action: action, plain: dstLen == 0 && tos == 0}
+	r.others = !r.plain
 
 	// THE KERNEL'S OWN RULES ARE PERMANENT, and that says nothing of what they match; any other flag
 	// (an inversion, an interface not there) is a rule this does not take for a plain one.
 	if flags&^fibRulePermanent != 0 {
-		r.plain = false
+		r.plain, r.others = false, true
 	}
 
 	for _, a := range attrs {
@@ -166,7 +174,15 @@ func readRule(data []byte) (policyRule, error) {
 		case fraTable:
 			r.table = v
 		case fraFwmark, fraFwmask:
-			r.hasMark = true
+			r.hasMark, r.others = true, true
+		case fraIifname:
+			// THE INPUT DEVICE, NUL-terminated as rtnetlink writes a name: a selector, so no plain rule.
+			name, ok := strings.CutSuffix(string(a.value), "\x00")
+			if !ok || name == "" || strings.ContainsRune(name, 0) {
+				return policyRule{}, errors.New("egress: a policy rule's input device does not read")
+			}
+
+			r.iif, r.plain = name, false
 		case fraSrc:
 			addr, ok := netip.AddrFromSlice(a.value)
 			if !ok || !addr.Is4() || srcLen > 32 {
@@ -176,7 +192,7 @@ func readRule(data []byte) (policyRule, error) {
 			r.src = netip.PrefixFrom(addr, int(srcLen))
 		case fraSuppressPrefixlen, fraSuppressIfgroup:
 			if v != noSuppress {
-				r.plain = false
+				r.plain, r.others = false, true
 			}
 		case fraProtocol:
 			// WHO ADDED IT matches nothing, and says whose it is.
@@ -186,9 +202,9 @@ func readRule(data []byte) (policyRule, error) {
 
 			r.protocol = a.value[0]
 		default:
-			// ANY OTHER SELECTOR (an interface, a source, a port, a uid range, a goto) narrows what it
+			// ANY OTHER SELECTOR (an output interface, a port, a uid range, a goto) narrows what it
 			// matches, so it is not a rule this takes for one of its own, nor the local table's.
-			r.plain = false
+			r.plain, r.others = false, true
 		}
 	}
 

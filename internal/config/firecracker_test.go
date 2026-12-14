@@ -532,3 +532,34 @@ func TestTheWorkspaceVolumeSizeDefaultsAndIsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestABridgeRoutingIsMainHostOrNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		routing string
+		refused bool
+	}{
+		{"", false},
+		{BridgeRoutingMain, false},
+		{BridgeRoutingHost, false},
+		{"Host", true},
+		{"vpn", true},
+	} {
+		f := validFirecracker()
+		f.BridgeRouting = tc.routing
+
+		got := firecrackerErrors(f)
+		if refused := strings.Contains(got, "bridge_routing"); refused != tc.refused {
+			t.Errorf("bridge_routing %q: refused %v, want %v (%s)", tc.routing, refused, tc.refused, got)
+		}
+	}
+
+	f := validFirecracker()
+	f.BridgeRouting = " host "
+	f.Normalize()
+
+	if f.BridgeRouting != BridgeRoutingHost {
+		t.Errorf("a padded routing normalized to %q, want %q", f.BridgeRouting, BridgeRoutingHost)
+	}
+}
