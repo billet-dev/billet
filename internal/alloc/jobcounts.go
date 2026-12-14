@@ -13,7 +13,11 @@ import (
 // with one GitHub result, a lease's end recorded or not, and a start recorded or not:
 // what a job's state is worded from, and nothing else.
 type JobStateCount struct {
-	Repo      string
+	Repo string
+	// Admission is what a reader is admitted to the group by: its repository's ids
+	// proved for its jobs' runs, and Repo (#519); a repository's proved and not yet
+	// proved jobs are groups apart.
+	Admission JobRepository
 	Tier      string
 	Result    string
 	Concluded bool
@@ -52,7 +56,8 @@ func (a *Allocator) countJobStates(ctx context.Context, from, until time.Time, l
 		for i := range rows {
 			r := &rows[i]
 			read += r.Jobs
-			out = append(out, JobStateCount{Repo: r.Repo, Tier: r.Tier, Result: r.Result,
+			out = append(out, JobStateCount{Repo: r.Repo,
+				Admission: repositoryAdmission(r.Repo, r.ProvedRepositoryID, r.ProvedOwnerID), Tier: r.Tier, Result: r.Result,
 				Concluded: r.Concluded != 0, Started: r.Started != 0, Jobs: r.Jobs})
 		}
 		partial = read > int64(limit)

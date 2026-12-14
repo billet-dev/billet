@@ -197,7 +197,7 @@ func TestAJobsUsageRefusesWhatItCannotAnswer(t *testing.T) {
 
 	// THE LIMIT IS A PERSON'S OWN: another person is still answered.
 	other := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "hubot", SubjectID: "4242", SessionID: lease(998)}, webauth.NewScope(nil, []string{"acme/api"}),
+		Subject: "hubot", SubjectID: "4242", SessionID: lease(998)}, testScope(nil, []string{"acme/api"}),
 		now.Add(time.Hour))
 	t.Cleanup(other.End)
 	if code, body := get(t, a, other, usagePattern, usagePath(1)); code != http.StatusOK {

@@ -161,7 +161,7 @@ func TestTheEdgesReadOfNumberedLinesKeepsThoseAsked(t *testing.T) {
 		{Line: 2, Text: "out of order"}}}}
 	logs := &edgeJobLogs{jobs: a, plane: plane}
 
-	got, err := logs.LinesAt(t.Context(), leaseID, func(r string) bool { return r == "acme/api" }, []int64{2, 9})
+	got, err := logs.LinesAt(t.Context(), leaseID, func(j alloc.JobRepository) bool { return j.Name == "acme/api" }, []int64{2, 9})
 	if err != nil || len(got.Lines) != 2 || got.Lines[0].Text != "two" || got.Lines[1].Text != "nine" {
 		t.Fatalf("lines = %+v, %v; want 2 and 9 alone", got, err)
 	}
@@ -169,7 +169,7 @@ func TestTheEdgesReadOfNumberedLinesKeepsThoseAsked(t *testing.T) {
 		plane.asked[0] != want {
 		t.Errorf("the plane was asked %v; want %q", plane.asked, want)
 	}
-	if _, err := logs.LinesAt(t.Context(), leaseID, func(string) bool { return false }, []int64{2}); !errors.Is(err,
+	if _, err := logs.LinesAt(t.Context(), leaseID, func(alloc.JobRepository) bool { return false }, []int64{2}); !errors.Is(err,
 		jobrecord.ErrNotAdmitted) || len(plane.asked) != 1 {
 		t.Errorf("a job not admitted: %v after %d reads; want refused before its node is asked", err, len(plane.asked))
 	}

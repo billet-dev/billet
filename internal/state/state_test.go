@@ -1155,6 +1155,10 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
 			`DROP TABLE browser_session_egress`,
+			`DROP INDEX job_history_repository_queued`,
+			`DROP INDEX job_history_owner_queued`,
+			`DROP INDEX job_history_repository_started`,
+			`DROP INDEX job_history_owner_started`,
 			`DROP TABLE browser_session_hosts`,
 			`DROP TABLE browser_session_host_records`,
 			`DROP TABLE application_host_recording`,

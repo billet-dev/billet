@@ -1,4 +1,4 @@
--- migration 155: browser_session_egress (PostgreSQL)
+-- migration 156: browser_session_egress (PostgreSQL)
 --
 -- The SQLite migration's twin; its prose says what the table is for.
 --

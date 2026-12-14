@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // windowRead is one read of a window, every repository's, never changed once read, since
@@ -176,8 +176,8 @@ func (s *sharedRead[T]) run(ctx context.Context, c *readCall[T], window string, 
 //
 // THE READ AGAIN TAKES ONE OF gate'S PLACES, the computing a shared read's callers share, so a
 // cut window read again by many people at once is a few reads at a time.
-func ownRead[T any](ctx context.Context, g *webauth.Grant, read windowRead[T], gate chan struct{},
-	fetch func(ctx context.Context, from, until time.Time, owners, repos []string) (T, bool, error),
+func ownRead[T any](ctx context.Context, scope alloc.ReadScope, read windowRead[T], gate chan struct{},
+	fetch func(ctx context.Context, from, until time.Time, scope alloc.ReadScope) (T, bool, error),
 ) (windowRead[T], error) {
 	if !read.partial {
 		return read, nil
@@ -188,8 +188,7 @@ func ownRead[T any](ctx context.Context, g *webauth.Grant, read windowRead[T], g
 		return windowRead[T]{}, ctx.Err()
 	}
 	defer func() { <-gate }()
-	scope := g.Scope()
-	value, partial, err := fetch(ctx, read.since, read.until, scope.Owners(), scope.Repositories())
+	value, partial, err := fetch(ctx, read.since, read.until, scope)
 	if err != nil {
 		return windowRead[T]{}, err
 	}

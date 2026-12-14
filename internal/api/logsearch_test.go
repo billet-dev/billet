@@ -77,7 +77,7 @@ func TestASearchIsOfTheCallersJobsAlone(t *testing.T) {
 	if !specs[0].Since.Equal(now.Add(-24*time.Hour)) || specs[0].MaxHits != 50 || specs[0].MaxMatches != api.LogSearchMaxMatches {
 		t.Errorf("the search was %+v; want the last day, 50 lines and the bound on matches", specs[0])
 	}
-	if s.Matches != 2 || s.Partial || s.AtLeast || len(s.Lines) != 2 {
+	if s.Matches != 2 || s.Partial || s.AtLeast || s.MatchesInexact || len(s.Lines) != 2 {
 		t.Fatalf("answered %+v; want acme/api's two lines, whole", s)
 	}
 	l := s.Lines[0]
@@ -226,6 +226,11 @@ func TestASearchAnswersOnlyTheJobsItAskedFor(t *testing.T) {
 	s := mustSearch(t, searchAPI(t, jobs, logs), searchPath+"?q=error")
 	if len(s.Lines) != 1 || s.Lines[0].Lease != lease(1) || s.Lines[0].Text != "mine" {
 		t.Errorf("answered %+v; want lease 1's line alone", s.Lines)
+	}
+	// A COUNT THAT MAY INCLUDE A DROPPED JOB'S MATCHES SAYS SO (#519): lease 3's job, moved out of the
+	// caller's sight once its text was read, was counted and its line left out.
+	if !s.MatchesInexact {
+		t.Error("a count including a job dropped at its text's read was answered as an exact one")
 	}
 }
 
@@ -463,6 +468,43 @@ func TestASearchWithNoJobTheCallerMaySeeIsEmptyAndWhole(t *testing.T) {
 	}
 	if n := len(logs.searched()); n != 0 {
 		t.Errorf("the index was searched %d times for a caller who may see no job", n)
+	}
+}
+
+// A COUNT A JOB ADMITTED BY ITS NAME CONTRIBUTED TO IS NO EXACT ONE (#519): a fleet viewer's search over a
+// job not proved, whose line is answered, says its count may include what it can no longer see; the same
+// search over the job proved says nothing of the kind.
+func TestACountAJobAdmittedByItsNameContributedToIsNoExactOne(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		admission alloc.JobRepository
+		inexact   bool
+	}{{unproved("acme/api"), true}, {provedJob("acme/api"), false}} {
+		f := fact(1, "acme/api", "small", time.Second, time.Minute)
+		f.Admission = tc.admission
+		logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"},
+			admission: map[string]alloc.JobRepository{lease(1): tc.admission},
+			indexed:   []api.FoundLine{found(lease(1), 1)},
+			textOf:    map[string]map[int64]string{lease(1): {1: "one"}}}
+		a, err := api.New(&fakeJobs{facts: []alloc.JobFact{f}}, nil, nil, nil, func() time.Time { return now },
+			api.WithJobLogs(logs), api.WithFleet(&fakeFleet{}, func(id int64) bool { return id == 77 }, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+			Subject: "octocat", SubjectID: "77", SessionID: lease(993)}, testScope(nil, []string{"acme/api"}),
+			now.Add(time.Hour))
+		t.Cleanup(g.End)
+
+		code, body := get(t, a, g, searchPath, searchPath+"?q=error")
+		var got api.LogSearch
+		if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK || len(got.Lines) != 1 {
+			t.Fatalf("a fleet viewer's search: %d %v %s", code, err, body)
+		}
+		if got.MatchesInexact != tc.inexact {
+			t.Errorf("a job admitted by %+v: matches_inexact %t; want %t", tc.admission, got.MatchesInexact, tc.inexact)
+		}
 	}
 }
 

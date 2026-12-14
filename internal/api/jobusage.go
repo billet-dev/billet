@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -81,9 +82,18 @@ func (a *API) jobUsage(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
 		return
 	}
 
-	s, err := a.jobs.Series(r.Context(), lease, g.Scope().Sees)
+	one := a.admitOneJob(g)
+	s, err := a.jobs.Series(r.Context(), lease, one.Admit)
 	switch {
-	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):
+	case errors.Is(err, alloc.ErrLeaseNotFound):
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
+
+		return
+	case errors.Is(err, jobrecord.ErrNotAdmitted):
+		refuseJob(w, one)
+
+		return
+	case err != nil && afterRead(r.Context(), g, a.now()) == refuseGrantEnded:
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no job you may see has that lease")
 
 		return
@@ -93,7 +103,19 @@ func (a *API) jobUsage(w http.ResponseWriter, r *http.Request, g *webauth.Grant,
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, seriesOf(s))
+	// AUTHORISED ONCE MORE, ENCODED AND BEFORE A BYTE IS WRITTEN, as one job's record is.
+	body, err := json.Marshal(seriesOf(s))
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, CodeUnavailable, "the job's usage could not be encoded")
+
+		return
+	}
+	if !a.mayStillAnswerJob(w, r, g, lease, s.Admission) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	WriteBody(w, append(body, '\n'))
 }
 
 // seriesOf is a job's series as the API answers it, as jobrecord built it.

@@ -114,7 +114,7 @@ func (a *API) jobCaches(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
 	// figures nor whether they are partial say anything of another's jobs.
-	if read, err = ownRead(r.Context(), g, read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
+	if read, err = ownRead(r.Context(), a.readScopeOf(g), read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
 		if r.Context().Err() == nil {
 			a.writeRefusal(w, refuseStatsUnreadable)
 		}
@@ -131,7 +131,7 @@ func (a *API) jobCaches(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	out := func() JobCaches {
 		defer func() { <-a.stats.computing }()
 
-		return cachesOf(q.window, read, seenFacts(g, q, read))
+		return cachesOf(q.window, read, a.seenFacts(g, q, read))
 	}()
 
 	WriteJSON(w, http.StatusOK, out)

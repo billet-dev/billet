@@ -84,7 +84,7 @@ type InsertBrowserSessionEgressProbeParams struct {
 	CreatedAt string
 }
 
-// A browser session's measured egress address (#1565, migration 155).
+// A browser session's measured egress address (#1565, migration 156).
 // Makes a session's probe, once: a session that has one keeps it, so a start asked again sends
 // the same probe.
 func (q *Queries) InsertBrowserSessionEgressProbe(ctx context.Context, arg InsertBrowserSessionEgressProbeParams) (int64, error) {

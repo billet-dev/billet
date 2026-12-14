@@ -243,7 +243,7 @@ func person(t *testing.T, tokenID string, scopes ...string) *webauth.Grant {
 		p.SessionID, p.TokenID = "", tokenID
 		g = webauth.NewTokenGrant(t.Context(), p, "https://billet.example.com/api/v1", scopes, now.Add(time.Hour))
 	} else {
-		g = webauth.NewGrant(t.Context(), p, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+		g = webauth.NewGrant(t.Context(), p, testScope(nil, []string{"acme/api"}), now.Add(time.Hour))
 	}
 	t.Cleanup(g.End)
 
@@ -373,7 +373,7 @@ func TestOnlyAGitHubPersonActsOnWorkspaces(t *testing.T) {
 	a := workspacesAPI(t, ws)
 
 	issuer := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindOIDC, Issuer: "https://idp.test",
-		Subject: "1001", SubjectID: "1001"}, webauth.NewScope([]string{"acme"}, nil), now.Add(time.Hour))
+		Subject: "1001", SubjectID: "1001"}, testScope([]string{"acme"}, nil), now.Add(time.Hour))
 	t.Cleanup(issuer.End)
 	if code, _ := send(t, a, issuer, http.MethodGet, "/api/v1/workspaces", "/api/v1/workspaces", ""); code != http.StatusForbidden {
 		t.Errorf("an issuer's subject listed workspaces: %d", code)

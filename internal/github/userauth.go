@@ -322,12 +322,21 @@ func (u *UserAuth) User(ctx context.Context, t UserToken) (SignInUser, error) {
 	return SignInUser(got), nil
 }
 
-// VisibleRepositories is every repository, owner/name, that the person may see
-// through the sign-in App's installations: GitHub's own intersection of what
-// the App is installed on and what the person has access to. Read whole or not
-// at all: a page that fails, or more than one read takes, is an error, never a
-// shorter list.
-func (u *UserAuth) VisibleRepositories(ctx context.Context, t UserToken) ([]string, error) {
+// VisibleRepository is a repository the person may see: its owner/name, and
+// GitHub's ids for it and its owner, which never move to another repository
+// (#519).
+type VisibleRepository struct {
+	FullName    string
+	ID, OwnerID int64
+}
+
+// VisibleRepositories is every repository, owner/name and GitHub's ids, that the
+// person may see through the sign-in App's installations: GitHub's own
+// intersection of what the App is installed on and what the person has access
+// to. Read whole or not at all: a page that fails, or more than one read takes,
+// is an error, never a shorter list; and a repository listed without either id
+// is a list that is not one.
+func (u *UserAuth) VisibleRepositories(ctx context.Context, t UserToken) ([]VisibleRepository, error) {
 	var installations []int64
 
 	total := -1
@@ -376,7 +385,7 @@ func (u *UserAuth) VisibleRepositories(ctx context.Context, t UserToken) ([]stri
 		}
 	}
 
-	var repos []string
+	var repos []VisibleRepository
 
 	// ONE REPOSITORY ONCE across the whole read, without regard to case, as GitHub
 	// compares names, and judged as each page arrives: listed twice, the pages or
@@ -478,8 +487,8 @@ func isASCII(s string) bool {
 // installationRepositories is the repositories of one installation the person
 // may see, whole.
 func (u *UserAuth) installationRepositories(ctx context.Context, t UserToken, id int64, seen map[string]bool,
-) ([]string, error) {
-	var repos []string
+) ([]VisibleRepository, error) {
+	var repos []VisibleRepository
 
 	total := -1
 
@@ -498,6 +507,10 @@ func (u *UserAuth) installationRepositories(ctx context.Context, t UserToken, id
 			TotalCount   *int `json:"total_count"`
 			Repositories *[]struct {
 				FullName string `json:"full_name"`
+				ID       int64  `json:"id"`
+				Owner    *struct {
+					ID int64 `json:"id"`
+				} `json:"owner"`
 			} `json:"repositories"`
 		}
 		if err := json.Unmarshal(body, &got); err != nil || !uniqueKeys(body) || got.TotalCount == nil ||
@@ -510,12 +523,17 @@ func (u *UserAuth) installationRepositories(ctx context.Context, t UserToken, id
 			if !validName(r.FullName) {
 				return nil, fmt.Errorf("%w: GitHub listed a repository that is not owner/name", errNoAnswer)
 			}
+			// GITHUB'S IDS FOR IT AND ITS OWNER, measured on 2026-12-12 in an installation's listing:
+			// the only names of a repository that never pass to another (#519).
+			if r.ID <= 0 || r.Owner == nil || r.Owner.ID <= 0 {
+				return nil, fmt.Errorf("%w: GitHub listed a repository without its ids", errNoAnswer)
+			}
 			key := strings.ToLower(r.FullName)
 			if seen[key] {
 				return nil, fmt.Errorf("%w: GitHub listed one repository twice", errNoAnswer)
 			}
 			seen[key] = true
-			repos = append(repos, r.FullName)
+			repos = append(repos, VisibleRepository{FullName: r.FullName, ID: r.ID, OwnerID: r.Owner.ID})
 		}
 		if done, err := listEnded(len(*got.Repositories), len(repos), total); done {
 			return repos, err

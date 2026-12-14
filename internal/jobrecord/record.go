@@ -38,17 +38,19 @@ type Record struct {
 	RunAttempt int64 `json:"run_attempt"`
 	// RequestID is GitHub's runner request id, zero for a pooled lease, whose
 	// negative id is billet's own scheduler identity and nothing GitHub shows.
-	RequestID   int64  `json:"request_id"`
-	JobName     string `json:"job_name"`
-	Repository  string `json:"repository"`
-	WorkflowRef string `json:"workflow_ref"`
-	Event       string `json:"event"`
-	Result      string `json:"result"`
-	Conclusion  string `json:"conclusion"`
-	QueuedAt    string `json:"queued_at"`
-	AssignedAt  string `json:"assigned_at"`
-	StartedAt   string `json:"started_at"`
-	FinishedAt  string `json:"finished_at"`
+	RequestID  int64  `json:"request_id"`
+	JobName    string `json:"job_name"`
+	Repository string `json:"repository"`
+	// Admission is what the record was admitted by, never encoded.
+	Admission   alloc.JobRepository `json:"-"`
+	WorkflowRef string              `json:"workflow_ref"`
+	Event       string              `json:"event"`
+	Result      string              `json:"result"`
+	Conclusion  string              `json:"conclusion"`
+	QueuedAt    string              `json:"queued_at"`
+	AssignedAt  string              `json:"assigned_at"`
+	StartedAt   string              `json:"started_at"`
+	FinishedAt  string              `json:"finished_at"`
 	// WaitMillis is the job's queue wait and RunMillis how long it ran, by the
 	// rules the job list counts them by (alloc.JobRecord.Wait and Duration), each
 	// null where an end is not recorded, never zero.
@@ -173,6 +175,7 @@ func Build(p Parts) Record {
 		Lease: rec.LeaseID, Tier: rec.Tier, Node: rec.Node, Provider: rec.ChosenProvider,
 		VCPU: rec.VCPU, MemoryBytes: rec.Memory, GitHubJobID: rec.Job.JobID, RunID: rec.RunID,
 		RequestID: max(rec.RequestID, 0), JobName: rec.Job.Name, Repository: rec.Repo,
+		Admission:   rec.Repository(),
 		WorkflowRef: rec.Job.WorkflowRef, Event: rec.Job.Event, Result: rec.Result,
 		Conclusion: rec.Conclusion, QueuedAt: rec.QueuedAt, AssignedAt: rec.AssignedAt,
 		StartedAt: rec.StartedAt, FinishedAt: rec.FinishedAt, Guest: GuestJSONOf(p.Guest),
