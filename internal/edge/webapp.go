@@ -36,9 +36,12 @@ const (
 //     else refused, and the same in WebKit 27.2; the terminal's WebSocket is the API's origin's,
 //     which connect-src 'self' admits in Chromium 159, Firefox 159 and WebKit 27.2 (measured
 //     the same day). A new xterm is measured again.
+//
+// Its web manifest is its own (manifest-src 'self'), served to anyone under appInstall (#519).
 const appPolicy = "default-src 'none'; script-src 'self'; style-src 'self' " +
 	"'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' '" + xtermSliderStyleHash + "'; img-src 'self'; " +
-	"font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	"font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; " +
+	"frame-ancestors 'none'"
 
 // xtermSliderStyleHash is the hash of xtermSliderStyle, which
 // TestTheTerminalsStyleIsTheOneItsHashNames holds to the text, the app's terminal and the
@@ -92,7 +95,7 @@ func loadApp(files fs.FS, routes []string) (webApp, error) {
 // edgeSegments is the first path segment of every route the edge mounts, whatever its options,
 // and of the app's two file prefixes.
 func edgeSegments() []string {
-	out := []string{firstSegment(appBundles), firstSegment(appAssets)}
+	out := []string{firstSegment(appBundles), firstSegment(appAssets), firstSegment(appInstall)}
 
 	for _, rt := range edgeRoutes {
 		p := rt.pattern
