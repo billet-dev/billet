@@ -257,36 +257,26 @@ func TestAYesAskedBeforeANoOrASignOutIsNotKept(t *testing.T) {
 	}
 }
 
-// RECHECKS ASKING THE SAME AT ONCE ASK GITHUB ONCE, and the first going away cancels nothing for the others.
-func TestRechecksAskingTogetherAskOnce(t *testing.T) {
+// A YES KEPT PAST ITS SWEEP GOES, whatever reuses it, so what is kept is bounded by what was proved lately.
+func TestAYesKeptPastItsSweepGoes(t *testing.T) {
 	t.Parallel()
 
-	a, prover, _ := reusingAttach(t)
-	held := make(chan struct{})
-	started := make(chan struct{})
-	prover.set(func(p *countingOwnerProver) {
-		p.held = held
-		p.during = sync.OnceFunc(func() { close(started) })
-	})
+	a, _, clock := reusingAttach(t)
+	if refused := a.prove(t.Context(), recordedWorkspace(), false, false); refused != nil {
+		t.Fatal(refused)
+	}
 
-	first, cancel := context.WithCancel(t.Context())
-	answers := make(chan *api.Refusal, 4)
-	go func() { answers <- a.prove(first, recordedWorkspace(), false, true) }()
-	<-started
-	for range 3 {
-		go func() { answers <- a.prove(t.Context(), recordedWorkspace(), false, true) }()
+	clock.add(ownerYesKept)
+	other := recordedWorkspace()
+	other.RepositoryID = 4343
+	if refused := a.prove(t.Context(), other, false, false); refused != nil {
+		t.Fatal(refused)
 	}
-	// The first caller goes away while the question is asked, and the others wait on it a moment.
-	cancel()
-	time.Sleep(50 * time.Millisecond)
-	close(held)
-	for range 4 {
-		if refused := <-answers; refused != nil {
-			t.Errorf("a recheck sharing the question was refused: %+v", refused)
-		}
-	}
-	if prover.count() != 1 {
-		t.Errorf("four rechecks asking at once asked GitHub %d times, want once", prover.count())
+
+	a.owners.mu.Lock()
+	defer a.owners.mu.Unlock()
+	if len(a.owners.yes) != 1 {
+		t.Errorf("%d yeses kept after the first's sweep, want only the second's", len(a.owners.yes))
 	}
 }
 

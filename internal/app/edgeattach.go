@@ -291,7 +291,7 @@ func (e *edgeAttach) Recheck(ctx context.Context, g *webauth.Grant, id string) *
 // interval, a shared one's never more than five minutes, rather than ask again (#2099); an open never
 // does.
 func (e *edgeAttach) prove(ctx context.Context, ws workspace.Workspace, shared, reuse bool) *api.Refusal {
-	return e.owners.prove(ctx, ws, shared, reuse, edge.AttachRecheckEvery(e.recheck, shared)/2,
+	return e.owners.prove(ctx, ws, reuse, edge.AttachRecheckEvery(e.recheck, shared)/2,
 		func(ctx context.Context) *api.Refusal {
 			return proveOwner(ctx, e.prover, ws, shared, "attach to", attachOwnerRefusals)
 		})

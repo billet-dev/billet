@@ -2,12 +2,9 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -17,10 +14,10 @@ import (
 // GitHub again whether the workspace's owner may still write its repository, three reads on the
 // workspaces App's installation, and 128 open terminals' rechecks alone came to most of an installation's
 // hourly allowance. A recheck now reuses a yes GitHub gave for the same proof, by every input the proof
-// asks by, within half the terminal's own recheck interval, and rechecks asking the same at once ask
-// GitHub once: any number of a person's terminals on one repository cost one proof a window. A lost write
-// access is still seen within one and a half recheck intervals and one recheck's own time at worst. A
-// terminal's open and its preflight always ask afresh, and a no is never reused.
+// asks by, within half the terminal's own recheck interval, dated from when it was asked: any number of a
+// person's terminals on one repository cost about one proof a window. A lost write access is still seen
+// within one and a half recheck intervals and one recheck's own time at worst. A terminal's open and its
+// preflight always ask afresh, and a no is never reused.
 
 // ownerKey is one proof of an owner: of which repository by GitHub's ids and its name as the workspace
 // recorded it, and who, by GitHub's id. A fresh proof asks by all of them (the name also choosing the App
@@ -39,70 +36,64 @@ func ownerKeyOf(ws workspace.Workspace) (ownerKey, bool) {
 	return k, k.repository > 0 && k.organisation > 0 && k.owner > 0 && k.name != ""
 }
 
-// ownerProofs is when GitHub last said yes for each proof, in memory only, forgotten for a person whose
-// session the edge ended. Each no and each forgetting moves a generation, so a yes asked before it is
-// never kept after it.
-type ownerProofs struct {
-	mu  sync.Mutex
-	now func() time.Time
-	yes map[ownerKey]time.Time
-	// gen is each key's generation and owners each owner's, moved by a no and a forgetting.
-	gen    map[ownerKey]uint64
-	owners map[int64]uint64
+// ownerYesKept is the longest a yes is kept, whatever reuses it: past it, it is swept. Every reuse window,
+// half a recheck interval, is shorter.
+const ownerYesKept = time.Hour
 
-	asking singleflight.Group
+// ownerProofs is when GitHub last said yes for each proof, in memory only, forgotten for a person whose
+// session the edge ended. Every no and every forgetting moves one generation, and a yes asked under an
+// earlier one is never kept: a proof in flight when either lands answers its caller, as it would with
+// nothing kept, and is not reused.
+type ownerProofs struct {
+	mu         sync.Mutex
+	now        func() time.Time
+	yes        map[ownerKey]time.Time
+	generation uint64
 }
 
 func newOwnerProofs(now func() time.Time) *ownerProofs {
-	return &ownerProofs{now: now, yes: map[ownerKey]time.Time{}, gen: map[ownerKey]uint64{},
-		owners: map[int64]uint64{}}
+	return &ownerProofs{now: now, yes: map[ownerKey]time.Time{}}
 }
 
-// recent says GitHub said yes for k less than within ago, dated from the start of the read that asked.
+// recent says GitHub said yes for k less than within ago, dated from when it was asked.
 func (p *ownerProofs) recent(k ownerKey, within time.Duration) bool {
-	if p == nil {
-		return false
-	}
-
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	at, ok := p.yes[k]
-	if ok && p.now().Sub(at) >= within {
-		delete(p.yes, k)
 
-		return false
-	}
-
-	return ok
+	return ok && p.now().Sub(at) < within
 }
 
-// generation is k's generation and its owner's, read as a proof begins.
-func (p *ownerProofs) generation(k ownerKey) (uint64, uint64) {
+// begin is the generation and the time a proof begins at.
+func (p *ownerProofs) begin() (uint64, time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return p.gen[k], p.owners[k.owner]
+	return p.generation, p.now()
 }
 
-// answered keeps GitHub's answer for k, to a proof begun at asked under generations gen and owner: a yes is
-// kept only when no no and no forgetting came since it began; anything else forgets k and moves it on.
-func (p *ownerProofs) answered(k ownerKey, yes bool, asked time.Time, gen, owner uint64) {
+// answered keeps GitHub's answer for k to a proof asked at asked under generation: a yes only when no no and
+// no forgetting came since it began; a no forgets k and moves the generation on. What is kept past
+// ownerYesKept is swept.
+func (p *ownerProofs) answered(k ownerKey, yes bool, asked time.Time, generation uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if !yes {
+	now := p.now()
+	for key, at := range p.yes {
+		if now.Sub(at) >= ownerYesKept {
+			delete(p.yes, key)
+		}
+	}
+
+	switch {
+	case !yes:
 		delete(p.yes, k)
-		p.gen[k]++
-
-		return
+		p.generation++
+	case p.generation == generation:
+		p.yes[k] = asked
 	}
-
-	if p.gen[k] != gen || p.owners[k.owner] != owner {
-		return
-	}
-
-	p.yes[k] = asked
 }
 
 // forget drops every yes kept for the people, whose sessions the edge ended, and any asked before now.
@@ -114,10 +105,10 @@ func (p *ownerProofs) forget(people []int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	for _, person := range people {
-		p.owners[person]++
+	p.generation++
 
-		for k := range p.yes {
+	for k := range p.yes {
+		for _, person := range people {
 			if k.owner == person {
 				delete(p.yes, k)
 			}
@@ -125,15 +116,10 @@ func (p *ownerProofs) forget(people []int64) {
 	}
 }
 
-// sharedAskWait bounds a question rechecks share, which no one of them may cancel for the others: a
-// recheck's own bound, the edge's, ends what waits on it.
-const sharedAskWait = 30 * time.Second
-
-// prove is the owner's proof for ws, asked through ask: a recheck (reuse) takes a yes from within within,
-// and shares one question with every recheck asking the same at once, worded the same (shared); an open
-// always asks afresh.
-func (p *ownerProofs) prove(ctx context.Context, ws workspace.Workspace, shared, reuse bool,
-	within time.Duration, ask func(context.Context) *api.Refusal,
+// prove is the owner's proof for ws, asked through ask: a recheck (reuse) takes a yes from within within;
+// an open always asks afresh. Every answer is kept, as answered keeps it.
+func (p *ownerProofs) prove(ctx context.Context, ws workspace.Workspace, reuse bool, within time.Duration,
+	ask func(context.Context) *api.Refusal,
 ) *api.Refusal {
 	k, recorded := ownerKeyOf(ws)
 	if p == nil || !recorded {
@@ -144,34 +130,9 @@ func (p *ownerProofs) prove(ctx context.Context, ws workspace.Workspace, shared,
 		return nil
 	}
 
-	once := func(ctx context.Context) *api.Refusal {
-		gen, owner := p.generation(k)
-		asked := p.now()
-
-		refused := ask(ctx)
-		p.answered(k, refused == nil, asked, gen, owner)
-
-		return refused
-	}
-
-	if !reuse {
-		return once(ctx)
-	}
-
-	// RECHECKS ASKING THE SAME AT ONCE ASK GITHUB ONCE, each taking its answer, on a bound of the
-	// question's own: the first to ask going away never cancels it for the others.
-	answer, err, _ := p.asking.Do(fmt.Sprintf("%d/%d/%d/%t/%s", k.repository, k.organisation, k.owner, shared, k.name),
-		func() (any, error) {
-			own, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedAskWait)
-			defer cancel()
-
-			return once(own), nil
-		})
-
-	refused, ok := answer.(*api.Refusal)
-	if err != nil || !ok {
-		return refuseAttachUnproved
-	}
+	generation, asked := p.begin()
+	refused := ask(ctx)
+	p.answered(k, refused == nil, asked, generation)
 
 	return refused
 }
