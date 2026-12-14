@@ -142,6 +142,14 @@ type views struct {
 	// viewer sends its engine, in bytes a second.
 	edge  *sharedPace
 	input int64
+	// shares is each application's pace against its share of the edge's budget (#2082), under mu: while
+	// views of several applications are sending, each application's views together are held to an equal
+	// part of edgeRate, the edge's budget a second, so no one tenant's views spend the budget the others'
+	// need. An application whose views sent nothing within the last second takes no part, so one sending
+	// alone has the whole of it. An application's share outlives its last view until it has refilled, so a
+	// view closed and opened again inherits its debt rather than a fresh burst.
+	shares   map[string]*appShare
+	edgeRate float64
 	// waiting and waitingInput, nil outside a test, are told each wait as it begins: a frame's
 	// to the viewer, and a frame's to the engine.
 	waiting, waitingInput func(time.Duration)
@@ -183,6 +191,63 @@ var engineKinds = map[byte]engineKind{
 	'i':            {bound: 4096},
 	'e':            {},
 	'r':            {},
+}
+
+// appShare is one application's pace against its share of the edge's budget, and when its views were last
+// carried something, which says whether it is sending whatever size its frames are.
+type appShare struct {
+	p    pace
+	last time.Time
+}
+
+// share is application's wait after a frame of n bytes against its share of the edge's budget: the edge's
+// rate divided among the applications sending now (this one, and each with a view open whose views were
+// carried a frame, focus or page list within the last second), as pace.after. What the application owes is carried across a
+// change of rate in bytes, never in time, so a share that grows or shrinks prices its debt at the new rate;
+// a share refilled is a fresh one at any rate. Its time never goes back: two views of one application read
+// the clock before the lock, and the later reading may charge first.
+func (v *views) share(application string, n int64, now time.Time) time.Duration {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	sh, ok := v.shares[application]
+	if !ok || v.edgeRate <= 0 {
+		return 0
+	}
+	if sh.last.After(now) {
+		now = sh.last
+	}
+
+	sending := 0
+	for other := range v.byApp {
+		if q, ok := v.shares[other]; other == application || ok && q.last.After(now.Add(-viewBurst)) {
+			sending++
+		}
+	}
+	if v.byApp[application] == 0 {
+		sending++
+	}
+	rate := v.edgeRate / float64(sending)
+	switch {
+	case !sh.p.at.After(now.Add(-viewBurst)):
+		sh.p.at = time.Time{}
+	case sh.p.rate > 0 && sh.p.rate != rate:
+		sh.p.at = now.Add(time.Duration(float64(sh.p.at.Sub(now)) * sh.p.rate / rate))
+	}
+	sh.p.rate = rate
+	sh.last = now
+
+	return sh.p.after(n, now)
+}
+
+// forgetRefilled removes the share of every application with no view open whose share has refilled, which
+// a fresh one equals. Under mu.
+func (v *views) forgetRefilled(now time.Time) {
+	for application, sh := range v.shares {
+		if v.byApp[application] == 0 && !sh.p.at.After(now.Add(-viewBurst)) {
+			delete(v.shares, application)
+		}
+	}
 }
 
 // sharedPace is every view's budget together (#1346): the pace of one view, under its own lock,
@@ -461,7 +526,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.relayView(r.Context(), conn, g, st, ref.Input)
+	s.relayView(r.Context(), conn, g, st, ref.Input, ref.ApplicationID)
 }
 
 // takeView holds a place for one more view of an application, and answers what gives
@@ -474,7 +539,11 @@ func (s *Server) takeView(application string) (func(), bool) {
 		return nil, false
 	}
 
+	s.views.forgetRefilled(time.Now())
 	s.views.byApp[application]++
+	if _, ok := s.views.shares[application]; !ok {
+		s.views.shares[application] = &appShare{p: pace{cap: s.views.pauseCap}}
+	}
 
 	return func() {
 		s.views.mu.Lock()
@@ -484,6 +553,7 @@ func (s *Server) takeView(application string) (func(), bool) {
 		if s.views.byApp[application] <= 0 {
 			delete(s.views.byApp, application)
 		}
+		s.views.forgetRefilled(time.Now())
 	}, true
 }
 
@@ -506,7 +576,7 @@ func (s *Server) viewSource() heldSource {
 // the session stops running, or the edge stops; then it resets the relay and closes
 // the WebSocket with the code that says why.
 func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth.Grant, st *ViewStream,
-	input bool,
+	input bool, application string,
 ) {
 	authority, endAuthority := g.Bind(req)
 	defer endAuthority()
@@ -632,14 +702,15 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 
 			// THE BUDGET, BETWEEN FRAMES AND NEVER INSIDE ONE: the engine keeps only each
 			// viewer's newest frame, focus and pages, so what this wait holds back is dropped there.
-			// Those wait for every view's budget together as well (#1346), the longer of the two; a
+			// Those wait for every view's budget together as well (#1346), and for their application's
+			// share of it (#2082), the longest of the three; a
 			// control kind, and a frame carried nowhere, wait for the view's own alone. A view's end
 			// ends the wait.
 			now := time.Now()
 
 			wait := budget.after(5+n, now)
 			if !dropped && kind.latest {
-				wait = max(wait, s.views.edge.after(5+n, now))
+				wait = max(wait, s.views.edge.after(5+n, now), s.views.share(application, 5+n, now))
 			}
 
 			if wait > 0 {
