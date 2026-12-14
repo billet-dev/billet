@@ -4,7 +4,9 @@
 -- A SUBSCRIPTION STANDS WHILE ITS SESSION DOES AND IS STILL ITS OWNER'S: the session not
 -- ended, not past its expiry, and its GitHub person (a GitHub sign-in's subject id, an
 -- issuer's linked id) the subscription's owner, so a session relinked to another account
--- stops being sent the first account's names.
+-- stops being sent the first account's names. Whether an issuer's link counts at all is
+-- the edge's configuration, not the ledger's: a read a send decides from answers the
+-- session's kind and issuer, and the caller holds them to it.
 
 -- name: ReadPushVAPIDKey :one
 -- The deployment's VAPID key, sealed, and its public half.
@@ -31,6 +33,43 @@ SELECT subscription_id
   FROM push_subscriptions
  WHERE owner_id = @owner_id AND endpoint_hash = @endpoint_hash;
 
+-- name: ReadStandingPushSession :one
+-- The session a subscription is being made from, where it stands at @now for the
+-- GitHub person it is made for (@subject_id is that person's id as text, @linked_id
+-- the same id): its kind and issuer, which the caller holds to the edge's linking.
+SELECT s.kind, s.issuer
+  FROM edge_sessions s
+ WHERE s.session_id = @session_id
+   AND s.ended_at = ''
+   AND s.expires_at > CAST(@now AS TEXT)
+   AND ((s.kind = 'github' AND s.subject_id = @subject_id)
+        OR (s.kind = 'oidc' AND s.linked_id = @linked_id));
+
+-- name: CountStandingPushSubscriptions :one
+-- How many of a person's subscriptions stand at @now: none before one is added
+-- means what was observed of their workspaces predates every device they hold.
+SELECT CAST(COUNT(*) AS BIGINT) AS standing
+  FROM push_subscriptions p
+  JOIN edge_sessions s ON s.session_id = p.session_id
+ WHERE p.owner_id = @owner_id
+   AND s.ended_at = ''
+                  AND s.expires_at > CAST(@now AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id));
+
+-- name: ResetPushNotifiedOfOwner :execrows
+-- What was observed of a person's workspaces, made a baseline for the next read:
+-- no run is '', and what was owed is dropped, while the last push's time stays.
+UPDATE push_notified
+   SET run = '', pending = ''
+ WHERE workspace_id IN (SELECT w.id FROM workspaces w WHERE w.owner_id = @owner_id);
+
+-- name: DeleteOtherOwnersPushSubscription :execrows
+-- One device is one person's at a time: its endpoint subscribed by another person,
+-- in a browser that switched accounts, is no longer sent to.
+DELETE FROM push_subscriptions
+ WHERE endpoint_hash = @endpoint_hash AND owner_id <> @owner_id;
+
 -- name: InsertPushSubscription :exec
 -- Keep a device's first subscription.
 INSERT INTO push_subscriptions
@@ -53,8 +92,9 @@ SELECT subscription_id, service, created_at, session_id
  ORDER BY created_at DESC, subscription_id;
 
 -- name: ListLivePushSubscriptions :many
--- A person's subscriptions that stand at @now, sealed.
-SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at
+-- A person's subscriptions that stand at @now, sealed, with their session's kind
+-- and issuer.
+SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at, s.kind, s.issuer
   FROM push_subscriptions p
   JOIN edge_sessions s ON s.session_id = p.session_id
  WHERE p.owner_id = @owner_id
@@ -66,8 +106,8 @@ SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at
 
 -- name: PushSubscriptionStands :one
 -- Whether one subscription, as it was sealed, still stands at @now: asked again
--- just before each send.
-SELECT CAST(COUNT(*) AS BIGINT) AS stands
+-- just before each send: its session's kind and issuer where it does.
+SELECT s.kind, s.issuer
   FROM push_subscriptions p
   JOIN edge_sessions s ON s.session_id = p.session_id
  WHERE p.subscription_id = @subscription_id

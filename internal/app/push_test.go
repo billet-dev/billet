@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -644,5 +645,130 @@ func TestOneDeviceIsOneRowHoweverItsEndpointIsSpelled(t *testing.T) {
 	}
 	if got := r.open(t, sent[0]); got["event"] != "finished" {
 		t.Errorf("the device read %v", got)
+	}
+}
+
+// A LINK THE EDGE NO LONGER READS SENDS NOTHING: an issuer's person linked to the owner is sent to only while
+// the edge's configuration lets that issuer's people link (#519, ADR-063).
+func TestALinkTheEdgeNoLongerReadsSendsNothing(t *testing.T) {
+	r := newPushRig(t)
+	r.exec(t, `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, created_at,
+		expires_at, linked_id) VALUES ('oidc-1', 'th-oidc', 'ch', 'oidc', 'https://corp.example', 'someone', $1, $2, $3)`,
+		pushStamp(r.now.Add(-time.Hour)), pushStamp(r.now.Add(24*time.Hour)), pushOwner)
+	if _, err := r.svc.Subscribe(t.Context(), pushOwner, "oidc-1", "https://push.example.com/send/oidc",
+		r.device.PublicKey().Bytes(), r.auth); err != nil {
+		t.Fatal(err)
+	}
+
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+	if n := len(r.taken()); n != 0 {
+		t.Errorf("an issuer whose links the edge does not read was sent %d pushes", n)
+	}
+
+	r.svc.linking = map[string]bool{"https://corp.example": true}
+	r.advance(time.Minute)
+	r.says("waiting", "3")
+	r.svc.pass(t.Context(), r.read)
+	if sent := r.taken(); len(sent) != 1 || sent[0].URL.String() != "https://push.example.com/send/oidc" {
+		t.Errorf("an issuer whose links the edge reads was sent %d pushes", len(sent))
+	}
+
+	// ASKED AGAIN AT EACH SEND: linking turned off while a push is under way reaches no further device.
+	if _, err := r.svc.Subscribe(t.Context(), pushOwner, "oidc-1", "https://push.example.com/send/oidc-two",
+		r.device.PublicKey().Bytes(), r.auth); err != nil {
+		t.Fatal(err)
+	}
+	r.advance(time.Minute)
+	r.says("working", "4")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "5")
+	r.onSend = func(*http.Request) { r.svc.linking = nil }
+	r.svc.pass(t.Context(), r.read)
+	r.onSend = nil
+	if n := len(r.taken()); n != 1 {
+		t.Errorf("linking turned off mid-push still reached %d devices, want the first alone", n)
+	}
+}
+
+// A KEY SERVICE THAT COULD NOT ANSWER LEAVES THE PUSH OWED: nothing is kept of a read whose devices could not
+// be opened, so the next pass sends it.
+func TestAKeyServiceThatCouldNotAnswerLeavesThePushOwed(t *testing.T) {
+	r := newPushRig(t)
+	r.subscribe(t, "https://push.example.com/send/abc")
+	if _, err := r.svc.PublicKey(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+
+	// A RING WHOSE KEY-ENCRYPTION KEY IS NOT THERE: the person's data key does not unwrap.
+	good := r.svc.ring
+	elsewhere := &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
+	r.svc.ring = func(ctx context.Context) (sealing.Ring, error) {
+		return SealingRing(ctx, elsewhere, kmsDeployment, r.a), nil
+	}
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+	if n := len(r.taken()); n != 0 {
+		t.Fatalf("a push was sent with the key unopened: %d", n)
+	}
+
+	r.svc.ring = good
+	r.svc.pass(t.Context(), r.read)
+	sent := r.taken()
+	if len(sent) != 1 {
+		t.Fatalf("the push owed was sent %d times once the key opened", len(sent))
+	}
+	if got := r.open(t, sent[0]); got["event"] != "finished" {
+		t.Errorf("the device read %v", got)
+	}
+}
+
+// A MESSAGE IS NEVER HELD PAST ITS SESSION'S EXPIRY, counted as each device is sent to: a send that took time
+// leaves the next device less.
+func TestATTLIsCountedAsEachDeviceIsSentTo(t *testing.T) {
+	r := newPushRig(t)
+	r.exec(t, `UPDATE edge_sessions SET expires_at = $1 WHERE session_id = $2`,
+		pushStamp(r.now.Add(time.Minute+5*time.Minute)), pushSession)
+	r.subscribe(t, "https://push.example.com/send/one")
+	r.subscribe(t, "https://push.example.com/send/two")
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+
+	r.onSend = func(*http.Request) { r.advance(2 * time.Minute) }
+	r.svc.pass(t.Context(), r.read)
+	r.onSend = nil
+
+	sent := r.taken()
+	if len(sent) != 2 || sent[0].Header.Get("TTL") != "300" || sent[1].Header.Get("TTL") != "180" {
+		ttls := make([]string, 0, len(sent))
+		for _, req := range sent {
+			ttls = append(ttls, req.Header.Get("TTL"))
+		}
+		t.Errorf("the TTLs sent are %v, want 300 then 180", ttls)
+	}
+}
+
+// EACH RUN OF THE NOTIFIER IS ITS OWN, and the edge's linking is what the service holds a link to.
+func TestEachNotifierIsARunOfItsOwn(t *testing.T) {
+	r := newPushRig(t)
+	cfg := &config.Config{Server: &config.ServerConfig{Edge: &config.EdgeConfig{
+		Push: &config.EdgePushConfig{Enabled: true},
+		OIDC: []config.EdgeOIDCIssuer{{Name: "corp", Issuer: "https://corp.example", LinkGitHub: true},
+			{Name: "other", Issuer: "https://other.example"}}}}}
+	one, two := newPushService(cfg, r.a), newPushService(cfg, r.a)
+	if one == nil || two == nil || one.run == "" || one.run == two.run {
+		t.Fatalf("two notifiers' runs are %q and %q", one.run, two.run)
+	}
+	if !maps.Equal(one.linking, map[string]bool{"https://corp.example": true}) {
+		t.Errorf("the issuers whose links count are %v", one.linking)
 	}
 }

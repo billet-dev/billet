@@ -65,9 +65,13 @@ func validContact(subject string) bool {
 
 		return found && local != "" && strings.Contains(domain, ".") && !strings.ContainsAny(domain, "@/?#")
 	}
+	// SPELLED AS IT IS SENT: url.Parse lowers a scheme the signer then reads as written.
+	if !strings.HasPrefix(subject, "https://") {
+		return false
+	}
 	u, err := url.Parse(subject)
 
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+	return err == nil && u.Hostname() != "" && u.User == nil
 }
 
 // CheckPushService refuses a push service that is not a lower-case DNS name of at least two labels, or "*."

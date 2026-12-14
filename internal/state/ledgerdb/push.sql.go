@@ -24,6 +24,51 @@ func (q *Queries) CountPushSubscriptions(ctx context.Context, ownerID int64) (in
 	return held, err
 }
 
+const countStandingPushSubscriptions = `-- name: CountStandingPushSubscriptions :one
+SELECT CAST(COUNT(*) AS BIGINT) AS standing
+  FROM push_subscriptions p
+  JOIN edge_sessions s ON s.session_id = p.session_id
+ WHERE p.owner_id = $1
+   AND s.ended_at = ''
+                  AND s.expires_at > CAST($2 AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
+`
+
+type CountStandingPushSubscriptionsParams struct {
+	OwnerID int64
+	Now     string
+}
+
+// How many of a person's subscriptions stand at @now: none before one is added
+// means what was observed of their workspaces predates every device they hold.
+func (q *Queries) CountStandingPushSubscriptions(ctx context.Context, arg CountStandingPushSubscriptionsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countStandingPushSubscriptions, arg.OwnerID, arg.Now)
+	var standing int64
+	err := row.Scan(&standing)
+	return standing, err
+}
+
+const deleteOtherOwnersPushSubscription = `-- name: DeleteOtherOwnersPushSubscription :execrows
+DELETE FROM push_subscriptions
+ WHERE endpoint_hash = $1 AND owner_id <> $2
+`
+
+type DeleteOtherOwnersPushSubscriptionParams struct {
+	EndpointHash string
+	OwnerID      int64
+}
+
+// One device is one person's at a time: its endpoint subscribed by another person,
+// in a browser that switched accounts, is no longer sent to.
+func (q *Queries) DeleteOtherOwnersPushSubscription(ctx context.Context, arg DeleteOtherOwnersPushSubscriptionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOtherOwnersPushSubscription, arg.EndpointHash, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deletePushSubscription = `-- name: DeletePushSubscription :execrows
 DELETE FROM push_subscriptions
  WHERE owner_id = $1 AND subscription_id = $2
@@ -154,7 +199,7 @@ func (q *Queries) InsertPushSubscription(ctx context.Context, arg InsertPushSubs
 }
 
 const listLivePushSubscriptions = `-- name: ListLivePushSubscriptions :many
-SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at
+SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at, s.kind, s.issuer
   FROM push_subscriptions p
   JOIN edge_sessions s ON s.session_id = p.session_id
  WHERE p.owner_id = $1
@@ -175,9 +220,12 @@ type ListLivePushSubscriptionsRow struct {
 	DataKeyID      string
 	Sealed         string
 	ExpiresAt      string
+	Kind           string
+	Issuer         string
 }
 
-// A person's subscriptions that stand at @now, sealed.
+// A person's subscriptions that stand at @now, sealed, with their session's kind
+// and issuer.
 func (q *Queries) ListLivePushSubscriptions(ctx context.Context, arg ListLivePushSubscriptionsParams) ([]ListLivePushSubscriptionsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listLivePushSubscriptions, arg.OwnerID, arg.Now)
 	if err != nil {
@@ -192,6 +240,8 @@ func (q *Queries) ListLivePushSubscriptions(ctx context.Context, arg ListLivePus
 			&i.DataKeyID,
 			&i.Sealed,
 			&i.ExpiresAt,
+			&i.Kind,
+			&i.Issuer,
 		); err != nil {
 			return nil, err
 		}
@@ -312,7 +362,7 @@ func (q *Queries) ListPushWorkspaces(ctx context.Context, arg ListPushWorkspaces
 }
 
 const pushSubscriptionStands = `-- name: PushSubscriptionStands :one
-SELECT CAST(COUNT(*) AS BIGINT) AS stands
+SELECT s.kind, s.issuer
   FROM push_subscriptions p
   JOIN edge_sessions s ON s.session_id = p.session_id
  WHERE p.subscription_id = $1
@@ -329,13 +379,18 @@ type PushSubscriptionStandsParams struct {
 	Now            string
 }
 
+type PushSubscriptionStandsRow struct {
+	Kind   string
+	Issuer string
+}
+
 // Whether one subscription, as it was sealed, still stands at @now: asked again
-// just before each send.
-func (q *Queries) PushSubscriptionStands(ctx context.Context, arg PushSubscriptionStandsParams) (int64, error) {
+// just before each send: its session's kind and issuer where it does.
+func (q *Queries) PushSubscriptionStands(ctx context.Context, arg PushSubscriptionStandsParams) (PushSubscriptionStandsRow, error) {
 	row := q.db.QueryRowContext(ctx, pushSubscriptionStands, arg.SubscriptionID, arg.Sealed, arg.Now)
-	var stands int64
-	err := row.Scan(&stands)
-	return stands, err
+	var i PushSubscriptionStandsRow
+	err := row.Scan(&i.Kind, &i.Issuer)
+	return i, err
 }
 
 const readPushNotified = `-- name: ReadPushNotified :one
@@ -398,7 +453,9 @@ type ReadPushVAPIDKeyRow struct {
 // A SUBSCRIPTION STANDS WHILE ITS SESSION DOES AND IS STILL ITS OWNER'S: the session not
 // ended, not past its expiry, and its GitHub person (a GitHub sign-in's subject id, an
 // issuer's linked id) the subscription's owner, so a session relinked to another account
-// stops being sent the first account's names.
+// stops being sent the first account's names. Whether an issuer's link counts at all is
+// the edge's configuration, not the ledger's: a read a send decides from answers the
+// session's kind and issuer, and the caller holds them to it.
 // The deployment's VAPID key, sealed, and its public half.
 func (q *Queries) ReadPushVAPIDKey(ctx context.Context) (ReadPushVAPIDKeyRow, error) {
 	row := q.db.QueryRowContext(ctx, readPushVAPIDKey)
@@ -409,6 +466,43 @@ func (q *Queries) ReadPushVAPIDKey(ctx context.Context) (ReadPushVAPIDKeyRow, er
 		&i.PublicKey,
 		&i.CreatedAt,
 	)
+	return i, err
+}
+
+const readStandingPushSession = `-- name: ReadStandingPushSession :one
+SELECT s.kind, s.issuer
+  FROM edge_sessions s
+ WHERE s.session_id = $1
+   AND s.ended_at = ''
+   AND s.expires_at > CAST($2 AS TEXT)
+   AND ((s.kind = 'github' AND s.subject_id = $3)
+        OR (s.kind = 'oidc' AND s.linked_id = $4))
+`
+
+type ReadStandingPushSessionParams struct {
+	SessionID string
+	Now       string
+	SubjectID string
+	LinkedID  int64
+}
+
+type ReadStandingPushSessionRow struct {
+	Kind   string
+	Issuer string
+}
+
+// The session a subscription is being made from, where it stands at @now for the
+// GitHub person it is made for (@subject_id is that person's id as text, @linked_id
+// the same id): its kind and issuer, which the caller holds to the edge's linking.
+func (q *Queries) ReadStandingPushSession(ctx context.Context, arg ReadStandingPushSessionParams) (ReadStandingPushSessionRow, error) {
+	row := q.db.QueryRowContext(ctx, readStandingPushSession,
+		arg.SessionID,
+		arg.Now,
+		arg.SubjectID,
+		arg.LinkedID,
+	)
+	var i ReadStandingPushSessionRow
+	err := row.Scan(&i.Kind, &i.Issuer)
 	return i, err
 }
 
@@ -508,6 +602,22 @@ func (q *Queries) ReplacePushSubscription(ctx context.Context, arg ReplacePushSu
 		arg.OwnerID,
 		arg.EndpointHash,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const resetPushNotifiedOfOwner = `-- name: ResetPushNotifiedOfOwner :execrows
+UPDATE push_notified
+   SET run = '', pending = ''
+ WHERE workspace_id IN (SELECT w.id FROM workspaces w WHERE w.owner_id = $1)
+`
+
+// What was observed of a person's workspaces, made a baseline for the next read:
+// no run is ”, and what was owed is dropped, while the last push's time stays.
+func (q *Queries) ResetPushNotifiedOfOwner(ctx context.Context, ownerID int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resetPushNotifiedOfOwner, ownerID)
 	if err != nil {
 		return 0, err
 	}

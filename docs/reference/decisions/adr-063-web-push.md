@@ -30,13 +30,13 @@ On iOS it reaches only a web app added to the home screen (iOS 16.4 and later), 
 
 **Who decides is a notifier on the controller, reading the guest's word, which decides nothing else.**
 
-- Every 30 seconds a loop on the controller alone reads the agent of each running workspace whose owner holds a subscription whose session stands, at most 1,000 a pass and 16 at once.
+- Every 30 seconds a loop on the controller alone reads the agent of each running workspace whose owner holds a subscription whose session stands, at most 1,000 a pass and 16 at once, each pass resuming where the last stopped. It starts only once the edge is serving, so nothing is sent by an edge a person cannot reach to sign out.
 - It reads through the same bounded, shared reader the workspace's page uses (`internal/app`'s agent reader, two-second answers, 64 reads at once).
 
 The rule (`decidePush`) was sharpened at approval:
 
-- **An unknown read changes nothing:** could-not-tell is never finished.
-- **The first read of a workspace on a compute is a baseline that pushes nothing.** So turning push on, subscribing a device, starting a controller or resuming a workspace never pushes for an agent already finished.
+- **An unknown read changes nothing:** could-not-tell is never finished, whether the read failed or the guest said it could not read its own record.
+- **The first read of a workspace on a compute, or by a controller process's own run of the notifier, is a baseline that pushes nothing, and keeps the last push's time.** So turning push on, subscribing a person's first device, starting a controller or resuming a workspace never pushes for an agent already finished.
 - **The state observed is the agent's state and the time its hook recorded it.** So waiting, then working, then waiting is two waits, and so is a second wait recorded at another time.
 - **A change into `finished` or `waiting` is owed.** Any other change clears what was owed, so the latest state wins.
 - **At most one push a minute a workspace** (added at approval, so a flapping agent cannot buzz a phone repeatedly). One owed sooner waits for the minute, and is sent then only if it is still the latest state.
@@ -45,16 +45,20 @@ A guest that lies can at worst notify its own owner falsely about its own worksp
 
 **What was observed is recorded first, so a failover pushes nothing twice.**
 
-- One row a running workspace (`push_notified`) holds the compute it was observed on, the last state and time observed, what is owed, and when it last pushed. It is written under the controller's fence before anything is sent.
+- One row a running workspace (`push_notified`) holds the compute it was observed on, the run that observed it, the last state and time observed, what is owed, and when it last pushed.
+- What a push needs (the VAPID key and every device's subscription, opened) is prepared first, so a key service that cannot answer leaves the push owed rather than spent. Then the row is written under the controller's fence, and only while the workspace still runs on the compute it was read on. Only then is anything sent.
 - A send whose answer was lost is not sent again: a duplicate on a phone costs more than a missed one, and the page still says it.
-- The row goes when its workspace stops running.
+- The row goes when its workspace stops running or its owner holds no standing device. A person's first standing device makes their rows a baseline again, keeping the last push's time, so nothing owed before it subscribed reaches it.
 
 **A subscription is the person's, sealed for them, and lives as long as the session that made it.**
 
 - A device's endpoint and keys (`p256dh`, `auth`) are sealed together under the person's own data key in a new sealing domain, `push`, owned by GitHub's id for them ([ADR-043](adr-043-workspace-secrets.md)'s sealing, #1024). The seal is bound to the person and the row.
 - One device is one row: its endpoint's hash is unique per person, so a device subscribing again replaces its keys rather than taking another place. A person holds at most 10.
-- **Sign-out (settled at approval).** A subscription records the session that made it, and is sent to only while that session stands: not ended and not past its expiry. Each pass removes the rest, so a sign-out, a revocation or an expiry ends that device's pushes, and its names stop reaching that device, with no other device's touched.
-- A push service's 404 or 410 removes the subscription. A 403 does not, since a refused message or key is not a device that left.
+- **One device is one person's at a time.** A device subscribed from another person's session drops the first person's row, so a browser that switched accounts and subscribed again no longer hears the first person's names. Signing in does not end the session it replaces; the app registers a browser's subscription for whoever is signed in.
+- **Sign-out (settled at approval).** A subscription records the session that made it, and is made only while that session stands for its owner, read in the write that keeps it. It is sent to only while that session stands: not ended, not past its expiry, and still its owner's GitHub person. That is a GitHub sign-in's own id, or an issuer's link the edge still reads: the issuer configured, with `link_github`, as the edge reads a link.
+- Whether a device still stands is asked again just before each send, so one signed out during a pass is not sent to.
+- Each pass removes the rest, and so does the edge's hourly retention whether or not push is still on. A sign-out, a revocation or an expiry ends that device's pushes, and its names stop reaching that device, with no other device's touched.
+- A push service's 404 or 410 removes the subscription as it was sent, never one its device replaced since. A 403 does not, since a refused message or key is not a device that left.
 - **No person-removal lifecycle.** billet has none, so a person's push data key is never shredded on its own. Their subscriptions go with their sessions.
 
 **The deployment's VAPID key is sealed in the ledger (changed at approval).**
@@ -77,12 +81,13 @@ Instead, the scalar is sealed under the deployment's own data key in the `push` 
 
 **The control plane sends only to push services the operator allows.**
 
-A subscription's endpoint is a URL the browser chose, so without a list the controller would send to any host a person names. An endpoint is refused at subscription unless it is https on `server.edge.push.services`, and checked again at every send.
+A subscription's endpoint is a URL the browser chose, so without a list the controller would send to any host a person names. An endpoint is refused at subscription unless it is https on `server.edge.push.services`, and checked again at every send. Its host must be ASCII DNS labels, never an address. It is spelled once, in lower case with no port, and that spelling is checked, signed for, sent to and kept.
 
 - **The list's entries.** Each is an exact host, or `*.` and a domain for a service whose hosts vary by region below one domain.
 - **The default.** The major browsers' services: Google's FCM, Mozilla's autopush, Apple's web push, and Windows' notification service under `*.notify.windows.com`. The hosts are taken from each service's documentation, not measured from a browser, so the list is the operator's to change.
 - **The client.** Sending uses the client billet sends to every address someone else chose with (`alerts.NewClient`): bounded, refusing redirects, keeping no connection, and quoting nothing of the answer.
-- **The protocol.** Encryption is RFC 8291's, held byte for byte to the RFC's own example (`internal/webpush`). VAPID is RFC 8292's: an ES256 token, signed as raw r and s, for the endpoint's origin, valid twelve hours.
+- **The protocol.** Encryption is RFC 8291's, held byte for byte to the RFC's own example (`internal/webpush`). VAPID is RFC 8292's: an ES256 token, signed as raw r and s, for the endpoint's origin, valid twelve hours. Its subject is `server.edge.push.subject`, a `mailto:` or an `https://` URL spelled as it is sent, or the edge's public URL where that is https.
+- **What a push service holds.** A message is held for at most ten minutes and never past its session's expiry, counted as each device is sent to, so a device signed out hears at most what was sent before. It carries no `Topic`, which would show the workspace's id to the push service in the clear.
 
 **The service worker serves pushes and nothing else.**
 

@@ -256,7 +256,12 @@ type ReadOps interface {
 	ListPushSubscriptions(ctx context.Context, ownerID int64) ([]ledgerdb.ListPushSubscriptionsRow, error)
 	ListLivePushSubscriptions(ctx context.Context,
 		arg ledgerdb.ListLivePushSubscriptionsParams) ([]ledgerdb.ListLivePushSubscriptionsRow, error)
-	PushSubscriptionStands(ctx context.Context, arg ledgerdb.PushSubscriptionStandsParams) (int64, error)
+	PushSubscriptionStands(ctx context.Context,
+		arg ledgerdb.PushSubscriptionStandsParams) (ledgerdb.PushSubscriptionStandsRow, error)
+	ReadStandingPushSession(ctx context.Context,
+		arg ledgerdb.ReadStandingPushSessionParams) (ledgerdb.ReadStandingPushSessionRow, error)
+	CountStandingPushSubscriptions(ctx context.Context,
+		arg ledgerdb.CountStandingPushSubscriptionsParams) (int64, error)
 	ListPushWorkspaces(ctx context.Context,
 		arg ledgerdb.ListPushWorkspacesParams) ([]ledgerdb.ListPushWorkspacesRow, error)
 	ReadPushNotified(ctx context.Context, workspaceID string) (ledgerdb.PushNotified, error)
@@ -739,6 +744,9 @@ type WriteOps interface {
 	DeleteStalePushSubscriptions(ctx context.Context, now string) (int64, error)
 	RecordPushNotified(ctx context.Context, arg ledgerdb.RecordPushNotifiedParams) (int64, error)
 	DeleteStalePushNotified(ctx context.Context, now string) (int64, error)
+	ResetPushNotifiedOfOwner(ctx context.Context, ownerID int64) (int64, error)
+	DeleteOtherOwnersPushSubscription(ctx context.Context,
+		arg ledgerdb.DeleteOtherOwnersPushSubscriptionParams) (int64, error)
 	RecordJobTestResults(ctx context.Context, arg ledgerdb.RecordJobTestResultsParams) (int64, error)
 	DeleteJobTestResults(ctx context.Context, packed string) (int64, error)
 	RecordJobEgress(ctx context.Context, arg ledgerdb.RecordJobEgressParams) (int64, error)

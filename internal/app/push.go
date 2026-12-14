@@ -24,6 +24,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guestagentstate"
 	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/webpush"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -80,6 +81,9 @@ type pushService struct {
 	send func(*http.Request) (int, error)
 	// run is this process's run of the notifier: what it observed before its start is a baseline to it.
 	run string
+	// linking is the issuers whose people's links to a GitHub account count, by the identifier a session row
+	// records, as the edge reads them: a link an operator turned off, or of an issuer removed, sends nothing.
+	linking map[string]bool
 
 	mu  sync.Mutex
 	key *webpush.Key
@@ -99,12 +103,19 @@ func newPushService(cfg *config.Config, a *alloc.Allocator) *pushService {
 
 	client := alerts.NewClient()
 
+	linking := map[string]bool{}
+	for i := range e.OIDC {
+		if e.OIDC[i].LinkGitHub {
+			linking[e.OIDC[i].Issuer] = true
+		}
+	}
+
 	run, err := sealing.NewID()
 	if err != nil {
 		run = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
-	return &pushService{a: a, run: run, ring: func(ctx context.Context) (sealing.Ring, error) {
+	return &pushService{a: a, run: run, linking: linking, ring: func(ctx context.Context) (sealing.Ring, error) {
 		deployment, err := SealingDeployment(cfg)
 		if err != nil {
 			return sealing.Ring{}, err
@@ -325,6 +336,9 @@ func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID, e
 		if errors.Is(err, alloc.ErrTooManyPushSubscriptions) {
 			return "", fmt.Errorf("%w: %w", api.ErrTooManyPushDevices, err)
 		}
+		if errors.Is(err, alloc.ErrPushSessionEnded) {
+			return "", fmt.Errorf("%w: %w", api.ErrPushSessionEnded, err)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -483,12 +497,13 @@ func (p *pushService) pass(ctx context.Context, read func(context.Context, works
 }
 
 // pushRecipient is one subscription a push is sent to: where, its keys, its seal as read (which it must
-// still be when it is sent), and how long a push service may hold the message for it.
+// still be when it is sent), and when its session expires, past which no push service may hold a message
+// for it.
 type pushRecipient struct {
-	id     string
-	sealed string
-	sub    webpush.Subscription
-	ttl    time.Duration
+	id      string
+	sealed  string
+	sub     webpush.Subscription
+	expires time.Time
 }
 
 // observe reads one workspace's agent and decides. What it owes is prepared first (the key, and every
@@ -577,50 +592,84 @@ func (p *pushService) prepare(ctx context.Context, ws alloc.PushWorkspace) (webp
 		return webpush.Key{}, nil, err
 	}
 
-	out := make([]pushRecipient, 0, len(subs))
+	var (
+		kept   []alloc.SealedPushSubscription
+		places []sealing.ValuePlace
+		sealed []string
+	)
 	for _, s := range subs {
-		if s.DataKeyID != dk.ID {
+		if s.DataKeyID != dk.ID || !p.counts(s.Session) {
 			continue
 		}
-		v, err := ring.OpenValue(ctx, dataKeyPlace(dk), dk.Wrapped, subscriptionPlace(dk, ws.OwnerID, s.ID), s.Sealed)
-		if err != nil {
-			p.log.Warn("web push: a subscription did not open", "subscription", s.ID, "error", err)
+		kept = append(kept, s)
+		places = append(places, subscriptionPlace(dk, ws.OwnerID, s.ID))
+		sealed = append(sealed, s.Sealed)
+	}
+	if len(kept) == 0 {
+		return key, nil, nil
+	}
+
+	// THE KEY UNWRAPPED ONCE: a key service that could not answer fails the whole preparation, so what is
+	// owed stays owed; a value that does not open under a key that did is damaged, and is passed over.
+	values, errs, err := ring.OpenValues(ctx, dataKeyPlace(dk), dk.Wrapped, places, sealed)
+	if err != nil {
+		return webpush.Key{}, nil, fmt.Errorf("app: the person's push data key: %w", err)
+	}
+
+	out := make([]pushRecipient, 0, len(kept))
+	for i, s := range kept {
+		if errs[i] != nil {
+			p.log.Warn("web push: a subscription did not open", "subscription", s.ID, "error", errs[i])
 
 			continue
 		}
 
-		var sealed sealedSubscription
-		if err := json.Unmarshal(v.Reveal(), &sealed); err != nil {
+		var opened sealedSubscription
+		if err := json.Unmarshal(values[i].Reveal(), &opened); err != nil {
 			continue
 		}
-		pub, errP := base64.RawURLEncoding.DecodeString(sealed.P256dh)
-		auth, errA := base64.RawURLEncoding.DecodeString(sealed.Auth)
+		pub, errP := base64.RawURLEncoding.DecodeString(opened.P256dh)
+		auth, errA := base64.RawURLEncoding.DecodeString(opened.Auth)
 		if errP != nil || errA != nil {
 			continue
 		}
-
-		// NEVER HELD PAST ITS SESSION'S EXPIRY, and never long.
-		ttl := min(pushTTL, s.Expires.Sub(now))
-		if ttl <= 0 {
-			continue
-		}
-		out = append(out, pushRecipient{id: s.ID, sealed: s.Sealed, ttl: ttl,
-			sub: webpush.Subscription{Endpoint: sealed.Endpoint, P256dh: pub, Auth: auth}})
+		out = append(out, pushRecipient{id: s.ID, sealed: s.Sealed, expires: s.Expires,
+			sub: webpush.Subscription{Endpoint: opened.Endpoint, P256dh: pub, Auth: auth}})
 	}
 
 	return key, out, nil
 }
 
+// counts says a standing subscription's session counts as its owner's GitHub person to the edge now: a
+// GitHub sign-in's, or an issuer's whose links the edge reads.
+func (p *pushService) counts(s alloc.PushSession) bool {
+	switch s.Kind {
+	case string(webauth.KindGitHub):
+		return true
+	case string(webauth.KindOIDC):
+		return p.linking[s.Issuer]
+	}
+
+	return false
+}
+
 // sendOne sends payload to one recipient, asking first whether its subscription still stands as it was read:
 // a device signed out, removed or replaced since the pass read it is not sent to.
 func (p *pushService) sendOne(ctx context.Context, key webpush.Key, r pushRecipient, payload []byte) {
-	stands, err := p.a.PushSubscriptionStands(ctx, r.id, r.sealed, p.now())
-	if err != nil || !stands {
+	now := p.now()
+	session, stands, err := p.a.PushSubscriptionStands(ctx, r.id, r.sealed, now)
+	if err != nil || !stands || !p.counts(session) {
 		return
 	}
 
-	req, err := webpush.Request(ctx, webpush.Message{Subscription: r.sub, Payload: payload, TTL: r.ttl,
-		Urgency: webpush.UrgencyHigh}, key, p.subject, p.now(), p.services)
+	// NEVER HELD PAST ITS SESSION'S EXPIRY, counted as it is sent, and never long.
+	ttl := min(pushTTL, r.expires.Sub(now))
+	if ttl < time.Second {
+		return
+	}
+
+	req, err := webpush.Request(ctx, webpush.Message{Subscription: r.sub, Payload: payload, TTL: ttl,
+		Urgency: webpush.UrgencyHigh}, key, p.subject, now, p.services)
 	if err != nil {
 		p.log.Warn("web push: a message could not be built", "subscription", r.id, "error", err)
 

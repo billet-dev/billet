@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/billet-dev/billet/internal/state"
@@ -20,6 +21,10 @@ const MaxPushSubscriptions = 10
 
 // ErrNoPushKey is a deployment that has made no VAPID key yet.
 var ErrNoPushKey = errors.New("alloc: the deployment has no VAPID key yet")
+
+// ErrPushSessionEnded is a subscription made from a session that no longer stands for its owner: ended,
+// expired, or linked to another GitHub account since the request was authenticated.
+var ErrPushSessionEnded = errors.New("alloc: the session a device subscribes from no longer stands")
 
 // ErrTooManyPushSubscriptions is a person past MaxPushSubscriptions devices.
 var ErrTooManyPushSubscriptions = fmt.Errorf("alloc: a person holds at most %d devices subscribed",
@@ -115,44 +120,79 @@ func (a *Allocator) RecordPushSubscription(ctx context.Context, s PushSubscripti
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		read, write := state.ReadQueries(tx), state.WriteQueries(tx)
+		now := a.now()
+
+		// THE SESSION IT IS MADE FROM STILL STANDS FOR ITS OWNER, read in the write: a request held up while
+		// its session was signed out never replaces what a later session registered.
+		if _, err := read.ReadStandingPushSession(ctx, ledgerdb.ReadStandingPushSessionParams{
+			SessionID: s.SessionID, Now: ts(now), SubjectID: strconv.FormatInt(s.OwnerID, 10), LinkedID: s.OwnerID,
+		}); errors.Is(err, sql.ErrNoRows) {
+			return ErrPushSessionEnded
+		} else if err != nil {
+			return fmt.Errorf("alloc: read the subscribing session: %w", err)
+		}
 
 		earlier, err := read.ReadPushSubscriptionByEndpoint(ctx, ledgerdb.ReadPushSubscriptionByEndpointParams{
 			OwnerID: s.OwnerID, EndpointHash: s.EndpointHash})
-		switch {
-		case err == nil && earlier != s.ID:
+		if err == nil && earlier != s.ID {
 			// THE SAME DEVICE SUBSCRIBED BEFORE UNDER ANOTHER ID: nothing is written, since s is sealed for
 			// its own id and would not open as the row's.
 			id = earlier
 
 			return nil
-		case err == nil:
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("alloc: read a person's subscription: %w", err)
+		}
+		replacing := err == nil
+
+		standing, err := read.CountStandingPushSubscriptions(ctx, ledgerdb.CountStandingPushSubscriptionsParams{
+			OwnerID: s.OwnerID, Now: ts(now)})
+		if err != nil {
+			return fmt.Errorf("alloc: count a person's standing subscriptions: %w", err)
+		}
+
+		if replacing {
 			n, err := write.ReplacePushSubscription(ctx, ledgerdb.ReplacePushSubscriptionParams{
 				SessionID: s.SessionID, Service: s.Service, DataKeyID: s.DataKeyID, Sealed: s.Sealed,
 				CreatedAt: ts(a.now()), SubscriptionID: s.ID, OwnerID: s.OwnerID, EndpointHash: s.EndpointHash})
 			if err != nil {
 				return fmt.Errorf("alloc: replace a push subscription: %w", err)
 			}
-			written = n == 1
-
-			return nil
-		case !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("alloc: read a person's subscription: %w", err)
+			if written = n == 1; !written {
+				return nil
+			}
+		} else {
+			held, err := read.CountPushSubscriptions(ctx, s.OwnerID)
+			if err != nil {
+				return fmt.Errorf("alloc: count a person's subscriptions: %w", err)
+			}
+			if held >= MaxPushSubscriptions {
+				return ErrTooManyPushSubscriptions
+			}
+			if err := write.InsertPushSubscription(ctx, ledgerdb.InsertPushSubscriptionParams{
+				SubscriptionID: s.ID, OwnerID: s.OwnerID, SessionID: s.SessionID, EndpointHash: s.EndpointHash,
+				Service: s.Service, DataKeyID: s.DataKeyID, Sealed: s.Sealed, CreatedAt: ts(now),
+			}); err != nil {
+				return fmt.Errorf("alloc: record a push subscription: %w", err)
+			}
+			written = true
 		}
 
-		held, err := read.CountPushSubscriptions(ctx, s.OwnerID)
-		if err != nil {
-			return fmt.Errorf("alloc: count a person's subscriptions: %w", err)
+		// ONE DEVICE IS ONE PERSON'S AT A TIME: a browser that switched accounts and subscribed again is
+		// no longer sent the first person's names.
+		if _, err := write.DeleteOtherOwnersPushSubscription(ctx, ledgerdb.DeleteOtherOwnersPushSubscriptionParams{
+			EndpointHash: s.EndpointHash, OwnerID: s.OwnerID}); err != nil {
+			return fmt.Errorf("alloc: drop another person's subscription of the device: %w", err)
 		}
-		if held >= MaxPushSubscriptions {
-			return ErrTooManyPushSubscriptions
+
+		// A PERSON'S FIRST STANDING DEVICE STARTS FROM A FRESH LOOK: what was owed while they held none is
+		// never sent to a device that subscribed after it.
+		if standing == 0 {
+			if _, err := write.ResetPushNotifiedOfOwner(ctx, s.OwnerID); err != nil {
+				return fmt.Errorf("alloc: reset what was observed of the person's workspaces: %w", err)
+			}
 		}
-		if err := write.InsertPushSubscription(ctx, ledgerdb.InsertPushSubscriptionParams{
-			SubscriptionID: s.ID, OwnerID: s.OwnerID, SessionID: s.SessionID, EndpointHash: s.EndpointHash,
-			Service: s.Service, DataKeyID: s.DataKeyID, Sealed: s.Sealed, CreatedAt: ts(a.now()),
-		}); err != nil {
-			return fmt.Errorf("alloc: record a push subscription: %w", err)
-		}
-		written = true
 
 		return nil
 	})
@@ -222,6 +262,15 @@ type SealedPushSubscription struct {
 	DataKeyID string
 	Sealed    string
 	Expires   time.Time
+	// Session is the kind and issuer of the session it was made from.
+	Session PushSession
+}
+
+// PushSession is a standing subscription's session's kind and issuer, which the caller holds to the edge's
+// configuration: whether an issuer's link to a GitHub account counts is not the ledger's to say.
+type PushSession struct {
+	Kind   string
+	Issuer string
 }
 
 // LivePushSubscriptions are a person's subscriptions whose session stands at now: not ended and not expired.
@@ -242,7 +291,7 @@ func (a *Allocator) LivePushSubscriptions(ctx context.Context, ownerID int64, no
 				return fmt.Errorf("alloc: subscription %s's session's expiry is not a time", r.SubscriptionID)
 			}
 			out = append(out, SealedPushSubscription{ID: r.SubscriptionID, DataKeyID: r.DataKeyID, Sealed: r.Sealed,
-				Expires: expires})
+				Expires: expires, Session: PushSession{Kind: r.Kind, Issuer: r.Issuer}})
 		}
 
 		return nil
@@ -253,21 +302,28 @@ func (a *Allocator) LivePushSubscriptions(ctx context.Context, ownerID int64, no
 
 // PushSubscriptionStands says one subscription, as it was sealed, still stands at now: its session not ended
 // or expired and still its owner's. The notifier asks it again just before each send.
-func (a *Allocator) PushSubscriptionStands(ctx context.Context, id, sealed string, now time.Time) (bool, error) {
-	var n int64
+func (a *Allocator) PushSubscriptionStands(ctx context.Context, id, sealed string, now time.Time,
+) (PushSession, bool, error) {
+	var (
+		session PushSession
+		stands  bool
+	)
 
 	err := a.db.View(ctx, func(q querier) error {
-		var err error
-		n, err = state.ReadQueries(q).PushSubscriptionStands(ctx, ledgerdb.PushSubscriptionStandsParams{
+		row, err := state.ReadQueries(q).PushSubscriptionStands(ctx, ledgerdb.PushSubscriptionStandsParams{
 			SubscriptionID: id, Sealed: sealed, Now: ts(now)})
-		if err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
 			return fmt.Errorf("alloc: ask whether a subscription stands: %w", err)
 		}
+		session, stands = PushSession{Kind: row.Kind, Issuer: row.Issuer}, true
 
 		return nil
 	})
 
-	return n == 1, err
+	return session, stands, err
 }
 
 // DeletePushSubscription removes one of a person's devices, and says whether it was theirs to remove.

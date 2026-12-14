@@ -41,6 +41,8 @@ var (
 	ErrPushSubscription = errors.New("not a subscription billet sends to")
 	// ErrTooManyPushDevices is a person at the bound of their devices.
 	ErrTooManyPushDevices = errors.New("too many devices subscribed")
+	// ErrPushSessionEnded is a subscription made from a session that ended while it was being kept.
+	ErrPushSessionEnded = errors.New("the session ended while the device was being subscribed")
 )
 
 // WithPush serves web push's routes from p.
@@ -93,7 +95,9 @@ var (
 			"key and a 16-byte secret"}
 	refusePushTooMany = &Refusal{http.StatusConflict, CodeConflict,
 		"this person has as many devices subscribed as one may; remove one first"}
-	refuseNoPushDevice = &Refusal{http.StatusNotFound, CodeNotFound, "no such device"}
+	refuseNoPushDevice     = &Refusal{http.StatusNotFound, CodeNotFound, "no such device"}
+	refusePushSessionEnded = &Refusal{http.StatusUnauthorized, CodeSignInAgain,
+		"the session ended while the device was being subscribed; sign in again"}
 )
 
 // pushRoutes are web push's routes.
@@ -146,6 +150,8 @@ func (a *API) pushRefusal(w http.ResponseWriter, err error) {
 		a.writeRefusal(w, refusePushSubscription)
 	case errors.Is(err, ErrTooManyPushDevices):
 		a.writeRefusal(w, refusePushTooMany)
+	case errors.Is(err, ErrPushSessionEnded):
+		a.writeRefusal(w, refusePushSessionEnded)
 	default:
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "web push could not be read just now")
 	}
