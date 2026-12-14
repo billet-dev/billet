@@ -249,6 +249,8 @@ type ReadOps interface {
 	ReadJobDestinations(ctx context.Context, leaseID string) ([]ledgerdb.ReadJobDestinationsRow, error)
 	ReadJobDestinationOpenings(ctx context.Context, leaseID string) (ledgerdb.ReadJobDestinationOpeningsRow, error)
 	ReadJobGuestReport(ctx context.Context, leaseID string) (ledgerdb.JobGuestReport, error)
+	ListJobGuestReportMemoryPage(ctx context.Context,
+		arg ledgerdb.ListJobGuestReportMemoryPageParams) ([]ledgerdb.ListJobGuestReportMemoryPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
@@ -719,6 +721,7 @@ type WriteOps interface {
 	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) (int64, error)
 	RecordJobDestinationOpenings(ctx context.Context, arg ledgerdb.RecordJobDestinationOpeningsParams) error
 	RecordJobGuestReport(ctx context.Context, arg ledgerdb.RecordJobGuestReportParams) (int64, error)
+	RecordJobGuestMemories(ctx context.Context, arg ledgerdb.RecordJobGuestMemoriesParams) (int64, error)
 	RecordJobTestResults(ctx context.Context, arg ledgerdb.RecordJobTestResultsParams) (int64, error)
 	DeleteJobTestResults(ctx context.Context, packed string) (int64, error)
 	RecordJobEgress(ctx context.Context, arg ledgerdb.RecordJobEgressParams) (int64, error)
@@ -733,6 +736,7 @@ type WriteOps interface {
 	DeleteRetiredJobDestinationOpenings(ctx context.Context, stamp string) (int64, error)
 	ForgetRetiredJobDestinationTotals(ctx context.Context, stamp string) error
 	DeleteRetiredJobGuestReports(ctx context.Context, stamp string) (int64, error)
+	DeleteRetiredJobGuestMemory(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobEgress(ctx context.Context, stamp string) (int64, error)
 	RecordJobRun(ctx context.Context, arg ledgerdb.RecordJobRunParams) error
 	RecordJobStart(ctx context.Context, arg ledgerdb.RecordJobStartParams) error

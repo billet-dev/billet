@@ -115,6 +115,9 @@ func (a *Allocator) RetireJobDetail(ctx context.Context, leaseIDs []string) (Ret
 		if err != nil {
 			return fmt.Errorf("alloc: delete retired guest reports: %w", err)
 		}
+		if _, err := q.DeleteRetiredJobGuestMemory(ctx, stamp); err != nil {
+			return fmt.Errorf("alloc: delete retired guest memory peaks: %w", err)
+		}
 		egress, err := q.DeleteRetiredJobEgress(ctx, stamp)
 		if err != nil {
 			return fmt.Errorf("alloc: delete retired egress reports: %w", err)

@@ -1,0 +1,4 @@
+BrowserHost.host string
+BrowserHost.requests int
+BrowserHost.answered tag omitempty
+BrowserHost.answered bool
