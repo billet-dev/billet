@@ -425,6 +425,11 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		if f.script != wantScriptThrough(nil, "br0", "br1") || !slices.Equal(bridgeEvents(f), want) {
 			t.Errorf("with main's way out unread billet did %q, writing\n%s", bridgeEvents(f), f.script)
 		}
+
+		// NONE SAID: main's way out could not be held to Ethernet, so nothing narrows a guest by it.
+		if got := h.p.egress.BridgesRoutedByMain(); len(got) != 0 {
+			t.Errorf("with main's way out unread the bridges said routed by main were %q, want none", got)
+		}
 	})
 
 	t.Run("a bridge whose local lookup is not first", func(t *testing.T) {
