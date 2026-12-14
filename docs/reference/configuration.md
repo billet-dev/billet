@@ -196,6 +196,7 @@ The per-sample series a node reports with each job records the wall time of its 
 | `cpu_placement` | absent | see below |
 | `root_pool` | absent, which keeps RBD clones | a dm-thin pool on a drive of its own for the node's root disks (`metadata`, `data`, `fill_limit_percent`, `direct_loops`); see below |
 | `workspace_network` | absent, which runs no workspace on the node | the IPv4 range each workspace's veth takes a /30 of; see below |
+| `workspace_routing` | `host` | how a guest in a namespace of its own (a workspace, a browser session, a runner's fork) leaves the host: `host`, by the host's own policy routing, or `main`, by the main table alone; see below |
 | `free_page_reporting` | `false` | attach a deflated balloon with free page reporting to every guest the node boots, so memory a guest frees goes back to the host; needs Firecracker v1.14 or later, which the node and `billet check` prove; a fork restored from a golden built without it has none (#753) |
 | `workspace_volume` | `32GiB` | the size a workspace's checkout volume is created at in the site's Ceph cache pool on its first launch, 1 GiB to 16 TiB; RBD allocates only what is written, and a volume that exists keeps its size ([ADR-017](decisions/adr-017-workspaces.md)) |
 
@@ -209,6 +210,38 @@ The per-sample series a node reports with each job records the wall time of its 
 - a workspace veth is on the host and the range is changed to exclude its address, or removed.
 
 Its preflight requires `nsenter`, `sysctl` and `nft`. A workspace is also refused when a route on the host would take the range from its veths. That covers a route overlapping the range in any table. It also covers a catch-all in a table a policy rule looks up before the main table. A `goto` rule, or a VRF's l3mdev rule, ahead of the main table cannot be judged, so a host carrying one runs no workspace. Whatever its egress list names, a workspace never reaches a private, shared or link-local range (10/8, 100.64/10, 169.254/16, 172.16/12, 192.168/16). A bridge may not be named with the `bw-` or `bwp-` prefix.
+
+`workspace_routing` says how a guest in a namespace of its own leaves the host ([#2088](https://github.com/billet-dev/billet/issues/2088)). Such a guest is a workspace, a browser session or a runner's fork.
+
+With `host`, the default, it leaves by the host's own policy routing. A VPN on the host that routes by a table of its own, such as Cloudflare WARP in Include mode, could then carry its traffic under the host's identity. So every network any table reaches directly is refused to the guest, which can refuse it public addresses its egress list admits. A public prefix a VPN's table routes through a gateway is not among them.
+
+With `main`, the node routes the guest by the main table alone, by its source address. Every packet such a guest sends leaves its namespace under its veth's address in `workspace_network`: the namespace drops what conntrack cannot track, which its masquerade would not translate, and the host drops any packet a veth forwards from another source. Two policy rules route that range ahead of any VPN's, tagged `protocol 177`:
+- `priority 98 from <workspace_network> lookup main`;
+- `priority 99 from <workspace_network> unreachable`.
+
+They hold in the kernel, independent of any firewall table. Then:
+- **Refused:** every table's networks but one a table other than main and local reaches only by devices that are neither Ethernet nor loopback, such as a VPN's addresses on its tunnel (a network a route reaches through a nexthop object is refused whatever it is), and every network an address of the host's is on, beside the internal ranges. A network another table reaches by Ethernet stays refused, since a policy rule added ahead of billet's could send a guest there.
+- **Dropped:** a guest packet leaving by any device that is not Ethernet. A rule removed by hand therefore fails closed, never into a tunnel.
+- **Storage:** a guest's storage traffic comes from the range too and goes by main. The node refuses `main` on a host whose own route to its storage network is in another table, or where another table routes into part of it by a device main does not use there, a mesh's for example.
+
+**When the node narrows the refusal:** only once both rules read back from the kernel as billet's, for this node's range, with the local table's plain lookup ahead of them and nothing else, and no unicast route in the local table; and once main's way out is fit: a default route, or both `/1` halves, by Ethernet devices alone, none refusing, and no network reached by a tunnel.
+- Until then, guests are refused every table's networks, as with `host`, and the node refuses to launch one, saying why.
+- Where another rule already holds priority 98 or 99, or decides ahead of them, the node adds nothing.
+- Rules left for a range the node was given before are replaced, but only once no guest in a namespace runs; until then the node launches none.
+
+**Turning `main` off:** guests' refusals widen at the next sweep. Billet's two rules, and a marker file beside the jails written before any guest was routed by main, are removed only once no guest's own refusal may still be narrowed, an earlier process's included. While the marker is there, the refusal of a tunnel stays, however billet's rules have gone.
+
+**What the refusal of a tunnel does not cover:** a VPN on an Ethernet-type device, such as a TAP (ZeroTier's, or OpenVPN's `dev tap`), or policy-based IPsec. Neither is a way out a guest routed by `main` is promised to be kept from.
+
+`billet check` says which way guests leave. With `main` it fails when:
+- another rule decides first, or no local lookup does;
+- the rules cannot be read;
+- the host reaches its storage network by another table, another table routes into part of it by a device main does not use there, or main holds a throw, blackhole, unreachable or prohibit route into it;
+- main has no default route covering every address, or one refuses, counting only a route for every traffic class (no TOS);
+- a route in main goes through a nexthop object, whose device the node does not read;
+- main's default route leaves by a device that is not Ethernet, or main reaches any network by one (a loopback device aside).
+
+With `host`, it fails when billet's unreachable rule is left without its lookup of main, which answers every such guest unreachable.
 
 ### `node.ceph` (required for firecracker, refused otherwise)
 

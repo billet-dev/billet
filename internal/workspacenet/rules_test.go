@@ -60,7 +60,7 @@ func TestTheNamespaceRulesAdmitOnlyWhatAWorkspaceNeeds(t *testing.T) {
 	// EVERY CHAIN HOLDS WHAT THE POLICY NEEDS AND NOTHING ELSE, counted by hand, so a rule
 	// added or lost in rendering is seen here and not only on a real kernel.
 	want := RuleCounts{
-		"inet billet_ws prerouting": 1, "inet billet_ws postrouting": 1, "inet billet_ws forward": 2,
+		"inet billet_ws prerouting": 1, "inet billet_ws postrouting": 1, "inet billet_ws forward": 3,
 		"inet billet_ws input": 3, "inet billet_ws output": 4,
 	}
 
@@ -72,6 +72,12 @@ func TestTheNamespaceRulesAdmitOnlyWhatAWorkspaceNeeds(t *testing.T) {
 				t.Errorf("chain %s holds %d rules, want %d", chain, got[chain], n)
 			}
 		}
+	}
+
+	// NOTHING CONNTRACK CANNOT TRACK LEAVES, first, so no packet it does not NAT leaves under the guest's
+	// own source (#2088).
+	if !strings.Contains(s, "add rule inet billet_ws forward ct state invalid counter drop\nadd rule inet billet_ws forward ct state established") {
+		t.Errorf("the namespace does not drop what conntrack cannot track ahead of what it admits:\n%s", s)
 	}
 
 	// NOTHING FROM THE VETH TOWARD THE GUEST BUT A REPLY: no forward rule names the veth
@@ -138,6 +144,8 @@ func TestTheHostRulesKeepEveryWorkspaceToItself(t *testing.T) {
 	at := -1
 
 	for _, want := range []string{
+		// NO SOURCE BUT THE RANGE, whatever conntrack did not translate (#2088).
+		`forward iifname "bw-*" ip saddr != 10.77.0.0/18 counter drop`,
 		`forward iifname "bw-*" oifname "bw-*" counter drop`,
 		`forward oifname "bw-*" ct state new counter drop`,
 		// NO GUEST NETWORK, THE STORAGE MARK'S INCLUDED: the range and the bridges, masked.
@@ -194,6 +202,7 @@ func TestRulesAreInForceOnlyWhenEveryChainHoldsThem(t *testing.T) {
 	whole := []string{
 		rule("inet", "billet_workspace", "forward"), rule("inet", "billet_workspace", "forward"),
 		rule("inet", "billet_workspace", "forward"), rule("inet", "billet_workspace", "forward"),
+		rule("inet", "billet_workspace", "forward"),
 		rule("inet", "billet_workspace", "input"), rule("inet", "billet_workspace", "input"),
 		rule("inet", "billet_workspace", "input"),
 		rule("inet", "billet_workspace", "output"),
@@ -227,7 +236,7 @@ func TestRulesAreInForceOnlyWhenEveryChainHoldsThem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := short.Holds(script); err == nil || !strings.Contains(err.Error(), "billet_workspace forward holds 3") {
+	if err := short.Holds(script); err == nil || !strings.Contains(err.Error(), "billet_workspace forward holds 4") {
 		t.Errorf("a forward chain short of its refusal is in force: %v", err)
 	}
 
@@ -304,13 +313,13 @@ func TestAHeldGuestReachesNothingBeyondItsNamespace(t *testing.T) {
 		t.Errorf("a held guest's rules let it out, or do not drop what they do not admit:\n%s", closed)
 	}
 
-	// A HELD FORWARD CHAIN IS EMPTY, so its policy drops everything; the other chains are
-	// the open ones'.
+	// A HELD FORWARD CHAIN HOLDS ITS DROP OF WHAT CONNTRACK CANNOT TRACK ALONE, so its policy drops
+	// everything else; the other chains are the open ones'.
 	heldRules, opened := ScriptRules(closed), ScriptRules(open)
 	for chain, n := range opened {
 		want := n
 		if chain == namespaceTable+" forward" {
-			want = 0
+			want = 1
 		}
 
 		if heldRules[chain] != want {
@@ -318,7 +327,7 @@ func TestAHeldGuestReachesNothingBeyondItsNamespace(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(closed, "forward ct state") {
+	if strings.Contains(closed, "forward ct state established") {
 		t.Errorf("a held guest's forward chain admits an established flow:\n%s", closed)
 	}
 
@@ -706,6 +715,83 @@ func TestTheHostRulesRefuseTheHostsNetworks(t *testing.T) {
 	r.OnLink = []netip.Prefix{netip.MustParsePrefix("2001:db8::/32")}
 	if _, err := HostScript(r); err == nil || !strings.Contains(err.Error(), "the host's networks") {
 		t.Errorf("a host network that is not IPv4 answered %v, want refused", err)
+	}
+}
+
+// A GUEST ROUTED BY MAIN LEAVES BY NOTHING BUT AN ETHERNET DEVICE (#2088): the refusal of a tunnel is
+// written ahead of every other forward rule while asked for, and not at all otherwise, so a listing still
+// holding it is not the host's own routing in force.
+func TestTheRefusalOfATunnelIsWrittenOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	r := testHostRules(netip.MustParsePrefix("10.77.0.0/18"))
+	r.Tunnels = true
+
+	s, err := HostScript(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at := -1
+
+	for _, want := range []string{
+		"flush chain inet billet_workspace forward",
+		`forward iifname "bw-*" meta oiftype != ether counter drop`,
+		`forward iifname "bw-*" oifname "bw-*" counter drop`,
+	} {
+		i := strings.Index(s, want)
+		if i <= at {
+			t.Fatalf("%q is missing or out of order:\n%s", want, s)
+		}
+
+		at = i
+	}
+
+	r.Tunnels = false
+
+	host, err := HostScript(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(host, "oiftype") || strings.Contains(host, "prerouting") {
+		t.Errorf("the host's own routing writes more than it did:\n%s", host)
+	}
+
+	// WHAT MAIN WROTE, LISTED, IS NOT THE HOST'S ROUTING IN FORCE, and is said to be the forward chain.
+	listed := ScriptRules(s)
+
+	for line := range strings.SplitSeq(s, "\n") {
+		if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "add" && fields[1] == "chain" {
+			listed[strings.Join(fields[2:5], " ")] += 0
+		}
+	}
+
+	if err := listed.Holds(host); err == nil || !strings.Contains(err.Error(), "forward") {
+		t.Errorf("main's rules, listed, hold the host's routing: %v", err)
+	}
+}
+
+// BILLET'S TWO RULES ROUTE THE WORKSPACE RANGE ITSELF BY MAIN OR NOWHERE (#2088), as ip is asked them:
+// from the range, masked, each tagged billet's, consecutive and ahead of a VPN's, so no rule between them
+// takes a packet main could not route before it is refused.
+func TestTheRouteRulesRouteTheWorkspaceRange(t *testing.T) {
+	t.Parallel()
+
+	pool := netip.MustParsePrefix("10.231.0.0/18")
+
+	if got, want := RouteLookupArgs(pool), []string{"priority", "98", "from", "10.231.0.0/18", "lookup", "main",
+		"protocol", "177"}; !slices.Equal(got, want) {
+		t.Errorf("the lookup is asked as %q, want %q", got, want)
+	}
+
+	if got, want := RouteUnreachableArgs(netip.MustParsePrefix("10.231.7.9/18")), []string{"priority", "99",
+		"from", "10.231.0.0/18", "unreachable", "protocol", "177"}; !slices.Equal(got, want) {
+		t.Errorf("the unreachable rule is asked as %q, want %q", got, want)
+	}
+
+	if RoutePref <= 0 || UnreachablePref != RoutePref+1 || UnreachablePref >= 32765 {
+		t.Errorf("the route rules %d and %d are not consecutive and ahead of a VPN's", RoutePref, UnreachablePref)
 	}
 }
 
