@@ -2,6 +2,7 @@ package edge
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -109,7 +110,48 @@ func TestAClosedApplicationTakesNoPart(t *testing.T) {
 	}
 }
 
-// A VIEW CLOSED AND OPENED AGAIN INHERITS ITS APPLICATION'S DEBT, and a share that has refilled goes.
+// A CHARGE READ FROM THE CLOCK BEFORE ANOTHER BUT CHARGED AFTER IT erases none of the later one's debt.
+func TestAnEarlierClockReadingErasesNoDebt(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	v := &views{byApp: map[string]int{"a": 2}, edgeRate: 1000, shares: map[string]*appShare{"a": {p: pace{cap: time.Second}}}}
+
+	// THE LATER READING FIRST: 2,500 bytes at 0.5 s, a second's burst taken, owe a second and a half, capped at
+	// a second past 0.5 s.
+	if got := v.share("a", 2500, start.Add(500*time.Millisecond)); got != time.Second {
+		t.Fatalf("the later reading waits %s, want its one-second cap", got)
+	}
+	// THE EARLIER READING SECOND, charging nothing: it waits as if at 0.5 s, never pulling the debt back to
+	// a second past 0.
+	if got := v.share("a", 0, start); got != time.Second {
+		t.Errorf("an earlier reading charged after a later one waits %s, want the later one's second", got)
+	}
+	// AND THE DEBT IS STILL THERE: a charge of nothing at 0.5 s still waits its second.
+	if got := v.share("a", 0, start.Add(500*time.Millisecond)); got != time.Second {
+		t.Errorf("after an earlier reading was charged, the debt at 0.5 s waits %s, want a second", got)
+	}
+}
+
+// A SHARE REFILLED IS A FRESH ONE, however its rate has changed since: reopened after it refilled, its next
+// frame waits what a fresh share's would.
+func TestARefilledShareIsAFreshOne(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	kept := &views{byApp: map[string]int{"a": 1}, edgeRate: 1000, shares: map[string]*appShare{
+		"a": {p: pace{rate: 500, cap: time.Hour, at: start}, last: start}}}
+	fresh := &views{byApp: map[string]int{"a": 1}, edgeRate: 1000, shares: map[string]*appShare{
+		"a": {p: pace{cap: time.Hour}}}}
+
+	at := start.Add(1200 * time.Millisecond)
+	if k, f := kept.share("a", 1000, at), fresh.share("a", 1000, at); k != f || f != 0 {
+		t.Errorf("a refilled share waits %s and a fresh one %s; want both nothing", k, f)
+	}
+}
+
+// A VIEW CLOSED AND OPENED AGAIN INHERITS ITS APPLICATION'S DEBT; a share with no view open that has refilled
+// goes when any view is taken or released.
 func TestAShareOutlivesItsLastViewUntilItRefills(t *testing.T) {
 	t.Parallel()
 
@@ -134,23 +176,42 @@ func TestAShareOutlivesItsLastViewUntilItRefills(t *testing.T) {
 	}
 	again()
 
-	s.views.mu.Lock()
-	s.views.forgetRefilled(now.Add(3 * time.Second))
-	_, kept := s.views.shares["acme"]
-	s.views.mu.Unlock()
-	if kept {
-		t.Error("a share with no view open outlived its refill")
+	refilled := func(application string) {
+		s.views.mu.Lock()
+		s.views.shares[application] = &appShare{p: pace{at: time.Now().Add(-time.Minute)}}
+		s.views.mu.Unlock()
+	}
+	gone := func(application string) bool {
+		s.views.mu.Lock()
+		defer s.views.mu.Unlock()
+		_, kept := s.views.shares[application]
+
+		return !kept
+	}
+
+	refilled("closed-before-a-take")
+	other, ok := s.takeView("other")
+	if !ok {
+		t.Fatal("another application's view was refused")
+	}
+	if !gone("closed-before-a-take") {
+		t.Error("a refilled share with no view open outlived another view's take")
+	}
+	refilled("closed-before-a-release")
+	other()
+	if !gone("closed-before-a-release") {
+		t.Error("a refilled share with no view open outlived another view's release")
 	}
 }
 
-// A VIEW'S FRAMES WAIT FOR ITS APPLICATION'S SHARE THROUGH THE RELAY, at the rate the edge was built with:
-// with every view's budget together and the view's own far from spent, a frame after its application's
-// share was spent still waits.
+// A VIEW'S FRAMES WAIT FOR ITS APPLICATION'S SHARE THROUGH THE RELAY, at the rate the edge was built with and
+// for the bytes the relay carried: with the edge's 300 MiB a second divided among 300 applications sending,
+// a 512 KiB frame after its share's burst is spent waits about half a second.
 func TestAViewsFramesWaitForItsApplicationsShare(t *testing.T) {
 	t.Parallel()
 
 	vr := newViewRig(t, false)
-	vr.srv.views.budget = 1 << 30
+	vr.srv.views.budget = 1 << 40
 	vr.srv.views.edge = &sharedPace{p: pace{rate: 1 << 40, cap: time.Second}}
 
 	waited := make(chan time.Duration, 16)
@@ -168,24 +229,28 @@ func TestAViewsFramesWaitForItsApplicationsShare(t *testing.T) {
 	toldOfSession(t, view, false)
 	engine := vr.engineEnd(t)
 
-	// THE APPLICATION'S SHARE SPENT, a second past what the edge's configured rate carries.
-	if got := vr.srv.views.share(appID, 1<<40, time.Now()); got < 500*time.Millisecond {
-		t.Fatalf("spending the application's share waits %s; the edge's configured rate is not its share's", got)
+	vr.srv.views.mu.Lock()
+	for i := range 299 {
+		other := fmt.Sprintf("sending-%d", i)
+		vr.srv.views.byApp[other] = 1
+		vr.srv.views.shares[other] = &appShare{last: time.Now().Add(time.Hour)}
 	}
+	vr.srv.views.shares[appID].p.at = time.Now()
+	vr.srv.views.mu.Unlock()
 
-	small := frame('f', "x")
-	go func() { _, _ = engine.Write(small) }() //nolint:errcheck // what the viewer reads is the test's
+	big := frame('f', string(bytes.Repeat([]byte("x"), 512<<10)))
+	go func() { _, _ = engine.Write(big) }() //nolint:errcheck // what the viewer reads is the test's
 
-	if got, err := readWithin(view, len(small), 5*time.Second); err != nil || !bytes.Equal(got, small) {
-		t.Fatalf("the view's frame: %q (%v)", got, err)
+	if got, err := readWithin(view, len(big), 5*time.Second); err != nil || !bytes.Equal(got, big) {
+		t.Fatalf("the view's frame: %d bytes (%v)", len(got), err)
 	}
 
 	select {
 	case d := <-waited:
-		if d < 500*time.Millisecond {
-			t.Errorf("a frame after its application's share was spent waited %s", d)
+		if d < 300*time.Millisecond || d > 600*time.Millisecond {
+			t.Errorf("a 512 KiB frame at a three-hundredth of 300 MiB a second waited %s, want about 500ms", d)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("a frame after its application's share was spent waited for nothing")
+		t.Fatal("a frame past its application's share waited for nothing")
 	}
 }

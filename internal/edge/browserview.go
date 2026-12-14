@@ -203,7 +203,9 @@ type appShare struct {
 // share is application's wait after a frame of n bytes against its share of the edge's budget: the edge's
 // rate divided among the applications sending now (this one, and each with a view open whose views were
 // carried something within the last second), as pace.after. What the application owes is carried across a
-// change of rate in bytes, never in time, so a share that grows or shrinks prices its debt at the new rate.
+// change of rate in bytes, never in time, so a share that grows or shrinks prices its debt at the new rate;
+// a share refilled is a fresh one at any rate. Its time never goes back: two views of one application read
+// the clock before the lock, and the later reading may charge first.
 func (v *views) share(application string, n int64, now time.Time) time.Duration {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -212,21 +214,28 @@ func (v *views) share(application string, n int64, now time.Time) time.Duration 
 	if !ok || v.edgeRate <= 0 {
 		return 0
 	}
+	if sh.last.After(now) {
+		now = sh.last
+	}
 
 	sending := 0
-	for other, q := range v.shares {
-		if other == application || v.byApp[other] > 0 && q.last.After(now.Add(-viewBurst)) {
+	for other := range v.byApp {
+		if q, ok := v.shares[other]; other == application || ok && q.last.After(now.Add(-viewBurst)) {
 			sending++
 		}
 	}
+	if v.byApp[application] == 0 {
+		sending++
+	}
 	rate := v.edgeRate / float64(sending)
-	if sh.p.rate > 0 && sh.p.rate != rate && !sh.p.at.IsZero() {
+	switch {
+	case !sh.p.at.After(now.Add(-viewBurst)):
+		sh.p.at = time.Time{}
+	case sh.p.rate > 0 && sh.p.rate != rate:
 		sh.p.at = now.Add(time.Duration(float64(sh.p.at.Sub(now)) * sh.p.rate / rate))
 	}
 	sh.p.rate = rate
-	if now.After(sh.last) {
-		sh.last = now
-	}
+	sh.last = now
 
 	return sh.p.after(n, now)
 }
@@ -530,8 +539,8 @@ func (s *Server) takeView(application string) (func(), bool) {
 		return nil, false
 	}
 
-	s.views.byApp[application]++
 	s.views.forgetRefilled(time.Now())
+	s.views.byApp[application]++
 	if _, ok := s.views.shares[application]; !ok {
 		s.views.shares[application] = &appShare{p: pace{cap: s.views.pauseCap}}
 	}
