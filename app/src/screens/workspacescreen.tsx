@@ -113,7 +113,11 @@ function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { a
   // its network, or its agent change, with nothing asked; never while another screen covers it.
   const running = ws.state === "ok" && ws.value.state === "running";
   usePoll(
-    active && gone === null && ws.state === "ok" && (moving(ws.value) || start !== null || running),
+    // A STALE PAGE IS READ AGAIN TOO, as its banner says, whatever state it last showed.
+    active &&
+      gone === null &&
+      ws.state === "ok" &&
+      (moving(ws.value) || start !== null || running || ws.stale !== undefined),
     timed,
     start ? 3000 : ws.state === "ok" && moving(ws.value) ? 5000 : runningEvery,
   );
@@ -217,7 +221,12 @@ function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { a
           run(
             "Forking…",
             () => ask(api.POST("/api/v1/workspaces/{id}/fork", { ...path, body: branch ? { name, branch } : { name } })),
-            (fork) => open(fork.id),
+            // NOT ONCE A READ SAID THE PERSON MAY NO LONGER SEE THIS WORKSPACE: the denial stays shown.
+            (fork) => {
+              if (!goneNow.current) {
+                open(fork.id);
+              }
+            },
           ),
         onRemove: (discard) =>
           run(

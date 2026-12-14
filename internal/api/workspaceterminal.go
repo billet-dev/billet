@@ -26,12 +26,14 @@ type WorkspaceTerminal struct {
 	Attach string `json:"attach"`
 }
 
-// The preflight's bounds: each yes proves the workspace's owner through GitHub, on the workspaces App's
-// allowance every standing terminal's recheck shares, so a person asks it at most a few times a minute
-// and the deployment at most a minute's worth of terminals opened by hand.
+// The preflight's bounds: each yes proves the workspace's owner through GitHub, about three reads, on the
+// workspaces App's allowance (5,000 an hour) that every standing terminal's recheck shares, so a person
+// asks it at most a few times a minute, the deployment at most a minute's worth of terminals opened by
+// hand, and at most 300 an hour, under a fifth of the allowance, leaving the rest to the rechecks.
 const (
 	workspaceTerminalsPerPerson = 6
 	workspaceTerminalsAll       = 60
+	workspaceTerminalsHour      = 300
 	// workspaceTerminalsAllKey is the deployment's own count in the bound's window.
 	workspaceTerminalsAllKey = "\x00all"
 )
@@ -51,6 +53,7 @@ func WithWorkspaceTerminals(t WorkspaceTerminals) Option {
 		a.wsTerminals = t
 		a.wsTerminalAsks = perPerson{now: a.now, span: time.Minute, limit: workspaceTerminalsPerPerson}
 		a.wsTerminalsAll = perPerson{now: a.now, span: time.Minute, limit: workspaceTerminalsAll}
+		a.wsTerminalsHour = perPerson{now: a.now, span: time.Hour, limit: workspaceTerminalsHour}
 	}
 }
 
@@ -73,7 +76,7 @@ func (a *API) workspaceTerminal(w http.ResponseWriter, r *http.Request, g *webau
 
 		return
 	}
-	if !a.wsTerminalsAll.take(workspaceTerminalsAllKey) {
+	if !a.wsTerminalsAll.take(workspaceTerminalsAllKey) || !a.wsTerminalsHour.take(workspaceTerminalsAllKey) {
 		a.writeRefusal(w, refuseWorkspaceTerminalsBusy)
 
 		return
@@ -82,8 +85,9 @@ func (a *API) workspaceTerminal(w http.ResponseWriter, r *http.Request, g *webau
 	id := r.PathValue("id")
 	refused := a.wsTerminals.Check(r.Context(), g, id)
 
-	// AN AUTHORISATION THAT ENDED WHILE IT WAS DECIDED is why, whatever the decision answered.
-	if !g.Holds() {
+	// AN AUTHORISATION THAT ENDED WHILE IT WAS DECIDED is why, whatever the decision answered, its deadline
+	// read on the clock before the timer has fired.
+	if !g.HoldsAt(a.now()) {
 		WriteError(w, http.StatusUnauthorized, CodeUnauthenticated, "the authorisation ended; sign in again")
 
 		return

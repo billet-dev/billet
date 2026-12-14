@@ -171,13 +171,15 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
 		return api.Access{}, workspace.Compute{}, refuseAttachNoWire
 	}
 
+	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
+	// again whether the person still sees the workspace before it says why.
 	if refused := e.prove(ctx, access.Workspace, !access.Owner()); refused != nil {
-		return api.Access{}, workspace.Compute{}, refused
+		return access, workspace.Compute{}, refused
 	}
 
 	compute, err := e.computes.WorkspaceCompute(ctx, access.Workspace.CurrentCompute)
 	if err != nil {
-		return api.Access{}, workspace.Compute{}, refuseAttachUnread
+		return access, workspace.Compute{}, refuseAttachUnread
 	}
 
 	return access, compute, nil
@@ -190,11 +192,21 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
 // or a workspace moved meanwhile is never answered yes.
 func (e *edgeAttach) Check(ctx context.Context, g *webauth.Grant, id string) *api.Refusal {
 	access, _, refused := e.admit(ctx, g, id)
-	if refused != nil {
-		return refused
-	}
 
-	return e.stillOn(ctx, g, id, access.Workspace.CurrentCompute)
+	switch {
+	case refused != nil && access.Workspace.ID == "":
+		return refused
+	case refused != nil:
+		// A REFUSAL LEARNT WHILE THE OWNER WAS PROVED is said only to a person who still sees the
+		// workspace: one whose share went meanwhile is answered as the API answers them.
+		if again := e.stillOn(ctx, g, id, access.Workspace.CurrentCompute); again != nil {
+			return again
+		}
+
+		return refused
+	default:
+		return e.stillOn(ctx, g, id, access.Workspace.CurrentCompute)
+	}
 }
 
 // stillOn is nil when workspace id still runs on compute for g, read again from the

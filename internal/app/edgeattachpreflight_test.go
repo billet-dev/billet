@@ -140,3 +140,54 @@ type unreadComputes struct{ *previewLedgerFake }
 func (unreadComputes) WorkspaceCompute(context.Context, string) (workspace.Compute, error) {
 	return workspace.Compute{}, errors.New("the ledger could not be read")
 }
+
+// duringProver runs during as it proves, then answers err: what happens while GitHub is asked.
+type duringProver struct {
+	during func()
+	err    error
+}
+
+func (p duringProver) ProveOwner(context.Context, workspace.Workspace, string) error {
+	p.during()
+
+	return p.err
+}
+
+// switchingWorkspaces answers every read with what *now holds.
+type switchingWorkspaces struct {
+	attachWorkspaces
+
+	now *workspace.Workspace
+}
+
+func (w switchingWorkspaces) Get(context.Context, string) (workspace.Workspace, error) {
+	return *w.now, nil
+}
+
+// A REFUSAL LEARNT WHILE THE OWNER WAS PROVED IS SAID ONLY TO A PERSON WHO STILL SEES THE WORKSPACE, and a
+// move during the proof is refused: each change made by the proof itself, so a read moved before it
+// would not see it.
+func TestATerminalsPreflightAsksAgainWhatTheProofChanged(t *testing.T) {
+	t.Parallel()
+
+	current := aRunningPreviewWorkspace()
+	gone := aRunningPreviewWorkspace()
+	gone.OwnerID = 3003
+	a, _ := anAttach(attachProver{}, &attachStreams{})
+	a.ops = api.NewWorkspaceOps(switchingWorkspaces{attachWorkspaces: attachWorkspaces{ws: current}, now: &current})
+	a.prover = duringProver{during: func() { current = gone }, err: fmt.Errorf("%w: %w: %w",
+		alloc.ErrWorkspaceRefused, workspacectl.ErrNotProved, github.ErrNoWriteAccess)}
+	if refused := a.Check(t.Context(), theOwner(t), previewWS); refused == nil || refused.Status != http.StatusNotFound {
+		t.Errorf("a person who stopped seeing the workspace as its owner was refused: %+v; want 404", refused)
+	}
+
+	moved := aRunningPreviewWorkspace()
+	moved.CurrentCompute = "elsewhere"
+	current = aRunningPreviewWorkspace()
+	b, _ := anAttach(attachProver{}, &attachStreams{})
+	b.ops = api.NewWorkspaceOps(switchingWorkspaces{attachWorkspaces: attachWorkspaces{ws: current}, now: &current})
+	b.prover = duringProver{during: func() { current = moved }}
+	if refused := b.Check(t.Context(), theOwner(t), previewWS); refused != refuseAttachMoved {
+		t.Errorf("a workspace that moved during the proof: %+v; want moved", refused)
+	}
+}

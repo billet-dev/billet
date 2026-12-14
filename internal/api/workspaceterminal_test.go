@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
@@ -155,16 +156,77 @@ func TestAWorkspacesTerminalPreflightIsBoundedPerPersonAndDeployment(t *testing.
 	if code := ask(seven); code != http.StatusOK {
 		t.Errorf("the next minute: %d; want 200", code)
 	}
+}
 
-	// THE DEPLOYMENT'S MINUTE: ten people's six each, then anyone is refused.
-	for p := range 10 {
-		g := person(string(rune('a'+p))+"0", "s")
-		for range 6 {
-			ask(g)
+// THE DEPLOYMENT'S PREFLIGHTS ARE BOUNDED A MINUTE AND AN HOUR, across people and workspaces, and a
+// refused one asks nothing: exactly sixty in a fresh minute, and three hundred in an hour.
+func TestAWorkspacesTerminalPreflightIsBoundedForTheDeployment(t *testing.T) {
+	t.Parallel()
+
+	clock := now
+	var mu sync.Mutex
+	terminals := &fakeWorkspaceTerminals{}
+	a, err := api.New(&fakeJobs{records: map[string]jobrecord.Record{}}, nil, nil, nil, func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return clock
+	}, api.WithWorkspaceTerminals(terminals))
+	if err != nil {
+		t.Fatalf("api.New: %v", err)
+	}
+	asks := 0
+	minute := func(people int) []int {
+		var codes []int
+		for p := range people {
+			g := personGrant(t, webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "p",
+				SubjectID: fmt.Sprint(1000 + asks + p), SessionID: "s"}, "acme/api")
+			for w := range 6 {
+				target := fmt.Sprintf("/api/v1/workspaces/%032x/terminal", p*6+w)
+				code, _ := get(t, a, g, workspaceTerminalPattern, target)
+				codes = append(codes, code)
+			}
+		}
+		asks += people
+
+		return codes
+	}
+	ok := func(codes []int) int {
+		n := 0
+		for _, c := range codes {
+			if c == http.StatusOK {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	// A FRESH MINUTE: sixty yeses across ten people and sixty workspaces, then the sixty-first refused,
+	// asking nothing.
+	if got := ok(minute(10)); got != 60 {
+		t.Fatalf("the first minute's sixty: %d answered yes", got)
+	}
+	decided := len(terminals.asked())
+	if codes := minute(1); codes[0] != http.StatusTooManyRequests || len(terminals.asked()) != decided {
+		t.Errorf("the sixty-first in a minute: %d, the decision asked %d times; want 429 and %d", codes[0],
+			len(terminals.asked()), decided)
+	}
+
+	// AN HOUR'S THREE HUNDRED: four more minutes of sixty, then the next minute refused.
+	for range 4 {
+		mu.Lock()
+		clock = clock.Add(time.Minute)
+		mu.Unlock()
+		if got := ok(minute(10)); got != 60 {
+			t.Fatalf("a minute within the hour: %d answered yes", got)
 		}
 	}
-	if code := ask(person("99", "s")); code != http.StatusTooManyRequests {
-		t.Errorf("past the deployment's sixty a minute: %d; want 429", code)
+	mu.Lock()
+	clock = clock.Add(time.Minute)
+	mu.Unlock()
+	if got := ok(minute(1)); got != 0 {
+		t.Errorf("past three hundred in an hour: %d answered yes; want none", got)
 	}
 }
 
@@ -204,4 +266,41 @@ func messageOf(t *testing.T, body []byte) string {
 	}
 
 	return e.Error.Message
+}
+
+// lateTerminals moves the clock past the grant's deadline while it decides, as a proof that took long.
+type lateTerminals struct {
+	mu    *sync.Mutex
+	clock *time.Time
+}
+
+func (l lateTerminals) Check(context.Context, *webauth.Grant, string) *api.Refusal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	*l.clock = l.clock.Add(2 * time.Hour)
+
+	return nil
+}
+
+// A GRANT WHOSE DEADLINE PASSED WHILE THE PREFLIGHT DECIDED is ended, by the clock, before its timer fires.
+func TestAWorkspacesTerminalPreflightReadsTheGrantsDeadline(t *testing.T) {
+	t.Parallel()
+
+	clock := now
+	var mu sync.Mutex
+	a, err := api.New(&fakeJobs{records: map[string]jobrecord.Record{}}, nil, nil, nil, func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return clock
+	}, api.WithWorkspaceTerminals(lateTerminals{mu: &mu, clock: &clock}))
+	if err != nil {
+		t.Fatalf("api.New: %v", err)
+	}
+	g := webauth.NewGrant(t.Context(), session7, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+	t.Cleanup(g.End)
+	if code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget); code != http.StatusUnauthorized {
+		t.Errorf("a grant past its deadline: %d %s; want 401", code, body)
+	}
 }

@@ -483,9 +483,73 @@ describe("an open terminal on a workspace's page", () => {
     // THE ACTION IS ANSWERED, AND THE READ AFTER IT IS NOT.
     cp.stage(`POST ${path}/agent/start`, 202, { request: "r-1" });
     cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "could not be read just now" } });
+    const reads = cp.asked.filter((x) => x.method === "GET" && x.path === path).length;
     await press("Start the agent");
 
+    expect(cp.asked.filter((x) => x.method === "GET" && x.path === path).length).toBe(reads + 1);
+    expect(screen.getByText(/could not be read again just now/)).toBeTruthy();
     expect(screen.getByText(`a terminal at ${path}/attach`)).toBeTruthy();
     expect(mockTerminalLife).toEqual({ mounts: 1, unmounts: 0 });
+  });
+
+  it("asks again when the workspace moved as it was asked", async () => {
+    const cp = aControlPlane();
+    cp.stage(`GET ${path}/terminal`, 409, {
+      error: { code: "conflict", message: "the workspace moved while its terminal opened; try again" },
+    });
+    await mount(cp);
+    await press("Open a terminal");
+    expect(screen.getByText("the workspace moved while its terminal opened; try again")).toBeTruthy();
+
+    cp.stage(`GET ${path}/terminal`, 200, { attach: `${path}/attach` });
+    await press("Ask again");
+    expect(await screen.findByText(`a terminal at ${path}/attach`)).toBeTruthy();
+  });
+});
+
+describe("a workspace's page after a failed read", () => {
+  it("reads a stale page again on its own, whatever state it showed", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "suspended", request: "" });
+    await mount(cp);
+    cp.stage(`GET ${path}`, 503, { error: { code: "unavailable", message: "could not be read just now" } });
+    await press("Resume");
+    expect(screen.getByText(/could not be read again just now/)).toBeTruthy();
+
+    cp.unstage(`GET ${path}`);
+    cp.set({ state: "resuming", request: "resume" });
+    const reads = cp.asked.filter((x) => x.method === "GET" && x.path === path).length;
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    expect(cp.asked.filter((x) => x.method === "GET" && x.path === path).length).toBeGreaterThan(reads);
+    expect(screen.queryByText(/could not be read again just now/)).toBeNull();
+  });
+
+  it("opens no fork once a read said the workspace may no longer be seen", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.set({ state: "running", request: "" });
+    cp.stage(`POST ${path}/fork`, 202, aWorkspace({ id: "fffffffffffffffffffffffffffffff1", name: "fix-2" }));
+    const open = await mount(cp);
+
+    // A TIMED READ IS IN FLIGHT AS THE FORK IS ASKED, and says the workspace is gone before the fork's
+    // answer comes.
+    const poll = cp.hold(`GET ${path}`);
+    await act(async () => jest.advanceTimersByTime(runningEvery));
+    await press("Fork");
+    await fireEvent.changeText(screen.getByLabelText("Name"), "fix-2");
+    const sent = cp.hold(`POST ${path}/fork`);
+    await press("Fork it");
+    cp.stage(`GET ${path}`, 404, { error: { code: "not_found", message: "no workspace you may see has that id" } });
+    await act(async () => {
+      poll();
+    });
+    expect(screen.getByText(/no workspace you may see has that id/)).toBeTruthy();
+
+    await act(async () => {
+      sent();
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.getByText(/no workspace you may see has that id/)).toBeTruthy();
   });
 });
