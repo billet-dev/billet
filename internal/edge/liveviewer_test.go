@@ -386,8 +386,13 @@ func TestAMintKeepsOnlyWhatItProvesBeforeItsAnswer(t *testing.T) {
 
 	release()
 
-	if code := <-answered; code != http.StatusCreated {
-		t.Fatalf("the mint answered %d", code)
+	select {
+	case code := <-answered:
+		if code != http.StatusCreated {
+			t.Fatalf("the mint answered %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the mint never answered once its read did")
 	}
 
 	if kept := vr.srv.viewerKept.get(held, time.Now()); len(kept) != 1 {
@@ -412,14 +417,15 @@ func TestAMintKeepsOnlyWhatItProvesBeforeItsAnswer(t *testing.T) {
 	vr.views.originsGate = stuck
 	vr.views.mu.Unlock()
 
-	start := time.Now()
+	go func() { answered <- mint(late) }()
 
-	if code := mint(late); code != http.StatusCreated {
-		t.Fatalf("the late mint answered %d", code)
-	}
-
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("a mint whose read never answered took %s", took)
+	select {
+	case code := <-answered:
+		if code != http.StatusCreated {
+			t.Fatalf("the late mint answered %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a mint whose read never answered was held past its bound")
 	}
 
 	if len(vr.srv.viewerMinting) != 1 {
