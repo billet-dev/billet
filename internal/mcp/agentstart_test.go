@@ -22,7 +22,7 @@ type startingBackend struct {
 
 	mu      sync.Mutex
 	asked   []string
-	outcome string
+	outcome apiwire.AgentStartOutcome
 	shown   func(b *startingBackend)
 	// slow is how long the guest takes to answer.
 	slow time.Duration
@@ -57,7 +57,7 @@ func (s *startingBackend) AgentState(context.Context, workspace.Workspace) api.A
 		StartOutcome: outcome}
 }
 
-func startingOf(outcome string) *startingBackend {
+func startingOf(outcome apiwire.AgentStartOutcome) *startingBackend {
 	b := &startingBackend{backend: newBackend(), outcome: outcome}
 	for i := range b.rows {
 		b.rows[i].CurrentCompute = "c" + b.rows[i].ID[:1]

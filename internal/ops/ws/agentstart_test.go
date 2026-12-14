@@ -143,8 +143,9 @@ func TestAgentStartSaysItInJSON(t *testing.T) {
 	}
 
 	var got struct {
-		Workspace, Request, Outcome string
-		Agent                       *apiwire.AgentState
+		Workspace, Request string
+		Outcome            apiwire.AgentStartOutcome
+		Agent              *apiwire.AgentState
 	}
 	if err := json.Unmarshal([]byte(out.String()), &got); err != nil || got.Workspace != id || got.Request != request ||
 		got.Outcome != apiwire.AgentStartStarted || got.Agent == nil || got.Agent.Session != "up" {

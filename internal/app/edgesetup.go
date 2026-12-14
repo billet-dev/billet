@@ -27,12 +27,12 @@ type setupReader = guestReader[api.SetupState]
 // newSetupReader is the setup's reader over the ledger's computes and the plane's relay.
 func newSetupReader(computes checkoutComputes, plane previewStreams) *setupReader {
 	return &setupReader{computes: computes, plane: plane, kind: nodeapi.StreamWorkspaceSetup, parse: parseSetup,
-		unknown: unknownSetup, why: func(s api.SetupState) string { return s.Why }, wait: setupBound,
+		unknown: unknownSetup, why: func(s api.SetupState) apiwire.AgentWhy { return s.Why }, wait: setupBound,
 		now: time.Now, answered: map[string]guestAnswer[api.SetupState]{},
 		asking: map[string]*guestAsk[api.SetupState]{}}
 }
 
-func unknownSetup(why string) api.SetupState {
+func unknownSetup(why apiwire.AgentWhy) api.SetupState {
 	return api.SetupState{Read: apiwire.SetupUnknown, Why: why, ReportedBy: apiwire.AgentReportedByGuest}
 }
 

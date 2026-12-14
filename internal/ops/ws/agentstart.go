@@ -107,7 +107,7 @@ func agentCmd(ctx context.Context, env cli.Env, args []string) error {
 // before is said beside an outcome it did not settle; ONE REFUSED AS NOT SIGNED IN, OR AS NO LONGER
 // THE PERSON'S, ends the follow and is answered as the edge said it. what names what was accepted.
 func followAgent(ctx context.Context, cl *client, id, request string, forAtMost time.Duration, what string) (
-	string, *apiwire.AgentState, error,
+	apiwire.AgentStartOutcome, *apiwire.AgentState, error,
 ) {
 	var stopped error
 
@@ -141,7 +141,7 @@ func followAgent(ctx context.Context, cl *client, id, request string, forAtMost 
 
 // startEnded says what became of the start, as JSON or in words, and fails for anything but a
 // start that stayed up.
-func startEnded(out io.Writer, id string, started apiwire.StartAgentResponse, outcome string,
+func startEnded(out io.Writer, id string, started apiwire.StartAgentResponse, outcome apiwire.AgentStartOutcome,
 	agent *apiwire.AgentState, asJSON bool,
 ) error {
 	if asJSON {
@@ -150,8 +150,8 @@ func startEnded(out io.Writer, id string, started apiwire.StartAgentResponse, ou
 
 		if err := enc.Encode(struct {
 			apiwire.StartAgentResponse
-			Outcome string              `json:"outcome"`
-			Agent   *apiwire.AgentState `json:"agent,omitempty"`
+			Outcome apiwire.AgentStartOutcome `json:"outcome"`
+			Agent   *apiwire.AgentState       `json:"agent,omitempty"`
 		}{started, outcome, agent}); err != nil {
 			return err
 		}
@@ -177,7 +177,7 @@ func startEnded(out io.Writer, id string, started apiwire.StartAgentResponse, ou
 }
 
 // startWords is what became of an owner's start, in words, as its guest reports it.
-func startWords(outcome string) string {
+func startWords(outcome apiwire.AgentStartOutcome) string {
 	switch outcome {
 	case apiwire.AgentStartStarted:
 		return "Its agent started, and stayed up, as its guest reports it."

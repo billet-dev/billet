@@ -38,14 +38,14 @@ func TestAStartIsFollowedWithinItsBound(t *testing.T) {
 			return &a.agent, nil
 		}
 	}
-	read := func(request, outcome string) shown {
+	read := func(request string, outcome AgentStartOutcome) shown {
 		return shown{agent: AgentState{Read: AgentRead, Session: "up", StartRequest: request, StartOutcome: outcome}}
 	}
 	refused := fmtStop()
 
 	for name, tc := range map[string]struct {
 		shows   []shown
-		outcome string
+		outcome AgentStartOutcome
 		took    time.Duration
 		shown   bool
 		stopped bool
@@ -111,7 +111,7 @@ func TestAFollowWhoseCallerStopsAskingSaysSo(t *testing.T) {
 
 	const request = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
 
-	for name, outcome := range map[string]string{"while it starts": AgentStartStarting,
+	for name, outcome := range map[string]AgentStartOutcome{"while it starts": AgentStartStarting,
 		"as it is shown started": AgentStartStarted} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

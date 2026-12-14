@@ -36,7 +36,7 @@ func describeAgent(a apiwire.AgentState) string {
 		words += " ("
 
 		if a.Event != "" {
-			words += "hook " + strconv.Quote(a.Event)
+			words += "hook " + strconv.Quote(string(a.Event))
 		}
 
 		if a.At != "" {
@@ -53,7 +53,7 @@ func describeAgent(a apiwire.AgentState) string {
 	return words + ", as its guest reports it"
 }
 
-func agentWhyWords(why string) string {
+func agentWhyWords(why apiwire.AgentWhy) string {
 	switch why {
 	case apiwire.AgentWhyNotOffered:
 		return "this control plane serves no node wire to ask its guest through"
@@ -71,7 +71,7 @@ func agentWhyWords(why string) string {
 	case apiwire.AgentWhyBusy:
 		return "the control plane is asking as many guests as it asks at once; ask again"
 	default:
-		return "the control plane could not say (" + strconv.Quote(why) + ")"
+		return "the control plane could not say (" + strconv.Quote(string(why)) + ")"
 	}
 }
 
@@ -101,12 +101,12 @@ func agentSessionWords(a apiwire.AgentState) string {
 
 		return words + "; `billet ws agent start <workspace>` starts it again on its conversation"
 	default:
-		return "its session is " + strconv.Quote(a.Session)
+		return "its session is " + strconv.Quote(string(a.Session))
 	}
 }
 
 // startOutcomeWords is what became of the last start its owner asked, in words.
-func startOutcomeWords(outcome string) string {
+func startOutcomeWords(outcome apiwire.AgentStartOutcome) string {
 	switch outcome {
 	case "starting":
 		return "is still being carried out"
@@ -119,12 +119,12 @@ func startOutcomeWords(outcome string) string {
 	case "unknown":
 		return "could not be told"
 	default:
-		return "says " + strconv.Quote(outcome)
+		return "says " + strconv.Quote(string(outcome))
 	}
 }
 
 // agentExitWords is how an agent ended, in words.
-func agentExitWords(exit string) string {
+func agentExitWords(exit apiwire.AgentExit) string {
 	switch exit {
 	case "deliberate":
 		return "exited by its own choice (its owner's /exit, for one)"
@@ -135,11 +135,11 @@ func agentExitWords(exit string) string {
 	case "unknown":
 		return "ended in a way its guest could not tell"
 	default:
-		return "ended (" + strconv.Quote(exit) + ")"
+		return "ended (" + strconv.Quote(string(exit)) + ")"
 	}
 }
 
-func agentStateWords(state string) string {
+func agentStateWords(state apiwire.AgentActivity) string {
 	switch state {
 	case "none":
 		return "no record of its hooks is present"
@@ -152,6 +152,6 @@ func agentStateWords(state string) string {
 	case "unknown":
 		return "its hooks' record could not be read"
 	default:
-		return "its hooks say " + strconv.Quote(state)
+		return "its hooks say " + strconv.Quote(string(state))
 	}
 }
