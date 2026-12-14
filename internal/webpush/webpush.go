@@ -376,16 +376,9 @@ func OutcomeOf(status int) Outcome {
 }
 
 // Services is the push services the operator allows a subscription's endpoint to name: each an exact host,
-// or "*." and a domain for any host below it (a service whose hosts vary by region, such as Microsoft's).
+// or "*." and a domain for any host below it (a service whose hosts vary by region, such as Windows'), as
+// server.edge.push.services names them and internal/config checks them.
 type Services []string
-
-// DefaultServices are the push services of the major browsers.
-var DefaultServices = Services{
-	"fcm.googleapis.com",                // Chrome, Edge and other Chromium browsers
-	"updates.push.services.mozilla.com", // Firefox
-	"web.push.apple.com",                // Safari and installed web apps on iOS and macOS
-	"*.notify.windows.com",              // Windows' notification service
-}
 
 // ErrEndpoint is an endpoint that is not https on an allowed push service.
 var ErrEndpoint = errors.New("webpush: the endpoint is not an https URL on an allowed push service")
@@ -414,40 +407,4 @@ func (s Services) Check(endpoint string) error {
 	}
 
 	return ErrEndpoint
-}
-
-// CheckServices refuses a list naming no service, or one that is not a DNS name or "*." and one with at
-// least two labels below it.
-func CheckServices(s Services) error {
-	if len(s) == 0 {
-		return errors.New("webpush: no push service is allowed")
-	}
-	for _, name := range s {
-		host, wildcard := strings.CutPrefix(name, "*.")
-		labels := strings.Split(host, ".")
-		if len(labels) < 2 || (wildcard && len(labels) < 3) {
-			return fmt.Errorf("webpush: %q is not a push service's host", name)
-		}
-		for _, l := range labels {
-			if !validLabel(l) {
-				return fmt.Errorf("webpush: %q is not a push service's host", name)
-			}
-		}
-	}
-
-	return nil
-}
-
-func validLabel(l string) bool {
-	if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-		return false
-	}
-	for i := range len(l) {
-		c := l[i]
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
-			return false
-		}
-	}
-
-	return true
 }

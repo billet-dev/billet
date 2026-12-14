@@ -241,21 +241,19 @@ func TestOnlyAnAllowedServiceIsSentTo(t *testing.T) {
 		"https://127.0.0.1/x":                                  false,
 		"":                                                     false,
 	} {
-		if got := DefaultServices.Check(endpoint) == nil; got != ok {
+		if got := testServices.Check(endpoint) == nil; got != ok {
 			t.Errorf("%q allowed %t, want %t", endpoint, got, ok)
 		}
 	}
 
-	if err := CheckServices(DefaultServices); err != nil {
-		t.Errorf("the defaults: %v", err)
-	}
-	for _, bad := range []Services{nil, {"localhost"}, {"*.com"}, {"exa mple.com"}, {"*.*.example.com"},
-		{"-a.example.com"}, {"Example.com"}} {
-		if err := CheckServices(bad); err == nil {
-			t.Errorf("%q was taken as a list of services", bad)
-		}
+	if (Services{}).Check("https://fcm.googleapis.com/x") == nil {
+		t.Error("an empty list allowed a service")
 	}
 }
+
+// testServices are config's defaults, as a deployment names them.
+var testServices = Services{"fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com",
+	"*.notify.windows.com"}
 
 // THE REQUEST CARRIES WHAT A PUSH SERVICE READS: the encrypted body as one record, its coding, its TTL,
 // urgency and topic, and the VAPID authorisation for the endpoint; anything else is refused before it is
@@ -276,7 +274,7 @@ func TestTheRequestCarriesWhatAPushServiceReads(t *testing.T) {
 		P256dh: device.PublicKey().Bytes(), Auth: bytes.Repeat([]byte{9}, 16)}, Payload: []byte(`{"e":"finished"}`),
 		TTL: time.Hour, Urgency: UrgencyHigh, Topic: "ws-0123456789abcdef"}
 
-	req, err := Request(t.Context(), m, key, "mailto:ops@example.com", now, DefaultServices)
+	req, err := Request(t.Context(), m, key, "mailto:ops@example.com", now, testServices)
 	if err != nil {
 		t.Fatalf("Request: %v", err)
 	}
@@ -299,7 +297,7 @@ func TestTheRequestCarriesWhatAPushServiceReads(t *testing.T) {
 	} {
 		bad := m
 		adjust(&bad)
-		if _, err := Request(t.Context(), bad, key, "mailto:ops@example.com", now, DefaultServices); err == nil {
+		if _, err := Request(t.Context(), bad, key, "mailto:ops@example.com", now, testServices); err == nil {
 			t.Errorf("%s: built", name)
 		}
 	}
