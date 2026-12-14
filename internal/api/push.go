@@ -61,6 +61,9 @@ type PushKeyResponse struct {
 type PushSubscribeRequest struct {
 	Endpoint string            `json:"endpoint"`
 	Keys     PushSubscribeKeys `json:"keys"`
+	// ExpirationTime is what a browser's subscription says of its own end, taken so its serialised
+	// subscription is posted as it is, and not read: a push service's 404 or 410 says when it ended.
+	ExpirationTime *int64 `json:"expirationTime,omitempty"`
 }
 
 // PushSubscribeKeys are a subscription's keys: the device's P-256 public key and its 16-byte

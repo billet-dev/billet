@@ -198,7 +198,7 @@ func newPushRig(t *testing.T) *pushRig {
 
 	r.svc = &pushService{a: r.a, ring: func(context.Context) (sealing.Ring, error) { return ring, nil },
 		services: webpush.Services{"push.example.com"}, subject: "mailto:ops@example.com", now: r.clock,
-		log: slog.New(slog.DiscardHandler), send: r.send}
+		log: slog.New(slog.DiscardHandler), send: r.send, run: "rig"}
 
 	if r.device, err = ecdh.P256().GenerateKey(nil); err != nil {
 		t.Fatal(err)
@@ -653,7 +653,8 @@ func TestOneDeviceIsOneRowHoweverItsEndpointIsSpelled(t *testing.T) {
 func TestALinkTheEdgeNoLongerReadsSendsNothing(t *testing.T) {
 	r := newPushRig(t)
 	r.exec(t, `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, created_at,
-		expires_at, linked_id) VALUES ('oidc-1', 'th-oidc', 'ch', 'oidc', 'https://corp.example', 'someone', $1, $2, $3)`,
+		expires_at, linked_id, linked_login) VALUES ('oidc-1', 'th-oidc', 'ch', 'oidc', 'https://corp.example',
+		'someone', $1, $2, $3, 'octocat')`,
 		pushStamp(r.now.Add(-time.Hour)), pushStamp(r.now.Add(24*time.Hour)), pushOwner)
 	if _, err := r.svc.Subscribe(t.Context(), pushOwner, "oidc-1", "https://push.example.com/send/oidc",
 		r.device.PublicKey().Bytes(), r.auth); err != nil {
@@ -770,5 +771,67 @@ func TestEachNotifierIsARunOfItsOwn(t *testing.T) {
 	}
 	if !maps.Equal(one.linking, map[string]bool{"https://corp.example": true}) {
 		t.Errorf("the issuers whose links count are %v", one.linking)
+	}
+}
+
+// THE MINUTE COUNTS FROM THE PUSH, NOT THE READ: a preparation that waited on a key service records the time
+// it was sent, so the next push still waits a whole minute after it.
+func TestTheMinuteCountsFromThePush(t *testing.T) {
+	r := newPushRig(t)
+	r.subscribe(t, "https://push.example.com/send/abc")
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+
+	ring := r.svc.ring
+	r.svc.ring = func(ctx context.Context) (sealing.Ring, error) {
+		r.advance(50 * time.Second)
+
+		return ring(ctx)
+	}
+	r.svc.pass(t.Context(), r.read)
+	r.svc.ring = ring
+	if n := len(r.taken()); n != 1 {
+		t.Fatalf("sent %d pushes, want the finish", n)
+	}
+
+	got, found, err := r.a.PushObserved(t.Context(), pushWS)
+	if err != nil || !found || !got.PushedAt.Equal(r.clock()) {
+		t.Errorf("the push is recorded at %v (%t, %v), want %v, when it was sent", got.PushedAt, found, err, r.clock())
+	}
+}
+
+// A DEVICE THAT DOES NOT COUNT LEAVES THE NEXT A FRESH LOOK: an issuer's device whose link the edge does not
+// read is no standing device of its owner's, so the first one that is starts from a baseline and is not sent
+// what was owed before it.
+func TestADeviceThatDoesNotCountLeavesTheNextAFreshLook(t *testing.T) {
+	r := newPushRig(t)
+	r.exec(t, `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, created_at,
+		expires_at, linked_id, linked_login) VALUES ('oidc-1', 'th-oidc', 'ch', 'oidc', 'https://corp.example',
+		'someone', $1, $2, $3, 'octocat')`,
+		pushStamp(r.now.Add(-time.Hour)), pushStamp(r.now.Add(24*time.Hour)), pushOwner)
+	if _, err := r.svc.Subscribe(t.Context(), pushOwner, "oidc-1", "https://push.example.com/send/oidc",
+		r.device.PublicKey().Bytes(), r.auth); err != nil {
+		t.Fatal(err)
+	}
+
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(10 * time.Second)
+	r.says("waiting", "3")
+	r.svc.pass(t.Context(), r.read)
+	if got, _, err := r.a.PushObserved(t.Context(), pushWS); err != nil || got.Pending != "waiting" {
+		t.Fatalf("what is owed is %+v (%v), want the wait", got, err)
+	}
+
+	r.subscribe(t, "https://push.example.com/send/github")
+	r.advance(2 * time.Minute)
+	r.svc.pass(t.Context(), r.read)
+	if n := len(r.taken()); n != 0 {
+		t.Errorf("the first device that counts was sent %d pushes owed before it subscribed", n)
 	}
 }

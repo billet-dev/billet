@@ -24,31 +24,6 @@ func (q *Queries) CountPushSubscriptions(ctx context.Context, ownerID int64) (in
 	return held, err
 }
 
-const countStandingPushSubscriptions = `-- name: CountStandingPushSubscriptions :one
-SELECT CAST(COUNT(*) AS BIGINT) AS standing
-  FROM push_subscriptions p
-  JOIN edge_sessions s ON s.session_id = p.session_id
- WHERE p.owner_id = $1
-   AND s.ended_at = ''
-                  AND s.expires_at > CAST($2 AS TEXT)
-                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
-`
-
-type CountStandingPushSubscriptionsParams struct {
-	OwnerID int64
-	Now     string
-}
-
-// How many of a person's subscriptions stand at @now: none before one is added
-// means what was observed of their workspaces predates every device they hold.
-func (q *Queries) CountStandingPushSubscriptions(ctx context.Context, arg CountStandingPushSubscriptionsParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countStandingPushSubscriptions, arg.OwnerID, arg.Now)
-	var standing int64
-	err := row.Scan(&standing)
-	return standing, err
-}
-
 const deleteOtherOwnersPushSubscription = `-- name: DeleteOtherOwnersPushSubscription :execrows
 DELETE FROM push_subscriptions
  WHERE endpoint_hash = $1 AND owner_id <> $2
@@ -112,7 +87,7 @@ DELETE FROM push_notified
                                      AND s.ended_at = ''
                   AND s.expires_at > CAST($1 AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''))))
 `
 
 // What the notifier observed of workspaces no longer running, or whose owner no
@@ -134,7 +109,7 @@ DELETE FROM push_subscriptions
                       AND s.ended_at = ''
                   AND s.expires_at > CAST($1 AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> '')))
 `
 
 // The subscriptions that no longer stand at @now.
@@ -206,7 +181,7 @@ SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at, s.kind, s.issue
    AND s.ended_at = ''
                   AND s.expires_at > CAST($2 AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''))
  ORDER BY p.subscription_id
 `
 
@@ -312,7 +287,7 @@ SELECT w.id, w.owner_id, w.name, w.current_compute
                   AND s.ended_at = ''
                   AND s.expires_at > CAST($2 AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> '')))
  ORDER BY w.id
  LIMIT CAST($3 AS BIGINT)
 `
@@ -361,6 +336,53 @@ func (q *Queries) ListPushWorkspaces(ctx context.Context, arg ListPushWorkspaces
 	return items, nil
 }
 
+const listStandingPushSessions = `-- name: ListStandingPushSessions :many
+SELECT s.kind, s.issuer
+  FROM push_subscriptions p
+  JOIN edge_sessions s ON s.session_id = p.session_id
+ WHERE p.owner_id = $1
+   AND s.ended_at = ''
+                  AND s.expires_at > CAST($2 AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''))
+`
+
+type ListStandingPushSessionsParams struct {
+	OwnerID int64
+	Now     string
+}
+
+type ListStandingPushSessionsRow struct {
+	Kind   string
+	Issuer string
+}
+
+// The sessions of a person's subscriptions that stand at @now, by kind and issuer,
+// which the caller holds to the edge's linking: none that counts before one is
+// added means what was observed of their workspaces predates every device they hold.
+func (q *Queries) ListStandingPushSessions(ctx context.Context, arg ListStandingPushSessionsParams) ([]ListStandingPushSessionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStandingPushSessions, arg.OwnerID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStandingPushSessionsRow
+	for rows.Next() {
+		var i ListStandingPushSessionsRow
+		if err := rows.Scan(&i.Kind, &i.Issuer); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pushSubscriptionStands = `-- name: PushSubscriptionStands :one
 SELECT s.kind, s.issuer
   FROM push_subscriptions p
@@ -370,7 +392,7 @@ SELECT s.kind, s.issuer
    AND s.ended_at = ''
                   AND s.expires_at > CAST($3 AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''))
 `
 
 type PushSubscriptionStandsParams struct {
@@ -452,7 +474,7 @@ type ReadPushVAPIDKeyRow struct {
 //
 // A SUBSCRIPTION STANDS WHILE ITS SESSION DOES AND IS STILL ITS OWNER'S: the session not
 // ended, not past its expiry, and its GitHub person (a GitHub sign-in's subject id, an
-// issuer's linked id) the subscription's owner, so a session relinked to another account
+// issuer's linked id with its login, as the edge reads a link) the subscription's owner, so a session relinked to another account
 // stops being sent the first account's names. Whether an issuer's link counts at all is
 // the edge's configuration, not the ledger's: a read a send decides from answers the
 // session's kind and issuer, and the caller holds them to it.
@@ -476,7 +498,7 @@ SELECT s.kind, s.issuer
    AND s.ended_at = ''
    AND s.expires_at > CAST($2 AS TEXT)
    AND ((s.kind = 'github' AND s.subject_id = $3)
-        OR (s.kind = 'oidc' AND s.linked_id = $4))
+        OR (s.kind = 'oidc' AND s.linked_id = $4 AND s.linked_login <> ''))
 `
 
 type ReadStandingPushSessionParams struct {

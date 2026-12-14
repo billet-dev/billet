@@ -105,8 +105,12 @@ type PushSubscription struct {
 // RecordPushSubscription keeps a device a person subscribed, or replaces the one the same device subscribed
 // before; a device past the person's MaxPushSubscriptions is refused, ErrTooManyPushSubscriptions. It answers
 // the row's id and whether s was written: a device that subscribed before under another id is answered that
-// id with nothing written, since s was sealed for its own id, and its caller seals again for the row's.
-func (a *Allocator) RecordPushSubscription(ctx context.Context, s PushSubscription) (string, bool, error) {
+// id with nothing written, since s was sealed for its own id, and its caller seals again for the row's. Its
+// session must stand for its owner (else ErrPushSessionEnded); the same device's row of another person goes;
+// and a person with no standing subscription that counts (counts, the edge's rule for a session's link)
+// starts from a fresh look at their workspaces.
+func (a *Allocator) RecordPushSubscription(ctx context.Context, s PushSubscription, counts func(PushSession) bool,
+) (string, bool, error) {
 	if s.ID == "" || s.OwnerID <= 0 || s.SessionID == "" || s.EndpointHash == "" || s.Service == "" ||
 		s.DataKeyID == "" || s.Sealed == "" {
 		return "", false, errors.New("alloc: a push subscription names its id, its owner, its session, its " +
@@ -146,10 +150,16 @@ func (a *Allocator) RecordPushSubscription(ctx context.Context, s PushSubscripti
 		}
 		replacing := err == nil
 
-		standing, err := read.CountStandingPushSubscriptions(ctx, ledgerdb.CountStandingPushSubscriptionsParams{
+		sessions, err := read.ListStandingPushSessions(ctx, ledgerdb.ListStandingPushSessionsParams{
 			OwnerID: s.OwnerID, Now: ts(now)})
 		if err != nil {
-			return fmt.Errorf("alloc: count a person's standing subscriptions: %w", err)
+			return fmt.Errorf("alloc: read a person's standing subscriptions: %w", err)
+		}
+		standing := 0
+		for _, ss := range sessions {
+			if counts(PushSession{Kind: ss.Kind, Issuer: ss.Issuer}) {
+				standing++
+			}
 		}
 
 		if replacing {
@@ -351,17 +361,6 @@ func (a *Allocator) ForgetPushSubscription(ctx context.Context, id, sealed strin
 		if _, err := state.WriteQueries(tx).ForgetPushSubscription(ctx, ledgerdb.ForgetPushSubscriptionParams{
 			SubscriptionID: id, Sealed: sealed}); err != nil {
 			return fmt.Errorf("alloc: forget a push subscription: %w", err)
-		}
-
-		return nil
-	})
-}
-
-// DropPushSubscriptionsOfSession removes the subscriptions one session made, at its sign-out or revocation.
-func (a *Allocator) DropPushSubscriptionsOfSession(ctx context.Context, sessionID string) error {
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := state.WriteQueries(tx).DeletePushSubscriptionsOfSession(ctx, sessionID); err != nil {
-			return fmt.Errorf("alloc: drop a session's push subscriptions: %w", err)
 		}
 
 		return nil

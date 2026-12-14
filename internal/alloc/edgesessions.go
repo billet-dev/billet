@@ -292,6 +292,12 @@ func (a *Allocator) endEdgeSession(ctx context.Context, id string, why EdgeSessi
 		}
 		ended = n
 
+		// ITS WEB PUSH DEVICES GO WITH IT (#519, ADR-063), in the end's own write: nothing is sent to a
+		// device of a session signed out, revoked or replaced, whatever a pass is doing.
+		if _, err := q.DeletePushSubscriptionsOfSession(ctx, id); err != nil {
+			return fmt.Errorf("alloc: drop session %s's web push devices: %w", id, err)
+		}
+
 		// WHETHER OR NOT THIS CALL ENDED IT (#1421): a session its holder ended first is revoked all
 		// the same, so signing out first never shelters what it made.
 		if !why.pausesSchedules() {

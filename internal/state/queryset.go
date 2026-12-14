@@ -260,8 +260,8 @@ type ReadOps interface {
 		arg ledgerdb.PushSubscriptionStandsParams) (ledgerdb.PushSubscriptionStandsRow, error)
 	ReadStandingPushSession(ctx context.Context,
 		arg ledgerdb.ReadStandingPushSessionParams) (ledgerdb.ReadStandingPushSessionRow, error)
-	CountStandingPushSubscriptions(ctx context.Context,
-		arg ledgerdb.CountStandingPushSubscriptionsParams) (int64, error)
+	ListStandingPushSessions(ctx context.Context,
+		arg ledgerdb.ListStandingPushSessionsParams) ([]ledgerdb.ListStandingPushSessionsRow, error)
 	ListPushWorkspaces(ctx context.Context,
 		arg ledgerdb.ListPushWorkspacesParams) ([]ledgerdb.ListPushWorkspacesRow, error)
 	ReadPushNotified(ctx context.Context, workspaceID string) (ledgerdb.PushNotified, error)

@@ -568,6 +568,8 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, p webauth.
 		return
 	}
 
+	s.endReplaced(r, id)
+
 	http.SetCookie(w, s.cookies.Session(secret, now, expires))
 	http.SetCookie(w, s.cookies.CSRF(csrf, now, expires))
 	s.opts.Log.Info("signed in", "kind", p.Kind, "subject", p.Subject, "session", id)
@@ -762,4 +764,45 @@ func (s *Server) orgAdminOf(ctx context.Context, token github.UserToken, githubI
 	}
 
 	return out, nil
+}
+
+// endReplaced signs out the session whose cookie a sign-in replaces in this browser (#519): nothing it
+// authorised outlives the sign-in that took its place, a web push device of it included, so a browser that
+// switched accounts is never sent the first person's names. A session the cookie names that is the new one,
+// or no longer stands, is left; a failure to end it is logged and keeps no one from signing in.
+func (s *Server) endReplaced(r *http.Request, id string) {
+	token, ok := s.cookies.SessionToken(r)
+	if !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	row, err := s.opts.Store.Read(ctx, token.Hash())
+	switch {
+	case errors.Is(err, ErrNoSession):
+		return
+	case err != nil:
+		s.opts.Log.Warn("the session a sign-in replaced could not be read; it stands until it ends or expires",
+			"error", err)
+
+		return
+	case row.ID == id || !row.standsAt(s.opts.Now()):
+		return
+	}
+
+	endedNow, err := s.opts.Store.End(ctx, row.ID, EndSignedOut, row.Subject)
+	if err != nil {
+		s.opts.Log.Warn("the session a sign-in replaced could not be ended; it stands until it ends or expires",
+			"session", row.ID, "error", err)
+
+		return
+	}
+	if endedNow {
+		s.ended(row.ID)
+	} else {
+		s.drop(row.ID)
+	}
+	s.opts.Log.Info("signed out the session a sign-in replaced", "session", row.ID)
 }

@@ -1785,6 +1785,8 @@ export interface components {
         /** @description PushSubscribeRequest is a device's subscription, as the Push API's PushSubscription says it: its endpoint and its keys, each base64url. */
         "api.PushSubscribeRequest": {
             endpoint: string;
+            /** @description ExpirationTime is what a browser's subscription says of its own end, taken so its serialised subscription is posted as it is, and not read: a push service's 404 or 410 says when it ended. */
+            expirationTime?: number | null;
             keys: components["schemas"]["api.PushSubscribeKeys"];
         };
         /** @description RepositoryCache is what one cache found for one repository's jobs: warm or cold. */

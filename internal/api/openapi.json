@@ -2524,6 +2524,18 @@
           "endpoint": {
             "type": "string"
           },
+          "expirationTime": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ExpirationTime is what a browser's subscription says of its own end, taken so its serialised subscription is posted as it is, and not read: a push service's 404 or 410 says when it ended."
+          },
           "keys": {
             "$ref": "#/components/schemas/api.PushSubscribeKeys"
           }

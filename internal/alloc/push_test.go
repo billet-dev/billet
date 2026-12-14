@@ -56,6 +56,15 @@ func pushSub(id string, owner int64, session, endpoint string) PushSubscription 
 		Service: "google", DataKeyID: "dk", Sealed: "sealed-" + id}
 }
 
+// everyPushSession counts every standing session, as an edge that reads every issuer's links would.
+func everyPushSession(PushSession) bool { return true }
+
+func recordPushSub(t *testing.T, a *Allocator, s PushSubscription) (string, bool, error) {
+	t.Helper()
+
+	return a.RecordPushSubscription(t.Context(), s, everyPushSession)
+}
+
 // seedPushSubs writes subscriptions as rows, past the writer's rules: those of sessions that stood once and
 // no longer do.
 func seedPushSubs(t *testing.T, a *Allocator, subs ...PushSubscription) {
@@ -80,7 +89,7 @@ func seedPushSubs(t *testing.T, a *Allocator, subs ...PushSubscription) {
 func TestAPersonsDevicesAreOneRowEachAndBounded(t *testing.T) {
 	a, _ := pushLedger(t)
 
-	id, written, err := a.RecordPushSubscription(t.Context(), pushSub("s0", 7, "live", "e0"))
+	id, written, err := recordPushSub(t, a, pushSub("s0", 7, "live", "e0"))
 	if err != nil || id != "s0" || !written {
 		t.Fatalf("RecordPushSubscription = %q, %t, %v", id, written, err)
 	}
@@ -88,25 +97,25 @@ func TestAPersonsDevicesAreOneRowEachAndBounded(t *testing.T) {
 	// would not open as the row's.
 	other := pushSub("s0-other", 7, "live", "e0")
 	other.Sealed = "sealed for another id"
-	if id, written, err := a.RecordPushSubscription(t.Context(), other); err != nil || id != "s0" || written {
+	if id, written, err := recordPushSub(t, a, other); err != nil || id != "s0" || written {
 		t.Errorf("the same device under another id = %q, %t, %v; want its row s0 and nothing written", id, written, err)
 	}
 	again := pushSub("s0", 7, "live", "e0")
 	again.Sealed = "resealed"
-	if id, written, err := a.RecordPushSubscription(t.Context(), again); err != nil || id != "s0" || !written {
+	if id, written, err := recordPushSub(t, a, again); err != nil || id != "s0" || !written {
 		t.Errorf("the same device sealed for its row = %q, %t, %v", id, written, err)
 	}
 	for i := 1; i < MaxPushSubscriptions; i++ {
-		if _, _, err := a.RecordPushSubscription(t.Context(), pushSub(fmt.Sprintf("s%d", i), 7, "live",
+		if _, _, err := recordPushSub(t, a, pushSub(fmt.Sprintf("s%d", i), 7, "live",
 			fmt.Sprintf("e%d", i))); err != nil {
 			t.Fatalf("device %d: %v", i, err)
 		}
 	}
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("s10", 7, "live", "e10")); !errors.Is(err,
+	if _, _, err := recordPushSub(t, a, pushSub("s10", 7, "live", "e10")); !errors.Is(err,
 		ErrTooManyPushSubscriptions) {
 		t.Errorf("an eleventh device: %v", err)
 	}
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("other", 8, "live8", "f0")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("other", 8, "live8", "f0")); err != nil {
 		t.Errorf("another person's first device: %v", err)
 	}
 
@@ -130,7 +139,7 @@ func TestAPersonsDevicesAreOneRowEachAndBounded(t *testing.T) {
 func TestOnlyAStandingSessionsDevicesAreSentToAndTheRestSwept(t *testing.T) {
 	a, now := pushLedger(t)
 
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("live", 7, "live", "a")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("live", 7, "live", "a")); err != nil {
 		t.Fatal(err)
 	}
 	seedPushSubs(t, a, pushSub("ended", 7, "ended", "b"), pushSub("expired", 7, "expired", "c"),
@@ -198,9 +207,9 @@ func TestARelinkedSessionsDevicesNoLongerStand(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, created_at,
-		expires_at, linked_id) VALUES ('oidc', 'token-oidc', 'c', 'oidc', 'corp', 'someone', $1, $2, 7)`,
-		ts(now.Add(-time.Hour)), ts(now.Add(time.Hour)))
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("via-oidc", 7, "oidc", "o")); err != nil {
+		expires_at, linked_id, linked_login) VALUES ('oidc', 'token-oidc', 'c', 'oidc', 'corp', 'someone', $1, $2, 7,
+		'octocat')`, ts(now.Add(-time.Hour)), ts(now.Add(time.Hour)))
+	if _, _, err := recordPushSub(t, a, pushSub("via-oidc", 7, "oidc", "o")); err != nil {
 		t.Fatal(err)
 	}
 	// WHAT A SEND IS DECIDED FROM IS THE SESSION'S KIND AND ISSUER, which the caller holds to the edge's linking.
@@ -217,7 +226,13 @@ func TestARelinkedSessionsDevicesNoLongerStand(t *testing.T) {
 		t.Errorf("a subscription stood under a seal it does not hold (%v)", err)
 	}
 
-	exec(`UPDATE edge_sessions SET linked_id = 8 WHERE session_id = 'oidc'`)
+	// A LINK WITH NO LOGIN IS NO LINK, as the edge reads one.
+	exec(`UPDATE edge_sessions SET linked_login = '' WHERE session_id = 'oidc'`)
+	if _, stands, err := a.PushSubscriptionStands(t.Context(), "via-oidc", "sealed-via-oidc", now); err != nil ||
+		stands {
+		t.Errorf("a link with no login stands for the device (%v)", err)
+	}
+	exec(`UPDATE edge_sessions SET linked_login = 'octocat', linked_id = 8 WHERE session_id = 'oidc'`)
 	if _, stands, err := a.PushSubscriptionStands(t.Context(), "via-oidc", "sealed-via-oidc", now); err != nil ||
 		stands {
 		t.Errorf("a session relinked to another account still stands for the first's device (%v)", err)
@@ -234,7 +249,7 @@ func TestADeviceIsSubscribedOnlyFromAStandingSessionOfItsOwner(t *testing.T) {
 
 	for _, s := range []PushSubscription{pushSub("e", 7, "ended", "e"), pushSub("x", 7, "expired", "x"),
 		pushSub("o", 8, "live", "o"), pushSub("n", 7, "nobody", "n")} {
-		if _, _, err := a.RecordPushSubscription(t.Context(), s); !errors.Is(err, ErrPushSessionEnded) {
+		if _, _, err := recordPushSub(t, a, s); !errors.Is(err, ErrPushSessionEnded) {
 			t.Errorf("%s from session %s: %v", s.ID, s.SessionID, err)
 		}
 	}
@@ -248,13 +263,13 @@ func TestADeviceIsSubscribedOnlyFromAStandingSessionOfItsOwner(t *testing.T) {
 func TestOneDeviceIsOnePersonsAtATime(t *testing.T) {
 	a, _ := pushLedger(t)
 
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("first", 7, "live", "shared")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("first", 7, "live", "shared")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("kept", 7, "live", "own")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("kept", 7, "live", "own")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("second", 8, "live8", "shared")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("second", 8, "live8", "shared")); err != nil {
 		t.Fatal(err)
 	}
 	if devices, err := a.PushDevices(t.Context(), 7); err != nil || len(devices) != 1 || devices[0].ID != "kept" {
@@ -281,7 +296,7 @@ func TestAFirstDeviceStartsFromAFreshLook(t *testing.T) {
 	// A DEVICE WHOSE SESSION ENDED IS NO STANDING DEVICE.
 	seedPushSubs(t, a, pushSub("old", 7, "ended", "old"))
 	observe("r1")
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("first", 7, "live", "a")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("first", 7, "live", "a")); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := a.PushObserved(t.Context(), "w-running")
@@ -289,8 +304,19 @@ func TestAFirstDeviceStartsFromAFreshLook(t *testing.T) {
 		t.Errorf("after the first standing device, what was observed is %+v (%t, %v)", got, found, err)
 	}
 
+	// A STANDING DEVICE WHOSE SESSION'S LINK THE EDGE DOES NOT READ DOES NOT COUNT: the next device is the
+	// first that does, and starts from a fresh look.
+	observe("r-uncounted")
+	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("counted", 7, "live", "c"),
+		func(s PushSession) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := a.PushObserved(t.Context(), "w-running"); err != nil || got.Run != "" || got.Pending != "" {
+		t.Errorf("devices that do not count kept what was owed: %+v (%v)", got, err)
+	}
+
 	observe("r2")
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("second", 7, "live", "b")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("second", 7, "live", "b")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, err := a.PushObserved(t.Context(), "w-running"); err != nil || got.Run != "r2" ||
@@ -303,12 +329,12 @@ func TestAFirstDeviceStartsFromAFreshLook(t *testing.T) {
 func TestAGoneForgetsOnlyTheRevisionSentTo(t *testing.T) {
 	a, _ := pushLedger(t)
 
-	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("d", 7, "live", "e")); err != nil {
+	if _, _, err := recordPushSub(t, a, pushSub("d", 7, "live", "e")); err != nil {
 		t.Fatal(err)
 	}
 	replaced := pushSub("d", 7, "live", "e")
 	replaced.Sealed = "replaced"
-	if _, _, err := a.RecordPushSubscription(t.Context(), replaced); err != nil {
+	if _, _, err := recordPushSub(t, a, replaced); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.ForgetPushSubscription(t.Context(), "d", "sealed-d"); err != nil {
@@ -332,11 +358,25 @@ func TestADeviceIsRemovedOnlyByItsOwnerItsServiceOrItsSession(t *testing.T) {
 
 	for _, s := range []PushSubscription{pushSub("mine", 7, "live", "a"), pushSub("theirs", 8, "live8", "b"),
 		pushSub("gone", 7, "live", "c")} {
-		if _, _, err := a.RecordPushSubscription(t.Context(), s); err != nil {
+		if _, _, err := recordPushSub(t, a, s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	seedPushSubs(t, a, pushSub("other-session", 7, "ended", "d"))
+	// A SESSION OF ITS OWN, BY THE EDGE'S GRAMMAR FOR ONE, whose end drops its device in the end's write.
+	const signedOut = "0123456789abcdef0123456789abcdef"
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind,
+			issuer, subject, subject_id, created_at, expires_at) VALUES ($1, 'token-so', 'c', 'github', 'github',
+			'octocat', '7', $2, $3)`, signedOut, ts(time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)),
+			ts(time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)))
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := recordPushSub(t, a, pushSub("other-session", 7, signedOut, "d")); err != nil {
+		t.Fatal(err)
+	}
 
 	if removed, err := a.DeletePushSubscription(t.Context(), 7, "theirs"); err != nil || removed {
 		t.Errorf("removing another's device = %t, %v", removed, err)
@@ -347,8 +387,8 @@ func TestADeviceIsRemovedOnlyByItsOwnerItsServiceOrItsSession(t *testing.T) {
 	if err := a.ForgetPushSubscription(t.Context(), "gone", "sealed-gone"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DropPushSubscriptionsOfSession(t.Context(), "ended"); err != nil {
-		t.Fatal(err)
+	if ended, err := a.EndEdgeSession(t.Context(), signedOut, EdgeSignedOut, "octocat"); err != nil || !ended {
+		t.Fatalf("EndEdgeSession = %t, %v", ended, err)
 	}
 	devices, err := a.PushDevices(t.Context(), 7)
 	if err != nil || len(devices) != 0 {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -62,8 +63,10 @@ func validContact(subject string) bool {
 	}
 	if addr, ok := strings.CutPrefix(subject, "mailto:"); ok {
 		local, domain, found := strings.Cut(addr, "@")
+		labels := strings.Split(domain, ".")
 
-		return found && local != "" && strings.Contains(domain, ".") && !strings.ContainsAny(domain, "@/?#")
+		return found && local != "" && len(labels) >= 2 && !slices.Contains(labels, "") &&
+			!strings.ContainsAny(domain, "@/?#")
 	}
 	// SPELLED AS IT IS SENT: url.Parse lowers a scheme the signer then reads as written.
 	if !strings.HasPrefix(subject, "https://") {

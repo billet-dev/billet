@@ -3,7 +3,7 @@
 --
 -- A SUBSCRIPTION STANDS WHILE ITS SESSION DOES AND IS STILL ITS OWNER'S: the session not
 -- ended, not past its expiry, and its GitHub person (a GitHub sign-in's subject id, an
--- issuer's linked id) the subscription's owner, so a session relinked to another account
+-- issuer's linked id with its login, as the edge reads a link) the subscription's owner, so a session relinked to another account
 -- stops being sent the first account's names. Whether an issuer's link counts at all is
 -- the edge's configuration, not the ledger's: a read a send decides from answers the
 -- session's kind and issuer, and the caller holds them to it.
@@ -43,19 +43,20 @@ SELECT s.kind, s.issuer
    AND s.ended_at = ''
    AND s.expires_at > CAST(@now AS TEXT)
    AND ((s.kind = 'github' AND s.subject_id = @subject_id)
-        OR (s.kind = 'oidc' AND s.linked_id = @linked_id));
+        OR (s.kind = 'oidc' AND s.linked_id = @linked_id AND s.linked_login <> ''));
 
--- name: CountStandingPushSubscriptions :one
--- How many of a person's subscriptions stand at @now: none before one is added
--- means what was observed of their workspaces predates every device they hold.
-SELECT CAST(COUNT(*) AS BIGINT) AS standing
+-- name: ListStandingPushSessions :many
+-- The sessions of a person's subscriptions that stand at @now, by kind and issuer,
+-- which the caller holds to the edge's linking: none that counts before one is
+-- added means what was observed of their workspaces predates every device they hold.
+SELECT s.kind, s.issuer
   FROM push_subscriptions p
   JOIN edge_sessions s ON s.session_id = p.session_id
  WHERE p.owner_id = @owner_id
    AND s.ended_at = ''
                   AND s.expires_at > CAST(@now AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id));
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''));
 
 -- name: ResetPushNotifiedOfOwner :execrows
 -- What was observed of a person's workspaces, made a baseline for the next read:
@@ -101,7 +102,7 @@ SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at, s.kind, s.issue
    AND s.ended_at = ''
                   AND s.expires_at > CAST(@now AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''))
  ORDER BY p.subscription_id;
 
 -- name: PushSubscriptionStands :one
@@ -115,7 +116,7 @@ SELECT s.kind, s.issuer
    AND s.ended_at = ''
                   AND s.expires_at > CAST(@now AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id));
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''));
 
 -- name: DeletePushSubscription :execrows
 -- A person's removal of one of their devices.
@@ -142,7 +143,7 @@ DELETE FROM push_subscriptions
                       AND s.ended_at = ''
                   AND s.expires_at > CAST(@now AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)));
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> '')));
 
 -- name: ListPushWorkspaces :many
 -- The running workspaces whose owner holds a subscription that stands: what the
@@ -160,7 +161,7 @@ SELECT w.id, w.owner_id, w.name, w.current_compute
                   AND s.ended_at = ''
                   AND s.expires_at > CAST(@now AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> '')))
  ORDER BY w.id
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -196,4 +197,4 @@ DELETE FROM push_notified
                                      AND s.ended_at = ''
                   AND s.expires_at > CAST(@now AS TEXT)
                   AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
-                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))));
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id AND s.linked_login <> ''))));

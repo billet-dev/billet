@@ -332,7 +332,7 @@ func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID, e
 		}
 		kept, written, err := p.a.RecordPushSubscription(ctx, alloc.PushSubscription{ID: id, OwnerID: ownerID,
 			SessionID: sessionID, EndpointHash: endpointHash, Service: serviceOf(normal), DataKeyID: dk.ID,
-			Sealed: sealed})
+			Sealed: sealed}, p.counts)
 		if errors.Is(err, alloc.ErrTooManyPushSubscriptions) {
 			return "", fmt.Errorf("%w: %w", api.ErrTooManyPushDevices, err)
 		}
@@ -538,6 +538,9 @@ func (p *pushService) observe(ctx context.Context, ws alloc.PushWorkspace,
 
 			return
 		}
+		// THE MINUTE COUNTS FROM THE PUSH, not from the read: a preparation that waited on a key service
+		// does not shorten the next one's wait.
+		next.PushedAt = p.now()
 	}
 
 	kept, err := p.a.RecordPushObservation(ctx, next)
@@ -656,13 +659,13 @@ func (p *pushService) counts(s alloc.PushSession) bool {
 // sendOne sends payload to one recipient, asking first whether its subscription still stands as it was read:
 // a device signed out, removed or replaced since the pass read it is not sent to.
 func (p *pushService) sendOne(ctx context.Context, key webpush.Key, r pushRecipient, payload []byte) {
-	now := p.now()
-	session, stands, err := p.a.PushSubscriptionStands(ctx, r.id, r.sealed, now)
+	session, stands, err := p.a.PushSubscriptionStands(ctx, r.id, r.sealed, p.now())
 	if err != nil || !stands || !p.counts(session) {
 		return
 	}
 
-	// NEVER HELD PAST ITS SESSION'S EXPIRY, counted as it is sent, and never long.
+	// NEVER HELD PAST ITS SESSION'S EXPIRY, counted once the ledger answered, as it is sent, and never long.
+	now := p.now()
 	ttl := min(pushTTL, r.expires.Sub(now))
 	if ttl < time.Second {
 		return

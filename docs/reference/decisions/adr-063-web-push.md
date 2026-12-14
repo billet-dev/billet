@@ -30,7 +30,7 @@ On iOS it reaches only a web app added to the home screen (iOS 16.4 and later), 
 
 **Who decides is a notifier on the controller, reading the guest's word, which decides nothing else.**
 
-- Every 30 seconds a loop on the controller alone reads the agent of each running workspace whose owner holds a subscription whose session stands, at most 1,000 a pass and 16 at once, each pass resuming where the last stopped. It starts only once the edge is serving, so nothing is sent by an edge a person cannot reach to sign out.
+- Every 30 seconds a loop on the controller alone reads the agent of each running workspace whose owner holds a subscription whose session stands, at most 1,000 a pass and 16 at once, each pass resuming where the last stopped. It starts only once the edge is serving and stops when the edge stops, so nothing is sent by an edge a person cannot reach to sign out.
 - It reads through the same bounded, shared reader the workspace's page uses (`internal/app`'s agent reader, two-second answers, 64 reads at once).
 
 The rule (`decidePush`) was sharpened at approval:
@@ -39,7 +39,7 @@ The rule (`decidePush`) was sharpened at approval:
 - **The first read of a workspace on a compute, or by a controller process's own run of the notifier, is a baseline that pushes nothing, and keeps the last push's time.** So turning push on, subscribing a person's first device, starting a controller or resuming a workspace never pushes for an agent already finished.
 - **The state observed is the agent's state and the time its hook recorded it.** So waiting, then working, then waiting is two waits, and so is a second wait recorded at another time.
 - **A change into `finished` or `waiting` is owed.** Any other change clears what was owed, so the latest state wins.
-- **At most one push a minute a workspace** (added at approval, so a flapping agent cannot buzz a phone repeatedly). One owed sooner waits for the minute, and is sent then only if it is still the latest state.
+- **At most one push a minute a workspace** (added at approval, so a flapping agent cannot buzz a phone repeatedly). One owed sooner waits for the minute, and is sent then only if it is still the latest state. The minute counts from when the push was ready to send, not from the read before it.
 
 A guest that lies can at worst notify its own owner falsely about its own workspace. That is the same trust the page's label already states, and nothing else reads it.
 
@@ -54,8 +54,9 @@ A guest that lies can at worst notify its own owner falsely about its own worksp
 
 - A device's endpoint and keys (`p256dh`, `auth`) are sealed together under the person's own data key in a new sealing domain, `push`, owned by GitHub's id for them ([ADR-043](adr-043-workspace-secrets.md)'s sealing, #1024). The seal is bound to the person and the row.
 - One device is one row: its endpoint's hash is unique per person, so a device subscribing again replaces its keys rather than taking another place. A person holds at most 10.
-- **One device is one person's at a time.** A device subscribed from another person's session drops the first person's row, so a browser that switched accounts and subscribed again no longer hears the first person's names. Signing in does not end the session it replaces; the app registers a browser's subscription for whoever is signed in.
-- **Sign-out (settled at approval).** A subscription records the session that made it, and is made only while that session stands for its owner, read in the write that keeps it. It is sent to only while that session stands: not ended, not past its expiry, and still its owner's GitHub person. That is a GitHub sign-in's own id, or an issuer's link the edge still reads: the issuer configured, with `link_github`, as the edge reads a link.
+- **One device is one person's at a time.** A sign-in signs out the session whose cookie it replaces, and with it that session's devices, so a browser that switched accounts no longer hears the first person's names. A registration the replaced session had under way is refused in its write. A device subscribed from another person's session also drops the first person's row.
+- **Sign-out (settled at approval).** A subscription records the session that made it, and is made only while that session stands for its owner, read in the write that keeps it. A session's end (a sign-out, a revocation, a sign-in that replaced it) drops its devices in the same write. A subscription is sent to only while its session stands: not ended, not past its expiry, and still its owner's GitHub person. That is a GitHub sign-in's own id, or an issuer's link the edge still reads: a link with its login, of an issuer configured with `link_github`.
+- **The ledger's word, not the edge's memory.** A session the edge cannot restore after a restart, or one an operator's change to an issuer's assertion keeps from being used, stands for push until it ends or expires: it is the same person's own device.
 - Whether a device still stands is asked again just before each send, so one signed out during a pass is not sent to.
 - Each pass removes the rest, and so does the edge's hourly retention whether or not push is still on. A sign-out, a revocation or an expiry ends that device's pushes, and its names stop reaching that device, with no other device's touched.
 - A push service's 404 or 410 removes the subscription as it was sent, never one its device replaced since. A 403 does not, since a refused message or key is not a device that left.
@@ -101,7 +102,7 @@ This is the app's half, a change of its own.
 
 - `GET /api/v1/push/key`;
 - `GET /api/v1/push/subscriptions`, the person's devices by their service's closed word, never their endpoints;
-- `POST /api/v1/push/subscriptions`, subscribe this device;
+- `POST /api/v1/push/subscriptions`, subscribe this device, taking the browser's serialised subscription as it is (its `expirationTime` taken and not read);
 - `DELETE /api/v1/push/subscriptions/{id}`.
 
 **Off unless asked.** `server.edge.push.enabled` is false by default. With it off, the routes answer 501 and the notifier does not run.

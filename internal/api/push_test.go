@@ -181,7 +181,7 @@ func TestARefusedSubscriptionIsSaidAsWhatItIs(t *testing.T) {
 		"keys that are not base64url": {nil, `{"endpoint":"https://x","keys":{"p256dh":"*","auth":"c2VjcmV0"}}`,
 			http.StatusBadRequest},
 		"no endpoint": {nil, `{"endpoint":"","keys":{"p256dh":"cG9pbnQ","auth":"c2VjcmV0"}}`, http.StatusBadRequest},
-		"a member it does not know": {nil, `{"endpoint":"https://x","expirationTime":null,"keys":{"p256dh":"cG9pbnQ","auth":"c2VjcmV0"}}`,
+		"a member it does not know": {nil, `{"endpoint":"https://x","extra":null,"keys":{"p256dh":"cG9pbnQ","auth":"c2VjcmV0"}}`,
 			http.StatusBadRequest},
 	} {
 		f := &fakePush{devices: map[int64][]api.PushDevice{}, refuse: c.refuse}
@@ -192,6 +192,25 @@ func TestARefusedSubscriptionIsSaidAsWhatItIs(t *testing.T) {
 		}
 		if c.refuse == nil && len(f.subscribe) != 0 {
 			t.Errorf("%s: the backend was asked", name)
+		}
+	}
+}
+
+// A BROWSER'S SUBSCRIPTION IS TAKEN AS IT SERIALISES ITSELF: its expirationTime, null or a time, is taken and
+// not read, and the endpoint and keys are what the backend is asked with.
+func TestABrowsersSerialisedSubscriptionIsTaken(t *testing.T) {
+	t.Parallel()
+
+	for _, expiry := range []string{"null", "1765000000000"} {
+		f := &fakePush{devices: map[int64][]api.PushDevice{}}
+		a := pushAPI(t, f)
+		body := `{"endpoint":"https://x","expirationTime":` + expiry + `,"keys":{"p256dh":"cG9pbnQ","auth":"c2VjcmV0"}}`
+		if code, answer := send(t, a, person(t, ""), http.MethodPost, "/api/v1/push/subscriptions",
+			"/api/v1/push/subscriptions", body); code != http.StatusCreated {
+			t.Errorf("expirationTime %s: answered %d %s", expiry, code, answer)
+		}
+		if len(f.subscribe) != 1 || f.subscribe[0] != "https://x point secret" {
+			t.Errorf("expirationTime %s: the backend was asked %+v", expiry, f.subscribe)
 		}
 	}
 }

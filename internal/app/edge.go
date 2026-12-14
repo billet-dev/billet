@@ -286,7 +286,12 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		MaxHeaderBytes: edgeMaxHeaderBytes, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		BaseContext: func(net.Listener) context.Context { return life }}
 
+	// serving closes when the edge stops serving, for whatever reason: web push's notifier stops with it.
+	serving := make(chan struct{})
+
 	background("edge", func(loop context.Context) {
+		defer close(serving)
+
 		stopped := make(chan struct{})
 		go func() {
 			defer close(stopped)
@@ -340,7 +345,19 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	}
 
 	if push := workspaces.push; push != nil && pushRead != nil {
-		background("web push", func(loop context.Context) { push.Run(loop, pushRead) })
+		background("web push", func(loop context.Context) {
+			ctx, stop := context.WithCancel(loop)
+			defer stop()
+
+			go func() {
+				select {
+				case <-serving:
+					stop()
+				case <-ctx.Done():
+				}
+			}()
+			push.Run(ctx, pushRead)
+		})
 	}
 
 	log.Info("serving the edge", "listen", ln.Addr().String(), "origin", e.Origin(), "tls", tlsConfig != nil)
