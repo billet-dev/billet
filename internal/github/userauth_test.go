@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net/http"
@@ -92,9 +93,9 @@ func newSignInGitHub(t *testing.T) *signInGitHub {
 	})
 	mux.HandleFunc("GET /user/installations/78/repositories", func(w http.ResponseWriter, r *http.Request) {
 		g.asked.Add(1)
-		var names []map[string]string
+		var names []map[string]any
 		for _, n := range g.secondRepos {
-			names = append(names, map[string]string{"full_name": n})
+			names = append(names, listedRepository(n))
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(names), "repositories": names}); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -112,9 +113,9 @@ func newSignInGitHub(t *testing.T) *signInGitHub {
 
 			return
 		}
-		var names []map[string]string
+		var names []map[string]any
 		for i := (page - 1) * signInPage; i < min(page*signInPage, g.repos); i++ {
-			names = append(names, map[string]string{"full_name": fmt.Sprintf("acme/repo-%d", i)})
+			names = append(names, listedRepository(fmt.Sprintf("acme/repo-%d", i)))
 		}
 		if g.listJSON != "" {
 			if _, err := io.WriteString(w, g.listJSON); err != nil {
@@ -127,7 +128,7 @@ func newSignInGitHub(t *testing.T) *signInGitHub {
 		if g.names != nil {
 			names, total = nil, len(g.names)
 			for _, n := range g.names {
-				names = append(names, map[string]string{"full_name": n})
+				names = append(names, listedRepository(n))
 			}
 		}
 		if g.claimTotal > 0 {
@@ -245,7 +246,8 @@ func TestVisibleRepositoriesAreReadWhole(t *testing.T) {
 	g := newSignInGitHub(t)
 	g.repos = 250
 	repos, err := g.auth().VisibleRepositories(t.Context(), UserToken{Access: "ghu_person"})
-	if err != nil || len(repos) != 250 || repos[0] != "acme/repo-0" || repos[249] != "acme/repo-249" {
+	if err != nil || len(repos) != 250 || repos[0].FullName != "acme/repo-0" || repos[249].FullName != "acme/repo-249" ||
+		repos[0].ID != listedID("acme/repo-0") || repos[0].OwnerID != listedID("acme") {
 		t.Fatalf("repositories %d, %v", len(repos), err)
 	}
 
@@ -510,6 +512,34 @@ func TestATokenAnswerSerialisedRendersNoSecret(t *testing.T) {
 	}
 }
 
+// A REPOSITORY LISTED WITHOUT GITHUB'S IDS IS A LIST THAT IS NOT ONE (#519): the ids are what a job's
+// history is admitted by, so a listing missing one, or giving zero or a negative, is could-not-tell,
+// never a scope of the names alone; and a whole listing gives each repository its own.
+func TestARepositoryListedWithoutItsIDsIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	for name, body := range map[string]string{
+		"no id":             `{"total_count":1,"repositories":[{"full_name":"acme/a","owner":{"id":7}}]}`,
+		"a zero id":         `{"total_count":1,"repositories":[{"full_name":"acme/a","id":0,"owner":{"id":7}}]}`,
+		"no owner":          `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5}]}`,
+		"an owner of no id": `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5,"owner":{}}]}`,
+		"a negative owner":  `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5,"owner":{"id":-7}}]}`,
+	} {
+		g := newSignInGitHub(t)
+		g.listJSON = body
+		if got, err := g.auth().VisibleRepositories(t.Context(), UserToken{Access: "ghu_person"}); err == nil {
+			t.Errorf("%s: %v; want could-not-tell", name, got)
+		}
+	}
+
+	g := newSignInGitHub(t)
+	g.listJSON = `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5,"owner":{"id":7}}]}`
+	got, err := g.auth().VisibleRepositories(t.Context(), UserToken{Access: "ghu_person"})
+	if err != nil || len(got) != 1 || got[0] != (VisibleRepository{FullName: "acme/a", ID: 5, OwnerID: 7}) {
+		t.Errorf("a whole listing = %+v, %v; want acme/a by GitHub's ids", got, err)
+	}
+}
+
 // AN ANSWER THAT NAMES A MEMBER TWICE AT ANY DEPTH, OR BY A NAME GO'S DECODER
 // FOLDS, IS COULD-NOT-TELL, the person's own record included.
 func TestAnAnswerNamingAMemberTwiceAnywhereIsCouldNotTell(t *testing.T) {
@@ -570,4 +600,21 @@ func TestAUserCredentialRendersNothingUnderAnyVerb(t *testing.T) {
 			t.Errorf("%s rendered %q", verb, got)
 		}
 	}
+}
+
+// listedID is the id a test's fake GitHub gives a name: fixed for the name, positive, and another for any
+// other name.
+func listedID(name string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(name)))
+
+	return int64(h.Sum64()>>2) + 1
+}
+
+// listedRepository is a repository as GitHub lists one: its owner/name and GitHub's ids for it and its
+// owner (measured 2026-12-12).
+func listedRepository(fullName string) map[string]any {
+	owner, _, _ := strings.Cut(fullName, "/")
+
+	return map[string]any{"full_name": fullName, "id": listedID(fullName), "owner": map[string]any{"id": listedID(owner)}}
 }

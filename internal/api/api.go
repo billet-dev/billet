@@ -38,14 +38,17 @@ var Schema []byte
 type Jobs interface {
 	// List is one page of ListJobs.
 	List(ctx context.Context, f alloc.JobFilter, after alloc.JobCursor, limit int) ([]alloc.JobSummary, error)
-	// RunJobs is at most limit of the jobs that started in one run of one repository,
-	// compared without case, oldest first (alloc.ListRunJobs).
-	RunJobs(ctx context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error)
+	// RunJobs is at most limit of the jobs that started in one run, which GitHub numbers once
+	// across every repository, oldest first (alloc.ListRunJobs).
+	RunJobs(ctx context.Context, run int64, limit int) ([]alloc.JobSummary, error)
 	// Record is one job's record (jobrecord.Read), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Record(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Record, error)
+	Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record, error)
+	// Admission is what one job's history is admitted by now (#519), alloc.ErrLeaseNotFound for a
+	// lease never assigned a job.
+	Admission(ctx context.Context, lease string) (alloc.JobRepository, error)
 	// Facts is every job that started in [from, until), every repository's, newest start
 	// first, and whether the window held more than one read takes (alloc.JobFacts). It reads
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
@@ -62,13 +65,13 @@ type Jobs interface {
 	// repository and of repos alone, each read to the same bound (alloc.ScopedJobFacts), so a
 	// person's figures and whether they are partial are their own jobs' when a shared read
 	// was cut.
-	ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobFact, bool, error)
-	ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobStateCount, bool, error)
+	ScopedFacts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobFact, bool, error)
+	ScopedCounts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobStateCount, bool, error)
 	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error)
+	Series(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,

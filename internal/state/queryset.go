@@ -198,6 +198,8 @@ type ReadOps interface {
 	ListJobFacts(ctx context.Context, arg ledgerdb.ListJobFactsParams) ([]ledgerdb.ListJobFactsRow, error)
 	ListJobFactsOfOwner(ctx context.Context, arg ledgerdb.ListJobFactsOfOwnerParams) ([]ledgerdb.ListJobFactsOfOwnerRow, error)
 	ListJobFactsOfRepository(ctx context.Context, arg ledgerdb.ListJobFactsOfRepositoryParams) ([]ledgerdb.ListJobFactsOfRepositoryRow, error)
+	ListJobFactsOfOwnerID(ctx context.Context, arg ledgerdb.ListJobFactsOfOwnerIDParams) ([]ledgerdb.ListJobFactsOfOwnerIDRow, error)
+	ListJobFactsOfRepositoryID(ctx context.Context, arg ledgerdb.ListJobFactsOfRepositoryIDParams) ([]ledgerdb.ListJobFactsOfRepositoryIDRow, error)
 	EarliestJobStart(ctx context.Context) (string, error)
 	ListJobDetailPage(ctx context.Context,
 		arg ledgerdb.ListJobDetailPageParams) ([]ledgerdb.ListJobDetailPageRow, error)
@@ -220,6 +222,8 @@ type ReadOps interface {
 	CountJobStates(ctx context.Context, arg ledgerdb.CountJobStatesParams) ([]ledgerdb.CountJobStatesRow, error)
 	ListCountedJobsOfOwner(ctx context.Context, arg ledgerdb.ListCountedJobsOfOwnerParams) ([]ledgerdb.ListCountedJobsOfOwnerRow, error)
 	ListCountedJobsOfRepository(ctx context.Context, arg ledgerdb.ListCountedJobsOfRepositoryParams) ([]ledgerdb.ListCountedJobsOfRepositoryRow, error)
+	ListCountedJobsOfOwnerID(ctx context.Context, arg ledgerdb.ListCountedJobsOfOwnerIDParams) ([]ledgerdb.ListCountedJobsOfOwnerIDRow, error)
+	ListCountedJobsOfRepositoryID(ctx context.Context, arg ledgerdb.ListCountedJobsOfRepositoryIDParams) ([]ledgerdb.ListCountedJobsOfRepositoryIDRow, error)
 	ListLaunchMisses(ctx context.Context, arg ledgerdb.ListLaunchMissesParams) ([]ledgerdb.ListLaunchMissesRow, error)
 	ListStrandedTiers(ctx context.Context) ([]ledgerdb.StrandedTier, error)
 	ListStrandedToRecover(ctx context.Context,

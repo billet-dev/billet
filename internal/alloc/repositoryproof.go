@@ -104,10 +104,47 @@ func (a *Allocator) RecordRepositoryProof(ctx context.Context, repository string
 // may not be the job it ran), and a row whose run was recorded after its proof is
 // unproved until that run is read. Never zero ids.
 func (r JobRecord) ProvedRepository() (int64, int64, bool) {
-	run := r.GitHubRunID
-	if run <= 0 || r.RepositoryRunID != run || r.RepositoryID <= 0 || r.OwnerID <= 0 {
-		return 0, 0, false
+	ids := provedIDs(r.RepositoryID, r.OwnerID, r.RepositoryRunID, r.GitHubRunID)
+
+	return ids.RepositoryID, ids.OwnerID, ids != (RepositoryIDs{})
+}
+
+// RepositoryIDs is GitHub's ids for a job's repository and its owner, proved for
+// the run the job names now (#519). The zero value is a job not proved.
+type RepositoryIDs struct{ RepositoryID, OwnerID int64 }
+
+// JobRepository is what a job's history is admitted to a reader by: GitHub's ids
+// for its repository, proved for its run, and the name it recorded, which admits
+// nothing on its own (a name is given to another repository once its holder is
+// renamed or deleted) and is read only for a job not proved.
+type JobRepository struct {
+	Name string
+	IDs  RepositoryIDs
+}
+
+// Repository is what the job's history is admitted by.
+func (r JobRecord) Repository() JobRepository {
+	return JobRepository{Name: r.Repo, IDs: provedIDs(r.RepositoryID, r.OwnerID, r.RepositoryRunID, r.GitHubRunID)}
+}
+
+// repositoryAdmission is what a row read with the queries' proved ids is admitted by: its
+// recorded name and the ids the statement proved by provedIDs' rule, spelled
+// there as its proved_repository_id and proved_owner_id (#519).
+func repositoryAdmission(repo string, provedRepositoryID, provedOwnerID int64) JobRepository {
+	if provedRepositoryID <= 0 || provedOwnerID <= 0 {
+		return JobRepository{Name: repo}
 	}
 
-	return r.RepositoryID, r.OwnerID, true
+	return JobRepository{Name: repo, IDs: RepositoryIDs{RepositoryID: provedRepositoryID, OwnerID: provedOwnerID}}
+}
+
+// provedIDs is the one rule a job's repository ids are proved by: read from the
+// record of the run the job names now, its positive github_run_id, and each id
+// positive; anything else is the zero RepositoryIDs.
+func provedIDs(repositoryID, ownerID, repositoryRunID, githubRunID int64) RepositoryIDs {
+	if githubRunID <= 0 || repositoryRunID != githubRunID || repositoryID <= 0 || ownerID <= 0 {
+		return RepositoryIDs{}
+	}
+
+	return RepositoryIDs{RepositoryID: repositoryID, OwnerID: ownerID}
 }

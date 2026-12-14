@@ -194,7 +194,7 @@ func TestTheHostChoicesAreASessionsAndSettledAgainstItsGrant(t *testing.T) {
 
 	// AN ISSUER'S BEARER, which carries neither a session nor billet's own token, is refused alike.
 	bearer := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "octocat", SubjectID: "1001"}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+		Subject: "octocat", SubjectID: "1001"}, testScope(nil, []string{"acme/api"}), now.Add(time.Hour))
 	t.Cleanup(bearer.End)
 	if code, body := send(t, a, bearer, http.MethodGet, hostsPath, hostsPath+"?repository=acme/api", ""); code !=
 		http.StatusForbidden || !strings.Contains(string(body), "signed-in session") || len(h.calls()) != 0 {

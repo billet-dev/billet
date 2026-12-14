@@ -119,6 +119,79 @@ func TestAScopeNeverReachesPastWhatIsServed(t *testing.T) {
 	}
 }
 
+// A SCOPE SEES A JOB'S REPOSITORY BY GITHUB'S IDS ALONE (#519): an owner it holds whole by its id, or
+// the repository by its id; never a zero or negative id, never a repository it names but holds no id
+// for, and never a name's later holder, whose id is another.
+func TestAScopeSeesAJobsRepositoryByItsIDsAlone(t *testing.T) {
+	t.Parallel()
+
+	s := NewScopeOf([]Owner{{Name: "Acme", ID: 10}, {Name: "named-only"}},
+		[]Repository{{Name: "someone/Tool", ID: 501, OwnerID: 20}, {Name: "someone/unproved"},
+			{Name: "someone/no-owner", ID: 502}})
+	for _, tc := range []struct {
+		name              string
+		repository, owner int64
+		want              bool
+	}{
+		{"a repository of the owner held whole", 999, 10, true},
+		{"the repository held by its id", 501, 20, true},
+		{"the repository held by its id, under another owner since", 501, 21, true},
+		{"another repository of the repository's owner", 503, 20, false},
+		{"a repository held by name alone", 0, 20, false},
+		{"a repository held without its owner's id", 502, 20, false},
+		{"an owner held by name alone", 999, 0, false},
+		{"zero ids", 0, 0, false},
+		{"a negative id", -501, 20, false},
+	} {
+		if got := s.SeesIDs(tc.repository, tc.owner); got != tc.want {
+			t.Errorf("%s: SeesIDs(%d, %d) = %v; want %v", tc.name, tc.repository, tc.owner, got, tc.want)
+		}
+	}
+	if NewScope([]string{"acme"}, []string{"acme/api"}).SeesIDs(1, 1) || (Scope{}).SeesIDs(1, 1) {
+		t.Error("a scope by names alone sees a job's repository by ids")
+	}
+
+	// WITHIN WHAT IS SERVED, an id goes with its name.
+	served := NewScope([]string{"acme"}, []string{"someone/tool"})
+	asked := NewScopeOf([]Owner{{Name: "acme", ID: 10}, {Name: "globex", ID: 30}},
+		[]Repository{{Name: "someone/tool", ID: 501, OwnerID: 20}, {Name: "someone/other", ID: 504, OwnerID: 20}})
+	got := asked.Within(served)
+	for _, tc := range []struct {
+		repository, owner int64
+		want              bool
+	}{{999, 10, true}, {501, 20, true}, {999, 30, false}, {504, 20, false}} {
+		if got.SeesIDs(tc.repository, tc.owner) != tc.want {
+			t.Errorf("within what is served, SeesIDs(%d, %d) = %v; want %v", tc.repository, tc.owner, !tc.want, tc.want)
+		}
+	}
+}
+
+// A GRANT WHOSE NAME NOW NAMES ANOTHER REPOSITORY IS NARROWED (#519): a recheck that finds the same name
+// with another id ends the grant, and one that finds the repository's owner held whole keeps it.
+func TestAGrantWhoseNameNowNamesAnotherRepositoryIsNarrowed(t *testing.T) {
+	t.Parallel()
+
+	p := Principal{Kind: KindGitHub, Issuer: "github", Subject: "octocat", SessionID: "s1"}
+	first := NewScopeOf(nil, []Repository{{Name: "acme/api", ID: 501, OwnerID: 10}})
+
+	g := NewGrant(t.Context(), p, first, time.Now().Add(time.Hour))
+	if !g.Rescope(NewScopeOf(nil, []Repository{{Name: "acme/api", ID: 501, OwnerID: 10}})) {
+		t.Fatal("a recheck that holds the repository by its id ended the grant")
+	}
+
+	// ITS OWNER HELD WHOLE IS NOT THE REPOSITORY: jobs recorded under an owner it had before a transfer
+	// are the repository's and not its current owner's.
+	g = NewGrant(t.Context(), p, first, time.Now().Add(time.Hour))
+	if g.Rescope(NewScopeOf([]Owner{{Name: "acme", ID: 10}}, nil)) || g.Holds() {
+		t.Error("a recheck that holds the repository's owner whole, not the repository, kept the grant")
+	}
+
+	g = NewGrant(t.Context(), p, first, time.Now().Add(time.Hour))
+	if g.Rescope(NewScopeOf(nil, []Repository{{Name: "acme/api", ID: 777, OwnerID: 11}})) || g.Holds() {
+		t.Error("a recheck that found the name held by another repository kept the grant")
+	}
+}
+
 // A GRANT ENDS WHAT IT AUTHORISED when it is ended, when it expires, when its
 // parent ends, and when it is narrowed; widening it ends nothing.
 func TestAGrantEndsWhatItAuthorised(t *testing.T) {

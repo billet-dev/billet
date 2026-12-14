@@ -647,7 +647,9 @@ func (q *Queries) ListLeaseIDsOnNode(ctx context.Context, arg ListLeaseIDsOnNode
 const listOpenLeasesForHold = `-- name: ListOpenLeasesForHold :many
 SELECT l.id, COALESCE(l.node, l.target_node, '') AS node, l.vcpu, l.memory, l.tier, l.phase, l.created_at,
        COALESCE(h.repo, '') AS repo, COALESCE(h.workflow_ref, '') AS workflow_ref,
-       COALESCE(h.job_name, '') AS job_name, COALESCE(h.started_at, '') AS started_at
+       COALESCE(h.job_name, '') AS job_name, COALESCE(h.started_at, '') AS started_at,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id
   FROM leases l
   LEFT JOIN job_history h ON h.lease_id = l.id
  WHERE l.phase NOT IN ('done','failed')
@@ -656,17 +658,19 @@ SELECT l.id, COALESCE(l.node, l.target_node, '') AS node, l.vcpu, l.memory, l.ti
 `
 
 type ListOpenLeasesForHoldRow struct {
-	ID          string
-	Node        string
-	Vcpu        int64
-	Memory      int64
-	Tier        string
-	Phase       string
-	CreatedAt   string
-	Repo        string
-	WorkflowRef string
-	JobName     string
-	StartedAt   string
+	ID                 string
+	Node               string
+	Vcpu               int64
+	Memory             int64
+	Tier               string
+	Phase              string
+	CreatedAt          string
+	Repo               string
+	WorkflowRef        string
+	JobName            string
+	StartedAt          string
+	ProvedRepositoryID int64
+	ProvedOwnerID      int64
 }
 
 // Every open lease, with its host and what its runtime is predicted from, for
@@ -693,6 +697,8 @@ func (q *Queries) ListOpenLeasesForHold(ctx context.Context, maxRows int64) ([]L
 			&i.WorkflowRef,
 			&i.JobName,
 			&i.StartedAt,
+			&i.ProvedRepositoryID,
+			&i.ProvedOwnerID,
 		); err != nil {
 			return nil, err
 		}

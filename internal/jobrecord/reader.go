@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/billet-dev/billet/internal/alloc"
 )
 
 // WithheldFromReaders is every member of a Record a person authorised for the
@@ -31,7 +33,15 @@ var WithheldFromReaders = []string{
 // ForRepositoryReader is the record as a person authorised for its repository
 // is shown it: every member but WithheldFromReaders, as one JSON object.
 func (r Record) ForRepositoryReader() (json.RawMessage, error) {
-	whole, err := json.Marshal(r)
+	// A PREDICTION FROM THE WHOLE TIER IS EVERY REPOSITORY'S JOBS ON IT (#519), which a reader of one
+	// repository is not shown; one from the job's own history, learned under its repository's id, is.
+	shown := r
+	if shown.Prediction != nil && shown.Prediction.Level == string(alloc.RuntimeByTier) {
+		shown.Prediction = nil
+		shown.PredictionUnavailable = "predicted from every repository's jobs on its tier, which is not shown to " +
+			"a repository's reader"
+	}
+	whole, err := json.Marshal(shown)
 	if err != nil {
 		return nil, fmt.Errorf("encode the job record: %w", err)
 	}

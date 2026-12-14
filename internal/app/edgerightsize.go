@@ -13,7 +13,7 @@ import (
 // rightsizeLedger is what the API's rightsizing reads of the ledger.
 type rightsizeLedger interface {
 	JobFacts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error)
-	ScopedJobFacts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobFact, bool, error)
+	ScopedJobFacts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobFact, bool, error)
 	JobDetails(ctx context.Context, from, until time.Time, each func(*alloc.JobDetail) error) error
 }
 
@@ -42,10 +42,10 @@ func (e *edgeRightsize) Report(ctx context.Context, since, until time.Time) (api
 	return e.build(ctx, facts, partial, since, until)
 }
 
-// ScopedReport is the window's rightsizing of owners' and repos' jobs alone.
-func (e *edgeRightsize) ScopedReport(ctx context.Context, since, until time.Time, owners, repos []string,
+// ScopedReport is the window's rightsizing of a scope's jobs alone.
+func (e *edgeRightsize) ScopedReport(ctx context.Context, since, until time.Time, scope alloc.ReadScope,
 ) (api.RightsizeReport, error) {
-	facts, partial, err := e.jobs.ScopedJobFacts(ctx, since, until, owners, repos)
+	facts, partial, err := e.jobs.ScopedJobFacts(ctx, since, until, scope)
 	if err != nil {
 		return api.RightsizeReport{}, err
 	}
@@ -83,7 +83,8 @@ func (e *edgeRightsize) build(ctx context.Context, facts []alloc.JobFact, partia
 			k := j.OOMKills
 			kills = &k
 		}
-		out.Jobs = append(out.Jobs, api.RightsizeJob{Repository: j.Repository, Workflow: j.Workflow, Job: j.Job,
+		out.Jobs = append(out.Jobs, api.RightsizeJob{Repository: j.Repository, Admission: j.Admission,
+			Workflow: j.Workflow, Job: j.Job,
 			Tier: j.Tier, VCPU: positive(j.VCPU), MemoryBytes: positive(j.Memory), Samples: j.Samples,
 			OtherTiers: j.OtherTiers, OtherShapes: j.OtherShapes, NotMeasured: j.NoReport + j.NoSeries + j.Uncovered,
 			BusyP90: j.BusyP90, DemandP90: j.DemandP90, GuestP95: j.GuestP95, GuestRuns: j.GuestRuns,

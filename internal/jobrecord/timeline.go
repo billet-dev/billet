@@ -60,6 +60,8 @@ const MaxSeriesPoints = 720
 // are none, and the groups its host did not measure, whose columns are zero for
 // that reason.
 type Series struct {
+	// Admission is what the series was admitted by (#519), never encoded.
+	Admission alloc.JobRepository `json:"-"`
 	// Unavailable is why there are no points, empty when there are.
 	Unavailable string
 	// StartedAt is the first sample's time on the host's clock, the zero time
@@ -158,7 +160,7 @@ func SeriesOf(tl *usage.Timeline, why string, measured *alloc.RecordedUsage) Ser
 // is read, as Read admits a record: jobrecord.ErrNotAdmitted for one admit
 // refuses, alloc.ErrLeaseNotFound for a lease never assigned a job, and any
 // other error could-not-tell, never a series of what could be read.
-func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit func(repo string) bool,
+func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit func(alloc.JobRepository) bool,
 ) (Series, error) {
 	var out Series
 
@@ -167,7 +169,7 @@ func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit f
 		if err != nil {
 			return UnreadMarker, err
 		}
-		if !admit(rec.Repo) {
+		if !admit(rec.Repository()) {
 			return RetiredMarker(rec), ErrNotAdmitted
 		}
 
@@ -182,6 +184,7 @@ func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit f
 		}
 
 		out = SeriesOf(tl, readerWhy(why, rec), measured)
+		out.Admission = rec.Repository()
 
 		return RetiredMarker(rec), nil
 	}, nil)

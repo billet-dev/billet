@@ -207,6 +207,59 @@ func (c *runnerGroupPolicyClient) RepositoryPermission(
 	}
 }
 
+// PermissionsByID reads an account's permission on a repository addressed by GitHub's
+// ids (#519).
+type PermissionsByID interface {
+	RepositoryPermissionByID(ctx context.Context, repositoryID int64, login string, userID int64) (string, error)
+}
+
+var _ PermissionsByID = (*runnerGroupPolicyClient)(nil)
+
+// RepositoryPermissionByID reads what the account GitHub knows by userID, addressed by
+// login, may do now to the repository GitHub knows by repositoryID (#519): the
+// repository by its id, which no rename or reuse of its name moves, following no
+// redirect, and an answer about another account than userID is could-not-tell, since a
+// login renamed and taken since it was read names someone else.
+func (c *runnerGroupPolicyClient) RepositoryPermissionByID(ctx context.Context, repositoryID int64, login string,
+	userID int64,
+) (string, error) {
+	if !c.configured() {
+		return "", errAttachRecordsUnavailable
+	}
+	if err := CheckLogin(login); err != nil {
+		return "", err
+	}
+	if repositoryID <= 0 || userID <= 0 {
+		return "", errors.New("github: a permission is read of positive ids")
+	}
+
+	var body struct {
+		Permission *string `json:"permission"`
+		User       *struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
+	endpoint := c.base + "/repositories/" + strconv.FormatInt(repositoryID, 10) + "/collaborators/" +
+		url.PathEscape(login) + "/permission"
+	if err := c.getJSON(withoutRedirects(ctx), endpoint, "read repository permission", &body); err != nil {
+		return "", err
+	}
+	if body.Permission == nil || body.User == nil {
+		return "", errors.New("github: the repository permission response named no permission or account")
+	}
+	if body.User.ID != userID {
+		return "", fmt.Errorf("github: the permission read of %s answered for account %d, not %d", login,
+			body.User.ID, userID)
+	}
+
+	switch *body.Permission {
+	case PermissionAdmin, PermissionWrite, PermissionRead, PermissionNone:
+		return *body.Permission, nil
+	default:
+		return "", errors.New("github: the repository permission response named a permission billet does not know")
+	}
+}
+
 // CheckLogin refuses what cannot be a GitHub login: 1 to 39 ASCII letters, digits and
 // hyphens, not starting with a hyphen. Checked before a login reaches a path or a URL.
 func CheckLogin(login string) error {

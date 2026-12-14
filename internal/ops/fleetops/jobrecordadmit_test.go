@@ -55,8 +55,8 @@ func TestAReaderIsAdmittedBeforeAPartIsReadAndAStrictReadRefusesWhatFailed(t *te
 	}
 
 	var asked []string
-	refuse := func(repo string) bool {
-		asked = append(asked, repo)
+	refuse := func(j alloc.JobRepository) bool {
+		asked = append(asked, j.Name)
 
 		return false
 	}
@@ -71,7 +71,7 @@ func TestAReaderIsAdmittedBeforeAPartIsReadAndAStrictReadRefusesWhatFailed(t *te
 		}
 	}
 
-	admit := func(string) bool { return true }
+	admit := func(alloc.JobRepository) bool { return true }
 	if _, err := jobrecord.Read(t.Context(), a, lease, jobrecord.ReadOptions{Admit: admit, Strict: true}); err == nil ||
 		errors.Is(err, jobrecord.ErrNotAdmitted) {
 		t.Errorf("a strict read of a job whose egress row is broken: %v, not the read's failure", err)

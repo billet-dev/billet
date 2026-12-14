@@ -2219,6 +2219,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "matches_inexact": {
+            "description": "MatchesInexact says Matches may be no exact count of what the caller may see (#519): it may count lines of a job found, once its lines were read, to be one the caller may no longer see, whose lines are left out, or of a job admitted by its recorded name alone, which may since have been proved another repository's.",
+            "type": "boolean"
+          },
           "notice": {
             "type": "string"
           },
@@ -2241,6 +2245,7 @@
           "histogram",
           "lines",
           "matches",
+          "matches_inexact",
           "notice",
           "partial",
           "since",

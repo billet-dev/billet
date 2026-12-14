@@ -26,10 +26,11 @@ type ReadOptions struct {
 	Priors Priors
 	// Window, when set, adds what the series shows between its two ends.
 	Window *Window
-	// Admit, when set, is asked about the job's repository before anything but
-	// the job's own row is read; a job it refuses is ErrNotAdmitted, so a reader
-	// who may not see a job learns nothing of it, its failures included.
-	Admit func(repo string) bool
+	// Admit, when set, is asked about the job's repository, by GitHub's ids proved
+	// for its run (#519), before anything but the job's own row is read; a job it
+	// refuses is ErrNotAdmitted, so a reader who may not see a job learns nothing of
+	// it, its failures included.
+	Admit func(alloc.JobRepository) bool
 	// Strict makes a part of the record the ledger could not read an error of the
 	// read, rather than a reason worded into the record: what a reader who is not
 	// an operator is shown is either the record or a refusal.
@@ -66,7 +67,7 @@ func build(ctx context.Context, a *alloc.Allocator, leaseID string, opts ReadOpt
 		return Record{}, UnreadMarker, err
 	}
 	marker := RetiredMarker(rec)
-	if opts.Admit != nil && !opts.Admit(rec.Repo) {
+	if opts.Admit != nil && !opts.Admit(rec.Repository()) {
 		return Record{}, marker, ErrNotAdmitted
 	}
 

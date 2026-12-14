@@ -106,7 +106,7 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
 	// figures nor whether they are partial say anything of another's jobs.
-	if read, err = ownRead(r.Context(), g, read, a.counts.computing, a.jobs.ScopedCounts); err != nil {
+	if read, err = ownRead(r.Context(), a.readScopeOf(g), read, a.counts.computing, a.jobs.ScopedCounts); err != nil {
 		if r.Context().Err() == nil {
 			a.writeRefusal(w, refuseCountsUnreadable)
 		}
@@ -124,7 +124,7 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		// GIVEN BACK ON EVERY PATH, as the statistics' places are.
 		defer func() { <-a.counts.computing }()
 
-		return countsFor(g, q, read)
+		return a.countsFor(g, q, read)
 	}()
 
 	WriteJSON(w, http.StatusOK, out)
@@ -172,17 +172,17 @@ func readCountsQuery(r *http.Request) (statsQuery, error) {
 
 // countsFor is the counts of the groups in read that the grant sees and the caller asked
 // for.
-func countsFor(g *webauth.Grant, q statsQuery, read windowRead[[]alloc.JobStateCount]) JobCounts {
+func (a *API) countsFor(g *webauth.Grant, q statsQuery, read windowRead[[]alloc.JobStateCount]) JobCounts {
 	out := JobCounts{Window: q.window, Since: read.since.Format(time.RFC3339), Until: read.until.Format(time.RFC3339),
 		Partial: read.partial, States: []StateCount{}}
 
 	// THE CALLER'S AUTHORISATION FIRST, then their narrowing, group by group: the shared
 	// read is every repository's, and nothing of a group they may not see is counted.
-	scope := g.Scope()
+	admit := a.admitJobs(g)
 	byState := map[[2]string]int64{}
 	for i := range read.value {
 		c := &read.value[i]
-		if !scope.Sees(c.Repo) || (q.repository != "" && !strings.EqualFold(c.Repo, q.repository)) ||
+		if !admit(c.Admission) || (q.repository != "" && !strings.EqualFold(c.Repo, q.repository)) ||
 			(q.tier != "" && c.Tier != q.tier) {
 			continue
 		}

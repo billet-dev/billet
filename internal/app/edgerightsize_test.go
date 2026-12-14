@@ -24,9 +24,9 @@ func (f *fakeRightsizeLedger) JobFacts(context.Context, time.Time, time.Time) ([
 	return f.facts, f.partial, f.err
 }
 
-func (f *fakeRightsizeLedger) ScopedJobFacts(_ context.Context, _, _ time.Time, owners, repos []string,
+func (f *fakeRightsizeLedger) ScopedJobFacts(_ context.Context, _, _ time.Time, scope alloc.ReadScope,
 ) ([]alloc.JobFact, bool, error) {
-	f.scopesAsked = append(f.scopesAsked, append(append([]string{}, owners...), repos...))
+	f.scopesAsked = append(f.scopesAsked, append(append([]string{}, scope.Owners...), scope.Repos...))
 
 	return f.scoped, false, f.err
 }
@@ -75,7 +75,8 @@ func TestTheEdgesRightsizingIsTheCommandsRule(t *testing.T) {
 		t.Errorf("acme/api's job = %+v; want two runs not measured, nothing recommended from them, no kills counted", api0)
 	}
 
-	scoped, err := e.ScopedReport(t.Context(), at.Add(-time.Hour), at.Add(time.Hour), nil, []string{"acme/web"})
+	scoped, err := e.ScopedReport(t.Context(), at.Add(-time.Hour), at.Add(time.Hour),
+		alloc.ReadScope{Repos: []string{"acme/web"}})
 	if err != nil || scoped.Partial || len(scoped.Jobs) != 1 || scoped.Jobs[0].Repository != "acme/web" ||
 		len(ledger.scopesAsked) != 1 || ledger.scopesAsked[0][0] != "acme/web" {
 		t.Errorf("scoped = %+v, %v (asked %v); want acme/web's job alone, whole", scoped, err, ledger.scopesAsked)

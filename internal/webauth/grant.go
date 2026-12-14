@@ -2,6 +2,7 @@ package webauth
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,29 +108,94 @@ func githubID(s string) (int64, bool) {
 }
 
 // Scope is what a principal may see: whole organisations and single
-// repositories, each lower-cased as GitHub compares names. The zero value sees
-// nothing, which is what every unknown answer becomes.
+// repositories, each lower-cased as GitHub compares names, and, where GitHub
+// named them, each by its id. The zero value sees nothing, which is what every
+// unknown answer becomes.
+//
+// A NAME IS GIVEN TO ANOTHER REPOSITORY ONCE ITS HOLDER IS RENAMED OR DELETED
+// (#519), so what a job's history shows is admitted by GitHub's ids alone
+// (SeesIDs); the names decide only what the deployment serves and what a route
+// whose subject is a name, such as a workspace's repository, reads.
 type Scope struct {
 	owners       map[string]bool
 	repositories map[string]bool
+	// ownerIDs and repositoryIDs are GitHub's ids for owners seen whole and single
+	// repositories, keyed by id with the name each was read for, a repository's
+	// with its owner's id too.
+	ownerIDs      map[int64]string
+	repositoryIDs map[int64]Repository
 }
 
-// NewScope is a scope of owners seen whole and single repositories.
+// Owner is an owner seen whole, by name and GitHub's id for it, zero where none
+// was read.
+type Owner struct {
+	Name string
+	ID   int64
+}
+
+// Repository is a repository seen, owner/name, by GitHub's id for it and its
+// owner, zero where none was read.
+type Repository struct {
+	Name        string
+	ID, OwnerID int64
+}
+
+// NewScope is a scope of owners seen whole and single repositories, by name
+// alone: it admits no job's history, which is admitted by id.
 func NewScope(owners, repositories []string) Scope {
-	s := Scope{owners: map[string]bool{}, repositories: map[string]bool{}}
+	os := make([]Owner, 0, len(owners))
 	for _, o := range owners {
-		if o = strings.ToLower(strings.TrimSpace(o)); o != "" {
-			s.owners[o] = true
+		os = append(os, Owner{Name: o})
+	}
+	rs := make([]Repository, 0, len(repositories))
+	for _, r := range repositories {
+		rs = append(rs, Repository{Name: r})
+	}
+
+	return NewScopeOf(os, rs)
+}
+
+// NewScopeOf is a scope of owners seen whole and single repositories, each by its
+// name and, where it is positive, GitHub's id.
+func NewScopeOf(owners []Owner, repositories []Repository) Scope {
+	s := Scope{owners: map[string]bool{}, repositories: map[string]bool{}, ownerIDs: map[int64]string{},
+		repositoryIDs: map[int64]Repository{}}
+	for _, o := range owners {
+		name := strings.ToLower(strings.TrimSpace(o.Name))
+		if name == "" || strings.Contains(name, "/") {
+			continue
+		}
+		s.owners[name] = true
+		if o.ID > 0 {
+			s.ownerIDs[o.ID] = name
 		}
 	}
 	for _, r := range repositories {
-		if owner, name, ok := strings.Cut(strings.ToLower(strings.TrimSpace(r)), "/"); ok && owner != "" &&
-			name != "" && !strings.Contains(name, "/") {
-			s.repositories[owner+"/"+name] = true
+		owner, name, ok := strings.Cut(strings.ToLower(strings.TrimSpace(r.Name)), "/")
+		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+			continue
+		}
+		s.repositories[owner+"/"+name] = true
+		if r.ID > 0 && r.OwnerID > 0 {
+			s.repositoryIDs[r.ID] = Repository{Name: owner + "/" + name, ID: r.ID, OwnerID: r.OwnerID}
 		}
 	}
 
 	return s
+}
+
+// SeesIDs says the scope covers the repository GitHub knows by repositoryID,
+// owned by ownerID: an owner it sees whole by that id, or that repository by its
+// id. Zero or a negative id is seen by nobody: a job whose repository's ids were
+// never proved is no reader's to see (#519).
+func (s Scope) SeesIDs(repositoryID, ownerID int64) bool {
+	if repositoryID <= 0 || ownerID <= 0 {
+		return false
+	}
+	_, owner := s.ownerIDs[ownerID]
+	_, repository := s.repositoryIDs[repositoryID]
+
+	return owner || repository
 }
 
 // Sees says the scope covers repo, owner/name. An empty or malformed name is
@@ -143,6 +209,25 @@ func (s Scope) Sees(repo string) bool {
 	return s.owners[owner] || s.repositories[owner+"/"+name]
 }
 
+// Unresolved says the scope sees repo by name, owner/name, with no id of GitHub's bound for the
+// repository or its owner: whether it sees the repository GitHub's ids name is could-not-tell (#519).
+func (s Scope) Unresolved(repo string) bool {
+	if !s.Sees(repo) {
+		return false
+	}
+	owner, _, _ := strings.Cut(strings.ToLower(repo), "/")
+	ownerBound, repoBound := false, false
+	for _, name := range s.ownerIDs {
+		ownerBound = ownerBound || name == owner
+	}
+	for _, r := range s.repositoryIDs {
+		repoBound = repoBound || strings.EqualFold(r.Name, repo)
+	}
+
+	// EACH BINDING THAT COULD ADMIT IT ON ITS OWN: the owner whole, or the repository by itself.
+	return (s.owners[owner] && !ownerBound) || (s.repositories[strings.ToLower(repo)] && !repoBound)
+}
+
 // Empty says the scope sees nothing.
 func (s Scope) Empty() bool { return len(s.owners) == 0 && len(s.repositories) == 0 }
 
@@ -152,11 +237,60 @@ func (s Scope) Owners() []string { return sortedKeys(s.owners) }
 // Repositories is the single repositories seen, sorted.
 func (s Scope) Repositories() []string { return sortedKeys(s.repositories) }
 
+// RepositoryIDFor is GitHub's id for the single repository the scope sees by the name
+// repo, without case, and false where it holds none.
+func (s Scope) RepositoryIDFor(repo string) (int64, bool) {
+	for id, r := range s.repositoryIDs {
+		if strings.EqualFold(r.Name, repo) {
+			return id, true
+		}
+	}
+
+	return 0, false
+}
+
+// OwnerBindings is each owner seen whole by GitHub's id, with the name it was read for.
+func (s Scope) OwnerBindings() map[int64]string { return maps.Clone(s.ownerIDs) }
+
+// RepositoryBindings is each repository seen by GitHub's id, with the name it was read for.
+func (s Scope) RepositoryBindings() map[int64]string {
+	out := make(map[int64]string, len(s.repositoryIDs))
+	for id, r := range s.repositoryIDs {
+		out[id] = r.Name
+	}
+
+	return out
+}
+
+// OwnerIDs is GitHub's ids for the owners seen whole, sorted.
+func (s Scope) OwnerIDs() []int64 {
+	out := make([]int64, 0, len(s.ownerIDs))
+	for id := range s.ownerIDs {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+
+	return out
+}
+
+// RepositoryIDs is GitHub's ids for the single repositories seen, sorted.
+func (s Scope) RepositoryIDs() []int64 {
+	out := make([]int64, 0, len(s.repositoryIDs))
+	for id := range s.repositoryIDs {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+
+	return out
+}
+
 // Within is the part of s the served scope covers: an owner only if it is served
-// whole, a repository only if its owner is served whole or it is served itself.
-// A grant can therefore never reach past what the deployment serves.
+// whole, a repository only if its owner is served whole or it is served itself,
+// each with s's id for it. A grant can therefore never reach past what the
+// deployment serves.
 func (s Scope) Within(served Scope) Scope {
-	out := Scope{owners: map[string]bool{}, repositories: map[string]bool{}}
+	out := Scope{owners: map[string]bool{}, repositories: map[string]bool{}, ownerIDs: map[int64]string{},
+		repositoryIDs: map[int64]Repository{}}
 	for o := range s.owners {
 		if served.owners[o] {
 			out.owners[o] = true
@@ -165,6 +299,16 @@ func (s Scope) Within(served Scope) Scope {
 	for r := range s.repositories {
 		if served.Sees(r) {
 			out.repositories[r] = true
+		}
+	}
+	for id, o := range s.ownerIDs {
+		if out.owners[o] {
+			out.ownerIDs[id] = o
+		}
+	}
+	for id, r := range s.repositoryIDs {
+		if out.repositories[r.Name] {
+			out.repositoryIDs[id] = r
 		}
 	}
 
@@ -341,6 +485,8 @@ func (g *Grant) Rescope(next Scope) bool {
 	return !narrowed
 }
 
+// covers says wide sees all narrow does, by name and by id: a name now held by
+// another repository is a repository narrow saw that wide does not.
 func covers(wide, narrow Scope) bool {
 	for o := range narrow.owners {
 		if !wide.owners[o] {
@@ -349,6 +495,18 @@ func covers(wide, narrow Scope) bool {
 	}
 	for r := range narrow.repositories {
 		if !wide.Sees(r) {
+			return false
+		}
+	}
+	for id := range narrow.ownerIDs {
+		if _, ok := wide.ownerIDs[id]; !ok {
+			return false
+		}
+	}
+	// A REPOSITORY BY ITS OWN ID: its owner held whole sees only the jobs recorded under that owner,
+	// never those from before a transfer.
+	for id := range narrow.repositoryIDs {
+		if _, ok := wide.repositoryIDs[id]; !ok {
 			return false
 		}
 	}
@@ -365,6 +523,8 @@ type OrgAdmin struct {
 	Of    []string
 	Asked bool
 	Known bool
+	// Unknown is the organisations GitHub did not answer for, by name: Known is false where any is.
+	Unknown []string
 }
 
 // SetOrgAdmin records what GitHub said of the person's ownership, as a sign-in or a recheck read
@@ -383,7 +543,7 @@ func (g *Grant) SetOrgAdmin(a OrgAdmin) bool {
 			lost = true
 		}
 	}
-	a.Of = slices.Clone(a.Of)
+	a.Of, a.Unknown = slices.Clone(a.Of), slices.Clone(a.Unknown)
 	g.admin = a
 	g.mu.Unlock()
 
@@ -400,7 +560,7 @@ func (g *Grant) OrgAdmin() OrgAdmin {
 	defer g.mu.Unlock()
 
 	a := g.admin
-	a.Of = slices.Clone(a.Of)
+	a.Of, a.Unknown = slices.Clone(a.Of), slices.Clone(a.Unknown)
 
 	return a
 }
