@@ -62,7 +62,7 @@ func TestARunsJobsAreTheOnesThatStartedInIt(t *testing.T) {
 			t.Errorf("%s before its run's proof is admitted by %+v; want its name alone", j.LeaseID, j.Admission)
 		}
 	}
-	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456); err != nil {
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456, RunPullRequests{}); err != nil {
 		t.Fatal(err)
 	}
 	proved, err := a.ListRunJobs(t.Context(), 31, 10)

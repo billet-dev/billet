@@ -629,6 +629,14 @@
             "description": "CreatedAt, StartedAt, EndedAt and ExpiresAt are RFC 3339; ExpiresAt is when the session's release is asked whatever its activity.",
             "type": "string"
           },
+          "egress_address": {
+            "description": "EgressAddress is the public address the session's traffic leaves from, as billet measured it when the session started (#1565): its node dialled the edge from the session's own network, before its browser existed, and the edge recorded the address it came from. On a session's own read alone, and absent while unknown (the deployment measures none, the session's node is too old to, or the measurement did not arrive).",
+            "type": "string"
+          },
+          "egress_measured_at": {
+            "description": "EgressMeasuredAt is when the edge measured EgressAddress, absent while it is unknown.",
+            "type": "string"
+          },
           "ended_at": {
             "type": "string"
           },

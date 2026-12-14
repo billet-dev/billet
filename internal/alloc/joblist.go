@@ -39,8 +39,11 @@ func (c JobCursor) Zero() bool { return c.QueuedAt == "" }
 type JobSummary struct {
 	LeaseID string
 	Tier    string
-	Node    string
-	Repo    string
+	// GitHubTarget is the GitHub path of the owner whose runner the lease held, recorded as the
+	// lease closed (migration 72); empty while it runs, and where no list reads it.
+	GitHubTarget string
+	Node         string
+	Repo         string
 	// Admission is what a reader is admitted to the job by: its repository's ids
 	// proved for its run, and Repo (#519).
 	Admission   JobRepository

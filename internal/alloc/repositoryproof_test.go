@@ -50,7 +50,7 @@ func TestARunsProofBindsItsJobsUnderTheNameItWasReadBy(t *testing.T) {
 		}
 	}
 
-	n, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456)
+	n, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456, RunPullRequests{})
 	if err != nil || n != 3 {
 		t.Fatalf("RecordRepositoryProof = %d, %v; want the run's three jobs under that name", n, err)
 	}
@@ -84,7 +84,7 @@ func TestARunsProofBindsItsJobsUnderTheNameItWasReadBy(t *testing.T) {
 		}
 	}
 	// A RUN'S LATE PROOF WRITES ONLY WHAT IS NOT PROVED for it, never its proved siblings again.
-	if n, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456); err != nil || n != 0 {
+	if n, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 1428, 3456, RunPullRequests{}); err != nil || n != 0 {
 		t.Errorf("a second proof of run 31 wrote %d rows, %v; want none", n, err)
 	}
 	if got := awaiting(); len(got) != 1 || got["other-name"] != 31 {
@@ -101,7 +101,7 @@ func TestARunsProofBindsItsJobsUnderTheNameItWasReadBy(t *testing.T) {
 	}
 
 	for _, ids := range [][2]int64{{0, 3456}, {1428, 0}, {-1, 3456}} {
-		if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 32, ids[0], ids[1]); err == nil {
+		if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 32, ids[0], ids[1], RunPullRequests{}); err == nil {
 			t.Errorf("ids %v were recorded; want them refused", ids)
 		}
 	}

@@ -199,6 +199,14 @@ type BrowserSession struct {
 	AllowedHosts   string
 }
 
+type BrowserSessionEgress struct {
+	SessionID  string
+	Probe      string
+	Address    string
+	CreatedAt  string
+	MeasuredAt string
+}
+
 type BrowserSessionHost struct {
 	SessionID string
 	Host      string

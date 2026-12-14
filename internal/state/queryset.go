@@ -215,6 +215,13 @@ type ReadOps interface {
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
 	ListJobSummaries(ctx context.Context,
 		arg ledgerdb.ListJobSummariesParams) ([]ledgerdb.ListJobSummariesRow, error)
+	ListPullRequestsDue(ctx context.Context,
+		arg ledgerdb.ListPullRequestsDueParams) ([]ledgerdb.ListPullRequestsDueRow, error)
+	CountPullRequestBodyRefusals(ctx context.Context, arg ledgerdb.CountPullRequestBodyRefusalsParams) (int64, error)
+	ListPullRequestJobs(ctx context.Context,
+		arg ledgerdb.ListPullRequestJobsParams) ([]ledgerdb.ListPullRequestJobsRow, error)
+	ReadPullRequestComment(ctx context.Context,
+		arg ledgerdb.ReadPullRequestCommentParams) ([]ledgerdb.ReadPullRequestCommentRow, error)
 	ListJobsAwaitingRepositoryProof(ctx context.Context,
 		arg ledgerdb.ListJobsAwaitingRepositoryProofParams) ([]ledgerdb.ListJobsAwaitingRepositoryProofRow, error)
 	ListRunJobSummaries(ctx context.Context,
@@ -392,6 +399,8 @@ type ReadOps interface {
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
 	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)
+	ReadBrowserSessionEgress(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionEgress, error)
+	AwaitingBrowserSessionEgress(ctx context.Context, arg ledgerdb.AwaitingBrowserSessionEgressParams) ([]string, error)
 	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
 	ListBrowserSessionHostRecordsOf(ctx context.Context,
 		arg ledgerdb.ListBrowserSessionHostRecordsOfParams) ([]ledgerdb.BrowserSessionHostRecord, error)
@@ -657,6 +666,20 @@ type WriteOps interface {
 	RecordJobResult(ctx context.Context, arg ledgerdb.RecordJobResultParams) error
 	RecordJobIdentity(ctx context.Context, arg ledgerdb.RecordJobIdentityParams) error
 	RecordRepositoryProof(ctx context.Context, arg ledgerdb.RecordRepositoryProofParams) (int64, error)
+	RecordRunPullRequestRead(ctx context.Context, arg ledgerdb.RecordRunPullRequestReadParams) error
+	RecordRunPullRequests(ctx context.Context, arg ledgerdb.RecordRunPullRequestsParams) error
+	ClearRunPullRequests(ctx context.Context, arg ledgerdb.ClearRunPullRequestsParams) error
+	RecordPullRequestComment(ctx context.Context, arg ledgerdb.RecordPullRequestCommentParams) error
+	RecordPullRequestCommentNext(ctx context.Context, arg ledgerdb.RecordPullRequestCommentNextParams) error
+	MarkRunPullRequestCommentsStale(ctx context.Context, arg ledgerdb.MarkRunPullRequestCommentsStaleParams) error
+	ClearPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.ClearPullRequestCommentCreateAskedParams) error
+	EnsurePullRequestComment(ctx context.Context, arg ledgerdb.EnsurePullRequestCommentParams) error
+	ForgetPullRequestComment(ctx context.Context, arg ledgerdb.ForgetPullRequestCommentParams) error
+	RecordPullRequestCommentFound(ctx context.Context, arg ledgerdb.RecordPullRequestCommentFoundParams) error
+	RecordPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.RecordPullRequestCommentCreateAskedParams) error
+	RecordPullRequestBodyRefused(ctx context.Context, arg ledgerdb.RecordPullRequestBodyRefusedParams) error
 	DecideStranded(ctx context.Context, arg ledgerdb.DecideStrandedParams) (int64, error)
 	DecideJobStranded(ctx context.Context, arg ledgerdb.DecideJobStrandedParams) (int64, error)
 	AskStrandedForTier(ctx context.Context, arg ledgerdb.AskStrandedForTierParams) error
@@ -852,6 +875,9 @@ type WriteOps interface {
 	SetApplicationHostRecording(ctx context.Context, arg ledgerdb.SetApplicationHostRecordingParams) error
 	ClearApplicationHostRecording(ctx context.Context, applicationID string) (int64, error)
 	InsertBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostRecordParams) error
+	InsertBrowserSessionEgressProbe(ctx context.Context, arg ledgerdb.InsertBrowserSessionEgressProbeParams) (int64, error)
+	RecordBrowserSessionEgress(ctx context.Context, arg ledgerdb.RecordBrowserSessionEgressParams) (int64, error)
+	ForgetBrowserSessionEgressBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionEgressBeforeParams) (int64, error)
 	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
 	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
 	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error
