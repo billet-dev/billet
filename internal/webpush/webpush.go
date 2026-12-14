@@ -298,7 +298,7 @@ func Request(ctx context.Context, m Message, key Key, subject string, now time.T
 	if m.Urgency != UrgencyNormal && m.Urgency != UrgencyHigh {
 		return nil, fmt.Errorf("webpush: urgency %q is not one billet sends", m.Urgency)
 	}
-	if m.Topic != "" && !validTopic(m.Topic) {
+	if m.Topic != "" && !ValidTopic(m.Topic) {
 		return nil, errors.New("webpush: a topic is 1 to 32 base64url characters")
 	}
 
@@ -327,8 +327,9 @@ func Request(ctx context.Context, m Message, key Key, subject string, now time.T
 	return req, nil
 }
 
-func validTopic(t string) bool {
-	if len(t) > 32 {
+// ValidTopic says t can be a message's topic: 1 to 32 base64url characters.
+func ValidTopic(t string) bool {
+	if t == "" || len(t) > 32 {
 		return false
 	}
 	for i := range len(t) {
