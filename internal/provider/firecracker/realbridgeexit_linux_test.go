@@ -10,7 +10,7 @@ import (
 // A GUEST ON A BRIDGE NEVER LEAVES BY A VPN'S TUNNEL ONCE BILLET KEEPS ITS WAY OUT (GHSA-7m25), with real
 // nftables, real policy rules and the real egress host, in a sandbox of its own: the sandbox is given what
 // WARP in Include mode gives a host (`not fwmark 0x100cf lookup 65743`, its table routing an address into a
-// tun nothing reads) and an Ethernet default of its own, and a bridge with a guest on it.
+// tun nothing reads) beside its Ethernet default, and a bridge with a guest on it.
 //
 //   - Before billet keeps it, the guest's packet to that address is handed to the tun: the hole.
 //   - Kept, the guest reaches the address by main, past the VPN.
@@ -35,13 +35,13 @@ func TestRealBridgeGuestsNeverLeaveByAVPNsTunnel(t *testing.T) { //nolint:parall
 		t.Cleanup(func() { _ = run(gone...) }) //nolint:errcheck // what this run made, if it is still there
 	}
 
-	// WARP'S SHAPE, the sandbox's alone, and main's own way out by the uplink, an Ethernet device.
+	// WARP'S SHAPE, the sandbox's alone; main's own way out is the sandbox's default, by its uplink, an
+	// Ethernet device.
 	made([]string{"ip", "link", "del", "wswarp"}, "ip", "tuntap", "add", "wswarp", "mode", "tun")
 	sh(t, "ip", "link", "set", "wswarp", "up")
 	sh(t, "ip", "route", "add", realWorkspaceAllowed.String()+"/32", "dev", "wswarp", "table", "65743")
 	made([]string{"ip", "rule", "del", "priority", "32765"},
 		"ip", "rule", "add", "priority", "32765", "not", "fwmark", "0x100cf", "lookup", "65743")
-	made([]string{"ip", "route", "del", "default"}, "ip", "route", "add", "default", "via", "192.0.2.2", "dev", "wsup")
 
 	// A GUEST BRIDGE AND ITS GUEST, which reaches the outside through the host with no translation: the
 	// outside routes back to it by its default.
