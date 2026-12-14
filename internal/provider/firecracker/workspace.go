@@ -402,6 +402,20 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// so the next change of the networks rewrites them.
 	p.onLinkApplied = nil
 
+	// A GUEST'S OWN RULES ARE ROUTED BY MAIN ONLY ONCE THIS WRITE IS PROVED (#2088), and are every
+	// table's again on every way out of it short of that, the first that can fail among them; but one
+	// that leaves what is in force untouched (kept) changes nothing of it.
+	proved, kept := false, false
+
+	if p.egress != nil {
+		defer func() {
+			if !proved && !kept {
+				p.routedByMain = false
+				p.egress.SetRoutedByMain(false)
+			}
+		}()
+	}
+
 	// THE NAMESPACE'S, so only while this node holds its exclusion (#1197): every caller,
 	// a launch's and a recovery's, is refused rather than rewrite another node's.
 	if err := p.ownedElsewhere(); err != nil {
@@ -449,39 +463,49 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// script puts on it is never in force without them; and then the host's networks are main's
 	// alone, written in the same transaction as the mark and the refusal of every tunnel. A guest's
 	// own rules follow only once this write is proved (SetRoutedByMain), and every table's again
-	// from the moment it is not.
+	// from the moment it is not. THE REFUSAL OF EVERY TUNNEL OUTLIVES THE MARK for as long as any
+	// guest's own rules may still be main's (AnyRoutedByMain), wherever billet's policy rules are
+	// still there or cannot be read, so no such chain is ever in force without it.
 	var (
 		onLink    []netip.Prefix
 		onLinkErr error
 		routeMain bool
-		proved    bool
+		tunnels   bool
 	)
 
 	if p.egress != nil {
-		defer func() {
-			if !proved {
-				p.egress.SetRoutedByMain(false)
-			}
-		}()
-
 		if err := p.egress.CheckWorkspaceStorage(ctx); err != nil {
 			return fmt.Errorf("firecracker: could not tell that the host's guard keeps workspaces off its "+
 				"storage network: %w", err)
 		}
 
 		if p.routesByMain() {
-			if err := p.ensureRouteRules(ctx); err != nil {
+			err := p.ensureRouteRules(ctx)
+
+			switch {
+			case err == nil:
+				routeMain = true
+			case errors.Is(err, errRouteRulesUnread) && p.routedByMain:
+				// COULD-NOT-TELL LEAVES WHAT IS IN FORCE: the mark, the rules and every guest's own chain,
+				// written and proved by the last write, rather than un-mark every guest on a read that
+				// failed, rerouting what is open.
+				kept = true
+
+				return err
+			default:
 				p.log.Warn("guests in namespaces of their own leave by this host's own policy routing, as though "+
 					"node.firecracker.workspace_routing were host, until billet's policy rules are in place",
 					"error", err)
-			} else {
-				routeMain = true
 			}
 		}
 
 		if !routeMain {
 			p.egress.SetRoutedByMain(false)
 		}
+
+		// THE REFUSAL OF EVERY TUNNEL WHENEVER MAIN IS ASKED FOR, proved or not: it lends nothing, and
+		// billet check holds main's own way out to Ethernet.
+		tunnels = p.routesByMain() || p.mayBeRoutedByMain()
 
 		readOnLink := p.egress.OnLink
 		if routeMain {
@@ -496,7 +520,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 
 	script, err := workspacenet.HostScript(workspacenet.HostRules{
 		Pool: p.pool, StorageMark: egress.StorageMark, GuestNets: guests, OnLink: onLink, Own: own,
-		RouteMain: routeMain,
+		RouteMain: routeMain, Tunnels: tunnels,
 	})
 	if err != nil {
 		return err
@@ -531,11 +555,13 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 
 	if p.egress != nil {
 		proved = true
+		p.routedByMain = routeMain
 		p.egress.SetRoutedByMain(routeMain)
 
 		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, now that nothing it
-		// writes carries their mark.
-		if !p.routesByMain() {
+		// writes carries their mark, once no guest's own rules may still be main's: they are what says
+		// a tunnel is still refused, and the refusal goes only with them.
+		if !p.routesByMain() && !p.egress.AnyRoutedByMain() {
 			if err := p.removeRouteRules(ctx); err != nil {
 				p.log.Warn("could not take away billet's policy rules for guests routed by main, which route "+
 					"nothing while no rule marks a guest; this is tried again at the next write", "error", err)

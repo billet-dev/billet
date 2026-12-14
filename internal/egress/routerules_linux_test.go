@@ -2,6 +2,7 @@ package egress
 
 import (
 	"encoding/binary"
+	"net/netip"
 	"strings"
 	"syscall"
 	"testing"
@@ -9,13 +10,13 @@ import (
 	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
-// ruleAttr is one attribute of a crafted rule message.
+// ruleAttr is one attribute of a crafted rule or route message.
 type ruleAttr struct {
 	kind  uint16
 	value []byte
 }
 
-// u32 is a rule attribute's 32-bit value.
+// u32 is an attribute's 32-bit value.
 func u32(kind uint16, v uint32) ruleAttr {
 	b := make([]byte, 4)
 	binary.NativeEndian.PutUint32(b, v)
@@ -23,13 +24,11 @@ func u32(kind uint16, v uint32) ruleAttr {
 	return ruleAttr{kind, b}
 }
 
-// ruleMsg is a rule dump message as rtnetlink writes one: a fib_rule_hdr, then its attributes, each
-// padded to four bytes.
-func ruleMsg(table, action uint8, flags uint32, attrs ...ruleAttr) nlMessage {
-	data := make([]byte, fibRuleHdrLen)
-	data[0], data[4], data[7] = syscall.AF_INET, table, action
-	binary.NativeEndian.PutUint32(data[8:12], flags)
+// proto is a rule's FRA_PROTOCOL, one byte.
+func proto(p uint8) ruleAttr { return ruleAttr{fraProtocol, []byte{p}} }
 
+// appendAttrs appends attrs to data as rtnetlink writes them, each padded to four bytes.
+func appendAttrs(data []byte, attrs []ruleAttr) []byte {
 	for _, a := range attrs {
 		n := syscall.SizeofRtAttr + len(a.value)
 		head := make([]byte, syscall.SizeofRtAttr)
@@ -40,40 +39,64 @@ func ruleMsg(table, action uint8, flags uint32, attrs ...ruleAttr) nlMessage {
 		data = append(data, make([]byte, align4(n)-n)...)
 	}
 
-	return nlMessage{kind: syscall.RTM_NEWRULE, data: data}
+	return data
 }
+
+// ruleMsg is a rule dump message as rtnetlink writes one: a fib_rule_hdr, then its attributes.
+func ruleMsg(table, action uint8, flags uint32, attrs ...ruleAttr) nlMessage {
+	data := make([]byte, fibRuleHdrLen)
+	data[0], data[4], data[7] = syscall.AF_INET, table, action
+	binary.NativeEndian.PutUint32(data[8:12], flags)
+
+	return nlMessage{kind: syscall.RTM_NEWRULE, data: appendAttrs(data, attrs)}
+}
+
+// billet's two rules' mark and mask, as the kernel stores them.
+var (
+	billetMark = u32(fraFwmark, workspacenet.RouteRuleMark)
+	billetMask = u32(fraFwmask, workspacenet.RouteRuleMask)
+	billetProt = proto(workspacenet.RouteProtocol)
+)
 
 // The rules a host holds, as its kernel writes them (#2088): the local table's lookup, billet's two,
 // and a VPN's after them.
 var (
 	localRule = ruleMsg(rtTableLocal, frActToTbl, fibRulePermanent, u32(fraTable, rtTableLocal),
-		u32(fraSuppressPrefixlen, noSuppress), ruleAttr{fraProtocol, []byte{2}})
+		u32(fraSuppressPrefixlen, noSuppress), proto(2))
 	billetMain = ruleMsg(rtTableMain, frActToTbl, 0, u32(fraTable, rtTableMain), u32(fraSuppressPrefixlen, noSuppress),
-		ruleAttr{fraProtocol, []byte{0}}, u32(fraPriority, workspacenet.RoutePref),
-		u32(fraFwmark, workspacenet.RouteMark), u32(fraFwmask, fullMask))
+		billetProt, u32(fraPriority, workspacenet.RoutePref), billetMark, billetMask)
 	billetUnreachable = ruleMsg(0, frActUnreachable, 0, u32(fraTable, 0), u32(fraSuppressPrefixlen, noSuppress),
-		ruleAttr{fraProtocol, []byte{0}}, u32(fraPriority, workspacenet.UnreachablePref),
-		u32(fraFwmark, workspacenet.RouteMark), u32(fraFwmask, fullMask))
+		billetProt, u32(fraPriority, workspacenet.UnreachablePref), billetMark, billetMask)
 	vpnRule = ruleMsg(0, frActToTbl, 0x2, u32(fraTable, 65743), u32(fraSuppressPrefixlen, noSuppress),
-		u32(fraPriority, 32765), u32(fraFwmark, 0x100cf), u32(fraFwmask, fullMask))
+		u32(fraPriority, 32765), u32(fraFwmark, 0x100cf), u32(fraFwmask, 0xffffffff))
 )
 
-// BILLET'S RULES ARE PROVED ONLY AS IT WRITES THEM, WITH NOTHING BUT THE LOCAL TABLE AHEAD (#2088): a rule
-// ahead of them, another at their priority, or one of theirs that matches more narrowly or otherwise
-// (an inversion, another mask, an interface, a suppression) decides a guest's packet some other way.
+// BILLET'S RULES ARE PROVED ONLY AS IT WRITES THEM, WITH NOTHING BUT THE LOCAL TABLE'S PLAIN LOOKUP AHEAD
+// (#2088): a rule ahead of them, another at their priority, or one of theirs that matches more narrowly
+// or otherwise (an inversion, another mark or mask, an interface, a suppression, another manager's
+// protocol) decides a guest's packet some other way.
 func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 	t.Parallel()
 
-	ahead := func(pref uint32) nlMessage {
-		return ruleMsg(100, frActToTbl, 0, u32(fraTable, 100), u32(fraPriority, pref), u32(fraFwmark, 1),
-			u32(fraFwmask, fullMask))
+	// local is a rule at pref looking in the local table, changed by extra.
+	local := func(pref uint32, action uint8, extra ...ruleAttr) nlMessage {
+		attrs := append([]ruleAttr{u32(fraTable, rtTableLocal), u32(fraSuppressPrefixlen, noSuppress)}, extra...)
+		if pref != 0 {
+			attrs = append(attrs, u32(fraPriority, pref))
+		}
+
+		return ruleMsg(rtTableLocal, action, 0, attrs...)
 	}
 
-	ours := func(action, table uint8, pref uint32, flags uint32, extra ...ruleAttr) nlMessage {
-		attrs := append([]ruleAttr{u32(fraTable, uint32(table)), u32(fraPriority, pref),
-			u32(fraFwmark, workspacenet.RouteMark), u32(fraFwmask, fullMask)}, extra...)
+	// ours is billet's lookup or unreachable rule at pref, as written but for what is changed.
+	ours := func(action, table uint8, pref uint32, flags uint32, mark, mask ruleAttr, prot ruleAttr, extra ...ruleAttr) nlMessage {
+		attrs := append([]ruleAttr{u32(fraTable, uint32(table)), u32(fraPriority, pref), mark, mask, prot}, extra...)
 
 		return ruleMsg(table, action, flags, attrs...)
+	}
+
+	lookup := func(flags uint32, mark, mask, prot ruleAttr, extra ...ruleAttr) nlMessage {
+		return ours(frActToTbl, rtTableMain, workspacenet.RoutePref, flags, mark, mask, prot, extra...)
 	}
 
 	for name, c := range map[string]struct {
@@ -88,45 +111,62 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 		"none":                       {msgs: []nlMessage{localRule, vpnRule}},
 		"the lookup alone":           {msgs: []nlMessage{localRule, billetMain, vpnRule}, main: true},
 		"the unreachable rule alone": {msgs: []nlMessage{localRule, billetUnreachable}, unreachable: true},
-		"another rule ahead": {
-			msgs: []nlMessage{localRule, ahead(50), billetMain, billetUnreachable}, main: true, unreachable: true,
-			blocked: "priority 50 decides before",
+		"a plain lookup of local at priority 50": {
+			msgs: []nlMessage{localRule, local(50, frActToTbl), billetMain, billetUnreachable}, main: true,
+			unreachable: true, blocked: "priority 50 decides before",
 		},
-		"another table's lookup at priority 0": {
-			msgs: []nlMessage{ahead(0), billetMain, billetUnreachable}, main: true, unreachable: true,
+		"a lookup of local with a mark at priority 0": {
+			msgs: []nlMessage{local(0, frActToTbl, u32(fraFwmark, 1), u32(fraFwmask, 0xffffffff)), billetMain,
+				billetUnreachable},
+			main: true, unreachable: true, blocked: "priority 0 decides before",
+		},
+		"a lookup of local on one interface at priority 0": {
+			msgs: []nlMessage{local(0, frActToTbl, ruleAttr{3, []byte("bw-0\x00")}), billetMain, billetUnreachable},
+			main: true, unreachable: true, blocked: "priority 0 decides before",
+		},
+		"an unreachable rule at priority 0": {
+			msgs: []nlMessage{local(0, frActUnreachable), billetMain, billetUnreachable}, main: true, unreachable: true,
 			blocked: "priority 0 decides before",
 		},
-		"another rule at billet's priority": {
-			msgs: []nlMessage{localRule, ahead(uint32(workspacenet.RoutePref)), billetMain, billetUnreachable},
+		"another table's lookup at priority 0": {
+			msgs: []nlMessage{ruleMsg(100, frActToTbl, 0, u32(fraTable, 100)), billetMain, billetUnreachable},
+			main: true, unreachable: true, blocked: "priority 0 decides before",
+		},
+		"another mark's lookup of main at billet's priority": {
+			msgs: []nlMessage{localRule, lookup(0, u32(fraFwmark, 1), billetMask, billetProt), billetMain, billetUnreachable},
 			main: true, unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup inverted": {
-			msgs:        []nlMessage{localRule, ours(frActToTbl, rtTableMain, workspacenet.RoutePref, 0x2), billetUnreachable},
+			msgs:        []nlMessage{localRule, lookup(0x2, billetMark, billetMask, billetProt), billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup in another table": {
-			msgs:        []nlMessage{localRule, ours(frActToTbl, 100, workspacenet.RoutePref, 0), billetUnreachable},
+			msgs: []nlMessage{localRule, ours(frActToTbl, 100, workspacenet.RoutePref, 0, billetMark, billetMask, billetProt),
+				billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup on one interface": {
-			msgs: []nlMessage{localRule, ours(frActToTbl, rtTableMain, workspacenet.RoutePref, 0,
-				ruleAttr{3, []byte("bw-0\x00")}), billetUnreachable},
+			msgs: []nlMessage{localRule, lookup(0, billetMark, billetMask, billetProt, ruleAttr{3, []byte("bw-0\x00")}),
+				billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup suppressing its default": {
-			msgs: []nlMessage{localRule, ours(frActToTbl, rtTableMain, workspacenet.RoutePref, 0,
-				u32(fraSuppressPrefixlen, 0)), billetUnreachable},
+			msgs: []nlMessage{localRule, lookup(0, billetMark, billetMask, billetProt, u32(fraSuppressPrefixlen, 0)),
+				billetUnreachable},
+			unreachable: true, blocked: "holds priority 98",
+		},
+		"billet's lookup on another mask": {
+			msgs:        []nlMessage{localRule, lookup(0, billetMark, u32(fraFwmask, 0xffffffff), billetProt), billetUnreachable},
+			unreachable: true, blocked: "holds priority 98",
+		},
+		"billet's lookup by another manager": {
+			msgs:        []nlMessage{localRule, lookup(0, billetMark, billetMask, proto(4)), billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's unreachable rule a blackhole": {
-			msgs: []nlMessage{localRule, billetMain, ours(6, 0, workspacenet.UnreachablePref, 0)},
+			msgs: []nlMessage{localRule, billetMain, ours(6, 0, workspacenet.UnreachablePref, 0, billetMark, billetMask,
+				billetProt)},
 			main: true, blocked: "holds priority 99",
-		},
-		"billet's lookup on part of its mark": {
-			msgs: []nlMessage{localRule, ruleMsg(rtTableMain, frActToTbl, 0, u32(fraTable, rtTableMain),
-				u32(fraPriority, workspacenet.RoutePref), u32(fraFwmark, workspacenet.RouteMark), u32(fraFwmask, 0xffff0000)),
-				billetUnreachable},
-			unreachable: true, blocked: "holds priority 98",
 		},
 	} {
 		got, err := judgeRules(c.msgs)
@@ -144,13 +184,65 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 	}
 
 	// A RULE THAT DOES NOT READ IS COULD-NOT-TELL, never a rule left out.
-	short := nlMessage{kind: syscall.RTM_NEWRULE, data: []byte{syscall.AF_INET, 0, 0}}
-	if _, err := judgeRules([]nlMessage{localRule, short, billetMain, billetUnreachable}); err == nil {
-		t.Error("a rule shorter than its header read as none")
+	for name, c := range map[string]struct {
+		msg  nlMessage
+		want string
+	}{
+		"shorter than its header": {nlMessage{kind: syscall.RTM_NEWRULE, data: []byte{syscall.AF_INET, 0, 0}}, "shorter than its header"},
+		"a priority of one byte":  {ruleMsg(rtTableMain, frActToTbl, 0, ruleAttr{fraPriority, []byte{98}}), "is not a number"},
+		"a protocol of four bytes": {ruleMsg(rtTableMain, frActToTbl, 0, u32(fraProtocol, workspacenet.RouteProtocol)),
+			"protocol is not one byte"},
+	} {
+		if _, err := judgeRules([]nlMessage{localRule, c.msg, billetMain, billetUnreachable}); err == nil ||
+			!strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: read as %v, want refused saying %q", name, err, c.want)
+		}
+	}
+}
+
+// routeMsg is a crafted IPv4 route dump message: of dstLen, kind (RTN_*), in table, with attrs, its
+// header's table COMPAT past 255 as the kernel writes one.
+func routeMsg(dstLen uint8, kind uint8, table uint32, attrs ...ruleAttr) nlMessage {
+	data := make([]byte, syscall.SizeofRtMsg)
+	data[0], data[1], data[7] = syscall.AF_INET, dstLen, kind
+	data[4] = syscall.RT_TABLE_COMPAT
+
+	if table < 256 {
+		data[4] = uint8(table)
 	}
 
-	bad := ruleMsg(rtTableMain, frActToTbl, 0, ruleAttr{fraPriority, []byte{98}})
-	if _, err := judgeRules([]nlMessage{localRule, bad}); err == nil {
-		t.Error("a priority that is not a number read")
+	return nlMessage{kind: syscall.RTM_NEWROUTE, data: appendAttrs(data, append([]ruleAttr{u32(syscall.RTA_TABLE, table)}, attrs...))}
+}
+
+// addr4 is an IPv4 address attribute.
+func addr4(kind uint16, a string) ruleAttr {
+	b := netip.MustParseAddr(a).As4()
+
+	return ruleAttr{kind, b[:]}
+}
+
+// THE LOCAL TABLE DECIDES BEFORE BILLET'S RULES, so a unicast route there through a gateway is one more
+// way out (#2088); the kernel's own entries (local and broadcast addresses) and a direct route are not.
+func TestALocalRouteThroughAGatewayIsFound(t *testing.T) {
+	t.Parallel()
+
+	own := routeMsg(32, syscall.RTN_LOCAL, rtTableLocal, addr4(syscall.RTA_DST, "192.0.2.10"))
+	direct := routeMsg(24, syscall.RTN_UNICAST, rtTableLocal, addr4(syscall.RTA_DST, "198.51.100.0"),
+		u32(syscall.RTA_OIF, 2))
+	mainVia := routeMsg(0, syscall.RTN_UNICAST, rtTableMain, addr4(syscall.RTA_GATEWAY, "192.0.2.1"))
+	localVia := routeMsg(24, syscall.RTN_UNICAST, rtTableLocal, addr4(syscall.RTA_DST, "203.0.113.0"),
+		addr4(syscall.RTA_GATEWAY, "192.0.2.1"))
+
+	for name, c := range map[string]struct {
+		msgs []nlMessage
+		want bool
+	}{
+		"the kernel's own, a direct route, main's default": {msgs: []nlMessage{own, direct, mainVia}},
+		"a local route through a gateway":                  {msgs: []nlMessage{own, localVia, mainVia}, want: true},
+	} {
+		got, err := localRoutesThroughAGateway(c.msgs)
+		if err != nil || got != c.want {
+			t.Errorf("%s: read as %v (%v), want %v", name, got, err, c.want)
+		}
 	}
 }

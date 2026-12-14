@@ -1737,6 +1737,8 @@ func (a *attached) binding(local hostNets) binding {
 		b.prefixes, b.err = workspacenet.PublicRanges(local.onLinkOf(a.Kind))
 	}
 
+	b.byMain = local.byMain && a.Kind == Routed && (a.refusing() || b.public)
+
 	return b
 }
 
@@ -1777,7 +1779,7 @@ func (b binding) derived() string {
 	own := slices.Clone(b.own)
 	slices.SortFunc(own, netip.Prefix.Compare)
 
-	return fmt.Sprint(b.refuse, own, b.public, b.prefixes)
+	return fmt.Sprint(b.refuse, own, b.public, b.prefixes, b.byMain)
 }
 
 // install writes a guest's rules from b, and remembers what of them the host's networks decided

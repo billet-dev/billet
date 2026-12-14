@@ -94,12 +94,16 @@ Part of the `billet-providers-local` skill. Each rule is stated in full, with th
 - **After a restart or an upgrade:** `KeepWorkspaces` and `DialWorkspace` find a workspace's jail with `findJail`, since after a Firecracker upgrade it is under the earlier build's directory. They check its owner, and open its namespace from `/proc/<vmm pid>/ns/net` between two `pidOwner` proofs. `KeepWorkspaces` takes the lease's lock before it publishes a namespace, so it never holds one a `Destroy` already let go.
 - **The way out, `node.firecracker.workspace_routing` (#2088):** with `host`, the default, a `bw-*` guest's forwarded packet follows the host's own policy rules, so a VPN routing by a table of its own (WARP in Include mode: `32765: not fwmark 0x100cf lookup 65743`, measured on the reference deployment's ubuntu-01, 2026-12-14) would carry it under the host's identity. Egress therefore refuses it every table's direct routes, its VPN's anycast /32s among them.
   - **With `main`:**
-    - **The mark:** the host's workspace table marks every connection a `bw-*` guest opens, both ways, with `workspacenet.RouteMark`, only where neither the packet nor its connection carries a mark. It runs at mangle priority, after egress's chains at -200 set the DNS and storage marks.
-    - **The rules:** two policy rules route the mark by main or nowhere, at priorities 98 and 99.
-    - **The belt:** `meta oiftype != ether` drops such a guest's packet leaving by a tunnel. A tun and WireGuard are `link/none`, measured on kernel 7.0, 2026-12-14.
-  - **Ordering:** `ensureRouteRules` adds the rules, the lookup first, only where they are missing and nothing but `local` is ahead. The kernel's own read-back (`egress.RouteRules`, an RTM_GETRULE dump) proves them before the mark is written. The narrower host refusal goes in the same nft transaction as the mark and the belt.
-  - **A guest's own chain:** it narrows only once that transaction is proved (`SetRoutedByMain`) and the rules still read as billet's, and every table's again otherwise.
-  - **Turning it off:** the mark's chain is declared empty, and billet's rules come off only after.
+    - **The mark:** the host's workspace table marks every `bw-*` packet and its connection, both ways, with `workspacenet.RouteMark`, only where nothing else did. It runs at mangle priority, after egress's chains at -200 set the DNS and storage marks. A guest's own chain narrowed to main's networks marks what it admits itself (`binding.byMain`), so a narrowed refusal is never in force without the mark, whatever becomes of the host's table.
+    - **The rules:** two policy rules, `protocol 177`, at priorities 98 and 99, route `RouteRuleMark/RouteRuleMask` by main or nowhere. The mask holds the route mark and the storage mark and no DNS mark. The kernel matches a delete on its protocol (measured on kernel 7.0, 2026-12-14), so billet never deletes another manager's rule.
+    - **The forward drops:** anything forwarded unmarked, and the belt: `meta oiftype != ether`, storage aside. A tun and WireGuard are `link/none`, measured on kernel 7.0, 2026-12-14. A TAP or policy IPsec is not told apart.
+  - **Ordering:**
+    - `ensureRouteRules` adds the unreachable rule first, then the lookup, only where missing and with nothing but `local`'s plain lookup ahead and no gateway route in `local`.
+    - The kernel's read-back (`egress.RouteRules`, an RTM_GETRULE dump) proves them before the mark is written.
+    - The narrower host refusal is written in the same nft transaction as the mark and the belt.
+  - **A guest's own chain** narrows only once that transaction is proved (`SetRoutedByMain`, cleared on every failed write from its first step) and the rules still read as billet's.
+  - **Could-not-tell:** rules unreadable after a write that marked leave everything in force.
+  - **Turning it off:** the mark's chain is declared empty at once. The belt stays while `AnyRoutedByMain` says a guest's chain may still be narrowed and billet's rules are there, and billet's rules come off only once it says none is.
   - **`checkPoolRoutes` passes both rules:** the lookup names main, and the unreachable rule ends the lookup.
 - **The real tests:** `realworkspace_linux_test.go` with real forks on a prepared host (`BILLET_TEST_WORKSPACE_NETWORK`), in a sandbox of its own (`internal/realsandbox`), and `realworkspacenet_linux_test.go` with stand-in guests in a thrown-away namespace (`BILLET_TEST_WORKSPACENET_NETNS=1`, under `unshare -nm` with sysfs remounted, since sysfs shows the mounting namespace's devices).
 

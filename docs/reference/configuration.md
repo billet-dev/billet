@@ -212,20 +212,32 @@ Its preflight requires `nsenter`, `sysctl` and `nft`. A workspace is also refuse
 With `host`, the default, it leaves by the host's own policy routing. A VPN on the host that routes by a table of its own, such as Cloudflare WARP in Include mode, would then carry the guest's traffic under the host's identity. To prevent that, every table's directly reached networks are refused to the guest, which can refuse it public addresses its egress list admits.
 
 With `main`, the node routes the guest by the main table alone:
-- It marks every connection the guest opens, both ways, with billet's own mark, `0xb1e90000`.
-- It adds two policy rules ahead of any VPN's:
-  - `priority 98 fwmark 0xb1e90000 lookup main`;
-  - `priority 99 fwmark 0xb1e90000 unreachable`.
-- The host's rules drop a guest packet leaving by any device that is not Ethernet. A rule removed by hand therefore fails closed, never into a tunnel.
-- Only the main and local tables' networks are then refused to the guest, beside the internal ranges.
+- **The mark:** every connection the guest opens is marked, both ways, with billet's own mark, `0xb1e90000`. A guest whose own egress chain is narrowed to main's networks carries the mark in that chain too, written in the same transaction, so the narrower refusal is never in force without it.
+- **Two policy rules,** ahead of any VPN's, tagged `protocol 177`:
+  - `priority 98 fwmark 0xb1e80000/0xfffe0000 lookup main`;
+  - `priority 99 fwmark 0xb1e80000/0xfffe0000 unreachable`.
 
-The node writes the mark only once both rules read back from the kernel as billet's, with nothing but the local table's lookup ahead of them. Until then, the guest is refused every table's networks, as with `host`. Where another rule already holds priority 98 or 99, or decides ahead of them, the node adds nothing and routes guests as with `host`. Turning `main` off empties the mark's chain and then removes billet's two rules.
+  The mask also matches a guest's storage mark (`0xb1e80000`), so its storage traffic is routed by main too.
+- **What the host's rules drop:**
+  - a guest's forwarded packet that carries neither mark;
+  - one leaving by any device that is not Ethernet, apart from storage traffic. A rule removed by hand therefore fails closed, never into a tunnel. This refusal of a tunnel is written whenever `main` is asked for, and it stays while any guest's own chain may still be narrowed.
+- **What is refused:** only the main and local tables' networks, beside the internal ranges.
 
-`billet check` says which way guests leave. With `main` it fails when:
+**When the node writes the mark:**
+- Only once both rules read back from the kernel as billet's, with nothing ahead of them but the local table's plain lookup, and nothing in the local table through a gateway. Until then, the guest is refused every table's networks, as with `host`.
+- Where another rule already holds priority 98 or 99, or decides ahead of them, the node adds nothing and routes guests as with `host`.
+- When the rules cannot be read after a write that marked, the node leaves what is in force rather than un-mark every guest.
+
+**Turning `main` off:** the mark's chain is emptied at once. Billet's two rules are removed only once no guest's own chain is still narrowed.
+
+**What the refusal of a tunnel does not cover:** a VPN on an Ethernet-type device, such as a TAP, or policy-based IPsec. Neither is a way out a guest routed by `main` is promised to be kept from.
+
+`billet check` says which way guests leave, and whether the host's rules already mark guests. With `main` it fails when:
 - another rule decides first;
 - the rules cannot be read;
-- the main table has no default route;
-- main's default route leaves by a device that is not Ethernet.
+- the main table has no default route, or one through a nexthop object it cannot read;
+- main's default route leaves by a device that is not Ethernet;
+- that device filters reverse paths strictly (`rp_filter` 1) without taking the mark into account (`src_valid_mark` 0). Its replies from an address another table routes would then be dropped.
 
 ### `node.ceph` (required for firecracker, refused otherwise)
 

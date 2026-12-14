@@ -78,7 +78,10 @@ func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
 			return nil, fmt.Errorf("egress: read a route's attributes: %w", err)
 		}
 
-		var oifs []int32
+		var (
+			oifs    []int32
+			nexthop bool
+		)
 
 		for _, a := range attrs {
 			switch a.kind {
@@ -101,12 +104,23 @@ func mainDefaultIndexes(msgs []nlMessage) ([]int32, error) {
 				}
 
 				oifs = append(oifs, hops...)
+			case rtaNHID:
+				nexthop = true
 			}
 		}
 
-		if table == syscall.RT_TABLE_MAIN {
-			out = append(out, oifs...)
+		if table != syscall.RT_TABLE_MAIN {
+			continue
 		}
+
+		// A NEXTHOP OBJECT NAMES ITS DEVICE IN THE OBJECT, which this does not read: could-not-tell, never
+		// a default that leaves by nothing.
+		if nexthop {
+			return nil, errors.New("egress: the main table's default route goes through a nexthop object, whose " +
+				"device this node does not read")
+		}
+
+		out = append(out, oifs...)
 	}
 
 	return out, nil

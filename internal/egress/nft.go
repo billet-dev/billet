@@ -308,6 +308,10 @@ type binding struct {
 	// own is the node's own public addresses, each a /32 (#1437), which a workspace's chain refuses
 	// before its storage network as well as within refuse (#1510).
 	own []netip.Prefix
+	// byMain says refuse and a public guest's prefixes were made from the networks the main table
+	// reaches alone, for a guest routed by main (#2088), which the host's rules then refuse any way out
+	// but an Ethernet device for as long as it is in force (Host.AnyRoutedByMain).
+	byMain bool
 	// storage is the storage network the guest reaches on Ceph's ports, marked for
 	// the role's guard; nil for none.
 	storage []netip.Prefix
@@ -455,6 +459,15 @@ func attachScript(b binding) string {
 
 		rule("job", "ip saddr != %s goto deny_%s", b.gateway.Masked(), b.key)
 		rule("job", "%s accept", markDNS)
+
+		// A CHAIN NARROWED TO WHAT MAIN REACHES MARKS WHAT IT ADMITS TO BE ROUTED BY MAIN (#2088), in its
+		// own transaction, so the narrower refusal is never in force without the mark, whatever becomes
+		// of the host's rules: after its DNS, which keeps its own mark, and before its storage network,
+		// whose mark the rules route by main as well, and on the connection, for the host's rules to
+		// route its replies by.
+		if b.byMain {
+			rule("job", "meta mark set %#x ct mark set %#x", workspacenet.RouteMark, workspacenet.RouteMark)
+		}
 
 		// THE NODE'S OWN PUBLIC ADDRESSES BEFORE ITS STORAGE NETWORK (#1510): a storage network that
 		// holds one, or comes to once the node learns it, would otherwise reach it on Ceph's ports,

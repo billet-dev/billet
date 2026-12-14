@@ -12,14 +12,78 @@ import (
 // routeRulesWhat names the rule dump in its errors.
 const routeRulesWhat = "this host's policy rules"
 
-// readRouteRules reads this host's IPv4 policy rules over rtnetlink and judges billet's (#2088).
+// readRouteRules reads this host's IPv4 policy rules over rtnetlink and judges billet's (#2088), and
+// the local table their one predecessor looks in: a unicast route there through a gateway decides a
+// guest's packet before billet's rules, and leaves it by a way no refusal names.
 func readRouteRules() (RouteRules, error) {
 	msgs, err := nlDump(syscall.RTM_GETRULE, syscall.AF_INET, routeRulesWhat)
 	if err != nil {
 		return RouteRules{}, err
 	}
 
-	return judgeRules(msgs)
+	r, err := judgeRules(msgs)
+	if err != nil {
+		return RouteRules{}, err
+	}
+
+	routes, err := nlDump(syscall.RTM_GETROUTE, syscall.AF_INET, routesWhat)
+	if err != nil {
+		return RouteRules{}, err
+	}
+
+	gateway, err := localRoutesThroughAGateway(routes)
+	if err != nil {
+		return RouteRules{}, err
+	}
+
+	if gateway && r.Blocked == "" {
+		r.Blocked = "the local table routes through a gateway, which decides before billet's rules"
+	}
+
+	return r, nil
+}
+
+// localRoutesThroughAGateway says whether the local table holds a unicast route through a gateway,
+// which the kernel never makes there itself.
+func localRoutesThroughAGateway(msgs []nlMessage) (bool, error) {
+	for i := range msgs {
+		data := msgs[i].data
+		if msgs[i].kind != syscall.RTM_NEWROUTE {
+			continue
+		}
+
+		if len(data) < syscall.SizeofRtMsg {
+			return false, errors.New("egress: a route that is shorter than its header")
+		}
+
+		family, table, kind := data[0], uint32(data[4]), data[7]
+
+		attrs, err := nlAttrs(data[syscall.SizeofRtMsg:])
+		if err != nil {
+			return false, fmt.Errorf("egress: read a route's attributes: %w", err)
+		}
+
+		gateway := false
+
+		for _, a := range attrs {
+			switch a.kind {
+			case syscall.RTA_TABLE:
+				if len(a.value) != 4 {
+					return false, errors.New("egress: a route's table is not a number")
+				}
+
+				table = binary.NativeEndian.Uint32(a.value)
+			case syscall.RTA_GATEWAY, rtaVia, rtaNHID, syscall.RTA_MULTIPATH:
+				gateway = true
+			}
+		}
+
+		if family == syscall.AF_INET && kind == syscall.RTN_UNICAST && table == rtTableLocal && gateway {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // The words of a fib_rule_hdr and its attributes (linux/fib_rules.h), which rtnetlink answers a
@@ -45,7 +109,6 @@ const (
 
 	// noSuppress is the kernel's -1 for a rule that suppresses nothing, as rtnetlink writes it.
 	noSuppress = 0xffffffff
-	fullMask   = 0xffffffff
 )
 
 // policyRule is one rule as a dump says it, kept only in the words the judgement reads.
@@ -55,6 +118,8 @@ type policyRule struct {
 	mark, mask  uint32
 	hasMark     bool
 	plain       bool
+	// protocol is who added it (FRA_PROTOCOL), which is how billet's are told from another manager's.
+	protocol uint8
 }
 
 // readRule reads one rule dump message's body, every attribute: one that does not read is
@@ -110,7 +175,12 @@ func readRule(data []byte) (policyRule, error) {
 				r.plain = false
 			}
 		case fraProtocol:
-			// WHO ADDED IT matches nothing.
+			// WHO ADDED IT matches nothing, and says whose it is.
+			if len(a.value) != 1 {
+				return policyRule{}, errors.New("egress: a policy rule's protocol is not one byte")
+			}
+
+			r.protocol = a.value[0]
 		default:
 			// ANY OTHER SELECTOR (an interface, a source, a port, a uid range, a goto) narrows what it
 			// matches, so it is not a rule this takes for one of its own, nor the local table's.
@@ -142,7 +212,8 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 			return RouteRules{}, err
 		}
 
-		ours := r.plain && r.hasMark && r.mark == workspacenet.RouteMark && r.mask == fullMask
+		ours := r.plain && r.hasMark && r.mark == workspacenet.RouteRuleMark && r.mask == workspacenet.RouteRuleMask &&
+			r.protocol == workspacenet.RouteProtocol
 
 		switch {
 		case r.pref < workspacenet.RoutePref:

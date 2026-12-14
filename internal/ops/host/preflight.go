@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,6 +28,7 @@ import (
 	"github.com/billet-dev/billet/internal/store/ebss3"
 	"github.com/billet-dev/billet/internal/thinpool"
 	"github.com/billet-dev/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // checkEC2Credentials proves this machine can act on its ec2 configuration.
@@ -656,24 +659,67 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 		return err
 	}
 
-	if err := judgeWorkspaceRouting(env, cfg.Node.Firecracker.WorkspaceRouting, egress.ReadRouteRules,
-		egress.ReadMainExit); err != nil {
+	if err := judgeWorkspaceRouting(env, cfg.Node.Firecracker.WorkspaceRouting, hostRoutingReads(ctx)); err != nil {
 		return err
 	}
 
 	return checkRootPool(ctx, env, cfg, thinpool.Exec, isRoot(), hostRootPoolOps)
 }
 
+// routingReads is what judgeWorkspaceRouting reads of this host: billet's policy rules, how the main
+// table leaves it, one of its IPv4 sysctls by device ("all" among them) and name, and how many rules
+// the host's mark chain holds (#2088).
+type routingReads struct {
+	rules   func() (egress.RouteRules, error)
+	exit    func() (egress.MainExit, error)
+	sysctl  func(device, name string) (int, error)
+	marking func() (int, error)
+}
+
+// hostRoutingReads reads them from this host: the kernel over rtnetlink, /proc/sys, and nft.
+func hostRoutingReads(ctx context.Context) routingReads {
+	return routingReads{
+		rules: egress.ReadRouteRules,
+		exit:  egress.ReadMainExit,
+		sysctl: func(device, name string) (int, error) {
+			if device == "" || device == "." || device == ".." || strings.Contains(device, "/") {
+				return 0, fmt.Errorf("%q is no device name", device)
+			}
+
+			raw, err := os.ReadFile(filepath.Join("/proc/sys/net/ipv4/conf", device, name))
+			if err != nil {
+				return 0, err
+			}
+
+			return strconv.Atoi(strings.TrimSpace(string(raw)))
+		},
+		marking: func() (int, error) {
+			out, err := exec.CommandContext(ctx, "nft", "-j", "list", "chain", "inet", "billet_workspace",
+				"prerouting").Output()
+			if err != nil {
+				return 0, err
+			}
+
+			counts, err := workspacenet.ListedRules(out)
+			if err != nil {
+				return 0, err
+			}
+
+			return counts["inet billet_workspace prerouting"], nil
+		},
+	}
+}
+
 // judgeWorkspaceRouting says how a guest in a namespace of its own leaves this host (#2088). Routed
-// by main, it FAILS where the node would not route it so (another policy rule decides first, or
-// the rules cannot be read) and where main's default route leaves by no Ethernet device, since the
-// host's rules then refuse every such guest's packet a way out. Billet's rules not yet there are the
-// node's to add. Routed by the host, billet's rules left from an earlier routing are said, never
-// fatal: nothing marks a packet they route, and the node takes them away at its next write.
-func judgeWorkspaceRouting(env cli.Env, routing string, rules func() (egress.RouteRules, error),
-	exit func() (egress.MainExit, error),
-) error {
-	r, rulesErr := rules()
+// by main, it FAILS where the node would not route it so (another policy rule decides first, or the
+// rules cannot be read), where main's default route leaves by no Ethernet device, since the host's
+// rules then refuse every such guest's packet a way out, and where that device's strict reverse-path
+// filter, blind to the mark, would drop the replies to what another table routes. Billet's rules not
+// yet there, and a host's rules not yet marking, are the node's to put in place, and said as such.
+// Routed by the host, billet's rules left from an earlier routing are said, never fatal: the node
+// takes them away once no guest's own rules may still be main's.
+func judgeWorkspaceRouting(env cli.Env, routing string, read routingReads) error {
+	r, rulesErr := read.rules()
 
 	if routing != config.WorkspaceRoutingMain {
 		if rulesErr == nil && (r.Main || r.Unreachable) {
@@ -693,15 +739,25 @@ func judgeWorkspaceRouting(env cli.Env, routing string, rules func() (egress.Rou
 	case r.Blocked != "":
 		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s, so the node routes "+
 			"guests in namespaces of their own by this host's policy instead", r.Blocked))
-	case r.Proved():
-		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone: "+
-			"billet's policy rules are in place\n")
-	default:
+	case !r.Proved():
 		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone once "+
 			"the node puts billet's policy rules in place (lookup %v, unreachable %v)\n", r.Main, r.Unreachable)
+	default:
+		// THE RULES ARE NOT THE ROUTING: only the host's rules marking a guest route it by them.
+		switch n, err := read.marking(); {
+		case err != nil:
+			fmt.Fprintf(env.Stdout, "routing  billet's policy rules are in place; whether the host's rules mark "+
+				"guests to be routed by them could not be read: %v\n", err)
+		case n == 0:
+			fmt.Fprintf(env.Stdout, "routing  billet's policy rules are in place, and the host's rules mark no "+
+				"guest by them yet: the node does at its next write\n")
+		default:
+			fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone: "+
+				"billet's policy rules are in place and the host's rules mark guests by them\n")
+		}
 	}
 
-	e, err := exit()
+	e, err := read.exit()
 
 	switch {
 	case err != nil:
@@ -716,9 +772,57 @@ func judgeWorkspaceRouting(env cli.Env, routing string, rules func() (egress.Rou
 			"packet", strings.Join(e.Devices, ", ")))
 	default:
 		fmt.Fprintf(env.Stdout, "         the main table's default route leaves by %s\n", strings.Join(e.Devices, ", "))
+
+		errs = append(errs, strictReversePath(read.sysctl, e.Devices)...)
 	}
 
 	return errors.Join(errs...)
+}
+
+// strictReversePath refuses each device whose effective reverse-path filter is strict (rp_filter 1, the
+// greater of all's and the device's) with no mark taken into it (src_valid_mark, either's): a reply
+// arriving there from an address another table routes looks back by that table, not main, and is
+// dropped. One that cannot be read is could-not-tell, and refused as such.
+func strictReversePath(sysctl func(device, name string) (int, error), devices []string) []error {
+	var errs []error
+
+	for _, dev := range devices {
+		values := map[string]int{}
+
+		var readErr error
+
+		for _, of := range []string{"all", dev} {
+			for _, name := range []string{"rp_filter", "src_valid_mark"} {
+				v, err := sysctl(of, name)
+				if err != nil {
+					readErr = errors.Join(readErr, err)
+
+					continue
+				}
+
+				values[of+"/"+name] = v
+			}
+		}
+
+		if readErr != nil {
+			errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s's reverse-path "+
+				"filter could not be read: %w", dev, readErr))
+
+			continue
+		}
+
+		strict := max(values["all/rp_filter"], values[dev+"/rp_filter"]) == 1
+		marked := values["all/src_valid_mark"] != 0 || values[dev+"/src_valid_mark"] != 0
+
+		if strict && !marked {
+			errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s filters reverse "+
+				"paths strictly (rp_filter 1) without the mark (src_valid_mark 0), so a guest's reply from an "+
+				"address another table routes would be dropped; set net.ipv4.conf.%s.src_valid_mark=1, or "+
+				"rp_filter=2", dev, dev))
+		}
+	}
+
+	return errs
 }
 
 // checkEgress says whether this host can enforce a tier's allowlist and record the

@@ -728,10 +728,12 @@ func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
 	for _, want := range []string{
 		"add chain inet billet_workspace prerouting { type filter hook prerouting priority mangle; policy accept; }",
 		"flush chain inet billet_workspace prerouting",
-		`prerouting iifname "bw-*" meta mark 0 ct mark 0 ct mark set 0xb1e90000`,
+		`prerouting iifname "bw-*" meta mark 0 meta mark set 0xb1e90000`,
+		`prerouting iifname "bw-*" meta mark 0xb1e90000 ct mark 0 ct mark set 0xb1e90000`,
 		`prerouting ct mark 0xb1e90000 meta mark 0 meta mark set 0xb1e90000`,
 		"flush chain inet billet_workspace forward",
-		`forward iifname "bw-*" meta oiftype != ether counter drop`,
+		`forward iifname "bw-*" meta mark != { 0xb1e90000, 0xb1e80000 } counter drop`,
+		`forward iifname "bw-*" meta mark != 0xb1e80000 meta oiftype != ether counter drop`,
 		`forward iifname "bw-*" oifname "bw-*" counter drop`,
 	} {
 		i := strings.Index(s, want)
@@ -759,40 +761,67 @@ func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
 		}
 	}
 
-	// WHAT MAIN WROTE, LISTED, IS NOT THE HOST'S ROUTING IN FORCE.
-	if err := ScriptRules(s).Holds(host); err == nil {
-		t.Error("main's rules, listed, hold the host's routing, whose mark's chain is empty")
-	}
-
 	// THE HOST'S OWN, AS nft LISTS THEM: every chain it declares named, the mark's with no rule.
-	listed := ScriptRules(host)
+	listing := func(script string) RuleCounts {
+		listed := ScriptRules(script)
 
-	for line := range strings.SplitSeq(host, "\n") {
-		if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "add" && fields[1] == "chain" {
-			listed[strings.Join(fields[2:5], " ")] += 0
+		for line := range strings.SplitSeq(script, "\n") {
+			if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "add" && fields[1] == "chain" {
+				listed[strings.Join(fields[2:5], " ")] += 0
+			}
 		}
+
+		return listed
 	}
 
-	if n, ok := listed["inet billet_workspace prerouting"]; !ok || n != 0 {
-		t.Fatalf("the host's routing lists its mark's chain as %d (%v), want 0", n, ok)
-	}
-
+	listed := listing(host)
 	if err := listed.Holds(host); err != nil {
 		t.Errorf("the host's own rules do not hold it: %v", err)
 	}
-}
 
-// THE ROUTE MARK IS NONE OF THE MARKS ITS CHAIN LEAVES ALONE: a guest's DNS marks and its storage
-// mark, each matched exactly elsewhere, so the mark's rules never take one for another; and its
-// rules are ahead of a VPN's.
-func TestTheRouteMarkIsNoOtherMark(t *testing.T) {
-	t.Parallel()
-
-	if RouteMark == testStorageMark || RouteMark&0xffff0000 == 0xb1e70000 || RouteMark == 0 {
-		t.Errorf("the route mark %#x is another mark's", RouteMark)
+	// WHAT MAIN LEFT IN THE MARK'S CHAIN, every other chain as the host's routing writes it, is not the
+	// host's routing in force, and is said to be the mark's chain.
+	listed["inet billet_workspace prerouting"] = 2
+	if err := listed.Holds(host); err == nil || !strings.Contains(err.Error(), "prerouting") {
+		t.Errorf("main's marks left in force hold the host's routing: %v", err)
 	}
 
-	if RoutePref >= UnreachablePref || UnreachablePref >= 32765 {
-		t.Errorf("the route rules %d and %d are not ahead of a VPN's", RoutePref, UnreachablePref)
+	// THE REFUSAL OF A TUNNEL ALONE, while a guest's own chain may still be narrowed: no mark.
+	r.Tunnels = true
+
+	tunnels, err := HostScript(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(tunnels, `forward iifname "bw-*" meta mark != 0xb1e80000 meta oiftype != ether counter drop`) ||
+		strings.Contains(tunnels, "0xb1e90000") {
+		t.Errorf("the refusal of a tunnel alone is not that alone:\n%s", tunnels)
+	}
+}
+
+// THE ROUTE MARK AND THE STORAGE MARK ARE WHAT BILLET'S RULES MATCH, AND NO DNS MARK IS (#2088): the
+// rules' mark under their mask holds both and none of 0xb1e70000-0xb1e7ffff, every one matched exactly
+// elsewhere. testStorageMark is the egress package's StorageMark and 0xb1e7 its markBase, which this
+// package cannot import. And the two rules are consecutive and ahead of a VPN's, so no rule between
+// them takes a marked packet main could not route before it is refused.
+func TestTheRouteRulesMatchTheRouteAndStorageMarksAlone(t *testing.T) {
+	t.Parallel()
+
+	matches := func(mark uint32) bool { return mark&RouteRuleMask == RouteRuleMark }
+
+	if !matches(RouteMark) || !matches(testStorageMark) || RouteMark == testStorageMark {
+		t.Errorf("the rules (%#x/%#x) do not hold both the route mark %#x and the storage mark %#x",
+			RouteRuleMark, RouteRuleMask, RouteMark, testStorageMark)
+	}
+
+	for _, dns := range []uint32{0xb1e70000, 0xb1e70001, 0xb1e7ffff} {
+		if matches(dns) {
+			t.Errorf("the rules match the DNS mark %#x", dns)
+		}
+	}
+
+	if RoutePref <= 0 || UnreachablePref != RoutePref+1 || UnreachablePref >= 32765 {
+		t.Errorf("the route rules %d and %d are not consecutive and ahead of a VPN's", RoutePref, UnreachablePref)
 	}
 }

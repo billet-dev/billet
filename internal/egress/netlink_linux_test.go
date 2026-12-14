@@ -3,7 +3,6 @@ package egress
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -610,6 +609,7 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 		addrs, routes, mainRoutes []netip.Prefix
 		// rules are billet's policy rules as read at each step: none, both, one gone, and another ahead.
 		rules  []RouteRules
+		exit   MainExit
 		sender error
 		err    error
 	}
@@ -683,17 +683,19 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 			return
 		}
 
-		// BILLET'S RULES, AS THE PROVIDER WRITES THEM (#2088), read after each step.
-		mark := fmt.Sprintf("%#x/0xffffffff", workspacenet.RouteMark)
-		main := []string{"rule", "add", "priority", strconv.Itoa(workspacenet.RoutePref), "fwmark", mark, "lookup", "main"}
-		unreachable := []string{"rule", "add", "priority", strconv.Itoa(workspacenet.UnreachablePref), "fwmark", mark,
-			"unreachable"}
+		// BILLET'S RULES, IN THE PROVIDER'S OWN WORDS (#2088), read after each step: none; both; the lookup
+		// gone; another rule ahead; and that rule gone, a route through a gateway put in the local table.
+		lookup, unreachable := workspacenet.RouteRuleArgs()
+		add := func(args []string) []string { return append([]string{"rule", "add"}, args...) }
+		del := func(args []string) []string { return append([]string{"rule", "del"}, args...) }
+		ahead := []string{"priority", "50", "fwmark", "0x1", "lookup", "100"}
 
 		for _, step := range [][][]string{
 			nil,
-			{main, unreachable},
-			{append([]string{"rule", "del"}, unreachable[2:]...)},
-			{unreachable, {"rule", "add", "priority", "50", "fwmark", "0x1", "lookup", "100"}},
+			{add(unreachable), add(lookup)},
+			{del(lookup)},
+			{add(lookup), add(ahead)},
+			{del(ahead), {"route", "add", "203.0.113.128/25", "via", "192.0.2.1", "table", "local"}},
 		} {
 			for _, args := range step {
 				if out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput(); err != nil {
@@ -709,6 +711,17 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 			}
 
 			r.rules = append(r.rules, rules)
+		}
+
+		// MAIN'S WAY OUT, by d0, a dummy, which is an Ethernet device.
+		if out, err := exec.CommandContext(ctx, "ip", "route", "add", "default", "via", "192.0.2.1").CombinedOutput(); err != nil {
+			r.err = errors.Join(err, errors.New(string(out)))
+
+			return
+		}
+
+		if r.exit, r.err = ReadMainExit(); r.err != nil {
+			return
 		}
 
 		sent := fromAnotherSocket()
@@ -749,14 +762,19 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	}{
 		{},
 		{proved: true, main: true, unreachable: true},
-		{main: true},
+		{unreachable: true},
 		{main: true, unreachable: true, blocked: "priority 50"},
+		{main: true, unreachable: true, blocked: "local table"},
 	} {
 		got := r.rules[i]
 		if got.Proved() != want.proved || got.Main != want.main || got.Unreachable != want.unreachable ||
 			(want.blocked == "") != (got.Blocked == "") || !strings.Contains(got.Blocked, want.blocked) {
 			t.Errorf("billet's rules at step %d read as %+v (proved %v), want %+v", i, got, got.Proved(), want)
 		}
+	}
+
+	if !slices.Equal(r.exit.Devices, []string{"d0"}) || !r.exit.Ethernet {
+		t.Errorf("main's way out read as %+v, want d0, Ethernet", r.exit)
 	}
 
 	if r.sender == nil || !strings.Contains(r.sender.Error(), "not from the kernel") {

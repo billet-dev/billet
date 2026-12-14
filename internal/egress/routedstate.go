@@ -79,3 +79,24 @@ func (l loss) closedWhy() ClosedWhy {
 
 	return ClosedUnread
 }
+
+// AnyRoutedByMain says whether any routed guest's own rules in force may refuse it only what the main
+// table reaches (#2088): one this process wrote so, or one whose rules it has not written, which an
+// earlier process may have. The host's rules refuse such a guest any way out but an Ethernet device for
+// as long as this says so, whatever the node's routing is now. Under the lifecycle lock, so a sweep or
+// a launch under way is counted as written.
+func (h *Host) AnyRoutedByMain() bool {
+	h.lifecycle.Lock()
+	defer h.lifecycle.Unlock()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for _, a := range h.live {
+		if a.Kind == Routed && (a.applied == "" || a.installed.byMain) {
+			return true
+		}
+	}
+
+	return false
+}
