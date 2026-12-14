@@ -1943,6 +1943,9 @@ func (h *Host) lose(ctx context.Context, a *attached, l loss) {
 			continue
 		}
 
+		// RULES THE ENTRIES IT REPLACES MAY HAVE LEFT MAIN'S STAY SO TAKEN (#2088), until its drop goes in.
+		a.mayByMain = a.mayByMain || e.mayByMain
+
 		for _, iface := range e.interfaces() {
 			if h.byIface[iface] == a.Key {
 				delete(h.byIface, iface)
@@ -2015,11 +2018,23 @@ func (h *Host) closeLost(ctx context.Context, a *attached) {
 
 	// EACH INTERFACE IN TRANSACTIONS OF ITS OWN: one the kernel refuses (an element another chain
 	// holds) never keeps the rest open.
+	all := len(targets) > 0
+
 	for _, t := range targets {
-		if _, err := h.writeClosed(ctx, a.Key, t.iface, t.kind); err != nil {
+		dropped, err := h.writeClosed(ctx, a.Key, t.iface, t.kind)
+		all = all && dropped
+
+		if err != nil {
 			h.log.Error("could not close a running guest this process cannot serve; this is tried again at the "+
 				"next sweep", "guest", a.Key, "interface", t.iface, "error", err)
 		}
+	}
+
+	// NO RULES OF IT MAY BE MAIN'S (#2088) once its drop went in on every interface it is closed on.
+	if all {
+		h.mu.Lock()
+		a.mayByMain = false
+		h.mu.Unlock()
 	}
 }
 

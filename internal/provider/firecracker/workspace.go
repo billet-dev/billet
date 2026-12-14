@@ -492,9 +492,9 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 
 				return err
 			default:
-				p.log.Warn("guests in namespaces of their own leave by this host's own policy routing, as though "+
-					"node.firecracker.workspace_routing were host, until billet's policy rules are in place",
-					"error", err)
+				p.log.Warn("billet's policy rules for routing guests by main are not in place, so guests in "+
+					"namespaces of their own are refused every table's networks, as with the host's routing, and "+
+					"still any way out but an Ethernet device, until they are", "error", err)
 			}
 		}
 

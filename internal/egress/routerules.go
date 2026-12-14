@@ -9,6 +9,9 @@ package egress
 type RouteRules struct {
 	Main, Unreachable bool
 	Blocked           string
+	// Contested says another rule holds one of billet's priorities, which a delete of billet's could
+	// take for its own.
+	Contested bool
 }
 
 // Proved says whether a marked packet is routed by the main table or not at all: both rules there,

@@ -166,7 +166,7 @@ func (p *Provider) removeRouteRules(ctx context.Context) error {
 		return err
 	}
 
-	if rules.Blocked != "" && (rules.Main || rules.Unreachable) {
+	if rules.Contested && (rules.Main || rules.Unreachable) {
 		return fmt.Errorf("firecracker: billet's policy rules are left in place, since %s", rules.Blocked)
 	}
 

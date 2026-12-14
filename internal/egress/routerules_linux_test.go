@@ -181,6 +181,11 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 			t.Errorf("%s: read as %+v (proved %v), want main %v, unreachable %v, blocked %q", name, got, got.Proved(),
 				c.main, c.unreachable, c.blocked)
 		}
+
+		// CONTESTED ONLY BY ANOTHER RULE AT BILLET'S OWN PRIORITY, which a delete could take for billet's.
+		if want := strings.Contains(c.blocked, "holds priority"); got.Contested != want {
+			t.Errorf("%s: contested %v, want %v", name, got.Contested, want)
+		}
 	}
 
 	// A RULE THAT DOES NOT READ IS COULD-NOT-TELL, never a rule left out.

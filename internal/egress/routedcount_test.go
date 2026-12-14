@@ -64,6 +64,36 @@ func TestAnyGuestWhoseRulesMayBeMainsIsCounted(t *testing.T) {
 	}
 }
 
+// A LOST GUEST CARRIES WHAT THE ENTRY IT REPLACES MAY HAVE LEFT MAIN'S (#2088), and lets go of it only
+// once its drop went in on every interface it is closed on.
+func TestALostGuestCarriesWhatItReplacesMayHaveLeftMains(t *testing.T) {
+	t.Parallel()
+
+	for _, dropsGoIn := range []bool{false, true} {
+		f := newFakeNft()
+		h := vpnHost(t, f, provedRules)
+
+		h.mu.Lock()
+		h.bookFoundLocked(&attached{Attachment: Attachment{Key: guestKey, Interface: "bw-7", Kind: Routed}})
+		h.mu.Unlock()
+
+		if !dropsGoIn {
+			f.mu.Lock()
+			f.refuse = func(string, []string) error { return errors.New("nft: exit status 1") }
+			f.mu.Unlock()
+		}
+
+		h.lifecycle.Lock()
+		h.lose(t.Context(), &attached{Attachment: Attachment{Key: guestKey, Interface: "bw-7", Kind: Routed}},
+			loss{why: errors.New("a test's loss")})
+		h.lifecycle.Unlock()
+
+		if got := h.AnyRoutedByMain(); got == dropsGoIn {
+			t.Errorf("its drops in %v: AnyRoutedByMain says %v", dropsGoIn, got)
+		}
+	}
+}
+
 // AN OPEN ROUTED GUEST (A RUNNER'S FORK) ROUTED BY MAIN MARKS ALL BUT ITS DNS ITSELF (#2088), so its way by
 // main needs nothing of the host's table; routed by the host it marks nothing.
 func TestAnOpenRoutedGuestRoutedByMainMarksItself(t *testing.T) {

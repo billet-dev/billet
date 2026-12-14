@@ -224,6 +224,8 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 				continue
 			}
 
+			out.Contested = true
+
 			block("another policy rule holds priority %d", r.pref)
 		case r.pref == workspacenet.UnreachablePref:
 			if ours && r.action == frActUnreachable && !out.Unreachable {
@@ -231,6 +233,8 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 
 				continue
 			}
+
+			out.Contested = true
 
 			block("another policy rule holds priority %d", r.pref)
 		}
