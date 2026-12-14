@@ -125,6 +125,9 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 		rules.h = h
 		h.p.cfg.WorkspaceRouting = routing
 
+		// THIS HOST'S OWN LINKS ARE NOT THE TEST'S: a workspace's veth on it would hold a replacement.
+		h.p.hostAddrs = func() (map[string][]netip.Prefix, error) { return map[string][]netip.Prefix{"lo": nil}, nil }
+
 		return h, w, h.p.pool.Masked().String()
 	}
 

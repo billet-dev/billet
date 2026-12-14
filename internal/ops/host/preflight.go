@@ -747,6 +747,10 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 	case r.Blocked != "":
 		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s, so the node adds "+
 			"none of billet's policy rules and refuses to launch a guest in a namespace of its own", r.Blocked))
+	case r.Source.IsValid() && r.Source != pool.Masked():
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and billet's policy rules route "+
+			"%s, a range given before, not %s: the node replaces them only once no guest in a namespace of its own "+
+			"runs, and launches none until then", r.Source, pool.Masked()))
 	case r.Proved() && r.Source == pool.Masked():
 		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone: "+
 			"billet's policy rules route %s by main or nowhere\n", pool.Masked())

@@ -53,7 +53,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		},
 		"main, not yet in place": {routing: config.WorkspaceRoutingMain, exit: uplink, wantLine: "once the node puts"},
 		"main, rules for another range": {
-			routing: config.WorkspaceRoutingMain, rules: elsewhere, exit: uplink, wantLine: "once the node puts",
+			routing: config.WorkspaceRoutingMain, rules: elsewhere, exit: uplink, wantErr: "a range given before",
 		},
 		"main, another rule first": {
 			routing: config.WorkspaceRoutingMain, rules: egress.RouteRules{Blocked: "a policy rule at priority 50 decides before billet's"},
