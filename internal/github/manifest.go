@@ -102,7 +102,33 @@ func workspacesPermissionSet() map[string]string {
 // WorkspacesPermissions returns a copy of the permission set a workspaces App holds.
 func WorkspacesPermissions() map[string]string { return workspacesPermissionSet() }
 
-// AppRole is which of billet's two Apps a manifest, an onboarding or a check is
+// commentsPermissions is the complete set a comments App holds (#519): what writing a comment on a pull
+// request needs, and the read GitHub requires of every App. Read ONLY through commentsPermissionSet.
+//
+// AN APP OF ITS OWN, NEVER A WIDER ONE, for the reason a workspaces App is one. AND IT READS PATCHES:
+// `pull_requests: write` also reads every pull request's files and diff on the repositories the App is
+// installed on (measured on #1733), which is no part of what billet does with it and is said before the
+// App is created. The run a comment is about is read by the runner App's sweep, never by this one, so it
+// holds no `actions`.
+var commentsPermissions = map[string]string{
+	"metadata":      "read",
+	"pull_requests": "write",
+}
+
+// commentsPermissionSet is the ONE reader of commentsPermissions.
+func commentsPermissionSet() map[string]string {
+	out := make(map[string]string, len(commentsPermissions))
+	for k, v := range commentsPermissions {
+		out[k] = v
+	}
+
+	return out
+}
+
+// CommentsPermissions returns a copy of the permission set a comments App holds.
+func CommentsPermissions() map[string]string { return commentsPermissionSet() }
+
+// AppRole is which of billet's Apps a manifest, an onboarding or a check is
 // about. The zero value is the runner App, which every caller before workspaces
 // meant.
 type AppRole int
@@ -112,7 +138,13 @@ const (
 	RoleRunners AppRole = iota
 	// RoleWorkspaces is a target's workspaces App (#512).
 	RoleWorkspaces
+	// RoleComments is a target's comments App (#519), which writes a pull request's comment.
+	RoleComments
 )
+
+// secondApp reports whether role is an App of its own exact set, which asks for no `actions` and no
+// runner App's optional `pull_requests: read`.
+func (r AppRole) secondApp() bool { return r == RoleWorkspaces || r == RoleComments }
 
 // pullRequestsPermission is what a deployment's runner App may hold to learn that a pull
 // request closed, which retires its ref-scoped caches (#1733): never required, since a
@@ -284,6 +316,18 @@ func NewWorkspacesManifest(name, redirectURL, setupURL string) Manifest {
 	m.Description = "billet workspaces: pushes a workspace's branch and opens its pull request, " +
 		"in the one repository each workspace is for."
 	m.Permissions = workspacesPermissionSet()
+
+	return m
+}
+
+// NewCommentsManifest builds the manifest for a target's comments App: the comments set and nothing
+// else, private, with the same inactive webhook as the others, because billet receives nothing from
+// GitHub through any of them.
+func NewCommentsManifest(name, redirectURL, setupURL string) Manifest {
+	m := NewManifest(name, redirectURL, setupURL, ScopeOrganization, ActionsNone)
+	m.Description = "billet pull request comments: writes one comment on a pull request saying how that " +
+		"pull request's own jobs ran on billet, in the repositories it is installed on."
+	m.Permissions = commentsPermissionSet()
 
 	return m
 }

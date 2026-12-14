@@ -82,9 +82,9 @@ type Onboarding struct {
 // OnboardOptions configures the manifest flow.
 type OnboardOptions struct {
 	// Role is which App this onboarding creates: the zero value is the runner App,
-	// and RoleWorkspaces a target's workspaces App (#512), whose manifest and whose
-	// verified permissions are the workspaces set. Actions applies to the runner App
-	// alone.
+	// RoleWorkspaces a target's workspaces App (#512) and RoleComments its comments
+	// App (#519), whose manifest and whose verified permissions are their own sets.
+	// Actions and PullRequests apply to the runner App alone.
 	Role AppRole
 	// Actions is how much of the `actions` permission to ask for: read for a
 	// deployment that publishes caches from a default branch, write for one that
@@ -163,9 +163,11 @@ func Onboard(ctx context.Context, opts OnboardOptions) (*Onboarding, error) {
 		return nil, fmt.Errorf("github: OnboardOptions.Log is required")
 	}
 
-	// A WORKSPACES APP HOLDS ITS OWN SET EXACTLY, and `actions` is not in it.
-	if opts.Role == RoleWorkspaces && opts.Actions != ActionsNone {
-		return nil, fmt.Errorf("github: a workspaces App asks for no actions permission")
+	// A WORKSPACES OR COMMENTS APP HOLDS ITS OWN SET EXACTLY, and neither `actions` nor the runner App's
+	// optional `pull_requests: read` is asked of it.
+	if opts.Role.secondApp() && (opts.Actions != ActionsNone || opts.PullRequests) {
+		return nil, fmt.Errorf("github: a workspaces or comments App asks for no actions permission and no " +
+			"runner App's pull request read")
 	}
 
 	if opts.OnAppCreated == nil {
@@ -671,9 +673,12 @@ func (f *onboardFlow) pullRequestsMismatch(inst *Installation) []string {
 // recoverable: fix the permissions on GitHub and re-run `billet check`.
 func (f *onboardFlow) verify(inst *Installation) (*Installation, error) {
 	problems := inst.PermissionMismatches(f.opts.Target.Scope(), f.opts.Actions)
-	if f.opts.Role == RoleWorkspaces {
+	switch f.opts.Role {
+	case RoleWorkspaces:
 		problems = inst.WorkspacesPermissionMismatches()
-	} else {
+	case RoleComments:
+		problems = inst.CommentsPermissionMismatches()
+	default:
 		problems = append(problems, f.pullRequestsMismatch(inst)...)
 	}
 
@@ -742,8 +747,11 @@ func (f *onboardFlow) handleStart(w http.ResponseWriter, _ *http.Request) {
 	manifest := NewManifest(f.opts.Name, f.base+"/callback", f.base+"/installed",
 		f.opts.Target.Scope(), f.opts.Actions)
 	manifest.Permissions = ManifestPermissions(f.opts.Target.Scope(), f.opts.Actions, f.opts.PullRequests)
-	if f.opts.Role == RoleWorkspaces {
+	switch f.opts.Role {
+	case RoleWorkspaces:
 		manifest = NewWorkspacesManifest(f.opts.Name, f.base+"/callback", f.base+"/installed")
+	case RoleComments:
+		manifest = NewCommentsManifest(f.opts.Name, f.base+"/callback", f.base+"/installed")
 	}
 
 	encoded, err := json.Marshal(manifest)

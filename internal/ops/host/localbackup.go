@@ -609,6 +609,18 @@ func noteWorkspacesKeys(env cli.Env, cfg *config.Config) {
 			"restore refuses workspaces until a new key is generated on the App's page\n", t.Name,
 			t.WorkspacesApp.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
 	}
+
+	// A COMMENTS APP'S KEY IS NOT CARRIED EITHER (#519), and a restore without it comments on nothing.
+	for _, t := range cfg.GitHubTargets() {
+		c, ok := cfg.CommentsAppOf(t.Name)
+		if !ok {
+			continue
+		}
+
+		fmt.Fprintf(env.Stdout, "note     target %s's comments App key (%s) is NOT in this backup (%s): a "+
+			"restore comments on no pull request until a new key is generated on the App's page\n", t.Name,
+			c.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
+	}
 }
 
 // printBackup reports what was captured, and what an archive is not.
