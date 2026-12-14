@@ -35,7 +35,7 @@ var ErrStopFollowing = apiwire.ErrStopFollowing
 // FollowStart is apiwire's one follow of a start, for a reader that links the API alone.
 func FollowStart(ctx context.Context, request string, show func(context.Context) (*AgentState, error),
 	forAtMost, every time.Duration,
-) (string, *AgentState, error) {
+) (apiwire.AgentStartOutcome, *AgentState, error) {
 	return apiwire.FollowStart(ctx, request, show, forAtMost, every)
 }
 

@@ -7,13 +7,13 @@ import (
 )
 
 // settledStarts are the outcomes that end a start, its closed set but starting.
-var settledStarts = map[string]bool{AgentStartStarted: true, AgentStartEnded: true, AgentStartNotStarted: true,
+var settledStarts = map[AgentStartOutcome]bool{AgentStartStarted: true, AgentStartEnded: true, AgentStartNotStarted: true,
 	AgentStartUnknown: true}
 
 // StartOutcomeOf is what became of the owner's start request as agent shows it, and whether it
 // is settled: only a read its guest answered naming that start says anything, and only an outcome
 // of the closed set but starting settles it.
-func StartOutcomeOf(agent *AgentState, request string) (string, bool) {
+func StartOutcomeOf(agent *AgentState, request string) (AgentStartOutcome, bool) {
 	if agent == nil || agent.Read != AgentRead || request == "" || agent.StartRequest != request {
 		return "", false
 	}
@@ -34,7 +34,7 @@ var ErrStopFollowing = errors.New("apiwire: the workspace may no longer be shown
 // asking (a grant ended among it). The one follow every reader of a start (MCP, billet ws) makes.
 func FollowStart(ctx context.Context, request string, show func(context.Context) (*AgentState, error),
 	forAtMost, every time.Duration,
-) (string, *AgentState, error) {
+) (AgentStartOutcome, *AgentState, error) {
 	parent := ctx
 
 	ctx, cancel := context.WithTimeout(ctx, forAtMost)

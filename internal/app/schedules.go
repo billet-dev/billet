@@ -68,9 +68,10 @@ func (s scheduleAgents) AgentState(ctx context.Context, ws workspace.Workspace) 
 		}
 	}
 
-	return schedulectl.Agent{Read: true, Session: got.Session, State: got.State, Event: got.Event, At: at,
+	return schedulectl.Agent{Read: true, Session: string(got.Session), State: string(got.State),
+		Event: string(got.Event), At: at,
 		Restarts: got.Restarts, Replaced: got.Replaced, FinishedAttempt: got.FinishedAttempt,
-		FinishedAt: finishedAt, StartRequest: got.StartRequest, StartOutcome: got.StartOutcome}
+		FinishedAt: finishedAt, StartRequest: got.StartRequest, StartOutcome: string(got.StartOutcome)}
 }
 
 // scheduleBranches is the edge's read of a workspace's checkout, its branch alone: the
