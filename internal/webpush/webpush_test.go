@@ -262,6 +262,9 @@ func TestOnlyAnAllowedServiceIsSentTo(t *testing.T) {
 		"https://fcm.googleapis.com\u3002com/x":                false,
 		"https://fcm.googleapis.com./x":                        false,
 		"https://1.2.3.4/x":                                    false,
+		"https://a_b.notify.windows.com/x":                     false,
+		"https://\u00e9.notify.windows.com/x":                  false,
+		"https://-a.notify.windows.com/x":                      false,
 		"":                                                     false,
 	} {
 		if got := testServices.Check(endpoint) == nil; got != ok {

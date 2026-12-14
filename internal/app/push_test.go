@@ -561,6 +561,28 @@ func TestADeviceSignedOutMidPushIsNotSentTo(t *testing.T) {
 	}
 }
 
+// A WORKSPACE THAT MOVED WHILE ITS AGENT WAS READ IS NOT PUSHED: what was read is kept only while the
+// workspace still runs on the compute it was read on, and nothing is sent of a read not kept.
+func TestAReadOfAWorkspaceThatMovedIsNotPushed(t *testing.T) {
+	r := newPushRig(t)
+	r.subscribe(t, "https://push.example.com/send/abc")
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+
+	moving := func(ctx context.Context, ws workspace.Workspace) api.AgentState {
+		st := r.read(ctx, ws)
+		r.exec(t, `UPDATE workspaces SET current_compute = 'c-moved' WHERE id = $1`, ws.ID)
+
+		return st
+	}
+	r.svc.pass(t.Context(), moving)
+	if n := len(r.taken()); n != 0 {
+		t.Errorf("a read of a workspace that moved while it was read pushed %d times", n)
+	}
+}
+
 // A PASS RESUMES WHERE THE LAST STOPPED: past one pass's bound, the next reads the workspaces after it, and
 // then starts again from the first, so none goes unread.
 func TestAPassResumesWhereTheLastStopped(t *testing.T) {

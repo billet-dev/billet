@@ -440,7 +440,7 @@ func (s Services) Endpoint(endpoint string) (string, error) {
 func dnsHost(endpoint string) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Fragment != "" ||
-		(u.Port() != "" && u.Port() != "443") || strings.ContainsAny(u.Host, "[]%") {
+		(u.Port() != "" && u.Port() != "443") {
 		return "", ErrEndpoint
 	}
 	host := u.Hostname()
