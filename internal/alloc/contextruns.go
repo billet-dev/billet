@@ -51,17 +51,45 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 		beforeAt, beforeID = ts(after.At), after.ID
 	}
 
-	var rows []ledgerdb.ListBrowserContextRunsRow
+	var (
+		rows []ledgerdb.ListBrowserContextRunsRow
+		// saver is the session that wrote the context's READY version, whose address is never
+		// forgotten while it is: no row for it is a probe never made, never one forgotten.
+		saver string
+	)
 
-	if err := a.db.View(ctx, func(q querier) error {
+	if err := a.db.View(ctx, func(tx querier) error {
+		q := state.ReadQueries(tx)
+
 		var err error
 
-		rows, err = state.ReadQueries(q).ListBrowserContextRuns(ctx, ledgerdb.ListBrowserContextRunsParams{
+		rows, err = q.ListBrowserContextRuns(ctx, ledgerdb.ListBrowserContextRunsParams{
 			ContextID: contextID, ApplicationID: applicationID, BeforeAt: beforeAt, BeforeID: beforeID,
 			MaxRows: int64(limit) + 1,
 		})
+		if err != nil {
+			return err
+		}
 
-		return err
+		c, err := q.ReadBrowserContext(ctx, contextID)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		case c.ReadyVersion == "":
+			return nil
+		}
+
+		v, err := q.ReadBrowserContextVersion(ctx, c.ReadyVersion)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		saver = v.SessionID
+
+		return nil
 	}); err != nil {
 		return nil, nil, fmt.Errorf("alloc: read context %s's runs: %w", contextID, err)
 	}
@@ -71,14 +99,22 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 	if len(rows) > limit {
 		rows = rows[:limit]
 		last := rows[limit-1]
-		next = &ContextRunPlace{At: parseStamp(last.CreatedAt), ID: last.ID}
+
+		// A PLACE THAT DOES NOT READ would begin the runs again, and a caller following it would
+		// never end.
+		at := parseStamp(last.CreatedAt)
+		if at.IsZero() {
+			return nil, nil, fmt.Errorf("alloc: session %s's creation %q does not read", last.ID, last.CreatedAt)
+		}
+
+		next = &ContextRunPlace{At: at, ID: last.ID}
 	}
 
 	kept := a.now().Add(-SessionEgressKept)
 	out := make([]browser.ContextRun, 0, len(rows))
 
 	for i := range rows {
-		run, err := contextRunFrom(&rows[i], kept)
+		run, err := contextRunFrom(&rows[i], kept, saver)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -89,25 +125,21 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 	return out, next, nil
 }
 
-// contextRunFrom is r as a run, its address judged forgotten for a run that ended before kept.
-func contextRunFrom(r *ledgerdb.ListBrowserContextRunsRow, kept time.Time) (browser.ContextRun, error) {
+// contextRunFrom is r as a run, its address judged forgotten for a run that ended before kept,
+// unless it is saver, the context's READY version's writer, whose address is never forgotten.
+func contextRunFrom(r *ledgerdb.ListBrowserContextRunsRow, kept time.Time, saver string) (browser.ContextRun, error) {
 	run := browser.ContextRun{SessionID: r.ID, State: browser.State(r.State), KeepAlive: r.KeepAliveRun != "",
 		Reason: browser.ReleaseReason(r.ReleaseReason), CreatedAt: parseStamp(r.CreatedAt),
 		StartedAt: parseStamp(r.StartedAt), EndedAt: endedStamp(r.EndedAt)}
 
 	switch {
 	case r.Probed == 1 && r.EgressAddress != "":
-		addr, err := netip.ParseAddr(r.EgressAddress)
-		if err != nil {
-			return run, fmt.Errorf("alloc: session %s's egress address %q does not read: %w", r.ID, r.EgressAddress, err)
-		}
-
-		run.Egress, run.Address, run.MeasuredAt = browser.EgressMeasured, addr.String(), parseStamp(r.EgressMeasuredAt)
+		run.Egress, run.Address, run.MeasuredAt = egressRead(r.EgressAddress, r.EgressMeasuredAt)
 	case r.Probed == 1:
 		run.Egress = browser.EgressUnmeasured
 	// NO ROW FOR A RUN THAT ENDED PAST THE ADDRESS'S KEEPING is could-not-tell: it may have been
-	// measured and forgotten.
-	case !run.EndedAt.IsZero() && run.EndedAt.Before(kept):
+	// measured and forgotten. Not the context's saver's, which is never forgotten.
+	case !run.EndedAt.IsZero() && run.EndedAt.Before(kept) && r.ID != saver:
 		run.Egress = browser.EgressNotKept
 	default:
 		run.Egress = browser.EgressNotProbed
@@ -152,18 +184,24 @@ func contextEgressTx(ctx context.Context, q state.ReadOps, ready *browser.Versio
 
 	switch {
 	case len(rows) == 1 && rows[0].Address != "":
-		addr, err := netip.ParseAddr(rows[0].Address)
-		if err != nil {
-			return out, fmt.Errorf("alloc: session %s's egress address %q does not read: %w", ready.SessionID,
-				rows[0].Address, err)
-		}
-
-		out.Egress, out.Address, out.MeasuredAt = browser.EgressMeasured, addr.String(), parseStamp(rows[0].MeasuredAt)
+		out.Egress, out.Address, out.MeasuredAt = egressRead(rows[0].Address, rows[0].MeasuredAt)
 	case len(rows) == 1:
 		out.Egress = browser.EgressUnmeasured
 	}
 
 	return out, nil
+}
+
+// egressRead is a recorded address as a run shows it: measured, or unreadable for one the ledger
+// holds that billet did not write, which fails nothing else of its context (its start, its
+// keep-alive, its deletion all read its view).
+func egressRead(address, measuredAt string) (browser.EgressState, string, time.Time) {
+	addr, err := netip.ParseAddr(address)
+	if err != nil || !addr.Is4() || addr.String() != address {
+		return browser.EgressUnreadable, "", time.Time{}
+	}
+
+	return browser.EgressMeasured, address, parseStamp(measuredAt)
 }
 
 // ForgetSessionEgressBefore forgets the measured addresses of sessions that ended before before, a

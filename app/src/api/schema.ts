@@ -1099,7 +1099,7 @@ export interface components {
             measured_at?: string;
             /** @description SessionID is the session that wrote the context's READY version. */
             session_id: string;
-            /** @description State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured or not_probed, when the context's last address is unknown. */
+            /** @description State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown. */
             state: string;
         };
         /** @description BrowserContextList is the contexts a lookup found: none or one. */
@@ -1144,7 +1144,7 @@ export interface components {
         /** @description BrowserContextRunResponse is one run of a context. */
         "api.BrowserContextRunResponse": {
             created_at: string;
-            /** @description Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, or its node was too old to) or not_kept (it ended longer ago than an address is kept). */
+            /** @description Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write). */
             egress: string;
             egress_address?: string;
             egress_measured_at?: string;

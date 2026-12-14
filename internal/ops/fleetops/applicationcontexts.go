@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -33,10 +34,26 @@ func cmdApplicationsContexts(ctx context.Context, env cli.Env, args []string) er
 	return fmt.Errorf("unknown applications contexts command %q; try runs", args[0])
 }
 
+// contextRunsJSON is what --json prints: the context's last address and its runs, newest first,
+// and whether older ones were not printed.
+type contextRunsJSON struct {
+	LastEgress *lastEgressJSON  `json:"last_egress,omitempty"`
+	Runs       []contextRunJSON `json:"runs"`
+	More       bool             `json:"more,omitempty"`
+}
+
+// lastEgressJSON is a context's last address: its saver's.
+type lastEgressJSON struct {
+	Session    string     `json:"session_id"`
+	State      string     `json:"state"`
+	Address    string     `json:"address,omitempty"`
+	MeasuredAt *time.Time `json:"measured_at,omitempty"`
+}
+
 // contextRunJSON is one run as --json prints it: what is not known of its address or its
 // sign-in said by its word, never left out.
 type contextRunJSON struct {
-	Session    string     `json:"session"`
+	Session    string     `json:"session_id"`
 	State      string     `json:"state"`
 	KeepAlive  bool       `json:"keep_alive"`
 	Reason     string     `json:"release_reason,omitempty"`
@@ -93,9 +110,17 @@ func cmdApplicationsContextRuns(ctx context.Context, env cli.Env, args []string)
 	}
 
 	if *asJSON {
-		out := make([]contextRunJSON, 0, len(runs))
+		out := contextRunsJSON{Runs: make([]contextRunJSON, 0, len(runs)), More: more}
+		if e := view.Egress; e != nil {
+			out.LastEgress = &lastEgressJSON{Session: e.Session, State: string(e.Egress), Address: e.Address}
+			if e.Egress == browser.EgressMeasured {
+				at := e.MeasuredAt
+				out.LastEgress.MeasuredAt = &at
+			}
+		}
+
 		for i := range runs {
-			out = append(out, contextRunOut(&runs[i]))
+			out.Runs = append(out.Runs, contextRunOut(&runs[i]))
 		}
 
 		enc := json.NewEncoder(env.Stdout)
@@ -115,12 +140,12 @@ func cmdApplicationsContextRuns(ctx context.Context, env cli.Env, args []string)
 
 	for i := range runs {
 		r := &runs[i]
-		by := "a key's"
+		by := ""
 		if r.KeepAlive {
-			by = "its keep-alive's"
+			by = ", its keep-alive's"
 		}
 
-		fmt.Fprintf(env.Stdout, "session %s, %s, started %s, %s: address %s; sign-in %s\n", r.SessionID, by,
+		fmt.Fprintf(env.Stdout, "session %s%s, created %s, %s: address %s; sign-in %s\n", r.SessionID, by,
 			r.CreatedAt.UTC().Format(time.RFC3339), r.State, egressWords(r.Egress, r.Address), signInWords(r))
 	}
 
@@ -131,8 +156,8 @@ func cmdApplicationsContextRuns(ctx context.Context, env cli.Env, args []string)
 	return nil
 }
 
-// contextNamed is application ap's context of id or external id: an id first, so an external id
-// that is some other context's id never names that one.
+// contextNamed is application ap's context of id or external id: a name that is one of its
+// contexts' ids names that context, even where it is another context's external id.
 func contextNamed(ctx context.Context, a *alloc.Allocator, ap alloc.Application, name string) (
 	alloc.BrowserContextView, error,
 ) {
@@ -211,6 +236,8 @@ func egressWords(state browser.EgressState, addr string) string {
 		return "unknown (not probed)"
 	case browser.EgressNotKept:
 		return "no longer kept"
+	case browser.EgressUnreadable:
+		return "unreadable (not one billet wrote)"
 	}
 
 	return "unknown"
@@ -246,8 +273,13 @@ func signInWords(r *browser.ContextRun) string {
 }
 
 // parseNames parses a command that takes up to want positional arguments, each on either side of
-// the flags, as ParseWithName does one.
+// the flags, as ParseWithName does one; every argument after a "--" is a name.
 func parseNames(fs *flag.FlagSet, args []string, want int) ([]string, error) {
+	var after []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, after = args[:i], args[i+1:]
+	}
+
 	var names []string
 
 	for {
@@ -256,13 +288,16 @@ func parseNames(fs *flag.FlagSet, args []string, want int) ([]string, error) {
 		}
 
 		if fs.NArg() == 0 {
-			return names, nil
-		}
-
-		if len(names) == want {
-			return nil, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+			break
 		}
 
 		names, args = append(names, fs.Arg(0)), fs.Args()[1:]
 	}
+
+	names = append(names, after...)
+	if len(names) > want {
+		return nil, fmt.Errorf("unexpected argument %q", names[want])
+	}
+
+	return names, nil
 }

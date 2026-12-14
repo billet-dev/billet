@@ -3,6 +3,8 @@ package fleetops
 import (
 	"database/sql"
 	"encoding/json"
+	"flag"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +54,12 @@ func contextWithRuns(t *testing.T, stateDir, app string) string {
 				(?, 'p1', '9.9.9.9', ?, ?)`, []any{"5e550001000000000000000000000001", at(0), at(0)}},
 			{`INSERT INTO browser_session_egress (session_id, probe, created_at) VALUES (?, 'p2', ?)`,
 				[]any{"5e550002000000000000000000000002", at(30 * time.Minute)}},
+			// ITS READY VERSION, WRITTEN BY THE OLDER SESSION: its last address is that one's.
+			{`INSERT INTO browser_context_versions (id, context_id, session_id, state, golden_id, object_key, store,
+				data_key_id, save_by, created_at) VALUES ('7e500001000000000000000000000001', ?, ?, 'ready', 'g', 'o',
+				's', 'd', ?, ?)`, []any{contextID, "5e550001000000000000000000000001", at(time.Hour), at(time.Minute)}},
+			{`UPDATE browser_contexts SET ready_version = '7e500001000000000000000000000001' WHERE id = ?`,
+				[]any{contextID}},
 		} {
 			if _, err := tx.ExecContext(t.Context(), stmt.q, stmt.args...); err != nil {
 				return err
@@ -90,30 +98,34 @@ func TestAnOperatorReadsAContextsRuns(t *testing.T) {
 	contextID := contextWithRuns(t, stateDir, appID)
 
 	out, _ := apps(t, cfg, "", "contexts", "runs", "backend", "user-1")
-	for _, want := range []string{`Context "user-1" (` + contextID + `) of application "backend": last address none`,
-		"session 5e550002000000000000000000000002, a key's", "running: address unknown (probed, nothing recorded); " +
-			"sign-in not probed", "session 5e550001000000000000000000000001", "released: address 9.9.9.9"} {
+	for _, want := range []string{`Context "user-1" (` + contextID + `) of application "backend": last address ` +
+		"9.9.9.9, its saving session 5e550001000000000000000000000001's", "session 5e550002000000000000000000000002, " +
+		"created", "running: address unknown (probed, nothing recorded); sign-in not probed",
+		"session 5e550001000000000000000000000001", "released: address 9.9.9.9"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("contexts runs printed %q; want it to say %q", out, want)
 		}
 	}
 
-	if strings.Index(out, "5e550002") > strings.Index(out, "5e550001") {
+	if strings.Index(out, "\nsession 5e550002") > strings.Index(out, "\nsession 5e550001") {
 		t.Errorf("the runs are not newest first: %q", out)
 	}
 
+	// BY ITS ID, AS JSON: its last address beside its runs.
 	shown, _ := apps(t, cfg, "", "contexts", "runs", "--json", "backend", contextID)
 
-	var got []contextRunJSON
-	if err := json.Unmarshal([]byte(shown), &got); err != nil || len(got) != 2 ||
-		got[0].Egress != "unmeasured" || got[0].Address != "" || got[0].EndedAt != nil ||
-		got[1].Egress != "measured" || got[1].Address != "9.9.9.9" || got[1].MeasuredAt == nil ||
-		got[1].EndedAt == nil || got[1].SignIn != "not_probed" {
+	var got contextRunsJSON
+	if err := json.Unmarshal([]byte(shown), &got); err != nil || len(got.Runs) != 2 || got.More ||
+		got.LastEgress == nil || got.LastEgress.Address != "9.9.9.9" || got.LastEgress.State != "measured" ||
+		got.Runs[0].Egress != "unmeasured" || got.Runs[0].Address != "" || got.Runs[0].EndedAt != nil ||
+		got.Runs[1].Egress != "measured" || got.Runs[1].Address != "9.9.9.9" || got.Runs[1].MeasuredAt == nil ||
+		got.Runs[1].EndedAt == nil || got.Runs[1].SignIn != "not_probed" ||
+		got.Runs[0].Session != "5e550002000000000000000000000002" {
 		t.Errorf("contexts runs --json by its id printed %s (%v)", shown, err)
 	}
 
 	if out, _ := apps(t, cfg, "", "contexts", "runs", "backend", "user-1", "--limit", "1"); strings.Count(out,
-		"session ") != 1 || !strings.Contains(out, "Older runs are not shown") {
+		"\nsession ") != 1 || !strings.Contains(out, "Older runs are not shown") {
 		t.Errorf("contexts runs --limit 1 printed %q", out)
 	}
 
@@ -130,6 +142,40 @@ func TestAnOperatorReadsAContextsRuns(t *testing.T) {
 	} {
 		if err := appsErr(t, cfg, "", c.args...); err == nil || !strings.Contains(err.Error(), c.why) {
 			t.Errorf("%q answered %v; want a refusal saying %q", c.args, err, c.why)
+		}
+	}
+}
+
+// A COMMAND'S NAMES ARE ON EITHER SIDE OF ITS FLAGS, AND EVERY ARGUMENT AFTER A "--" IS ONE: a name
+// that begins with a dash is given after it; more names than the command takes are refused.
+func TestNamesAreReadOnEitherSideOfTheFlagsAndAfterADoubleDash(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		args  []string
+		names []string
+		limit int
+		err   string
+	}{
+		{[]string{"app", "ctx"}, []string{"app", "ctx"}, 50, ""},
+		{[]string{"--limit", "3", "app", "ctx"}, []string{"app", "ctx"}, 3, ""},
+		{[]string{"app", "--limit", "4", "ctx"}, []string{"app", "ctx"}, 4, ""},
+		{[]string{"app", "ctx", "--limit", "5"}, []string{"app", "ctx"}, 5, ""},
+		{[]string{"--limit", "6", "--", "app", "-ctx"}, []string{"app", "-ctx"}, 6, ""},
+		{[]string{"app", "--", "--limit"}, []string{"app", "--limit"}, 50, ""},
+		{[]string{"app", "ctx", "more"}, nil, 50, "unexpected argument \"more\""},
+		{[]string{"app", "--", "ctx", "more"}, nil, 50, "unexpected argument \"more\""},
+	} {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		limit := fs.Int("limit", 50, "")
+
+		names, err := parseNames(fs, c.args, 2)
+
+		switch {
+		case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
+			t.Errorf("%q answered %v, want %q", c.args, err, c.err)
+		case c.err == "" && (err != nil || !slices.Equal(names, c.names) || *limit != c.limit):
+			t.Errorf("%q read %q with --limit %d, %v; want %q and %d", c.args, names, *limit, err, c.names, c.limit)
 		}
 	}
 }

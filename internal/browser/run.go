@@ -16,12 +16,15 @@ const (
 	// EgressUnmeasured is a probe made for the run that recorded nothing: still in flight, or
 	// it failed, was refused or arrived too late.
 	EgressUnmeasured EgressState = "unmeasured"
-	// EgressNotProbed is a run no probe was made for: its deployment measures none, or its
-	// node was too old to.
+	// EgressNotProbed is a run no probe was made for: its deployment measures none, its node was
+	// too old to, its start has not been asked of its node yet, or its probe could not be made.
 	EgressNotProbed EgressState = "not_probed"
-	// EgressNotKept is a run that ended longer ago than its address is kept, so whatever was
-	// measured of it is forgotten.
+	// EgressNotKept is a run that ended longer ago than an address is kept: it may have been
+	// measured, and nothing of it is kept now.
 	EgressNotKept EgressState = "not_kept"
+	// EgressUnreadable is an address the ledger holds that billet did not write: shown as such,
+	// never as an address, and never failing anything else of its context.
+	EgressUnreadable EgressState = "unreadable"
 )
 
 // RunSignIn is what is known of a run's sign-in: what its keep-alive probe found (SignIn's

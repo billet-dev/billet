@@ -36,8 +36,10 @@ type BrowserContextRunResponse struct {
 	EndedAt       string `json:"ended_at,omitempty"`
 	// Egress is what is known of the address it left from: measured (EgressAddress and
 	// EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight,
-	// failed, refused or too late), not_probed (none was made: the deployment measures none, or
-	// its node was too old to) or not_kept (it ended longer ago than an address is kept).
+	// failed, refused or too late), not_probed (none was made: the deployment measures none, its
+	// node was too old to, its start was not asked yet, or its probe could not be made), not_kept
+	// (it ended longer ago than an address is kept: it may have been measured, and nothing of it is
+	// kept) or unreadable (the ledger holds an address billet did not write).
 	Egress           string `json:"egress"`
 	EgressAddress    string `json:"egress_address,omitempty"`
 	EgressMeasuredAt string `json:"egress_measured_at,omitempty"`
@@ -62,7 +64,8 @@ type BrowserContextEgressResponse struct {
 	// SessionID is the session that wrote the context's READY version.
 	SessionID string `json:"session_id"`
 	// State is what is known of its address, a run's Egress words: measured with Address and
-	// MeasuredAt, or unmeasured or not_probed, when the context's last address is unknown.
+	// MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is
+	// unknown.
 	State      string `json:"state"`
 	Address    string `json:"address,omitempty"`
 	MeasuredAt string `json:"measured_at,omitempty"`

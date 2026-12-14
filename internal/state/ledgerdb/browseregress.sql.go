@@ -56,7 +56,7 @@ DELETE FROM browser_session_egress
        AND NOT EXISTS (
            SELECT 1
              FROM browser_context_versions v
-             JOIN browser_contexts c ON c.ready_version = v.id
+             JOIN browser_contexts c ON c.id = v.context_id AND c.ready_version = v.id
             WHERE v.session_id = e.session_id)
      LIMIT CAST($2 AS BIGINT))
 `
@@ -69,7 +69,8 @@ type ForgetBrowserSessionEgressBeforeParams struct {
 // Forgets at most @max_rows sessions' measured addresses whose session ended before @before, or
 // whose session row is gone and whose probe was made before it. NEVER THE ADDRESS OF A SESSION
 // THAT WROTE A CONTEXT'S READY VERSION: that is the context's last address (#1565), kept as long
-// as the version is its context's.
+// as the version is its context's (a deleted context's, until its versions are removed once their
+// objects are proved gone), read by the context's own key.
 func (q *Queries) ForgetBrowserSessionEgressBefore(ctx context.Context, arg ForgetBrowserSessionEgressBeforeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, forgetBrowserSessionEgressBefore, arg.Before, arg.MaxRows)
 	if err != nil {

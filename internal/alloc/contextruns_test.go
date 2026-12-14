@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
 	"net/netip"
 	"testing"
@@ -181,6 +182,41 @@ func TestAContextsRunsSayWhatIsKnownOfEach(t *testing.T) {
 			runs[4].SignIn.Probed(), runs[0].EndedAt)
 	}
 
+	// ENDED, NEVER PROBED, WITHIN THE KEEPING (a week, two): not probed, never said not kept.
+	endedSession(t, f.a, sessionOf(t, f.a, unprobed.ID))
+	endedSession(t, f.a, sessionOf(t, f.a, reader.ID))
+	f.clock.advance(10 * 24 * time.Hour)
+
+	runs, _ = contextRunsOf(t, f.a, f.app.ID, c.ID, MaxContextRuns)
+	if len(runs) != 5 || runs[1].SessionID != unprobed.ID || runs[1].Egress != browser.EgressNotProbed {
+		t.Errorf("ten days after it ended the unprobed run reads %+v", runs[1])
+	}
+
+	// ANOTHER CONTEXT'S RUNS ARE ITS OWN, and two started at one instant are both paged, once each.
+	c2 := newContext(t, f.a, f.app, "runs-2")
+	twins := []browser.Session{
+		runningContextSession(t, f.a, contextSessionRequest(t, f.a, f.app, f.g, c2.ID, false)),
+		runningContextSession(t, f.a, contextSessionRequest(t, f.a, f.app, f.g, c2.ID, false)),
+	}
+
+	got, pages := contextRunsOf(t, f.a, f.app.ID, c2.ID, 1)
+	if pages != 2 || len(got) != 2 || got[0].SessionID == got[1].SessionID ||
+		!got[0].CreatedAt.Equal(got[1].CreatedAt) {
+		t.Errorf("two runs of one instant paged one at a time read %+v in %d pages", got, pages)
+	}
+
+	for _, s := range twins {
+		if got[0].SessionID != s.ID && got[1].SessionID != s.ID {
+			t.Errorf("run %s was not paged", s.ID)
+		}
+
+		endedSession(t, f.a, sessionOf(t, f.a, s.ID))
+	}
+
+	if runs, _ = contextRunsOf(t, f.a, f.app.ID, c.ID, MaxContextRuns); len(runs) != 5 {
+		t.Errorf("another context's sessions changed this one's runs: %d", len(runs))
+	}
+
 	// ANOTHER APPLICATION'S CONTEXT HAS NO RUNS.
 	other, err := f.a.CreateApplication(ctx, NewApplication{Name: "another",
 		Owner:  ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
@@ -283,11 +319,72 @@ func TestAContextsLastAddressIsItsSaversAndOutlivesTheKeeping(t *testing.T) {
 		t.Errorf("the old saver's address: forgot %d, %v; want 1", n, err)
 	}
 
+	// THE SAVER WITH NO ROW, PAST THE KEEPING, WAS NEVER PROBED: its address is never forgotten, so
+	// its runs say not probed, as its context does, never not kept.
+	writer := contextOf(t, f.a, c.ID).Ready.SessionID
+	f.clock.advance(SessionEgressKept + time.Hour)
+
+	runs, _ = contextRunsOf(t, f.a, f.app.ID, c.ID, MaxContextRuns)
+	if len(runs) != 3 || runs[0].SessionID != writer || runs[0].Egress != browser.EgressNotProbed {
+		t.Errorf("past the keeping the unprobed saver's run reads %+v", runs[0])
+	}
+
 	// SAVED BY A SESSION PROBED WITH NOTHING RECORDED: unmeasured, its own state.
 	probed := f.measuredVersion(t, c.ID, netip.Addr{})
 
 	if got := contextOf(t, f.a, c.ID).Egress; got == nil || got.Session != probed.ID ||
 		got.Egress != browser.EgressUnmeasured || got.Address != "" {
 		t.Errorf("saved by a probed, unmeasured session the context's last address is %+v", got)
+	}
+}
+
+// AN ADDRESS THE LEDGER HOLDS THAT BILLET DID NOT WRITE IS SAID UNREADABLE, AND FAILS NOTHING ELSE OF
+// ITS CONTEXT (#1565): its view and its runs read, and it is deleted, as before.
+func TestAnUnreadableAddressFailsNothingOfItsContext(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+
+	c := newContext(t, f.a, f.app, "unreadable")
+	saved := f.measuredVersion(t, c.ID, netip.MustParseAddr("8.8.8.8"))
+
+	if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE browser_session_egress SET address = '8.8.8.8x' WHERE session_id = ?`,
+			saved.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Egress; got == nil || got.Egress != browser.EgressUnreadable || got.Address != "" {
+		t.Errorf("the context's unreadable last address reads %+v", got)
+	}
+
+	runs, _ := contextRunsOf(t, f.a, f.app.ID, c.ID, MaxContextRuns)
+	if len(runs) != 1 || runs[0].Egress != browser.EgressUnreadable || runs[0].Address != "" {
+		t.Errorf("the run's unreadable address reads %+v", runs)
+	}
+
+	// A CREATION THAT DOES NOT READ ENDS A PAGE IN AN ERROR, never in a place that begins the runs again.
+	odd := runningContextSession(t, f.a, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+
+	if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE browser_sessions SET created_at = '2999-99-99' WHERE id = ?`, odd.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if page, next, err := f.a.ContextRuns(ctx, f.app.ID, c.ID, ContextRunPlace{}, 1); err == nil {
+		t.Errorf("a page ending at a creation that does not read answered %+v and %+v", page, next)
+	}
+
+	endedSession(t, f.a, sessionOf(t, f.a, odd.ID))
+
+	if _, err := f.a.DeleteBrowserContextOf(ctx, f.app.ID, c.ID, "application"); err != nil {
+		t.Errorf("a context whose saver's address is unreadable could not be deleted: %v", err)
 	}
 }
