@@ -265,6 +265,9 @@ type Options struct {
 	// minted (#1022), and says where its viewer page may be framed (#1026); nil serves
 	// no view route and no viewer page.
 	Views ViewSource
+	// EgressProbes records the address a browser session's start measured (#1565,
+	// server.browsers.egress_probe); nil serves no probe route.
+	EgressProbes EgressProbes
 	// ViewBandwidth is each live view's budget, in bytes a second (server.browsers'
 	// view_bandwidth), and EdgeViewBandwidth every view's together (edge_view_bandwidth, #1346),
 	// no less than one view's; both required with Views.
@@ -345,6 +348,8 @@ type Server struct {
 	viewerMinting chan struct{}
 	viewerWait    time.Duration
 	viewerKept    viewerCache
+	// probing is the places of the egress probe's records (#1565), which anybody may ask for.
+	probing chan struct{}
 	// codes and devices are the authorisation server's approvals waiting to be
 	// exchanged, and inflight the token grants of requests being served.
 	codes    codeBook
@@ -442,7 +447,7 @@ func New(base context.Context, o Options) (*Server, error) {
 			input: viewInputBandwidth},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
 		viewerMinting: make(chan struct{}, viewerMints),
-		viewerWait:    viewerReadWait, viewerSDK: sdk}, nil
+		viewerWait:    viewerReadWait, viewerSDK: sdk, probing: make(chan struct{}, egressProbing)}, nil
 }
 
 // route is one route the edge may serve: its pattern, whether this edge serves it, and its
@@ -460,8 +465,10 @@ func (s *Server) attachOn() bool    { return s.opts.Attach != nil }
 func (s *Server) jobAttachOn() bool { return s.opts.JobAttach != nil }
 func (s *Server) cdpOn() bool       { return s.opts.Browsers != nil }
 func (s *Server) viewsOn() bool     { return s.opts.Views != nil }
-func (s *Server) mcpOn() bool       { return s.tokensOn() && s.opts.Tokens.MCP != nil }
-func (s *Server) previewsOn() bool  { return s.opts.Previews != nil }
+
+func (s *Server) egressProbesOn() bool { return s.opts.EgressProbes != nil }
+func (s *Server) mcpOn() bool          { return s.tokensOn() && s.opts.Tokens.MCP != nil }
+func (s *Server) previewsOn() bool     { return s.opts.Previews != nil }
 
 var edgeRoutes = []route{
 	// A BROWSER AT THE EDGE'S ORIGIN, and nothing below it: sent to sign in, or given the app
@@ -507,6 +514,11 @@ var edgeRoutes = []route{
 	// one credential is the token it offers, which the view reads itself (#1022).
 	{"/api/v1/browser/sessions/{id}/view", (*Server).viewsOn, func(s *Server) http.Handler {
 		return s.viewGate(http.HandlerFunc(s.view))
+	}},
+	// A SESSION'S EGRESS PROBE, anonymous: its one credential is the probe it presents, and what
+	// it records is the address the edge saw (#1565).
+	{"POST /browser/egress-probe", (*Server).egressProbesOn, func(s *Server) http.Handler {
+		return http.HandlerFunc(s.egressProbe)
 	}},
 	// ITS PAGE, outside the API and anonymous: the token is handed to it afterwards
 	// (#1026, ADR-050).

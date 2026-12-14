@@ -67,6 +67,13 @@ type BrowsersConfig struct {
 	// no session of this deployment reaches every public destination. Absent, false: a
 	// session with no list reaches every public destination, as one always has.
 	RequireAllowedHosts bool `yaml:"require_allowed_hosts,omitempty"`
+	// EgressProbe measures each session's egress address (#1565): as a session starts, its node
+	// dials the edge's probe from the session's own network namespace before its guest exists,
+	// and the edge records the address it saw. It is the operator's word that the edge
+	// terminates its own connections, so the address it sees is the one a session leaves from:
+	// an edge behind a proxy (an identity-aware proxy among them) sees the proxy's, and must not
+	// turn it on. Absent, false: no session's address is measured, and every one is unknown.
+	EgressProbe bool `yaml:"egress_probe,omitempty"`
 }
 
 // A live view's bandwidth (#1026): the default, and the least and most it may be. Less
@@ -362,6 +369,21 @@ func (c *Config) validateBrowsers() []error {
 	case *e < b.EffectiveViewBandwidth():
 		errs = append(errs, fmt.Errorf("server.browsers.edge_view_bandwidth %s is less than the view_bandwidth %s "+
 			"one view may take", *e, b.EffectiveViewBandwidth()))
+	}
+
+	// A PROBE NEEDS AN EDGE TO DIAL, which a node verifies by the system's roots: https.
+	if b.EgressProbe {
+		switch e := c.Server.Edge; {
+		case e == nil:
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge, whose probe a session's "+
+				"node dials"))
+		case e.Applications == nil:
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge.applications, whose edge "+
+				"serves sessions and their probe"))
+		case !strings.HasPrefix(e.PublicURL, "https://"):
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge.public_url to be https, "+
+				"which a session's node verifies"))
+		}
 	}
 
 	seen := make(map[string]bool, len(b.GoldenImages))

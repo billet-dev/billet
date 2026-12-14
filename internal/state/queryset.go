@@ -388,6 +388,7 @@ type ReadOps interface {
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
 	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)
+	ReadBrowserSessionEgress(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionEgress, error)
 	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
 	ListBrowserSessionHostRecordsOf(ctx context.Context,
 		arg ledgerdb.ListBrowserSessionHostRecordsOfParams) ([]ledgerdb.BrowserSessionHostRecord, error)
@@ -848,6 +849,9 @@ type WriteOps interface {
 	SetApplicationHostRecording(ctx context.Context, arg ledgerdb.SetApplicationHostRecordingParams) error
 	ClearApplicationHostRecording(ctx context.Context, applicationID string) (int64, error)
 	InsertBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostRecordParams) error
+	InsertBrowserSessionEgressProbe(ctx context.Context, arg ledgerdb.InsertBrowserSessionEgressProbeParams) (int64, error)
+	RecordBrowserSessionEgress(ctx context.Context, arg ledgerdb.RecordBrowserSessionEgressParams) (int64, error)
+	ForgetBrowserSessionEgressBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionEgressBeforeParams) (int64, error)
 	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
 	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
 	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error

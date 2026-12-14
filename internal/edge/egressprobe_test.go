@@ -1,0 +1,194 @@
+package edge
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/webauth"
+)
+
+// fakeProbes records what the probe route asked, answering err, and holding each record at gate
+// when it is set.
+type fakeProbes struct {
+	mu    sync.Mutex
+	asked []string
+	seen  []netip.Addr
+	err   error
+	gate  chan struct{}
+}
+
+func (f *fakeProbes) RecordEgress(ctx context.Context, probe string, seen netip.Addr) error {
+	f.mu.Lock()
+	f.asked, f.seen = append(f.asked, probe), append(f.seen, seen)
+	err, gate := f.err, f.gate
+	f.mu.Unlock()
+
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	return err
+}
+
+// probeEdge is an edge serving the probe route over probes, nil serving none.
+func probeEdge(t *testing.T, probes EgressProbes) (*Server, http.Handler) {
+	t.Helper()
+
+	r := newRig(t, nil)
+
+	opts := Options{Origin: origin, Secure: true, Lifetime: 12 * time.Hour, Recheck: 5 * time.Minute,
+		Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh, API: r.api,
+		Schema: []byte(`{}`), Now: r.clock.Now, Log: slog.New(slog.DiscardHandler)}
+	if probes != nil {
+		opts.EgressProbes = probes
+	}
+
+	srv, err := New(t.Context(), opts)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	h := srv.Handler()
+
+	return srv, h
+}
+
+// presentProbe posts body to the probe route from remote, answering its status.
+func presentProbe(t *testing.T, h http.Handler, remote, body string) int {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/browser/egress-probe",
+		strings.NewReader(body))
+	req.RemoteAddr = remote
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Body.Len() != 0 {
+		t.Errorf("the probe route answered a body: %q", rec.Body.String())
+	}
+
+	return rec.Code
+}
+
+// A SESSION'S EGRESS PROBE IS RECORDED AT THE ADDRESS ITS CONNECTION CAME FROM (#1565): the probe as
+// sent, the address the edge saw and nothing a request says of itself; a probe the ledger refuses
+// is 404, could-not-tell 503, a body that is no probe 400, and nothing is ever answered back.
+func TestAnEgressProbeIsRecordedAtTheAddressItCameFrom(t *testing.T) {
+	t.Parallel()
+
+	probes := &fakeProbes{}
+	_, h := probeEdge(t, probes)
+
+	probe := strings.Repeat("p", 43)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/browser/egress-probe",
+		strings.NewReader(probe))
+	req.RemoteAddr = "198.51.100.7:41000"
+	req.Header.Set("X-Forwarded-For", "203.0.113.1")
+	req.Header.Set("Forwarded", "for=203.0.113.2")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("a probe answered %d, want 204", rec.Code)
+	}
+
+	probes.mu.Lock()
+	asked, seen := probes.asked, probes.seen
+	probes.mu.Unlock()
+
+	if len(asked) != 1 || asked[0] != probe || seen[0] != netip.MustParseAddr("198.51.100.7") {
+		t.Errorf("the ledger was asked %q at %v; want the probe at the connection's own address", asked, seen)
+	}
+
+	probes.mu.Lock()
+	probes.err = ErrEgressProbeRefused
+	probes.mu.Unlock()
+
+	if got := presentProbe(t, h, "198.51.100.7:41000", probe); got != http.StatusNotFound {
+		t.Errorf("a probe the ledger refuses answered %d, want 404", got)
+	}
+
+	probes.mu.Lock()
+	probes.err = errors.New("the ledger is gone")
+	probes.mu.Unlock()
+
+	if got := presentProbe(t, h, "198.51.100.7:41000", probe); got != http.StatusServiceUnavailable {
+		t.Errorf("a ledger that could not tell answered %d, want 503", got)
+	}
+
+	before := len(probes.asked)
+
+	for name, body := range map[string]string{"empty": "", "past its bound": strings.Repeat("p", egressProbeBody+1)} {
+		if got := presentProbe(t, h, "198.51.100.7:41000", body); got != http.StatusBadRequest {
+			t.Errorf("a body %s answered %d, want 400", name, got)
+		}
+	}
+
+	if got := presentProbe(t, h, "not-an-address", probe); got != http.StatusBadRequest {
+		t.Errorf("a connection of no address answered %d, want 400", got)
+	}
+
+	probes.mu.Lock()
+	defer probes.mu.Unlock()
+
+	if len(probes.asked) != before {
+		t.Errorf("the ledger was asked of %d bodies that are no probe", len(probes.asked)-before)
+	}
+}
+
+// THE PROBE ROUTE HOLDS AT MOST egressProbing RECORDS AT ONCE, the rest answered 503 at once; and an
+// edge given no probes serves no route.
+func TestTheProbeRouteIsBoundedAndServedOnlyWhereAsked(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	probes := &fakeProbes{gate: gate}
+	srv, h := probeEdge(t, probes)
+
+	t.Cleanup(func() { close(gate) })
+
+	for range egressProbing {
+		srv.probing <- struct{}{}
+	}
+
+	if got := presentProbe(t, h, "198.51.100.7:41000", strings.Repeat("p", 43)); got != http.StatusServiceUnavailable {
+		t.Errorf("a probe with every place taken answered %d, want 503", got)
+	}
+
+	for range egressProbing {
+		<-srv.probing
+	}
+
+	probes.mu.Lock()
+	n := len(probes.asked)
+	probes.mu.Unlock()
+
+	if n != 0 {
+		t.Errorf("the ledger was asked %d times with every place taken", n)
+	}
+
+	_, none := probeEdge(t, nil)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/browser/egress-probe",
+		strings.NewReader(strings.Repeat("p", 43)))
+	req.RemoteAddr = "198.51.100.7:41000"
+	rec := httptest.NewRecorder()
+	none.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusNoContent || rec.Code == http.StatusNotFound && rec.Body.Len() == 0 {
+		t.Errorf("an edge given no probes answered %d %q, as if it served the route", rec.Code, rec.Body.String())
+	}
+}

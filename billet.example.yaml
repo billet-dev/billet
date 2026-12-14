@@ -459,6 +459,11 @@ server:
   #   # `billet applications allowed-hosts`. A listed session runs only on a node
   #   # that enforces its list (wire 95).
   #   require_allowed_hosts: false
+  #   # Measure each session's egress address as it starts (#1565): its node dials the
+  #   # edge's probe from the session's own network, and the edge records the address it
+  #   # saw. Needs server.edge.applications at an https public_url; turn it on only where
+  #   # the edge sees its peers' own addresses, never behind a proxy.
+  #   egress_probe: false
   #   # The sites a session runs at, each one of `sites:`: placed and started, and its
   #   # browser golden built, only on a node registered at one of them, and one not yet
   #   # recorded running elsewhere when the list changes released (site_not_offered).

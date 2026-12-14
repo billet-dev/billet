@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,9 @@ type fakeBrowsers struct {
 	err        error
 	// recording is the sessions that record their hosts (#1587).
 	recording map[string]bool
+	// egress is each session's measured address, and egressAt when (#1565).
+	egress   map[string]netip.Addr
+	egressAt time.Time
 }
 
 func (f *fakeBrowsers) Start(_ context.Context, req api.BrowserStart) (api.BrowserSessionView, error) {
@@ -59,7 +63,8 @@ func (f *fakeBrowsers) Session(_ context.Context, id string) (api.BrowserSession
 	}
 
 	return api.BrowserSessionView{Session: s, Identity: map[string]any{"locale": "en-US"},
-		GuestReport: map[string]any{"chrome": "158.0.8127.88"}, RecordsHosts: f.recording[id]}, nil
+		GuestReport: map[string]any{"chrome": "158.0.8127.88"}, RecordsHosts: f.recording[id],
+		EgressAddress: f.egress[id], EgressMeasuredAt: f.egressAt}, nil
 }
 
 func (f *fakeBrowsers) Sessions(_ context.Context, applicationID string, includeEnded bool, _ int,
@@ -170,6 +175,29 @@ func TestASessionSaysWhetherItRecordsItsHosts(t *testing.T) {
 	if _, body = get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20)); !strings.Contains(
 		string(body), `"records_hosts":false`) {
 		t.Errorf("a session that does not record answered %s", body)
+	}
+}
+
+// A SESSION SAYS WHERE ITS TRAFFIC LEAVES FROM ONCE MEASURED (#1565), and nothing while unknown.
+func TestASessionSaysItsMeasuredEgressAddress(t *testing.T) {
+	t.Parallel()
+
+	b := twoApplications()
+	a := browsersAPI(t, b)
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+
+	if _, body := get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20)); strings.Contains(
+		string(body), `"egress_`) {
+		t.Errorf("a session whose address is unknown answered %s", body)
+	}
+
+	b.egress = map[string]netip.Addr{wsID(20): netip.MustParseAddr("198.51.100.7")}
+	b.egressAt = time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+
+	_, body := get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20))
+	if !strings.Contains(string(body), `"egress_address":"198.51.100.7"`) ||
+		!strings.Contains(string(body), `"egress_measured_at":"2026-12-14T07:00:00Z"`) {
+		t.Errorf("a measured session answered %s", body)
 	}
 }
 
