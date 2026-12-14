@@ -163,6 +163,7 @@ func TestNamesAreReadOnEitherSideOfTheFlagsAndAfterADoubleDash(t *testing.T) {
 		{[]string{"app", "ctx", "--limit", "5"}, []string{"app", "ctx"}, 5, ""},
 		{[]string{"--limit", "6", "--", "app", "-ctx"}, []string{"app", "-ctx"}, 6, ""},
 		{[]string{"app", "--", "--limit"}, []string{"app", "--limit"}, 50, ""},
+		{[]string{"app", "ctx", "--"}, []string{"app", "ctx"}, 50, ""},
 		{[]string{"app", "ctx", "more"}, nil, 50, "unexpected argument \"more\""},
 		{[]string{"app", "--", "ctx", "more"}, nil, 50, "unexpected argument \"more\""},
 	} {

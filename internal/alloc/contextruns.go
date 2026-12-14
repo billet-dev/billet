@@ -87,7 +87,11 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 			return err
 		}
 
-		saver = v.SessionID
+		// ONLY ITS OWN VERSION'S WRITER, as the retention keeps it: another context's version's
+		// writer's address is forgotten on its own, and no row for it says nothing.
+		if v.ContextID == contextID {
+			saver = v.SessionID
+		}
 
 		return nil
 	}); err != nil {
@@ -100,10 +104,10 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 		rows = rows[:limit]
 		last := rows[limit-1]
 
-		// A PLACE THAT DOES NOT READ would begin the runs again, and a caller following it would
-		// never end.
+		// A PLACE THAT DOES NOT READ AS IT IS WRITTEN would begin the runs again, or hold this one
+		// row, and a caller following it would never end.
 		at := parseStamp(last.CreatedAt)
-		if at.IsZero() {
+		if at.IsZero() || ts(at) != last.CreatedAt {
 			return nil, nil, fmt.Errorf("alloc: session %s's creation %q does not read", last.ID, last.CreatedAt)
 		}
 
@@ -114,12 +118,7 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 	out := make([]browser.ContextRun, 0, len(rows))
 
 	for i := range rows {
-		run, err := contextRunFrom(&rows[i], kept, saver)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		out = append(out, run)
+		out = append(out, contextRunFrom(&rows[i], kept, saver))
 	}
 
 	return out, next, nil
@@ -127,7 +126,7 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 
 // contextRunFrom is r as a run, its address judged forgotten for a run that ended before kept,
 // unless it is saver, the context's READY version's writer, whose address is never forgotten.
-func contextRunFrom(r *ledgerdb.ListBrowserContextRunsRow, kept time.Time, saver string) (browser.ContextRun, error) {
+func contextRunFrom(r *ledgerdb.ListBrowserContextRunsRow, kept time.Time, saver string) browser.ContextRun {
 	run := browser.ContextRun{SessionID: r.ID, State: browser.State(r.State), KeepAlive: r.KeepAliveRun != "",
 		Reason: browser.ReleaseReason(r.ReleaseReason), CreatedAt: parseStamp(r.CreatedAt),
 		StartedAt: parseStamp(r.StartedAt), EndedAt: endedStamp(r.EndedAt)}
@@ -156,16 +155,17 @@ func contextRunFrom(r *ledgerdb.ListBrowserContextRunsRow, kept time.Time, saver
 		answer := browser.SignIn(r.Answer)
 		reason := browser.RunReason(r.Reason)
 
-		// A WORD BILLET DID NOT WRITE is the ledger's fault, never an answer.
+		// A WORD BILLET DID NOT WRITE is unreadable, never an answer, and fails nothing else.
 		if answer == "" || !answer.Valid() || !reason.Valid() {
-			return run, fmt.Errorf("alloc: keep-alive run %s's answer %q (%q) is not one billet writes", r.KeepAliveRun,
-				r.Answer, r.Reason)
+			run.SignIn = browser.RunSignInUnreadable
+
+			break
 		}
 
 		run.SignIn, run.SignInReason = browser.RunSignIn(answer), reason
 	}
 
-	return run, nil
+	return run
 }
 
 // contextEgressTx is the context's last address: the address measured of the session that wrote
@@ -196,8 +196,9 @@ func contextEgressTx(ctx context.Context, q state.ReadOps, ready *browser.Versio
 // holds that billet did not write, which fails nothing else of its context (its start, its
 // keep-alive, its deletion all read its view).
 func egressRead(address, measuredAt string) (browser.EgressState, string, time.Time) {
+	// netip READS AN IPv4 ADDRESS IN ONE SPELLING ALONE, the one billet writes.
 	addr, err := netip.ParseAddr(address)
-	if err != nil || !addr.Is4() || addr.String() != address {
+	if err != nil || !addr.Is4() {
 		return browser.EgressUnreadable, "", time.Time{}
 	}
 

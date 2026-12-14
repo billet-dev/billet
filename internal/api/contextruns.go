@@ -46,7 +46,8 @@ type BrowserContextRunResponse struct {
 	// SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in,
 	// signed_out or unknown, SignInReason saying why an answer was unknown), pending while it
 	// has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's
-	// run older than its answer is kept.
+	// run older than its answer is kept, or unreadable (the ledger holds an answer billet did not
+	// write).
 	SignIn       string `json:"sign_in"`
 	SignInReason string `json:"sign_in_reason,omitempty"`
 }

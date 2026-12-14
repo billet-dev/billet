@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // measuredVersion saves a new READY version of context id, as f.newVersion does, from a session
@@ -349,42 +350,71 @@ func TestAnUnreadableAddressFailsNothingOfItsContext(t *testing.T) {
 	c := newContext(t, f.a, f.app, "unreadable")
 	saved := f.measuredVersion(t, c.ID, netip.MustParseAddr("8.8.8.8"))
 
-	if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE browser_session_egress SET address = '8.8.8.8x' WHERE session_id = ?`,
-			saved.ID)
+	// NOT AN ADDRESS, AN IPv4 ADDRESS MAPPED INTO IPv6, AND AN IPv6 ONE: none is what billet writes.
+	for _, odd := range []string{"8.8.8.8x", "::ffff:8.8.8.8", "2001:db8::1"} {
+		if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE browser_session_egress SET address = ? WHERE session_id = ?`, odd,
+				saved.ID)
 
-		return err
-	}); err != nil {
-		t.Fatal(err)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := contextOf(t, f.a, c.ID).Egress; got == nil || got.Egress != browser.EgressUnreadable ||
+			got.Address != "" {
+			t.Errorf("the context's last address %q reads %+v", odd, got)
+		}
+
+		runs, _ := contextRunsOf(t, f.a, f.app.ID, c.ID, MaxContextRuns)
+		if len(runs) != 1 || runs[0].Egress != browser.EgressUnreadable || runs[0].Address != "" {
+			t.Errorf("the run's address %q reads %+v", odd, runs)
+		}
+
+		// AND THE SESSION'S OWN READ SAYS IT UNKNOWN, never failing.
+		if got, err := f.a.BrowserSessionEgress(ctx, saved.ID); err != nil || got.Address.IsValid() {
+			t.Errorf("the session's own read of %q is %+v, %v", odd, got, err)
+		}
 	}
 
-	if got := contextOf(t, f.a, c.ID).Egress; got == nil || got.Egress != browser.EgressUnreadable || got.Address != "" {
-		t.Errorf("the context's unreadable last address reads %+v", got)
-	}
-
-	runs, _ := contextRunsOf(t, f.a, f.app.ID, c.ID, MaxContextRuns)
-	if len(runs) != 1 || runs[0].Egress != browser.EgressUnreadable || runs[0].Address != "" {
-		t.Errorf("the run's unreadable address reads %+v", runs)
-	}
-
-	// A CREATION THAT DOES NOT READ ENDS A PAGE IN AN ERROR, never in a place that begins the runs again.
+	// A SESSION STILL STARTS FROM IT; and a creation that does not read as billet writes it ends a page
+	// in an error, never in a place that begins the runs again or holds that row.
 	odd := runningContextSession(t, f.a, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
 
-	if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE browser_sessions SET created_at = '2999-99-99' WHERE id = ?`, odd.ID)
+	for _, created := range []string{"2999-99-99", f.clock.Now().In(time.FixedZone("", 3600)).Format(
+		"2006-01-02T15:04:05.000000000-07:00")} {
+		if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE browser_sessions SET created_at = ? WHERE id = ?`, created, odd.ID)
 
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 
-	if page, next, err := f.a.ContextRuns(ctx, f.app.ID, c.ID, ContextRunPlace{}, 1); err == nil {
-		t.Errorf("a page ending at a creation that does not read answered %+v and %+v", page, next)
+		if page, next, err := f.a.ContextRuns(ctx, f.app.ID, c.ID, ContextRunPlace{}, 1); err == nil {
+			t.Errorf("a page ending at a creation %q answered %+v and %+v", created, page, next)
+		}
 	}
 
 	endedSession(t, f.a, sessionOf(t, f.a, odd.ID))
 
 	if _, err := f.a.DeleteBrowserContextOf(ctx, f.app.ID, c.ID, "application"); err != nil {
 		t.Errorf("a context whose saver's address is unreadable could not be deleted: %v", err)
+	}
+}
+
+// A KEEP-ALIVE'S ANSWER BILLET DID NOT WRITE IS SAID UNREADABLE (#1565), never an answer, and fails
+// nothing else of its run.
+func TestAKeepAlivesUnreadableAnswerIsSaidSo(t *testing.T) {
+	t.Parallel()
+
+	for _, r := range []ledgerdb.ListBrowserContextRunsRow{
+		{ID: "s1", KeepAliveRun: "k1", RunKept: 1, Answer: "maybe"},
+		{ID: "s2", KeepAliveRun: "k2", RunKept: 1, Answer: "unknown", Reason: "a guest's own words"},
+	} {
+		if got := contextRunFrom(&r, time.Now(), ""); got.SignIn != browser.RunSignInUnreadable ||
+			got.SignInReason != "" || got.SignIn.Probed() {
+			t.Errorf("the answer %q (%q) reads %+v", r.Answer, r.Reason, got)
+		}
 	}
 }

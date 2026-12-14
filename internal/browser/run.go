@@ -43,6 +43,9 @@ const (
 	// RunSignInNotKept is a keep-alive's run whose answer is forgotten, its run being older
 	// than a keep-alive's runs are kept.
 	RunSignInNotKept RunSignIn = "not_kept"
+	// RunSignInUnreadable is an answer the ledger holds that billet did not write: shown as such,
+	// never as an answer.
+	RunSignInUnreadable RunSignIn = "unreadable"
 )
 
 // Probed is whether a probe read the run's sign-in, whatever it found.

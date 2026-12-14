@@ -267,6 +267,8 @@ func signInWords(r *browser.ContextRun) string {
 		return "not probed"
 	case browser.RunSignInNotKept:
 		return "no longer kept"
+	case browser.RunSignInUnreadable:
+		return "unreadable (not one billet wrote)"
 	}
 
 	return string(r.SignIn)

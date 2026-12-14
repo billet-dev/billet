@@ -301,3 +301,26 @@ func TestTheScopedReadsByIDsSeekTheirIndexes(t *testing.T) {
 		t.Errorf("no query was generated for %v", want)
 	}
 }
+
+// A CONTEXT'S RUNS SEEK THEIR OWN INDEX IN THEIR PAGE'S ORDER (#1565, migration 159): never a walk
+// of the application's sessions, of every session, or a sort of what was read.
+func TestAContextsRunsSeekTheirIndex(t *testing.T) {
+	db := open(t)
+
+	for _, q := range loadGeneratedQueries(t) {
+		if q.Name != "ListBrowserContextRuns" {
+			continue
+		}
+
+		plan := strings.Join(explain(t, db, q), "\n")
+		if !strings.Contains(plan, "INDEX browser_sessions_context_runs_idx") || strings.Contains(plan, "SCAN s") ||
+			strings.Contains(plan, "browser_sessions_application_idx") || strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("ListBrowserContextRuns is planned %q; want a seek of browser_sessions_context_runs_idx in its "+
+				"order", plan)
+		}
+
+		return
+	}
+
+	t.Error("no query was generated for ListBrowserContextRuns")
+}
