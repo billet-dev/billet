@@ -442,6 +442,20 @@ func TestEveryEndOfSessionsDropsTheirDevices(t *testing.T) {
 			if _, _, err := recordPushSub(t, a, pushSub("b", 8, "live8", "b")); err != nil {
 				t.Fatal(err)
 			}
+			// ANOTHER PERSON'S SESSION, which only the deployment-wide end ends.
+			if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash,
+					kind, issuer, subject, subject_id, created_at, expires_at) VALUES ('hubot', 'token-hubot', 'c',
+					'github', 'github', 'hubot', '9', $1, $2)`, ts(time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)),
+					ts(time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)))
+
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := recordPushSub(t, a, pushSub("c", 9, "hubot", "c")); err != nil {
+				t.Fatal(err)
+			}
 			if err := end(a); err != nil {
 				t.Fatal(err)
 			}
@@ -449,6 +463,13 @@ func TestEveryEndOfSessionsDropsTheirDevices(t *testing.T) {
 				if devices, err := a.PushDevices(t.Context(), owner); err != nil || len(devices) != 0 {
 					t.Errorf("owner %d still holds %+v (%v)", owner, devices, err)
 				}
+			}
+			kept := 1
+			if name == "every one" {
+				kept = 0
+			}
+			if devices, err := a.PushDevices(t.Context(), 9); err != nil || len(devices) != kept {
+				t.Errorf("another person holds %+v (%v), want %d", devices, err, kept)
 			}
 		})
 	}

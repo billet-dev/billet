@@ -61,6 +61,8 @@ func TestEdgePushServicesAndSubjectAreRefusedWhenNotUsable(t *testing.T) {
 		{"a mailto with an empty label", "push:\n  enabled: true\n  subject: \"mailto:ops@.\"\n", "must be a mailto: address"},
 		{"a mailto with two dots", "push:\n  enabled: true\n  subject: \"mailto:ops..alerts@example.com\"\n", "must be a mailto: address"},
 		{"a mailto on a name that is no host", "push:\n  enabled: true\n  subject: \"mailto:ops@exa_mple.com\"\n", "must be a mailto: address"},
+		{"a mailto with a query", "push:\n  enabled: true\n  subject: \"mailto:ops?alerts@example.com\"\n", "must be a mailto: address"},
+		{"a mailto with a fragment", "push:\n  enabled: true\n  subject: \"mailto:ops#alerts@example.com\"\n", "must be a mailto: address"},
 		{"a mailto quoted", "push:\n  enabled: true\n  subject: 'mailto:\"ops\"@example.com'\n", "must be a mailto: address"},
 		{"a mailto with a name", "push:\n  enabled: true\n  subject: \"mailto:Ops <ops@example.com>\"\n", "must be a mailto: address"},
 		{"a mailto with a port", "push:\n  enabled: true\n  subject: \"mailto:ops@example.com:443\"\n", "must be a mailto: address"},

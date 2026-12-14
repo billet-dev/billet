@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ type fakePush struct {
 	devices   map[int64][]api.PushDevice
 	refuse    error
 	subscribe []string
+	// removedFrom is the session each removal was asked from.
+	removedFrom []string
 }
 
 func (f *fakePush) PublicKey(context.Context) (string, error) { return "BPublicKey", nil }
@@ -46,9 +49,11 @@ func (f *fakePush) Devices(_ context.Context, ownerID int64) ([]api.PushDevice, 
 	return append([]api.PushDevice(nil), f.devices[ownerID]...), nil
 }
 
-func (f *fakePush) Remove(_ context.Context, ownerID int64, _, id string) (bool, error) {
+func (f *fakePush) Remove(_ context.Context, ownerID int64, sessionID, id string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.removedFrom = append(f.removedFrom, sessionID)
 
 	for i, d := range f.devices[ownerID] {
 		if d.ID == id {
@@ -116,6 +121,11 @@ func TestAPersonSubscribesListsAndRemovesTheirDevices(t *testing.T) {
 	if err := json.Unmarshal(body, &list); err != nil || code != http.StatusOK || len(list.Devices) != 1 {
 		t.Errorf("removing answered %d %s", code, body)
 	}
+	// ASKED AS THE CALLER'S OWN SESSION, which the ledger holds to standing, though another session made the
+	// device.
+	if len(f.removedFrom) != 1 || f.removedFrom[0] == "" || f.removedFrom[0] != g.Principal.SessionID {
+		t.Errorf("the removal was asked from %q, want the caller's session %q", f.removedFrom, g.Principal.SessionID)
+	}
 	if code, body := send(t, a, g, http.MethodDelete, "/api/v1/push/subscriptions/{id}",
 		"/api/v1/push/subscriptions/old", ""); code != http.StatusNotFound {
 		t.Errorf("removing a device that is not theirs answered %d %s", code, body)
@@ -178,6 +188,8 @@ func TestARefusedSubscriptionIsSaidAsWhatItIs(t *testing.T) {
 			http.StatusBadRequest},
 		"too many devices": {errors.Join(api.ErrTooManyPushDevices, errors.New("x")), subscribeBody,
 			http.StatusConflict},
+		"no sealing key": {errors.Join(api.ErrPushNoSealingKey, errors.New("x")), subscribeBody,
+			http.StatusServiceUnavailable},
 		"keys that are not base64url": {nil, `{"endpoint":"https://x","keys":{"p256dh":"*","auth":"c2VjcmV0"}}`,
 			http.StatusBadRequest},
 		"no endpoint": {nil, `{"endpoint":"","keys":{"p256dh":"cG9pbnQ","auth":"c2VjcmV0"}}`, http.StatusBadRequest},
@@ -189,6 +201,9 @@ func TestARefusedSubscriptionIsSaidAsWhatItIs(t *testing.T) {
 		if code, body := send(t, a, person(t, ""), http.MethodPost, "/api/v1/push/subscriptions",
 			"/api/v1/push/subscriptions", c.body); code != c.want {
 			t.Errorf("%s: answered %d %s, want %d", name, code, body, c.want)
+		} else if errors.Is(c.refuse, api.ErrPushNoSealingKey) && !strings.Contains(string(body), "billet sealing key init") {
+			// SAID AS WHAT AN OPERATOR DOES, never as a read to try again.
+			t.Errorf("%s: answered %s, which names no command", name, body)
 		}
 		if c.refuse == nil && len(f.subscribe) != 0 {
 			t.Errorf("%s: the backend was asked", name)

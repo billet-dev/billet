@@ -237,7 +237,7 @@ func (p *pushService) PublicKey(ctx context.Context) (string, error) {
 	}
 	key, err := p.vapid(ctx)
 	if err != nil {
-		return "", err
+		return "", noSealingKey(err)
 	}
 	public, err := key.Public()
 	if err != nil {
@@ -245,6 +245,15 @@ func (p *pushService) PublicKey(ctx context.Context) (string, error) {
 	}
 
 	return base64.RawURLEncoding.EncodeToString(public), nil
+}
+
+// noSealingKey is err said as the API's refusal where it is a deployment with no sealing key yet.
+func noSealingKey(err error) error {
+	if errors.Is(err, alloc.ErrNoSealingKey) {
+		return fmt.Errorf("%w: %w", api.ErrPushNoSealingKey, err)
+	}
+
+	return err
 }
 
 // sealedSubscription is a subscription's endpoint and keys as they are sealed together.
@@ -302,7 +311,7 @@ func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID, e
 	}
 	dk, err := DataKeyFor(ctx, p.a, ring, sealing.DomainPush, strconv.FormatInt(ownerID, 10))
 	if err != nil {
-		return "", fmt.Errorf("app: the person's push data key: %w", err)
+		return "", noSealingKey(fmt.Errorf("app: the person's push data key: %w", err))
 	}
 
 	hash := sha256.Sum256([]byte(normal))

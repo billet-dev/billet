@@ -41,6 +41,8 @@ var (
 	ErrPushSubscription = errors.New("not a subscription billet sends to")
 	// ErrTooManyPushDevices is a person at the bound of their devices.
 	ErrTooManyPushDevices = errors.New("too many devices subscribed")
+	// ErrPushNoSealingKey is a deployment that holds no sealing key yet, which an operator makes.
+	ErrPushNoSealingKey = errors.New("this deployment holds no sealing key yet")
 	// ErrPushSessionEnded is a subscription made from a session that ended while it was being kept.
 	ErrPushSessionEnded = errors.New("the session ended while the device was being subscribed")
 )
@@ -99,6 +101,8 @@ var (
 	refusePushTooMany = &Refusal{http.StatusConflict, CodeConflict,
 		"this person has as many devices subscribed as one may; remove one first"}
 	refuseNoPushDevice     = &Refusal{http.StatusNotFound, CodeNotFound, "no such device"}
+	refusePushNoSealingKey = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"this deployment holds no sealing key yet; an operator makes one with `billet sealing key init`"}
 	refusePushSessionEnded = &Refusal{http.StatusUnauthorized, CodeSignInAgain,
 		"the session ended while the device was being subscribed; sign in again"}
 )
@@ -155,6 +159,8 @@ func (a *API) pushRefusal(w http.ResponseWriter, err error) {
 		a.writeRefusal(w, refusePushTooMany)
 	case errors.Is(err, ErrPushSessionEnded):
 		a.writeRefusal(w, refusePushSessionEnded)
+	case errors.Is(err, ErrPushNoSealingKey):
+		a.writeRefusal(w, refusePushNoSealingKey)
 	default:
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "web push could not be read just now")
 	}

@@ -64,6 +64,9 @@ func validContact(subject string) bool {
 	}
 	if addr, ok := strings.CutPrefix(subject, "mailto:"); ok {
 		// ONE MAILBOX, as net/mail reads an address and no other way, on a domain of DNS labels.
+		if strings.ContainsAny(addr, "?#%") {
+			return false
+		}
 		parsed, err := mail.ParseAddress(addr)
 		if err != nil || parsed.Name != "" || parsed.Address != addr {
 			return false

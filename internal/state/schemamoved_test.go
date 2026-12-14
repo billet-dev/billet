@@ -18,6 +18,7 @@ const newestMigration = 159
 // undoWebPush is what migration 159 added, taken back with its record.
 var undoWebPush = []string{
 	`DROP TABLE push_notified`,
+	`DROP INDEX push_subscriptions_endpoint`,
 	`DROP INDEX push_subscriptions_session`,
 	`DROP TABLE push_subscriptions`,
 	`DROP TABLE push_vapid_keys`,

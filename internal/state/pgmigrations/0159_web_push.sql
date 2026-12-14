@@ -33,6 +33,10 @@ CREATE INDEX push_subscriptions_session ON push_subscriptions (session_id);
 -- +billet:end
 
 -- +billet:statement
+CREATE INDEX push_subscriptions_endpoint ON push_subscriptions (endpoint_hash);
+-- +billet:end
+
+-- +billet:statement
 CREATE TABLE push_notified (
     workspace_id text PRIMARY KEY NOT NULL,
     compute_id text NOT NULL,

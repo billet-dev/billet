@@ -745,18 +745,31 @@ func TestATTLIsCountedAsEachDeviceIsSentTo(t *testing.T) {
 	r.advance(time.Minute)
 	r.says("finished", "2")
 
-	var deadlines []time.Duration
+	var (
+		deadlines []time.Duration
+		earlier   []*http.Request
+		live      []bool
+	)
 	r.onSend = func(req *http.Request) {
-		if deadline, ok := req.Context().Deadline(); ok {
+		if deadline, ok := req.Context().Deadline(); ok && req.Context().Err() == nil {
 			deadlines = append(deadlines, time.Until(deadline))
 		}
+		for _, e := range earlier {
+			live = append(live, e.Context().Err() == nil)
+		}
+		earlier = append(earlier, req)
 		r.advance(2 * time.Minute)
 	}
 	r.svc.pass(t.Context(), r.read)
 	r.onSend = nil
-	// EACH SEND HAS A DEADLINE OF ITS OWN, no longer than the time its TTL leaves out.
-	if len(deadlines) != 2 || deadlines[0] > 10*time.Second || deadlines[1] > 10*time.Second {
-		t.Errorf("the sends' deadlines are %v, want two of at most ten seconds", deadlines)
+	// EACH SEND HAS A DEADLINE OF ITS OWN, live as it is sent, no longer than the time its TTL leaves out,
+	// and over once its send is.
+	if len(deadlines) != 2 || deadlines[0] <= 0 || deadlines[0] > 10*time.Second || deadlines[1] <= 0 ||
+		deadlines[1] > 10*time.Second {
+		t.Errorf("the sends' deadlines are %v, want two live ones of at most ten seconds", deadlines)
+	}
+	if len(live) != 1 || live[0] {
+		t.Errorf("the first send's context was still live as the second was sent: %v", live)
 	}
 
 	sent := r.taken()
@@ -929,5 +942,33 @@ func TestADeviceTooNearItsEndSpendsNoMinute(t *testing.T) {
 	}
 	if got, _, err := r.a.PushObserved(t.Context(), pushWS); err != nil || !got.PushedAt.IsZero() {
 		t.Errorf("a push nobody could be sent spent the minute: %+v (%v)", got, err)
+	}
+}
+
+// A DEPLOYMENT WITH NO SEALING KEY YET IS TOLD WHAT TO DO: its push key and a subscription are refused as the
+// API's no-sealing-key refusal, which names the command, never as a read that failed.
+func TestNoSealingKeyIsSaidAsWhatToDo(t *testing.T) {
+	r := newPushRig(t)
+	bare := &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	tier := config.Tier{Label: "t", Provider: config.ProviderDocker, GuestOS: config.GuestLinux, VCPU: 2,
+		Memory: 8 * config.GiB, Image: "ubuntu:24.04"}
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, []config.Tier{tier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &pushService{a: a, ring: func(ctx context.Context) (sealing.Ring, error) {
+		return SealingRing(ctx, bare, kmsDeployment, a), nil
+	}, services: r.svc.services, subject: r.svc.subject, now: r.clock, log: r.svc.log, send: r.send, run: "rig"}
+
+	if _, err := svc.PublicKey(t.Context()); !errors.Is(err, api.ErrPushNoSealingKey) {
+		t.Errorf("the push key with no sealing key: %v", err)
+	}
+	if err := noSealingKey(errors.New("another")); errors.Is(err, api.ErrPushNoSealingKey) {
+		t.Error("another failure was said as no sealing key")
 	}
 }
