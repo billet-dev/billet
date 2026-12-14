@@ -199,6 +199,16 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		return fmt.Errorf("could not say what the %s will hold, so it was not created: %w", k.noun, err)
 	}
 
+	// NO OTHER APP'S KEY FILE ON THIS HOST, through a link or a missing file's directory (#2015): the
+	// rendered config compares spellings alone.
+	declared, err := config.PeekKeyPaths(plan.body, "")
+	if err != nil {
+		return fmt.Errorf("%s: %w", plan.path, err)
+	}
+	if err := keyPathDistinctOnHost(o.keyPath, declared); err != nil {
+		return err
+	}
+
 	keyFile, err := ReserveKeyFile(o.keyPath)
 	if err != nil {
 		return err

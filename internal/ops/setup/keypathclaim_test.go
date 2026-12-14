@@ -209,3 +209,52 @@ func TestARunnerCreateWeighsOnlyItsOwnPairs(t *testing.T) {
 		t.Errorf("a destination differing from both only in case: %v; want could-not-tell", err)
 	}
 }
+
+// A WORKSPACES OR COMMENTS CREATE NEVER SPENDS ITS KEY ON ANOTHER APP'S MISSING KEY FILE through a link.
+func TestASecondAppCreateComparesItsKeyPathOnTheHost(t *testing.T) {
+	cfgPath := workspacesFixture(t, "")
+	current := filepath.Join(t.TempDir(), "current")
+	if err := os.Symlink(filepath.Dir(cfgPath), current); err != nil {
+		t.Fatal(err)
+	}
+	calls := stubOnboard(t, testKey(t), errors.New("stop here"))
+	err := GitHubAppCreate(t.Context(), processEnv(), []string{"--comments", "--config", cfgPath, "--key-path",
+		filepath.Join(current, "beta.pem"), "--no-browser"})
+	if err == nil || !strings.Contains(err.Error(), "--key-path and targets[0].private_key_path are one file") ||
+		*calls != 0 {
+		t.Errorf("a comments create at another target's missing key through a link: %v with %d flows; want it "+
+			"refused first", err, *calls)
+	}
+}
+
+// ANOTHER RUNNER KEY IS REFUSED BY SPELLING ONLY AS CONFIG REFUSES IT: a relative destination whose absolute
+// spelling matches another runner's `link/..` path, which the kernel reads as another directory, is two files.
+func TestARunnerCreateLeavesAnAbsoluteSpellingToTheHost(t *testing.T) {
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, "cfg")
+	vaultSub := filepath.Join(dir, "vault", "sub")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(vaultSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(vaultSub, filepath.Join(cfgDir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "billet.yaml")
+	if err := os.WriteFile(cfgPath, []byte("github:\n  org: acme\n  app_id: 1\n  installation_id: 2\n"+
+		"  private_key_path: "+filepath.Join(dir, "own.pem")+"\n"+
+		"targets:\n  - name: other\n    org: other\n    app_id: 5\n    installation_id: 6\n"+
+		"    private_key_path: "+cfgDir+"/link/../app.pem\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cfgDir)
+	calls := stubOnboard(t, testKey(t), errors.New("stop here"))
+	err := GitHubAppCreate(t.Context(), processEnv(), []string{"--org", "acme", "--config", cfgPath, "--key-path",
+		"app.pem", "--no-browser"})
+	if err == nil || strings.Contains(err.Error(), "already names") || strings.Contains(err.Error(), "one file") ||
+		*calls != 1 {
+		t.Errorf("a distinct relative destination: %v with %d flows; want the flow reached", err, *calls)
+	}
+}

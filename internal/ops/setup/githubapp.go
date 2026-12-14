@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -278,7 +279,12 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", plan.path, err)
 	}
-	if where := config.KeyPathNamedBy(declared, *keyPath); where != "" {
+	// ANOTHER RUNNER KEY IS REFUSED BY SPELLING AS CONFIG REFUSES IT, cleaned alone; an absolute spelling of
+	// one is left to the host, which reads a `..` after a link as the kernel does.
+	lexical := slices.DeleteFunc(slices.Clone(declared), func(k config.KeyPath) bool {
+		return !strings.Contains(k.Where, "_app.") && filepath.Clean(k.Path) != filepath.Clean(*keyPath)
+	})
+	if where := config.KeyPathNamedBy(lexical, *keyPath); where != "" {
 		return fmt.Errorf("--key-path names the file %s already names: every App holds its own key, so pick "+
 			"another path", where)
 	}
