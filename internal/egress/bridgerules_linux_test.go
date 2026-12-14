@@ -83,6 +83,42 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 			blocked: "priority 100", unreachable: true,
 		},
 		"no local lookup": {msgs: billetsListed, blocked: "local table", lookup: true, unreachable: true},
+		"the bridge looked up in the VPN's table first": {
+			msgs: []nlMessage{localRule, ruleMsg(0, frActToTbl, 0, u32(fraTable, 65743), u32(fraPriority, 100),
+				iif(bridge)), billetsListed[1]},
+			blocked: "priority 100", unreachable: true,
+		},
+		"billet's lookup, then the bridge looked up in the VPN's table": {
+			msgs: []nlMessage{localRule, billetsListed[0], ruleMsg(0, frActToTbl, 0, u32(fraTable, 65743),
+				u32(fraPriority, 101), iif(bridge))},
+			blocked: "priority 101", lookup: true,
+		},
+		"another bridge's rule, inverted, ahead": {
+			msgs: append([]nlMessage{localRule, ruleMsg(0, frActToTbl, 0x2, u32(fraTable, 65743), u32(fraPriority, 50),
+				iif("billet0"))}, billetsListed...),
+			blocked: "priority 50", lookup: true, unreachable: true,
+		},
+		"a rule from outside the bridge's network, inverted, ahead": {
+			msgs: append([]nlMessage{localRule, fromRange(ruleMsg(0, frActToTbl, 0x2, u32(fraTable, 65743),
+				u32(fraPriority, 50)), netip.MustParsePrefix("10.9.0.0/16"))}, billetsListed...),
+			blocked: "priority 50", lookup: true, unreachable: true,
+		},
+		"an unreachable rule on the bridge for half its network": {
+			msgs: []nlMessage{localRule, billetsListed[0], fromRange(unreachableOn(bridge, 101),
+				netip.MustParsePrefix("172.31.1.0/25"))},
+			blocked: "priority 101", lookup: true,
+		},
+		"a lookup on the bridge that suppresses": {
+			msgs: []nlMessage{localRule, ruleMsg(rtTableMain, frActToTbl, 0, u32(fraTable, rtTableMain),
+				u32(fraSuppressPrefixlen, 0), u32(fraPriority, 100), iif(bridge)), billetsListed[1]},
+			blocked: "priority 100", unreachable: true,
+		},
+		"the lookup and nothing after it": {msgs: []nlMessage{localRule, billetsListed[0]}, lookup: true},
+		"a lookup of local at priority 0 with a mark": {
+			msgs: append([]nlMessage{ruleMsg(rtTableLocal, frActToTbl, 0, u32(fraTable, rtTableLocal),
+				u32(fraFwmark, 1), u32(fraFwmask, 1))}, billetsListed...),
+			blocked: "local table", lookup: true, unreachable: true,
+		},
 	} {
 		got, err := judgeBridgeRules(c.msgs, map[string]netip.Prefix{bridge: network})
 		if err != nil {
@@ -99,9 +135,12 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 		}
 	}
 
-	// BILLET'S OWN FOR A BRIDGE NO LONGER ASKED are named, so they come off.
+	// BILLET'S OWN FOR A BRIDGE NO LONGER ASKED are named, so they come off; one of its protocol that
+	// differs in anything else is not billet's.
 	got, err := judgeBridgeRules([]nlMessage{localRule, lookupOn("billet0", 100, billetProt),
-		unreachableOn("billet0", 101, billetProt), lookupOn("billet9", 100, proto(3))}, nil)
+		unreachableOn("billet0", 101, billetProt), lookupOn("billet9", 100, proto(3)),
+		lookupOn("billet7", 100, billetProt, u32(fraFwmark, 1)), lookupOn("billet6", 102, billetProt),
+		fromRange(unreachableOn("billet5", 101, billetProt), netip.MustParsePrefix("172.31.5.0/24"))}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

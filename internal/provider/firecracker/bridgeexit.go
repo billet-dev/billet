@@ -71,40 +71,56 @@ func bridgeExitScript(bridges []string) string {
 	return s.String()
 }
 
-// bridgeNetworks is the network each of bridges carries, read from its address: could-not-tell for one
-// that cannot be read.
+// bridgeNetworks is the network each of bridges carries, read from its address, beside why each one that
+// could not be read was not: could-not-tell for it alone.
 func (p *Provider) bridgeNetworks(bridges []string) (map[string]netip.Prefix, error) {
 	out := make(map[string]netip.Prefix, len(bridges))
+
+	var errs []error
 
 	for _, bridge := range bridges {
 		addr, err := p.bridgeAddress(bridge)
 		if err != nil {
-			return nil, fmt.Errorf("firecracker: read the network %s carries: %w", bridge, err)
+			errs = append(errs, fmt.Errorf("firecracker: read the network %s carries: %w", bridge, err))
+
+			continue
 		}
 
 		out[bridge] = addr.Masked()
 	}
 
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
+// mainLeavesByTunnel says whether main's own default, or its catch-alls, leave by a device that is not
+// Ethernet: the host's only way out is then a tunnel, which a guest is left to as the host is. No default
+// at all, one that refuses, one covering part of the space, or a tunnel route of main's beside an Ethernet
+// default, is not that, and the drop stays: it cuts only what would leave by a tunnel.
+func mainLeavesByTunnel(exit egress.MainExit) bool { return len(exit.Devices) > 0 && !exit.Ethernet }
+
 // ensureBridgeExit routes what each guest bridge forwards by main or nowhere, and drops any of it that
-// would leave by a device that is not Ethernet (GHSA-7m25), where main's own way out is Ethernet: so a
-// VPN that routes the host's own traffic by a table of its own (WARP in Include mode) never carries a
-// guest's under the host's identity.
+// would leave by a device that is not Ethernet (GHSA-7m25): so a VPN that routes the host's own traffic
+// by a table of its own (WARP in Include mode) never carries a guest's under the host's identity.
 //
-// THE DROP IS THE GUARANTEE, written first and proved from nft's listing; billet's two policy rules per
-// bridge only give such a guest main's way out instead of none, and an operator's identical rules serve
-// as well, judged by effect. ON A HOST WHOSE MAIN LEAVES BY A TUNNEL, the host's only way out, neither is
-// written and what billet wrote comes off, so a guest leaves as the host does. A READ THAT FAILS leaves
-// what is in force. Nothing here refuses a launch: its error is said, never acted on.
+// THE DROP IS THE GUARANTEE, written first from the bridges' names alone and proved from nft's listing;
+// billet's two policy rules per bridge only give such a guest main's way out instead of none, and an
+// operator's identical rules serve as well, judged by effect. A bridge whose network cannot be read has its
+// drop all the same, and only its rules wait. ON A HOST WHOSE MAIN ITSELF LEAVES BY A TUNNEL, the host's
+// only way out, neither is written and what billet wrote comes off, so a guest leaves as the host does. A
+// READ OF MAIN'S WAY OUT THAT FAILS leaves what is in force. Nothing here refuses a launch: its error is
+// said, never acted on.
 func (p *Provider) ensureBridgeExit(ctx context.Context) error {
+	p.bridgeExitMu.Lock()
+	defer p.bridgeExitMu.Unlock()
+
+	return p.writeBridgeExit(ctx)
+}
+
+// writeBridgeExit is ensureBridgeExit, under bridgeExitMu.
+func (p *Provider) writeBridgeExit(ctx context.Context) error {
 	if p.egress == nil {
 		return nil
 	}
-
-	p.bridgeExitMu.Lock()
-	defer p.bridgeExitMu.Unlock()
 
 	if err := p.ownedElsewhere(); err != nil {
 		return fmt.Errorf("firecracker: the rules around guest bridges are this network namespace's, and this "+
@@ -119,23 +135,18 @@ func (p *Provider) ensureBridgeExit(ctx context.Context) error {
 
 	bridges := p.exitBridges()
 
-	var notFit error
+	var notRouted error
 
-	if why := exit.Fit(); why != "" {
-		bridges, notFit = nil, fmt.Errorf("%w, since %s; they leave by the host's own routing", errBridgesNotRouted,
-			why)
+	if mainLeavesByTunnel(exit) {
+		bridges, notRouted = nil, fmt.Errorf("%w, since the main table's default route leaves by %s, this host's "+
+			"own way out; they leave as the host does", errBridgesNotRouted, strings.Join(exit.Devices, ", "))
 	}
 
-	networks, err := p.bridgeNetworks(bridges)
-	if err != nil {
-		return err
-	}
-
-	// THE DROP FIRST, proved in force before any rule is changed.
+	// THE DROP FIRST, from the names alone, proved in force before any rule is changed.
 	script := bridgeExitScript(bridges)
 
 	if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-bridge-exit-"), script, nil); err != nil {
-		return errors.Join(notFit, err)
+		return errors.Join(notRouted, err)
 	}
 
 	if len(bridges) > 0 {
@@ -144,12 +155,15 @@ func (p *Provider) ensureBridgeExit(ctx context.Context) error {
 		}
 	}
 
+	networks, networksErr := p.bridgeNetworks(bridges)
+
 	rules, err := p.egress.BridgeRules(networks)
 	if err != nil {
-		return errors.Join(notFit, fmt.Errorf("firecracker: read this host's policy rules for guest bridges: %w", err))
+		return errors.Join(notRouted, networksErr, fmt.Errorf("firecracker: read this host's policy rules for "+
+			"guest bridges: %w", err))
 	}
 
-	var errs []error
+	errs := []error{notRouted, networksErr}
 
 	// BILLET'S RULES FOR A BRIDGE NO LONGER ROUTED BY MAIN come off, the unreachable rule first, so no
 	// moment answers its guests unreachable for what main would route.
@@ -169,13 +183,13 @@ func (p *Provider) ensureBridgeExit(ctx context.Context) error {
 		}
 	}
 
-	// BILLET'S OWN TWO for each bridge not yet routed by main or nowhere, the unreachable rule first, so its
-	// lookup is never there without it.
+	// BILLET'S OWN TWO for each bridge whose network was read and that is not yet routed by main or nowhere,
+	// the unreachable rule first, so its lookup is never there without it.
 	added := false
 
 	for _, bridge := range bridges {
-		route := rules.Bridges[bridge]
-		if route.Routed {
+		route, read := rules.Bridges[bridge]
+		if !read || route.Routed {
 			continue
 		}
 
@@ -200,44 +214,48 @@ func (p *Provider) ensureBridgeExit(ctx context.Context) error {
 
 	if added {
 		if rules, err = p.egress.BridgeRules(networks); err != nil {
-			return errors.Join(notFit, fmt.Errorf("firecracker: read back this host's policy rules for guest "+
-				"bridges: %w", err))
+			return errors.Join(append(errs, fmt.Errorf("firecracker: read back this host's policy rules for guest "+
+				"bridges: %w", err))...)
 		}
 	}
 
 	for _, bridge := range bridges {
-		if route := rules.Bridges[bridge]; !route.Routed {
-			why := route.Blocked
-			if why == "" {
-				why = "billet's rules for it do not read back"
-			}
-
-			errs = append(errs, fmt.Errorf("%w: %s: %s; its guests still never leave by a device that is not "+
-				"Ethernet", errBridgesNotRouted, bridge, why))
+		route, read := rules.Bridges[bridge]
+		if !read || route.Routed {
+			continue
 		}
+
+		why := route.Blocked
+		if why == "" {
+			why = "billet's rules for it do not read back"
+		}
+
+		errs = append(errs, fmt.Errorf("%w: %s: %s; its guests still never leave by a device that is not "+
+			"Ethernet", errBridgesNotRouted, bridge, why))
 	}
 
-	return errors.Join(append([]error{notFit}, errs...)...)
+	return errors.Join(errs...)
 }
 
-// keepBridgeExit is ensureBridgeExit, its error said once until it changes: a sweep, a launch and the
-// node's start each ask it, and none is refused by it.
+// keepBridgeExit is ensureBridgeExit, what became of it said once until it changes, the write and the
+// saying together under bridgeExitMu so no older answer is said after a newer: a sweep, a launch, a
+// change of the host's networks and the node's start each ask it, and none is refused by it.
 func (p *Provider) keepBridgeExit(ctx context.Context) {
-	err := p.ensureBridgeExit(ctx)
+	p.bridgeExitMu.Lock()
+	defer p.bridgeExitMu.Unlock()
+
+	err := p.writeBridgeExit(ctx)
 
 	said := ""
 	if err != nil {
 		said = err.Error()
 	}
 
-	p.bridgeExitSaidMu.Lock()
-	defer p.bridgeExitSaidMu.Unlock()
-
-	if said == p.bridgeExitSaid {
+	if p.bridgeExitSaidOnce && said == p.bridgeExitSaid {
 		return
 	}
 
-	p.bridgeExitSaid = said
+	p.bridgeExitSaid, p.bridgeExitSaidOnce = said, true
 
 	if err != nil {
 		p.log.Warn("guest bridges' way out is not as billet keeps it; launches go on, and this is tried again "+
@@ -257,12 +275,18 @@ func (p *Provider) KeepBridgeExit(ctx context.Context) { p.keepBridgeExit(ctx) }
 type BridgeExitReport struct {
 	// Bridges is the bridges routed by main or nowhere, as the configuration asks.
 	Bridges []string
-	// NotFit is why main's own way out is not Ethernet, "" when it is.
-	NotFit string
-	// Routed is each bridge's rules, judged by effect.
+	// Tunnel says main's own default leaves by a device that is not Ethernet, so guests leave as the host
+	// does; Devices names it. Exit is anything else main's way out is not fit for (MainExit.Fit), which
+	// the drop holds against.
+	Tunnel  bool
+	Devices []string
+	Exit    string
+	// Routed is each bridge's rules, judged by effect, for each whose network was read.
 	Routed map[string]egress.BridgeRoute
-	// Dropped says the drop of a non-Ethernet exit is in force for every bridge.
+	// Dropped says the drop of a non-Ethernet exit is in force for every bridge; DropErr is why that
+	// could not be told, which is never taken for not.
 	Dropped bool
+	DropErr error
 }
 
 // CheckBridgeExit reads, and writes nothing, what ensureBridgeExit keeps: for billet check.
@@ -279,7 +303,19 @@ func (p *Provider) CheckBridgeExit(ctx context.Context) (BridgeExitReport, error
 		return report, fmt.Errorf("firecracker: read how the main table leaves this host: %w", err)
 	}
 
-	report.NotFit = exit.Fit()
+	report.Tunnel, report.Devices, report.Exit = mainLeavesByTunnel(exit), exit.Devices, exit.Fit()
+
+	if report.Tunnel || len(report.Bridges) == 0 {
+		return report, nil
+	}
+
+	// A TABLE NFT SAYS IS NOT THERE IS NO DROP; any other failure to list it is could-not-tell.
+	switch err := p.tablesHold(ctx, []string{bridgeExitTable}, bridgeExitScript(report.Bridges)); {
+	case err == nil:
+		report.Dropped = true
+	case !egress.Absent(err):
+		report.DropErr = err
+	}
 
 	networks, err := p.bridgeNetworks(report.Bridges)
 	if err != nil {
@@ -292,8 +328,6 @@ func (p *Provider) CheckBridgeExit(ctx context.Context) (BridgeExitReport, error
 	}
 
 	report.Routed = rules.Bridges
-	report.Dropped = len(report.Bridges) > 0 &&
-		p.tablesHold(ctx, []string{bridgeExitTable}, bridgeExitScript(report.Bridges)) == nil
 
 	return report, nil
 }

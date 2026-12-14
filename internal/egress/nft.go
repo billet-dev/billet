@@ -198,6 +198,10 @@ func validMark(mark uint32) bool {
 	return mark&^uint32(maxSlot) == markBase && mark&maxSlot != 0
 }
 
+// Absent is absent, for a caller that lists a table of its own: an object nft says is not there is an
+// answer, and any other failure is could-not-tell.
+func Absent(err error) bool { return absent(err) }
+
 // absent reports whether an nft listing failed because the object is not there,
 // the one failure that is an answer: nft words it so on every exit it has.
 func absent(err error) bool {

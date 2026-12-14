@@ -113,6 +113,9 @@ func egressHarnessIn(t *testing.T, k *egressKernel, dir string, opts ...egress.O
 		egress.WithMainExit(func() (egress.MainExit, error) {
 			return egress.MainExit{}, errors.New("main's way out is not read in this test")
 		}),
+		egress.WithBridgeRules(func(map[string]netip.Prefix) (egress.BridgeRules, error) {
+			return egress.BridgeRules{}, errors.New("the bridges' rules are not read in this test")
+		}),
 		egress.WithInterceptor(browsergateway.NewNodeInterceptor(nil)),
 		egress.WithLocalAddresses(func() ([]netip.Prefix, error) {
 			return []netip.Prefix{netip.MustParsePrefix("10.200.0.5/24")}, nil

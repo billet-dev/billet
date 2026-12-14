@@ -471,11 +471,12 @@ type Provider struct {
 	hostScriptByMain bool
 
 	// bridgeExitMu holds ensureBridgeExit to one at a time (GHSA-7m25); bridgeExitSaid is the last
-	// thing keepBridgeExit said of it, under bridgeExitSaidMu, so it is said once until it changes.
-	bridgeExitMu     sync.Mutex
-	bridgeExitSaidMu sync.Mutex
-	bridgeExitSaid   string
-	watchNetworks    func(ctx context.Context, changed func(lost bool)) error
+	// thing keepBridgeExit said of it under the same lock, once bridgeExitSaidOnce, so it is said once
+	// until it changes.
+	bridgeExitMu       sync.Mutex
+	bridgeExitSaid     string
+	bridgeExitSaidOnce bool
+	watchNetworks      func(ctx context.Context, changed func(lost bool)) error
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)

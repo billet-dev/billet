@@ -685,18 +685,29 @@ func sayBridgeExit(env cli.Env, fc config.FirecrackerConfig, report firecracker.
 			"not be told: %v\n", err)
 
 		return
-	case report.NotFit != "":
-		fmt.Fprintf(env.Stdout, "bridges  guests on the bridges leave by this host's own routing, since %s\n",
-			report.NotFit)
+	case report.Tunnel:
+		fmt.Fprintf(env.Stdout, "bridges  guests on the bridges leave by this host's own routing, since the main "+
+			"table's default route leaves by %s, this host's own way out\n", strings.Join(report.Devices, ", "))
 
 		return
+	case report.Exit != "":
+		fmt.Fprintf(env.Stdout, "bridges  WARNING: %s; guests on the bridges still never leave by a device that "+
+			"is not Ethernet\n", report.Exit)
 	}
 
 	for _, bridge := range report.Bridges {
-		switch route := report.Routed[bridge]; {
+		route, read := report.Routed[bridge]
+
+		switch {
+		case report.DropErr != nil:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: whether a drop keeps guests on %s from leaving by a device "+
+				"that is not Ethernet could not be told: %v\n", bridge, report.DropErr)
 		case !report.Dropped:
 			fmt.Fprintf(env.Stdout, "bridges  WARNING: no drop keeps guests on %s from leaving by a device that is "+
 				"not Ethernet; the node writes it at its start, each launch and each sweep\n", bridge)
+		case !read:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: how guests on %s are routed could not be told; they never "+
+				"leave by a device that is not Ethernet\n", bridge)
 		case !route.Routed && route.Blocked != "":
 			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table, since %s; "+
 				"they never leave by a device that is not Ethernet\n", bridge, route.Blocked)

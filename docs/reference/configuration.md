@@ -244,15 +244,17 @@ They hold in the kernel, independent of any firewall table. Then:
 
 With `host`, it fails when billet's unreachable rule is left without its lookup of main, which answers every such guest unreachable.
 
-`bridge_routing` says how a guest on a bridge leaves the host. A guest on the bridges is a CI job's runner booted cold. On a host whose VPN routes by a policy rule and a table of its own (Cloudflare WARP in Include mode, for example), the host's own routing would send such a guest's packet to an address the VPN routes through the VPN's tunnel, under the host's own enrolled identity. So wherever the main table's own way out is Ethernet (its default route, or both `/1` halves, by Ethernet devices alone), the node keeps each routed bridge's guests off any tunnel:
+`bridge_routing` says how a guest on a bridge leaves the host. A guest on the bridges is a CI job's runner booted cold. On a host whose VPN routes by a policy rule and a table of its own (Cloudflare WARP in Include mode, for example), the host's own routing would send such a guest's packet to an address the VPN routes through the VPN's tunnel, under the host's own enrolled identity. So unless the main table's own default route leaves by a tunnel, the node keeps each routed bridge's guests off any tunnel:
 - **A drop**, the guarantee: a packet the bridge forwards out of any device that is not Ethernet is dropped, in nftables table `inet billet_bridge_exit`.
 - **Two policy rules per bridge**, so such a guest leaves by main rather than not at all: `priority 100 iif <bridge> lookup main` and `priority 101 iif <bridge> unreachable`, protocol 177. An operator's identical rules serve as well, and are left alone.
 
-The node writes both at its start, before each bridge launch and at every sweep, and refuses no launch on them: what it cannot do it says. The untrusted bridge is always routed so. The trusted bridge is too unless `bridge_routing: host`, for an operator who sends trusted jobs through a VPN on purpose; billet's rules for it then come off. On a host whose main table itself leaves by a tunnel, the host's only way out, neither is written, and guests leave as the host does.
+The node writes the drop first, from the bridges' names alone, then the rules for each bridge whose network it can read. It does so at its start, before each bridge launch, at every sweep and whenever the host's networks change, and refuses no launch on them: what it cannot do it says. The untrusted bridge is always routed so. The trusted bridge is too unless `bridge_routing: host`, for an operator who sends trusted jobs through a VPN on purpose; billet's rules for it then come off. On a host whose main table's default route itself leaves by a tunnel, the host's only way out, neither is written, billet's come off, and guests leave as the host does. A host with no default, or with a tunnel route in main beside an Ethernet default, keeps both: the drop cuts only what would leave by a tunnel.
 
 **What it does not cover:** a VPN on an Ethernet-type device, such as a TAP (ZeroTier's, or OpenVPN's `dev tap`), or policy-based IPsec.
 
-`billet check` says how each bridge's guests leave, and warns, never fails, when the drop is not in force, another rule decides a bridge's packets first, or the rules cannot be read.
+`billet check` says how each bridge's guests leave, and warns, never fails, when the drop is not in force or cannot be listed, another rule decides a bridge's packets first, main's way out is otherwise unfit, or the rules cannot be read.
+
+**One node a namespace.** A node that does not own its network namespace's egress tables writes none of this, and the owner keeps only the bridges its own configuration names.
 
 ### `node.ceph` (required for firecracker, refused otherwise)
 
