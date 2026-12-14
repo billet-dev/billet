@@ -657,6 +657,12 @@ test("a composition dropped for one change of field kind stays dropped through a
   field.dispatch("compositionend");
   assert.equal(view.mirror.discarding, "ended");
 
+  // A THIRD CHANGE, THE COMPOSITION OVER: what waits for its commit is carried whole (that it was
+  // discarded among it), never begun again as a composition being dropped.
+  focus({ tag: "textarea", autocomplete: "address-line1" });
+  assert.equal(view.field, field);
+  assert.equal(view.mirror.discarding, "ended", "still waiting for the commit, not dropping a composition again");
+
   // ITS TRAILING COMMIT, as beforeinput describes it, is stopped and not sent.
   let prevented = 0;
   field.dispatch("beforeinput", { inputType: "insertText", data: "\u3042", isComposing: false, cancelable: true,
@@ -678,7 +684,11 @@ test("a replaced field's late events reach neither the new field's state nor the
   focus({ tag: "textarea" });
   focus({ tag: "input", type: "password", autocomplete: "current-password" });
   assert.notEqual(view.field, field, "replaced");
+  assert.equal(view.field.type, "password", "by the page's password field, not ended");
   const mirror = view.mirror;
+
+  // THE NEW FIELD COMPOSING: the old field's composition ending as it leaves must not end it.
+  view.field.dispatch("compositionstart");
 
   field.dispatch("compositionstart");
   field.value = SENTINEL + "x";
@@ -689,9 +699,16 @@ test("a replaced field's late events reach neither the new field's state nor the
   field.dispatch("keydown", { key: "Enter", isComposing: false, preventDefault() {} });
 
   assert.equal(view.mirror, mirror, "the new field's state is its own");
-  assert.equal(view.mirror.composing, false);
+  assert.equal(view.mirror.composing, true, "the new field's composition goes on");
   assert.equal(view.mirror.discarding, "");
   assert.deepEqual(sent().filter((f) => f.kind === KIND.text || f.kind === KIND.key), [], "nothing is sent");
+
+  // THE NEW FIELD'S OWN TYPING IS SENT, once its composition ends: the view sends in this state.
+  view.field.value = SENTINEL;
+  view.field.dispatch("compositionend");
+  view.field.dispatch("beforeinput", { inputType: "insertText", data: "z", isComposing: false, cancelable: true,
+    preventDefault() {} });
+  assert.deepEqual(sent().filter((f) => f.kind === KIND.text).map((f) => f.value.text), ["z"]);
 });
 
 // pointing is a view connected and holding input, showing a document, whose picture is drawn at
@@ -703,20 +720,21 @@ function pointing() {
   const box = () => ({ left: 0, top: 0, right: 400, bottom: 800, width: 400, height: 800 });
   view.canvas.getBoundingClientRect = box;
   view.stage.getBoundingClientRect = box;
-  view.surface.setPointerCapture = () => {};
+  const captured = [];
+  view.surface.setPointerCapture = (id) => captured.push(id);
   const event = (id, x, y, buttons) => ({ pointerId: id, pointerType: "mouse", button: 0, buttons, clientX: x,
     clientY: y, preventDefault() {} });
   const press = (id, x, y) => view.surface.dispatch("pointerdown", event(id, x, y, 1));
   const move = (id, x, y, buttons = 0) => view.surface.dispatch("pointermove", event(id, x, y, buttons));
   const release = (id, x, y) => view.surface.dispatch("pointerup", event(id, x, y, 0));
   const pointers = () => sent().filter((f) => f.kind === KIND.pointer).map((f) => f.value);
-  return { view, press, move, release, pointers };
+  return { view, press, move, release, pointers, captured };
 }
 
 // THE CLICK COUNT IS THE VIEWER'S OWN (#1348): presses near in time and place count up, the count
 // sent on the press and carried by its release; one late or far counts from one.
 test("a press carries its click count, and its release the same", () => {
-  const { press, release, pointers } = pointing();
+  const { press, release, pointers, captured } = pointing();
   const click = (x, y) => {
     press(1, x, y);
     release(1, x, y);
@@ -737,12 +755,13 @@ test("a press carries its click count, and its release the same", () => {
   assert.deepEqual(pointers().map((p) => [p.type, p.clicks]),
     [["down", 1], ["up", 1], ["down", 1], ["up", 1], ["down", 2], ["up", 2], ["down", 1], ["up", 1],
       ["down", 2], ["up", 2], ["down", 3], ["up", 3]]);
+  assert.ok(captured.length > 0 && captured.every((id) => id === 1), `each press captured its own pointer: ${captured}`);
 });
 
 // A HOVER IS HELD BACK WHILE ANOTHER POINTER'S PRESS IS LIVE (#1348): the remote page has one
 // mouse, which that press's drag is making; once it is released, a hover goes again.
 test("a hover is held back while another pointer's press is live", () => {
-  const { press, move, release, pointers } = pointing();
+  const { view, press, move, release, pointers } = pointing();
   move(2, 50, 50);
   press(1, 100, 100);
   move(2, 60, 60);
@@ -751,6 +770,15 @@ test("a hover is held back while another pointer's press is live", () => {
   move(2, 80, 80);
   assert.deepEqual(pointers().map((p) => [p.type, p.button]),
     [["move", "none"], ["down", "left"], ["up", "left"], ["move", "none"]]);
+
+  // A PRESS DROPPED (input let go and held again) holds no hover back: the remote mouse is no
+  // longer its.
+  press(1, 100, 100);
+  view.onMessage(message(KIND.input, { held: false }));
+  view.onMessage(message(KIND.input, { held: true }));
+  const before = pointers().length;
+  move(2, 90, 90);
+  assert.deepEqual(pointers().slice(before).map((p) => [p.type, p.button]), [["move", "none"]]);
 });
 
 test("the edge's first frame says whether the session records the sites it loads, and only the first", () => {
