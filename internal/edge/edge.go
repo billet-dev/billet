@@ -260,6 +260,10 @@ type Options struct {
 	// Attach opens a terminal in a person's own running workspace over the edge
 	// (ADR-040); nil serves no attach, which the API answers as a route it has not.
 	Attach AttachSource
+	// PeopleSignedOut, when set, is told the GitHub ids of the people whose sessions' grants this process
+	// ended (a sign-out, a revocation, a link lost), so what the control plane keeps of them in memory
+	// goes with them (#2099).
+	PeopleSignedOut func(people []int64)
 	// JobAttach opens a terminal in a running job's VM for the person who triggered its
 	// run (#533, ADR-038), by the lease; nil serves none.
 	JobAttach AttachSource
@@ -271,14 +275,19 @@ type Options struct {
 	// no view route and no viewer page.
 	Views ViewSource
 	// ViewBandwidth is each live view's budget, in bytes a second (server.browsers'
-	// view_bandwidth), required with Views.
-	ViewBandwidth int64
+	// view_bandwidth), and EdgeViewBandwidth every view's together (edge_view_bandwidth, #1346),
+	// no less than one view's; both required with Views.
+	ViewBandwidth, EdgeViewBandwidth int64
 	// Tokens, when set, is the edge's authorisation server and MCP endpoint
 	// (#517); nil serves neither.
 	Tokens *TokenOptions
 	// Applications, when set, accepts applications' keys on the API (#1025); nil
 	// answers one as a bearer token nobody vouches for.
 	Applications *ApplicationOptions
+	// ApplicationsOnly is an edge no person signs in to, whose one credential is an
+	// application's key: `billet dev browsers`' (#1031), which internal/app sets for that
+	// command alone. It takes Applications, and no GitHub, issuer, token or preview.
+	ApplicationsOnly bool
 	// Now is the clock; Log where the edge says what it did.
 	Now func() time.Time
 	Log *slog.Logger
@@ -341,6 +350,8 @@ type Server struct {
 	viewerSDK     []byte
 	viewerReading chan struct{}
 	viewerWaiting chan struct{}
+	// viewerMinting is the places of mints' reads of origins (#1345), apart from the page's.
+	viewerMinting chan struct{}
 	viewerWait    time.Duration
 	viewerKept    viewerCache
 	// codes and devices are the authorisation server's approvals waiting to be
@@ -386,7 +397,11 @@ func New(base context.Context, o Options) (*Server, error) {
 		return nil, errors.New("edge: an origin, a session store, an API, a clock and a log are required")
 	case o.Lifetime <= 0 || o.Recheck <= 0:
 		return nil, errors.New("edge: a session lifetime and a recheck are required")
-	case o.GitHub == nil && len(o.Issuers) == 0:
+	case o.ApplicationsOnly && (o.Applications == nil || o.GitHub != nil || len(o.Issuers) > 0 || o.Tokens != nil ||
+		o.Previews != nil):
+		return nil, errors.New("edge: an edge for applications alone takes their keys and nothing a person " +
+			"signs in with")
+	case !o.ApplicationsOnly && o.GitHub == nil && len(o.Issuers) == 0:
 		return nil, errors.New("edge: nothing to sign anybody in with")
 	case o.Previews != nil && (o.Previews.Domain == "" || o.Previews.Parse == nil || o.Previews.Origin == nil ||
 		o.Previews.Source == nil):
@@ -395,8 +410,8 @@ func New(base context.Context, o Options) (*Server, error) {
 		return nil, errors.New("edge: tokens need a store, a refresh lifetime and GitHub sign-in")
 	case o.Applications != nil && o.Applications.Store == nil:
 		return nil, errors.New("edge: applications' keys need a store")
-	case o.Views != nil && o.ViewBandwidth <= 0:
-		return nil, errors.New("edge: live views need a bandwidth")
+	case o.Views != nil && (o.ViewBandwidth <= 0 || o.EdgeViewBandwidth < o.ViewBandwidth):
+		return nil, errors.New("edge: live views need a bandwidth, and every view's together no less than one's")
 	}
 
 	app, err := appRoutesOf()
@@ -431,9 +446,12 @@ func New(base context.Context, o Options) (*Server, error) {
 			recheckWait: attachRecheckWait},
 		cdps: cdps{byApp: map[string]int{}, slots: make(chan struct{}, cdpAll), wait: cdpHandshakeWait},
 		views: views{byApp: map[string]int{}, slots: make(chan struct{}, viewAll), frameWait: viewWriteWait,
-			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap},
+			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap,
+			edge:  &sharedPace{p: pace{rate: float64(o.EdgeViewBandwidth), cap: viewPauseCap}},
+			input: viewInputBandwidth, shares: map[string]*appShare{}, edgeRate: float64(o.EdgeViewBandwidth)},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
-		viewerWait: viewerReadWait, viewerSDK: sdk}, nil
+		viewerMinting: make(chan struct{}, viewerMints),
+		viewerWait:    viewerReadWait, viewerSDK: sdk}, nil
 }
 
 // route is one route the edge may serve: its pattern, whether this edge serves it, and its
@@ -462,6 +480,8 @@ var edgeRoutes = []route{
 	// THE APP'S FILES, where Expo's export writes them: its bundles and its images.
 	{"GET " + appBundles + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
 	{"GET " + appAssets + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
+	// AND WHAT INSTALLS IT, to anyone: its manifest and icons alone (#519).
+	{"GET " + appInstall + "{name}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.installFile) }},
 	{"GET /healthz", always, func(*Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -475,7 +495,7 @@ var edgeRoutes = []route{
 		})
 	}},
 	{"/api/v1/", always, func(s *Server) http.Handler {
-		return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI))
+		return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.keepingViewer(s.opts.API)), resourceAPI))
 	}},
 
 	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's

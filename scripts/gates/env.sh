@@ -30,6 +30,13 @@ set -a
 . .github/tool-versions.env
 set +a
 
+# EVERY GATE BUILDS AS BILLET SHIPS, WITHOUT CGO: go turns cgo on wherever it finds a C
+# compiler (billet-testenv since 2026-10-21, CI's hosted runners), so a test binary was not the
+# program billet ships, and syscall.AllThreadsSyscall refuses under cgo (internal/guestmicrovm's
+# narrowing). A -race build alone turns it on, on its own command line (test.sh), because the
+# race detector needs it.
+export CGO_ENABLED=0
+
 nice_cmd=()
 test_p=()
 if [ -z "${CI-}" ]; then

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,12 +229,28 @@ func TestThePlanesReadOfAPublishIsBounded(t *testing.T) {
 
 // pullsAccess answers GitHub's reads and opens as it is given, recording what it was asked.
 type pullsAccess struct {
-	state  github.BranchState
-	err    error
-	opened github.OpenedPullRequest
-	reqs   []github.WorkspaceRequest
-	asks   []github.PullRequestAsk
-	reads  []string
+	state   github.BranchState
+	err     error
+	opened  github.OpenedPullRequest
+	reqs    []github.WorkspaceRequest
+	asks    []github.PullRequestAsk
+	reads   []string
+	commit  string
+	commits github.RunCommits
+}
+
+func (p *pullsAccess) CommitOf(_ context.Context, repository string, repositoryID int64, ref string,
+) (string, error) {
+	p.reads = append(p.reads, fmt.Sprintf("%s %d at %q", repository, repositoryID, ref))
+
+	return p.commit, p.err
+}
+
+func (p *pullsAccess) RunCommitsOf(_ context.Context, repository string, repositoryID int64, start, branch string,
+) (github.RunCommits, error) {
+	p.reads = append(p.reads, fmt.Sprintf("%s %d %s...%s", repository, repositoryID, start, branch))
+
+	return p.commits, p.err
 }
 
 func (p *pullsAccess) BranchState(_ context.Context, repository string, repositoryID int64, branch string,
@@ -320,5 +337,47 @@ func TestBilletsOpenIsReadInTheControllersWords(t *testing.T) {
 		if len(access.reqs) != 1 || access.reqs[0] != wantReq || access.asks[0] != wantAsk {
 			t.Errorf("GitHub was asked %+v for %+v, want %+v for %+v", access.asks, access.reqs, wantAsk, wantReq)
 		}
+	}
+}
+
+// WHAT GITHUB SAYS OF A RUN'S START AND ITS BRANCH IS CARRIED WHOLE INTO THE CONTROLLER'S WORDS, AND
+// ANYTHING IT COULD NOT ANSWER IS COULD-NOT-TELL (#1425).
+func TestGitHubsWordOnARunsStartAndCommitsIsCarriedWhole(t *testing.T) {
+	t.Parallel()
+
+	start := strings.Repeat("cd", 20)
+	access := &pullsAccess{commit: start, commits: github.RunCommits{Status: "ahead", Listed: true,
+		Commits: []github.RunCommit{{SHA: strings.Repeat("ef", 20), AuthorEmail: "a@example.com",
+			CommitterEmail: "c@example.com", AuthorID: 5, CommitterID: 6}}}}
+	pulls := schedulePulls{access: access}
+
+	if got := pulls.StartOf(t.Context(), "acme/api", 42, "release"); got != (schedulectl.Start{Told: true,
+		Commit: start}) {
+		t.Errorf("GitHub's start was carried as %+v", got)
+	}
+
+	head := strings.Repeat("ef", 20)
+
+	got := pulls.Compare(t.Context(), "acme/api", 42, start, head)
+	if !got.Told || got.Status != "ahead" || !got.Listed || len(got.Commits) != 1 ||
+		got.Commits[0] != (schedulectl.CommitBy{AuthorEmail: "a@example.com", CommitterEmail: "c@example.com",
+			AuthorID: 5, CommitterID: 6}) {
+		t.Errorf("GitHub's comparison was carried as %+v", got)
+	}
+
+	if want := []string{`acme/api 42 at "release"`, "acme/api 42 " + start + "..." + head}; !slices.Equal(
+		access.reads, want) {
+		t.Errorf("GitHub was asked %q, want %q", access.reads, want)
+	}
+
+	failing := schedulePulls{access: &pullsAccess{commit: start, commits: access.commits,
+		err: errors.New("GitHub answered 502")}}
+
+	if got := failing.StartOf(t.Context(), "acme/api", 42, ""); got.Told || got.Err == nil {
+		t.Errorf("a start GitHub could not answer was carried as %+v, want could-not-tell", got)
+	}
+
+	if got := failing.Compare(t.Context(), "acme/api", 42, start, head); got.Told {
+		t.Errorf("a comparison GitHub could not answer was carried as %+v, want could-not-tell", got)
 	}
 }

@@ -357,13 +357,18 @@ func newBareAllocator(tb testing.TB, limits Limits, tiers []config.Tier, opts ..
 
 	db := openTestLedger(tb)
 
-	a, err := New(db, limits, tiers, opts...)
+	// A RELEASE BY DEFAULT, as internal/app gives every allocator it builds: without one an
+	// allocator mints and spends no pool token (#1591). A test's own WithRelease comes after.
+	a, err := New(db, limits, tiers, append([]Option{WithRelease(testRelease)}, opts...)...)
 	if err != nil {
 		tb.Fatalf("New: %v", err)
 	}
 
 	return a
 }
+
+// testRelease is the release newBareAllocator's allocators run as.
+const testRelease = "v0.0.0-test"
 
 func TestAllocatorReappliesInterceptionProviderSafety(t *testing.T) {
 	t.Parallel()

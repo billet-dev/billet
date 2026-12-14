@@ -373,7 +373,7 @@ func TestInitIAMSealingGrantTakesNoOtherFlag(t *testing.T) {
 		{"--payload-bucket", "b"}, {"--builder-subnet", "subnet-1"}, {"--builder-security-group", "sg-1"},
 		{"--role-arn", "arn:aws:iam::123456789012:role/r"}, {"--kms-key-arn", sealingKeyA},
 		{"--deployment", testDeployID}, {"--account-wide"}, {"--account", "123456789012"}, {"--build-role"},
-		{"--controller-sweep"},
+		{"--controller-sweep"}, {"--image-builder-role"},
 	} {
 		args := append([]string{"iam", "--config", path, "--control-plane-sealing"}, extra...)
 		if err := Init(t.Context(), processEnv(), args); err == nil || !strings.Contains(err.Error(),

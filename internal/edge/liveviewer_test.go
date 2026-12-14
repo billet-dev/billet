@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/websocket"
 	liveview "github.com/billet-dev/billet/sdk/live-view"
 )
@@ -29,6 +31,33 @@ func (vr *viewRig) page(t *testing.T, path string) *httptest.ResponseRecorder {
 	vr.h.ServeHTTP(rec, req)
 
 	return rec
+}
+
+// viewerPage is viewerSID's page, failing by name rather than hanging when it does not answer
+// within ten seconds: a page that waited for its source would otherwise hold the test to the
+// suite's timeout (#1348).
+func (vr *viewRig) viewerPage(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+
+	path := "/browser/sessions/" + viewerSID + "/live"
+
+	answered := make(chan *httptest.ResponseRecorder, 1)
+
+	go func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		rec := httptest.NewRecorder()
+		vr.h.ServeHTTP(rec, req)
+		answered <- rec
+	}()
+
+	select {
+	case rec := <-answered:
+		return rec
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the page %s did not answer within its bound", path)
+
+		return nil
+	}
 }
 
 // frameAncestors is a page's policy's frame-ancestors directive's sources.
@@ -133,7 +162,7 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 	vr.views.originsGate = gate
 	vr.views.mu.Unlock()
 
-	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "'none'" {
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "'none'" {
 		t.Fatalf("a page whose read never answered framed %q", got)
 	}
 
@@ -141,7 +170,7 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 	// answers within its bound without reading, while the read is still held (the gate is
 	// closed only below, so each answer here came while it was).
 	for range 3 {
-		if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "'none'" {
+		if got := frameAncestors(t, vr.viewerPage(t)); got != "'none'" {
 			t.Errorf("a page beside a read in flight framed %q", got)
 		}
 	}
@@ -150,15 +179,23 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 	vr.srv.viewerWait = time.Hour
 
 	for range viewerWaiters {
-		vr.srv.viewerWaiting <- struct{}{}
+		select {
+		case vr.srv.viewerWaiting <- struct{}{}:
+		default:
+			t.Fatal("a place in the line was taken while no page waited")
+		}
 	}
 
-	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "'none'" {
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "'none'" {
 		t.Errorf("a page past the line framed %q", got)
 	}
 
 	for range viewerWaiters {
-		<-vr.srv.viewerWaiting
+		select {
+		case <-vr.srv.viewerWaiting:
+		default:
+			t.Fatal("a place in the line was given back by nobody who took it")
+		}
 	}
 
 	vr.views.mu.Lock()
@@ -184,7 +221,7 @@ func TestThePagesReadIsHeldByItsReadAndNeverWaitedFor(t *testing.T) {
 
 	vr.srv.viewerWait = 2 * time.Second
 
-	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+viewerSID+"/live")); got != "https://app.example" {
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "https://app.example" {
 		t.Errorf("once the read returned, a page framed %q, want the application's origin", got)
 	}
 }
@@ -243,6 +280,333 @@ func TestASessionsOriginsAreKeptAWhile(t *testing.T) {
 	// THE KEEP RUNS OUT: read again.
 	if got := vr.srv.viewerKept.get(viewerSID, time.Now().Add(viewerKeep)); got != nil {
 		t.Errorf("origins kept past their keep: %q", got)
+	}
+}
+
+// A MINTED TOKEN'S SESSION IS FRAMED UNDER A FLOOD (#1345): with the page's one read held and
+// every place in its line taken, as a flood of ids naming no session holds them, a session
+// whose token the API just minted is still framed by its application's origins, read by the
+// mint itself; a mint the API refused keeps nothing, and a mint's read never takes the page's
+// slot.
+func TestAMintedTokensSessionIsFramedUnderAFlood(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+	vr.keys.add(appKey, ApplicationKey{ID: keyID, ApplicationID: appID, ApplicationName: "backend",
+		CreatedAt: time.Unix(1, 0), Scopes: []string{webauth.ScopeBrowserLiveView}})
+
+	minted, refused := viewerSID, strings.Repeat("c", 32)
+
+	vr.views.mu.Lock()
+	vr.views.origins = map[string][]string{minted: {"https://app.example"}, refused: {"https://app.example"}}
+	vr.views.mu.Unlock()
+
+	// THE FLOOD: the page's one read held and every place in its line taken.
+	vr.srv.viewerReading <- struct{}{}
+
+	for range viewerWaiters {
+		vr.srv.viewerWaiting <- struct{}{}
+	}
+
+	t.Cleanup(func() {
+		for range viewerWaiters {
+			<-vr.srv.viewerWaiting
+		}
+
+		<-vr.srv.viewerReading
+	})
+
+	mint := func(id string) int {
+		t.Helper()
+
+		return vr.do(http.MethodPost, "/api/v1/browser/sessions/"+id+"/live-view", bearer(appKey)).Code
+	}
+
+	if code := mint(minted); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+minted+"/live")); got != "https://app.example" {
+		t.Errorf("under a flood, the page of a session whose token was just minted framed %q", got)
+	}
+
+	vr.api.minted.Store(http.StatusConflict)
+
+	if code := mint(refused); code != http.StatusConflict {
+		t.Fatalf("the refused mint answered %d", code)
+	}
+
+	if kept := vr.srv.viewerKept.get(refused, time.Now()); kept != nil {
+		t.Errorf("a refused mint kept %q", kept)
+	}
+
+	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+refused+"/live")); got != "'none'" {
+		t.Errorf("under a flood, the page of a session whose mint was refused framed %q", got)
+	}
+
+	vr.views.mu.Lock()
+	asked := vr.views.originsAsked
+	vr.views.mu.Unlock()
+
+	if asked != 1 {
+		t.Errorf("the source was asked %d times, want once, by the mint the API answered", asked)
+	}
+}
+
+// THE MINT KEEPS ONLY WHAT IT PROVES, BEFORE ITS ANSWER (#1345): the 201 is held until the
+// read answers; a read past its bound answers the mint at the bound and keeps nothing, holding
+// its place until it returns; a failed read, an application with no origins, an id of no
+// session's shape and a mint finding every place taken keep nothing; and an edge without views
+// passes the mint through untouched.
+func TestAMintKeepsOnlyWhatItProvesBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+	vr.keys.add(appKey, ApplicationKey{ID: keyID, ApplicationID: appID, ApplicationName: "backend",
+		CreatedAt: time.Unix(1, 0), Scopes: []string{webauth.ScopeBrowserLiveView}})
+
+	held, late, failed, none := strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32),
+		strings.Repeat("4", 32)
+
+	vr.views.mu.Lock()
+	vr.views.origins = map[string][]string{held: {"https://app.example"}, late: {"https://app.example"},
+		failed: {"https://app.example"}}
+	vr.views.mu.Unlock()
+
+	gate := make(chan struct{})
+
+	var closeGate sync.Once
+
+	release := func() { closeGate.Do(func() { close(gate) }) }
+
+	t.Cleanup(func() {
+		release()
+		waitFor(t, func() bool {
+			vr.views.mu.Lock()
+			defer vr.views.mu.Unlock()
+
+			return vr.views.originsDone == vr.views.originsAsked
+		})
+	})
+
+	mint := func(id string) int {
+		return vr.do(http.MethodPost, mintPrefix+id+mintSuffix, bearer(appKey)).Code
+	}
+
+	asked := func() int {
+		vr.views.mu.Lock()
+		defer vr.views.mu.Unlock()
+
+		return vr.views.originsAsked
+	}
+
+	// THE ANSWER WAITS FOR THE READ: held at the gate, the mint has not answered.
+	vr.srv.viewerWait = time.Hour
+
+	vr.views.mu.Lock()
+	vr.views.originsGate = gate
+	vr.views.mu.Unlock()
+
+	answered := make(chan int, 1)
+
+	go func() { answered <- mint(held) }()
+
+	waitFor(t, func() bool { return asked() == 1 })
+
+	select {
+	case code := <-answered:
+		t.Fatalf("the mint answered %d while its read was held", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	release()
+
+	select {
+	case code := <-answered:
+		if code != http.StatusCreated {
+			t.Fatalf("the mint answered %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the mint never answered once its read did")
+	}
+
+	if kept := vr.srv.viewerKept.get(held, time.Now()); len(kept) != 1 {
+		t.Errorf("once its read answered, the mint kept %q", kept)
+	}
+
+	// A READ PAST ITS BOUND: the mint answers at the bound and keeps nothing, its place held
+	// until the read returns.
+	stuck := make(chan struct{})
+
+	t.Cleanup(func() {
+		select {
+		case <-stuck:
+		default:
+			close(stuck)
+		}
+	})
+
+	vr.srv.viewerWait = 100 * time.Millisecond
+
+	vr.views.mu.Lock()
+	vr.views.originsGate = stuck
+	vr.views.mu.Unlock()
+
+	go func() { answered <- mint(late) }()
+
+	select {
+	case code := <-answered:
+		if code != http.StatusCreated {
+			t.Fatalf("the late mint answered %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a mint whose read never answered was held past its bound")
+	}
+
+	if len(vr.srv.viewerMinting) != 1 {
+		t.Errorf("a read past its bound holds %d places, want its own until it returns", len(vr.srv.viewerMinting))
+	}
+
+	close(stuck)
+
+	waitFor(t, func() bool { return len(vr.srv.viewerMinting) == 0 })
+
+	if kept := vr.srv.viewerKept.get(late, time.Now()); kept != nil {
+		t.Errorf("a read past its bound kept %q", kept)
+	}
+
+	vr.views.mu.Lock()
+	vr.views.originsGate = nil
+	vr.views.originsErr = errors.New("the ledger is gone")
+	vr.views.mu.Unlock()
+
+	vr.srv.viewerWait = 2 * time.Second
+
+	if code := mint(failed); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	if kept := vr.srv.viewerKept.get(failed, time.Now()); kept != nil {
+		t.Errorf("a failed read kept %q", kept)
+	}
+
+	vr.views.mu.Lock()
+	vr.views.originsErr = nil
+	vr.views.mu.Unlock()
+
+	if code := mint(none); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	if kept := vr.srv.viewerKept.get(none, time.Now()); kept != nil {
+		t.Errorf("an application with no origins kept %q", kept)
+	}
+
+	// AN ID OF NO SESSION'S SHAPE, and every mint's place taken: neither is read.
+	before := asked()
+
+	if code := mint("s1"); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	for range viewerMints {
+		vr.srv.viewerMinting <- struct{}{}
+	}
+
+	if code := mint(held); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	for range viewerMints {
+		<-vr.srv.viewerMinting
+	}
+
+	if got := asked(); got != before {
+		t.Errorf("the source was asked %d more times for an id of no session's shape and a mint with no place",
+			got-before)
+	}
+
+	// AN EDGE WITHOUT VIEWS passes the mint through, reading nothing.
+	plain := newKeyRig(t, nil, false)
+	plain.keys.add(otherKey, ApplicationKey{ID: keyID, ApplicationID: appID, ApplicationName: "backend",
+		CreatedAt: time.Unix(1, 0), Scopes: []string{webauth.ScopeBrowserLiveView}})
+
+	if rec := plain.do(http.MethodPost, mintPrefix+held+mintSuffix, bearer(otherKey)); rec.Code != http.StatusCreated {
+		t.Errorf("an edge without views answered the mint %d", rec.Code)
+	}
+}
+
+// THE MINT KEPT FOR IS THE API'S MINT: its method, its path around the session's id and its
+// 201 are the API's route's own, so a change to either cannot quietly stop the keep (#1345).
+func TestTheMintKeptForIsTheAPIsMint(t *testing.T) {
+	t.Parallel()
+
+	for _, r := range api.Routes() {
+		if r.OperationID != "mintLiveView" {
+			continue
+		}
+
+		if r.Method != http.MethodPost || r.Pattern != mintPrefix+"{id}"+mintSuffix || r.Status != http.StatusCreated {
+			t.Fatalf("the API mints at %s %s answering %d; the edge keeps for POST %s{id}%s answered 201",
+				r.Method, r.Pattern, r.Status, mintPrefix, mintSuffix)
+		}
+
+		return
+	}
+
+	t.Fatal("the API has no mintLiveView")
+}
+
+// A LATER READ IS NEVER OVERWRITTEN by an earlier one finishing after it (#1345).
+func TestAnEarlierReadNeverOverwritesALaterOne(t *testing.T) {
+	t.Parallel()
+
+	var c viewerCache
+
+	now := time.Now()
+
+	c.put(viewerSID, []string{"https://new.example"}, now, now.Add(time.Hour))
+	c.put(viewerSID, []string{"https://old.example"}, now.Add(-time.Second), now.Add(time.Hour))
+
+	if got := c.get(viewerSID, now); len(got) != 1 || got[0] != "https://new.example" {
+		t.Errorf("after an earlier read finished second, the cache keeps %q", got)
+	}
+}
+
+// A PAGE'S READ IS KEPT FROM WHEN IT BEGAN, not when it answered (#1348): a source that took
+// most of the bound leaves an entry kept viewerKeep from before its wait, so a change committed
+// while it read reaches a page within viewerKeep of the change. Judged from the times around
+// the page, never from a race: the read began before the source's delay, so its keep ends a
+// whole delay before one counted from its answer would.
+func TestAPagesReadIsKeptFromWhenItBegan(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+	vr.srv.viewerWait = time.Hour
+
+	const delay = 1500 * time.Millisecond
+
+	vr.views.mu.Lock()
+	vr.views.origins = map[string][]string{viewerSID: {"https://app.example"}}
+	vr.views.originsLate = delay
+	vr.views.mu.Unlock()
+
+	if got := frameAncestors(t, vr.viewerPage(t)); got != "https://app.example" {
+		t.Fatalf("the page whose source took most of its bound framed %q", got)
+	}
+
+	answered := time.Now()
+
+	vr.srv.viewerKept.mu.Lock()
+	k, ok := vr.srv.viewerKept.kept[viewerSID]
+	vr.srv.viewerKept.mu.Unlock()
+
+	if !ok {
+		t.Fatal("the read kept nothing")
+	}
+
+	if latest := answered.Add(viewerKeep - delay); !k.until.Before(latest) {
+		t.Errorf("the read is kept until %s, past %s: counted from its answer, not its start", k.until, latest)
 	}
 }
 
@@ -672,6 +1036,8 @@ func TestTheBudgetHoldsFramesBackWithinItsCap(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
+	toldOfSession(t, s, false)
+
 	engine := vr.engineEnd(t)
 	sent := frame('f', strings.Repeat("j", 100))
 
@@ -748,6 +1114,73 @@ func readWithin(r io.Reader, n int, d time.Duration) ([]byte, error) {
 	}
 }
 
+// A FRAME'S HEAD IS WEIGHED WITH IT (#1348): each frame is charged its five bytes of kind and
+// length beside its payload, by its view's budget and by every view's, so at a byte a second one
+// frame of a two-byte payload waits exactly six seconds past the second's burst, from the one
+// moment it is judged at: its payload alone would wait one, and a head of four bytes five.
+func TestAFramesHeadIsWeighedWithIt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("its view's budget", func(t *testing.T) {
+		t.Parallel()
+
+		vr := newViewRig(t, false)
+		vr.srv.views.budget = 1
+		vr.srv.views.pauseCap = time.Hour
+
+		weighsHeads(t, vr, 'i')
+	})
+
+	t.Run("every view's budget", func(t *testing.T) {
+		t.Parallel()
+
+		vr := newViewRig(t, false)
+		vr.srv.views.budget = 1 << 30
+		vr.srv.views.edge = &sharedPace{p: pace{rate: 1, cap: time.Hour}}
+
+		weighsHeads(t, vr, 'c')
+	})
+}
+
+// weighsHeads sends one frame of kind with a two-byte payload through vr's view, whose budget is
+// a byte a second, and holds its wait to its head's weight.
+func weighsHeads(t *testing.T, vr *viewRig, kind byte) {
+	t.Helper()
+
+	waited := make(chan time.Duration, 4)
+	vr.srv.views.waiting = func(d time.Duration) {
+		select {
+		case waited <- d:
+		default:
+		}
+	}
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	toldOfSession(t, s, false)
+	engine := vr.engineEnd(t)
+
+	held := frame(kind, "{}")
+
+	go func() { _, _ = engine.Write(held) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(s, len(held), 5*time.Second); err != nil || !bytes.Equal(got, held) {
+		t.Fatalf("read %q (%v), want the frame", got, err)
+	}
+
+	select {
+	case d := <-waited:
+		if d != 6*time.Second {
+			t.Errorf("a seven-byte frame at a byte a second waited %s, want six seconds past the burst", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a frame past the burst waited for nothing")
+	}
+}
+
 // A VIEW'S END ENDS ITS BUDGET'S WAIT: a revocation while the edge holds the engine's
 // next frame back closes the view at once with its code.
 func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
@@ -768,6 +1201,8 @@ func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
+
+	toldOfSession(t, s, false)
 
 	engine := vr.engineEnd(t)
 	sent := frame('f', strings.Repeat("j", 100))
@@ -829,4 +1264,208 @@ func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
 
 		return ended == 1 && vr.srv.views.byApp[appID] == 0
 	})
+}
+
+// EVERY VIEW DRAWS ON ONE BUDGET TOGETHER (#1346): two views each within their own budget wait for
+// the edge's once their frames together pass it, and a busy edge's wait is a view's, at most its
+// cap, the debt past it given up rather than holding any view longer.
+func TestEveryViewDrawsOnOneBudgetTogether(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	edge := &sharedPace{p: pace{rate: 1000, cap: time.Second}}
+	one, two := pace{rate: 1000, cap: time.Second}, pace{rate: 1000, cap: time.Second}
+
+	wait := func(own *pace, n int64, at time.Time) time.Duration {
+		return max(own.after(n, at), edge.after(n, at))
+	}
+
+	// A SECOND'S BURST FOR THE EDGE, the first view's frame taking it all.
+	if got := wait(&one, 1000, start); got != 0 {
+		t.Errorf("the first view's frame within the edge's burst waits %s", got)
+	}
+
+	// THE SECOND VIEW IS WITHIN ITS OWN BURST, and still waits for the edge's.
+	if got := wait(&two, 500, start); got != 500*time.Millisecond {
+		t.Errorf("the second view's frame past the edge's budget waits %s, want 500ms", got)
+	}
+
+	// A BUSY EDGE'S WAIT IS A VIEW'S CAP, no longer.
+	if got := wait(&one, 60_000, start); got != time.Second {
+		t.Errorf("a frame far past the edge's budget waits %s, want its one-second cap", got)
+	}
+}
+
+// AN EDGE SERVING VIEWS NEEDS EVERY VIEW'S BUDGET TOGETHER, NO LESS THAN ONE'S (#1346): none, or
+// less than one view's, is refused; one view's exactly is taken.
+func TestAnEdgeServingViewsNeedsEveryViewsBudgetTogether(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+
+	for name, tc := range map[string]struct {
+		budget int64
+		ok     bool
+	}{"none": {0, false}, "less than one view's": {1 << 20, false}, "one view's": {2 << 20, true}} {
+		_, err := New(t.Context(), Options{Origin: origin, Secure: true, Lifetime: time.Hour, Recheck: time.Minute,
+			Store: r.store, GitHub: r.gh, API: r.api, Now: time.Now, Log: slog.New(slog.DiscardHandler),
+			Views: newFakeViews(t.Context(), false), ViewBandwidth: 2 << 20, EdgeViewBandwidth: tc.budget})
+
+		switch {
+		case tc.ok && err != nil:
+			t.Errorf("an edge serving views with %s for every view's budget was refused: %v", name, err)
+		case !tc.ok && (err == nil || !strings.Contains(err.Error(), "every view's together")):
+			t.Errorf("an edge serving views with %s for every view's budget answered %v", name, err)
+		}
+	}
+}
+
+// TWO VIEWS SHARE ONE BUDGET THROUGH THE RELAY, AND NOTHING THE ENGINE KEEPS IS LOST (#1346): one
+// view's pages message spends every view's budget; the other view's screencast frame, within its
+// own budget's burst and the shared one's alone, is carried whole and only then waits, which a
+// budget of its own would not have made it; a control kind waits for nothing shared; a kind no
+// viewer reads is carried nowhere; and a known kind past what a viewer reads of it ends the view.
+func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, false)
+	vr.srv.views.budget = 1 << 30
+	vr.srv.views.edge = &sharedPace{p: pace{rate: 10, cap: time.Hour}}
+
+	waited := make(chan time.Duration, 16)
+	vr.srv.views.waiting = func(d time.Duration) {
+		select {
+		case waited <- d:
+		default:
+		}
+	}
+
+	first, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	toldOfSession(t, first, false)
+	firstEngine := vr.engineEnd(t)
+
+	// A PAGES MESSAGE, not a frame, spends the shared budget's burst and more: ten bytes a second, so
+	// its debt of minutes outlasts the test.
+	pages := frame('t', `[`+strings.Repeat(`{"id":"x","title":"t"},`, 200)+`{"id":"y"}]`)
+
+	go func() { _, _ = firstEngine.Write(pages) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(first, len(pages), 5*time.Second); err != nil || !bytes.Equal(got, pages) {
+		t.Fatalf("the first view's pages: %q (%v)", got, err)
+	}
+
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first view's pages message never waited for every view's spent budget")
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	second, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the second view: %v", err)
+	}
+
+	toldOfSession(t, second, false)
+	secondEngine := vr.engineEnd(t)
+
+	// A FRAME WITHIN A SECOND'S BURST OF A BUDGET OF ITS OWN waits only for the first view's spending.
+	only := frame('f', "")
+
+	go func() { _, _ = secondEngine.Write(only) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(second, len(only), 5*time.Second); err != nil || !bytes.Equal(got, only) {
+		t.Fatalf("a view opened under a spent budget read %q (%v), want its one frame", got, err)
+	}
+
+	select {
+	case d := <-waited:
+		if d < time.Minute {
+			t.Errorf("the second view waited %s after its frame", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second view's frame waited for nothing, though another view had spent every view's budget")
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	third, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the third view: %v", err)
+	}
+
+	toldOfSession(t, third, false)
+	thirdEngine := vr.engineEnd(t)
+
+	// A CONTROL KIND, a kind no viewer reads, and a control kind again, none waiting for the spent
+	// shared budget, the unknown carried nowhere; then a focus, sent only once that is checked, which
+	// waits for it. A wait after a frame is reported before the next frame is read, so once the last
+	// control kind is read every wait before it has been.
+	held, unknown, released := frame('i', `{"held":true}`), frame('z', "ignored"), frame('i', `{"held":false}`)
+	focus := frame('c', `{"focused":true}`)
+
+	go func() {
+		for _, b := range [][]byte{held, unknown, released} {
+			if _, err := thirdEngine.Write(b); err != nil {
+				return
+			}
+		}
+	}()
+
+	for _, want := range [][]byte{held, released} {
+		if got, err := readWithin(third, len(want), 5*time.Second); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("the third view read %q (%v), want %q", got, err, want)
+		}
+	}
+
+	select {
+	case d := <-waited:
+		t.Errorf("a control kind waited %s for every view's budget", d)
+	default:
+	}
+
+	go func() { _, _ = thirdEngine.Write(focus) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if got, err := readWithin(third, len(focus), 5*time.Second); err != nil || !bytes.Equal(got, focus) {
+		t.Fatalf("the third view read %q (%v), want its focus", got, err)
+	}
+
+	select {
+	case d := <-waited:
+		if d < time.Minute {
+			t.Errorf("the focus waited %s", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a focus waited for nothing, though every view's budget was spent")
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	fourth, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the fourth view: %v", err)
+	}
+
+	toldOfSession(t, fourth, false)
+	fourthEngine := vr.engineEnd(t)
+
+	// A FOCUS PAST WHAT A VIEWER READS OF ONE ends the view as a relay lost.
+	oversized := frame('c', strings.Repeat("x", 4097))
+
+	go func() { _, _ = fourthEngine.Write(oversized) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if _, err := readWithin(fourth, 1, 5*time.Second); websocket.CloseCode(err) != websocket.CloseRelayLost {
+		t.Errorf("a focus past a viewer's bound ended the view with %v, want relay lost", err)
+	}
 }

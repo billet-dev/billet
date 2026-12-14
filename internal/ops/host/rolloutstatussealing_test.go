@@ -33,8 +33,8 @@ func statusSealingKeys(t *testing.T, raw map[string]any, out string) map[string]
 
 	for _, e := range list {
 		k, ok := e.(map[string]any)
-		if !ok || len(k) != 2 {
-			t.Fatalf("a key is %v, want {id, fingerprint}\n%s", e, out)
+		if !ok || len(k) != 4 {
+			t.Fatalf("a key is %v, want {id, fingerprint, waited_on, recorded}\n%s", e, out)
 		}
 
 		id, ok := k["id"].(string)
@@ -42,10 +42,44 @@ func statusSealingKeys(t *testing.T, raw map[string]any, out string) map[string]
 			t.Fatalf("a key names no id: %v\n%s", k, out)
 		}
 
+		// AS THE LEDGER RECORDS THEM (#1599): whether values wait on the key, and its fingerprint.
+		if _, ok := k["waited_on"].(bool); !ok {
+			t.Fatalf("key %s carries no waited_on: %v\n%s", id, k, out)
+		}
+
+		if r, ok := k["recorded"].(string); !ok || r == "" {
+			t.Fatalf("key %s carries no recorded fingerprint: %v\n%s", id, k, out)
+		}
+
 		got[id] = k["fingerprint"]
 	}
 
 	return got
+}
+
+// statusSealingMember is one key's member of the report's sealing keys.
+func statusSealingMember(t *testing.T, raw map[string]any, id, member string) any {
+	t.Helper()
+
+	sealingMember, ok := raw["sealing"].(map[string]any)
+	if !ok {
+		t.Fatalf("the report's sealing is %v", raw["sealing"])
+	}
+
+	list, ok := sealingMember["keys"].([]any)
+	if !ok {
+		t.Fatalf("the report's sealing keys are %v", sealingMember["keys"])
+	}
+
+	for _, e := range list {
+		if k, ok := e.(map[string]any); ok && k["id"] == id {
+			return k[member]
+		}
+	}
+
+	t.Fatalf("the report names no key %s", id)
+
+	return nil
 }
 
 // A CONTROLLER'S STATUS SAYS WHAT KEY FILES IT HOLDS, AS EVIDENCE (#1531): each key the
@@ -68,6 +102,7 @@ func TestRolloutStatusReportsTheKeyFilesThisHostHolds(t *testing.T) {
 	}
 
 	recorded := map[string]string{}
+	retired := ""
 
 	statusPlane(t, stateDir, func(db *state.DB) {
 		if _, err := db.ClaimController(t.Context(), "control-01", deployment); err != nil {
@@ -96,11 +131,20 @@ func TestRolloutStatusReportsTheKeyFilesThisHostHolds(t *testing.T) {
 
 		for i := range keys {
 			recorded[keys[i].ID] = keys[i].Fingerprint
+
+			// THE ROTATED-OUT KEY WRAPS NOTHING, so it may be retired, and nothing waits on it.
+			if keys[i].State == alloc.SealingKeyPrevious {
+				if err := a.RetireSealingKey(t.Context(), keys[i].ID, "operator test"); err != nil {
+					t.Fatalf("RetireSealingKey: %v", err)
+				}
+
+				retired = keys[i].ID
+			}
 		}
 	})
 
-	if len(recorded) != 2 {
-		t.Fatalf("the ledger registers %v, want two keys", recorded)
+	if len(recorded) != 2 || retired == "" {
+		t.Fatalf("the ledger registers %v, retired %q, want two keys, one retired", recorded, retired)
 	}
 
 	_, raw, out := statusJSON(t, cfgPath)
@@ -109,6 +153,14 @@ func TestRolloutStatusReportsTheKeyFilesThisHostHolds(t *testing.T) {
 	for id, fp := range recorded {
 		if got[id] != fp {
 			t.Errorf("key %s is reported %v, and its file holds %s\n%s", id, got[id], fp, out)
+		}
+
+		// THE CURRENT KEY IS WAITED ON AND THE RETIRED ONE, WRAPPING NOTHING, IS NOT; each one's
+		// recorded print is the ledger's.
+		if statusSealingMember(t, raw, id, "recorded") != fp || statusSealingMember(t, raw, id, "waited_on") != (id != retired) {
+			t.Errorf("key %s is reported recorded %v, waited on %v; want %s and %t\n%s", id,
+				statusSealingMember(t, raw, id, "recorded"), statusSealingMember(t, raw, id, "waited_on"), fp,
+				id != retired, out)
 		}
 	}
 

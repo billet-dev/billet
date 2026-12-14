@@ -65,6 +65,7 @@ type viewerCache struct {
 
 type viewerEntry struct {
 	origins []string
+	read    time.Time
 	until   time.Time
 }
 
@@ -97,9 +98,10 @@ func (c *viewerCache) lookupLocked(id string, now time.Time) []string {
 }
 
 // put keeps origins for id until viewerKeep after read, when the read that found them
-// began, unless the read's page's bound has passed by the time the cache is held: a
-// change committed while it ran reaches a page within viewerKeep of the change. At its
-// bound the entries past their keep go first, and then any one, never the rest.
+// began, unless the read's page's bound has passed by the time the cache is held, or a read
+// begun later is kept already (a mint's read runs beside the page's, #1345): a change
+// committed while it ran reaches a page within viewerKeep of the change. At its bound the
+// entries past their keep go first, and then any one, never the rest.
 func (c *viewerCache) put(id string, origins []string, read, by time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -111,6 +113,10 @@ func (c *viewerCache) put(id string, origins []string, read, by time.Time) {
 
 	if c.kept == nil {
 		c.kept = map[string]viewerEntry{}
+	}
+
+	if k, has := c.kept[id]; has && k.read.After(read) {
+		return
 	}
 
 	if _, has := c.kept[id]; !has && len(c.kept) >= viewerKeepMost {
@@ -129,7 +135,7 @@ func (c *viewerCache) put(id string, origins []string, read, by time.Time) {
 		}
 	}
 
-	c.kept[id] = viewerEntry{origins: origins, until: read.Add(viewerKeep)}
+	c.kept[id] = viewerEntry{origins: origins, read: read, until: read.Add(viewerKeep)}
 }
 
 // viewerSession is a browser session's id: what the page reads anything for.
@@ -354,7 +360,8 @@ func (s *Server) viewerAncestors(ctx context.Context, id string) []string {
 	answered := make(chan []string, 1)
 
 	// THE READ, ITS JUDGEMENT AND ITS KEEPING, ALL BEFORE ITS SLOT IS GIVEN BACK: no later
-	// read of the same session can be kept before it, and an answer past its bound (asked
+	// page's read of the same session can be kept before it (a mint's, beside it, is never
+	// overwritten by an earlier one: put), and an answer past its bound (asked
 	// of the time itself, since the context's timer may not have run yet), a failed read
 	// or origins the parser refuses (a row billet did not write names nothing) frame
 	// nowhere and are kept nowhere.
@@ -401,6 +408,118 @@ func (s *Server) viewerAncestors(ctx context.Context, id string) []string {
 		return held
 	case <-read.Done():
 		return nil
+	}
+}
+
+// The mint of a live view's token, as the API routes it (api's mintLiveView, held to it by
+// TestTheMintKeptForIsTheAPIsMint): POST mintPrefix{id}mintSuffix, answered 201.
+const (
+	mintPrefix = "/api/v1/browser/sessions/"
+	mintSuffix = "/live-view"
+)
+
+// viewerMints is how many mints' reads of origins may run at once, apart from the page's
+// read: a mint past them keeps nothing, and its page reads for itself.
+const viewerMints = 16
+
+// keepingViewer is next, the API, where it answers a live view's token minted keeping its
+// session's page's origins before the answer leaves, on an edge serving the page (#1345):
+// the mint is an application's
+// own, authenticated and within its quotas, and every real page follows one within
+// seconds, so the page's first load is the cache's and a flood of ids naming no session,
+// which takes the page's one read, takes nothing from it. Only a mint the API answered
+// 201 is kept for, and its read is the mint's own, never the page's slot.
+func (s *Server) keepingViewer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rest, sessions := strings.CutPrefix(r.URL.Path, mintPrefix)
+		id, minting := strings.CutSuffix(rest, mintSuffix)
+
+		if !s.viewsOn() || r.Method != http.MethodPost || !sessions || !minting || !viewerSession.MatchString(id) {
+			next.ServeHTTP(w, r)
+
+			return
+		}
+
+		next.ServeHTTP(&mintAnswer{ResponseWriter: w, s: s, r: r, id: id}, r)
+	})
+}
+
+// mintAnswer is a mint's answer, which keeps its session's origins before a 201's header
+// is written.
+type mintAnswer struct {
+	http.ResponseWriter
+
+	s      *Server
+	r      *http.Request
+	id     string
+	headed bool
+}
+
+func (m *mintAnswer) WriteHeader(code int) {
+	if !m.headed && code == http.StatusCreated {
+		m.s.keepViewer(m.r.Context(), m.id)
+	}
+
+	// AN INFORMATIONAL HEADER IS NOT THE ANSWER: the status that follows it is.
+	if code >= http.StatusOK {
+		m.headed = true
+	}
+
+	m.ResponseWriter.WriteHeader(code)
+}
+
+func (m *mintAnswer) Write(b []byte) (int, error) {
+	m.headed = true
+
+	return m.ResponseWriter.Write(b)
+}
+
+// Unwrap is the writer below, for http.ResponseController.
+func (m *mintAnswer) Unwrap() http.ResponseWriter { return m.ResponseWriter }
+
+// keepViewer reads session id's origins and keeps those that frame somewhere, as a page's
+// read does, within the page's own bound. The read runs apart, holding one of viewerMints
+// until it returns, so a source that ignores its context holds nothing of the mint past the
+// bound; anything it cannot prove, or a mint finding every place taken, keeps nothing, and
+// the page reads for itself. It is not bound to the key's grant: what it reads is what the
+// anonymous page would.
+func (s *Server) keepViewer(ctx context.Context, id string) {
+	select {
+	case s.viewerMinting <- struct{}{}:
+	default:
+		return
+	}
+
+	began := time.Now()
+	by := began.Add(s.viewerWait)
+
+	read, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer func() {
+			cancel()
+			<-s.viewerMinting
+			close(done)
+		}()
+
+		origins, err := s.opts.Views.EmbedOrigins(read, id)
+		if err != nil || read.Err() != nil || !time.Now().Before(by) {
+			return
+		}
+
+		held, err := application.ParseEmbedOrigins(origins)
+		if err != nil || len(held) == 0 {
+			return
+		}
+
+		s.viewerKept.put(id, held, began, by)
+	}()
+
+	select {
+	case <-done:
+	case <-read.Done():
 	}
 }
 

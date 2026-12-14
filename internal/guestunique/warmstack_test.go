@@ -227,6 +227,13 @@ func newWarmGuest(t *testing.T) *aWarmGuest {
 	g.b.output = func(ctx context.Context, bound time.Duration, name string, args ...string) (string, error) {
 		line := strings.Join(append([]string{name}, args...), " ")
 
+		// EVERY RESTART systemd is asked for, before anything the fake does for it.
+		if name == "systemctl" && args[0] == "restart" {
+			g.wmu.Lock()
+			g.events = append(g.events, line)
+			g.wmu.Unlock()
+		}
+
 		switch {
 		case name == "docker" && args[0] == "inspect":
 			return g.inspect(args[3:]), nil
@@ -404,8 +411,21 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 		t.Fatalf("Prove = %q, want the fork passed", why)
 	}
 
-	if want := []string{"restart containerd", "restart docker", "docker restart " + dbID}; !slices.Equal(g.events, want) {
+	// THE UNITS RESTARTED TOGETHER FIRST, then the engine's, whose rank is after theirs (#939).
+	// EVERY UNIT OF THE REST BEFORE THE ENGINE'S: the bus, the run before cron, cron alone, the run after.
+	if want := []string{"systemctl restart dbus.service", "systemctl restart rsyslog.service systemd-journald.service",
+		"systemctl restart cron.service", "systemctl restart systemd-networkd.service systemd-timesyncd.service",
+		"systemctl restart containerd.service", "restart containerd", "systemctl restart docker.service", "restart docker",
+		"docker restart " + dbID}; !slices.Equal(g.events, want) {
 		t.Errorf("the engine came back as %q, want %q", g.events, want)
+	}
+
+	// NO WARM CONTAINER'S SCOPE AMONG THE UNITS RESTARTED TOGETHER, nor killed whole: a container comes
+	// back through dockerd, and a kept one keeps its process.
+	for _, id := range []string{dbID, cacheID} {
+		if kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + scopeOf(id) + "/cgroup.kill")); err != nil || string(kill) == "1" {
+			t.Errorf("the scope of container %.12s was killed whole (%q, %v)", id, kill, err)
+		}
 	}
 
 	// THE WARM STACK'S RETURN TIMED AS A PART OF RESTART'S OWN (#1986).
@@ -1054,5 +1074,15 @@ func TestAPlainGoldensContainerdIsKilledWhole(t *testing.T) {
 	if kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + containerdService + "/cgroup.kill")); err != nil ||
 		string(kill) != "1" {
 		t.Errorf("a plain golden's containerd was not killed whole (%q, %v)", kill, err)
+	}
+
+	// RESTARTED ALONE, ITS KILLMODE LEAVING ITS CHILDREN, then proved, before what came is looked for.
+	restart := slices.Index(g.ran, "systemctl restart containerd.service")
+	proved := slices.Index(g.ran, "systemctl is-active --quiet containerd.service")
+	looked := slices.Index(g.ran, "systemctl list-jobs --no-legend --no-pager")
+
+	if restart < 0 || proved < restart || looked < proved {
+		t.Errorf("a plain golden's containerd restarted at %d, proved at %d, what came looked for at %d", restart,
+			proved, looked)
 	}
 }

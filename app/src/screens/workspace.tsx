@@ -2,7 +2,9 @@
 // pull requests, and what its person may ask of it. Which asks are offered follows the role
 // the API answered (an owner's, a collaborator's, a viewer's); whether one is allowed is still
 // the API's to decide, and a refusal is shown in its words.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+
+import { View } from "react-native";
 
 import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { Refusal } from "../api/client";
@@ -31,6 +33,7 @@ import {
   stateWord,
   type Workspace,
 } from "../workspaces/words";
+import { SharingView, type ShareAsk, type UnshareAsk } from "./sharing";
 
 export interface WorkspaceActions {
   onSuspend: () => void;
@@ -41,6 +44,8 @@ export interface WorkspaceActions {
   onGiveTask: (prompt: string, mode: string, interrupt: boolean) => void;
   onConfirmTask: (task: string, interrupt: boolean) => void;
   onDiscardTask: (task: string) => void;
+  onShare: (ask: ShareAsk) => void;
+  onUnshare: (ask: UnshareAsk) => void;
 }
 
 function when(rfc3339: string): string {
@@ -87,6 +92,7 @@ export function WorkspaceView({
   offerDiscard,
   startOutcome,
   actions,
+  terminal,
 }: {
   ws: Workspace;
   // stale is why it could not be read again, where its last read failed: what is shown is the read before.
@@ -96,6 +102,8 @@ export function WorkspaceView({
   offerDiscard: boolean;
   startOutcome: string;
   actions: WorkspaceActions;
+  // terminal is the workspace's terminal, offered while it runs to its owner and a collaborator.
+  terminal?: ReactNode;
 }) {
   const [forking, setForking] = useState(false);
   const [forkName, setForkName] = useState("");
@@ -222,6 +230,24 @@ export function WorkspaceView({
           {branchOf(ws) ? `Search GitHub for ${branchOf(ws)}'s pull requests` : "The repository's pull requests"}
         </OutLink>
       </Body>
+
+      {/* KEYED, SO A TIMED READ OR AN ACTION'S READ NEVER REMOUNTS AN OPEN TERMINAL. */}
+      {drives && running && terminal ? (
+        <View key="terminal">
+          <Heading>Terminal</Heading>
+          {terminal}
+        </View>
+      ) : null}
+
+      {owner && !ended ? (
+        <SharingView
+          shares={ws.shares ?? []}
+          repository={ws.repository}
+          busy={busy !== ""}
+          onShare={actions.onShare}
+          onUnshare={actions.onUnshare}
+        />
+      ) : null}
 
       {refusal ? <Refused refusal={refusal} /> : null}
       {offerDiscard && owner ? (

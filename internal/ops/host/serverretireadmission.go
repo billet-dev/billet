@@ -609,7 +609,9 @@ func retireRequiredServices(cfg *config.Config) ([]string, []string, error) {
 		return nil, nil, nil
 	}
 	switch cfg.Node.Provider {
-	case config.ProviderDocker, config.ProviderEC2, config.ProviderCodeBuild, config.ProviderTart:
+	// A LAMBDA-MICROVM NODE RUNS ITS SESSIONS IN AWS, on no bridge of this host's.
+	case config.ProviderDocker, config.ProviderEC2, config.ProviderCodeBuild, config.ProviderTart,
+		config.ProviderLambdaMicroVM:
 		return nil, nil, nil
 	case config.ProviderFirecracker:
 		if cfg.Node.Firecracker == nil || cfg.Node.Firecracker.Bridge == "" {

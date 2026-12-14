@@ -1251,6 +1251,11 @@ type fakeHold struct {
 	steps string
 	// parts is a fork's whole answer to Parts (#1986), its lines joined; empty, none at all.
 	parts string
+	// refusal is the line a refused guest answers when asked which check refused it (#2065); empty,
+	// it hangs up, as a guest whose billet predates the question does. clockOff is how far from this
+	// host's a proved guest says its clock is.
+	refusal  string
+	clockOff time.Duration
 	// quietWhilePaused, set, says whether instance's guest is paused now, and a dial to a paused
 	// one waits until its caller gives up, as a real one does: its vCPUs run nothing, so its
 	// vsock accepts no connection (#1434). Unset, a paused guest answers as a running one.
@@ -1474,6 +1479,23 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 			return
 		}
 
+		// WHICH CHECK REFUSED IT, answered where it says, and the guest still held (#2065).
+		if err == nil && line == guesthold.Refusal {
+			f.mu.Lock()
+			refusal := f.refusal
+			f.mu.Unlock()
+
+			f.record("refusal " + instance)
+
+			if refusal != "" {
+				if _, err := io.WriteString(guest, refusal+"\n"); err != nil {
+					f.record("unanswered " + instance)
+				}
+			}
+
+			return
+		}
+
 		// ITS BARRIER'S PARTS, answered where it says some, and the guest still held (#1986).
 		if err == nil && line == guesthold.Parts {
 			f.mu.Lock()
@@ -1644,7 +1666,11 @@ func (f *fakeHold) prove(r *bufio.Reader, guest io.Writer, instance, host string
 		return
 	}
 
-	if _, err := io.WriteString(guest, guesthold.Clock+" "+strconv.FormatInt(time.Now().UnixNano(), 10)+"\n"); err != nil {
+	f.mu.Lock()
+	off := f.clockOff
+	f.mu.Unlock()
+
+	if _, err := io.WriteString(guest, guesthold.Clock+" "+strconv.FormatInt(time.Now().Add(off).UnixNano(), 10)+"\n"); err != nil {
 		f.record("unanswered " + instance)
 	}
 }

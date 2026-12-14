@@ -721,8 +721,16 @@ type AgentStarter interface {
 	// owner's start, or restart when restart, is, and answers the connection the guest's one
 	// answer comes on, unread. Only a workspace's VMM proved unique and released is reached.
 	// It writes the request once: whatever follows, the caller asks again only as a new ask.
-	OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error)
+	// conversation, where it names one, is a new conversation the agent begins on (#1526): a
+	// guest that would not begin it is ErrGuestCannotBeginConversation, refused before anything
+	// is dialled, and one that is not a lower-case UUID is refused so too.
+	OpenAgentStart(ctx context.Context, instance string, restart bool, conversation string) (io.ReadWriteCloser,
+		error)
 }
+
+// ErrGuestCannotBeginConversation is a workspace whose golden's guest cannot begin a new
+// conversation its owner's start names (#1526): its golden is to be built again.
+var ErrGuestCannotBeginConversation = errors.New("provider: the workspace's golden cannot begin a new conversation")
 
 // AgentTasker is a backend that asks a running workspace's guest for its owner's task for its
 // coding agent (#1623, internal/guestcheckout's RequestTask): the conversation's next turn, in

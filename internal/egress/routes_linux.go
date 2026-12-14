@@ -21,6 +21,56 @@ func linkRoutes() ([]netip.Prefix, error) {
 	return routesOf(msgs)
 }
 
+// narrowLinkRoutes is what a guest routed by main is refused of linkRoutes (#2088): every table's but
+// a network another table reaches only by a tunnel (a VPN's /32s on its tun), which a guest routed by
+// main never reaches, since main is where its packets go and the host's rules drop any that would
+// leave by a device that is not Ethernet. A network another table reaches by Ethernet is refused,
+// since a rule put ahead of billet's could send a guest there by it.
+func narrowLinkRoutes() ([]netip.Prefix, error) {
+	r, err := readTableRoutes()
+	if err != nil {
+		return nil, err
+	}
+
+	return r.narrow, nil
+}
+
+// ReadNarrowRoutes is narrowLinkRoutes, for billet check: what a guest routed by main is refused of the
+// host's routes, read as the node reads it at a launch.
+func ReadNarrowRoutes() ([]netip.Prefix, error) { return narrowLinkRoutes() }
+
+// readTableRoutes reads this host's routes and links once, for the narrow view, judging each route's
+// devices by the link dump.
+func readTableRoutes() (hostRoutes, error) {
+	msgs, err := nlDump(syscall.RTM_GETROUTE, syscall.AF_INET, routesWhat)
+	if err != nil {
+		return hostRoutes{}, err
+	}
+
+	links, err := nlDump(syscall.RTM_GETLINK, syscall.AF_UNSPEC, "this host's devices")
+	if err != nil {
+		return hostRoutes{}, err
+	}
+
+	kinds, err := linkKinds(links)
+	if err != nil {
+		return hostRoutes{}, err
+	}
+
+	return tableRoutesOf(msgs, kinds)
+}
+
+// hostRoutes is the networks this host's routes reach directly, in every table and in the narrow view
+// a guest routed by main is refused, and what made every table's view unknown.
+type hostRoutes struct {
+	all, narrow []netip.Prefix
+	allErr      error
+}
+
+// errNexthopObject is a route through a nexthop object, whose gateway is in the object.
+var errNexthopObject = errors.New("egress: a route goes through a nexthop object, whose gateway this node " +
+	"does not read, so which networks this host reaches directly is not known")
+
 const (
 	// routesWhat names the route dump in its errors.
 	routesWhat = "this host's routes"
@@ -36,51 +86,104 @@ const (
 // could-not-tell, never a route left out; so is a route through a nexthop object, whose gateway
 // this does not read.
 func routesOf(msgs []nlMessage) ([]netip.Prefix, error) {
-	var out []netip.Prefix
+	r, err := tableRoutesOf(msgs, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return r.all, r.allErr
+}
+
+// tableRoutesOf is routesOf, each route also kept in the narrow view a guest routed by main is refused
+// (#2088) unless it is in a table but main and local and every device it leaves by directly is one kinds
+// names as neither Ethernet nor loopback: a tunnel's. A device kinds does not name is refused, never
+// taken for a tunnel. A route through a nexthop object, whose gateway and device are in the object, makes
+// every table's view unknown, as it did; in the narrow view its network is refused whatever it is, which
+// may refuse more than the host reaches directly and never less, so no narrowed guest's refusal is left
+// as it was while one is there.
+func tableRoutesOf(msgs []nlMessage, kinds map[int32]linkKind) (hostRoutes, error) {
+	var out hostRoutes
 
 	for i := range msgs {
 		if msgs[i].kind != syscall.RTM_NEWROUTE {
 			continue
 		}
 
-		p, ok, err := linkRoute(msgs[i].data)
-		if err != nil {
-			return nil, err
+		p, table, oifs, ok, err := linkRoute(msgs[i].data)
+
+		if errors.Is(err, errNexthopObject) {
+			out.allErr = err
+
+			if p.IsValid() {
+				out.narrow = append(out.narrow, p)
+			}
+
+			continue
 		}
 
-		if ok {
-			out = append(out, p)
+		if err != nil {
+			return hostRoutes{}, err
+		}
+
+		if !ok {
+			continue
+		}
+
+		out.all = append(out.all, p)
+
+		if table == syscall.RT_TABLE_MAIN || table == syscall.RT_TABLE_LOCAL || !tunnelOnly(oifs, kinds) {
+			out.narrow = append(out.narrow, p)
 		}
 	}
 
 	return out, nil
 }
 
-// linkRoute is the network a route reaches directly, when it is a unicast IPv4 route with a
-// destination and no gateway.
-func linkRoute(data []byte) (netip.Prefix, bool, error) {
-	if len(data) < syscall.SizeofRtMsg {
-		return netip.Prefix{}, false, errors.New("egress: a route that is shorter than its header")
+// tunnelOnly says whether every device of oifs is one kinds names, and none is Ethernet or loopback.
+func tunnelOnly(oifs []int32, kinds map[int32]linkKind) bool {
+	if len(oifs) == 0 {
+		return false
 	}
 
-	family, dstLen, kind := data[0], int(data[1]), data[7]
+	for _, i := range oifs {
+		k, ok := kinds[i]
+		if !ok || k.arphrd == syscall.ARPHRD_ETHER || k.arphrd == syscall.ARPHRD_LOOPBACK {
+			return false
+		}
+	}
+
+	return true
+}
+
+// linkRoute is the network a route reaches directly, when it is a unicast IPv4 route with a
+// destination and no gateway, the table it is in (its header's, or its RTA_TABLE where it has one,
+// which is the whole of a table number past 255), and the devices it reaches it by: its own, or each
+// next hop's without a gateway.
+func linkRoute(data []byte) (netip.Prefix, uint32, []int32, bool, error) {
+	if len(data) < syscall.SizeofRtMsg {
+		return netip.Prefix{}, 0, nil, false, errors.New("egress: a route that is shorter than its header")
+	}
+
+	family, dstLen, table, kind := data[0], int(data[1]), uint32(data[4]), data[7]
 	if family != syscall.AF_INET || kind != syscall.RTN_UNICAST || dstLen == 0 {
-		return netip.Prefix{}, false, nil
+		return netip.Prefix{}, 0, nil, false, nil
 	}
 
 	if dstLen > 32 {
-		return netip.Prefix{}, false, fmt.Errorf("egress: an IPv4 route of /%d", dstLen)
+		return netip.Prefix{}, 0, nil, false, fmt.Errorf("egress: an IPv4 route of /%d", dstLen)
 	}
 
 	attrs, err := nlAttrs(data[syscall.SizeofRtMsg:])
 	if err != nil {
-		return netip.Prefix{}, false, fmt.Errorf("egress: read a route's attributes: %w", err)
+		return netip.Prefix{}, 0, nil, false, fmt.Errorf("egress: read a route's attributes: %w", err)
 	}
 
 	var (
 		dst      netip.Addr
 		gateway  bool
 		onLinkNH bool
+		nexthop  bool
+		oifs     []int32
 	)
 
 	for _, a := range attrs {
@@ -88,78 +191,102 @@ func linkRoute(data []byte) (netip.Prefix, bool, error) {
 		case syscall.RTA_DST:
 			addr, ok := netip.AddrFromSlice(a.value)
 			if !ok || !addr.Is4() {
-				return netip.Prefix{}, false, errors.New("egress: a route's destination is not an IPv4 address")
+				return netip.Prefix{}, 0, nil, false, errors.New("egress: a route's destination is not an IPv4 address")
 			}
 
 			dst = addr
 		case syscall.RTA_GATEWAY:
 			if len(a.value) != 4 {
-				return netip.Prefix{}, false, errors.New("egress: a route's gateway is not an IPv4 address")
+				return netip.Prefix{}, 0, nil, false, errors.New("egress: a route's gateway is not an IPv4 address")
 			}
 
 			gateway = true
 		case rtaVia:
 			if !validVia(a.value) {
-				return netip.Prefix{}, false, errors.New("egress: a route's via does not read")
+				return netip.Prefix{}, 0, nil, false, errors.New("egress: a route's via does not read")
 			}
 
 			gateway = true
-		case syscall.RTA_MULTIPATH:
-			direct, err := anyHopDirect(a.value)
-			if err != nil {
-				return netip.Prefix{}, false, err
+		case syscall.RTA_OIF:
+			if len(a.value) != 4 {
+				return netip.Prefix{}, 0, nil, false, errors.New("egress: a route's device is not a number")
 			}
 
-			if direct {
+			oifs = append(oifs, int32(binary.NativeEndian.Uint32(a.value)))
+		case syscall.RTA_MULTIPATH:
+			direct, err := directHops(a.value)
+			if err != nil {
+				return netip.Prefix{}, 0, nil, false, err
+			}
+
+			if len(direct) > 0 {
 				onLinkNH = true
+				oifs = append(oifs, direct...)
 			} else {
 				gateway = true
 			}
+		case syscall.RTA_TABLE:
+			if len(a.value) != 4 {
+				return netip.Prefix{}, 0, nil, false, errors.New("egress: a route's table is not a number")
+			}
+
+			table = binary.NativeEndian.Uint32(a.value)
 		case rtaNHID:
-			return netip.Prefix{}, false, errors.New("egress: a route goes through a nexthop object, whose gateway " +
-				"this node does not read, so which networks this host reaches directly is not known")
+			nexthop = true
 		}
 	}
 
+	// A NEXTHOP OBJECT IS COULD-NOT-TELL, SAID WITH ITS TABLE AND ITS NETWORK: its gateway and device are in
+	// the object, which this does not read.
+	if nexthop {
+		if !dst.IsValid() {
+			return netip.Prefix{}, table, nil, false, errNexthopObject
+		}
+
+		return netip.PrefixFrom(dst, dstLen).Masked(), table, nil, false, errNexthopObject
+	}
+
 	if !dst.IsValid() {
-		return netip.Prefix{}, false, errors.New("egress: a route names no destination")
+		return netip.Prefix{}, 0, nil, false, errors.New("egress: a route names no destination")
 	}
 
 	if gateway && !onLinkNH {
-		return netip.Prefix{}, false, nil
+		return netip.Prefix{}, 0, nil, false, nil
 	}
 
-	return netip.PrefixFrom(dst, dstLen).Masked(), true, nil
+	return netip.PrefixFrom(dst, dstLen).Masked(), table, oifs, true, nil
 }
 
-// anyHopDirect answers whether any next hop of an RTA_MULTIPATH value has no gateway, so that the
-// route reaches its network directly through it. Every hop and every attribute is read to its
-// end before it answers: one that does not read is could-not-tell, wherever it is.
-func anyHopDirect(b []byte) (bool, error) {
+// directHops is the device of every next hop of an RTA_MULTIPATH value that has no gateway, so that
+// the route reaches its network directly through it. Every hop and every attribute is read to its end
+// before it answers: one that does not read is could-not-tell, wherever it is.
+func directHops(b []byte) ([]int32, error) {
 	const hopHeader = 8 // struct rtnexthop: length, flags, hops, ifindex.
 
 	if len(b) == 0 {
-		return false, errors.New("egress: a multipath route names no next hop")
+		return nil, errors.New("egress: a multipath route names no next hop")
 	}
 
-	direct := false
+	var direct []int32
 
 	for len(b) > 0 {
 		if len(b) < hopHeader {
-			return false, errors.New("egress: a multipath route's next hop is shorter than its header")
+			return nil, errors.New("egress: a multipath route's next hop is shorter than its header")
 		}
 
 		n := int(binary.NativeEndian.Uint16(b[0:2]))
 		if n < hopHeader || n > len(b) {
-			return false, errors.New("egress: a multipath route's next hop does not fit its route")
+			return nil, errors.New("egress: a multipath route's next hop does not fit its route")
 		}
 
 		hasGateway, err := hopHasGateway(b[hopHeader:n])
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 
-		direct = direct || !hasGateway
+		if !hasGateway {
+			direct = append(direct, int32(binary.NativeEndian.Uint32(b[4:8])))
+		}
 
 		b = b[min(align4(n), len(b)):]
 	}

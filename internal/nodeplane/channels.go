@@ -679,9 +679,15 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 		return nil, fmt.Errorf("%w: node %s is not registered", ErrNoNode, nodeName)
 	case version < nodeapi.VersionRelayChannel:
 		return nil, fmt.Errorf("node %s: %w", nodeName, ErrChannelTooOld)
-	case workspaceStream(open.Kind) && version < minStreamWire(open.Kind):
+	case workspaceStream(open.Kind) && version < minOpenWire(open):
 		return nil, fmt.Errorf("node %s: %w: a %s stream goes only to a process at wire %d", nodeName,
-			ErrChannelTooOld, open.Kind, minStreamWire(open.Kind))
+			ErrChannelTooOld, open.Kind, minOpenWire(open))
+	}
+
+	// A NEW CONVERSATION ONLY ON AN OWNER'S START (#1526), the one kind whose wire says a node writes it:
+	// on any other kind an older node would ignore it.
+	if open.Conversation != "" && !agentStartStream(open.Kind) {
+		return nil, fmt.Errorf("nodeplane: a %s stream names no new conversation", open.Kind)
 	}
 
 	payload, err := json.Marshal(open)
@@ -717,9 +723,9 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 			// was chosen, and the open is asked again.
 			return nil, fmt.Errorf("node %s: %w: it registered again while its stream was opened", nodeName,
 				ErrStreamUnavailable)
-		case now < minStreamWire(open.Kind):
+		case now < minOpenWire(open):
 			return nil, fmt.Errorf("node %s: %w: a %s stream goes only to a process at wire %d", nodeName,
-				ErrChannelTooOld, open.Kind, minStreamWire(open.Kind))
+				ErrChannelTooOld, open.Kind, minOpenWire(open))
 		}
 	}
 
@@ -762,6 +768,17 @@ func agentStartStream(kind nodeapi.StreamKind) bool {
 // olderOpenBound is the most an open may be for a node below nodeapi.VersionAgentTask, whose mux
 // took 4 KiB: only a task's open (#1623), sent to a node at it alone, may be larger.
 const olderOpenBound = 4 << 10
+
+// minOpenWire is the oldest wire open is opened on: its kind's, or, for an owner's start that names
+// a new conversation (#1526), one that writes it to the guest (VersionAgentConversation), since an
+// older node would ignore it and start the agent on its old conversation.
+func minOpenWire(open nodeapi.StreamOpen) int {
+	if agentStartStream(open.Kind) && open.Conversation != "" {
+		return max(minStreamWire(open.Kind), nodeapi.VersionAgentConversation)
+	}
+
+	return minStreamWire(open.Kind)
+}
 
 // minStreamWire is the oldest wire a stream of kind is opened on: a workspace's checkout
 // only on one that reads it (VersionWorkspaceCheckout, #1039), its agent's state only on one

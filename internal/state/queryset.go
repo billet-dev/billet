@@ -355,6 +355,9 @@ type ReadOps interface {
 	ListWorkspaces(ctx context.Context, arg ledgerdb.ListWorkspacesParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfOwner(ctx context.Context, arg ledgerdb.ListWorkspacesOfOwnerParams) ([]ledgerdb.Workspace, error)
 	ListWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListWorkspacesOfConversationParams) ([]ledgerdb.Workspace, error)
+	ReadPastHolderOfConversation(ctx context.Context, arg ledgerdb.ReadPastHolderOfConversationParams) ([]ledgerdb.ReadPastHolderOfConversationRow, error)
+	ReadPastWorkspaceConversation(ctx context.Context, arg ledgerdb.ReadPastWorkspaceConversationParams) ([]int64, error)
+	ListOpenPastHoldersOfConversation(ctx context.Context, arg ledgerdb.ListOpenPastHoldersOfConversationParams) ([]ledgerdb.ListOpenPastHoldersOfConversationRow, error)
 	ListOpenWorkspacesOfConversation(ctx context.Context, arg ledgerdb.ListOpenWorkspacesOfConversationParams) ([]ledgerdb.ListOpenWorkspacesOfConversationRow, error)
 	ReadGolden(ctx context.Context, id string) (ledgerdb.Golden, error)
 	GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]ledgerdb.GetGoldenBuildOutputRow, error)
@@ -380,6 +383,19 @@ type ReadOps interface {
 	ListComputeHomes(ctx context.Context, computeID string) ([]ledgerdb.WorkspaceComputeHome, error)
 	ListOwedClosedComputeHomes(ctx context.Context) ([]ledgerdb.WorkspaceComputeHome, error)
 	CountOwedComputeHomes(ctx context.Context) (int64, error)
+	// Home removals (migration 153, #1465).
+	CountLiveWorkspacesOfHome(ctx context.Context, arg ledgerdb.CountLiveWorkspacesOfHomeParams) (int64, error)
+	CountOwedComputeHomesOfOwner(ctx context.Context, arg ledgerdb.CountOwedComputeHomesOfOwnerParams) (int64, error)
+	ReadOpenHomeRemoval(ctx context.Context, arg ledgerdb.ReadOpenHomeRemovalParams) (ledgerdb.HomeRemoval, error)
+	ListHomeRemovalsOfOwner(ctx context.Context,
+		arg ledgerdb.ListHomeRemovalsOfOwnerParams) ([]ledgerdb.HomeRemoval, error)
+	// Browser sessions' recorded hosts (migration 154, #1587).
+	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
+	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)
+	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
+	ListBrowserSessionHostRecordsOf(ctx context.Context,
+		arg ledgerdb.ListBrowserSessionHostRecordsOfParams) ([]ledgerdb.BrowserSessionHostRecord, error)
+	ListRecordingSessionsOf(ctx context.Context, applicationID string) ([]string, error)
 	// EFS home probes (migration 110, #1184).
 	ListEFSHomeProbes(ctx context.Context) ([]ledgerdb.ListEFSHomeProbesRow, error)
 	// Sealing (migration 90).
@@ -418,6 +434,7 @@ type ReadOps interface {
 	ReadApplication(ctx context.Context, applicationID string) (ledgerdb.Application, error)
 	ReadStandingApplicationNamed(ctx context.Context, name string) (ledgerdb.Application, error)
 	ListApplications(ctx context.Context, arg ledgerdb.ListApplicationsParams) ([]ledgerdb.Application, error)
+	CountApplicationsOwnedAs(ctx context.Context, ownerType string) (int64, error)
 	// The embed origins of a browser session's standing application (migration 116, #1026).
 	ReadBrowserSessionEmbedOrigins(ctx context.Context, sessionID string) ([]string, error)
 	CountStandingApplicationKeys(ctx context.Context, arg ledgerdb.CountStandingApplicationKeysParams) (int64, error)
@@ -480,6 +497,11 @@ type ReadOps interface {
 	ListOpenWorkspaceScheduleSuspensions(ctx context.Context) ([]ledgerdb.WorkspaceScheduleRun, error)
 	CountOpenRunsOfSchedule(ctx context.Context, scheduleID string) (int64, error)
 	CountOpenAdmittedRunsOfOwner(ctx context.Context, ownerID int64) (int64, error)
+	ReadScheduleRunStateOfCompute(ctx context.Context, arg ledgerdb.ReadScheduleRunStateOfComputeParams) (string,
+		error)
+	CountSuspendedWorkspacesOfSchedule(ctx context.Context, arg ledgerdb.CountSuspendedWorkspacesOfScheduleParams,
+	) (int64, error)
+	ListRunsNowOfOwner(ctx context.Context, arg ledgerdb.ListRunsNowOfOwnerParams) ([]string, error)
 	ListAdmittedRunStartsOfOwner(ctx context.Context, arg ledgerdb.ListAdmittedRunStartsOfOwnerParams) ([]string,
 		error)
 	CountProvedHomesOfOwner(ctx context.Context, arg ledgerdb.CountProvedHomesOfOwnerParams) (int64, error)
@@ -794,6 +816,11 @@ type WriteOps interface {
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
 	SetWorkspaceHomeUnsettled(ctx context.Context, arg ledgerdb.SetWorkspaceHomeUnsettledParams) (int64, error)
 	SetWorkspaceConversationHome(ctx context.Context, arg ledgerdb.SetWorkspaceConversationHomeParams) (int64, error)
+	SwitchWorkspaceConversation(ctx context.Context, arg ledgerdb.SwitchWorkspaceConversationParams) (int64, error)
+	RestoreWorkspaceConversation(ctx context.Context, arg ledgerdb.RestoreWorkspaceConversationParams) (int64, error)
+	RecordPastWorkspaceConversation(ctx context.Context, arg ledgerdb.RecordPastWorkspaceConversationParams) error
+	ForgetPastWorkspaceConversation(ctx context.Context, arg ledgerdb.ForgetPastWorkspaceConversationParams) (int64, error)
+	SetPastConversationsHomeUnsettled(ctx context.Context, arg ledgerdb.SetPastConversationsHomeUnsettledParams) (int64, error)
 	RequestWorkspace(ctx context.Context, arg ledgerdb.RequestWorkspaceParams) (int64, error)
 	SetGoldenState(ctx context.Context, arg ledgerdb.SetGoldenStateParams) (int64, error)
 	InsertGoldenBuildOutput(ctx context.Context, arg ledgerdb.InsertGoldenBuildOutputParams) error
@@ -816,6 +843,21 @@ type WriteOps interface {
 	// Workspace compute homes (migration 112, #1157, #1214).
 	InsertComputeHome(ctx context.Context, arg ledgerdb.InsertComputeHomeParams) error
 	MarkComputeHomeRevoked(ctx context.Context, arg ledgerdb.MarkComputeHomeRevokedParams) (int64, error)
+	// Home removals (migration 153, #1465).
+	InsertHomeRemoval(ctx context.Context, arg ledgerdb.InsertHomeRemovalParams) error
+	FinishHomeRemoval(ctx context.Context, arg ledgerdb.FinishHomeRemovalParams) (int64, error)
+	AbandonHomeRemoval(ctx context.Context, arg ledgerdb.AbandonHomeRemovalParams) (int64, error)
+	NoteHomeRemoval(ctx context.Context, arg ledgerdb.NoteHomeRemovalParams) (int64, error)
+	// Browser sessions' recorded hosts (migration 154, #1587).
+	SetApplicationHostRecording(ctx context.Context, arg ledgerdb.SetApplicationHostRecordingParams) error
+	ClearApplicationHostRecording(ctx context.Context, applicationID string) (int64, error)
+	InsertBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostRecordParams) error
+	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
+	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
+	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error
+	ForgetBrowserSessionHostsBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionHostsBeforeParams) (int64, error)
+	ForgetBrowserSessionHostRecordsBefore(ctx context.Context,
+		arg ledgerdb.ForgetBrowserSessionHostRecordsBeforeParams) (int64, error)
 	// EFS home probes (migration 110, #1184).
 	UpsertEFSHomeProbe(ctx context.Context, arg ledgerdb.UpsertEFSHomeProbeParams) (int64, error)
 

@@ -223,6 +223,7 @@ echo after >>"$CALLS"
 			cmd.Env = append(os.Environ(), "CALLS="+calls, "NAME="+tc.name_, "CONV="+tc.conv, "RESUME="+tc.resume, "PROMPT="+tc.prompt, "MODE="+tc.mode,
 				"HOME_STATE="+tc.home,
 				"GUEST_BILLET="+billet, "BILLET_AGENT_CLAUDE="+claude, "BILLET_AGENT_REQUEST="+request,
+				"BILLET_AGENT_CONVERSATION_FILE="+filepath.Join(filepath.Dir(request), "agent-conversation"),
 				"FAILS="+map[bool]string{false: "0", true: "1"}[tc.fails])
 
 			if out, err := cmd.CombinedOutput(); err != nil {

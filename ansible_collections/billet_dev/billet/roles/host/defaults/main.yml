@@ -654,3 +654,9 @@ billet_inventory_allow_older: false
 # not hold the one a host last applied (a host converged by hand from a commit that was
 # then squashed or rebased into main), still refused if it is older by time.
 billet_inventory_allow_diverged: false
+
+# Sealing keys values wait on that no controller holds, which this deployment accepts as
+# lost (#1599): each is said on every converge rather than failing it. Empty, every such
+# key fails the converge, naming it, since nothing sealed under it opens anywhere until it
+# is imported from an archive.
+billet_sealing_keys_lost: []

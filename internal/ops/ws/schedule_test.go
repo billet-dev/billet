@@ -94,7 +94,9 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		{Slot: "2026-12-01T09:00:00Z", State: "ended", Outcome: "timed_out", WorkspaceName: "nightly-20261201-0900",
 			Suspension: "refused"},
 		{Slot: "2026-11-30T09:00:00Z", State: "ended", Outcome: "failed", WorkspaceName: "nightly-20261130-0900",
-			Suspension: "requested"}}
+			Suspension: "requested"},
+		{Slot: "2026-11-29T09:00:00Z", State: "ended", Outcome: "timed_out", WorkspaceName: "nightly-20261129-0900",
+			Suspension: "refused", SuspensionDetail: "no_sealing_key"}}
 
 	if err := printSchedule(&out, &s, runs); err != nil {
 		t.Fatal(err)
@@ -110,11 +112,20 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		"nightly-20261202-0900 (no longer running the run's agent; if suspended, counts against your cap)",
 		"nightly-20261130-0900 (suspend asked)",
 		"nightly-20261201-0900 (not suspended yet: it cannot be suspended now)",
+		// A MISSING SEALING KEY, WHERE THE LEDGER SAYS IT, NAMES WHAT AN OPERATOR DOES (#1459).
+		"nightly-20261129-0900 (not suspended yet: it cannot be suspended now) (this deployment holds no " +
+			"sealing key, so no workspace can be suspended; an operator makes one with billet sealing key init)",
 		// WHO MADE AND LAST CHANGED IT, labelled as billet's record (#1656).
 		"made:        through a browser session, your own hand (billet's record)",
 		"changed:     not recorded: the schedule was changed before billet (billet's record)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the schedule is shown without %q:\n%s", want, out.String())
+		}
+	}
+
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "nightly-20261201-0900 (not suspended") && strings.Contains(line, "sealing key") {
+			t.Errorf("a refused suspend with no detail names a sealing key: %s", line)
 		}
 	}
 

@@ -147,7 +147,7 @@ func (e *sessionEngine) holdSave() (entered <-chan struct{}, release func()) {
 	return in, sync.OnceFunc(func() { close(hold) })
 }
 
-func (e *sessionEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string,
+func (e *sessionEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string, _ bool,
 	pack io.Reader,
 ) (
 	guestbrowser.Started, error,
@@ -225,6 +225,12 @@ func (e *sessionEngine) Probe(context.Context, string, guestbrowser.Probe) (gues
 	return guestbrowser.ProbeAnswer{Result: guestbrowser.ProbeUnknown, Reason: guestbrowser.ProbeNeither}, nil
 }
 
+// Hosts answers that the launch records nothing: no test of the end-to-end suite opens a window
+// for recording (#1587), and a session that asked would be told so.
+func (e *sessionEngine) Hosts(context.Context, string) (guestbrowser.RecordedHosts, error) {
+	return guestbrowser.RecordedHosts{}, guestbrowser.ErrNotRecording
+}
+
 // sessionEngines is every session's engine on the simulated host, made on its first
 // connection and served until the test ends.
 type sessionEngines struct {
@@ -300,7 +306,7 @@ func (e *sessionEngines) of(session string) *sessionEngine {
 
 // buildBrowserGolden builds a browser golden and waits until it is published and its
 // host's fingerprint for it is known.
-func buildBrowserGolden(t *testing.T, s *stack) {
+func buildBrowserGolden(t *testing.T, s *stack) workspace.Golden {
 	t.Helper()
 
 	g, err := s.scheduler.Browsers().BuildGolden(t.Context(), workspaceImage, workspaceVCPU, workspaceMemory, "e2e")
@@ -331,6 +337,29 @@ func buildBrowserGolden(t *testing.T, s *stack) {
 	if got.Kind != workspace.GoldenBrowser || got.Scope != workspace.BrowserScope(workspaceImage) {
 		t.Fatalf("the browser golden was published as kind %q scope %q", got.Kind, got.Scope)
 	}
+
+	return got
+}
+
+// awaitBrowserGoldenOn waits for host to be placeable a session of g by what the ledger records
+// of it, never by a timer: the golden shared through its store, and host's own fingerprint of its
+// image, which the workspace controller asks each host for after it registers.
+func awaitBrowserGoldenOn(t *testing.T, s *stack, g workspace.Golden, host string) {
+	t.Helper()
+
+	waitUntil(t, host+" to fingerprint browser golden "+g.ID+", shared", func() bool {
+		got, err := s.alloc.Golden(t.Context(), g.ID)
+		if err != nil {
+			t.Fatalf("read golden: %v", err)
+		}
+
+		known, err := s.alloc.NodeFingerprints(t.Context(), got.FingerprintKey())
+		if err != nil {
+			t.Fatalf("read fingerprints: %v", err)
+		}
+
+		return got.Shared && known[host] == got.Evidence.Fingerprint
+	})
 }
 
 func anApplication(t *testing.T, s *stack) alloc.Application {

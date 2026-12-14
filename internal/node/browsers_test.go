@@ -188,6 +188,27 @@ type fakeEngine struct {
 	probedOf []string
 	probed   guestbrowser.ProbeAnswer
 	probeErr error
+	// records are whether each start asked to record its hosts (#1587), refuseRecord an
+	// engine too old to; recorded is what a hosts request answers, hostsErr its refusal, and
+	// hostsOf the launches it was asked of.
+	records      []bool
+	refuseRecord bool
+	recorded     guestbrowser.RecordedHosts
+	hostsErr     error
+	hostsOf      []string
+}
+
+func (e *fakeEngine) Hosts(_ context.Context, launch string) (guestbrowser.RecordedHosts, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.hostsOf = append(e.hostsOf, launch)
+
+	if e.hostsErr != nil {
+		return guestbrowser.RecordedHosts{}, e.hostsErr
+	}
+
+	return e.recorded, nil
 }
 
 func (e *fakeEngine) Probe(_ context.Context, launch string, p guestbrowser.Probe) (guestbrowser.ProbeAnswer, error) {
@@ -204,12 +225,22 @@ func (e *fakeEngine) Probe(_ context.Context, launch string, p guestbrowser.Prob
 	return e.probed, nil
 }
 
-func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string,
+func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string, record bool,
 	pack io.Reader,
 ) (
 	guestbrowser.Started, error,
 ) {
 	var restored []byte
+
+	e.mu.Lock()
+	e.records = append(e.records, record)
+	refuseRecord := e.refuseRecord
+	e.mu.Unlock()
+
+	// AN ENGINE OLDER THAN #1587 refuses a request carrying record_hosts.
+	if record && refuseRecord {
+		return guestbrowser.Started{}, guestbrowser.ErrRequestInvalid
+	}
 
 	if pack != nil {
 		var err error

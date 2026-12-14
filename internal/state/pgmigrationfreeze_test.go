@@ -161,5 +161,11 @@ var pgMigrationsAreFrozen = map[int]struct{ Name, Sum string }{
 	146: {"workspace_egress_closed", "63d53dfcecb857e8a2311669a584485c0658809787f02835d085bed9c6f73a86"},
 	147: {"job_repository_ids", "9f3bf42d9afcc817b5f71dde41009f1d3433436c16560320785a1c1117b50442"},
 	148: {"schedule_credentials", "62a721e3cf6c76201e48d3bf2ca14d2d8b5eac7c3a61a76605e907fa06efe0a2"},
-	149: {"job_scope_ids", "d72f48c8c8fcc7223ffee1cf13de9b83f13615f104593693892b9e93a9bc9a1f"},
+	149: {"pool_join_token_release", "de22ce034476814caa5e940d15564016963267f28c2eb09c0abd6314c7cdd7d5"},
+	151: {"schedule_max_suspended", "1e006c8918b0020a6d8cf4e37271a9992434f05dc976b793217e257ec50f56bc"},
+	152: {"workspace_conversations", "4078cb739c26b3a2dbf8a25b43b89da537fce46d2ebefe1625d40971ab71f4a8"},
+	153: {"home_removals", "e2c5266578301ba7e9955489fe94e97603282fbe546851befe667bafd6069d50"},
+	154: {"browser_session_hosts", "7d892c89c0444c52d34e5f0feb7aacecd8bfb7cd12dcf0d68f9fbf704077f819"},
+	150: {"schedule_run_start_commit", "6c864dbe91e701a1335a3f14bb480915af9c7c4968c1ebbbfd2b43cda5c862dd"},
+	155: {"job_scope_ids", "d72f48c8c8fcc7223ffee1cf13de9b83f13615f104593693892b9e93a9bc9a1f"},
 }

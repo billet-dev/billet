@@ -37,6 +37,9 @@ type Schedule struct {
 	CreatedBy            string
 	CreatedAt, UpdatedAt time.Time
 	Epoch                int64
+	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
+	// nothing more (#1429), DefaultMaxSuspended until its owner sets it, within their workspace cap.
+	MaxSuspended int
 	// MadeBy and ChangedBy are the grants that made the schedule and last changed it (#1656),
 	// billet's record, unrecorded for a schedule written before billet kept one.
 	MadeBy, ChangedBy Attribution
@@ -205,6 +208,10 @@ type Run struct {
 	// PRBy is who opened the pull request it records (#1321): PRByBillet only from GitHub's
 	// own 201 to billet's open, PRByFound for one GitHub already had open for the branch.
 	PRBy PRBy
+	// StartCommit is the commit the run's ref named on GitHub when the run started (#1425), which
+	// its branch must hold and add to before billet publishes it; empty for a run started before it
+	// was recorded, whose branch is never published.
+	StartCommit string
 	// Publish is what billet's publish of a finished run's branch came to, PublishDetail why
 	// it refused (a closed reason), and PublishSince when it began, which bounds how long the
 	// run is held in ending while it cannot be told.
@@ -272,6 +279,15 @@ const (
 	PublishNodeTooOld = "node_too_old"
 	// PublishNoWriteAccess is an owner GitHub no longer lets write the repository.
 	PublishNoWriteAccess = "no_write_access"
+	// PublishNotTheRuns is a branch billet cannot prove the run's own (#1425): it is not built on
+	// the commit the run started from, adds nothing its base does not hold, or adds a commit
+	// neither authored nor committed under the identity the run's guest commits as or by its
+	// owner's account (authored, for a pull request found open); or the run's start was never
+	// recorded.
+	PublishNotTheRuns = "not_the_runs"
+	// PublishCommitsUnlisted is a branch adding more commits than GitHub lists in one comparison
+	// (100), so not every one could be judged (#1425).
+	PublishCommitsUnlisted = "commits_unlisted"
 )
 
 // What GitHub said of a run's branch.

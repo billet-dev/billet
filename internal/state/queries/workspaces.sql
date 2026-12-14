@@ -141,6 +141,56 @@ UPDATE workspaces SET checkout_branch = @checkout_branch
 -- once, never cleared or moved, and it moves no epoch.
 UPDATE workspaces SET conversation_home = @conversation_home WHERE id = @id AND conversation_home = '';
 
+-- name: SwitchWorkspaceConversation :execrows
+-- An owner's new conversation (#1526): the workspace's conversation moved from the one it held to
+-- the one its owner's start begins, only while it is running on the compute that start is asked of
+-- and still holds the one it held. A new conversation is never a resumed one. It moves no epoch.
+UPDATE workspaces SET conversation = @to_conversation, conversation_resumed = 0
+ WHERE id = @id AND conversation = @from_conversation AND conversation <> '' AND state = 'running'
+   AND current_compute = @compute;
+
+-- name: RestoreWorkspaceConversation :execrows
+-- A new conversation put back (#1526): the guest did not say it began it, so the workspace holds
+-- again the conversation it held, as its past row kept it (a resumed one or not), only while it
+-- still records the new one and runs on the compute its start was asked of: a replacement that
+-- took the new one up keeps it. It moves no epoch.
+UPDATE workspaces SET conversation = @to_conversation, conversation_resumed = @conversation_resumed
+ WHERE id = @id AND conversation = @from_conversation AND current_compute = @compute;
+
+-- name: ReadPastWorkspaceConversation :many
+-- One conversation a workspace held before its owner began another (#1526), as its row kept it.
+SELECT conversation_resumed FROM workspace_conversations
+ WHERE workspace_id = @workspace_id AND conversation = @conversation;
+
+-- name: RecordPastWorkspaceConversation :exec
+-- The conversation a workspace held before its owner began another (#1526, migration 152), with the
+-- home it was kept in, then.
+INSERT INTO workspace_conversations (workspace_id, owner_id, conversation, conversation_home, home_unsettled,
+    conversation_resumed, ended_at)
+VALUES (@workspace_id, @owner_id, @conversation, @conversation_home, @home_unsettled, @conversation_resumed,
+    @ended_at);
+
+-- name: ForgetPastWorkspaceConversation :execrows
+-- A past conversation the workspace holds again: its new one was put back (#1526).
+DELETE FROM workspace_conversations WHERE workspace_id = @workspace_id AND conversation = @conversation;
+
+-- name: ListOpenPastHoldersOfConversation :many
+-- One person's open workspaces that held a conversation before beginning another (#1526): each may
+-- still have an agent on it, its guest yet to begin the new one, so the conversation is held by it
+-- as by a workspace that holds it now.
+SELECT w.id, w.name, w.state FROM workspace_conversations c JOIN workspaces w ON w.id = c.workspace_id
+ WHERE c.owner_id = @owner_id AND c.conversation = @conversation
+   AND w.state NOT IN ('destroyed', 'failed');
+
+-- name: ReadPastHolderOfConversation :many
+-- The newest of one person's workspaces that held a conversation before beginning another (#1526),
+-- by GitHub's id for them, or, with kept_only, the newest whose home was proved to keep it then.
+SELECT workspace_id, conversation_home, home_unsettled, ended_at FROM workspace_conversations
+ WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation
+   AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
+ ORDER BY ended_at DESC, workspace_id
+ LIMIT 1;
+
 -- name: ListOpenWorkspacesOfConversation :many
 -- One person's open workspaces on a conversation, by the partial index migration 109
 -- made: the ones that may still have an agent on it (#1037).
@@ -537,6 +587,13 @@ SELECT name, wire_version FROM nodes
 -- observation: it moves no epoch.
 UPDATE workspaces SET home_unsettled = @home_unsettled
 WHERE id = @id AND home_unsettled <> @home_unsettled;
+
+-- name: SetPastConversationsHomeUnsettled :execrows
+-- A stop of a workspace's VMM that did not settle its owner's home marks every conversation the
+-- workspace held before its owner began another (#1526): that VMM may yet have written one, and a
+-- later clean stop never erases it.
+UPDATE workspace_conversations SET home_unsettled = @home_unsettled
+ WHERE workspace_id = @workspace_id AND home_unsettled = '';
 
 -- name: SetWorkspaceEgressClosed :execrows
 -- That a workspace's node closed it, a closed reason, for the compute it was reported of while that

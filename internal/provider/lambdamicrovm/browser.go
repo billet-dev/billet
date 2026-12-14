@@ -435,6 +435,52 @@ func (p *Provider) DialBrowser(ctx context.Context, instance, session string, po
 		return nil, fmt.Errorf("lambdamicrovm: %d is no port of a browser's engine", port)
 	}
 
+	stream, err := p.open(ctx, instance, session, s)
+	if err != nil {
+		return nil, err
+	}
+
+	// A NET.CONN WITH DEADLINES, which the node's engine calls refuse to run without.
+	return newStreamConn(stream), nil
+}
+
+// GuestLog reads the last of the agent's and its engine's output in instance's MicroVM, at most
+// microvmbridge.MaxLog bytes: what its run writes nowhere else a node can read. It is the guest's
+// word, never logged or quoted by the node, and is answered only to a reader that asked.
+func (p *Provider) GuestLog(ctx context.Context, instance, session string) ([]byte, error) {
+	stream, err := p.open(ctx, instance, session, microvmbridge.StreamLog)
+	if err != nil {
+		return nil, err
+	}
+
+	conn := newStreamConn(stream)
+	defer func() { _ = conn.Close() }()
+
+	// ctx ENDS THE READ, whether or not it has a deadline.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			return nil, fmt.Errorf("lambdamicrovm: %s's log: %w", instance, err)
+		}
+	}
+
+	got, err := io.ReadAll(io.LimitReader(conn, microvmbridge.MaxLog+1))
+
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("lambdamicrovm: read %s's log: %w", instance, err)
+	case len(got) > microvmbridge.MaxLog:
+		return nil, fmt.Errorf("lambdamicrovm: %s's log is longer than %d bytes", instance, microvmbridge.MaxLog)
+	}
+
+	return got, nil
+}
+
+// open opens stream s to session's MicroVM, on the bridge connection of its class: a session's
+// record names it, and nothing else is reached.
+func (p *Provider) open(ctx context.Context, instance, session string, s microvmbridge.Stream) (*mux.Stream, error) {
 	r, found, err := p.rs.get(instance)
 	if err != nil {
 		return nil, err
@@ -468,8 +514,7 @@ func (p *Provider) DialBrowser(ctx context.Context, instance, session string, po
 		return nil, fmt.Errorf("lambdamicrovm: open %s's %s stream: %w", instance, s, err)
 	}
 
-	// A NET.CONN WITH DEADLINES, which the node's engine calls refuse to run without.
-	return newStreamConn(stream), nil
+	return stream, nil
 }
 
 // Keep holds the gateway to every session the node registered, until ctx ends: the gateway keeps

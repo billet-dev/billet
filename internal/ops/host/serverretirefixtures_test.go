@@ -51,13 +51,32 @@ func TestTheRetireCallerFixturesClassifyIndependentHosts(t *testing.T) {
 		expectRetire(t, out, code, "dry-run-hold-damaged-identity", retireOutcomeReported, "")
 	})
 
+	// AN INTENT AS A REQUEST LEAVES IT, its status published with its journal.
 	t.Run("continue", func(t *testing.T) {
+		f := newRetireFixture(t)
+		f.journalAt(t, retirement.PhaseIntent, "ci-1")
+		mustOK(t, retirement.WriteStatus(retirement.PhaseIntent, retirement.VariantServerOnly, retireNow()))
+
+		out, code := f.run(t, "", "--dry-run", "--retiring-host", "control-a")
+		m := assertRetireRoute(t, out, code, "continue", "readable journal")
+		if m["status_presence"] != "present" {
+			t.Fatalf("the intent's status is not published: %s", out)
+		}
+		expectRetire(t, out, code, "dry-run-continue", retireOutcomeReported, "")
+	})
+
+	// AN INTENT WHOSE STATUS WAS NEVER PUBLISHED (#1598): a request stopped between its
+	// journal and its status. The role's continuation collects the survivor's report for it.
+	t.Run("continue-unpublished", func(t *testing.T) {
 		f := newRetireFixture(t)
 		f.journalAt(t, retirement.PhaseIntent, "ci-1")
 
 		out, code := f.run(t, "", "--dry-run", "--retiring-host", "control-a")
-		assertRetireRoute(t, out, code, "continue", "readable journal")
-		expectRetire(t, out, code, "dry-run-continue", retireOutcomeReported, "")
+		m := assertRetireRoute(t, out, code, "continue", "readable journal")
+		if m["status_presence"] != "absent" {
+			t.Fatalf("the intent's status is published: %s", out)
+		}
+		expectRetire(t, out, code, "dry-run-continue-unpublished", retireOutcomeReported, "")
 	})
 }
 

@@ -46,20 +46,16 @@ func public(a netip.Addr) bool {
 // held to, which a gateway's own resolvers are held to as well.
 func Public(a netip.Addr) bool { return public(a) }
 
-// admitted is whether a session may reach a: a public address outside every prefix in deny (the
-// deployment's own addresses and what it denies).
-func admitted(a netip.Addr, deny []netip.Prefix) bool {
-	if !public(a) {
-		return false
-	}
-
+// denied is whether a is inside a prefix of deny (the deployment's own addresses and what it
+// denies), judged as itself where it is IPv4 mapped into IPv6.
+func denied(a netip.Addr, deny []netip.Prefix) bool {
 	a = a.Unmap()
 
 	for _, p := range deny {
 		if p.Contains(a) {
-			return false
+			return true
 		}
 	}
 
-	return true
+	return false
 }

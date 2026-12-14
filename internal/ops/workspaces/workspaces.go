@@ -58,10 +58,12 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 		return secrets(ctx, env, args[1:])
 	case "unshare":
 		return unshare(ctx, env, args[1:])
+	case "homes":
+		return homes(ctx, env, args[1:])
 	}
 
 	return fmt.Errorf("unknown workspaces command %q; try ls, show, suspend, resume, recover, destroy, "+
-		"force-gone, forget-store, goldens, secrets or unshare", args[0])
+		"force-gone, forget-store, goldens, secrets, unshare or homes", args[0])
 }
 
 func list(ctx context.Context, env cli.Env, args []string) error {
@@ -159,6 +161,11 @@ func show(ctx context.Context, env cli.Env, args []string) error {
 func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.Compute, gens []workspace.Generation) {
 	fmt.Fprintf(out, "Workspace %s (%s)\n", ws.ID, ws.Name)
 	fmt.Fprintf(out, "  owner:       %s in %s\n", ws.Owner, ws.Organisation)
+
+	// BY GITHUB'S IDS TOO, which a home is kept by and `billet workspaces homes` names it by.
+	if ws.OrganisationID > 0 && ws.OwnerID > 0 {
+		fmt.Fprintf(out, "  owner ids:   --org %d --user %d\n", ws.OrganisationID, ws.OwnerID)
+	}
 	fmt.Fprintf(out, "  repository:  %s\n", ws.Repository)
 	fmt.Fprintf(out, "  golden:      %s\n", ws.GoldenID)
 	fmt.Fprintf(out, "  state:       %s\n", ws.ShownState())

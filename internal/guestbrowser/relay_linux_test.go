@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
@@ -483,5 +484,31 @@ func TestAResetEndsTheJoinWhateverTheForwarderSays(t *testing.T) {
 		}
 
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// THE RELAY SAYS A FAILED DIAL OF THE FORWARDER IN A CLOSED WORD, never its text, which names the
+// socket's path: one for each way the agent's forwarder can fail to take it.
+func TestTheRelaySaysAFailedDialInAClosedWord(t *testing.T) {
+	t.Parallel()
+
+	dial := func(err error) error {
+		return &net.OpError{Op: "dial", Net: "unix", Err: &os.SyscallError{Syscall: "connect", Err: err}}
+	}
+
+	for err, want := range map[error]string{
+		dial(syscall.ENOENT):         "absent",
+		dial(syscall.ECONNREFUSED):   "refused",
+		dial(syscall.EAGAIN):         "busy",
+		dial(syscall.EACCES):         "denied",
+		dial(syscall.EPERM):          "denied",
+		dial(os.ErrDeadlineExceeded): "timeout",
+		context.DeadlineExceeded:     "timeout",
+		dial(syscall.EADDRNOTAVAIL):  "other",
+		errors.New("anything else"):  "other",
+	} {
+		if got := dialClass(err); got != want {
+			t.Errorf("dialClass(%v) = %q, want %q", err, got, want)
+		}
 	}
 }

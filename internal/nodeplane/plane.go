@@ -1216,6 +1216,14 @@ func usedStore(provider config.ProviderKind, uses config.SiteStoreKind) string {
 // says nothing about where its caches go, and one that kept them on that Ceph would split
 // the site, with one half on a host the pool may release.
 func siteAcceptsProvider(store config.SiteStoreKind, provider config.ProviderKind, uses config.SiteStoreKind) bool {
+	// A SIMULATED NODE STARTS NO COMPUTE AND ATTACHES NO CACHE, so it splits no site's
+	// authority while it claims no store; it exists for the replay harness, which measures
+	// placement across sites (#1541), and a config refuses it. A dev-docker node attaches no
+	// cache either: it runs a developer's browser sessions alone, and a config refuses it too.
+	if provider == config.ProviderSimulated || provider == config.ProviderDevDocker {
+		return uses == ""
+	}
+
 	switch store {
 	case config.SiteStoreCeph:
 		return provider == config.ProviderFirecracker && (uses == "" || uses == config.SiteStoreCeph)

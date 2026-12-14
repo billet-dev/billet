@@ -195,6 +195,31 @@ func TestAStoreWordWithNoSiteIsRefused(t *testing.T) {
 	}
 }
 
+// A SIMULATED NODE IS ADMITTED AT A SITE WHILE IT CLAIMS NO STORE (#1541): it attaches no
+// cache, so it splits no site's authority, and the replay harness places across sites with
+// it; one claiming a store is refused as any provider that would split it.
+func TestASimulatedNodeIsAdmittedAtASiteOnlyWithoutAStore(t *testing.T) {
+	t.Parallel()
+
+	for _, store := range []config.SiteStoreKind{config.SiteStoreCeph, config.SiteStoreEBSS3} {
+		p := testPlaneWithSites(t, site("metal", store))
+		req := registerAt("metal")
+		req.Provider = config.ProviderSimulated
+
+		if _, err := p.Register(t.Context(), req); err != nil {
+			t.Fatalf("a simulated node at a %s site was refused: %v", store, err)
+		}
+
+		p = testPlaneWithSites(t, site("metal", store))
+		req.SiteStore = store
+
+		if _, err := p.Register(t.Context(), req); !errors.Is(err, ErrRefused) ||
+			!strings.Contains(err.Error(), "would split one site") {
+			t.Fatalf("a simulated node claiming the %s store was answered %v", store, err)
+		}
+	}
+}
+
 // AN EC2 NODE AT AN EBS-S3 SITE NEEDS NO WORD, as it never has, and one saying Ceph is
 // refused.
 func TestAnEC2NodeAtAnEBSSiteIsAsBefore(t *testing.T) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -205,5 +206,112 @@ func TestARunNowCarriesItsCallersGrant(t *testing.T) {
 	if _, err := e.RunNow(ctx, s.ID, schedule.Attribution{Client: "session", OwnHand: true,
 		Credential: schedule.SessionCredential(ended)}, nil); !errors.Is(err, alloc.ErrScheduleRefused) {
 		t.Errorf("a run now by a session that ended answered %v, want it refused", err)
+	}
+}
+
+// A SCHEDULE'S CAP OF SUSPENDED WORKSPACES IS HELD WITHIN ITS OWNER'S WORKSPACE CAP (#1429): a create
+// past it is refused before GitHub is asked anything, an edit raising it past it is refused, and one
+// within it is saved.
+func TestASchedulesSuspendedCapIsHeldWithinTheWorkspaceCap(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	e := &edgeSchedules{a: a, settings: config.ScheduleSettings{Timezone: "UTC", Grace: 15 * time.Minute},
+		workspaces: 3}
+
+	// NO PROOF IS ASKED OF ONE PAST THE CAP: the backend has no requests to ask it with.
+	if _, err := e.Create(ctx, api.WorkspaceOwner{Login: "octocat", ID: 583231}, api.ScheduleCreate{
+		Name: "nightly", Repository: "acme/test", MaxSuspended: 4,
+	}); !errors.As(err, new(*api.Refusal)) || !strings.Contains(err.Error(), "at most your 3 workspaces") {
+		t.Errorf("a create holding 4 suspended under a cap of 3 answered %v, want refused naming the cap", err)
+	}
+
+	s, err := a.CreateSchedule(ctx, alloc.ScheduleRequest{
+		Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, Repository: "acme/test",
+		RepositoryID: 7777, Name: "nightly", Prompt: "Fix the flaky test.", Agent: schedule.AgentClaudeCode,
+		PermissionMode: schedule.PermissionAcceptEdits, TimeLimit: time.Hour, End: schedule.EndDestroy,
+		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
+	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	// ONE NOT NAMED IS THE DEFAULT, OR THE WORKSPACE CAP WHERE THAT IS LESS.
+	for workspaces, want := range map[int]int{0: schedule.DefaultMaxSuspended, 1: 1, 3: schedule.DefaultMaxSuspended} {
+		got, err := (&edgeSchedules{workspaces: workspaces}).suspendedCap(0)
+		if err != nil || got != want {
+			t.Errorf("a cap not named under a workspace cap of %d is %d (%v), want %d", workspaces, got, err, want)
+		}
+	}
+
+	for want, n := range map[bool]int{false: 4, true: 3} {
+		got, err := e.Edit(ctx, s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
+			s.MaxSuspended = n
+
+			return nil
+		})
+
+		switch {
+		case want && (err != nil || got.MaxSuspended != n):
+			t.Errorf("an edit to %d under a cap of 3 answered %d (%v), want saved", n, got.MaxSuspended, err)
+		case !want && !errors.Is(err, alloc.ErrScheduleRefused):
+			t.Errorf("an edit to %d under a cap of 3 answered %v, want refused", n, err)
+		case want:
+			s = got
+		}
+	}
+}
+
+// THE EDGE SAYS A DEPLOYMENT HOLDS NO SEALING KEY ONLY ON THE LEDGER'S WORD (#1459): true with none,
+// false once one is made.
+func TestTheEdgeSaysAMissingSealingKeyOnTheLedgersWord(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	e := &edgeSchedules{a: a}
+
+	if !e.NoSealingKey(ctx) {
+		t.Error("a ledger with no sealing key was not said to hold none")
+	}
+
+	// A READ THAT FAILS IS COULD-NOT-TELL, never a key said missing.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+
+	if e.NoSealingKey(gone) {
+		t.Error("a read that failed said the ledger holds no sealing key")
+	}
+
+	sealable(t, a)
+
+	if e.NoSealingKey(ctx) {
+		t.Error("a ledger holding a sealing key was said to hold none")
 	}
 }

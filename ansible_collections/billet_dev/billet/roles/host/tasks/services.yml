@@ -898,6 +898,16 @@
     - not billet_node_prepare_only | default(false) | bool
   become: true
 
+# EVERY CONTROLLER'S SEALING EVIDENCE PUT TOGETHER (#1599): a key values wait on that no
+# controller holds fails here, once a play, where each host's check only warns of its own.
+- name: Judge whether any controller holds each sealing key values wait on
+  ansible.builtin.import_tasks: sealing-holders.yml
+  when:
+    - not billet_retirement_node_ordinary | bool
+    - not ansible_check_mode
+    - not billet_node_prepare_only | default(false) | bool
+    - groups['control_plane'] | default([]) | length > 0
+
 # A HOST WHOSE BINARY DID NOT CHANGE IS RECORDED TOO (#91): every host the role
 # installed before it recorded provenance reports NAMED NO MANIFEST until its
 # first rollout, and a fleet held on a pinned version never has one. Only when

@@ -367,15 +367,18 @@ func (a *Allocator) placerWithFloors(
 	return free.forTier(a, t), floors, nil
 }
 
-// rankBy scores the hosts against one tier's provider preference.
+// rankBy scores the hosts against one tier's preference: its provider's first, then,
+// within a provider, the site's place in the tier's sites (#1541), so a tier fills the
+// first site it lists before it overflows to the next, and server.placement decides only
+// among hosts both preferences tie.
 //
 // SEPARATE FROM THE MEASUREMENT, because another tier's floor is weighed against
 // the SAME machines under a DIFFERENT order of preference.
 func (p *placer) rankBy(t config.Tier) {
-	accepts := t.AcceptableProviders()
+	accepts, sites := t.AcceptableProviders(), t.SitePreferences()
 
 	for _, n := range p.order {
-		p.rank[n.name] = slices.Index(accepts, n.provider)
+		p.rank[n.name] = slices.Index(accepts, n.provider)*sites + t.SiteRank(n.site)
 	}
 }
 
