@@ -66,6 +66,14 @@ type forwarder struct {
 	// cancel ends what serve started, nil until then.
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// icptL is a listed browser guest's intercept listener (#1641), on the same gateway, whose port
+	// its chain redirects its TCP to; icpt what serves it once serve starts, and icptStop what ends
+	// that. Nil for every other guest.
+	icptL    *net.TCPListener
+	icptPort uint16
+	icpt     func(net.Listener) (stop func())
+	icptStop func()
 }
 
 // listenPair binds one kernel-chosen port on addr for both protocols. The TCP
@@ -101,19 +109,48 @@ func listenPair(addr netip.Addr) (*net.UDPConn, *net.TCPListener, uint16, error)
 }
 
 // newForwarder returns a forwarder bound on gateway and not yet serving, so its port
-// can be put in the guest's rules before anything can reach it, asking upstream.
+// can be put in the guest's rules before anything can reach it, asking upstream. A listed
+// browser guest's binds its intercept listener too, served by icpt, without which it is refused.
 func newForwarder(policy *Policy, rec *recorder, gateway netip.Prefix, upstream netip.AddrPort, log *slog.Logger,
-	admit func(context.Context, []netip.Addr) error,
+	admit func(context.Context, []netip.Addr) error, icpt func(net.Listener) (stop func()),
 ) (*forwarder, error) {
+	if policy.IsHosts() && icpt == nil {
+		return nil, errNoInterceptor
+	}
+
 	udp, tcp, port, err := listenPair(gateway.Addr())
 	if err != nil {
 		return nil, err
 	}
 
-	return &forwarder{
+	f := &forwarder{
 		policy: policy, rec: rec, upstream: upstream, log: log, admit: admit,
 		udp: udp, tcp: tcp, port: port, inFlight: make(chan struct{}, maxInFlight), clients: gateway.Masked(),
-	}, nil
+	}
+
+	if policy.IsHosts() {
+		l, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(gateway.Addr(), 0)))
+		if err != nil {
+			_ = udp.Close()
+			_ = tcp.Close()
+
+			return nil, fmt.Errorf("egress: bind a gateway for a browser session's TCP on %s: %w", gateway.Addr(), err)
+		}
+
+		local, ok := l.Addr().(*net.TCPAddr)
+		if !ok {
+			_ = l.Close()
+			_ = udp.Close()
+			_ = tcp.Close()
+
+			return nil, fmt.Errorf("egress: a gateway on %s is bound to %s, which is not a TCP address", gateway.Addr(),
+				l.Addr())
+		}
+
+		f.icptL, f.icptPort, f.icpt = l, local.AddrPort().Port(), icpt
+	}
+
+	return f, nil
 }
 
 // serve starts answering, until stop. WITHOUT THE CALLER'S CANCELLATION: a guest's
@@ -133,6 +170,10 @@ func (f *forwarder) serve(ctx context.Context) {
 		defer f.wg.Done()
 		f.serveTCP(ctx)
 	}()
+
+	if f.icptL != nil {
+		f.icptStop = f.icpt(interceptListener{TCPListener: f.icptL, clients: f.clients})
+	}
 }
 
 // stop closes the sockets and waits for every query in flight. A forwarder that
@@ -144,6 +185,14 @@ func (f *forwarder) stop() {
 
 	_ = f.udp.Close()
 	_ = f.tcp.Close()
+
+	switch {
+	case f.icptStop != nil:
+		f.icptStop()
+	case f.icptL != nil:
+		_ = f.icptL.Close()
+	}
+
 	f.wg.Wait()
 }
 

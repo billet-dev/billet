@@ -175,6 +175,9 @@ type attached struct {
 	// admitted is what is in the guest's set already, so the common case of an
 	// answer holding nothing new runs no process.
 	admitted map[netip.Addr]struct{}
+	// refused is what its rules refuse whatever its list, which its intercepted TCP is refused too
+	// (#1641), set from its binding before its forwarder serves.
+	refused []netip.Prefix
 }
 
 // closeTarget is one interface a lost guest's drop is written on, and the table it is in.
@@ -198,7 +201,9 @@ type Host struct {
 	// every workspace beside the host's networks; nil for a node that learns none.
 	own    *OwnAddresses
 	forget func(mark uint32) error
-	files  durablefile.Installer
+	// intercept serves a listed browser guest's intercepted TCP (WithInterceptor, #1641).
+	intercept Interceptor
+	files     durablefile.Installer
 	// upstreamPort is where the host's resolver answers, upstreamDNSPort but in a test.
 	upstreamPort uint16
 	// owner is this network namespace's egress exclusion, taken before anything is read
@@ -1623,10 +1628,24 @@ func (h *Host) reopenStorage(ctx context.Context, a *attached, local hostNets) {
 // prefixes are every public destination but the host's own networks. Ranges that cannot be made
 // are the binding's err, which install refuses, since rules written without them would refuse
 // less than they must.
+// interceptorOf is what serves guest's intercepted TCP, held to p's list, the upstream its names
+// were answered by and what its rules refuse (read once it serves); nil for a guest with no list of
+// allowed hosts, or a host that serves none.
+func (h *Host) interceptorOf(guest *attached, p *Policy, upstream netip.AddrPort) func(net.Listener) func() {
+	if !p.IsHosts() || h.intercept == nil {
+		return nil
+	}
+
+	return func(l net.Listener) func() {
+		return h.intercept.Serve(guest.Key, p.Hosts(), upstream, slices.Clone(guest.refused), l)
+	}
+}
+
 func (a *attached) binding(local hostNets) binding {
 	b := binding{
 		key: a.Key, iface: a.Interface, kind: a.Kind, gateway: a.gateway, mark: a.mark, port: a.fwd.port,
-		listed: a.listed, prefixes: a.policy.prefixes, storage: a.policy.Storage(), storageClosed: a.storageOff,
+		intercept: a.fwd.icptPort,
+		listed:    a.listed, prefixes: a.policy.prefixes, storage: a.policy.Storage(), storageClosed: a.storageOff,
 		local: local.addrs, public: a.policy.IsPublic(), tcpOnly: a.policy.IsHosts(),
 	}
 
@@ -2988,7 +3007,8 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	}
 
 	guest.fwd, err = newForwarder(p, guest.rec, gateway, h.upstreamOf(a, gateway), h.log.With("guest", a.Key),
-		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) })
+		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) },
+		h.interceptorOf(guest, p, h.upstreamOf(a, gateway)))
 	if err != nil {
 		return err
 	}
@@ -3011,6 +3031,7 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 
 	b := guest.binding(local)
 	b.fresh = !restoring
+	guest.refused = b.refused()
 
 	if err := h.install(ctx, guest, b); err != nil {
 		err = fmt.Errorf("egress: install the rules of %s: %w", a.Key, err)
@@ -4485,7 +4506,8 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 	guest.storageOff = !h.storageHolds(ctx, a.Key, attachment.Kind, p.Storage(), gateway.Masked())
 
 	guest.fwd, err = newForwarder(p, guest.rec, gateway, h.upstreamOf(attachment, gateway), h.log.With("guest", a.Key),
-		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) })
+		func(ctx context.Context, addrs []netip.Addr) error { return h.admit(ctx, guest, addrs) },
+		h.interceptorOf(guest, p, h.upstreamOf(attachment, gateway)))
 	if err != nil {
 		return fail("bind a resolver for", err)
 	}
@@ -4503,7 +4525,10 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 	// translation names a resolver port the kernel may have given another guest since.
 	h.forgetFlows(guest)
 
-	if err := h.install(ctx, guest, guest.binding(local)); err != nil {
+	restored := guest.binding(local)
+	guest.refused = restored.refused()
+
+	if err := h.install(ctx, guest, restored); err != nil {
 		guest.fwd.stop()
 
 		return fail("install the rules of", err)

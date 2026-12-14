@@ -58,6 +58,11 @@ const (
 	markBase = uint32(0xb1e70000)
 	maxSlot  = 0xffff
 
+	// GuestMarkBase and GuestMarkMask name every guest's mark, which the host's input admits a
+	// redirected connection by (workspacenet.HostRules).
+	GuestMarkBase = markBase
+	GuestMarkMask = ^uint32(maxSlot)
+
 	// maxAllowed is the set of addresses a listed guest's names answered. A job
 	// that fills it has its next new address's query fail.
 	maxAllowed = 4096
@@ -301,6 +306,9 @@ type binding struct {
 	// allowed hosts (#1031), whose browser has QUIC off, so UDP to a listed host's address (QUIC,
 	// or a datagram aimed past the list's name) is refused at the host as well as in Chrome.
 	tcpOnly bool
+	// intercept is the port a tcpOnly guest's TCP is redirected to (#1641), its gateway's listener
+	// that names each connection by the host it carries; zero, none.
+	intercept uint16
 	// refuse is what a workspace (Routed) is refused whatever its list or level (#1320): the
 	// internal ranges, the host's own networks and the operator's deny list
 	// (workspacenet.RefusedRanges).
@@ -322,6 +330,11 @@ type binding struct {
 	// fresh says the rules are a new guest's, not a running one's put back: its list starts
 	// from nothing, whatever sets an earlier guest of its key left behind.
 	fresh bool
+}
+
+// refused is what these rules refuse whatever the list: the node's own addresses and the refusal.
+func (b binding) refused() []netip.Prefix {
+	return append(slices.Clone(b.own), b.refuse...)
 }
 
 // refusing says the rules refuse what a workspace's do whatever the list: a workspace's always, and a
@@ -543,9 +556,14 @@ func attachScript(b binding) string {
 			rule("job", "ip daddr { %s } goto deny_%s", strings.Join(nets, ", "), b.key)
 		}
 
-		if b.tcpOnly {
+		switch {
+		case b.tcpOnly && b.intercept != 0:
+			// MARKED FOR ITS REDIRECT, as its DNS is: the host's gateway, not the address the guest
+			// chose, decides where it goes, by the name it carries (#1641).
+			rule("job", "ip daddr @allow_%s meta l4proto tcp meta mark set %#x accept", b.key, b.mark)
+		case b.tcpOnly:
 			rule("job", "ip daddr @allow_%s meta l4proto tcp accept", b.key)
-		} else {
+		default:
 			rule("job", "ip daddr @allow_%s accept", b.key)
 		}
 		rule("job", "ip daddr @cidr_%s accept", b.key)
@@ -572,6 +590,10 @@ func attachScript(b binding) string {
 
 	chainIn(natTable, "dns")
 	s.WriteString(redirectRules(b.key, b.mark, b.port))
+
+	if b.tcpOnly && b.intercept != 0 {
+		line("add rule %s dns_%s tcp dport != 53 ct mark set %#x redirect to :%d", natTable, b.key, b.mark, b.intercept)
+	}
 	line("add element %s jobs { %#x : jump dns_%s }", natTable, b.mark, b.key)
 
 	chainIn(natTable, "own")
