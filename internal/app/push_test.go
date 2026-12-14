@@ -208,11 +208,12 @@ func (r *pushRig) send(req *http.Request) (int, error) {
 	return r.status, nil
 }
 
-func (r *pushRig) says(state, at string) {
+func (r *pushRig) says(agentState, at string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.agent = api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: state, At: at}
+	r.agent = api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: agentState,
+		At: at}
 }
 
 func (r *pushRig) read(_ context.Context, ws workspace.Workspace) api.AgentState {
@@ -269,11 +270,26 @@ func (r *pushRig) open(t *testing.T, req *http.Request) map[string]string {
 		t.Fatal(err)
 	}
 	info := append(append([]byte("WebPush: info\x00"), r.device.PublicKey().Bytes()...), body[21:86]...)
-	ikm, _ := hkdf.Key(sha256.New, shared, r.auth, string(info), 32)
-	cek, _ := hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: aes128gcm\x00", 16)
-	nonce, _ := hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: nonce\x00", 12)
-	block, _ := aes.NewCipher(cek)
-	aead, _ := cipher.NewGCM(block)
+	ikm, err := hkdf.Key(sha256.New, shared, r.auth, string(info), 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cek, err := hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: aes128gcm\x00", 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: nonce\x00", 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(cek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
 	plain, err := aead.Open(nil, nonce, body[86:], nil)
 	if err != nil || len(plain) == 0 || plain[len(plain)-1] != 2 {
 		t.Fatalf("the device could not read the message: %v", err)

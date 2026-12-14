@@ -194,5 +194,4 @@ func TestARefusedSubscriptionIsSaidAsWhatItIs(t *testing.T) {
 			t.Errorf("%s: the backend was asked", name)
 		}
 	}
-
 }
