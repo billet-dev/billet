@@ -35,7 +35,10 @@ function whoOf(s: Share, repository: string): string {
     return `Everyone who may write ${repository}`;
   }
 
-  return `${s.login ?? "a person"} (GitHub id ${s.github_id ?? "unknown"})`;
+  // AN ID IT CANNOT HOLD EXACTLY IS NEVER SHOWN, rounded to another account's.
+  const id = idOf(s);
+
+  return `${s.login ?? "a person"} (GitHub id ${id ?? "not shown here"})`;
 }
 
 export function SharingView({
@@ -78,7 +81,10 @@ export function SharingView({
                   onPress={() => onUnshare(writersShare ? { writers: true } : { githubID: id! })}
                 />
               ) : (
-                <Body muted>Its GitHub id cannot be read here; stop sharing it with `billet ws unshare --github-id`.</Body>
+                <Body muted>
+                  Its GitHub id cannot be shown exactly here: read it with `billet ws show`, and stop sharing it with
+                  `billet ws unshare --github-id`.
+                </Body>
               )}
             </Row>
           );

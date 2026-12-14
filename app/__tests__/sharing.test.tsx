@@ -4,7 +4,7 @@ import { answer, newApi } from "../src/api/client";
 import { SharingView } from "../src/screens/sharing";
 import { WorkspaceView, type WorkspaceActions } from "../src/screens/workspace";
 import { WorkspaceScreen } from "../src/screens/workspacescreen";
-import { shareNotice } from "../src/workspaces/sharenotice";
+import notice from "../src/workspaces/sharenotice.json";
 import { aWorkspace } from "./fixtures";
 
 const button = (name: string) => screen.getByRole("button", { name });
@@ -33,7 +33,7 @@ describe("a workspace's sharing", () => {
   });
 
   it("offers no revocation of a person's share whose GitHub id it cannot ask exactly", async () => {
-    for (const id of [undefined, 0, 2 ** 53 + 1]) {
+    for (const id of [undefined, 0, 9007199254740993]) {
       await render(
         <SharingView
           shares={[{ ...octo, github_id: id }]}
@@ -45,6 +45,9 @@ describe("a workspace's sharing", () => {
       );
       expect(screen.queryByRole("button", { name: "Stop sharing" })).toBeNull();
       expect(screen.getByText(/billet ws unshare --github-id/)).toBeTruthy();
+      // NO ROUNDED ID IS SHOWN, which would name another account.
+      expect(screen.queryByText(/9007199254740992/)).toBeNull();
+      expect(screen.getByText("octo (GitHub id not shown here), as viewer")).toBeTruthy();
     }
   });
 
@@ -52,7 +55,7 @@ describe("a workspace's sharing", () => {
     const onShare = jest.fn();
     await render(<SharingView shares={[]} repository="acme/web" busy={false} onShare={onShare} onUnshare={jest.fn()} />);
     expect(screen.getByText("Shared with nobody.")).toBeTruthy();
-    expect(screen.queryByText(shareNotice)).toBeNull();
+    expect(screen.queryByText(notice)).toBeNull();
 
     await fireEvent.changeText(screen.getByLabelText("GitHub login"), " octo ");
     await fireEvent.press(button("Share"));
@@ -64,7 +67,7 @@ describe("a workspace's sharing", () => {
     await render(<SharingView shares={[]} repository="acme/web" busy={false} onShare={onShare} onUnshare={jest.fn()} />);
     await fireEvent.changeText(screen.getByLabelText("GitHub login"), "octo");
     await fireEvent.press(button("collaborator"));
-    expect(screen.getByText(shareNotice)).toBeTruthy();
+    expect(screen.getByText(notice)).toBeTruthy();
 
     await fireEvent.press(button("Share"));
     expect(onShare).not.toHaveBeenCalled();
@@ -101,6 +104,23 @@ describe("a workspace's sharing", () => {
     await fireEvent.press(button("I understand"));
     await fireEvent.press(button("Share"));
     expect(onShare).toHaveBeenCalledWith({ writers: true, role: "collaborator", acknowledge: true });
+  });
+
+  it("asks the acknowledgement again after the role changes and changes back", async () => {
+    const onShare = jest.fn();
+    await render(<SharingView shares={[]} repository="acme/web" busy={false} onShare={onShare} onUnshare={jest.fn()} />);
+    await fireEvent.changeText(screen.getByLabelText("GitHub login"), "octo");
+    await fireEvent.press(button("collaborator"));
+    await fireEvent.press(button("I understand"));
+    await fireEvent.press(button("viewer"));
+    await fireEvent.press(button("collaborator"));
+    await fireEvent.press(button("Share"));
+    expect(onShare).not.toHaveBeenCalled();
+
+    await fireEvent.press(button("I understand"));
+    await fireEvent.press(button("Share"));
+    expect(onShare).toHaveBeenCalledTimes(1);
+    expect(onShare).toHaveBeenCalledWith({ login: "octo", role: "collaborator", acknowledge: true });
   });
 
   it("shares with everyone who may write its repository, naming nobody", async () => {
@@ -147,7 +167,7 @@ describe("a workspace's page offers sharing", () => {
 describe("a workspace's screen shares through the API", () => {
   function aControlPlane() {
     const asked: { method: string; path: string; body: string }[] = [];
-    let ws = aWorkspace({ shares: [octo] });
+    let ws = aWorkspace({ shares: [octo, everyone] });
     let putAnswer: { status: number; body: unknown } | undefined;
     const fetchImpl = (async (req: Request) => {
       const url = new URL(req.url);
@@ -163,7 +183,12 @@ describe("a workspace's screen shares through the API", () => {
         return json(200, { workspace: ws.id, revoked: false, share: octo });
       }
       if (req.method === "DELETE") {
-        ws = { ...ws, shares: (ws.shares ?? []).filter((s) => s.github_id !== 42) };
+        ws = {
+          ...ws,
+          shares: (ws.shares ?? []).filter((s) =>
+            url.searchParams.get("writers") === "true" ? s.grantee !== "writers" : s.github_id !== 42,
+          ),
+        };
 
         return json(200, { workspace: ws.id, revoked: true, share: octo });
       }
@@ -198,9 +223,17 @@ describe("a workspace's screen shares through the API", () => {
 
     await fireEvent.press(screen.getAllByRole("button", { name: "Stop sharing" })[0]!);
     await fireEvent.press(button("Press again to stop sharing with octo (GitHub id 42)"));
-    expect(cp.asked.find((a) => a.method === "DELETE")?.path).toBe(`/api/v1/workspaces/${aWorkspace().id}/shares?github_id=42`);
     await screen.findByText("hubot (GitHub id 77), as collaborator");
     expect(screen.queryByText("octo (GitHub id 42), as viewer")).toBeNull();
+
+    await fireEvent.press(screen.getAllByRole("button", { name: "Stop sharing" })[0]!);
+    await fireEvent.press(button("Press again to stop sharing with Everyone who may write acme/web"));
+    await screen.findByText("hubot (GitHub id 77), as collaborator");
+    expect(screen.queryByText(/Everyone who may write acme\/web, as/)).toBeNull();
+    expect(cp.asked.filter((a) => a.method === "DELETE").map((a) => a.path)).toEqual([
+      `/api/v1/workspaces/${aWorkspace().id}/shares?github_id=42`,
+      `/api/v1/workspaces/${aWorkspace().id}/shares?writers=true`,
+    ]);
   });
 
   it("says a refused share in the API's words, and asks the acknowledgement again for another try", async () => {

@@ -4,4 +4,4 @@
 // sentence the other keeps.
 import said from "./sharenotice.json";
 
-export const shareNotice: string = said.notice;
+export const shareNotice: string = said;
