@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -40,6 +42,46 @@ func Validate(document []byte, method, pattern string, status int, answer []byte
 	}
 
 	return (&validator{doc: d}).check(schema, v, "$")
+}
+
+// ValidateHeaders checks an answer's headers against the document's response for method, pattern and
+// status: a Retry-After the answer carries must be one the document describes there, and a whole number of
+// seconds, at least one. A header the document describes need not be sent, since a refusal sends it only
+// where it can tell when to ask again.
+func ValidateHeaders(document []byte, method, pattern string, status int, header http.Header) error {
+	// EVERY CASING OF THE NAME, since a handler can write the map under a key Set would not.
+	var values []string
+	for name, v := range header {
+		if strings.EqualFold(name, RetryAfterHeader) {
+			values = append(values, v...)
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+
+	var d map[string]any
+	if err := json.Unmarshal(document, &d); err != nil {
+		return fmt.Errorf("openapi: the document is not JSON: %w", err)
+	}
+
+	described := dig(d, "paths", pattern, strings.ToLower(method), "responses", fmt.Sprint(status), "headers",
+		RetryAfterHeader)
+	if described == nil {
+		return fmt.Errorf("openapi: %s %s answered %d with a %s the document does not describe", method, pattern,
+			status, RetryAfterHeader)
+	}
+
+	if len(values) != 1 {
+		return fmt.Errorf("openapi: %s %s answered %d with %d %s headers, want one", method, pattern, status,
+			len(values), RetryAfterHeader)
+	}
+	if n, err := strconv.ParseInt(values[0], 10, 64); err != nil || n < 1 || strconv.FormatInt(n, 10) != values[0] {
+		return fmt.Errorf("openapi: %s %s answered %d with %s %q, not a whole number of seconds from 1",
+			method, pattern, status, RetryAfterHeader, values[0])
+	}
+
+	return nil
 }
 
 func responseSchema(d map[string]any, method, pattern string, status int) (map[string]any, error) {

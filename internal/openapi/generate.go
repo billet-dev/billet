@@ -50,12 +50,26 @@ type Route struct {
 	// Refusals are the error statuses the route answers with besides the edge's
 	// own, which every route can (edgeRefusals).
 	Refusals []int
+	// RetryAfter are the refusals whose answer may carry a Retry-After header, in whole
+	// seconds (#1244); each must be one of the route's refusals.
+	RetryAfter []int
 	// ApplicationKey says the route is an application's, reached only with its key,
 	// and the operation offers only the applicationKey scheme (#1124).
 	ApplicationKey bool
 	// SessionOnly says the route answers a person's session alone, and the operation offers
 	// only the session scheme.
 	SessionOnly bool
+}
+
+// RetryAfterHeader is the one response header the document describes (#1244): how many whole seconds a
+// client waits before it asks again, which a refusal of a rate or of work in flight sends.
+const RetryAfterHeader = "Retry-After"
+
+// retryAfterHeader is the header's description in the document.
+var retryAfterHeader = map[string]any{
+	"description": "How many whole seconds to wait before asking again, rounded up; sent only where the " +
+		"refusal can tell.",
+	"schema": map[string]any{"type": "integer", "minimum": 1},
 }
 
 // edgeRefusals are what the edge answers any route with before the route sees
@@ -121,6 +135,14 @@ func Generate(d Document) ([]byte, error) {
 		for _, status := range refusalsOf(r.Refusals) {
 			responses[fmt.Sprint(status)] = map[string]any{"description": refusalWords[status],
 				"content": map[string]any{"application/json": map[string]any{"schema": errRef}}}
+		}
+		for _, status := range r.RetryAfter {
+			refusal, ok := responses[fmt.Sprint(status)].(map[string]any)
+			if !ok || !slices.Contains(r.Refusals, status) {
+				return nil, fmt.Errorf("openapi: %s %s names a Retry-After on %d, which is not one of its refusals",
+					r.Method, r.Pattern, status)
+			}
+			refusal["headers"] = map[string]any{RetryAfterHeader: retryAfterHeader}
 		}
 
 		// EVERY {name} THE PATTERN HOLDS IS A PATH PARAMETER, in its order, PathParameter's among them,
