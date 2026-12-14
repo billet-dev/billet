@@ -65,8 +65,8 @@ func validContact(subject string) bool {
 		local, domain, found := strings.Cut(addr, "@")
 		labels := strings.Split(domain, ".")
 
-		return found && local != "" && len(labels) >= 2 && !slices.Contains(labels, "") &&
-			!strings.ContainsAny(domain, "@/?#")
+		return found && local != "" && !strings.ContainsAny(local, "@/?#:") && len(labels) >= 2 &&
+			!slices.ContainsFunc(labels, func(l string) bool { return !dnsLabel(strings.ToLower(l)) })
 	}
 	// SPELLED AS IT IS SENT: url.Parse lowers a scheme the signer then reads as written.
 	if !strings.HasPrefix(subject, "https://") {

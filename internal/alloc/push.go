@@ -432,6 +432,9 @@ type PushObservation struct {
 	Observed    string
 	Pending     string
 	PushedAt    time.Time
+	// Pushing says a push is sent of this observation: its time is the writer's, in the write that keeps
+	// it, so the minute counts from when the push could go, not from a read the write waited behind.
+	Pushing bool
 }
 
 // PushObserved is what the notifier last observed of ws's agent, and whether it has observed it at all.
@@ -476,6 +479,10 @@ func (a *Allocator) RecordPushObservation(ctx context.Context, o PushObservation
 	var n int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if o.Pushing {
+			pushed = ts(a.now())
+		}
+
 		var err error
 		if n, err = state.WriteQueries(tx).RecordPushNotified(ctx, ledgerdb.RecordPushNotifiedParams{
 			WorkspaceID: o.WorkspaceID, ComputeID: o.ComputeID, Run: o.Run, Observed: o.Observed, Pending: o.Pending,
@@ -488,4 +495,15 @@ func (a *Allocator) RecordPushObservation(ctx context.Context, o PushObservation
 	})
 
 	return n == 1, err
+}
+
+// dropEndedSessionsPush removes the web push devices of every session that has ended, in the write that ended
+// them (#519, ADR-063): nothing is sent to, listed for or counted against a person for a device of a session
+// over, whatever a pass is doing.
+func dropEndedSessionsPush(ctx context.Context, q state.WriteOps) error {
+	if _, err := q.DeletePushSubscriptionsOfEndedSessions(ctx); err != nil {
+		return fmt.Errorf("alloc: drop ended sessions' web push devices: %w", err)
+	}
+
+	return nil
 }

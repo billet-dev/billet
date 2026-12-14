@@ -44,6 +44,8 @@ const (
 	// pushGap is the least time between two pushes about one workspace: one owed sooner waits, and the
 	// latest state wins.
 	pushGap = time.Minute
+	// pushSendBudget is the longest one send may take, which a message's TTL leaves out of its session's time.
+	pushSendBudget = 10 * time.Second
 	// pushTTL is the longest a push service holds a message for a device that is away, and a message is
 	// never held past its session's expiry: a device signed out hears at most what was sent before, for
 	// this long.
@@ -538,9 +540,14 @@ func (p *pushService) observe(ctx context.Context, ws alloc.PushWorkspace,
 
 			return
 		}
-		// THE MINUTE COUNTS FROM THE PUSH, not from the read: a preparation that waited on a key service
-		// does not shorten the next one's wait.
-		next.PushedAt = p.now()
+		// A PUSH NOBODY WOULD HEAR IS NOT SENT, and spends no minute: what was owed is dropped, as the
+		// latest state's, and the last push's time stays.
+		if len(recipients) == 0 {
+			next.PushedAt, event = prev.PushedAt, ""
+		} else {
+			// THE MINUTE COUNTS FROM THE WRITE THAT KEEPS THE PUSH, the writer's time.
+			next.Pushing = true
+		}
 	}
 
 	kept, err := p.a.RecordPushObservation(ctx, next)
@@ -553,7 +560,7 @@ func (p *pushService) observe(ctx context.Context, ws alloc.PushWorkspace,
 		return
 	}
 
-	payload, err := json.Marshal(pushPayload{Workspace: ws.ID, Name: ws.Name, Event: event})
+	payload, err := json.Marshal(pushPayload{Workspace: ws.ID, Name: ws.Name, Event: event, Owner: ws.OwnerID})
 	if err != nil {
 		return
 	}
@@ -567,6 +574,9 @@ type pushPayload struct {
 	Workspace string `json:"workspace"`
 	Name      string `json:"name"`
 	Event     string `json:"event"`
+	// Owner is GitHub's id for the person it is for: the app's service worker shows it only while the
+	// browser's own session is that person's, so a browser that switched accounts shows nobody else's.
+	Owner int64 `json:"owner"`
 }
 
 // prepare is the VAPID key and every live subscription of ws's owner, opened, each with the time a push
@@ -664,12 +674,15 @@ func (p *pushService) sendOne(ctx context.Context, key webpush.Key, r pushRecipi
 		return
 	}
 
-	// NEVER HELD PAST ITS SESSION'S EXPIRY, counted once the ledger answered, as it is sent, and never long.
+	// NEVER HELD PAST ITS SESSION'S EXPIRY, and never long: counted once the ledger answered, less the time
+	// the send itself may take, which its own deadline bounds.
 	now := p.now()
-	ttl := min(pushTTL, r.expires.Sub(now))
+	ttl := min(pushTTL, r.expires.Sub(now)-pushSendBudget)
 	if ttl < time.Second {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, pushSendBudget)
+	defer cancel()
 
 	req, err := webpush.Request(ctx, webpush.Message{Subscription: r.sub, Payload: payload, TTL: ttl,
 		Urgency: webpush.UrgencyHigh}, key, p.subject, now, p.services)

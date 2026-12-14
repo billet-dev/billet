@@ -134,6 +134,11 @@ DELETE FROM push_subscriptions
 DELETE FROM push_subscriptions
  WHERE session_id = @session_id;
 
+-- name: DeletePushSubscriptionsOfEndedSessions :execrows
+-- The subscriptions of sessions that have ended, in the write that ended them.
+DELETE FROM push_subscriptions
+ WHERE session_id IN (SELECT s.session_id FROM edge_sessions s WHERE s.ended_at <> '');
+
 -- name: DeleteStalePushSubscriptions :execrows
 -- The subscriptions that no longer stand at @now.
 DELETE FROM push_subscriptions

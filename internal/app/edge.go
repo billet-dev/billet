@@ -290,8 +290,6 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	serving := make(chan struct{})
 
 	background("edge", func(loop context.Context) {
-		defer close(serving)
-
 		stopped := make(chan struct{})
 		go func() {
 			defer close(stopped)
@@ -331,6 +329,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		if err := httpServer.Serve(limited); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("the edge stopped serving", "error", err)
 		}
+		// AT ONCE, before the drain waits for the controller's stop: nothing is pushed by an edge a person
+		// cannot reach to sign out.
+		close(serving)
 		<-stopped
 
 		// THE KEYS' USES LAST, once the edge serves nothing more: the requests its stop

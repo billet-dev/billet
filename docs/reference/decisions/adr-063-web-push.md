@@ -24,7 +24,7 @@ On iOS it reaches only a web app added to the home screen (iOS 16.4 and later), 
 **What is sent: two closed events about a workspace, to its owner.**
 
 - The events are `finished` and `waiting`, the agent's hooks' own words (`guestagentstate`), each about one of the person's own workspaces.
-- The payload is the workspace's id, its name and the event word, and nothing the guest wrote. It is encrypted end to end, so the push service sees ciphertext and the endpoint's host.
+- The payload is the workspace's id, its name, the event word and GitHub's id for its owner, and nothing the guest wrote. It is encrypted end to end, so the push service sees ciphertext and the endpoint's host.
 - The notification's text is billet's, and clicking it opens the workspace's page.
 - Collaborators are not notified in this first step.
 
@@ -39,7 +39,7 @@ The rule (`decidePush`) was sharpened at approval:
 - **The first read of a workspace on a compute, or by a controller process's own run of the notifier, is a baseline that pushes nothing, and keeps the last push's time.** So turning push on, subscribing a person's first device, starting a controller or resuming a workspace never pushes for an agent already finished.
 - **The state observed is the agent's state and the time its hook recorded it.** So waiting, then working, then waiting is two waits, and so is a second wait recorded at another time.
 - **A change into `finished` or `waiting` is owed.** Any other change clears what was owed, so the latest state wins.
-- **At most one push a minute a workspace** (added at approval, so a flapping agent cannot buzz a phone repeatedly). One owed sooner waits for the minute, and is sent then only if it is still the latest state. The minute counts from when the push was ready to send, not from the read before it.
+- **At most one push a minute a workspace** (added at approval, so a flapping agent cannot buzz a phone repeatedly). One owed sooner waits for the minute, and is sent then only if it is still the latest state. The minute counts from the write that keeps the push, at the writer's time, not from the read before it. A push nobody would hear (no device of the owner's that counts) is not sent and spends no minute.
 
 A guest that lies can at worst notify its own owner falsely about its own workspace. That is the same trust the page's label already states, and nothing else reads it.
 
@@ -54,8 +54,9 @@ A guest that lies can at worst notify its own owner falsely about its own worksp
 
 - A device's endpoint and keys (`p256dh`, `auth`) are sealed together under the person's own data key in a new sealing domain, `push`, owned by GitHub's id for them ([ADR-043](adr-043-workspace-secrets.md)'s sealing, #1024). The seal is bound to the person and the row.
 - One device is one row: its endpoint's hash is unique per person, so a device subscribing again replaces its keys rather than taking another place. A person holds at most 10.
-- **One device is one person's at a time.** A sign-in signs out the session whose cookie it replaces, and with it that session's devices, so a browser that switched accounts no longer hears the first person's names. A registration the replaced session had under way is refused in its write. A device subscribed from another person's session also drops the first person's row.
-- **Sign-out (settled at approval).** A subscription records the session that made it, and is made only while that session stands for its owner, read in the write that keeps it. A session's end (a sign-out, a revocation, a sign-in that replaced it) drops its devices in the same write. A subscription is sent to only while its session stands: not ended, not past its expiry, and still its owner's GitHub person. That is a GitHub sign-in's own id, or an issuer's link the edge still reads: a link with its login, of an issuer configured with `link_github`.
+- **One device is one person's at a time.** A device subscribed from another person's session drops the first person's row.
+- **What a browser shows is its own session's person's.** A sign-in does not end the session whose cookie it replaces, so a browser that switched accounts without signing out may still be sent the first person's pushes until that session ends or expires. The app's service worker shows a push only once it has asked the edge who is signed in on that browser and found the push's owner. Otherwise it drops the push and removes the subscription. Ending a replaced session at sign-in was tried and set aside: it made a sign-in's GET a session's end, and a cookie cleared before the sign-in left nothing to end.
+- **Sign-out (settled at approval).** A subscription records the session that made it, and is made only while that session stands for its owner, read in the write that keeps it. Every write that ends sessions drops their devices in the same write: a sign-out, a revocation, a person's or the deployment's sessions ended, an issuer's link removed or superseded. A subscription is sent to only while its session stands: not ended, not past its expiry, and still its owner's GitHub person. That is a GitHub sign-in's own id, or an issuer's link the edge still reads: a link with its login, of an issuer configured with `link_github`.
 - **The ledger's word, not the edge's memory.** A session the edge cannot restore after a restart, or one an operator's change to an issuer's assertion keeps from being used, stands for push until it ends or expires: it is the same person's own device.
 - Whether a device still stands is asked again just before each send, so one signed out during a pass is not sent to.
 - Each pass removes the rest, and so does the edge's hourly retention whether or not push is still on. A sign-out, a revocation or an expiry ends that device's pushes, and its names stop reaching that device, with no other device's touched.
@@ -82,13 +83,13 @@ Instead, the scalar is sealed under the deployment's own data key in the `push` 
 
 **The control plane sends only to push services the operator allows.**
 
-A subscription's endpoint is a URL the browser chose, so without a list the controller would send to any host a person names. An endpoint is refused at subscription unless it is https on `server.edge.push.services`, and checked again at every send. Its host must be ASCII DNS labels, never an address. It is spelled once, in lower case with no port, and that spelling is checked, signed for, sent to and kept.
+A subscription's endpoint is a URL the browser chose, so without a list the controller would send to any host a person names. An endpoint is refused at subscription unless it is https on `server.edge.push.services`, and checked again at every send. Its host must be ASCII DNS labels, never an address. It is spelled once, in lower case with no port and an empty path as the root, and that spelling is checked, signed for, sent to and kept.
 
 - **The list's entries.** Each is an exact host, or `*.` and a domain for a service whose hosts vary by region below one domain.
 - **The default.** The major browsers' services: Google's FCM, Mozilla's autopush, Apple's web push, and Windows' notification service under `*.notify.windows.com`. The hosts are taken from each service's documentation, not measured from a browser, so the list is the operator's to change.
 - **The client.** Sending uses the client billet sends to every address someone else chose with (`alerts.NewClient`): bounded, refusing redirects, keeping no connection, and quoting nothing of the answer.
 - **The protocol.** Encryption is RFC 8291's, held byte for byte to the RFC's own example (`internal/webpush`). VAPID is RFC 8292's: an ES256 token, signed as raw r and s, for the endpoint's origin, valid twelve hours. Its subject is `server.edge.push.subject`, a `mailto:` or an `https://` URL spelled as it is sent, or the edge's public URL where that is https.
-- **What a push service holds.** A message is held for at most ten minutes and never past its session's expiry, counted as each device is sent to, so a device signed out hears at most what was sent before. It carries no `Topic`, which would show the workspace's id to the push service in the clear.
+- **What a push service holds.** A message is held for at most ten minutes and never past its session's expiry, counted as each device is sent to and less the ten seconds its send may take, which its own deadline bounds. So a device signed out hears at most what was sent before. It carries no `Topic`, which would show the workspace's id to the push service in the clear.
 
 **The service worker serves pushes and nothing else.**
 

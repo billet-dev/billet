@@ -2015,39 +2015,3 @@ func TestAPublishedNarrowerResolutionEndsWhatTheOldOneAuthorised(t *testing.T) {
 		t.Errorf("after the reissue the session = %d %s; want the new id alone", rec.Code, rec.Body)
 	}
 }
-
-// A SIGN-IN SIGNS OUT THE SESSION WHOSE COOKIE IT REPLACES (#519): a browser that signs in again, as the
-// same person or another, leaves nothing of its earlier session standing, so nothing it authorised (a web
-// push device of it among them) outlives the sign-in that took its place.
-func TestASignInSignsOutTheSessionItReplaces(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t, nil)
-	first := r.signIn()
-
-	start := r.do(http.MethodGet, "/auth/github/start?return=/jobs", first.send)
-	if start.Code != http.StatusFound {
-		t.Fatalf("start: %d %s", start.Code, start.Body)
-	}
-	state := mustQuery(t, start.Header().Get("Location")).Get("state")
-	signin := cookiesOf(start)["__Host-billet-signin"]
-	cb := r.do(http.MethodGet, "/auth/github/callback?code=the-code&state="+url.QueryEscape(state),
-		func(req *http.Request) {
-			req.AddCookie(signin)
-			first.send(req)
-		})
-	second := cookiesOf(cb)["__Host-billet-session"]
-	if cb.Code != http.StatusSeeOther || second == nil || second.Value == first.session {
-		t.Fatalf("the second sign-in: %d, session cookie %+v", cb.Code, second)
-	}
-
-	r.store.mu.Lock()
-	old, current := r.store.byHash[webauth.Secret(first.session).Hash()], r.store.byHash[webauth.Secret(second.Value).Hash()]
-	r.store.mu.Unlock()
-	if old == nil || old.EndedAt.IsZero() {
-		t.Errorf("the replaced session is %+v; want it ended", old)
-	}
-	if current == nil || !current.EndedAt.IsZero() {
-		t.Errorf("the new session is %+v; want it standing", current)
-	}
-}

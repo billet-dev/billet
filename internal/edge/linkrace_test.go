@@ -1206,10 +1206,7 @@ func TestAStartReusesNoSessionThatExpiredWhileRead(t *testing.T) {
 	})
 	r.store.mu.Lock()
 	r.store.onRead.hash = webauth.Secret(b.session).Hash()
-	// ONCE: the start's read is the one the session expires during; the sign-in's read of the session it
-	// replaces finds it over.
-	var once sync.Once
-	r.store.onRead.run = func() { once.Do(func() { r.clock.advance(24 * time.Hour) }) }
+	r.store.onRead.run = func() { r.clock.advance(24 * time.Hour) }
 	r.store.mu.Unlock()
 
 	before := r.store.created

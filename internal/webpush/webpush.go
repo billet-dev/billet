@@ -474,6 +474,10 @@ func normalised(endpoint, host string) string {
 		return endpoint
 	}
 	u.Host = host
+	// AN EMPTY PATH IS THE ROOT, as a request for it says: one device, one spelling.
+	if u.Path == "" && u.RawPath == "" {
+		u.Path = "/"
+	}
 
 	return u.String()
 }

@@ -63,6 +63,20 @@ func (q *Queries) DeletePushSubscription(ctx context.Context, arg DeletePushSubs
 	return result.RowsAffected()
 }
 
+const deletePushSubscriptionsOfEndedSessions = `-- name: DeletePushSubscriptionsOfEndedSessions :execrows
+DELETE FROM push_subscriptions
+ WHERE session_id IN (SELECT s.session_id FROM edge_sessions s WHERE s.ended_at <> '')
+`
+
+// The subscriptions of sessions that have ended, in the write that ended them.
+func (q *Queries) DeletePushSubscriptionsOfEndedSessions(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePushSubscriptionsOfEndedSessions)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deletePushSubscriptionsOfSession = `-- name: DeletePushSubscriptionsOfSession :execrows
 DELETE FROM push_subscriptions
  WHERE session_id = $1

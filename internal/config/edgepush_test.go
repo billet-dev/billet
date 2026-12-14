@@ -59,6 +59,7 @@ func TestEdgePushServicesAndSubjectAreRefusedWhenNotUsable(t *testing.T) {
 		{"an https with no host", "push:\n  enabled: true\n  subject: \"https://\"\n", "must be a mailto: address"},
 		{"a mailto with no domain", "push:\n  enabled: true\n  subject: \"mailto:ops\"\n", "must be a mailto: address"},
 		{"a mailto with an empty label", "push:\n  enabled: true\n  subject: \"mailto:ops@.\"\n", "must be a mailto: address"},
+		{"a mailto with a port", "push:\n  enabled: true\n  subject: \"mailto:ops@example.com:443\"\n", "must be a mailto: address"},
 		{"a mailto ending in a dot", "push:\n  enabled: true\n  subject: \"mailto:ops@example.\"\n", "must be a mailto: address"},
 		{"an upper-case scheme", "push:\n  enabled: true\n  subject: \"HTTPS://ops.example.com\"\n", "must be a mailto: address"},
 	} {

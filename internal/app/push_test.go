@@ -301,7 +301,7 @@ func (r *pushRig) taken() []*http.Request {
 }
 
 // open is what the device reads of a message sent to it (RFC 8291), as its browser would.
-func (r *pushRig) open(t *testing.T, req *http.Request) map[string]string {
+func (r *pushRig) open(t *testing.T, req *http.Request) map[string]any {
 	t.Helper()
 
 	body, err := io.ReadAll(req.Body)
@@ -346,7 +346,7 @@ func (r *pushRig) open(t *testing.T, req *http.Request) map[string]string {
 		t.Fatalf("the device could not read the message: %v", err)
 	}
 
-	var out map[string]string
+	var out map[string]any
 	if err := json.Unmarshal(plain[:len(plain)-1], &out); err != nil {
 		t.Fatalf("the message is %q: %v", plain, err)
 	}
@@ -396,8 +396,9 @@ func TestADeviceIsToldOnceWhenTheAgentFinishes(t *testing.T) {
 		req.Header.Get("TTL") != "600" {
 		t.Errorf("the push was %s %v", req.URL, req.Header)
 	}
+	// ITS OWNER BY GITHUB'S ID, which the app's service worker shows it only to.
 	if got := r.open(t, req); got["workspace"] != pushWS || got["name"] != "fix-login" || got["event"] != "finished" ||
-		len(got) != 3 {
+		got["owner"] != float64(pushOwner) || len(got) != 4 {
 		t.Errorf("the device read %v", got)
 	}
 
@@ -749,12 +750,13 @@ func TestATTLIsCountedAsEachDeviceIsSentTo(t *testing.T) {
 	r.onSend = nil
 
 	sent := r.taken()
-	if len(sent) != 2 || sent[0].Header.Get("TTL") != "300" || sent[1].Header.Get("TTL") != "180" {
+	// EACH LESS THE TEN SECONDS ITS SEND MAY TAKE.
+	if len(sent) != 2 || sent[0].Header.Get("TTL") != "290" || sent[1].Header.Get("TTL") != "170" {
 		ttls := make([]string, 0, len(sent))
 		for _, req := range sent {
 			ttls = append(ttls, req.Header.Get("TTL"))
 		}
-		t.Errorf("the TTLs sent are %v, want 300 then 180", ttls)
+		t.Errorf("the TTLs sent are %v, want 290 then 170", ttls)
 	}
 }
 
@@ -815,12 +817,22 @@ func TestADeviceThatDoesNotCountLeavesTheNextAFreshLook(t *testing.T) {
 		r.device.PublicKey().Bytes(), r.auth); err != nil {
 		t.Fatal(err)
 	}
+	first := r.subscribe(t, "https://push.example.com/send/first")
 
+	// A PUSH TO THE DEVICE THAT COUNTS starts the minute; that device is then removed.
 	r.says("working", "1")
 	r.svc.pass(t.Context(), r.read)
 	r.advance(time.Minute)
 	r.says("finished", "2")
 	r.svc.pass(t.Context(), r.read)
+	if n := len(r.taken()); n != 1 {
+		t.Fatalf("the first push reached %d devices, want the one that counts", n)
+	}
+	if removed, err := r.a.DeletePushSubscription(t.Context(), pushOwner, first); err != nil || !removed {
+		t.Fatalf("remove the first device: %t, %v", removed, err)
+	}
+
+	// WITHIN THE MINUTE, A WAIT IS OWED, and the owner holds only a device that does not count.
 	r.advance(10 * time.Second)
 	r.says("waiting", "3")
 	r.svc.pass(t.Context(), r.read)
@@ -833,5 +845,58 @@ func TestADeviceThatDoesNotCountLeavesTheNextAFreshLook(t *testing.T) {
 	r.svc.pass(t.Context(), r.read)
 	if n := len(r.taken()); n != 0 {
 		t.Errorf("the first device that counts was sent %d pushes owed before it subscribed", n)
+	}
+}
+
+// A PUSH NOBODY WOULD HEAR IS NOT SENT AND SPENDS NO MINUTE: an owner whose only device's link the edge does
+// not read is sent nothing, and the minute stays where it was.
+func TestAPushNobodyWouldHearSpendsNoMinute(t *testing.T) {
+	r := newPushRig(t)
+	r.exec(t, `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, created_at,
+		expires_at, linked_id, linked_login) VALUES ('oidc-1', 'th-oidc', 'ch', 'oidc', 'https://corp.example',
+		'someone', $1, $2, $3, 'octocat')`,
+		pushStamp(r.now.Add(-time.Hour)), pushStamp(r.now.Add(24*time.Hour)), pushOwner)
+	if _, err := r.svc.Subscribe(t.Context(), pushOwner, "oidc-1", "https://push.example.com/send/oidc",
+		r.device.PublicKey().Bytes(), r.auth); err != nil {
+		t.Fatal(err)
+	}
+
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+
+	got, found, err := r.a.PushObserved(t.Context(), pushWS)
+	if err != nil || !found || !got.PushedAt.IsZero() || got.Pending != "" || got.Observed != "finished@2" {
+		t.Errorf("after a push nobody would hear, what was observed is %+v (%t, %v)", got, found, err)
+	}
+	if n := len(r.taken()); n != 0 {
+		t.Errorf("sent %d pushes", n)
+	}
+}
+
+// A DEVICE'S SEAL IS ITS ROW'S: one device's sealed subscription put in another's row does not open there,
+// and the device whose own row is intact is still told.
+func TestASealMovedToAnotherRowDoesNotOpen(t *testing.T) {
+	r := newPushRig(t)
+	one := r.subscribe(t, "https://push.example.com/send/one")
+	two := r.subscribe(t, "https://push.example.com/send/two")
+	r.exec(t, `UPDATE push_subscriptions SET sealed = (SELECT sealed FROM push_subscriptions WHERE subscription_id = $1)
+		WHERE subscription_id = $2`, one, two)
+
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+
+	sent := r.taken()
+	if len(sent) != 1 || sent[0].URL.String() != "https://push.example.com/send/one" {
+		urls := make([]string, 0, len(sent))
+		for _, req := range sent {
+			urls = append(urls, req.URL.String())
+		}
+		t.Errorf("sent to %v, want the intact device alone", urls)
 	}
 }

@@ -272,6 +272,12 @@ func TestOnlyAnAllowedServiceIsSentTo(t *testing.T) {
 		}
 	}
 
+	// AN EMPTY PATH IS THE ROOT: one device, one spelling, its query kept.
+	if got, err := testServices.Endpoint("https://fcm.googleapis.com?id=x"); err != nil ||
+		got != "https://fcm.googleapis.com/?id=x" {
+		t.Errorf("an empty path is sent to as %q (%v)", got, err)
+	}
+
 	// THE ENDPOINT SENT TO IS THE ONE CHECKED, spelled once: lower case, no port.
 	if got, err := testServices.Endpoint("https://FCM.GoogleAPIs.com:443/fcm/send/abc?x=1"); err != nil ||
 		got != "https://fcm.googleapis.com/fcm/send/abc?x=1" {

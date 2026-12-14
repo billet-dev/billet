@@ -418,3 +418,38 @@ func TestTheFirstVAPIDKeyKeptIsEveryones(t *testing.T) {
 		t.Error("a key with nothing sealed was kept")
 	}
 }
+
+// EVERY WRITE THAT ENDS SESSIONS DROPS THEIR DEVICES, a person's every session or the deployment's: none is
+// left listed or counted against a person until a sweep.
+func TestEveryEndOfSessionsDropsTheirDevices(t *testing.T) {
+	for name, end := range map[string]func(*Allocator) error{
+		"a person's": func(a *Allocator) error {
+			_, err := a.EndEdgeSessionsOf(t.Context(), "github", "octocat", EdgeSignedOut, "test")
+
+			return err
+		},
+		"every one": func(a *Allocator) error {
+			_, _, err := a.RevokeAllEdgeSessions(t.Context(), "test")
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := pushLedger(t)
+			if _, _, err := recordPushSub(t, a, pushSub("a", 7, "live", "a")); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := recordPushSub(t, a, pushSub("b", 8, "live8", "b")); err != nil {
+				t.Fatal(err)
+			}
+			if err := end(a); err != nil {
+				t.Fatal(err)
+			}
+			for _, owner := range []int64{7, 8} {
+				if devices, err := a.PushDevices(t.Context(), owner); err != nil || len(devices) != 0 {
+					t.Errorf("owner %d still holds %+v (%v)", owner, devices, err)
+				}
+			}
+		})
+	}
+}

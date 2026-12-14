@@ -741,6 +741,7 @@ type WriteOps interface {
 	DeletePushSubscription(ctx context.Context, arg ledgerdb.DeletePushSubscriptionParams) (int64, error)
 	ForgetPushSubscription(ctx context.Context, arg ledgerdb.ForgetPushSubscriptionParams) (int64, error)
 	DeletePushSubscriptionsOfSession(ctx context.Context, sessionID string) (int64, error)
+	DeletePushSubscriptionsOfEndedSessions(ctx context.Context) (int64, error)
 	DeleteStalePushSubscriptions(ctx context.Context, now string) (int64, error)
 	RecordPushNotified(ctx context.Context, arg ledgerdb.RecordPushNotifiedParams) (int64, error)
 	DeleteStalePushNotified(ctx context.Context, now string) (int64, error)
