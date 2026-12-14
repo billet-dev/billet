@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/prcomment"
@@ -71,7 +72,9 @@ func TestLivePullRequestComments(t *testing.T) {
 		jobs = append(jobs, prcomment.Job{Workflow: n, Name: n, Tier: "live", State: prcomment.Waiting,
 			Lease: strings.Repeat(strconv.Itoa(i), 32)})
 	}
-	body := prcomment.Render(prcomment.Comment{Jobs: jobs})
+	// A MARKER OF THIS RUN'S OWN, so a comment an earlier run left is never this run's, and Find holds to it.
+	marker := "<!-- billet live probe " + strconv.FormatInt(time.Now().UnixNano(), 10) + " -->"
+	body := marker + "\n" + prcomment.Render(prcomment.Comment{Jobs: jobs})
 	id, err := session.Create(t.Context(), pr, body)
 	if err != nil {
 		t.Fatalf("create a comment with pull_requests: write alone: %v", err)
@@ -86,7 +89,7 @@ func TestLivePullRequestComments(t *testing.T) {
 	t.Logf("edited comment %d", id)
 
 	// THE LIST, THE COMMENT FOUND BY THIS APP'S ID AND THE MARKER.
-	found, ok, err := session.Find(t.Context(), pr, prcomment.Marker)
+	found, ok, err := session.Find(t.Context(), pr, marker)
 	if err != nil || !ok || found.ID != id || found.Body != edited {
 		t.Fatalf("find billet's comment: %+v, %v, %v; want %d as edited", found, ok, err, id)
 	}
@@ -105,7 +108,7 @@ func TestLivePullRequestComments(t *testing.T) {
 		}
 	}
 	for _, size := range sizes {
-		filler := prcomment.Marker + "\nsize " + strconv.Itoa(size) + "\n"
+		filler := marker + " size " + strconv.Itoa(size) + "\n"
 		big := filler + strings.Repeat("x", size-len(filler))
 		got, err := session.Create(t.Context(), pr, big)
 		switch {

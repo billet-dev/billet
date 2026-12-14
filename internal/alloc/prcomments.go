@@ -277,15 +277,15 @@ func (a *Allocator) RecordPullRequestBodyRefused(ctx context.Context, pr PullReq
 	})
 }
 
-// ClearPullRequestCommentCreateAsked retires a create asked and never answered, once its wait is out and
-// no comment of billet's is found: there is no job left to write one for.
-func (a *Allocator) ClearPullRequestCommentCreateAsked(ctx context.Context, pr PullRequestRef) error {
+// ForgetPullRequestComment records billet's comment on pr confirmed absent: no comment of billet's was
+// found, so its id, digest, write time, App and any create asked go together.
+func (a *Allocator) ForgetPullRequestComment(ctx context.Context, pr PullRequestRef) error {
 	if err := pr.valid(); err != nil {
 		return err
 	}
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		return state.WriteQueries(tx).ClearPullRequestCommentCreateAsked(ctx,
-			ledgerdb.ClearPullRequestCommentCreateAskedParams{RepositoryID: pr.RepositoryID, Number: pr.Number})
+		return state.WriteQueries(tx).ForgetPullRequestComment(ctx,
+			ledgerdb.ForgetPullRequestCommentParams{RepositoryID: pr.RepositoryID, Number: pr.Number})
 	})
 }

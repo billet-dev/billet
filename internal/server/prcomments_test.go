@@ -563,3 +563,60 @@ func TestARefusedBodyRetiresAnUnfoundCreate(t *testing.T) {
 		t.Errorf("%d creates, recorded %+v (%v); want the create retired and nothing created", creates, rec, err)
 	}
 }
+
+// A COMMENT FOUND AND EDITED, WHOSE EDIT GITHUB REFUSES, STAYS BILLET'S AND ITS APP'S: a create whose answer was
+// lost is recovered and recorded before its edit, so a refusal never leaves it unbound for another App.
+func TestARefusedEditKeepsTheCommentFound(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	now := time.Now()
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now.Add(-time.Hour), acmeWriter); err != nil {
+		t.Fatal(err)
+	}
+	writer.comment = &FoundComment{ID: 1001, Body: prcomment.Marker + "\nan older body"}
+	writer.writeErr = ErrCommentRefused
+
+	if err := s.writeComment(t.Context(), targets, pr7, now); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if err != nil || rec.CommentID != 1001 || rec.Writer != acmeWriter || rec.CreateAskedAt != "" ||
+		rec.BodyHash != prcomment.Hash(prcomment.Marker+"\nan older body") {
+		t.Errorf("after a refused edit the record is %+v (%v); want 1001 as it stands, bound to acme's App", rec, err)
+	}
+}
+
+// A COMMENT CONFIRMED ABSENT IS FORGOTTEN WHOLE: a create asked and retired takes the comment it replaced with it,
+// so a later body equal to the old one is written, never skipped as unchanged.
+func TestACommentConfirmedAbsentIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	jobs, err := a.PullRequestJobs(t.Context(), pr7, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := prcomment.Render(prcomment.Comment{Jobs: commentJobs(jobs), Edge: s.comments.Edge})
+	now := time.Now()
+	// THE OLD COMMENT SAID THIS BODY, a create since asked for its replacement, and the body is now refused.
+	if err := a.RecordPullRequestComment(t.Context(), pr7, 900, prcomment.Hash(body), acmeWriter, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestBodyRefused(t.Context(), pr7, prcomment.Hash(body), now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now.Add(-time.Hour), acmeWriter); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.writeComment(t.Context(), targets, pr7, now); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if err != nil || rec.CommentID != 0 || rec.BodyHash != "" || rec.CreateAskedAt != "" || rec.Writer != (alloc.CommentWriter{}) {
+		t.Errorf("a comment confirmed absent left %+v (%v); want it forgotten whole", rec, err)
+	}
+}

@@ -164,6 +164,13 @@ VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@body_hash
         CAST(@refused_at AS TEXT))
 ON CONFLICT (repository_id, number, body_hash) DO NOTHING;
 
+-- name: ForgetPullRequestComment :exec
+-- billet's comment on one pull request is confirmed absent: its id, digest, write time, App and any
+-- create asked go together, so nothing recorded stands for a comment GitHub does not hold.
+UPDATE pull_request_comments
+   SET comment_id = 0, body_hash = '', written_at = '', target_path = '', app_id = 0, create_asked_at = ''
+ WHERE repository_id = CAST(@repository_id AS BIGINT) AND number = CAST(@number AS BIGINT);
+
 -- name: ClearPullRequestCommentCreateAsked :exec
 -- A create GitHub answered, refused or not, or retired, is no longer one to wait on; where no comment
 -- of billet's stands, the App it was asked of is no longer bound to the pull request.

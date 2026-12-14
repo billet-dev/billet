@@ -85,6 +85,24 @@ func (q *Queries) EnsurePullRequestComment(ctx context.Context, arg EnsurePullRe
 	return err
 }
 
+const forgetPullRequestComment = `-- name: ForgetPullRequestComment :exec
+UPDATE pull_request_comments
+   SET comment_id = 0, body_hash = '', written_at = '', target_path = '', app_id = 0, create_asked_at = ''
+ WHERE repository_id = CAST($1 AS BIGINT) AND number = CAST($2 AS BIGINT)
+`
+
+type ForgetPullRequestCommentParams struct {
+	RepositoryID int64
+	Number       int64
+}
+
+// billet's comment on one pull request is confirmed absent: its id, digest, write time, App and any
+// create asked go together, so nothing recorded stands for a comment GitHub does not hold.
+func (q *Queries) ForgetPullRequestComment(ctx context.Context, arg ForgetPullRequestCommentParams) error {
+	_, err := q.db.ExecContext(ctx, forgetPullRequestComment, arg.RepositoryID, arg.Number)
+	return err
+}
+
 const listPullRequestJobs = `-- name: ListPullRequestJobs :many
 SELECT h.lease_id, h.tier,
        CAST(COALESCE(NULLIF(h.github_target, ''), l.github_target, '') AS TEXT) AS recorded_target, h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt,

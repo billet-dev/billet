@@ -185,12 +185,18 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 	now time.Time,
 ) error {
 	// THE ROW FIRST, its revision read before the jobs: a run's read racing this look raises it after.
-	if err := s.alloc.EnsurePullRequestComment(ctx, pr); err != nil {
-		return err
-	}
-	rec, _, err := s.alloc.ReadPullRequestComment(ctx, pr)
+	// Made only where there is none, so a look at a pull request that has one writes nothing for it.
+	rec, found, err := s.alloc.ReadPullRequestComment(ctx, pr)
 	if err != nil {
 		return err
+	}
+	if !found {
+		if err := s.alloc.EnsurePullRequestComment(ctx, pr); err != nil {
+			return err
+		}
+		if rec, _, err = s.alloc.ReadPullRequestComment(ctx, pr); err != nil {
+			return err
+		}
 	}
 	seen := rec.StaleRevision
 	settled := func() error {
@@ -242,21 +248,27 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 	}
 	defer session.Close(ctx)
 
-	found, ok, err := session.Find(ctx, pr.Number, prcomment.Marker)
+	held, ok, err := session.Find(ctx, pr.Number, prcomment.Marker)
 	if err != nil {
 		return err
 	}
 
-	id := found.ID
+	id := held.ID
 	switch {
-	case ok && found.Body == body:
+	case ok && held.Body == body:
 		// THE COMMENT ALREADY SAYS IT: a create answered and never recorded, adopted as it stands.
 	case ok && refused:
 		// THE COMMENT IS FOUND, AND THE BODY IT WOULD SAY IS ONE GITHUB REFUSED: recorded as it stands.
-		return s.alloc.RecordPullRequestComment(ctx, pr, found.ID, prcomment.Hash(found.Body), target.Writer,
+		return s.alloc.RecordPullRequestComment(ctx, pr, held.ID, prcomment.Hash(held.Body), target.Writer,
 			fromNow(commentEvery), seen)
 	case ok:
-		err = session.Edit(ctx, found.ID, body)
+		// THE COMMENT FOUND IS RECORDED AS IT STANDS BEFORE IT IS EDITED, so a refusal of the edit keeps it,
+		// and its App, bound to the pull request.
+		if err := s.alloc.RecordPullRequestComment(ctx, pr, held.ID, prcomment.Hash(held.Body), target.Writer,
+			fromNow(commentEvery), 0); err != nil {
+			return err
+		}
+		err = session.Edit(ctx, held.ID, body)
 	default:
 		// A CREATE ASKED AND NOT FOUND may still be in flight from a controller that lost its claim.
 		if asked, perr := time.Parse(time.RFC3339Nano, rec.CreateAskedAt); perr == nil &&
@@ -266,7 +278,7 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 		// NO JOB, OR A BODY GITHUB REFUSED, AND NO COMMENT FOUND: a create asked and never answered is
 		// retired, and nothing is written.
 		if len(jobs) == 0 || refused {
-			if err := s.alloc.ClearPullRequestCommentCreateAsked(ctx, pr); err != nil {
+			if err := s.alloc.ForgetPullRequestComment(ctx, pr); err != nil {
 				return err
 			}
 

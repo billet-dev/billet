@@ -369,7 +369,8 @@ func refusesBody(answer []byte) bool {
 		return false
 	}
 	for _, e := range out.Errors {
-		if e.Field == "body" || e.Resource == "IssueComment" && strings.HasPrefix(e.Message, "Body is too long") {
+		if e.Field == "body" || e.Resource == "IssueComment" && e.Field == "data" &&
+			strings.HasPrefix(e.Message, "Body is too long") {
 			return true
 		}
 	}
