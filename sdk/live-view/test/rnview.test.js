@@ -5,7 +5,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { READY_WAIT, startView, step } from "../react-native/protocol.js";
+import { readFileSync } from "node:fs";
+
+import { EFFECTS, READY_WAIT, startView, step } from "../react-native/protocol.js";
 
 const VIEWER = "https://edge.example/browser/sessions/" + "a".repeat(32) + "/live";
 const TOKEN = "blv_" + "A".repeat(43);
@@ -37,6 +39,9 @@ test("a ready within its deadline hands the token over once and arms the connect
   const inject = effects.filter((e) => e.type === "inject");
   assert.equal(inject.length, 1);
   assert.ok(inject[0].script.includes(JSON.stringify(TOKEN)));
+  // THE DEADLINE ARMED BEFORE THE INJECTION: an injection that throws leaves a deadline, not a
+  // view handed its token and waiting forever.
+  assert.deepEqual(effects.filter((e) => e.at === 10).map((e) => e.type), ["armConnect", "inject"]);
   assert.deepEqual(effects.find((e) => e.type === "armConnect"), { at: 10, type: "armConnect", ms: READY_WAIT });
   assert.deepEqual(told(effects), []);
 });
@@ -84,6 +89,10 @@ test("a connection opens the view and clears its deadline; one past it, its time
 test("the connect deadline ends a view handed its token, and nothing once it is open", () => {
   const handed = run([10, ready], [10 + READY_WAIT, { type: "connectTimeout" }]);
   assert.deepEqual(told(handed.effects), [{ type: "ended", why: "unavailable", code: 0 }]);
+  // THE WEBVIEW GOES BEFORE THE APPLICATION HEARS: an onEvent that throws leaves no view it was
+  // told had ended still showing.
+  assert.deepEqual(handed.effects.filter((e) => e.at === 10 + READY_WAIT).map((e) => e.type),
+    ["clearConnect", "over", "tell"]);
 
   const open = run([10, ready], [20, connected], [10 + READY_WAIT, { type: "connectTimeout" }]);
   assert.equal(open.state.stage, "open");
@@ -115,7 +124,11 @@ test("a WebView losing its page ends the view as its stage says, and once ended 
 });
 
 test("a load starting after the hand-off loses the view; before it, nothing; after it ended, the WebView goes", () => {
-  assert.deepEqual(told(run([5, { type: "loadStart" }]).effects), []);
+  // THE PAGE'S OWN FIRST LOAD, while the view waits, changes nothing and keeps its WebView.
+  const first = run([5, { type: "loadStart" }]);
+  assert.deepEqual(first.effects, []);
+  assert.equal(first.state.stage, "waiting");
+  assert.equal(first.state.token, TOKEN);
   assert.deepEqual(told(run([10, ready], [15, { type: "loadStart" }]).effects),
     [{ type: "ended", why: "lost", code: 0 }]);
 
@@ -154,6 +167,44 @@ test("an effect run again arms what is left of each deadline, never a fresh one"
 
   const late = run([10, ready], [10 + READY_WAIT + 5, { type: "rearm" }]);
   assert.deepEqual(late.effects.filter((e) => e.type === "armConnect").at(-1).ms, 0);
+});
+
+test("a view that leaves waiting without the hand-off holds no token", () => {
+  for (const event of [{ type: "connected" }, { type: "ended", why: "released", code: 4000 }]) {
+    const { state, effects } = run([5, { type: "message", event }]);
+    assert.notEqual(state.stage, "waiting");
+    assert.equal(state.token, null, `${event.type} before the hand-off left the token held`);
+    assert.ok(!has(effects, "inject"));
+  }
+
+  // A DOCUMENT GOING before or after the hand-off ends the view, given nothing more.
+  const departed = { type: "message", event: { type: "ended", why: "lost", code: 0, departed: true } };
+  for (const before of [[], [[10, ready]]]) {
+    const { state, effects } = run(...before, [20, departed]);
+    assert.equal(state.stage, "ended");
+    assert.equal(state.token, null);
+    assert.deepEqual(told(effects).at(-1), { type: "ended", why: "lost", code: 0 });
+  }
+});
+
+test("the component handles every effect the state machine asks for", () => {
+  const component = readFileSync(new URL("../react-native/BilletLiveView.js", import.meta.url), "utf8");
+  for (const name of EFFECTS) {
+    assert.ok(component.includes(`case "${name}":`), `BilletLiveView.js has no case for ${name}`);
+  }
+
+  // AND THE STATE MACHINE ASKS FOR NOTHING ELSE, over every input from every stage.
+  const inputs = [ready, connected, { type: "lost" }, { type: "loadStart" }, { type: "readyTimeout" },
+    { type: "connectTimeout" }, { type: "rearm" }, { type: "message", event: { type: "ended", why: "x", code: 1 } },
+    { type: "message", event: { type: "ended", why: "x", code: 1, departed: true } }];
+  const stages = [[], [[10, ready]], [[10, ready], [20, connected]], [[5, { type: "readyTimeout" }]]];
+  for (const before of stages) {
+    for (const input of inputs) {
+      for (const e of run(...before, [30, input]).effects) {
+        assert.ok(EFFECTS.includes(e.type), `step asked for ${e.type}`);
+      }
+    }
+  }
 });
 
 test("the page's input and session events are told while the view is open", () => {

@@ -1,6 +1,7 @@
 // What the React Native wrapper says to the viewer page and reads from it (#1026,
 // ADR-050), apart from React so it is tested on its own: the viewer URL it may show,
-// the script that hands the page its token, and the page's events.
+// the script that hands the page its token, the page's events, and the view's state
+// machine (startView, step), which BilletLiveView.js only drives.
 
 const PREFIX = "billet.live-view.";
 const TOKEN = /^blv_[A-Za-z0-9_-]{43}$/;
@@ -86,6 +87,10 @@ export function parseEvent(data) {
       return null;
   }
 }
+
+// EFFECTS are every effect step may ask for; the component handles each (#1348, held to it
+// by sdk.test.js).
+export const EFFECTS = Object.freeze(["tell", "inject", "over", "armReady", "armConnect", "clearConnect"]);
 
 // READY_WAIT is how long the page has to say it is ready before the view ends as
 // unavailable and its token is dropped, and then how long it has from the hand-off to say
@@ -178,6 +183,13 @@ export function step(state, input, now, viewerUrl) {
       break;
     default:
       break;
+  }
+
+  // THE TOKEN IS HELD WHILE THE VIEW WAITS AND NOWHERE ELSE: a view that leaves waiting by any
+  // way but the hand-off (an event no viewer of billet's sends before it holds a token) keeps
+  // none either.
+  if (next.stage !== "waiting") {
+    next.token = null;
   }
 
   return { state: next, effects };
