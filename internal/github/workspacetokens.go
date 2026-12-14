@@ -196,8 +196,6 @@ type workspaceTokensState struct {
 	// while it has a minute left, and never handed to anyone.
 	proof appKeyTokens
 	now   func() time.Time
-	// allowance is what GitHub last said of the installation's core allowance (#2099).
-	allowance *allowanceRecord
 }
 
 // newWorkspacesHTTPClient is the bounded client every workspaces request is made on.
@@ -224,8 +222,7 @@ func NewWorkspaceTokensAt(base string, target Target, appID, installationID int6
 		installationID: installationID, key: AppKey(append([]byte(nil), key...)),
 		proof: newAppKeyTokens(client, defaultPolicyBounds.request, base, appID, installationID, key,
 			TokenScope{Permissions: map[string]string{"metadata": "read"}}),
-		now:       time.Now,
-		allowance: &allowanceRecord{},
+		now: time.Now,
 	}}
 }
 
@@ -1544,15 +1541,9 @@ func (w WorkspaceTokens) get(ctx context.Context, endpoint, operation string) (i
 		bearer := token.Bearer()
 		sent = append(sent, bearer)
 
-		var header http.Header
-
-		status, header, body, err = exchange(ctx, w.client, w.request, http.MethodGet, endpoint, bearer, nil)
+		status, _, body, err = exchange(ctx, w.client, w.request, http.MethodGet, endpoint, bearer, nil)
 		if err != nil {
 			return 0, nil, fmt.Errorf("github: %s: %w", operation, err)
-		}
-
-		if w.allowance != nil {
-			w.allowance.observe(header, w.now())
 		}
 
 		if status != http.StatusUnauthorized {

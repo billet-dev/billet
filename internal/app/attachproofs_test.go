@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,20 +14,35 @@ import (
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
-// countingOwnerProver counts the owner proofs asked of GitHub and answers err.
+// countingOwnerProver counts the owner proofs asked of GitHub and answers err, running during first and,
+// while held is set, waiting on it.
 type countingOwnerProver struct {
-	mu    sync.Mutex
-	asked int
-	err   error
+	mu     sync.Mutex
+	asked  int
+	err    error
+	during func()
+	held   chan struct{}
 }
 
-func (p *countingOwnerProver) ProveOwner(context.Context, workspace.Workspace, string) error {
+func (p *countingOwnerProver) ProveOwner(ctx context.Context, _ workspace.Workspace, _ string) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	p.asked++
+	during, held, err := p.during, p.held, p.err
+	p.mu.Unlock()
 
-	return p.err
+	if during != nil {
+		during()
+	}
+	if held != nil {
+		// A READ ITS CONTEXT ENDED is GitHub not asked, could-not-tell, as a real read's is.
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", workspacectl.ErrNotProved, ctx.Err())
+		}
+	}
+
+	return err
 }
 
 func (p *countingOwnerProver) count() int {
@@ -37,6 +50,13 @@ func (p *countingOwnerProver) count() int {
 	defer p.mu.Unlock()
 
 	return p.asked
+}
+
+func (p *countingOwnerProver) set(f func(p *countingOwnerProver)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	f(p)
 }
 
 // steppingClock is a clock a test moves.
@@ -59,75 +79,75 @@ func (c *steppingClock) add(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// A RECHECK REUSES GITHUB'S RECENT YES FOR THE SAME OWNER OF THE SAME REPOSITORY, within half the recheck
-// interval, and an open never does (#2099): an open asks, rechecks within the window ask nothing, one past
-// it asks again, a no is never reused, and a person whose session ended is asked again.
-func TestARecheckReusesARecentOwnerProof(t *testing.T) {
-	t.Parallel()
+// recordedWorkspace is the attach rig's workspace with every id its owner's proof asks by.
+func recordedWorkspace() workspace.Workspace {
+	ws := aRunningPreviewWorkspace()
+	ws.RepositoryID, ws.OrganisationID = 4242, 99
+
+	return ws
+}
+
+// reusingAttach is the attach rig over recordedWorkspace, its proofs counted on clock, rechecked every
+// five minutes.
+func reusingAttach(t *testing.T) (*edgeAttach, *countingOwnerProver, *steppingClock) {
+	t.Helper()
 
 	clock := &steppingClock{at: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
 	prover := &countingOwnerProver{}
 	a, _ := anAttach(attachProver{}, &attachStreams{})
-	a.prover = prover
-	a.owners = newOwnerProofs(5*time.Minute, clock.now)
-	ws := aRunningPreviewWorkspace()
-	ws.RepositoryID = 4242
-	// yes proves w's owner, reusing a recent yes where reuse says so, and must be answered yes.
-	yes := func(w workspace.Workspace, reuse bool) {
+	a.prover, a.owners, a.recheck = prover, newOwnerProofs(clock.now), 5*time.Minute
+	a.ops = api.NewWorkspaceOps(attachWorkspaces{ws: recordedWorkspace()})
+
+	return a, prover, clock
+}
+
+var errOwnerRefused = fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, workspacectl.ErrNotProved,
+	github.ErrNoWriteAccess)
+
+// A RECHECK REUSES GITHUB'S RECENT YES FOR THE SAME PROOF within half the recheck interval, and an open
+// never does (#2099): opens ask, rechecks within the window ask nothing, one past it asks, a no is never
+// reused, and a person whose session ended is asked again.
+func TestARecheckReusesARecentOwnerProof(t *testing.T) {
+	t.Parallel()
+
+	a, prover, clock := reusingAttach(t)
+	ws := recordedWorkspace()
+	yes := func(reuse bool) {
 		t.Helper()
 
-		if refused := a.prove(t.Context(), w, false, reuse); refused != nil {
+		if refused := a.prove(t.Context(), ws, false, reuse); refused != nil {
 			t.Fatalf("a proof GitHub answers yes was refused: %+v", refused)
 		}
 	}
 
-	// AN OPEN ASKS, AND A SECOND OPEN ASKS AGAIN.
-	for range 2 {
-		if refused := a.prove(t.Context(), ws, false, false); refused != nil {
-			t.Fatalf("an open's proof: %+v", refused)
-		}
-	}
+	yes(false)
+	yes(false)
 	if prover.count() != 2 {
 		t.Fatalf("two opens asked GitHub %d times, want twice", prover.count())
 	}
 
-	// RECHECKS WITHIN HALF THE INTERVAL ASK NOTHING.
 	for range 3 {
-		clock.add(30 * time.Second)
-		if refused := a.prove(t.Context(), ws, false, true); refused != nil {
-			t.Fatalf("a recheck's proof: %+v", refused)
-		}
+		clock.add(40 * time.Second)
+		yes(true)
 	}
 	if prover.count() != 2 {
 		t.Errorf("rechecks within the window asked GitHub %d more times, want none", prover.count()-2)
 	}
 
-	// PAST HALF THE INTERVAL FROM THE LAST YES, a recheck asks.
-	clock.add(2 * time.Minute)
-	if refused := a.prove(t.Context(), ws, false, true); refused != nil || prover.count() != 3 {
-		t.Errorf("a recheck past the window: %+v, asked %d times; want asked", refused, prover.count())
-	}
-
-	// ANOTHER OWNER OR REPOSITORY IS ITS OWN.
-	other := ws
-	other.RepositoryID = 4343
-	yes(other, true)
-	if prover.count() != 4 {
-		t.Errorf("another repository's recheck reused this one's yes")
+	clock.add(time.Minute)
+	yes(true)
+	if prover.count() != 3 {
+		t.Errorf("a recheck past the window asked %d times in all, want 3", prover.count())
 	}
 
 	// A NO IS NEVER REUSED, and forgets the yes before it.
-	prover.mu.Lock()
-	prover.err = fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, workspacectl.ErrNotProved, github.ErrNoWriteAccess)
-	prover.mu.Unlock()
+	prover.set(func(p *countingOwnerProver) { p.err = errOwnerRefused })
 	if refused := a.prove(t.Context(), ws, false, false); refused == nil {
 		t.Fatal("GitHub's no was not said")
 	}
-	prover.mu.Lock()
-	prover.err = nil
-	prover.mu.Unlock()
+	prover.set(func(p *countingOwnerProver) { p.err = nil })
 	before := prover.count()
-	yes(ws, true)
+	yes(true)
 	if prover.count() != before+1 {
 		t.Error("a recheck after a no reused a yes")
 	}
@@ -135,110 +155,191 @@ func TestARecheckReusesARecentOwnerProof(t *testing.T) {
 	// A PERSON WHOSE SESSION ENDED IS ASKED AGAIN.
 	a.owners.forget([]int64{ws.OwnerID})
 	before = prover.count()
-	yes(ws, true)
+	yes(true)
 	if prover.count() != before+1 {
 		t.Error("a recheck after the owner's session ended reused a yes")
 	}
+}
 
-	// AN OWNER OR A REPOSITORY NOT RECORDED BY ID IS NEVER REUSED.
-	unrecorded := ws
-	unrecorded.RepositoryID = 0
-	yes(unrecorded, false)
-	before = prover.count()
-	yes(unrecorded, true)
-	if prover.count() != before+1 {
-		t.Error("a recheck reused a yes for a repository not recorded by id")
+// A YES IS REUSED ONLY FOR THE PROOF IT WAS, by every input the proof asks by: another repository, another
+// organisation, another owner, another name for the same id, or a workspace missing an id asks afresh.
+func TestAYesIsReusedOnlyForTheSameProof(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*workspace.Workspace){
+		"another repository":   func(w *workspace.Workspace) { w.RepositoryID = 4343 },
+		"another organisation": func(w *workspace.Workspace) { w.OrganisationID = 100 },
+		"another owner":        func(w *workspace.Workspace) { w.OwnerID = 2002 },
+		"a renamed repository": func(w *workspace.Workspace) { w.Repository = "acme/renamed" },
+		"no repository id":     func(w *workspace.Workspace) { w.RepositoryID = 0 },
+		"no organisation id":   func(w *workspace.Workspace) { w.OrganisationID = 0 },
+	} {
+		a, prover, _ := reusingAttach(t)
+		if refused := a.prove(t.Context(), recordedWorkspace(), false, false); refused != nil {
+			t.Fatal(refused)
+		}
+
+		other := recordedWorkspace()
+		change(&other)
+		if refused := a.prove(t.Context(), other, false, true); refused != nil || prover.count() != 2 {
+			t.Errorf("%s: %+v, asked %d times; want asked afresh", name, refused, prover.count())
+		}
+	}
+
+	// A WORKSPACE MISSING AN ID IS NEVER REUSED, EVEN FOR ITSELF.
+	for name, change := range map[string]func(*workspace.Workspace){
+		"no organisation id": func(w *workspace.Workspace) { w.OrganisationID = 0 },
+		"no name":            func(w *workspace.Workspace) { w.Repository = "" },
+		"no repository id":   func(w *workspace.Workspace) { w.RepositoryID = 0 },
+	} {
+		a, prover, _ := reusingAttach(t)
+		partial := recordedWorkspace()
+		change(&partial)
+		_ = a.prove(t.Context(), partial, false, false) //nolint:errcheck // what it answers is not what this asks
+		_ = a.prove(t.Context(), partial, false, true)  //nolint:errcheck // what it answers is not what this asks
+		if prover.count() != 2 {
+			t.Errorf("%s: its own recheck asked %d times in all, want it asked afresh", name, prover.count())
+		}
+	}
+
+	// A NAME DIFFERING ONLY IN CASE IS THE SAME, as GitHub names it.
+	a, prover, _ := reusingAttach(t)
+	if refused := a.prove(t.Context(), recordedWorkspace(), false, false); refused != nil {
+		t.Fatal(refused)
+	}
+	upper := recordedWorkspace()
+	upper.Repository = "ACME/Api"
+	if refused := a.prove(t.Context(), upper, false, true); refused != nil || prover.count() != 1 {
+		t.Errorf("the same name in another case asked %d times", prover.count())
 	}
 }
 
-// A NEW TERMINAL IS HELD BACK FOR WHAT OPEN ONES' RECHECKS NEED OF GITHUB'S ALLOWANCE (#2099): ten open
-// terminals rechecked every five minutes need 6 reads each a recheck, seven rechecks before a reset half an
-// hour away, and a margin of 50; an allowance never heard, or past its reset, holds nothing back.
-func TestANewTerminalIsHeldBackForOpenTerminalsRechecks(t *testing.T) {
+// A YES ASKED BEFORE A NO, OR BEFORE ITS OWNER'S SESSION ENDED, IS NEVER KEPT AFTER IT: a proof held in
+// flight while either lands answers its caller and is not reused by the next recheck.
+func TestAYesAskedBeforeANoOrASignOutIsNotKept(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	reset := now.Add(30 * time.Minute)
-	need := int64(10*6*7 + 50)
+	for name, meanwhile := range map[string]func(a *edgeAttach, prover *countingOwnerProver){
+		"a no": func(a *edgeAttach, prover *countingOwnerProver) {
+			prover.set(func(p *countingOwnerProver) { p.held, p.err = nil, errOwnerRefused })
+			if refused := a.prove(t.Context(), recordedWorkspace(), false, false); refused == nil {
+				t.Error("the no was not said")
+			}
+			prover.set(func(p *countingOwnerProver) { p.err = nil })
+		},
+		"a sign-out": func(a *edgeAttach, _ *countingOwnerProver) {
+			a.owners.forget([]int64{recordedWorkspace().OwnerID})
+		},
+	} {
+		a, prover, _ := reusingAttach(t)
+		held := make(chan struct{})
+		started := make(chan struct{})
+		prover.set(func(p *countingOwnerProver) {
+			p.held = held
+			p.during = sync.OnceFunc(func() { close(started) })
+		})
 
-	allowance := func(remaining int64) github.Allowance {
-		return github.Allowance{Remaining: int(remaining), Limit: 5000, Reset: reset, At: now}
-	}
+		done := make(chan *api.Refusal)
+		go func() { done <- a.prove(t.Context(), recordedWorkspace(), false, false) }()
+		<-started
+		prover.set(func(p *countingOwnerProver) { p.during = nil })
+		meanwhile(a, prover)
+		close(held)
+		if refused := <-done; refused != nil {
+			t.Fatalf("%s: the earlier yes was refused to its caller: %+v", name, refused)
+		}
 
-	if refused := spareFor(allowance(need), true, 10, 5*time.Minute, now); refused != nil {
-		t.Errorf("exactly what open terminals need: %+v, want admitted", refused)
-	}
-	refused := spareFor(allowance(need-1), true, 10, 5*time.Minute, now)
-	if refused == nil || refused.Status != http.StatusServiceUnavailable || !strings.Contains(refused.Message, "12:30 UTC") {
-		t.Errorf("one read short: %+v, want 503 saying when it resets", refused)
-	}
-	if refused := spareFor(allowance(0), false, 10, 5*time.Minute, now); refused != nil {
-		t.Errorf("an allowance never heard: %+v, want admitted", refused)
-	}
-	if refused := spareFor(allowance(0), true, 10, 5*time.Minute, reset); refused != nil {
-		t.Errorf("an allowance past its reset: %+v, want admitted", refused)
-	}
-}
-
-// THE ATTACH HOLDS A NEW TERMINAL BACK BEFORE IT ASKS GITHUB ANYTHING, and counts what it holds open.
-func TestTheAttachHoldsANewTerminalBackForTheAllowance(t *testing.T) {
-	t.Parallel()
-
-	prover := &countingOwnerProver{}
-	a, _ := anAttach(attachProver{}, &attachStreams{})
-	a.prover = prover
-	a.recheck = 5 * time.Minute
-	a.allowance = func(string) (github.Allowance, bool) {
-		return github.Allowance{Remaining: 10, Limit: 5000, Reset: time.Now().Add(time.Hour), At: time.Now()}, true
-	}
-
-	_, refused := a.Open(t.Context(), theOwner(t), previewWS)
-	if refused == nil || refused.Status != http.StatusServiceUnavailable || prover.count() != 0 {
-		t.Errorf("an open with the allowance spent: %+v, GitHub asked %d times; want 503 asking nothing",
-			refused, prover.count())
-	}
-
-	a.allowance = func(string) (github.Allowance, bool) { return github.Allowance{}, false }
-	att, refused := a.Open(t.Context(), theOwner(t), previewWS)
-	if refused != nil {
-		t.Fatalf("an open with the allowance unknown: %+v", refused)
-	}
-	if a.open.Load() != 1 {
-		t.Errorf("one open terminal counted %d", a.open.Load())
-	}
-	att.End()
-	att.End()
-	if a.open.Load() != 0 {
-		t.Errorf("an ended terminal left %d counted", a.open.Load())
-	}
-}
-
-// THE EDGE'S ATTACH IS BUILT WITH BOTH, AND ITS SESSIONS' ENDS FORGET WHAT IT KEEPS.
-func TestTheEdgesAttachReusesAndGuardsAndForgets(t *testing.T) {
-	t.Parallel()
-
-	body := bodyOfFunc(t, "edge.go", "func serveEdge(")
-	for _, want := range []string{"owners: newOwnerProofs(e.Recheck(), time.Now)", "recheck: e.Recheck()",
-		"attach.allowance = workspaces.access.AllowanceFor", "opts.PeopleSignedOut = attach.owners.forget"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("serveEdge does not say %q", want)
+		before := prover.count()
+		if refused := a.prove(t.Context(), recordedWorkspace(), false, true); refused != nil || prover.count() != before+1 {
+			t.Errorf("%s: a recheck after it: %+v, asked %d more; want asked afresh", name, refused,
+				prover.count()-before)
 		}
 	}
 }
 
+// RECHECKS ASKING THE SAME AT ONCE ASK GITHUB ONCE, and the first going away cancels nothing for the others.
+func TestRechecksAskingTogetherAskOnce(t *testing.T) {
+	t.Parallel()
+
+	a, prover, _ := reusingAttach(t)
+	held := make(chan struct{})
+	started := make(chan struct{})
+	prover.set(func(p *countingOwnerProver) {
+		p.held = held
+		p.during = sync.OnceFunc(func() { close(started) })
+	})
+
+	first, cancel := context.WithCancel(t.Context())
+	answers := make(chan *api.Refusal, 4)
+	go func() { answers <- a.prove(first, recordedWorkspace(), false, true) }()
+	<-started
+	for range 3 {
+		go func() { answers <- a.prove(t.Context(), recordedWorkspace(), false, true) }()
+	}
+	// The first caller goes away while the question is asked, and the others wait on it a moment.
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	close(held)
+	for range 4 {
+		if refused := <-answers; refused != nil {
+			t.Errorf("a recheck sharing the question was refused: %+v", refused)
+		}
+	}
+	if prover.count() != 1 {
+		t.Errorf("four rechecks asking at once asked GitHub %d times, want once", prover.count())
+	}
+}
+
+// A SHARED TERMINAL'S WINDOW IS HALF ITS OWN FIVE-MINUTE RECHECK, whatever the deployment's: with a
+// recheck of an hour, an owner's terminal reuses a yes for half an hour, and a collaborator's for two and a
+// half minutes.
+func TestASharedTerminalsWindowIsHalfItsOwnRecheck(t *testing.T) {
+	t.Parallel()
+
+	a, prover, clock := reusingAttach(t)
+	a.recheck = time.Hour
+	ws := recordedWorkspace()
+	if refused := a.prove(t.Context(), ws, false, false); refused != nil {
+		t.Fatal(refused)
+	}
+	if refused := a.prove(t.Context(), ws, true, false); refused != nil {
+		t.Fatal(refused)
+	}
+
+	clock.add(10 * time.Minute)
+	if refused := a.prove(t.Context(), ws, false, true); refused != nil || prover.count() != 2 {
+		t.Errorf("an owner's recheck ten minutes on asked %d times in all, want the yes reused", prover.count())
+	}
+	if refused := a.prove(t.Context(), ws, true, true); refused != nil || prover.count() != 3 {
+		t.Errorf("a collaborator's recheck ten minutes on asked %d times in all, want asked", prover.count())
+	}
+}
+
+// A YES IS DATED FROM WHEN IT WAS ASKED, never from when GitHub answered: a slow answer leaves less of the
+// window.
+func TestAYesIsDatedFromWhenItWasAsked(t *testing.T) {
+	t.Parallel()
+
+	a, prover, clock := reusingAttach(t)
+	prover.set(func(p *countingOwnerProver) { p.during = func() { clock.add(2 * time.Minute) } })
+	if refused := a.prove(t.Context(), recordedWorkspace(), false, false); refused != nil {
+		t.Fatal(refused)
+	}
+	prover.set(func(p *countingOwnerProver) { p.during = nil })
+
+	// TWO AND A HALF MINUTES FROM THE ASKING, one from the answer.
+	clock.add(time.Minute)
+	if refused := a.prove(t.Context(), recordedWorkspace(), false, true); refused != nil || prover.count() != 2 {
+		t.Errorf("a recheck past the window from the asking asked %d times in all, want 2", prover.count())
+	}
+}
+
 // AN OPEN TERMINAL'S RECHECK, THROUGH THE ATTACH ITSELF, REUSES THE OPEN'S YES within the window, and asks
-// once it has passed (#2099).
+// once it has passed.
 func TestAnOpenTerminalsRecheckReusesItsOpensYes(t *testing.T) {
 	t.Parallel()
 
-	clock := &steppingClock{at: time.Now()}
-	prover := &countingOwnerProver{}
-	a, _ := anAttach(attachProver{}, &attachStreams{})
-	a.prover = prover
-	a.owners = newOwnerProofs(5*time.Minute, clock.now)
-	recorded := aRunningPreviewWorkspace()
-	recorded.RepositoryID = 4242
-	a.ops = api.NewWorkspaceOps(attachWorkspaces{ws: recorded})
+	a, prover, clock := reusingAttach(t)
 
 	att, refused := a.Open(t.Context(), theOwner(t), previewWS)
 	if refused != nil {
@@ -256,5 +357,15 @@ func TestAnOpenTerminalsRecheckReusesItsOpensYes(t *testing.T) {
 	clock.add(2 * time.Minute)
 	if refused := a.Recheck(t.Context(), theOwner(t), previewWS); refused != nil || prover.count() != opened+1 {
 		t.Errorf("a recheck past the window: %+v, asked %d more; want asked once", refused, prover.count()-opened)
+	}
+	// AN OPEN ASKS AFRESH, even right after a yes a recheck could reuse.
+	before := prover.count()
+	again, refused := a.Open(t.Context(), theOwner(t), previewWS)
+	if refused != nil {
+		t.Fatalf("a second open: %+v", refused)
+	}
+	defer again.End()
+	if prover.count() != before+1 {
+		t.Errorf("an open right after a yes asked %d times, want once", prover.count()-before)
 	}
 }

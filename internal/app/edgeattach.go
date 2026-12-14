@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -33,15 +31,11 @@ type edgeAttach struct {
 	bindings *edgePreviews
 	// base is the edge's life, which every binding is made under.
 	base context.Context //nolint:containedctx // the edge's own life, which every binding derives from
-	// owners is GitHub's recent yeses for owners, which a recheck may reuse (#2099); nil reuses none.
-	owners *ownerProofs
-	// allowance is what GitHub last said of the installation serving a repository's workspaces App, and
-	// recheck the edge's recheck interval, by which a new terminal is held back for what open ones need
-	// (#2099); a nil allowance holds nothing back.
-	allowance func(repository string) (github.Allowance, bool)
-	recheck   time.Duration
-	// open is how many terminals this attach holds open.
-	open atomic.Int64
+	// owners is GitHub's recent yeses for owners, which a recheck may reuse, and recheck the edge's
+	// recheck interval, half of which (of a shared terminal's own) a yes is reused within (#2099); a nil
+	// owners reuses none.
+	owners  *ownerProofs
+	recheck time.Duration
 }
 
 // ownerProver proves a workspace's owner still able to write (*workspacectl.Requests).
@@ -163,12 +157,7 @@ func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*ed
 	// warnings see it (and again at every recheck, below).
 	e.bindings.Used(ctx, edge.PreviewTarget{Workspace: ws.ID, Compute: ws.CurrentCompute})
 
-	// COUNTED WHILE IT IS OPEN, for the allowance its rechecks need (#2099).
-	e.open.Add(1)
-	closed := sync.OnceFunc(func() { e.open.Add(-1) })
-
-	return &edge.Attachment{Stream: stream, Life: life, End: func() { end(); closed() }, Abort: abort,
-		Shared: !access.Owner()}, nil
+	return &edge.Attachment{Stream: stream, Life: life, End: end, Abort: abort, Shared: !access.Owner()}, nil
 }
 
 // admit is everything an attach decides before it binds and opens a stream: the API's decision, a
@@ -185,15 +174,6 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
 	// workspace, as the API says every other refusal.
 	if e.plane == nil {
 		return access, workspace.Compute{}, refuseAttachNoWire
-	}
-
-	// WHAT OPEN TERMINALS' RECHECKS NEED OF GITHUB'S ALLOWANCE comes first: a new one is held back, and
-	// asks GitHub nothing, while what is left would not carry them to its reset (#2099).
-	if e.allowance != nil {
-		a, known := e.allowance(access.Workspace.Repository)
-		if refused := spareFor(a, known, e.open.Load(), e.recheck, time.Now()); refused != nil {
-			return access, workspace.Compute{}, refused
-		}
 	}
 
 	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
@@ -307,19 +287,14 @@ func (e *edgeAttach) Recheck(ctx context.Context, g *webauth.Grant, id string) *
 // reaches the repository, is forbidden; GitHub not answering is could-not-tell. shared
 // says a collaborator asked (#1322), who is told it is the owner GitHub refused.
 //
-// reuse lets a recheck take GitHub's yes for the same owner of the same repository from within half the
-// recheck interval rather than ask again (#2099); an open never does. Every answer is kept: a yes for
-// later rechecks, anything else forgetting one.
+// reuse lets a recheck take GitHub's yes for the same proof from within half the terminal's own recheck
+// interval, a shared one's never more than five minutes, rather than ask again (#2099); an open never
+// does.
 func (e *edgeAttach) prove(ctx context.Context, ws workspace.Workspace, shared, reuse bool) *api.Refusal {
-	k := ownerKey{repository: ws.RepositoryID, owner: ws.OwnerID}
-	if reuse && e.owners.recent(k) {
-		return nil
-	}
-
-	refused := proveOwner(ctx, e.prover, ws, shared, "attach to", attachOwnerRefusals)
-	e.owners.answered(k, refused == nil)
-
-	return refused
+	return e.owners.prove(ctx, ws, shared, reuse, edge.AttachRecheckEvery(e.recheck, shared)/2,
+		func(ctx context.Context) *api.Refusal {
+			return proveOwner(ctx, e.prover, ws, shared, "attach to", attachOwnerRefusals)
+		})
 }
 
 // ownerRefusals are the words a proof of an owner is refused in that name what it would have

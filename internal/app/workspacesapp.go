@@ -186,17 +186,6 @@ func (a *WorkspaceAccess) ProveNewOwner(ctx context.Context, owner, organisation
 	return alloc.ProvedOwner{User: req.UserID, Organisation: req.OrgID, Repository: req.RepositoryID}, nil
 }
 
-// AllowanceFor is what GitHub last said of the core allowance of the installation serving repository's
-// workspaces App, and whether it has said anything (#2099).
-func (a *WorkspaceAccess) AllowanceFor(repository string) (github.Allowance, bool) {
-	tokens, err := a.tokensFor(repository)
-	if err != nil {
-		return github.Allowance{}, false
-	}
-
-	return tokens.Allowance()
-}
-
 // ProveOwner proves, by the ids a workspace recorded, that its owner may still write.
 func (a *WorkspaceAccess) ProveOwner(ctx context.Context, repository string, owner alloc.ProvedOwner) error {
 	tokens, err := a.tokensFor(repository)

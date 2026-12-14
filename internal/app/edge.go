@@ -157,10 +157,7 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// the node wire is served, and previews where they are configured.
 	var bindings *edgePreviews
 	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
-		owners: newOwnerProofs(e.Recheck(), time.Now), recheck: e.Recheck()}
-	if workspaces.access != nil {
-		attach.allowance = workspaces.access.AllowanceFor
-	}
+		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
 	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
 	workspaces.terminal = attach
 
