@@ -673,6 +673,7 @@ type routingReads struct {
 	exit          func() (egress.MainExit, error)
 	storage       func() (map[netip.Addr]string, error)
 	storageTables func() ([]string, error)
+	narrow        func() ([]netip.Prefix, error)
 }
 
 // hostRoutingReads reads them from this host: the kernel over rtnetlink, the guard's storage set, and
@@ -682,6 +683,7 @@ func hostRoutingReads(ctx context.Context) routingReads {
 		rules:         egress.ReadRouteRules,
 		exit:          egress.ReadMainExit,
 		storageTables: func() ([]string, error) { return egress.ReadStorageTables(ctx) },
+		narrow:        egress.ReadNarrowRoutes,
 		storage: func() (map[netip.Addr]string, error) {
 			addrs, err := egress.ReadStorageAddresses(ctx)
 			if err != nil {
@@ -781,6 +783,12 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s routes into this host's "+
 			"storage network otherwise than main does, so a guest routed by main would not reach all of it as the "+
 			"host does", others[0]))
+	}
+
+	// WHAT A GUEST ROUTED BY MAIN IS REFUSED, read as the node reads it at a launch.
+	if _, err := read.narrow(); err != nil {
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and which networks a guest "+
+			"routed by main is refused could not be read: %w", err))
 	}
 
 	e, err := read.exit()

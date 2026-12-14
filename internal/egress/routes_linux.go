@@ -13,12 +13,12 @@ import (
 // route beside it, a point-to-point peer, or a network a policy-routing table reaches on a link,
 // is on the host's network though no interface's mask says so.
 func linkRoutes() ([]netip.Prefix, error) {
-	r, err := readTableRoutes()
+	msgs, err := nlDump(syscall.RTM_GETROUTE, syscall.AF_INET, routesWhat)
 	if err != nil {
 		return nil, err
 	}
 
-	return r.all, r.allErr
+	return routesOf(msgs)
 }
 
 // narrowLinkRoutes is what a guest routed by main is refused of linkRoutes (#2088): every table's but
@@ -32,11 +32,15 @@ func narrowLinkRoutes() ([]netip.Prefix, error) {
 		return nil, err
 	}
 
-	return r.narrow, r.narrowErr
+	return r.narrow, nil
 }
 
-// readTableRoutes reads this host's routes once, every table's and the narrow view apart, judging each
-// route's devices by one dump of the host's links.
+// ReadNarrowRoutes is narrowLinkRoutes, for billet check: what a guest routed by main is refused of the
+// host's routes, read as the node reads it at a launch.
+func ReadNarrowRoutes() ([]netip.Prefix, error) { return narrowLinkRoutes() }
+
+// readTableRoutes reads this host's routes and links once, for the narrow view, judging each route's
+// devices by the link dump.
 func readTableRoutes() (hostRoutes, error) {
 	msgs, err := nlDump(syscall.RTM_GETROUTE, syscall.AF_INET, routesWhat)
 	if err != nil {
@@ -57,10 +61,10 @@ func readTableRoutes() (hostRoutes, error) {
 }
 
 // hostRoutes is the networks this host's routes reach directly, in every table and in the narrow view
-// a guest routed by main is refused, and what made either view unknown.
+// a guest routed by main is refused, and what made every table's view unknown.
 type hostRoutes struct {
-	all, narrow       []netip.Prefix
-	allErr, narrowErr error
+	all, narrow []netip.Prefix
+	allErr      error
 }
 
 // errNexthopObject is a route through a nexthop object, whose gateway is in the object.
@@ -93,7 +97,10 @@ func routesOf(msgs []nlMessage) ([]netip.Prefix, error) {
 // tableRoutesOf is routesOf, each route also kept in the narrow view a guest routed by main is refused
 // (#2088) unless it is in a table but main and local and every device it leaves by directly is one kinds
 // names as neither Ethernet nor loopback: a tunnel's. A device kinds does not name is refused, never
-// taken for a tunnel. A nexthop object, whose device is in the object, makes both views unknown.
+// taken for a tunnel. A route through a nexthop object, whose gateway and device are in the object, makes
+// every table's view unknown, as it did; in the narrow view its network is refused whatever it is, which
+// may refuse more than the host reaches directly and never less, so no narrowed guest's refusal is left
+// as it was while one is there.
 func tableRoutesOf(msgs []nlMessage, kinds map[int32]linkKind) (hostRoutes, error) {
 	var out hostRoutes
 
@@ -105,7 +112,11 @@ func tableRoutesOf(msgs []nlMessage, kinds map[int32]linkKind) (hostRoutes, erro
 		p, table, oifs, ok, err := linkRoute(msgs[i].data)
 
 		if errors.Is(err, errNexthopObject) {
-			out.allErr, out.narrowErr = err, err
+			out.allErr = err
+
+			if p.IsValid() {
+				out.narrow = append(out.narrow, p)
+			}
 
 			continue
 		}
@@ -225,10 +236,14 @@ func linkRoute(data []byte) (netip.Prefix, uint32, []int32, bool, error) {
 		}
 	}
 
-	// A NEXTHOP OBJECT IS COULD-NOT-TELL, SAID ONCE ITS TABLE IS KNOWN: its gateway is in the object, which
-	// this does not read, and only the views that hold its table are made unknown by it.
+	// A NEXTHOP OBJECT IS COULD-NOT-TELL, SAID WITH ITS TABLE AND ITS NETWORK: its gateway and device are in
+	// the object, which this does not read.
 	if nexthop {
-		return netip.Prefix{}, table, nil, false, errNexthopObject
+		if !dst.IsValid() {
+			return netip.Prefix{}, table, nil, false, errNexthopObject
+		}
+
+		return netip.PrefixFrom(dst, dstLen).Masked(), table, nil, false, errNexthopObject
 	}
 
 	if !dst.IsValid() {

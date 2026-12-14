@@ -216,7 +216,7 @@ With `main`, the node routes the guest by the main table alone, by its source ad
 - `priority 99 from <workspace_network> unreachable`.
 
 They hold in the kernel, independent of any firewall table. Then:
-- **Refused:** every table's networks but one another table reaches only by a device that is not Ethernet, such as a VPN's addresses on its tunnel, and every network an address of the host's is on, beside the internal ranges. A network another table reaches by Ethernet stays refused, since a policy rule added ahead of billet's could send a guest there.
+- **Refused:** every table's networks but one a table other than main and local reaches only by devices that are neither Ethernet nor loopback, such as a VPN's addresses on its tunnel (a network a route reaches through a nexthop object is refused whatever it is), and every network an address of the host's is on, beside the internal ranges. A network another table reaches by Ethernet stays refused, since a policy rule added ahead of billet's could send a guest there.
 - **Dropped:** a guest packet leaving by any device that is not Ethernet. A rule removed by hand therefore fails closed, never into a tunnel.
 - **Storage:** a guest's storage traffic comes from the range too and goes by main. The node refuses `main` on a host whose own route to its storage network is in another table, or where another table routes into part of it by a device main does not use there, a mesh's for example.
 

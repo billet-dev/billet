@@ -108,6 +108,8 @@ func TestTheRecordedDumpsReadAsTheHostsNetworks(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	slices.SortFunc(tables.narrow, netip.Prefix.Compare)
+
 	if !slices.Equal(tables.narrow, routes) {
 		t.Errorf("the recorded narrow routes read as %v, want %v", tables.narrow, routes)
 	}

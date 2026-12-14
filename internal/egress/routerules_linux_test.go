@@ -283,9 +283,11 @@ func TestALocalUnicastRouteIsFound(t *testing.T) {
 	}
 }
 
-// A NEXTHOP OBJECT MAKES BOTH VIEWS UNKNOWN (#2088): its device is in the object, which this does not
-// read, so whether it is a tunnel's is not known, in a VPN's table or in main.
-func TestANexthopObjectMakesBothViewsUnknown(t *testing.T) {
+// A NEXTHOP OBJECT MAKES EVERY TABLE'S VIEW UNKNOWN, AND ITS NETWORK REFUSED A NARROWED GUEST (#2088): its
+// gateway and device are in the object, which this does not read, so whether it reaches its network
+// directly, or by a tunnel, is not known; the narrow view refuses it rather than becoming unknown, which
+// would leave a narrowed guest's refusal as it was while it is there.
+func TestANexthopObjectIsRefusedANarrowedGuestWhateverItIs(t *testing.T) {
 	t.Parallel()
 
 	lan := routeMsg(24, syscall.RTN_UNICAST, rtTableMain, addr4(syscall.RTA_DST, "192.0.2.0"), u32(syscall.RTA_OIF, 2))
@@ -298,9 +300,12 @@ func TestANexthopObjectMakesBothViewsUnknown(t *testing.T) {
 			t.Fatalf("table %d: %v", table, err)
 		}
 
-		if got.allErr == nil || got.narrowErr == nil {
-			t.Errorf("table %d: every table's unknown %v, the narrow view's %v; want both", table, got.allErr != nil,
-				got.narrowErr != nil)
+		if got.allErr == nil {
+			t.Errorf("table %d: every table's view read whole through a nexthop object", table)
+		}
+
+		if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24")}; !slices.Equal(got.narrow, want) {
+			t.Errorf("table %d: the narrow view read as %v, want %v", table, got.narrow, want)
 		}
 	}
 }
@@ -316,7 +321,7 @@ func TestANarrowedGuestIsRefusedEveryTablesNetworksButATunnels(t *testing.T) {
 
 	kinds := map[int32]linkKind{
 		1: {name: "lo", arphrd: syscall.ARPHRD_LOOPBACK}, 2: {name: "eno2np1", arphrd: syscall.ARPHRD_ETHER},
-		9: {name: "CloudflareWARP", arphrd: syscall.ARPHRD_NONE},
+		9: {name: "CloudflareWARP", arphrd: syscall.ARPHRD_NONE}, 10: {name: "wg0", arphrd: syscall.ARPHRD_NONE},
 	}
 	route := func(dst string, bits uint8, table uint32, attrs ...ruleAttr) nlMessage {
 		return routeMsg(bits, syscall.RTN_UNICAST, table, append([]ruleAttr{addr4(syscall.RTA_DST, dst)}, attrs...)...)
@@ -335,6 +340,12 @@ func TestANarrowedGuestIsRefusedEveryTablesNetworksButATunnels(t *testing.T) {
 			route: route("45.12.11.0", 24, 100, hops(9, 2)), refused: true,
 		},
 		"main's network by a tun": {route: route("45.12.12.0", 24, rtTableMain, u32(syscall.RTA_OIF, 9)), refused: true},
+		"two tunnels, directly": {
+			route: route("45.12.13.0", 24, 100, ruleAttr{syscall.RTA_MULTIPATH, slices.Concat(nextHop(9, false), nextHop(10, false))}),
+		},
+		"a tunnel directly, Ethernet through a gateway": {
+			route: route("45.12.14.0", 24, 100, ruleAttr{syscall.RTA_MULTIPATH, slices.Concat(nextHop(9, false), nextHop(2, true))}),
+		},
 	} {
 		got, err := tableRoutesOf([]nlMessage{c.route}, kinds)
 		if err != nil {
@@ -353,4 +364,22 @@ func TestANarrowedGuestIsRefusedEveryTablesNetworksButATunnels(t *testing.T) {
 			t.Errorf("%s: refused a guest routed by main %v, want %v", name, refused, c.refused)
 		}
 	}
+}
+
+// nextHop is one struct rtnexthop by index, through a gateway or directly.
+func nextHop(index int32, gateway bool) []byte {
+	var body []byte
+
+	if gateway {
+		body = make([]byte, 8)
+		binary.NativeEndian.PutUint16(body[0:2], 8)
+		binary.NativeEndian.PutUint16(body[2:4], syscall.RTA_GATEWAY)
+		copy(body[4:8], []byte{192, 0, 2, 1})
+	}
+
+	h := make([]byte, 8)
+	binary.NativeEndian.PutUint16(h[0:2], uint16(8+len(body)))
+	binary.NativeEndian.PutUint32(h[4:8], uint32(index))
+
+	return slices.Concat(h, body)
 }

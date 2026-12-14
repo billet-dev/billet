@@ -40,6 +40,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		storage    map[netip.Addr]string
 		storageErr error
 		tables     []string
+		narrowErr  error
 		wantErr    string
 		wantLine   string
 	}{
@@ -63,6 +64,10 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		"main, storage by another table": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
 			storage: map[netip.Addr]string{storage: "52"}, wantErr: "by table 52",
+		},
+		"main, the narrow view unread": {
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
+			storage: map[netip.Addr]string{storage: "main"}, narrowErr: unread, wantErr: "is refused could not be read",
 		},
 		"main, a route into storage by another table": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
@@ -117,6 +122,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 				exit:          func() (egress.MainExit, error) { return c.exit, c.exitErr },
 				storage:       func() (map[netip.Addr]string, error) { return c.storage, c.storageErr },
 				storageTables: func() ([]string, error) { return c.tables, nil },
+				narrow:        func() ([]netip.Prefix, error) { return nil, c.narrowErr },
 			})
 
 			if c.wantErr == "" && err != nil {

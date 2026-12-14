@@ -639,8 +639,8 @@ func (h *Host) networksFor(kind Kind, refusing bool) (hostNets, error) {
 
 // OnLink is every network this host is on, its interfaces' and its link routes', read now: what
 // the host's rules around every workspace refuse beside the internal ranges, whatever a
-// workspace's own chain holds (#1320), and only main's and local's while its guests are routed by
-// main (#2088). One that cannot be read is could-not-tell.
+// workspace's own chain holds (#1320), and every table's but a tunnel's while its guests are routed
+// by main (#2088). One that cannot be read is could-not-tell.
 func (h *Host) OnLink() ([]netip.Prefix, error) {
 	local, err := h.networks()
 	if err != nil {
