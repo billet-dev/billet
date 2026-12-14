@@ -74,10 +74,10 @@ func ipRules(h *harness) (got [][]string, at []int, hostAt int) {
 // literal the read-back judges (egress's judgeRules) and the namespace test holds to the kernel.
 func billetRule(verb string, pref int) []string {
 	if pref == workspacenet.RoutePref {
-		return []string{"rule", verb, "priority", "98", "fwmark", "0xb1e80000/0xfffe0000", "lookup", "main", "protocol", "177"}
+		return []string{"rule", verb, "priority", "98", "fwmark", "0xb1e90000/0xffffffff", "lookup", "main", "protocol", "177"}
 	}
 
-	return []string{"rule", verb, "priority", "99", "fwmark", "0xb1e80000/0xfffe0000", "unreachable", "protocol", "177"}
+	return []string{"rule", verb, "priority", "99", "fwmark", "0xb1e90000/0xffffffff", "unreachable", "protocol", "177"}
 }
 
 // A NODE WHOSE GUESTS ARE ROUTED BY MAIN PUTS BILLET'S RULES IN PLACE BEFORE IT MARKS ANY GUEST, AND

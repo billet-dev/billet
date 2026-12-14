@@ -81,10 +81,11 @@ func (l loss) closedWhy() ClosedWhy {
 }
 
 // AnyRoutedByMain says whether any routed guest's own rules in force may refuse it only what the main
-// table reaches (#2088): one this process wrote so, or one whose rules it has not written, which an
-// earlier process may have. The host's rules refuse such a guest any way out but an Ethernet device for
-// as long as this says so, whatever the node's routing is now. Under the lifecycle lock, so a sweep or
-// a launch under way is counted as written.
+// table reaches (#2088): one this process wrote so or may have (mayByMain), one an earlier process left
+// that this one has not yet taken up (foundOnStart), or any at all before this host has read its tables.
+// A guest whose drop went in is none. The host's rules refuse such a guest any way out but an Ethernet
+// device, and billet's policy rules stay, for as long as this says so, whatever the node's routing is
+// now. Under the lifecycle lock, so a sweep or a launch under way is counted as written.
 func (h *Host) AnyRoutedByMain() bool {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
@@ -92,8 +93,18 @@ func (h *Host) AnyRoutedByMain() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if !h.scanned {
+		return true
+	}
+
 	for _, a := range h.live {
-		if a.Kind == Routed && (a.applied == "" || a.installed.byMain) {
+		if a.Kind == Routed && a.mayByMain {
+			return true
+		}
+	}
+
+	for _, a := range h.foundOnStart {
+		if a.Kind == Routed {
 			return true
 		}
 	}

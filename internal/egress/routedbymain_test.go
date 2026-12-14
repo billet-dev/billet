@@ -16,7 +16,7 @@ var (
 )
 
 // routeMarkRule is the rule a guest's own chain marks what it admits by, while narrowed.
-const routeMarkRule = "meta mark set 0xb1e90000 ct mark set 0xb1e90000"
+const routeMarkRule = "meta mark set 0xb1e90000\n"
 
 // vpnHost is a prepared host whose routes are mainLAN in main and vpnRouted in another table, and
 // whose policy rules read as rules says.

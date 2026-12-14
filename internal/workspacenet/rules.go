@@ -32,17 +32,16 @@ var internalRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "
 // and the host's two policy rules route a packet carrying it by the main table (RoutePref), or
 // nowhere (UnreachablePref), ahead of any VPN's.
 //
-// THE RULES MATCH RouteRuleMark UNDER RouteRuleMask, which holds RouteMark and the egress
-// package's storage mark (0xb1e80000) and no DNS mark (0xb1e7xxxx): a guest's packet to its
-// storage network carries the storage mark instead of the route mark, and would otherwise follow
-// the host's own policy, into a VPN's table that covers the storage network. Each mark is still
-// matched exactly wherever else it is read. AND CARRY RouteProtocol, so a rule is billet's only by
-// it, and a delete, which the kernel matches on it (measured on kernel 7.0, 2026-12-14), never
-// takes another manager's rule at the same priority.
+// THE RULES MATCH RouteMark EXACTLY (RouteRuleMark under RouteRuleMask), never the egress package's
+// storage mark (0xb1e80000): a guest's packet to its storage network, on Ceph's ports alone, follows
+// the host's own policy as the host's own Ceph traffic does, so a storage network a mesh reaches by a
+// table of its own stays reached, and is never sent to main's default instead. AND CARRY
+// RouteProtocol, so a rule is billet's only by it, and a delete, which the kernel matches on it
+// (measured on kernel 7.0, 2026-12-14), never takes another manager's rule at the same priority.
 const (
 	RouteMark       = uint32(0xb1e90000)
-	RouteRuleMark   = uint32(0xb1e80000)
-	RouteRuleMask   = uint32(0xfffe0000)
+	RouteRuleMark   = RouteMark
+	RouteRuleMask   = uint32(0xffffffff)
 	RouteProtocol   = 177
 	RoutePref       = 98
 	UnreachablePref = 99

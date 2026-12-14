@@ -214,10 +214,10 @@ With `host`, the default, it leaves by the host's own policy routing. A VPN on t
 With `main`, the node routes the guest by the main table alone:
 - **The mark:** every connection the guest opens is marked, both ways, with billet's own mark, `0xb1e90000`. A guest whose own egress chain is narrowed to main's networks carries the mark in that chain too, written in the same transaction, so the narrower refusal is never in force without it.
 - **Two policy rules,** ahead of any VPN's, tagged `protocol 177`:
-  - `priority 98 fwmark 0xb1e80000/0xfffe0000 lookup main`;
-  - `priority 99 fwmark 0xb1e80000/0xfffe0000 unreachable`.
+  - `priority 98 fwmark 0xb1e90000/0xffffffff lookup main`;
+  - `priority 99 fwmark 0xb1e90000/0xffffffff unreachable`.
 
-  The mask also matches a guest's storage mark (`0xb1e80000`), so its storage traffic is routed by main too.
+  A guest's storage traffic carries the storage mark instead, which the rules do not match: it follows the host's own routing, as the host's own Ceph traffic does.
 - **What the host's rules drop:**
   - a guest's forwarded packet that carries neither mark;
   - one leaving by any device that is not Ethernet, apart from storage traffic. A rule removed by hand therefore fails closed, never into a tunnel. This refusal of a tunnel is written whenever `main` is asked for, and it stays while any guest's own chain may still be narrowed.

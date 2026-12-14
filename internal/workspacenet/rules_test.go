@@ -800,19 +800,19 @@ func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
 	}
 }
 
-// THE ROUTE MARK AND THE STORAGE MARK ARE WHAT BILLET'S RULES MATCH, AND NO DNS MARK IS (#2088): the
-// rules' mark under their mask holds both and none of 0xb1e70000-0xb1e7ffff, every one matched exactly
-// elsewhere. testStorageMark is the egress package's StorageMark and 0xb1e7 its markBase, which this
-// package cannot import. And the two rules are consecutive and ahead of a VPN's, so no rule between
-// them takes a marked packet main could not route before it is refused.
-func TestTheRouteRulesMatchTheRouteAndStorageMarksAlone(t *testing.T) {
+// THE ROUTE MARK IS ALL BILLET'S RULES MATCH (#2088): not the storage mark, whose storage network the
+// host's own policy reaches, nor any DNS mark (0xb1e70000-0xb1e7ffff), every one matched exactly elsewhere.
+// testStorageMark is the egress package's StorageMark and 0xb1e7 its markBase, which this package cannot
+// import. And the two rules are consecutive and ahead of a VPN's, so no rule between them takes a marked
+// packet main could not route before it is refused.
+func TestTheRouteRulesMatchTheRouteMarkAlone(t *testing.T) {
 	t.Parallel()
 
 	matches := func(mark uint32) bool { return mark&RouteRuleMask == RouteRuleMark }
 
-	if !matches(RouteMark) || !matches(testStorageMark) || RouteMark == testStorageMark {
-		t.Errorf("the rules (%#x/%#x) do not hold both the route mark %#x and the storage mark %#x",
-			RouteRuleMark, RouteRuleMask, RouteMark, testStorageMark)
+	if !matches(RouteMark) || matches(testStorageMark) || matches(0) {
+		t.Errorf("the rules (%#x/%#x) match other than the route mark %#x alone", RouteRuleMark, RouteRuleMask,
+			RouteMark)
 	}
 
 	for _, dns := range []uint32{0xb1e70000, 0xb1e70001, 0xb1e7ffff} {

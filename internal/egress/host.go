@@ -100,6 +100,10 @@ type attached struct {
 	mark   uint32
 	listed bool
 	policy *Policy
+	// mayByMain says this guest's own rules in force may be narrowed to what the main table reaches
+	// (#2088): set before a write of such rules, since one nft failed may still have committed, set to
+	// what a write that committed wrote, and cleared once its drop is in.
+	mayByMain bool
 	// gateway is what its rules were made from, for putting them back.
 	gateway netip.Prefix
 	// judged says listed is the kernel's answer for rules this process did not make, kept
@@ -1808,12 +1812,14 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	// WHAT IS IN FORCE IS UNKNOWN UNTIL NFT SAYS IT COMMITTED: nft can fail after the kernel took
 	// the script, so a failure leaves nothing a sweep may take for written.
 	a.applied = ""
+	a.mayByMain = a.mayByMain || b.byMain
 
 	if _, err := h.nft(ctx, baseScript()+attachScript(b), "-f", "-"); err != nil {
 		return err
 	}
 
 	a.applied, a.installed, a.closedByUs, a.closing = b.derived(), b, false, false
+	a.mayByMain = b.byMain
 
 	return nil
 }
@@ -1850,6 +1856,7 @@ func (h *Host) closeLive(ctx context.Context, a *attached, why error, gone bool)
 	// rules as they were, which the next sweep judges as they are.
 	dropped, err := h.writeClosed(ctx, a.Key, a.Interface, a.Kind)
 	a.closedByUs = a.closedByUs || dropped
+	a.mayByMain = a.mayByMain && !dropped
 
 	if err != nil {
 		h.log.Error("a running guest's rules are not proved in force and could not be written, nor could it be "+

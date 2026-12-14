@@ -463,10 +463,10 @@ func attachScript(b binding) string {
 		// A CHAIN NARROWED TO WHAT MAIN REACHES MARKS WHAT IT ADMITS TO BE ROUTED BY MAIN (#2088), in its
 		// own transaction, so the narrower refusal is never in force without the mark, whatever becomes
 		// of the host's rules: after its DNS, which keeps its own mark, and before its storage network,
-		// whose mark the rules route by main as well, and on the connection, for the host's rules to
-		// route its replies by.
+		// whose own mark leaves it to the host's policy. THE PACKET'S MARK ALONE: at this priority the
+		// connection may not be tracked yet, so the host's rules record the mark on it.
 		if b.byMain {
-			rule("job", "meta mark set %#x ct mark set %#x", workspacenet.RouteMark, workspacenet.RouteMark)
+			rule("job", "meta mark set %#x", workspacenet.RouteMark)
 		}
 
 		// THE NODE'S OWN PUBLIC ADDRESSES BEFORE ITS STORAGE NETWORK (#1510): a storage network that
