@@ -1,12 +1,15 @@
 package browsergateway
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,7 +99,17 @@ func TestANodesInterceptorHoldsEachGuestToItsOwnList(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		return l.Addr().String(), n.Serve(t.Context(), key, hosts, upstream, refused, portedListener{Listener: l, port: port})
+		refuses := func(a netip.Addr) bool {
+			for _, p := range refused {
+				if p.Contains(a) {
+					return true
+				}
+			}
+
+			return false
+		}
+
+		return l.Addr().String(), n.Serve(t.Context(), key, hosts, upstream, refuses, portedListener{Listener: l, port: port})
 	}
 
 	reach := func(addr, name string) (*tls.Conn, bool) {
@@ -162,8 +175,8 @@ func TestANodesInterceptorHoldsEachGuestToItsOwnList(t *testing.T) {
 	}
 }
 
-// AN INTERCEPTOR THAT CANNOT SERVE A GUEST CLOSES ITS LISTENER AT ONCE, so the guest's connections are
-// refused rather than held unserved: a list the registry refuses.
+// AN INTERCEPTOR THAT CANNOT SERVE A GUEST CLOSES ITS LISTENER AT ONCE, before anything stops it, so
+// the guest's connections are refused rather than held unserved: a list the registry refuses.
 func TestAnInterceptorThatCannotServeAGuestClosesItsListener(t *testing.T) {
 	t.Parallel()
 
@@ -174,16 +187,77 @@ func TestAnInterceptorThatCannotServeAGuestClosesItsListener(t *testing.T) {
 
 	stop := NewNodeInterceptor(nil).Serve(t.Context(), "guest", []string{"*.example.com"},
 		netip.MustParseAddrPort("127.0.0.1:53"), nil, l)
-	stop()
-
-	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", l.Addr().String())
-	if err == nil {
-		_ = c.Close()
-
-		t.Error("a guest the interceptor could not serve has its listener open")
-	}
+	defer stop()
 
 	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("the refused guest's listener accepts: %v", err)
+		t.Errorf("a guest the interceptor could not serve has its listener open: %v", err)
 	}
+}
+
+// A NODE'S GATEWAY RESOLVES AND REACHES IPv4 ALONE, AND NO MAIL (#1641): it asks for a name's IPv4
+// addresses alone, never reaches an IPv6 one, and an intercepted connection to port 25 is answered
+// nothing.
+func TestANodesGatewayResolvesAndReachesIPv4Alone(t *testing.T) {
+	t.Parallel()
+
+	asked := &askedNetworks{}
+
+	g, err := New(Config{Registry: NewRegistry(), Resolver: asked, IPv4Only: true, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if g.reachable(netip.MustParseAddr("2606:4700::1111")) {
+		t.Error("an IPv4-only gateway reaches a public IPv6 address")
+	}
+
+	if !g.reachable(netip.MustParseAddr("9.9.9.9")) {
+		t.Error("an IPv4-only gateway refuses a public IPv4 address")
+	}
+
+	_, _ = g.judge(t.Context(), target{host: "listed.example", port: 443}, Rule{Hosts: []string{"listed.example"}}) //nolint:errcheck // what it asked is the test's
+
+	if got := asked.got(); len(got) != 1 || got[0] != "ip4" {
+		t.Errorf("an IPv4-only gateway asked its resolver for %v, want ip4 alone", got)
+	}
+
+	r := newInterceptRig(t, []string{"listed.example"}, 25)
+	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+
+	c := r.open()
+
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A REQUEST THE GATEWAY WOULD OTHERWISE ANSWER, its dial refused with a 403.
+	if _, err := c.Write([]byte("GET / HTTP/1.1\r\nHost: listed.example\r\n\r\n")); err != nil {
+		return
+	}
+
+	if n, _ := c.Read(make([]byte, 1)); n != 0 { //nolint:errcheck // what it read is the test's
+		t.Error("an intercepted connection to port 25 was answered")
+	}
+}
+
+// askedNetworks is a resolver recording which networks it was asked for, answering nothing.
+type askedNetworks struct {
+	mu       sync.Mutex
+	networks []string
+}
+
+func (a *askedNetworks) LookupNetIP(_ context.Context, network, _ string) ([]netip.Addr, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.networks = append(a.networks, network)
+
+	return nil, errors.New("no such host")
+}
+
+func (a *askedNetworks) got() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return slices.Clone(a.networks)
 }

@@ -332,7 +332,8 @@ type binding struct {
 	fresh bool
 }
 
-// refused is what these rules refuse whatever the list: the node's own addresses and the refusal.
+// refused is what these rules refuse whatever the list: the node's own addresses and the refusal,
+// every network the host is on among it.
 func (b binding) refused() []netip.Prefix {
 	return append(slices.Clone(b.own), b.refuse...)
 }
@@ -557,12 +558,11 @@ func attachScript(b binding) string {
 		}
 
 		switch {
-		case b.tcpOnly && b.intercept != 0:
-			// MARKED FOR ITS REDIRECT, as its DNS is: the host's gateway, not the address the guest
-			// chose, decides where it goes, by the name it carries (#1641).
-			rule("job", "ip daddr @allow_%s meta l4proto tcp meta mark set %#x accept", b.key, b.mark)
 		case b.tcpOnly:
-			rule("job", "ip daddr @allow_%s meta l4proto tcp accept", b.key)
+			// MARKED FOR ITS REDIRECT, as its DNS is: the host's gateway, not the address the guest
+			// chose, decides where it goes, by the name it carries (#1641). Never without its port,
+			// which binding refuses.
+			rule("job", "ip daddr @allow_%s meta l4proto tcp meta mark set %#x accept", b.key, b.mark)
 		default:
 			rule("job", "ip daddr @allow_%s accept", b.key)
 		}
@@ -591,7 +591,7 @@ func attachScript(b binding) string {
 	chainIn(natTable, "dns")
 	s.WriteString(redirectRules(b.key, b.mark, b.port))
 
-	if b.tcpOnly && b.intercept != 0 {
+	if b.tcpOnly {
 		line("add rule %s dns_%s tcp dport != 53 ct mark set %#x redirect to :%d", natTable, b.key, b.mark, b.intercept)
 	}
 	line("add element %s jobs { %#x : jump dns_%s }", natTable, b.mark, b.key)

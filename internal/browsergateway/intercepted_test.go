@@ -2,6 +2,7 @@ package browsergateway
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"io"
@@ -216,5 +217,42 @@ func TestAnInterceptedConnectionWithNoPortIsAnsweredNothing(t *testing.T) {
 
 	if got := statusOf(t, bufio.NewReader(c)); got != 0 {
 		t.Errorf("a connection with no original port was answered %d", got)
+	}
+}
+
+// AN INTERCEPTED TUNNEL CARRIES A BODY PAST ITS HEAD'S BOUND (#1641): once its hello named a listed
+// server, a megabyte crosses it whole, as an upload or a long-lived connection would.
+func TestAnInterceptedTunnelCarriesABodyPastItsHeadsBound(t *testing.T) {
+	t.Parallel()
+
+	port := tlsOrigin(t, "listed.example")
+	r := newInterceptRig(t, []string{"listed.example"}, port)
+	r.resolved["listed.example"] = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+
+	tc := tls.Client(r.open(), &tls.Config{ServerName: "listed.example", InsecureSkipVerify: true,
+		MinVersion: tls.VersionTLS12})
+	if err := tc.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	body := make([]byte, 1<<20)
+	for i := range body {
+		body[i] = byte(i)
+	}
+
+	sent := make(chan error, 1)
+
+	go func() {
+		_, err := tc.Write(body)
+		sent <- err
+	}()
+
+	got := make([]byte, len(body))
+	if _, err := io.ReadFull(tc, got); err != nil || !bytes.Equal(got, body) {
+		t.Errorf("a megabyte through an intercepted tunnel came back %v", err)
+	}
+
+	if err := <-sent; err != nil {
+		t.Errorf("a megabyte into an intercepted tunnel: %v", err)
 	}
 }

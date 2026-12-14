@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -27,11 +28,11 @@ type interceptedGuest struct {
 	Key      string
 	Hosts    []string
 	Upstream netip.AddrPort
-	Refused  []netip.Prefix
+	Refused  func(netip.Addr) bool
 }
 
 func (r *recordingInterceptor) Serve(_ context.Context, key string, hosts []string, upstream netip.AddrPort,
-	refused []netip.Prefix, l net.Listener,
+	refused func(netip.Addr) bool, l net.Listener,
 ) func() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -60,8 +61,12 @@ func TestAListedBrowserGuestsTCPGoesToItsGateway(t *testing.T) {
 	t.Parallel()
 
 	icpt := &recordingInterceptor{}
+	locals := &mutableLocals{}
+	locals.set("10.9.0.5/24")
+
 	f := newFakeNft()
 	h := aHost(t, f, WithInterceptor(icpt))
+	h.locals = locals.read
 	h.Prepare(t.Context())
 
 	if err := h.Ready(); err != nil {
@@ -87,10 +92,37 @@ func TestAListedBrowserGuestsTCPGoesToItsGateway(t *testing.T) {
 
 	g := served[0]
 	if g.Key != guestKey || !slices.Equal(g.Hosts, []string{"example.com"}) ||
-		g.Upstream != netip.MustParseAddrPort("127.0.0.1:5353") ||
-		!slices.Contains(g.Refused, netip.MustParsePrefix("198.51.100.0/24")) ||
-		!slices.Contains(g.Refused, netip.MustParsePrefix("10.0.0.0/8")) {
-		t.Errorf("the interceptor was held to %+v, want the guest's list, upstream and refusals", g)
+		g.Upstream != netip.MustParseAddrPort("127.0.0.1:5353") {
+		t.Errorf("the interceptor was held to %+v, want the guest's list and upstream", g)
+	}
+
+	// ITS REFUSALS ARE ITS RULES', and asked live: the deny list, the internal ranges and the host's
+	// own networks, and a public address the host is on once a sweep finds the host there.
+	for _, a := range []string{"198.51.100.7", "10.1.2.3", "10.9.0.5"} {
+		if !g.Refused(netip.MustParseAddr(a)) {
+			t.Errorf("the guest's gateway is not refused %s", a)
+		}
+	}
+
+	if g.Refused(netip.MustParseAddr("45.12.7.140")) {
+		t.Fatal("the guest's gateway is refused a public address before the host is on its network")
+	}
+
+	// ITS RULES HELD AS WRITTEN, so a sweep judges only whether the host's networks moved.
+	local, err := h.networks()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.mu.Lock()
+	f.tableListing = workspaceListing(h.live[guestKey].binding(local))
+	f.mu.Unlock()
+
+	locals.set("10.9.0.5/24", "45.12.7.130/26")
+	h.verify(t.Context())
+
+	if !g.Refused(netip.MustParseAddr("45.12.7.140")) {
+		t.Error("the guest's gateway is not refused a network the host joined, once a sweep rewrote its rules")
 	}
 
 	script := scriptWith(t, f, "job_"+guestKey)
@@ -135,5 +167,66 @@ func TestAHostThatServesNoGatewayAttachesNoListedBrowserGuest(t *testing.T) {
 	if err := h.Attach(t.Context(), aWorkspace(), mustHosts(t, "example.com")); err == nil ||
 		!strings.Contains(err.Error(), "serves no gateway") {
 		t.Errorf("a listed browser guest on a host with no gateway: %v, want refused", err)
+	}
+}
+
+// A RESTORED LISTED BROWSER GUEST'S GATEWAY IS SERVED AGAIN (#1641): the node's next process, from
+// the guest's record, binds it a new listener, serves its interceptor again with its list, and
+// redirects its TCP to that new listener's port.
+func TestARestoredListedBrowserGuestsGatewayIsServedAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	f.routedGuests = `{"nftables":[{"map":{"elem":[["bw-7",{"jump":{"target":"job_` + guestKey + `"}}]]}}]}`
+	f.jobs = `{"nftables":[{"map":{"elem":[[2984706057,{"jump":{"target":"dns_` + guestKey + `"}}]]}}]}`
+
+	next := &recordingInterceptor{}
+	h := aHost(t, f, WithInterceptor(next))
+	keepFile(t, h, aWorkspace(), mustHosts(t, "example.com"))
+	h.Prepare(t.Context())
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	if a := h.live[guestKey]; a == nil || a.fwd == nil || a.fwd.icptL == nil {
+		t.Fatalf("the listed browser guest was not served again with a gateway: %+v", a)
+	}
+
+	next.mu.Lock()
+	served, ports := slices.Clone(next.served), slices.Clone(next.ports)
+	next.mu.Unlock()
+
+	if len(served) != 1 || !slices.Equal(served[0].Hosts, []string{"example.com"}) || len(ports) != 1 {
+		t.Fatalf("the restored guest's interceptor was served %+v, want once with its list", served)
+	}
+
+	script := scriptWith(t, f, "add chain inet billet_egress_routed job_"+guestKey)
+	if !strings.Contains(script, fmt.Sprintf("redirect to :%d", ports[0])) {
+		t.Errorf("the restored guest's TCP is not redirected to its new listener's port %d:\n%s", ports[0], script)
+	}
+
+	// ITS REFUSALS WERE WRITTEN BEFORE IT SERVED: the internal ranges are refused.
+	if !served[0].Refused(netip.MustParseAddr("10.1.2.3")) {
+		t.Error("the restored guest's gateway is not refused the internal ranges")
+	}
+}
+
+// A LIST WITH NO GATEWAY'S PORT IS NO BINDING (#1641): rules written from it would hold its TCP by
+// address alone, so a binding of a listed browser guest whose forwarder bound no intercept listener
+// carries the refusal install refuses on.
+func TestAListWithNoGatewaysPortIsNoBinding(t *testing.T) {
+	t.Parallel()
+
+	p := mustHosts(t, "example.com")
+	a := &attached{Attachment: aWorkspace(), listed: true, policy: p, gateway: aWorkspace().Gateway,
+		mark: markBase | 1, fwd: &forwarder{port: 53}}
+
+	if b := a.binding(hostNets{}); !errors.Is(b.err, errNoInterceptor) {
+		t.Errorf("a list's binding with no gateway's port carries %v, want errNoInterceptor", b.err)
+	}
+
+	a.fwd.icptPort = 4242
+
+	if b := a.binding(hostNets{}); errors.Is(b.err, errNoInterceptor) {
+		t.Error("a list's binding with its gateway's port is refused as having none")
 	}
 }

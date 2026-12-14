@@ -31,32 +31,28 @@ func NewNodeInterceptor(log *slog.Logger) *NodeInterceptor {
 }
 
 // Serve serves l, the guest key's intercept listener, holding its connections to hosts, resolved by
-// upstream and refusing refused, until ctx ends or the func it answers is called, which ends what
-// it holds, closes l and returns once nothing of it runs. A guest it cannot serve has l closed at
+// upstream over IPv4 alone and refusing what refused answers as it is asked (the guest's chain's
+// refusals as they hold now), until ctx ends or the func it answers is called, which ends what it
+// holds, closes l and returns once nothing of it runs. A guest it cannot serve has l closed at
 // once, so its connections are refused.
 func (n *NodeInterceptor) Serve(ctx context.Context, key string, hosts []string, upstream netip.AddrPort,
-	refused []netip.Prefix, l net.Listener,
+	refused func(netip.Addr) bool, l net.Listener,
 ) func() {
 	reg := NewRegistry()
 	d := Digest(sha256.Sum256([]byte("billet-node-guest:" + key)))
 	log := n.log.With("guest", key)
 
-	g, err := New(Config{Registry: reg, Resolver: resolverAt(upstream), Deny: refused, Log: log})
+	if refused == nil {
+		refused = func(netip.Addr) bool { return true }
+	}
+
+	g, err := New(Config{Registry: reg, Resolver: resolverAt(upstream), Held: refused, IPv4Only: true, Log: log})
 	if err == nil {
 		err = reg.Register("node", d, Rule{Hosts: hosts})
 	}
 
 	if err == nil && n.public != nil {
-		deny := unmapped(refused)
-		g.reachable = func(a netip.Addr) bool {
-			for _, p := range deny {
-				if p.Contains(a.Unmap()) {
-					return false
-				}
-			}
-
-			return n.public(a.Unmap())
-		}
+		g.public = n.public
 	}
 
 	if err != nil {

@@ -18,6 +18,9 @@ type Intercepted interface {
 	OriginalPort() (uint16, error)
 }
 
+// smtpPort is mail's port, which no intercepted connection reaches.
+const smtpPort = 25
+
 // refusedIntercepted is an intercepted connection that is neither a TLS ClientHello naming its
 // server nor a plain HTTP request: could-not-tell, which is never carried.
 var refusedIntercepted = refusal("an intercepted connection that names no host the gateway can read")
@@ -38,8 +41,10 @@ func (g *Gateway) ServeIntercepted(ctx context.Context, l net.Listener, d Digest
 			return
 		}
 
+		// NO MAIL: a browser speaks none, and a host's own refusal of a guest's port 25 sees nothing
+		// the node re-originates.
 		port, err := ic.OriginalPort()
-		if err != nil || port == 0 {
+		if err != nil || port == 0 || port == smtpPort {
 			return
 		}
 
@@ -78,7 +83,7 @@ func (g *Gateway) serveIntercepted(cctx context.Context, conn net.Conn, rule Rul
 	}
 
 	if first[0] == recordHandshake {
-		g.tunnelIntercepted(cctx, conn, br, rule, port)
+		g.tunnelIntercepted(cctx, conn, in, br, rule, port)
 
 		return
 	}
@@ -105,7 +110,9 @@ func (g *Gateway) serveIntercepted(cctx context.Context, conn net.Conn, rule Rul
 
 // tunnelIntercepted carries a TLS connection to the server its ClientHello names, judged by rule,
 // on port: the hello read and not consumed, so the origin receives it whole.
-func (g *Gateway) tunnelIntercepted(cctx context.Context, conn net.Conn, br *bufio.Reader, rule Rule, port uint16) {
+func (g *Gateway) tunnelIntercepted(cctx context.Context, conn net.Conn, in *capped, br *bufio.Reader, rule Rule,
+	port uint16,
+) {
 	name, err := serverName(br)
 	if err != nil {
 		g.refuseIntercepted(cctx, refusedHello)
@@ -131,6 +138,9 @@ func (g *Gateway) tunnelIntercepted(cctx context.Context, conn net.Conn, br *buf
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return
 	}
+
+	// ITS BODY UNBOUNDED, as a CONNECT's: the head's bound was the hello's alone.
+	in.body()
 
 	g.splice(conn, br, origin)
 }

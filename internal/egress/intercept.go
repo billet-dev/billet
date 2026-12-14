@@ -11,12 +11,13 @@ import (
 // NodeInterceptor. The guest's chain sends every TCP connection it opens to an address its names
 // answered to l, a listener on its gateway that takes only the guest's own subnet's connections,
 // each of which knows the port it was opened to (OriginalPort). Serve holds them to the guest
-// key's hosts, resolved by upstream (the resolver its own names were answered by), refusing
-// refused whatever its list (its chain's refusals: the internal ranges, the host's networks, the
-// operator's deny list and the node's own public addresses), until ctx ends or the func it answers
-// is called, which closes l and returns once nothing of it runs.
+// key's hosts, resolved by upstream (the resolver its own names were answered by), refusing what
+// refused answers whatever its list (its chain's refusals as its rules hold them when it is asked:
+// the internal ranges, the host's own addresses and networks, the operator's deny list and the
+// node's own public addresses, read anew as a sweep rewrites them), until ctx ends or the func it
+// answers is called, which closes l and returns once nothing of it runs.
 type Interceptor interface {
-	Serve(ctx context.Context, key string, hosts []string, upstream netip.AddrPort, refused []netip.Prefix,
+	Serve(ctx context.Context, key string, hosts []string, upstream netip.AddrPort, refused func(netip.Addr) bool,
 		l net.Listener) func()
 }
 

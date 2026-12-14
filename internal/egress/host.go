@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
@@ -175,9 +176,10 @@ type attached struct {
 	// admitted is what is in the guest's set already, so the common case of an
 	// answer holding nothing new runs no process.
 	admitted map[netip.Addr]struct{}
-	// refused is what its rules refuse whatever its list, which its intercepted TCP is refused too
-	// (#1641), set from its binding before its forwarder serves.
-	refused []netip.Prefix
+	// refusals is what its rules refuse whatever its list as they were last written, which its
+	// intercepted TCP is refused too (#1641): set by every install, read by its gateway at every
+	// connection, never under a lock; nil until its rules are first written, which refuses all.
+	refusals atomic.Pointer[[]netip.Prefix]
 }
 
 // closeTarget is one interface a lost guest's drop is written on, and the table it is in.
@@ -1628,6 +1630,24 @@ func (h *Host) reopenStorage(ctx context.Context, a *attached, local hostNets) {
 // prefixes are every public destination but the host's own networks. Ranges that cannot be made
 // are the binding's err, which install refuses, since rules written without them would refuse
 // less than they must.
+// refuses says whether a's rules refuse addr now, as they were last written: could-not-tell (none
+// written yet) refuses.
+func (a *attached) refuses(addr netip.Addr) bool {
+	refused := a.refusals.Load()
+	if refused == nil {
+		return true
+	}
+
+	addr = addr.Unmap()
+	for _, p := range *refused {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // interceptorOf is what serves guest's intercepted TCP, held to p's list, the upstream its names
 // were answered by and what its rules refuse (read once it serves); nil for a guest with no list of
 // allowed hosts, or a host that serves none.
@@ -1637,7 +1657,7 @@ func (h *Host) interceptorOf(guest *attached, p *Policy, upstream netip.AddrPort
 	}
 
 	return func(ctx context.Context, l net.Listener) func() {
-		return h.intercept.Serve(ctx, guest.Key, p.Hosts(), upstream, slices.Clone(guest.refused), l)
+		return h.intercept.Serve(ctx, guest.Key, p.Hosts(), upstream, guest.refuses, l)
 	}
 }
 
@@ -1660,6 +1680,12 @@ func (a *attached) binding(local hostNets) binding {
 
 	if b.public && b.err == nil {
 		b.prefixes, b.err = workspacenet.PublicRanges(local.onLink())
+	}
+
+	// A LIST WITH NO GATEWAY TO SEND ITS TCP TO IS NO BINDING: its rules would hold it by address alone
+	// (#1641).
+	if b.tcpOnly && b.intercept == 0 && b.err == nil {
+		b.err = errNoInterceptor
 	}
 
 	return b
@@ -1737,6 +1763,9 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	}
 
 	a.applied, a.installed, a.closedByUs, a.closing = b.derived(), b, false, false
+
+	refused := b.refused()
+	a.refusals.Store(&refused)
 
 	return nil
 }
@@ -3031,7 +3060,6 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 
 	b := guest.binding(local)
 	b.fresh = !restoring
-	guest.refused = b.refused()
 
 	if err := h.install(ctx, guest, b); err != nil {
 		err = fmt.Errorf("egress: install the rules of %s: %w", a.Key, err)
@@ -4525,10 +4553,7 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 	// translation names a resolver port the kernel may have given another guest since.
 	h.forgetFlows(guest)
 
-	restored := guest.binding(local)
-	guest.refused = restored.refused()
-
-	if err := h.install(ctx, guest, restored); err != nil {
+	if err := h.install(ctx, guest, guest.binding(local)); err != nil {
 		guest.fwd.stop()
 
 		return fail("install the rules of", err)
