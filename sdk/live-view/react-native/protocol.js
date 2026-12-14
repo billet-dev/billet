@@ -1,6 +1,7 @@
 // What the React Native wrapper says to the viewer page and reads from it (#1026,
 // ADR-050), apart from React so it is tested on its own: the viewer URL it may show,
-// the script that hands the page its token, and the page's events.
+// the script that hands the page its token, the page's events, and the view's state
+// machine (startView, step), which BilletLiveView.js only drives.
 
 const PREFIX = "billet.live-view.";
 const TOKEN = /^blv_[A-Za-z0-9_-]{43}$/;
@@ -85,4 +86,170 @@ export function parseEvent(data) {
     default:
       return null;
   }
+}
+
+// EFFECTS are every effect step may ask for; the component handles each (#1348, held to it
+// by rnview.test.js).
+export const EFFECTS = Object.freeze(["tell", "inject", "over", "armReady", "armConnect", "clearConnect"]);
+
+// READY_WAIT is how long the page has to say it is ready before the view ends as
+// unavailable and its token is dropped, and then how long it has from the hand-off to say
+// it connected or ended.
+export const READY_WAIT = 20000;
+
+// THE VIEW'S STATE MACHINE (#1348), apart from React so every stage is tested on its own:
+// waiting (the token held for the page's ready), handed (given, the page not yet
+// connected), open, and ended. startView is a view mounted at now, on the clock both
+// deadlines are kept on; step is the next state for one input at now, and what the
+// component must do for it, in order:
+//   tell(event)         the application's onEvent
+//   inject(script)      the hand-off, into the WebView
+//   over                the WebView goes
+//   armReady(ms)        the ready deadline, ms from now
+//   armConnect(ms)      the connect deadline, ms from now, replacing any armed
+//   clearConnect        the connect deadline cancelled
+// An input is a parsed event from the viewer's own address ({type: "message", event,
+// canInject}), the WebView starting a load ({type: "loadStart"}) or losing its page
+// ({type: "lost"}), a deadline's timer ({type: "readyTimeout"}, {type: "connectTimeout"}),
+// or the component's effect run ({type: "rearm"}). The token is held in the state alone
+// while the hand-off waits, and nowhere once it is handed or the view ended.
+export function startView(token, now) {
+  return { stage: "waiting", token, readyBy: now + READY_WAIT, connectBy: 0 };
+}
+
+export function step(state, input, now, viewerUrl) {
+  const next = { ...state };
+  const effects = [];
+
+  // END HERE: the one ending the component gives, once, its token and its WebView gone.
+  const endHere = (why) => {
+    next.token = null;
+    if (next.stage === "ended") {
+      return;
+    }
+    next.stage = "ended";
+    effects.push({ type: "clearConnect" }, { type: "over" }, { type: "tell", event: { type: "ended", why, code: 0 } });
+  };
+
+  // A HAND-OFF THAT CANNOT HAPPEN ends the view as unavailable.
+  const fail = () => {
+    next.token = null;
+    if (next.stage === "waiting") {
+      endHere("unavailable");
+    }
+  };
+
+  switch (input.type) {
+    case "rearm":
+      // AN EFFECT RUN AGAIN (a refresh in development, a hidden screen shown again) arms
+      // what is left of each deadline, never a fresh one.
+      effects.push({ type: "armReady", ms: Math.max(0, next.readyBy - now) });
+      if (next.stage === "handed") {
+        effects.push({ type: "armConnect", ms: Math.max(0, next.connectBy - now) });
+      }
+      break;
+    case "readyTimeout":
+      if (next.stage === "waiting") {
+        fail();
+      }
+      break;
+    case "connectTimeout":
+      if (next.stage === "handed") {
+        endHere("unavailable");
+      }
+      break;
+    case "lost":
+      // A WEBVIEW WHOSE PAGE DIED after the hand-off ends the view as lost; before it, as a
+      // failed hand-off; after the view ended, it takes its WebView and tells nothing.
+      if (next.stage === "waiting") {
+        fail();
+      } else if (next.stage === "ended") {
+        effects.push({ type: "over" });
+      } else {
+        endHere("lost");
+      }
+      break;
+    case "loadStart":
+      // A SECOND DOCUMENT LOADING after the hand-off has lost the first and its token,
+      // whether or not it ever says ready; a view already ended loses its WebView.
+      if (next.stage === "handed" || next.stage === "open") {
+        endHere("lost");
+      } else if (next.stage === "ended") {
+        effects.push({ type: "over" });
+      }
+      break;
+    case "message":
+      onMessage(next, input, now, viewerUrl, effects, endHere, fail);
+      break;
+    default:
+      break;
+  }
+
+  // THE TOKEN IS HELD WHILE THE VIEW WAITS AND NOWHERE ELSE: a view that leaves waiting by any
+  // way but the hand-off (an event no viewer of billet's sends before it holds a token) keeps
+  // none either.
+  if (next.stage !== "waiting") {
+    next.token = null;
+  }
+
+  return { state: next, effects };
+}
+
+// onMessage is step's answer to one of the page's events, into next and effects.
+function onMessage(next, input, now, viewerUrl, effects, endHere, fail) {
+  const ev = input.event;
+  if (ev.type === "ready") {
+    // A SECOND READY is a page that reloaded after its token went: it holds none now.
+    if (next.stage === "handed" || next.stage === "open") {
+      endHere("lost");
+      return;
+    }
+    if (next.stage !== "waiting") {
+      return;
+    }
+    // A READY PAST ITS DEADLINE, its timer late or not, is given nothing.
+    if (now > next.readyBy) {
+      fail();
+      return;
+    }
+    const script = openScript(next.token, viewerUrl);
+    if (!script || !input.canInject) {
+      fail();
+      return;
+    }
+    next.token = null;
+    next.stage = "handed";
+    // THE CONNECT DEADLINE: an injection that landed in a document reloaded meanwhile
+    // reaches no opener, and the view then ends rather than waiting forever.
+    next.connectBy = now + READY_WAIT;
+    effects.push({ type: "armConnect", ms: READY_WAIT }, { type: "inject", script });
+    return;
+  }
+  if (next.stage === "ended") {
+    // A DOCUMENT GOING after the view ended takes the WebView kept to show why; nothing
+    // more is told.
+    if (ev.type === "ended" && ev.departed) {
+      effects.push({ type: "over" });
+    }
+    return;
+  }
+  if (ev.type === "connected") {
+    // A CONNECTION PAST ITS DEADLINE, its timer late or not, is an ending.
+    if (next.stage === "handed" && now > next.connectBy) {
+      endHere("unavailable");
+      return;
+    }
+    next.stage = "open";
+    effects.push({ type: "clearConnect" });
+  } else if (ev.type === "ended") {
+    // A DOCUMENT GOING (a reload) ends the view and takes the WebView with it, so the page
+    // that replaces it is never left waiting for a token.
+    if (ev.departed) {
+      endHere("lost");
+      return;
+    }
+    next.stage = "ended";
+    effects.push({ type: "clearConnect" });
+  }
+  effects.push({ type: "tell", event: ev });
 }
