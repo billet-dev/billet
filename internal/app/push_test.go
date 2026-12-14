@@ -375,7 +375,7 @@ func TestADeviceIsToldOnceWhenTheAgentFinishes(t *testing.T) {
 	// WHAT IS SENT WAS KEPT FIRST: by the time the push service is asked, the ledger records the push.
 	var committed bool
 	r.onSend = func(*http.Request) {
-		got, found, err := r.a.PushObserved(context.Background(), pushWS)
+		got, found, err := r.a.PushObserved(t.Context(), pushWS)
 		committed = err == nil && found && got.PushedAt.Equal(r.clock()) && got.Pending == ""
 	}
 	r.svc.pass(t.Context(), r.read)
