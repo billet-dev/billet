@@ -710,6 +710,12 @@ func (h *Host) OnLink() ([]netip.Prefix, error) {
 		return local.onMain(), nil
 	}
 
+	// AN EVERY-TABLE READ THAT FAILED, kept by networks for a guest narrowed without it (a bridge's), is
+	// could-not-tell here, never a host on no network.
+	if local.routesErr != nil {
+		return nil, local.routesErr
+	}
+
 	return local.onLink(), nil
 }
 
@@ -1734,7 +1740,8 @@ func (h *Host) verify(ctx context.Context) {
 			// do not refuse, and its wider refusal cannot be written from what could not be read.
 			if a.listed && (a.applied == "" || held.enforcement(a.installed) == proofGone ||
 				(a.refusing() && !refusesEach(a.installed.own, local.own)) ||
-				(a.installed.byMain && !local.byMainFor(a.Kind, a.Network, a.gateway) && routedByMainDisproved(a.gateway))) {
+				(a.installed.byMain && !local.byMainFor(a.Kind, a.Network, a.gateway) &&
+					(a.Kind == BridgePort || routedByMainDisproved(a.gateway)))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
 		case held.enforcement(judged()) == proofGone:
@@ -1991,7 +1998,7 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	// what either refuses refuses no less than whichever it is. None written yet stays none, which
 	// refuses all.
 	a.applied = ""
-	a.mayByMain = a.mayByMain || b.byMain
+	a.mayByMain = a.mayByMain || (b.byMain && a.Kind == Routed)
 
 	if old := a.refusals.Load(); old != nil {
 		both := append(slices.Clone(*old), b.refused()...)
@@ -2003,7 +2010,7 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	}
 
 	a.applied, a.installed, a.closedByUs, a.closing = b.derived(), b, false, false
-	a.mayByMain = b.byMain
+	a.mayByMain = b.byMain && a.Kind == Routed
 
 	refused := b.refused()
 	a.refusals.Store(&refused)

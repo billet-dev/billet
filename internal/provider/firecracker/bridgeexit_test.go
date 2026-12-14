@@ -342,6 +342,10 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		if got := bridgeEvents(f); !slices.Equal(got, want) {
 			t.Errorf("billet did %q, want %q", got, want)
 		}
+
+		if got := h.p.egress.BridgesRoutedByMain(); !slices.Equal(got, []string{"br1"}) {
+			t.Errorf("the bridges said routed by main were %q, want the untrusted one alone", got)
+		}
 	})
 
 	t.Run("main's default leaves by a tunnel", func(t *testing.T) {
@@ -363,6 +367,11 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 			"rule add priority 100 iif br0 lookup main protocol 177"}
 		if got := bridgeEvents(f); !slices.Equal(got, want) {
 			t.Errorf("billet did %q, want %q", got, want)
+		}
+
+		// NONE SAID: the drop lets main's own tunnel out, so nothing narrows a guest by it.
+		if got := h.p.egress.BridgesRoutedByMain(); len(got) != 0 {
+			t.Errorf("with main's default a tunnel the bridges said routed by main were %q, want none", got)
 		}
 	})
 
@@ -551,8 +560,17 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 	t.Run("the rules unread", func(t *testing.T) {
 		t.Parallel()
 
-		f := &fakeBridgeHost{readErr: errors.New("netlink is busy")}
+		// A GOOD KEEP FIRST, so the one that ends early is seen to clear what it said.
+		f := &fakeBridgeHost{}
 		h := bridgeHarness(t, uplinkExit, f)
+
+		if err := h.p.ensureBridgeExit(t.Context()); err != nil || len(h.p.egress.BridgesRoutedByMain()) != 2 {
+			t.Fatalf("a good keep answered %v and said %q", err, h.p.egress.BridgesRoutedByMain())
+		}
+
+		f.mu.Lock()
+		f.readErr, f.events = errors.New("netlink is busy"), nil
+		f.mu.Unlock()
 
 		err := h.p.ensureBridgeExit(t.Context())
 		if err == nil || !strings.Contains(err.Error(), "read this host's policy rules for guest bridges: netlink is busy") {
@@ -591,9 +609,14 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		}
 
 		h.p.egress = elsewhere
+		elsewhere.SetBridgesRoutedByMain([]string{"br0", "br1"})
 
 		if err := h.p.ensureBridgeExit(t.Context()); err == nil || !strings.Contains(err.Error(), "does not hold it") {
 			t.Fatalf("a node not owning the tables answered %v, want said", err)
+		}
+
+		if got := elsewhere.BridgesRoutedByMain(); len(got) != 0 {
+			t.Errorf("a node not owning the tables left %q said routed by main, want none", got)
 		}
 
 		if got := bridgeEvents(f); len(got) != 0 {
@@ -683,8 +706,14 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		f := &fakeBridgeHost{readErrFrom: 2}
 		h := bridgeHarness(t, uplinkExit, f)
 
+		h.p.egress.SetBridgesRoutedByMain([]string{"br0", "br1"})
+
 		if err := h.p.ensureBridgeExit(t.Context()); err == nil || !strings.Contains(err.Error(), "read back") {
 			t.Fatalf("a read-back that failed answered %v, want said", err)
+		}
+
+		if got := h.p.egress.BridgesRoutedByMain(); len(got) != 0 {
+			t.Errorf("a keep whose read-back failed left %q said routed by main, want none", got)
 		}
 	})
 

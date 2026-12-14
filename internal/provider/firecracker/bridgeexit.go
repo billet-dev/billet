@@ -182,15 +182,20 @@ func (p *Provider) writeBridgeExit(ctx context.Context) error {
 
 	var errs []error
 
-	// MAIN'S OWN DEFAULT DEVICES, let out; none where they cannot be read.
-	var through []string
+	// MAIN'S OWN DEFAULT DEVICES, let out; none where they cannot be read. A BRIDGE IS SAID ROUTED BY MAIN
+	// to egress only where they are all Ethernet: a guest narrowed by it is kept from a tunnel by the drop
+	// alone, which lets main's own default devices out.
+	var (
+		through  []string
+		ethernet bool
+	)
 
 	switch exit, err := p.egress.MainExit(); {
 	case err != nil:
 		errs = append(errs, fmt.Errorf("firecracker: read how the main table leaves this host, so guests on the "+
 			"bridges leave by no device that is not Ethernet: %w", err))
 	default:
-		through = exit.Devices
+		through, ethernet = exit.Devices, exit.Ethernet
 
 		if note := exitNote(exit); note != "" {
 			errs = append(errs, fmt.Errorf("%w: %s", errBridgesNotRouted, note))
@@ -274,7 +279,7 @@ func (p *Provider) writeBridgeExit(ctx context.Context) error {
 
 	for _, bridge := range bridges {
 		route, read := rules.Bridges[bridge]
-		if read && route.Routed && dropErr == nil {
+		if read && route.Routed && dropErr == nil && ethernet {
 			routed = append(routed, bridge)
 		}
 
