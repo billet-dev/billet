@@ -835,40 +835,33 @@ func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
 	})
 }
 
-// EVERY VIEW DRAWS ON ONE BUDGET TOGETHER (#1346): within a second's burst a screencast frame is
-// carried and charged; past it one is refused and charged nothing, never waited for; a frame
-// always carried is charged; and once the budget has caught up with what was carried, frames are
-// carried again.
+// EVERY VIEW DRAWS ON ONE BUDGET TOGETHER (#1346): two views each within their own budget wait for
+// the edge's once their frames together pass it, and a busy edge's wait is a view's, at most its
+// cap, the debt past it given up rather than holding any view longer.
 func TestEveryViewDrawsOnOneBudgetTogether(t *testing.T) {
 	t.Parallel()
 
 	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	edge := &sharedPace{rate: 1000}
+	edge := &sharedPace{p: pace{rate: 1000, cap: time.Second}}
+	one, two := pace{rate: 1000, cap: time.Second}, pace{rate: 1000, cap: time.Second}
 
-	if !edge.take(1000, start) {
-		t.Error("a frame within the budget's burst was refused")
+	wait := func(own *pace, n int64, at time.Time) time.Duration {
+		return max(own.after(n, at), edge.after(n, at))
 	}
 
-	if !edge.take(1000, start) {
-		t.Error("a second frame within the budget's burst was refused")
+	// A SECOND'S BURST FOR THE EDGE, the first view's frame taking it all.
+	if got := wait(&one, 1000, start); got != 0 {
+		t.Errorf("the first view's frame within the edge's burst waits %s", got)
 	}
 
-	if edge.take(1, start) {
-		t.Error("a frame past every view's budget was carried")
+	// THE SECOND VIEW IS WITHIN ITS OWN BURST, and still waits for the edge's.
+	if got := wait(&two, 500, start); got != 500*time.Millisecond {
+		t.Errorf("the second view's frame past the edge's budget waits %s, want 500ms", got)
 	}
 
-	edge.charge(500, start.Add(time.Second))
-
-	if edge.take(1, start.Add(1400*time.Millisecond)) {
-		t.Error("a frame was carried before the budget caught up with a frame always carried")
-	}
-
-	if !edge.take(1, start.Add(1500*time.Millisecond)) {
-		t.Error("a frame was refused once the budget caught up")
-	}
-
-	if !(&sharedPace{}).take(1<<30, start) {
-		t.Error("no budget refused a frame")
+	// A BUSY EDGE'S WAIT IS A VIEW'S CAP, no longer.
+	if got := wait(&one, 60_000, start); got != time.Second {
+		t.Errorf("a frame far past the edge's budget waits %s, want its one-second cap", got)
 	}
 }
 
@@ -896,18 +889,19 @@ func TestAnEdgeServingViewsNeedsEveryViewsBudgetTogether(t *testing.T) {
 	}
 }
 
-// TWO VIEWS SHARE ONE BUDGET THROUGH THE RELAY, AND A SMALL MESSAGE IS NEVER DROPPED (#1346): once
-// one view's screencast frame spent every view's budget, the other view's next screencast frame is
-// dropped at the edge, never reaching its viewer, while a small message after it still does; and
-// neither view waits for it.
+// TWO VIEWS SHARE ONE BUDGET THROUGH THE RELAY, AND NOTHING THE ENGINE KEEPS IS LOST (#1346): once
+// one view's screencast frame spent every view's budget, the other view's own, opened under it, is
+// still carried whole and only then waited for; a small message after it waits for its view's own
+// budget alone; and a kind no viewer reads, or one past what a viewer reads of it, is carried
+// nowhere, the frames after it carried whole.
 func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 	t.Parallel()
 
 	vr := newViewRig(t, false)
 	vr.srv.views.budget = 1 << 30
-	vr.srv.views.edge = &sharedPace{rate: 100}
+	vr.srv.views.edge = &sharedPace{p: pace{rate: 1, cap: 200 * time.Millisecond}}
 
-	waited := make(chan time.Duration, 8)
+	waited := make(chan time.Duration, 16)
 	vr.srv.views.waiting = func(d time.Duration) {
 		select {
 		case waited <- d:
@@ -923,13 +917,18 @@ func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 	toldOfSession(t, first, false)
 	firstEngine := vr.engineEnd(t)
 
-	// THE FIRST VIEW'S FRAME TAKES THE WHOLE BURST AND MORE.
 	big := frame('f', strings.Repeat("j", 200))
 
 	go func() { _, _ = firstEngine.Write(big) }() //nolint:errcheck // what the viewer reads is the test's
 
 	if got, err := readWithin(first, len(big), 5*time.Second); err != nil || !bytes.Equal(got, big) {
-		t.Fatalf("the first view's frame within the budget's burst: %q (%v)", got, err)
+		t.Fatalf("the first view's frame: %q (%v)", got, err)
+	}
+
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first view never waited for every view's spent budget")
 	}
 
 	vr.views.mu.Lock()
@@ -944,21 +943,34 @@ func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 	toldOfSession(t, second, false)
 	secondEngine := vr.engineEnd(t)
 
-	// ITS SCREENCAST FRAME IS DROPPED, its focus message after it carried.
-	dropped, small := frame('f', strings.Repeat("d", 50)), frame('c', `{"focused":true}`)
+	// ITS ONE FRAME, as a static page's joiner is sent, carried whole; then the kinds no viewer reads,
+	// then a small message.
+	only := frame('f', strings.Repeat("d", 50))
+	unknown, oversized := frame('z', "ignored"), frame('c', strings.Repeat("x", 65<<10))
+	small := frame('c', `{"focused":true}`)
 
 	go func() {
-		_, _ = secondEngine.Write(dropped) //nolint:errcheck // what the viewer reads is the test's
-		_, _ = secondEngine.Write(small)   //nolint:errcheck // what the viewer reads is the test's
+		for _, b := range [][]byte{only, unknown, oversized, small} {
+			if _, err := secondEngine.Write(b); err != nil {
+				return
+			}
+		}
 	}()
 
-	if got, err := readWithin(second, len(small), 5*time.Second); err != nil || !bytes.Equal(got, small) {
-		t.Errorf("the second view read %q (%v), want its small message alone, its frame dropped", got, err)
+	if got, err := readWithin(second, len(only), 5*time.Second); err != nil || !bytes.Equal(got, only) {
+		t.Fatalf("a view opened under a spent budget read %q (%v), want its one frame", got, err)
 	}
 
 	select {
 	case d := <-waited:
-		t.Errorf("a view waited %s for every view's budget, which drops rather than waits", d)
-	default:
+		if d <= 0 || d > 200*time.Millisecond {
+			t.Errorf("the second view waited %s after its frame, want a wait within the cap", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the second view's frame waited for nothing, though every view's budget was spent")
+	}
+
+	if got, err := readWithin(second, len(small), 5*time.Second); err != nil || !bytes.Equal(got, small) {
+		t.Errorf("after kinds no viewer reads, the second view read %q (%v), want its small message", got, err)
 	}
 }

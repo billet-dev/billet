@@ -1376,6 +1376,40 @@ func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
 func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 	t.Parallel()
 
+	// THE LEAST CHARGE: three tiny frames fit a hundred bytes' burst by their size, and a frame
+	// charged its least does not, so the viewer waits only if each is charged at least 512.
+	least := newViewRig(t, true)
+	least.srv.views.input = 100
+
+	charged := make(chan time.Duration, 8)
+	least.srv.views.waitingInput = func(d time.Duration) {
+		select {
+		case charged <- d:
+		default:
+		}
+	}
+
+	ls, err := least.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	leastEngine := least.engineEnd(t)
+
+	go func() { _, _ = io.Copy(io.Discard, leastEngine) }() //nolint:errcheck // the engine's end, read until the view ends
+
+	for range 3 {
+		if _, err := ls.Write([]byte{'k', 0, 0, 0, 1, 'a'}); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	select {
+	case <-charged:
+	case <-time.After(10 * time.Second):
+		t.Fatal("tiny frames within the budget by their size were not charged their least")
+	}
+
 	// ONE BYTE A SECOND, so a frame's least charge is owed for minutes and only the view's end ends
 	// the wait.
 	vr := newViewRig(t, true)
@@ -1454,26 +1488,16 @@ func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
 		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, len(tiny))
 	}
 
-	// THE VIEW'S END ENDS THE WAIT: its session stopping is answered at once, not held for minutes.
+	// THE VIEW'S END ENDS THE WAIT: its session stopping ends the relay, which returns only once the
+	// waiting viewer's loop has, so its application's slot is free again.
 	vr.views.stop()
-
-	done := make(chan struct{})
 
 	go func() {
 		for b := range got {
 			_ = b
 		}
-
-		close(done)
 	}()
 
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Error("a view's end did not end its viewer's wait")
-	}
-
-	// AND ITS VIEW IS OVER WHOLE: its relay returned, so its application's slot is free again.
 	waitFor(t, func() bool {
 		vr.srv.views.mu.Lock()
 		defer vr.srv.views.mu.Unlock()

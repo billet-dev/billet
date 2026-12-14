@@ -436,7 +436,7 @@ func New(base context.Context, o Options) (*Server, error) {
 		cdps: cdps{byApp: map[string]int{}, slots: make(chan struct{}, cdpAll), wait: cdpHandshakeWait},
 		views: views{byApp: map[string]int{}, slots: make(chan struct{}, viewAll), frameWait: viewWriteWait,
 			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap,
-			edge:  &sharedPace{rate: float64(o.EdgeViewBandwidth)},
+			edge:  &sharedPace{p: pace{rate: float64(o.EdgeViewBandwidth), cap: viewPauseCap}},
 			input: viewInputBandwidth},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
 		viewerWait: viewerReadWait, viewerSDK: sdk}, nil
