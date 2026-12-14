@@ -37,9 +37,9 @@ func TestRealBridgeGuestsNeverLeaveByAVPNsTunnel(t *testing.T) { //nolint:parall
 
 	// WARP'S SHAPE, the sandbox's alone; main's own way out is the sandbox's default, by its uplink, an
 	// Ethernet device.
-	made([]string{"ip", "link", "del", "wswarp"}, "ip", "tuntap", "add", "wswarp", "mode", "tun")
-	sh(t, "ip", "link", "set", "wswarp", "up")
-	sh(t, "ip", "route", "add", realWorkspaceAllowed.String()+"/32", "dev", "wswarp", "table", "65743")
+	made([]string{"ip", "link", "del", "wsbtun"}, "ip", "tuntap", "add", "wsbtun", "mode", "tun")
+	sh(t, "ip", "link", "set", "wsbtun", "up")
+	sh(t, "ip", "route", "add", realWorkspaceAllowed.String()+"/32", "dev", "wsbtun", "table", "65743")
 	made([]string{"ip", "rule", "del", "priority", "32765"},
 		"ip", "rule", "add", "priority", "32765", "not", "fwmark", "0x100cf", "lookup", "65743")
 
@@ -63,10 +63,10 @@ func TestRealBridgeGuestsNeverLeaveByAVPNsTunnel(t *testing.T) { //nolint:parall
 	admitted := netip.AddrPortFrom(realWorkspaceAllowed, 443)
 
 	// THE HOLE, before billet keeps anything: the VPN's rule hands the guest's packet to the tun.
-	before := tunHanded(t, "wswarp")
+	before := tunHanded(t, "wsbtun")
 	n.mustNotConnect(t, guestNS, admitted, "a bridge guest before billet keeps its way out")
 
-	if got := tunHanded(t, "wswarp"); got <= before {
+	if got := tunHanded(t, "wsbtun"); got <= before {
 		t.Fatalf("control: the tun was handed %d packets, then %d: the sandbox does not route a bridge guest by "+
 			"the VPN, so this proves nothing", before, got)
 	}
@@ -92,7 +92,7 @@ func TestRealBridgeGuestsNeverLeaveByAVPNsTunnel(t *testing.T) { //nolint:parall
 		t.Fatalf("billet check read the kept bridges as %+v (%v)", report, err)
 	}
 
-	sealed := tunHanded(t, "wswarp")
+	sealed := tunHanded(t, "wsbtun")
 
 	n.mustConnect(t, guestNS, admitted, "a bridge guest routed by main to an address the VPN routes")
 
@@ -125,7 +125,7 @@ func TestRealBridgeGuestsNeverLeaveByAVPNsTunnel(t *testing.T) { //nolint:parall
 	sh(t, "nft", "flush", "table", "inet", "billet_bridge_exit")
 	n.mustConnect(t, guestNS, admitted, "a bridge guest routed by main with the drop flushed")
 
-	if handed := tunHanded(t, "wswarp"); handed != sealed {
+	if handed := tunHanded(t, "wsbtun"); handed != sealed {
 		t.Errorf("the tun was handed %d packets once billet kept the bridges' way out: a guest's packet left by the "+
 			"VPN", handed-sealed)
 	}
