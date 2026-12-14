@@ -889,6 +889,10 @@ func Init(ctx context.Context, env cli.Env, args []string) error {
 	// this machine a second control plane for the same App.
 	if len(existingRaw) > 0 && !joining {
 		gb, oldKeyPath, ok := existingGitHubBlock(existingRaw)
+		if config.KeyPathHoldsAKey(oldKeyPath) {
+			return errors.New("the existing config's github.private_key_path is not a path: it holds a line " +
+				"break or a key; name the file the key is in before re-running init")
+		}
 		switch {
 		case ok && !gb.usable():
 			// AN APP ID WITH NO ORG IS NOT AN IDENTITY TO CARRY. The carry writes

@@ -44,6 +44,8 @@ type fakeGitHub struct {
 	role AppRole
 	// pullRequests is whether the manifest is to ask for `pull_requests: read` (#1733).
 	pullRequests bool
+	// installationRaw, when set, is answered to the installation's read instead, its %d the installation id.
+	installationRaw string
 
 	// installed flips once the test "completes" the installation, so the poller
 	// sees the same not-installed-then-installed transition an operator produces.
@@ -230,6 +232,11 @@ func (g *fakeGitHub) handler() http.Handler {
 		}
 
 		w.WriteHeader(http.StatusOK)
+		if g.installationRaw != "" {
+			fmt.Fprintf(w, g.installationRaw, g.installationID)
+
+			return
+		}
 		fmt.Fprintf(w, `{"id":%d,"account":{"login":%q,"type":%q},"permissions":{`,
 			g.installationID, g.target.Owner, g.ownerType)
 
@@ -574,8 +581,11 @@ func (b *browser) validateManifest(raw, base string) {
 	// organization_self_hosted_runners permission to ask for, and an
 	// organization must not be asked for administration.
 	expected := ManifestPermissions(b.fake.target.Scope(), ActionsNone, b.fake.pullRequests)
-	if b.fake.role == RoleWorkspaces {
+	switch b.fake.role {
+	case RoleWorkspaces:
 		expected = workspacesPermissionSet()
+	case RoleComments:
+		expected = commentsPermissionSet()
 	}
 
 	if len(perms) != len(expected) {

@@ -38,14 +38,17 @@ var Schema []byte
 type Jobs interface {
 	// List is one page of ListJobs.
 	List(ctx context.Context, f alloc.JobFilter, after alloc.JobCursor, limit int) ([]alloc.JobSummary, error)
-	// RunJobs is at most limit of the jobs that started in one run of one repository,
-	// compared without case, oldest first (alloc.ListRunJobs).
-	RunJobs(ctx context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error)
+	// RunJobs is at most limit of the jobs that started in one run, which GitHub numbers once
+	// across every repository, oldest first (alloc.ListRunJobs).
+	RunJobs(ctx context.Context, run int64, limit int) ([]alloc.JobSummary, error)
 	// Record is one job's record (jobrecord.Read), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Record(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Record, error)
+	Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record, error)
+	// Admission is what one job's history is admitted by now (#519), alloc.ErrLeaseNotFound for a
+	// lease never assigned a job.
+	Admission(ctx context.Context, lease string) (alloc.JobRepository, error)
 	// Facts is every job that started in [from, until), every repository's, newest start
 	// first, and whether the window held more than one read takes (alloc.JobFacts). It reads
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
@@ -62,13 +65,13 @@ type Jobs interface {
 	// repository and of repos alone, each read to the same bound (alloc.ScopedJobFacts), so a
 	// person's figures and whether they are partial are their own jobs' when a shared read
 	// was cut.
-	ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobFact, bool, error)
-	ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobStateCount, bool, error)
+	ScopedFacts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobFact, bool, error)
+	ScopedCounts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobStateCount, bool, error)
 	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error)
+	Series(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,
@@ -220,6 +223,12 @@ func baseRoutes() []Route {
 			PathParameter: "id", Status: http.StatusAccepted, Request: ForkWorkspaceRequest{},
 			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/workspaces/{id}/terminal", OperationID: "getWorkspaceTerminal",
+			Summary: "Whether you may open a terminal in a running workspace now, as its owner or a collaborator, " +
+				"and where", Response: WorkspaceTerminal{}, PathParameter: "id",
+			Refusals: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+				http.StatusConflict, http.StatusTooManyRequests, http.StatusNotImplemented,
+				http.StatusServiceUnavailable}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/suspend", OperationID: "suspendWorkspace",
 			Summary: "Record a request to suspend one of the caller's workspaces; with end_holders, the processes " +
 				"holding its home are ended rather than the suspension refused for them",
@@ -436,6 +445,15 @@ type API struct {
 	// terminalAsks bounds a person's preflights.
 	terminals    JobTerminals
 	terminalAsks perPerson
+	// wsTerminals decides workspaces' terminals' preflight, nil where none is offered, and
+	// wsTerminalAsks bounds a person's preflights.
+	wsTerminals    WorkspaceTerminals
+	wsTerminalAsks perPerson
+	wsTerminalsAll perPerson
+	// wsTerminalHourAsks bounds a person's preflights an hour, so no one person spends the deployment's.
+	wsTerminalHourAsks perPerson
+	// wsTerminalsHour bounds the deployment's preflights an hour, for GitHub's hourly allowance.
+	wsTerminalsHour perPerson
 	// alerts is the deployment's alert rules (#537), nil where it names none.
 	alerts *alertsReader
 	// fleet is the deployment's fleet and who sees it (#519 phase 5), nil where nobody does.
@@ -615,6 +633,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.suspendWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
 	handle("POST /api/v1/workspaces/{id}/recover", person(on(a.recoverWorkspace)))
+	handle("GET /api/v1/workspaces/{id}/terminal", person(on(a.workspaceTerminal)))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))

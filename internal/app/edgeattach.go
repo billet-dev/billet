@@ -31,6 +31,11 @@ type edgeAttach struct {
 	bindings *edgePreviews
 	// base is the edge's life, which every binding is made under.
 	base context.Context //nolint:containedctx // the edge's own life, which every binding derives from
+	// owners is GitHub's recent yeses for owners, which a recheck may reuse, and recheck the edge's
+	// recheck interval, half of which (of a shared terminal's own) a yes is reused within (#2099); a nil
+	// owners reuses none.
+	owners  *ownerProofs
+	recheck time.Duration
 }
 
 // ownerProver proves a workspace's owner still able to write (*workspacectl.Requests).
@@ -84,27 +89,12 @@ const attachWhyWait = 5 * time.Second
 // the owner is proved again, whoever attaches: a terminal reaches what the owner's
 // credentials reach.
 func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*edge.Attachment, *api.Refusal) {
-	access, refused := e.ops.Attachable(ctx, g, id)
+	access, compute, refused := e.admit(ctx, g, id)
 	if refused != nil {
 		return nil, refused
 	}
 
 	ws := access.Workspace
-
-	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
-	// workspace, as the API says every other refusal.
-	if e.plane == nil {
-		return nil, refuseAttachNoWire
-	}
-
-	if refused := e.prove(ctx, ws, !access.Owner()); refused != nil {
-		return nil, refused
-	}
-
-	compute, err := e.computes.WorkspaceCompute(ctx, ws.CurrentCompute)
-	if err != nil {
-		return nil, refuseAttachUnread
-	}
 
 	// BOUND BEFORE IT IS OPENED, and the open ended by the binding's end as well as its own
 	// bound, so a move while it opens never leaves a terminal on the compute the
@@ -170,6 +160,60 @@ func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*ed
 	return &edge.Attachment{Stream: stream, Life: life, End: end, Abort: abort, Shared: !access.Owner()}, nil
 }
 
+// admit is everything an attach decides before it binds and opens a stream: the API's decision, a
+// node wire, the owner proved again, whoever attaches, and the compute it runs on read. The one
+// decision the preflight answers (Check).
+func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
+) (api.Access, workspace.Compute, *api.Refusal) {
+	access, refused := e.ops.Attachable(ctx, g, id)
+	if refused != nil {
+		return api.Access{}, workspace.Compute{}, refused
+	}
+
+	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
+	// workspace, as the API says every other refusal.
+	if e.plane == nil {
+		return access, workspace.Compute{}, refuseAttachNoWire
+	}
+
+	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
+	// again whether the person still sees the workspace before it says why.
+	if refused := e.prove(ctx, access.Workspace, !access.Owner(), false); refused != nil {
+		return access, workspace.Compute{}, refused
+	}
+
+	compute, err := e.computes.WorkspaceCompute(ctx, access.Workspace.CurrentCompute)
+	if err != nil {
+		return access, workspace.Compute{}, refuseAttachUnread
+	}
+
+	return access, compute, nil
+}
+
+// Check is the preflight a browser asks before it opens a terminal (GET
+// /api/v1/workspaces/{id}/terminal), since it cannot read why an upgrade was refused: admit's
+// answer, nothing opened, and the workspace and the person's access to it read again after the
+// owner's proof, as an open reads them again before it hands its terminal over, so a share revoked
+// or a workspace moved meanwhile is never answered yes.
+func (e *edgeAttach) Check(ctx context.Context, g *webauth.Grant, id string) *api.Refusal {
+	access, _, refused := e.admit(ctx, g, id)
+
+	switch {
+	case refused != nil && access.Workspace.ID == "":
+		return refused
+	case refused != nil:
+		// A REFUSAL LEARNT WHILE THE OWNER WAS PROVED is said only to a person who still sees the
+		// workspace: one whose share went meanwhile is answered as the API answers them.
+		if again := e.stillOn(ctx, g, id, access.Workspace.CurrentCompute); again != nil {
+			return again
+		}
+
+		return refused
+	default:
+		return e.stillOn(ctx, g, id, access.Workspace.CurrentCompute)
+	}
+}
+
 // stillOn is nil when workspace id still runs on compute for g, read again from the
 // ledger, a collaborator's proof taken from the one the open just made; otherwise the
 // refusal that says why not.
@@ -226,7 +270,8 @@ func (e *edgeAttach) Recheck(ctx context.Context, g *webauth.Grant, id string) *
 
 	ws := access.Workspace
 
-	if refused := e.prove(ctx, ws, !access.Owner()); refused != nil {
+	// A RECHECK MAY REUSE GITHUB'S RECENT YES for the same owner of the same repository (#2099).
+	if refused := e.prove(ctx, ws, !access.Owner(), true); refused != nil {
 		return refused
 	}
 
@@ -241,8 +286,15 @@ func (e *edgeAttach) Recheck(ctx context.Context, g *webauth.Grant, id string) *
 // words its answer as a create's is (workspaceRefusal): GitHub's no, or no App that
 // reaches the repository, is forbidden; GitHub not answering is could-not-tell. shared
 // says a collaborator asked (#1322), who is told it is the owner GitHub refused.
-func (e *edgeAttach) prove(ctx context.Context, ws workspace.Workspace, shared bool) *api.Refusal {
-	return proveOwner(ctx, e.prover, ws, shared, "attach to", attachOwnerRefusals)
+//
+// reuse lets a recheck take GitHub's yes for the same proof from within half the terminal's own recheck
+// interval, a shared one's never more than five minutes, rather than ask again (#2099); an open never
+// does.
+func (e *edgeAttach) prove(ctx context.Context, ws workspace.Workspace, shared, reuse bool) *api.Refusal {
+	return e.owners.prove(ctx, ws, reuse, edge.AttachRecheckEvery(e.recheck, shared)/2,
+		func(ctx context.Context) *api.Refusal {
+			return proveOwner(ctx, e.prover, ws, shared, "attach to", attachOwnerRefusals)
+		})
 }
 
 // ownerRefusals are the words a proof of an owner is refused in that name what it would have

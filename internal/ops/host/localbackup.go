@@ -80,6 +80,18 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		return err
 	}
 
+	// ONE FILE NAMED AS TWO APPS' KEYS would be archived as the runner key while the backup says the other is
+	// not carried (#2015): refused before anything is archived.
+	shared, unread := config.SharedKeyFiles(cfg.KeyPaths())
+	if len(unread) > 0 && len(cfg.KeyPaths()) > 1 {
+		fmt.Fprintf(env.Stdout, "Could not tell whether %s name another App's key file on this host; the "+
+			"backup carries the runner key alone, so it goes on.\n", strings.Join(unread, ", "))
+	}
+	if len(shared) > 0 {
+		return fmt.Errorf("two App keys are one file, and every App holds its own key: %s",
+			strings.Join(shared, "; "))
+	}
+
 	if cfg.Server == nil {
 		return fmt.Errorf("%s declares no control plane, and a backup is of one: the ledger, the "+
 			"deployment identity and the node-wire authority all live in server.state_dir. Run "+
@@ -608,6 +620,18 @@ func noteWorkspacesKeys(env cli.Env, cfg *config.Config) {
 		fmt.Fprintf(env.Stdout, "note     target %s's workspaces App key (%s) is NOT in this backup (%s): a "+
 			"restore refuses workspaces until a new key is generated on the App's page\n", t.Name,
 			t.WorkspacesApp.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
+	}
+
+	// A COMMENTS APP'S KEY IS NOT CARRIED EITHER (#519), and a restore without it comments on nothing.
+	for _, t := range cfg.GitHubTargets() {
+		c, ok := cfg.CommentsAppOf(t.Name)
+		if !ok {
+			continue
+		}
+
+		fmt.Fprintf(env.Stdout, "note     target %s's comments App key (%s) is NOT in this backup (%s): a "+
+			"restore comments on no pull request until a new key is generated on the App's page\n", t.Name,
+			c.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
 	}
 }
 

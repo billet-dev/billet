@@ -903,6 +903,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/terminal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether you may open a terminal in a running workspace now, as its owner or a collaborator, and where */
+        get: operations["getWorkspaceTerminal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1116,8 +1133,9 @@ export interface components {
             context_id?: string;
             /** @description CreatedAt, StartedAt, EndedAt and ExpiresAt are RFC 3339; ExpiresAt is when the session's release is asked whatever its activity. */
             created_at: string;
-            /** @description EgressAddress is the public address the session's traffic leaves from, as billet measured it when the session started (#1565): its node dialled the edge from the session's own network, before its browser existed, and the edge recorded the address it came from. On a session's own read alone, and absent while unknown (the deployment measures none, the session's node is too old to, or the measurement did not arrive); EgressMeasuredAt is when. */
+            /** @description EgressAddress is the public address the session's traffic leaves from, as billet measured it when the session started (#1565): its node dialled the edge from the session's own network, before its browser existed, and the edge recorded the address it came from. On a session's own read alone, and absent while unknown (the deployment measures none, the session's node is too old to, or the measurement did not arrive). */
             egress_address?: string;
+            /** @description EgressMeasuredAt is when the edge measured EgressAddress, absent while it is unknown. */
             egress_measured_at?: string;
             ended_at?: string;
             expires_at: string;
@@ -1635,6 +1653,8 @@ export interface components {
              * @description Matches counts the lines that matched, past those answered; AtLeast says the search stopped counting at its bound. Partial says the search may have missed lines: the window held more of the deployment's jobs than one read takes (as the statistics say it, the deployment's), or the search matched as many of their rows as one search reads, or ran out of its time, or the index holds no day as early as the window's start.
              */
             matches: number;
+            /** @description MatchesInexact says Matches may be no exact count of what the caller may see (#519): it may count lines of a job found, once its lines were read, to be one the caller may no longer see, whose lines are left out, or of a job admitted by its recorded name alone, which may since have been proved another repository's. */
+            matches_inexact: boolean;
             notice: string;
             partial: boolean;
             since: string;
@@ -2011,6 +2031,11 @@ export interface components {
             jobs: number;
             run: components["schemas"]["api.Percentiles"];
             workflow: string;
+        };
+        /** @description WorkspaceTerminal is what the preflight answers: where the terminal is opened. */
+        "api.WorkspaceTerminal": {
+            /** @description Attach is the path of the WebSocket the terminal is opened on, at the edge's own origin, upgraded with the billet.attach.v1 subprotocol. */
+            attach: string;
         };
         /** @description AgentState is what a workspace's coding agent is doing, as its guest reports it: whether its session is up (up, down, unknown, or, as its guest's supervisor says (#1391), restarting after an unexpected end or exited for good), what its hooks last recorded (none, working, waiting, finished, unknown) with the hook's event (UserPromptSubmit, Notification, Stop, other) and when, by the guest's clock. Beside restarting and exited alone, Exit says how the agent ended (deliberate: it exited by its own choice, its owner's /exit among them; stopped: it was told to stop; crashed; unknown); Restarts is how many times in a row its supervisor has started it again (over the whole run, for a scheduled run's agent, #1464), at most 5, after which it is left exited, beside any session once it is one or more. Beside restarting, the state is none, or the finished of the agent that ended, never of the one started again. StartRequest is the last start of the agent its owner asked (#1462), by the identity its start's answer named, and StartOutcome what became of it: starting, started, ended (it ended as it started), not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's attempt whose agent recorded it finished before it ended and was started again, and when (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the workspace's own task superseded. Only a read the guest answered says any of them. */
         "apiwire.AgentState": {
@@ -8660,6 +8685,99 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["apiwire.WaitingTask"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getWorkspaceTerminal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether you may open a terminal in a running workspace now, as its owner or a collaborator, and where */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.WorkspaceTerminal"];
                 };
             };
             /** @description the request is not one this route understands */

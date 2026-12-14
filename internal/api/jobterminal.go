@@ -103,16 +103,26 @@ func (a *API) JobTerminal(ctx context.Context, g *webauth.Grant, lease string) *
 	}
 
 	// AUTHORISED ON THE JOB'S OWN ROW before the authority reads anything of it.
-	scope := g.Scope()
-	rec, err := a.jobs.Record(ctx, lease, scope.Sees)
+	one := a.admitOneJob(g)
+	rec, err := a.jobs.Record(ctx, lease, one.Admit)
+	if errors.Is(err, jobrecord.ErrNotAdmitted) || (err == nil && !one.Admit(rec.Admission)) {
+		if one.couldNotTell.Load() {
+			return refuseTerminalUnknown
+		}
+
+		return refuseTerminalNoJob
+	}
 
 	switch {
-	case errors.Is(err, alloc.ErrLeaseNotFound), errors.Is(err, jobrecord.ErrNotAdmitted):
+	case errors.Is(err, alloc.ErrLeaseNotFound):
 		return refuseTerminalNoJob
 	case err != nil:
 		return refuseTerminalUnknown
-	case !scope.Sees(rec.Repository):
-		return refuseTerminalNoJob
+	case rec.Admission.IDs == (alloc.RepositoryIDs{}):
+		// ONLY A JOB ADMITTED BY GITHUB'S IDS (#519): the authority reads the row again, and a job proved
+		// between the two reads would be decided of a repository the caller was never admitted to. The
+		// authority refuses an unproved job all the same; until it is proved, could-not-tell.
+		return refuseTerminalUnknown
 	}
 
 	err = a.terminals.Triggered(ctx, lease, id)

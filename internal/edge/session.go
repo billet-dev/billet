@@ -30,6 +30,9 @@ type live struct {
 	// failedAt is when the last recheck GitHub did not answer was, zero once one
 	// succeeds.
 	failedAt time.Time
+	// issuerGen is the resolution of an issuer's grant the grant was scoped by
+	// (#519), which a later resolution replaces.
+	issuerGen uint64
 }
 
 // refusal is why a request was not authenticated: its status, code and words.
@@ -333,7 +336,7 @@ func (s *Server) issuerBearer(ctx context.Context, raw string) (*webauth.Grant, 
 		return nil, refuseBearer
 	}
 
-	scope := issuer.Grant.Within(s.opts.Served)
+	scope := s.issuerScope(issuer)
 	if scope.Empty() {
 		return nil, refuseNoAccess
 	}
@@ -715,7 +718,7 @@ func (s *Server) unknownOutcome(id, issuer, subject string, until time.Time) {
 	ending := s.heldFor(issuer, subject, func(webauth.Principal) bool { return false })
 	every := s.settleEvery
 	s.mu.Unlock()
-	endGrants(ending)
+	s.endGrants(ending)
 
 	if running {
 		return
@@ -755,7 +758,7 @@ func (s *Server) settled(key, issuer, subject string) bool {
 	ending := s.heldFor(issuer, subject, func(webauth.Principal) bool { return false })
 	delete(s.unsettled, key)
 	s.mu.Unlock()
-	endGrants(ending)
+	s.endGrants(ending)
 
 	return true
 }
@@ -836,11 +839,21 @@ func (s *Server) isBarred(id string, now time.Time) bool {
 }
 
 // endGrants ends, outside s.mu, the grants taken from the live map under it.
-func endGrants(ending []*live) {
+func (s *Server) endGrants(ending []*live) {
+	var people []int64
+
 	for _, l := range ending {
 		l.mu.Lock()
 		l.grant.End()
+		if id, ok := l.grant.Principal.GitHubID(); ok {
+			people = append(people, id)
+		}
 		l.mu.Unlock()
+	}
+
+	// WHAT THE CONTROL PLANE KEEPS OF THESE PEOPLE IN MEMORY GOES WITH THEIR SESSIONS (#2099).
+	if len(people) > 0 && s.opts.PeopleSignedOut != nil {
+		s.opts.PeopleSignedOut(people)
 	}
 }
 
@@ -875,7 +888,7 @@ func (s *Server) relinked(issuer, subject string, now GitHubLink) {
 	ending := s.heldFor(issuer, subject, func(p webauth.Principal) bool { return sameGitHub(p, want) })
 	s.mu.Unlock()
 
-	endGrants(ending)
+	s.endGrants(ending)
 }
 
 // unlinked ends every grant this process holds for one subject of one issuer,
@@ -887,7 +900,7 @@ func (s *Server) unlinked(issuer, subject string) {
 	ending := s.heldFor(issuer, subject, func(webauth.Principal) bool { return false })
 	s.mu.Unlock()
 
-	endGrants(ending)
+	s.endGrants(ending)
 }
 
 // liveFor is the live entry for a standing session. An issuer's session is
@@ -917,6 +930,19 @@ func (s *Server) liveFor(row *Session, gen uint64) (*live, bool, bool) {
 		holds := l.grant.Holds()
 		older := row.Kind == webauth.KindOIDC && row.LinkVersion < l.version
 		same := row.Kind != webauth.KindOIDC || sameGitHub(l.grant.Principal, principalOf(row, issuer.LinkGitHub))
+		// A NEW RESOLUTION OF THE ISSUER'S GRANT TO GITHUB'S IDS (#519) rescopes the standing
+		// grant before it is used, as ReissueIssuer does when the resolution is published.
+		if holds && (older || same) && row.Kind == webauth.KindOIDC && known {
+			if now := s.rescopeIssuerLocked(row.ID, l, issuer); now != l {
+				l.mu.Unlock()
+				if now == nil {
+					return nil, false, false
+				}
+				now.version = max(now.version, row.LinkVersion)
+
+				return now, true, false
+			}
+		}
 		switch {
 		case holds && (older || same):
 			l.version = max(l.version, row.LinkVersion)
@@ -945,13 +971,13 @@ func (s *Server) liveFor(row *Session, gen uint64) (*live, bool, bool) {
 		return nil, false, true
 	}
 
-	scope := issuer.Grant.Within(s.opts.Served)
+	scope, gen := s.issuerScopeGen(issuer)
 	if scope.Empty() {
 		return nil, false, false
 	}
 
 	l := &live{grant: webauth.NewGrant(s.base, principalOf(row, issuer.LinkGitHub), scope, row.ExpiresAt),
-		version: row.LinkVersion, checkedAt: s.opts.Now()}
+		version: row.LinkVersion, checkedAt: s.opts.Now(), issuerGen: gen}
 	s.live[row.ID] = l
 
 	return l, true, false
@@ -1117,7 +1143,7 @@ func (s *Server) reread(ctx context.Context, row *Session, l *live, now time.Tim
 		return refuseUnavailable
 	}
 
-	scope := webauth.NewScope(nil, repos).Within(s.opts.Served)
+	scope := visibleScope(repos, s.opts.Served)
 	if scope.Empty() {
 		s.lose(ctx, row, "github: the person sees no served repository")
 
@@ -1307,7 +1333,7 @@ func (s *Server) drop(id string) {
 	s.mu.Unlock()
 
 	if ok {
-		endGrants([]*live{l})
+		s.endGrants([]*live{l})
 	}
 }
 
@@ -1323,7 +1349,7 @@ func (s *Server) ended(id string) {
 	s.mu.Unlock()
 
 	if ok {
-		endGrants([]*live{l})
+		s.endGrants([]*live{l})
 	}
 }
 
@@ -1707,4 +1733,60 @@ func (p *tokenPass) after(left []string) bool {
 	p.cuts++
 
 	return false
+}
+
+// rescopeIssuerLocked brings a standing issuer grant to its issuer's grant as resolved now (#519), with
+// s.mu and l.mu held: a resolution it was already scoped by changes nothing, one that sees at least as
+// much rescopes it, and one that sees less ends it and everything it authorised, the session going on
+// by a grant rebuilt from the live grant's own person, link and expiry, never a row read before. It
+// answers the live grant to use, nil where the issuer's grant covers nothing served.
+func (s *Server) rescopeIssuerLocked(id string, l *live, issuer Issuer) *live {
+	scope, gen := s.issuerScopeGen(issuer)
+	if gen == l.issuerGen {
+		return l
+	}
+	if !scope.Empty() && l.grant.Rescope(scope) {
+		l.issuerGen = gen
+
+		return l
+	}
+
+	l.grant.End()
+	if scope.Empty() {
+		delete(s.live, id)
+
+		return nil
+	}
+	now := &live{grant: webauth.NewGrant(s.base, l.grant.Principal, scope, l.grant.ExpiresAt), version: l.version,
+		token: l.token, checkedAt: l.checkedAt, issuerGen: gen}
+	s.live[id] = now
+
+	return now
+}
+
+// ReissueIssuer brings every standing grant of the issuer at route to its grant as resolved now (#519),
+// which the control plane calls once it has published a resolution that changed: a request or stream a
+// narrowed grant authorised ends then, not at its session's next request.
+func (s *Server) ReissueIssuer(route string) {
+	var issuer Issuer
+	found := false
+	for _, i := range s.opts.Issuers {
+		if i.Route == route {
+			issuer, found = i, true
+		}
+	}
+	if !found {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for id, l := range s.live {
+		l.mu.Lock()
+		if p := l.grant.Principal; p.Kind == webauth.KindOIDC && p.Issuer == issuer.Verifier.Name() {
+			s.rescopeIssuerLocked(id, l, issuer)
+		}
+		l.mu.Unlock()
+	}
 }

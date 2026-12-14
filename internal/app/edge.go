@@ -152,11 +152,23 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031): no person signs in to it.
 	opts.ApplicationsOnly = applicationsOnly
 
+	// EACH ISSUER'S GRANT RESOLVED TO GITHUB'S IDS (#519), now and every few minutes, read by the
+	// edge without waiting on GitHub.
+	grants := newIssuerGrants(terminals.targets, log)
+	configured := map[string]webauth.Scope{}
+	for _, iss := range opts.Issuers {
+		configured[iss.Route] = iss.Grant
+	}
+	opts.IssuerGrant = grants.Of
+
 	// A WORKSPACE IS REACHED ONLY OVER ITS NODE'S RELAY CHANNEL, and what reaches it is
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
 	// the node wire is served, and previews where they are configured.
 	var bindings *edgePreviews
-	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx}
+	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
+		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
+	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
+	workspaces.terminal = attach
 
 	if plane != nil {
 		bindings = newEdgePreviews(a, plane, cfg.Server.Workspaces, log)
@@ -180,6 +192,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// ATTACH IS SERVED WHETHER OR NOT A NODE WIRE IS: one that is not answers not offered,
 	// once the person is known to own the workspace.
 	opts.Attach = attach
+	// AND WHAT IT KEEPS OF A PERSON GOES WITH THEIR SESSION (#2099).
+	opts.PeopleSignedOut = attach.owners.forget
 
 	// AND A JOB'S, ON THE API'S DECISION, which answers not offered without a node wire once the
 	// person is known to be the one its run's triggering user.
@@ -235,6 +249,12 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		stop()
 
 		return nil, err
+	}
+
+	// STARTED ONCE THE EDGE IS, so a resolution that moves rescopes its standing grants.
+	if len(configured) > 0 {
+		grants.notify = srv.ReissueIssuer
+		background("issuer grants", func(loop context.Context) { grants.run(loop, configured) })
 	}
 
 	ln := bound
@@ -433,6 +453,9 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	if opt, ok := jobLogsOption(cfg, a, plane); ok {
 		apiOpts = append(apiOpts, opt)
 	}
+
+	// WORKSPACES' TERMINALS' PREFLIGHT, the edge's attach's decision once serveEdge has built it.
+	apiOpts = append(apiOpts, api.WithWorkspaceTerminals(workspaces))
 
 	// JOBS' TERMINALS WHERE A TIER OFFERS ONE (#533), decided by the SSH gateway's authority.
 	if terminals != nil {
@@ -731,8 +754,8 @@ func (j *edgeJobs) List(ctx context.Context, f alloc.JobFilter, after alloc.JobC
 }
 
 // RunJobs is one run's jobs, for a run's page.
-func (j *edgeJobs) RunJobs(ctx context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error) {
-	return j.a.ListRunJobs(ctx, run, repo, limit)
+func (j *edgeJobs) RunJobs(ctx context.Context, run int64, limit int) ([]alloc.JobSummary, error) {
+	return j.a.ListRunJobs(ctx, run, limit)
 }
 
 // Counts is how many jobs were assigned in a window, by what their state is worded
@@ -742,7 +765,8 @@ func (j *edgeJobs) Counts(ctx context.Context, from, until time.Time) ([]alloc.J
 }
 
 // Series is one job's series, admitted on its repository before the rest is read.
-func (j *edgeJobs) Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error) {
+func (j *edgeJobs) Series(ctx context.Context, lease string, admit func(alloc.JobRepository) bool,
+) (jobrecord.Series, error) {
 	s, err := jobrecord.ReadSeries(ctx, j.a, lease, admit)
 	if err != nil || j.usage == nil || s.Unavailable != jobrecord.NoUsageReport {
 		return s, err
@@ -757,15 +781,15 @@ func (j *edgeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 }
 
 // ScopedFacts is the jobs of a scope's owners and repositories, each read to the bound.
-func (j *edgeJobs) ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string,
+func (j *edgeJobs) ScopedFacts(ctx context.Context, from, until time.Time, scope alloc.ReadScope,
 ) ([]alloc.JobFact, bool, error) {
-	return j.a.ScopedJobFacts(ctx, from, until, owners, repos)
+	return j.a.ScopedJobFacts(ctx, from, until, scope)
 }
 
 // ScopedCounts is the counts of a scope's owners and repositories, each read to the bound.
-func (j *edgeJobs) ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string,
+func (j *edgeJobs) ScopedCounts(ctx context.Context, from, until time.Time, scope alloc.ReadScope,
 ) ([]alloc.JobStateCount, bool, error) {
-	return j.a.ScopedJobStateCounts(ctx, from, until, owners, repos)
+	return j.a.ScopedJobStateCounts(ctx, from, until, scope)
 }
 
 // EarliestStart is the earliest start the jobs' history records, for the statistics'
@@ -774,10 +798,20 @@ func (j *edgeJobs) EarliestStart(ctx context.Context) (time.Time, bool, error) {
 	return j.a.EarliestJobStart(ctx)
 }
 
+// Admission is what one job's history is admitted by now.
+func (j *edgeJobs) Admission(ctx context.Context, lease string) (alloc.JobRepository, error) {
+	rec, err := j.a.Job(ctx, lease)
+	if err != nil {
+		return alloc.JobRepository{}, err
+	}
+
+	return rec.Repository(), nil
+}
+
 // Record is one job's record as a reader who is not an operator is shown it:
 // admitted on its repository before the rest is read, and strict, so a part the
 // ledger could not read refuses the request rather than being worded into it.
-func (j *edgeJobs) Record(ctx context.Context, lease string, admit func(repo string) bool,
+func (j *edgeJobs) Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool,
 ) (jobrecord.Record, error) {
 	return jobrecord.Read(ctx, j.a, lease, jobrecord.ReadOptions{Priors: j.priors.at(ctx), Admit: admit,
 		Strict: true})

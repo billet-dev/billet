@@ -180,7 +180,7 @@ type GitHub interface {
 	Exchange(ctx context.Context, code, redirect, verifier string, now time.Time) (github.UserToken, error)
 	Refresh(ctx context.Context, t github.UserToken, now time.Time) (github.UserToken, error)
 	User(ctx context.Context, t github.UserToken) (github.SignInUser, error)
-	VisibleRepositories(ctx context.Context, t github.UserToken) ([]string, error)
+	VisibleRepositories(ctx context.Context, t github.UserToken) ([]github.VisibleRepository, error)
 }
 
 // OrgRoles is what a GitHub person's role in an organisation is read through: OrgMember and
@@ -235,7 +235,12 @@ type Options struct {
 	Recheck  time.Duration
 	// Served is what the deployment serves; no grant reaches past it.
 	Served webauth.Scope
-	Store  SessionStore
+	// IssuerGrant, when set, is an issuer's grant as last resolved to GitHub's ids
+	// (#519), read without waiting on anything, and that resolution's generation,
+	// which changes whenever what it resolved to does; unset, the grant is its names
+	// alone, which admit no job's history.
+	IssuerGrant func(route string, grant webauth.Scope) (webauth.Scope, uint64)
+	Store       SessionStore
 	// GitHub is nil when GitHub sign-in is not configured.
 	GitHub GitHub
 	// OrgRoles, when set, asks GitHub with a GitHub sign-in's own token whether the person owns
@@ -255,6 +260,10 @@ type Options struct {
 	// Attach opens a terminal in a person's own running workspace over the edge
 	// (ADR-040); nil serves no attach, which the API answers as a route it has not.
 	Attach AttachSource
+	// PeopleSignedOut, when set, is told the GitHub ids of the people whose sessions' grants this process
+	// ended (a sign-out, a revocation, a link lost), so what the control plane keeps of them in memory
+	// goes with them (#2099).
+	PeopleSignedOut func(people []int64)
 	// JobAttach opens a terminal in a running job's VM for the person who triggered its
 	// run (#533, ADR-038), by the lease; nil serves none.
 	JobAttach AttachSource
@@ -444,7 +453,7 @@ func New(base context.Context, o Options) (*Server, error) {
 		views: views{byApp: map[string]int{}, slots: make(chan struct{}, viewAll), frameWait: viewWriteWait,
 			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap,
 			edge:  &sharedPace{p: pace{rate: float64(o.EdgeViewBandwidth), cap: viewPauseCap}},
-			input: viewInputBandwidth},
+			input: viewInputBandwidth, shares: map[string]*appShare{}, edgeRate: float64(o.EdgeViewBandwidth)},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
 		viewerMinting: make(chan struct{}, viewerMints),
 		viewerWait:    viewerReadWait, viewerSDK: sdk, probing: make(chan struct{}, egressProbing)}, nil
@@ -478,6 +487,8 @@ var edgeRoutes = []route{
 	// THE APP'S FILES, where Expo's export writes them: its bundles and its images.
 	{"GET " + appBundles + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
 	{"GET " + appAssets + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
+	// AND WHAT INSTALLS IT, to anyone: its manifest and icons alone (#519).
+	{"GET " + appInstall + "{name}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.installFile) }},
 	{"GET /healthz", always, func(*Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -681,4 +692,33 @@ func postsItself(next http.HandlerFunc) http.Handler {
 
 		next(w, r)
 	})
+}
+
+// visibleScope is the scope of the repositories GitHub listed the person as seeing, each by its name
+// and GitHub's ids, within what the deployment serves.
+func visibleScope(repos []github.VisibleRepository, served webauth.Scope) webauth.Scope {
+	rs := make([]webauth.Repository, 0, len(repos))
+	for _, r := range repos {
+		rs = append(rs, webauth.Repository{Name: r.FullName, ID: r.ID, OwnerID: r.OwnerID})
+	}
+
+	return webauth.NewScopeOf(nil, rs).Within(served)
+}
+
+// issuerScope is what an issuer's person may see: its grant, as last resolved to GitHub's ids, within
+// what the deployment serves.
+func (s *Server) issuerScope(issuer Issuer) webauth.Scope {
+	scope, _ := s.issuerScopeGen(issuer)
+
+	return scope
+}
+
+// issuerScopeGen is issuerScope and the generation of the resolution it was read from.
+func (s *Server) issuerScopeGen(issuer Issuer) (webauth.Scope, uint64) {
+	grant, gen := issuer.Grant, uint64(0)
+	if s.opts.IssuerGrant != nil {
+		grant, gen = s.opts.IssuerGrant(issuer.Route, grant)
+	}
+
+	return grant.Within(s.opts.Served), gen
 }
