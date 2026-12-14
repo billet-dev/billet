@@ -1,0 +1,442 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/sealing"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/webpush"
+	"github.com/billet-dev/billet/internal/workspace"
+)
+
+// THE NOTIFIER'S RULE (#519): a baseline first, could-not-tell never a push, a change into finished or
+// waiting owed and any other change clearing it, at most one push a minute with the latest winning, and a
+// new compute a new baseline.
+func TestDecidePushFollowsTheAgentsStateOnceAMinute(t *testing.T) {
+	t.Parallel()
+
+	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	ws := alloc.PushWorkspace{ID: "w1", OwnerID: 7, Name: "fix", CurrentCompute: "c1"}
+	read := func(state, at string) api.AgentState {
+		return api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: state, At: at}
+	}
+	unknown := api.AgentState{Read: apiwire.AgentUnknown, Why: apiwire.AgentWhyUnreachable}
+
+	type step struct {
+		name  string
+		st    api.AgentState
+		after time.Duration
+		push  string
+	}
+	run := func(t *testing.T, steps []step) {
+		t.Helper()
+
+		var (
+			prev alloc.PushObservation
+			have bool
+		)
+		for _, s := range steps {
+			next, event, changed := decidePush(prev, have, ws, s.st, t0.Add(s.after))
+			if event != s.push {
+				t.Errorf("%s: pushed %q, want %q (kept %+v)", s.name, event, s.push, next)
+			}
+			if event != "" && !changed {
+				t.Errorf("%s: pushed and kept nothing", s.name)
+			}
+			if changed {
+				prev, have = next, true
+			}
+		}
+	}
+
+	run(t, []step{
+		{"an agent already finished when first seen", read("finished", "a"), 0, ""},
+		{"read again", read("finished", "a"), 30 * time.Second, ""},
+		{"could not tell", unknown, time.Minute, ""},
+		{"working", read("working", "b"), 90 * time.Second, ""},
+		{"finished", read("finished", "c"), 2 * time.Minute, "finished"},
+		{"finished, read again", read("finished", "c"), 150 * time.Second, ""},
+		{"working, within the minute", read("working", "d"), 160 * time.Second, ""},
+		{"waiting, within the minute: owed", read("waiting", "e"), 170 * time.Second, ""},
+		{"still waiting, the minute passed: sent", read("waiting", "e"), 190 * time.Second, "waiting"},
+		{"working", read("working", "f"), 200 * time.Second, ""},
+		{"waiting again", read("waiting", "g"), 260 * time.Second, "waiting"},
+		{"a second wait recorded at another time", read("waiting", "h"), 330 * time.Second, "waiting"},
+	})
+
+	run(t, []step{
+		{"baseline", read("working", "a"), 0, ""},
+		{"finished", read("finished", "b"), 10 * time.Second, "finished"},
+		{"waiting within the minute: owed", read("waiting", "c"), 20 * time.Second, ""},
+		{"working before the minute: the latest wins, nothing owed", read("working", "d"), 30 * time.Second, ""},
+		{"working after the minute", read("working", "d"), 90 * time.Second, ""},
+	})
+
+	// A NEW COMPUTE IS A NEW BASELINE: a resumed workspace's agent is not pushed for what it says first.
+	var prev alloc.PushObservation
+	prev, _, _ = decidePush(prev, false, ws, read("working", "a"), t0)
+	moved := ws
+	moved.CurrentCompute = "c2"
+	if _, event, _ := decidePush(prev, true, moved, read("finished", "b"), t0.Add(time.Hour)); event != "" {
+		t.Errorf("a new compute's first read pushed %q", event)
+	}
+}
+
+// pushRig is a ledger with a sealing key, a signed-in session, a running workspace, and the push service
+// over them on a clock the test moves, sending to a push service the test scripts.
+type pushRig struct {
+	db   *state.DB
+	a    *alloc.Allocator
+	svc  *pushService
+	mu   sync.Mutex
+	now  time.Time
+	sent []*http.Request
+	// status is what the push service answers.
+	status int
+	// agent is what the workspace's guest says.
+	agent api.AgentState
+	// device is the device's key, which reads what it was sent.
+	device *ecdh.PrivateKey
+	auth   []byte
+}
+
+const (
+	pushOwner   = int64(583231)
+	pushSession = "session-1"
+	pushWS      = "0123456789abcdef0123456789abcdef"
+)
+
+func newPushRig(t *testing.T) *pushRig {
+	t.Helper()
+
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	r := &pushRig{db: db, now: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC), status: http.StatusCreated}
+	tier := config.Tier{Label: "t", Provider: config.ProviderDocker, GuestOS: config.GuestLinux, VCPU: 2,
+		Memory: 8 * config.GiB, Image: "ubuntu:24.04"}
+	if r.a, err = alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, []config.Tier{tier},
+		alloc.WithClock(r.clock)); err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: t.TempDir()}}
+	if _, _, _, err := MintSealingKey(t.Context(), r.a, cfg.Server.IdentityDir, kmsDeployment, "test"); err != nil {
+		t.Fatalf("MintSealingKey: %v", err)
+	}
+	ring := SealingRing(t.Context(), cfg, kmsDeployment, r.a)
+
+	r.svc = &pushService{a: r.a, ring: func(context.Context) (sealing.Ring, error) { return ring, nil },
+		services: webpush.Services{"push.example.com"}, subject: "mailto:ops@example.com", now: r.clock,
+		log: slog.New(slog.DiscardHandler), send: r.send}
+
+	if r.device, err = ecdh.P256().GenerateKey(nil); err != nil {
+		t.Fatal(err)
+	}
+	r.auth = bytes.Repeat([]byte{5}, 16)
+
+	r.exec(t, `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, subject_id,
+		created_at, expires_at) VALUES ($1, 'th', 'ch', 'github', 'github', 'octocat', '583231', $2, $3)`,
+		pushSession, pushStamp(r.now.Add(-time.Hour)), pushStamp(r.now.Add(24*time.Hour)))
+	r.exec(t, `INSERT INTO workspaces (id, owner, organisation, repository, name, golden_id, volume, state,
+		current_compute, owner_id, created_at, updated_at)
+		VALUES ($1, 'octocat', 'acme', 'acme/api', 'fix-login', 'g', 'v', 'running', 'c1', $2, $3, $3)`,
+		pushWS, pushOwner, pushStamp(r.now))
+
+	return r
+}
+
+func pushStamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
+
+func (r *pushRig) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+
+	if err := r.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), query, args...)
+
+		return err
+	}); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func (r *pushRig) clock() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.now
+}
+
+func (r *pushRig) advance(d time.Duration) {
+	r.mu.Lock()
+	r.now = r.now.Add(d)
+	r.mu.Unlock()
+}
+
+func (r *pushRig) send(req *http.Request) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.sent = append(r.sent, req)
+
+	return r.status, nil
+}
+
+func (r *pushRig) says(state, at string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.agent = api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: state, At: at}
+}
+
+func (r *pushRig) read(_ context.Context, ws workspace.Workspace) api.AgentState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if ws.ID != pushWS || ws.CurrentCompute != "c1" || ws.State != workspace.StateRunning {
+		return api.AgentState{Read: apiwire.AgentUnknown}
+	}
+
+	return r.agent
+}
+
+func (r *pushRig) subscribe(t *testing.T, endpoint string) string {
+	t.Helper()
+
+	id, err := r.svc.Subscribe(t.Context(), pushOwner, pushSession, endpoint, r.device.PublicKey().Bytes(), r.auth)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+
+	return id
+}
+
+// taken is what was sent since the last call.
+func (r *pushRig) taken() []*http.Request {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	out := r.sent
+	r.sent = nil
+
+	return out
+}
+
+// open is what the device reads of a message sent to it (RFC 8291), as its browser would.
+func (r *pushRig) open(t *testing.T, req *http.Request) map[string]string {
+	t.Helper()
+
+	body, err := io.ReadAll(req.Body)
+	if err != nil || len(body) < 86 {
+		t.Fatalf("the body is %d bytes (%v)", len(body), err)
+	}
+	salt, rs, idlen := body[:16], binary.BigEndian.Uint32(body[16:20]), body[20]
+	if rs != webpush.RecordSize || idlen != 65 {
+		t.Fatalf("the header says rs %d and a key of %d bytes", rs, idlen)
+	}
+	sender, err := ecdh.P256().NewPublicKey(body[21:86])
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := r.device.ECDH(sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := append(append([]byte("WebPush: info\x00"), r.device.PublicKey().Bytes()...), body[21:86]...)
+	ikm, _ := hkdf.Key(sha256.New, shared, r.auth, string(info), 32)
+	cek, _ := hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: aes128gcm\x00", 16)
+	nonce, _ := hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: nonce\x00", 12)
+	block, _ := aes.NewCipher(cek)
+	aead, _ := cipher.NewGCM(block)
+	plain, err := aead.Open(nil, nonce, body[86:], nil)
+	if err != nil || len(plain) == 0 || plain[len(plain)-1] != 2 {
+		t.Fatalf("the device could not read the message: %v", err)
+	}
+
+	var out map[string]string
+	if err := json.Unmarshal(plain[:len(plain)-1], &out); err != nil {
+		t.Fatalf("the message is %q: %v", plain, err)
+	}
+
+	return out
+}
+
+// A WORKSPACE'S OWNER'S DEVICE IS TOLD ONCE WHEN ITS AGENT FINISHES, and only what billet says: the device
+// reads the workspace, its name and the event, encrypted for its own key, through the allowed service, with
+// the deployment's VAPID key; an agent already finished when first seen tells it nothing.
+func TestADeviceIsToldOnceWhenTheAgentFinishes(t *testing.T) {
+	r := newPushRig(t)
+	r.subscribe(t, "https://push.example.com/send/abc")
+
+	r.says("finished", "1")
+	r.svc.pass(t.Context(), r.read)
+	if sent := r.taken(); len(sent) != 0 {
+		t.Fatalf("an agent finished when first seen was pushed %d times", len(sent))
+	}
+
+	r.advance(30 * time.Second)
+	r.says("working", "2")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(30 * time.Second)
+	r.says("finished", "3")
+	r.svc.pass(t.Context(), r.read)
+
+	sent := r.taken()
+	if len(sent) != 1 {
+		t.Fatalf("a finish was pushed %d times, want once", len(sent))
+	}
+	req := sent[0]
+	if req.URL.String() != "https://push.example.com/send/abc" || req.Header.Get("Content-Encoding") != "aes128gcm" ||
+		!strings.HasPrefix(req.Header.Get("Authorization"), "vapid t=") || req.Header.Get("Topic") != pushWS {
+		t.Errorf("the push was %s %v", req.URL, req.Header)
+	}
+	if got := r.open(t, req); got["workspace"] != pushWS || got["name"] != "fix-login" || got["event"] != "finished" ||
+		len(got) != 3 {
+		t.Errorf("the device read %v", got)
+	}
+
+	// THE VAPID KEY IT SIGNED WITH IS THE ONE A PAGE SUBSCRIBES WITH.
+	public, err := r.svc.PublicKey(t.Context())
+	if err != nil || !strings.Contains(req.Header.Get("Authorization"), ", k="+public) {
+		t.Errorf("the push named another key than %q (%v)", public, err)
+	}
+
+	r.advance(30 * time.Second)
+	r.svc.pass(t.Context(), r.read)
+	if sent := r.taken(); len(sent) != 0 {
+		t.Errorf("a finish read again was pushed %d more times", len(sent))
+	}
+}
+
+// A SUBSCRIPTION ITS SERVICE SAYS IS GONE IS FORGOTTEN; ONE IT REFUSED IS KEPT, since a refused message or
+// key is not a device that left.
+func TestAGoneSubscriptionIsForgottenAndARefusedOneKept(t *testing.T) {
+	for status, kept := range map[int]bool{http.StatusGone: false, http.StatusNotFound: false,
+		http.StatusForbidden: true, http.StatusTooManyRequests: true, http.StatusInternalServerError: true} {
+		r := newPushRig(t)
+		r.subscribe(t, "https://push.example.com/send/abc")
+		r.says("working", "1")
+		r.svc.pass(t.Context(), r.read)
+
+		r.mu.Lock()
+		r.status = status
+		r.mu.Unlock()
+		r.advance(time.Minute)
+		r.says("waiting", "2")
+		r.svc.pass(t.Context(), r.read)
+		if n := len(r.taken()); n != 1 {
+			t.Fatalf("%d: pushed %d times", status, n)
+		}
+
+		devices, err := r.svc.Devices(t.Context(), pushOwner)
+		if err != nil || (len(devices) == 1) != kept {
+			t.Errorf("%d: devices after are %v (%v), want kept %t", status, devices, err, kept)
+		}
+	}
+}
+
+// A SIGNED-OUT SESSION'S DEVICES HEAR NOTHING MORE, AND ARE REMOVED (#519): the session ended, the next pass
+// sends nothing and sweeps them.
+func TestASignedOutSessionsDevicesHearNothing(t *testing.T) {
+	r := newPushRig(t)
+	r.subscribe(t, "https://push.example.com/send/abc")
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+
+	r.exec(t, `UPDATE edge_sessions SET ended_at = $1, ended_reason = 'signed_out' WHERE session_id = $2`,
+		pushStamp(r.clock()), pushSession)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+
+	if n := len(r.taken()); n != 0 {
+		t.Errorf("a signed-out session's device was pushed %d times", n)
+	}
+	if devices, err := r.svc.Devices(t.Context(), pushOwner); err != nil || len(devices) != 0 {
+		t.Errorf("a signed-out session's devices are %v (%v), want none", devices, err)
+	}
+}
+
+// ONE DEVICE IS ONE ROW, A PERSON HOLDS AT MOST TEN, AND ONLY AN ALLOWED SERVICE'S HTTPS ENDPOINT WITH A
+// P-256 KEY AND A 16-BYTE SECRET IS KEPT.
+func TestSubscriptionsAreOneADeviceAndBounded(t *testing.T) {
+	r := newPushRig(t)
+
+	first := r.subscribe(t, "https://push.example.com/send/a")
+	if again := r.subscribe(t, "https://push.example.com/send/a"); again != first {
+		t.Errorf("the same device subscribing again is %q, want its row %q", again, first)
+	}
+	for i := 1; i < alloc.MaxPushSubscriptions; i++ {
+		r.subscribe(t, fmt.Sprintf("https://push.example.com/send/%d", i))
+	}
+	_, err := r.svc.Subscribe(t.Context(), pushOwner, pushSession, "https://push.example.com/send/eleven",
+		r.device.PublicKey().Bytes(), r.auth)
+	if !errors.Is(err, api.ErrTooManyPushDevices) {
+		t.Errorf("an eleventh device: %v", err)
+	}
+
+	for name, c := range map[string]struct {
+		endpoint string
+		key      []byte
+		auth     []byte
+	}{
+		"another service": {"https://evil.example.com/x", r.device.PublicKey().Bytes(), r.auth},
+		"http":            {"http://push.example.com/x", r.device.PublicKey().Bytes(), r.auth},
+		"no key":          {"https://push.example.com/x", []byte{4, 1}, r.auth},
+		"a short secret":  {"https://push.example.com/x", r.device.PublicKey().Bytes(), r.auth[:8]},
+	} {
+		if _, err := r.svc.Subscribe(t.Context(), pushOwner, pushSession, c.endpoint, c.key, c.auth); !errors.Is(err,
+			api.ErrPushSubscription) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := r.svc.Subscribe(t.Context(), 0, pushSession, "https://push.example.com/x", r.device.PublicKey().Bytes(),
+		r.auth); err == nil {
+		t.Error("a subscription for nobody was kept")
+	}
+}
+
+// THE DEPLOYMENT HAS ONE VAPID KEY, made once: a second controller over the same ledger opens the same one.
+func TestTheVAPIDKeyIsMadeOnceAndOpensForAnotherController(t *testing.T) {
+	r := newPushRig(t)
+
+	first, err := r.svc.PublicKey(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &pushService{a: r.svc.a, ring: r.svc.ring, services: r.svc.services, subject: r.svc.subject,
+		now: r.svc.now, log: r.svc.log, send: r.svc.send}
+	second, err := other.PublicKey(t.Context())
+	if err != nil || second != first {
+		t.Errorf("another controller's key is %q (%v), want %q", second, err, first)
+	}
+	if key, err := r.a.PushVAPIDKey(t.Context()); err != nil || key.Public != first {
+		t.Errorf("the ledger keeps %+v (%v)", key, err)
+	}
+}
