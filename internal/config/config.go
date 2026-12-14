@@ -500,6 +500,11 @@ func (c *Config) applyDefaults() {
 // Validate reports every problem it finds rather than stopping at the first, so
 // a misconfigured deployment takes one round trip to fix instead of five.
 func (c *Config) Validate() error {
+	// A KEY PATH HOLDING A KEY IS REFUSED ALONE, before any rule that could quote it runs (#2015).
+	if errs := c.keyPathShapeErrors(); len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+
 	var errs []error
 
 	if c.Server == nil && c.Node == nil {
@@ -509,6 +514,7 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.validateServer()...)
 	errs = append(errs, c.validateTargets()...)
 	errs = append(errs, c.validateTargetKeyPaths()...)
+	errs = append(errs, c.validatePullRequestComments()...)
 	errs = append(errs, c.validateTierTargets()...)
 	if c.Server != nil {
 		errs = append(errs, TargetShareErrors(c.TargetShares(), c.Tiers,

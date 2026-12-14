@@ -42,7 +42,7 @@ func TestASessionsListIsEnforcedAtTheHost(t *testing.T) {
 	script := scriptWith(t, f, "add chain inet billet_egress_routed job_"+guestKey)
 
 	deny := strings.Index(script, "ip daddr { 10.0.0.0/8")
-	accept := strings.Index(script, "ip daddr @allow_"+guestKey+" meta l4proto tcp accept")
+	accept := strings.Index(script, "ip daddr @allow_"+guestKey+" meta l4proto tcp meta mark set ")
 
 	if deny < 0 || accept < 0 || deny > accept {
 		t.Errorf("the internal ranges are not refused before the list's addresses, or those are not TCP's "+

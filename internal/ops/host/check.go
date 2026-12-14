@@ -278,7 +278,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// has reported: check is the command an operator reaches for when something
 	// is wrong, and a stale installation_id must not hide the local diagnostics.
 	// The node's cache verdict is deferred the same way and for the same reason.
-	var githubFailure, cacheFailure, workspacesFailure error
+	var githubFailure, cacheFailure, workspacesFailure, commentsFailure, keyFilesFailure error
 
 	// EVERY TARGET, EACH ON ITS OWN LINES. A deployment serving several owners
 	// holds one App per owner, and a check that verified one and reported "the
@@ -364,7 +364,16 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		if err := checkWorkspacesApp(ctx, env, cfg, target, skipNetworkProbes); err != nil {
 			workspacesFailure = errors.Join(workspacesFailure, err)
 		}
+
+		// AND ITS COMMENTS APP, held to the same three answers (#519).
+		if err := checkCommentsApp(ctx, env, cfg, target, skipNetworkProbes); err != nil {
+			commentsFailure = errors.Join(commentsFailure, err)
+		}
 	}
+
+	// ONE FILE, ONE KEY, through any link (#2015): two App key paths that are one file on this host fail the
+	// check, and a path this host could not tell about is said and decides nothing.
+	keyFilesFailure = checkKeyFilesDistinct(env, cfg)
 
 	// The live hosts each tier's shape fits, read with the fleet below, and how
 	// many live hosts there are; nil and zero without a server section.
@@ -1029,7 +1038,8 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// broken App — or with a cache store nothing can reach — is still a failed
 	// check. JOINED rather than ordered, because neither of them is the other's
 	// consequence and an operator with both has both to fix.
-	return report, errors.Join(unitFailure, githubFailure, workspacesFailure, cacheFailure, dockerFailure)
+	return report, errors.Join(unitFailure, githubFailure, workspacesFailure, commentsFailure, keyFilesFailure,
+		cacheFailure, dockerFailure)
 }
 
 // checkTierRunnerGroup reaches the verdict the server reaches at startup for a

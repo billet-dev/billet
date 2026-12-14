@@ -88,6 +88,14 @@ type FirecrackerConfig struct {
 	// that overlaps an address the host holds is refused when the provider starts.
 	WorkspaceNetwork string `yaml:"workspace_network,omitempty"`
 
+	// WorkspaceRouting is how a guest in a namespace of its own (a workspace, a browser
+	// session, a runner's fork) leaves the host (#2088): WorkspaceRoutingHost, the default,
+	// by the host's own policy routing, every table of which its rules refuse; or
+	// WorkspaceRoutingMain, by the main table alone or not at all, by two policy rules of
+	// billet's own for workspace_network, so a VPN that routes the host's traffic by a table
+	// of its own never carries a guest's.
+	WorkspaceRouting string `yaml:"workspace_routing,omitempty"`
+
 	// FreePageReporting attaches a balloon device to every guest this node boots,
 	// left deflated, with the guest's free page reporting on, so memory a guest frees
 	// is given back to the host rather than staying resident until the VMM ends
@@ -166,6 +174,13 @@ const (
 	CPUPlacementPacked  = "packed"
 )
 
+// WorkspaceRoutingHost and WorkspaceRoutingMain are node.firecracker.workspace_routing's
+// values (#2088). Empty is host.
+const (
+	WorkspaceRoutingHost = "host"
+	WorkspaceRoutingMain = "main"
+)
+
 // DefaultFirecrackerBinary and friends are where the reference host installs
 // these, which is also where each project's own instructions put them.
 const (
@@ -220,6 +235,7 @@ func (f *FirecrackerConfig) Normalize() {
 	f.UntrustedBridge = strings.TrimSpace(f.UntrustedBridge)
 	f.CPUPlacement = strings.TrimSpace(f.CPUPlacement)
 	f.WorkspaceNetwork = strings.TrimSpace(f.WorkspaceNetwork)
+	f.WorkspaceRouting = strings.TrimSpace(f.WorkspaceRouting)
 
 	for _, d := range []struct {
 		into  *string
@@ -329,6 +345,13 @@ func CheckFirecracker(f FirecrackerConfig) []error {
 		if _, err := ParseWorkspaceNetwork(f.WorkspaceNetwork); err != nil {
 			errs = append(errs, err)
 		}
+	}
+
+	switch f.WorkspaceRouting {
+	case "", WorkspaceRoutingHost, WorkspaceRoutingMain:
+	default:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is %q; expected %s or %s, or "+
+			"nothing for %s", f.WorkspaceRouting, WorkspaceRoutingHost, WorkspaceRoutingMain, WorkspaceRoutingHost))
 	}
 
 	if f.RootPool != nil {

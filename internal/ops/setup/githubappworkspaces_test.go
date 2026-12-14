@@ -30,6 +30,14 @@ type workspacesOnboard struct {
 func stubWorkspacesOnboard(t *testing.T, wantOwner string, out *bytes.Buffer) *workspacesOnboard {
 	t.Helper()
 
+	return stubSecondOnboard(t, github.RoleWorkspaces, wantOwner, out)
+}
+
+// stubSecondOnboard is the manifest flow for a second App of role, as stubWorkspacesOnboard is for a
+// workspaces App.
+func stubSecondOnboard(t *testing.T, role github.AppRole, wantOwner string, out *bytes.Buffer) *workspacesOnboard {
+	t.Helper()
+
 	s := &workspacesOnboard{}
 	key := testKey(t)
 
@@ -40,9 +48,9 @@ func stubWorkspacesOnboard(t *testing.T, wantOwner string, out *bytes.Buffer) *w
 		s.calls++
 		s.seen = out.String()
 
-		if opts.Role != github.RoleWorkspaces || opts.Actions != github.ActionsNone {
-			t.Errorf("the flow was asked for role %d with actions %d, want the workspaces role and none",
-				opts.Role, opts.Actions)
+		if opts.Role != role || opts.Actions != github.ActionsNone || opts.PullRequests {
+			t.Errorf("the flow was asked for role %d with actions %d and pull requests %v, want role %d and "+
+				"neither", opts.Role, opts.Actions, opts.PullRequests, role)
 		}
 
 		if opts.Target.Owner != wantOwner {
