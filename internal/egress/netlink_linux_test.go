@@ -685,7 +685,7 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 
 		// BILLET'S RULES, IN THE PROVIDER'S OWN WORDS (#2088), read after each step: none; both; the lookup
 		// gone; another rule ahead; and that rule gone, a route through a gateway put in the local table.
-		lookup, unreachable := workspacenet.RouteRuleArgs()
+		lookup, unreachable := workspacenet.RouteLookupArgs(), workspacenet.RouteUnreachableArgs()
 		add := func(args []string) []string { return append([]string{"rule", "add"}, args...) }
 		del := func(args []string) []string { return append([]string{"rule", "del"}, args...) }
 		ahead := []string{"priority", "50", "fwmark", "0x1", "lookup", "100"}

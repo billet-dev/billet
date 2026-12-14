@@ -48,16 +48,23 @@ const (
 	UnreachablePref = 99
 )
 
-// RouteRuleArgs are ip's words for billet's two policy rules after "rule add" or "rule del" (#2088): a
-// packet whose mark is RouteRuleMark under RouteRuleMask looked up in the main table, and one main cannot
-// route answered unreachable, so it is never handed to another table; each carrying RouteProtocol.
-func RouteRuleArgs() (lookup, unreachable []string) {
-	mark := fmt.Sprintf("%#x/%#x", RouteRuleMark, RouteRuleMask)
-	prot := strconv.Itoa(RouteProtocol)
-
-	return []string{"priority", strconv.Itoa(RoutePref), "fwmark", mark, "lookup", "main", "protocol", prot},
-		[]string{"priority", strconv.Itoa(UnreachablePref), "fwmark", mark, "unreachable", "protocol", prot}
+// RouteLookupArgs and RouteUnreachableArgs are ip's words for billet's two policy rules after "rule
+// add" or "rule del" (#2088): a packet whose mark is RouteRuleMark under RouteRuleMask looked up in the
+// main table, and one main cannot route answered unreachable, so it is never handed to another table;
+// each carrying RouteProtocol.
+func RouteLookupArgs() []string {
+	return []string{"priority", strconv.Itoa(RoutePref), "fwmark", routeRuleMatch(), "lookup", "main",
+		"protocol", strconv.Itoa(RouteProtocol)}
 }
+
+// RouteUnreachableArgs is RouteLookupArgs' unreachable rule.
+func RouteUnreachableArgs() []string {
+	return []string{"priority", strconv.Itoa(UnreachablePref), "fwmark", routeRuleMatch(), "unreachable",
+		"protocol", strconv.Itoa(RouteProtocol)}
+}
+
+// routeRuleMatch is the rules' mark and mask in ip's words.
+func routeRuleMatch() string { return fmt.Sprintf("%#x/%#x", RouteRuleMark, RouteRuleMask) }
 
 // InternalRanges is internalRanges for the egress package, which refuses them in a
 // workspace's own chain too. A copy, so a caller cannot change what the host refuses.

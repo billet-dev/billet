@@ -116,7 +116,7 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 	}
 
 	before := tunnel()
-	lookup, unreachable := workspacenet.RouteRuleArgs()
+	lookup, unreachable := workspacenet.RouteLookupArgs(), workspacenet.RouteUnreachableArgs()
 
 	for _, args := range [][]string{lookup, unreachable} {
 		sh(t, append([]string{"ip", "rule", "del"}, args...)...)

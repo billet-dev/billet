@@ -63,7 +63,7 @@ func (p *Provider) ensureRouteRules(ctx context.Context) error {
 		return fmt.Errorf("firecracker: %s, so a guest cannot be routed by main alone", rules.Blocked)
 	}
 
-	lookup, unreachable := workspacenet.RouteRuleArgs()
+	lookup, unreachable := workspacenet.RouteLookupArgs(), workspacenet.RouteUnreachableArgs()
 
 	// THE UNREACHABLE RULE FIRST: alone, it refuses every marked packet, which is closed, never open,
 	// while a lookup alone would hand one main cannot route to the next rule.
@@ -117,7 +117,7 @@ func (p *Provider) removeRouteRules(ctx context.Context) error {
 		return fmt.Errorf("firecracker: billet's policy rules are left in place, since %s", rules.Blocked)
 	}
 
-	lookup, unreachable := workspacenet.RouteRuleArgs()
+	lookup, unreachable := workspacenet.RouteLookupArgs(), workspacenet.RouteUnreachableArgs()
 
 	var errs []error
 
