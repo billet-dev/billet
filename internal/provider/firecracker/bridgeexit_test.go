@@ -270,6 +270,11 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 			t.Errorf("billet did %q, want %q", got, addBoth)
 		}
 
+		// BOTH SAID TO EGRESS AS ROUTED BY MAIN, so their listed guests are narrowed.
+		if got := h.p.egress.BridgesRoutedByMain(); !slices.Equal(got, []string{"br0", "br1"}) {
+			t.Errorf("the bridges said routed by main were %q, want both", got)
+		}
+
 		// THE RULES READ FOR EACH BRIDGE'S OWN NETWORK, masked.
 		if len(f.asked) == 0 || !maps.Equal(f.asked[0], bridgeNets) {
 			t.Errorf("the rules were read for %v, want %v", f.asked, bridgeNets)
@@ -464,6 +469,11 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		if got := bridgeEvents(f); !slices.Equal(got, addBoth) {
 			t.Errorf("billet did %q with the drop not proved, want the rules added", got)
 		}
+
+		// NONE SAID ROUTED BY MAIN with the drop not proved: no listed guest is narrowed on the rules alone.
+		if got := h.p.egress.BridgesRoutedByMain(); len(got) != 0 {
+			t.Errorf("with the drop not proved the bridges said routed by main were %q, want none", got)
+		}
 	})
 
 	t.Run("the drop not in force, a bridge no longer routed", func(t *testing.T) {
@@ -497,6 +507,10 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 
 		if f.script != wantScript("br0", "br1") {
 			t.Errorf("the drop is not the guarantee where the rules are not:\n%s", f.script)
+		}
+
+		if got := h.p.egress.BridgesRoutedByMain(); !slices.Equal(got, []string{"br0"}) {
+			t.Errorf("the bridges said routed by main were %q, want br0 alone", got)
 		}
 	})
 
@@ -547,6 +561,10 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 
 		if got := bridgeEvents(f); !slices.Equal(got, []string{"exit table"}) {
 			t.Errorf("billet did %q with the rules unread, want the drop alone", got)
+		}
+
+		if got := h.p.egress.BridgesRoutedByMain(); len(got) != 0 {
+			t.Errorf("with the rules unread the bridges said routed by main were %q, want none", got)
 		}
 	})
 

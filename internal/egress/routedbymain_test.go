@@ -317,3 +317,79 @@ func TestANarrowedGuestWhoseRoutingIsNoLongerProvedIsClosedWhileTheTablesCannotB
 		})
 	}
 }
+
+// A LISTED GUEST ON A BRIDGE THE PROVIDER PROVED ROUTED BY MAIN IS NARROWED AS A NAMESPACED ONE IS
+// (GHSA-7m25): refused every table's networks but the VPN's, once its bridge is said, and every table's
+// again once it is not; a guest on another bridge, and one whose narrow view cannot be read, never.
+func TestAListedBridgeGuestIsNarrowedOnlyWhileItsBridgeIsRoutedByMain(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		said       []string
+		narrowErr  error
+		wantNarrow bool
+	}{
+		"its bridge said":                  {said: []string{"billet0"}, wantNarrow: true},
+		"another bridge said":              {said: []string{"billet1"}},
+		"none said":                        {},
+		"its bridge said, the view unread": {said: []string{"billet0"}, narrowErr: errors.New("netlink is busy")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := vpnHost(t, f, provedRules)
+
+			if c.narrowErr != nil {
+				h.lifecycle.Lock()
+				h.narrowRoutes = func() ([]netip.Prefix, error) { return nil, c.narrowErr }
+				h.lifecycle.Unlock()
+			}
+
+			// REFUSED WHAT A WORKSPACE IS (#1454), as a golden build's guest is.
+			policy, err := listed(t, "example.com").Refusing(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			guest := Attachment{Key: guestKey, Interface: guestTap, Network: "billet0", Kind: BridgePort, Made: true}
+			if err := h.Attach(t.Context(), guest, policy); err != nil {
+				t.Fatal(err)
+			}
+
+			if script := lastScriptWith(t, f, "goto deny_"+guestKey); !strings.Contains(script, vpnRouted.String()) {
+				t.Fatalf("before any bridge is said, the guest is not refused the VPN's network:\n%s", script)
+			}
+
+			// ITS RULES IN FORCE AS WRITTEN, so the sweep rewrites them only for the change.
+			local, err := h.networks()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			h.mu.Lock()
+			listing := workspaceListing(h.live[guestKey].binding(local))
+			h.mu.Unlock()
+
+			f.mu.Lock()
+			f.tableListing = listing
+			f.mu.Unlock()
+
+			h.SetBridgesRoutedByMain(c.said)
+			h.verify(t.Context())
+
+			script := lastScriptWith(t, f, "goto deny_"+guestKey)
+			if narrowed := !strings.Contains(script, vpnRouted.String()); narrowed != c.wantNarrow {
+				t.Errorf("narrowed %v, want %v:\n%s", narrowed, c.wantNarrow, script)
+			}
+
+			if !strings.Contains(script, mainLAN.String()) {
+				t.Errorf("the guest is not refused main's own network:\n%s", script)
+			}
+
+			if got := h.BridgesRoutedByMain(); !slices.Equal(got, c.said) {
+				t.Errorf("the bridges said read back as %q, want %q", got, c.said)
+			}
+		})
+	}
+}

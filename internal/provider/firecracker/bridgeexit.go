@@ -166,6 +166,13 @@ func (p *Provider) writeBridgeExit(ctx context.Context) error {
 		return errors.New("firecracker: this provider has no egress host, so guest bridges' way out is not kept")
 	}
 
+	// THE BRIDGES PROVED ROUTED BY MAIN, said to egress whatever becomes of this keep: only those whose rules
+	// read back routed while their drop is proved in force narrow their listed guests, and a keep that ends
+	// before it can say so narrows none.
+	var routed []string
+
+	defer func() { p.egress.SetBridgesRoutedByMain(routed) }()
+
 	if err := p.ownedElsewhere(); err != nil {
 		return fmt.Errorf("firecracker: the rules around guest bridges are this network namespace's, and this "+
 			"node does not hold it: %w", err)
@@ -267,6 +274,10 @@ func (p *Provider) writeBridgeExit(ctx context.Context) error {
 
 	for _, bridge := range bridges {
 		route, read := rules.Bridges[bridge]
+		if read && route.Routed && dropErr == nil {
+			routed = append(routed, bridge)
+		}
+
 		if !read || route.Routed {
 			continue
 		}
