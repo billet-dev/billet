@@ -19,13 +19,15 @@ type sampleWorded struct {
 	Free  string       `json:"free"`
 }
 
-// wordSource is sampleWord's declaration as a source file the generator reads, under this package's path.
-func wordSource(t *testing.T, consts string) map[string]string {
+// wordSource is sampleWord's declaration as a source file the generator reads, under this package's path,
+// with extra declared beside it.
+func wordSource(t *testing.T, consts string, extra ...string) map[string]string {
 	t.Helper()
 
 	dir := t.TempDir()
 	src := "package openapi\n\n// sampleWord is a closed member.\ntype sampleWord string\n\n" +
-		"// sampleOther is another.\ntype sampleOther string\n\nconst (\n" + consts + ")\n"
+		"// sampleOther is another.\ntype sampleOther string\n\n" + strings.Join(extra, "\n") +
+		"\nconst (\n" + consts + ")\n"
 	if err := os.WriteFile(filepath.Join(dir, "word.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -33,11 +35,11 @@ func wordSource(t *testing.T, consts string) map[string]string {
 	return map[string]string{"github.com/billet-dev/billet/internal/openapi": dir}
 }
 
-func wordDocument(t *testing.T, consts string) ([]byte, error) {
+func wordDocument(t *testing.T, consts string, extra ...string) ([]byte, error) {
 	t.Helper()
 
 	return Generate(Document{Title: "t", Version: "1", Error: sampleError{}, SessionCookie: "s",
-		Sources: wordSource(t, consts),
+		Sources: wordSource(t, consts, extra...),
 		Routes:  []Route{{Method: "GET", Pattern: "/w", OperationID: "getW", Summary: "w", Response: sampleWorded{}}}})
 }
 
@@ -110,10 +112,19 @@ func TestAConstantTheDocumentCannotSayIsRefused(t *testing.T) {
 		"computed": "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB sampleWord = sampleWordA + \"b\"\n",
 		"iota":     "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB\n",
 		"a number": "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB sampleWord = 2\n",
+		// UNTYPED, BUT OF THE CLOSED TYPE, as Go gives an expression of one of its constants.
+		"computed untyped":       "\tsampleWordA sampleWord = \"a\"\n\tsampleWordLater = sampleWordA + \"_later\"\n",
+		"converted computed":     "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB = sampleWord(\"b\" + \"c\")\n",
+		"repeating a conversion": "\tsampleWordA = sampleWord(\"a\")\n\tsampleWordB\n",
 	} {
 		if _, err := wordDocument(t, consts); err == nil {
 			t.Errorf("%s: a document was written", name)
 		}
+	}
+
+	// A GENERIC STRING TYPE, whose constants could not be told apart by instance.
+	if _, err := wordDocument(t, "\tsampleWordA sampleWord = \"a\"\n", "type sampleLabel[T any] string\n"); err == nil {
+		t.Error("a generic string type: a document was written")
 	}
 }
 
@@ -143,4 +154,57 @@ func TestAClosedMembersValuesAreItsOwnInABlockOfSeveralTypes(t *testing.T) {
 	if err := Validate(doc, "GET", "/w", 200, []byte(`{"word":"x","words":[],"free":""}`)); err == nil {
 		t.Error("another closed type's value was taken for this one's")
 	}
+}
+
+// A CONSTANT OF A CLOSED TYPE IS ONE HOWEVER IT IS SPELLED: through an alias, in parentheses, or converted
+// from a literal; an alias of plain string is no closed type.
+func TestAClosedTypesConstantsAreItsHoweverSpelled(t *testing.T) {
+	t.Parallel()
+
+	doc, err := wordDocument(t, "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB sampleAlias = \"b\"\n"+
+		"\tsampleWordC (sampleWord) = \"c\"\n\tsampleWordD = sampleWord(\"d\")\n\tsamplePlain sampleString = \"p\"\n",
+		"type sampleAlias = (sampleWord)\n", "type sampleString = string\n")
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	var d map[string]any
+	if err := json.Unmarshal(doc, &d); err != nil {
+		t.Fatal(err)
+	}
+	props, ok := dig(d, "components", "schemas", "openapi.sampleWorded", "properties").(map[string]any)
+	if !ok {
+		t.Fatalf("no schema for the answer: %s", doc)
+	}
+	if enum := memberEnum(t, props, "word"); !slices.Equal(enum, []any{"a", "b", "c", "d"}) {
+		t.Errorf("the closed member's values are %v, want [a b c d]", enum)
+	}
+}
+
+// A FIXED-LENGTH ARRAY OF A CLOSED MEMBER IS AN ARRAY OF ITS VALUES: never null, and an item outside them
+// fails the check.
+func TestAFixedArrayOfAClosedMemberHoldsItsValues(t *testing.T) {
+	t.Parallel()
+
+	doc, err := Generate(Document{Title: "t", Version: "1", Error: sampleError{}, SessionCookie: "s",
+		Sources: wordSource(t, "\tsampleWordA sampleWord = \"a\"\n"),
+		Routes:  []Route{{Method: "GET", Pattern: "/p", OperationID: "getP", Summary: "p", Response: samplePair{}}}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for answer, ok := range map[string]bool{
+		`{"pair":["a","a"]}`: true,
+		`{"pair":["a","b"]}`: false,
+		`{"pair":"a"}`:       false,
+		`{"pair":null}`:      false,
+	} {
+		if err := Validate(doc, "GET", "/p", 200, []byte(answer)); (err == nil) != ok {
+			t.Errorf("%s: Validate = %v, want ok %t", answer, err, ok)
+		}
+	}
+}
+
+// samplePair is an answer holding a fixed-length array of a closed member.
+type samplePair struct {
+	Pair [2]sampleWord `json:"pair"`
 }

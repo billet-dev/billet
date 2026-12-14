@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"regexp"
 	"slices"
 	"time"
@@ -163,20 +162,23 @@ var (
 // the one statement of what a guest may say, which the API's words for an agent are held to (#1328).
 func Members() map[string][]string {
 	return map[string][]string{
-		"session":       slices.Sorted(maps.Keys(stringKeys(sessions))),
-		"state":         slices.Sorted(maps.Keys(stringKeys(states))),
-		"event":         slices.Sorted(maps.Keys(events)),
-		"exit":          slices.Sorted(maps.Keys(exits)),
-		"start_outcome": slices.Sorted(maps.Keys(startOutcomes)),
+		"session":       accepted(sessions),
+		"state":         accepted(states),
+		"event":         accepted(events),
+		"exit":          accepted(exits),
+		"start_outcome": accepted(startOutcomes),
 	}
 }
 
-// stringKeys is a set of a string type's values as plain strings.
-func stringKeys[T ~string](set map[T]bool) map[string]bool {
-	out := make(map[string]bool, len(set))
-	for k, v := range set {
-		out[string(k)] = v
+// accepted is the values a set admits, as plain strings, sorted: an entry it holds false admits nothing.
+func accepted[T ~string](set map[T]bool) []string {
+	out := make([]string, 0, len(set))
+	for k, ok := range set {
+		if ok {
+			out = append(out, string(k))
+		}
 	}
+	slices.Sort(out)
 
 	return out
 }

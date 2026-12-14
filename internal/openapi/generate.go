@@ -245,7 +245,8 @@ type generator struct {
 	schemas map[string]any
 	docs    map[string]typeDoc
 	// enums are the values of each named string type that declares constants of its own type (#1328), in
-	// the order they are declared: a member of that type takes those values and no other.
+	// the order they are declared, keyed by the type's import path and name: a member of that type takes
+	// those values and no other.
 	enums map[string][]string
 	// variants is the withheld paths each reader's component was written for, so
 	// a second route withholding other members of one type is refused rather
@@ -312,8 +313,9 @@ func (g *generator) readDocs(sources map[string]string) error {
 		if err != nil {
 			return fmt.Errorf("openapi: %s: %w", path, err)
 		}
+		// BY IMPORT PATH, as a reflected type names its package: two packages of one name never share.
 		for t, values := range enums {
-			g.enums[pkg.Name+"."+t] = values
+			g.enums[path+"."+t] = values
 		}
 	}
 
@@ -321,32 +323,73 @@ func (g *generator) readDocs(sources map[string]string) error {
 }
 
 // enumsOf is the values of each named string type files declare (#1328), keyed by the type's name: what a
-// member of the type may be, read from every constant declared with that type, in the order they are
-// declared, whichever const block holds it. go/doc's association is not used: it gives a block of several
-// types to the one most of it is, or to none, so a type sharing a block would lose its values or take
-// another's. A constant of such a type the document could not say (computed, not a string, or repeating
-// the one before it) is refused.
+// member of the type may be, read from every constant of that type, in the order they are declared,
+// whichever const block holds it. go/doc's association is not used: it gives a block of several types to
+// the one most of it is, or to none, so a type sharing a block would lose its values or take another's.
+//
+// A constant is of a closed type when it is declared with that type (through an alias or parentheses too)
+// or converted to it from a string literal. One the document could not say is refused: computed (from
+// another constant of a closed type, or as an expression), not a string, or repeating the one before it.
+// A generic string type is refused, since its constants could not be told apart by instance.
 func enumsOf(files []*ast.File) (map[string][]string, error) {
-	named := map[string]bool{}
-	for _, f := range files {
-		for _, d := range f.Decls {
-			gd, ok := d.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
-				continue
+	named, aliases := map[string]bool{}, map[string]string{}
+	for _, spec := range specsOf(files, token.TYPE) {
+		ts, ok := spec.(*ast.TypeSpec)
+		if !ok {
+			continue
+		}
+		id, ok := unparen(ts.Type).(*ast.Ident)
+		switch {
+		case !ok:
+		case ts.Assign.IsValid():
+			aliases[ts.Name.Name] = id.Name
+		case id.Name == "string" && ts.TypeParams != nil && len(ts.TypeParams.List) > 0:
+			return nil, fmt.Errorf("type %s is a generic string type, whose constants the document could not "+
+				"tell apart", ts.Name.Name)
+		case id.Name == "string":
+			named[ts.Name.Name] = true
+		}
+	}
+	typeOf := func(e ast.Expr) string {
+		id, ok := unparen(e).(*ast.Ident)
+		if !ok {
+			return ""
+		}
+		n := id.Name
+		for range len(aliases) {
+			next, ok := aliases[n]
+			if !ok {
+				break
 			}
-			for _, spec := range gd.Specs {
-				ts, ok := spec.(*ast.TypeSpec)
-				if !ok || ts.Assign.IsValid() {
-					continue
-				}
-				if id, ok := ts.Type.(*ast.Ident); ok && id.Name == "string" {
-					named[ts.Name.Name] = true
-				}
+			n = next
+		}
+
+		return n
+	}
+
+	// THE CONSTANTS DECLARED WITH A CLOSED TYPE, by name: what one computed from them would be of.
+	closed := map[string]string{}
+	for _, spec := range specsOf(files, token.CONST) {
+		if vs, ok := spec.(*ast.ValueSpec); ok && vs.Type != nil && named[typeOf(vs.Type)] {
+			for _, n := range vs.Names {
+				closed[n.Name] = typeOf(vs.Type)
 			}
 		}
 	}
 
 	out := map[string][]string{}
+	add := func(typ, constant string, value ast.Expr) error {
+		v, err := stringLiteral(value)
+		if err != nil {
+			return fmt.Errorf("constant %s %w", constant, err)
+		}
+		if !slices.Contains(out[typ], v) {
+			out[typ] = append(out[typ], v)
+		}
+
+		return nil
+	}
+
 	for _, f := range files {
 		for _, d := range f.Decls {
 			gd, ok := d.(*ast.GenDecl)
@@ -359,32 +402,45 @@ func enumsOf(files []*ast.File) (map[string][]string, error) {
 				if !ok {
 					continue
 				}
-				typ := ""
-				if id, ok := vs.Type.(*ast.Ident); ok {
-					typ = id.Name
-				}
 				// A SPEC WITH NO TYPE AND NO VALUE REPEATS THE ONE BEFORE IT, whose type it takes.
-				if vs.Type == nil && len(vs.Values) == 0 && named[last] {
-					return nil, fmt.Errorf("constant %s repeats the one before it", vs.Names[0].Name)
-				}
-				last = typ
-				if !named[typ] {
+				if vs.Type == nil && len(vs.Values) == 0 {
+					if named[last] {
+						return nil, fmt.Errorf("constant %s repeats the one before it", vs.Names[0].Name)
+					}
+
 					continue
+				}
+
+				last = ""
+				if vs.Type != nil {
+					last = typeOf(vs.Type)
 				}
 				for i, n := range vs.Names {
 					if i >= len(vs.Values) {
-						return nil, fmt.Errorf("constant %s has no value of its own", n.Name)
+						if named[last] {
+							return nil, fmt.Errorf("constant %s has no value of its own", n.Name)
+						}
+
+						continue
 					}
-					lit, ok := vs.Values[i].(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						return nil, fmt.Errorf("constant %s is not a string literal", n.Name)
-					}
-					v, err := strconv.Unquote(lit.Value)
-					if err != nil {
-						return nil, fmt.Errorf("constant %s: %w", n.Name, err)
-					}
-					if !slices.Contains(out[typ], v) {
-						out[typ] = append(out[typ], v)
+					v := unparen(vs.Values[i])
+					call := conversion(v, named, typeOf)
+					switch {
+					case named[last]:
+						if err := add(last, n.Name, v); err != nil {
+							return nil, err
+						}
+					case vs.Type != nil:
+					case call != nil:
+						last = typeOf(call.Fun)
+						if err := add(last, n.Name, call.Args[0]); err != nil {
+							return nil, err
+						}
+					default:
+						if from := mentioned(v, closed); from != "" {
+							return nil, fmt.Errorf("constant %s is computed from %s, of the closed type %s; give it "+
+								"a literal of its own", n.Name, from, closed[from])
+						}
 					}
 				}
 			}
@@ -392,6 +448,72 @@ func enumsOf(files []*ast.File) (map[string][]string, error) {
 	}
 
 	return out, nil
+}
+
+// specsOf is every spec of the tok declarations in files.
+func specsOf(files []*ast.File, tok token.Token) []ast.Spec {
+	var out []ast.Spec
+	for _, f := range files {
+		for _, d := range f.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == tok {
+				out = append(out, gd.Specs...)
+			}
+		}
+	}
+
+	return out
+}
+
+// unparen is e without the parentheses around it.
+func unparen(e ast.Expr) ast.Expr {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			return e
+		}
+		e = p.X
+	}
+}
+
+// conversion is v where v converts one argument to a closed type, nil otherwise.
+func conversion(v ast.Expr, named map[string]bool, typeOf func(ast.Expr) string) *ast.CallExpr {
+	call, ok := v.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || call.Ellipsis != token.NoPos || !named[typeOf(call.Fun)] {
+		return nil
+	}
+
+	return call
+}
+
+// mentioned is the first constant of a closed type e names, "" for none.
+func mentioned(e ast.Expr, closed map[string]string) string {
+	found := ""
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && found == "" {
+			if _, ok := closed[id.Name]; ok {
+				found = id.Name
+			}
+		}
+
+		return found == ""
+	})
+
+	return found
+}
+
+// stringLiteral is e's value where e is a string literal.
+func stringLiteral(e ast.Expr) (string, error) {
+	lit, ok := unparen(e).(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", errors.New("is not a string literal")
+	}
+
+	v, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return "", fmt.Errorf("is not a string literal: %w", err)
+	}
+
+	return v, nil
 }
 
 // clean is a doc comment as one paragraph.
@@ -415,12 +537,15 @@ func (g *generator) ref(t reflect.Type) map[string]any {
 		}
 
 		return map[string]any{"type": []any{"array", "null"}, "items": g.ref(t.Elem())}
+	case reflect.Array:
+		// A FIXED-LENGTH ARRAY IS ENCODED AS AN ARRAY, never null, each item its element's schema.
+		return map[string]any{"type": "array", "items": g.ref(t.Elem())}
 	case reflect.Map:
 		return map[string]any{"type": []any{"object", "null"}, "additionalProperties": g.ref(t.Elem())}
 	case reflect.String:
 		// A NAMED STRING TYPE WITH CONSTANTS OF ITS OWN TAKES THOSE VALUES ALONE (#1328).
 		if t.Name() != "" && t.PkgPath() != "" {
-			if values, ok := g.enums[name(t)]; ok {
+			if values, ok := g.enums[t.PkgPath()+"."+t.Name()]; ok {
 				enum := make([]any, len(values))
 				for i, v := range values {
 					enum[i] = v
