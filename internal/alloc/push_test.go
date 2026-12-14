@@ -1,0 +1,202 @@
+package alloc
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/config"
+)
+
+func pushLedger(t *testing.T) (*Allocator, time.Time) {
+	t.Helper()
+
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), query, args...)
+
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	for _, s := range []struct {
+		id       string
+		expires  time.Time
+		endedAt  string
+		subjects string
+	}{{"live", now.Add(time.Hour), "", "a"}, {"ended", now.Add(time.Hour), ts(now), "b"},
+		{"expired", now.Add(-time.Second), "", "c"}} {
+		exec(`INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, subject_id,
+			created_at, expires_at, ended_at) VALUES ($1, $2, 'c', 'github', 'github', 'octocat', '7', $3, $4, $5)`,
+			s.id, "token-"+s.id, ts(now.Add(-time.Hour)), ts(s.expires), s.endedAt)
+	}
+	for _, w := range []struct {
+		id, state, compute string
+		owner              int64
+	}{{"w-running", "running", "c1", 7}, {"w-stopped", "suspended", "", 7}, {"w-other", "running", "c2", 8},
+		{"w-nocompute", "running", "", 7}} {
+		exec(`INSERT INTO workspaces (id, owner, organisation, repository, name, golden_id, volume, state,
+			current_compute, owner_id, created_at, updated_at)
+			VALUES ($1, 'o', 'acme', 'acme/api', $1, 'g', 'v', $2, $3, $4, $5, $5)`,
+			w.id, w.state, w.compute, w.owner, ts(now))
+	}
+
+	return a, now
+}
+
+func pushSub(id string, owner int64, session, endpoint string) PushSubscription {
+	return PushSubscription{ID: id, OwnerID: owner, SessionID: session, EndpointHash: "h-" + endpoint,
+		Service: "google", DataKeyID: "dk", Sealed: "sealed-" + id}
+}
+
+// A PERSON'S DEVICES ARE ONE ROW EACH AND AT MOST TEN: the same endpoint subscribing again keeps its row's id
+// and replaces its keys, an eleventh is refused, and another person's count is their own.
+func TestAPersonsDevicesAreOneRowEachAndBounded(t *testing.T) {
+	a, _ := pushLedger(t)
+
+	id, err := a.RecordPushSubscription(t.Context(), pushSub("s0", 7, "live", "e0"))
+	if err != nil || id != "s0" {
+		t.Fatalf("RecordPushSubscription = %q, %v", id, err)
+	}
+	again := pushSub("s0-again", 7, "live", "e0")
+	again.Sealed = "resealed"
+	if id, err := a.RecordPushSubscription(t.Context(), again); err != nil || id != "s0" {
+		t.Errorf("the same device again = %q, %v; want its row s0", id, err)
+	}
+	for i := 1; i < MaxPushSubscriptions; i++ {
+		if _, err := a.RecordPushSubscription(t.Context(), pushSub(fmt.Sprintf("s%d", i), 7, "live",
+			fmt.Sprintf("e%d", i))); err != nil {
+			t.Fatalf("device %d: %v", i, err)
+		}
+	}
+	if _, err := a.RecordPushSubscription(t.Context(), pushSub("s10", 7, "live", "e10")); !errors.Is(err,
+		ErrTooManyPushSubscriptions) {
+		t.Errorf("an eleventh device: %v", err)
+	}
+	if _, err := a.RecordPushSubscription(t.Context(), pushSub("other", 8, "live", "e0")); err != nil {
+		t.Errorf("another person's first device: %v", err)
+	}
+
+	devices, err := a.PushDevices(t.Context(), 7)
+	if err != nil || len(devices) != MaxPushSubscriptions {
+		t.Fatalf("PushDevices = %d, %v", len(devices), err)
+	}
+	live, err := a.LivePushSubscriptions(t.Context(), 7, time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range live {
+		if s.ID == "s0" && s.Sealed != "resealed" {
+			t.Errorf("the device subscribed again kept %q", s.Sealed)
+		}
+	}
+}
+
+// ONLY A STANDING SESSION'S DEVICES ARE SENT TO, AND THE REST ARE SWEPT: ended and expired sessions' devices
+// are neither listed to send to nor kept, and their workspaces are not read.
+func TestOnlyAStandingSessionsDevicesAreSentToAndTheRestSwept(t *testing.T) {
+	a, now := pushLedger(t)
+
+	for _, s := range []PushSubscription{pushSub("live", 7, "live", "a"), pushSub("ended", 7, "ended", "b"),
+		pushSub("expired", 7, "expired", "c"), pushSub("other-ended", 8, "ended", "d")} {
+		if _, err := a.RecordPushSubscription(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	live, err := a.LivePushSubscriptions(t.Context(), 7, now)
+	if err != nil || len(live) != 1 || live[0].ID != "live" {
+		t.Errorf("the live subscriptions are %+v (%v), want the standing session's alone", live, err)
+	}
+
+	ws, err := a.PushWorkspaces(t.Context(), now, 100)
+	if err != nil || len(ws) != 1 || ws[0].ID != "w-running" || ws[0].CurrentCompute != "c1" || ws[0].OwnerID != 7 {
+		t.Errorf("the workspaces to read are %+v (%v), want the running one of the owner with a standing session", ws, err)
+	}
+
+	if err := a.RecordPushObservation(t.Context(), PushObservation{WorkspaceID: "w-stopped", ComputeID: "c0",
+		Observed: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordPushObservation(t.Context(), PushObservation{WorkspaceID: "w-running", ComputeID: "c1",
+		Observed: "working@1", Pending: "waiting", PushedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	subs, observed, err := a.SweepPush(t.Context(), now)
+	if err != nil || subs != 3 || observed != 1 {
+		t.Errorf("SweepPush = %d, %d, %v; want the three of sessions that do not stand and the stopped workspace's", subs,
+			observed, err)
+	}
+	devices, err := a.PushDevices(t.Context(), 7)
+	if err != nil || len(devices) != 1 || devices[0].ID != "live" {
+		t.Errorf("after the sweep the devices are %+v (%v)", devices, err)
+	}
+	got, found, err := a.PushObserved(t.Context(), "w-running")
+	if err != nil || !found || got.Observed != "working@1" || got.Pending != "waiting" || !got.PushedAt.Equal(now) {
+		t.Errorf("the running workspace's observation read back %+v, %t, %v", got, found, err)
+	}
+	if _, found, err := a.PushObserved(t.Context(), "w-stopped"); err != nil || found {
+		t.Errorf("the stopped workspace's observation stayed (%v)", err)
+	}
+}
+
+// A PERSON REMOVES ONLY THEIR OWN DEVICE, A SERVICE'S GONE FORGETS ONE, AND A SESSION'S SIGN-OUT DROPS ITS
+// OWN.
+func TestADeviceIsRemovedOnlyByItsOwnerItsServiceOrItsSession(t *testing.T) {
+	a, _ := pushLedger(t)
+
+	for _, s := range []PushSubscription{pushSub("mine", 7, "live", "a"), pushSub("theirs", 8, "live", "b"),
+		pushSub("gone", 7, "live", "c"), pushSub("other-session", 7, "ended", "d")} {
+		if _, err := a.RecordPushSubscription(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if removed, err := a.DeletePushSubscription(t.Context(), 7, "theirs"); err != nil || removed {
+		t.Errorf("removing another's device = %t, %v", removed, err)
+	}
+	if removed, err := a.DeletePushSubscription(t.Context(), 7, "mine"); err != nil || !removed {
+		t.Errorf("removing one's own = %t, %v", removed, err)
+	}
+	if err := a.ForgetPushSubscription(t.Context(), "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DropPushSubscriptionsOfSession(t.Context(), "ended"); err != nil {
+		t.Fatal(err)
+	}
+	devices, err := a.PushDevices(t.Context(), 7)
+	if err != nil || len(devices) != 0 {
+		t.Errorf("owner 7 still holds %+v (%v)", devices, err)
+	}
+	if devices, err := a.PushDevices(t.Context(), 8); err != nil || len(devices) != 1 {
+		t.Errorf("owner 8 holds %+v (%v), want theirs kept", devices, err)
+	}
+}
+
+// THE DEPLOYMENT KEEPS ONE VAPID KEY, THE FIRST WRITER'S.
+func TestTheFirstVAPIDKeyKeptIsEveryones(t *testing.T) {
+	a, _ := pushLedger(t)
+
+	if _, err := a.PushVAPIDKey(t.Context()); !errors.Is(err, ErrNoPushKey) {
+		t.Fatalf("a ledger with no key answered %v", err)
+	}
+	first, err := a.RecordPushVAPIDKey(t.Context(), PushKey{DataKeyID: "dk1", SealedPrivate: "s1", Public: "p1"})
+	if err != nil || first.Public != "p1" {
+		t.Fatalf("the first key = %+v, %v", first, err)
+	}
+	second, err := a.RecordPushVAPIDKey(t.Context(), PushKey{DataKeyID: "dk2", SealedPrivate: "s2", Public: "p2"})
+	if err != nil || second.Public != "p1" || second.SealedPrivate != "s1" {
+		t.Errorf("a second writer = %+v, %v; want the first's", second, err)
+	}
+	if _, err := a.RecordPushVAPIDKey(t.Context(), PushKey{Public: "p"}); err == nil {
+		t.Error("a key with nothing sealed was kept")
+	}
+}
