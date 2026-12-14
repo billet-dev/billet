@@ -156,7 +156,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
 	// the node wire is served, and previews where they are configured.
 	var bindings *edgePreviews
-	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx}
+	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
+		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
 	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
 	workspaces.terminal = attach
 
@@ -182,6 +183,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// ATTACH IS SERVED WHETHER OR NOT A NODE WIRE IS: one that is not answers not offered,
 	// once the person is known to own the workspace.
 	opts.Attach = attach
+	// AND WHAT IT KEEPS OF A PERSON GOES WITH THEIR SESSION (#2099).
+	opts.PeopleSignedOut = attach.owners.forget
 
 	// AND A JOB'S, ON THE API'S DECISION, which answers not offered without a node wire once the
 	// person is known to be the one its run's triggering user.

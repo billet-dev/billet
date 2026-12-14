@@ -31,6 +31,11 @@ type edgeAttach struct {
 	bindings *edgePreviews
 	// base is the edge's life, which every binding is made under.
 	base context.Context //nolint:containedctx // the edge's own life, which every binding derives from
+	// owners is GitHub's recent yeses for owners, which a recheck may reuse, and recheck the edge's
+	// recheck interval, half of which (of a shared terminal's own) a yes is reused within (#2099); a nil
+	// owners reuses none.
+	owners  *ownerProofs
+	recheck time.Duration
 }
 
 // ownerProver proves a workspace's owner still able to write (*workspacectl.Requests).
@@ -173,7 +178,7 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
 
 	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
 	// again whether the person still sees the workspace before it says why.
-	if refused := e.prove(ctx, access.Workspace, !access.Owner()); refused != nil {
+	if refused := e.prove(ctx, access.Workspace, !access.Owner(), false); refused != nil {
 		return access, workspace.Compute{}, refused
 	}
 
@@ -265,7 +270,8 @@ func (e *edgeAttach) Recheck(ctx context.Context, g *webauth.Grant, id string) *
 
 	ws := access.Workspace
 
-	if refused := e.prove(ctx, ws, !access.Owner()); refused != nil {
+	// A RECHECK MAY REUSE GITHUB'S RECENT YES for the same owner of the same repository (#2099).
+	if refused := e.prove(ctx, ws, !access.Owner(), true); refused != nil {
 		return refused
 	}
 
@@ -280,8 +286,15 @@ func (e *edgeAttach) Recheck(ctx context.Context, g *webauth.Grant, id string) *
 // words its answer as a create's is (workspaceRefusal): GitHub's no, or no App that
 // reaches the repository, is forbidden; GitHub not answering is could-not-tell. shared
 // says a collaborator asked (#1322), who is told it is the owner GitHub refused.
-func (e *edgeAttach) prove(ctx context.Context, ws workspace.Workspace, shared bool) *api.Refusal {
-	return proveOwner(ctx, e.prover, ws, shared, "attach to", attachOwnerRefusals)
+//
+// reuse lets a recheck take GitHub's yes for the same proof from within half the terminal's own recheck
+// interval, a shared one's never more than five minutes, rather than ask again (#2099); an open never
+// does.
+func (e *edgeAttach) prove(ctx context.Context, ws workspace.Workspace, shared, reuse bool) *api.Refusal {
+	return e.owners.prove(ctx, ws, reuse, edge.AttachRecheckEvery(e.recheck, shared)/2,
+		func(ctx context.Context) *api.Refusal {
+			return proveOwner(ctx, e.prover, ws, shared, "attach to", attachOwnerRefusals)
+		})
 }
 
 // ownerRefusals are the words a proof of an owner is refused in that name what it would have

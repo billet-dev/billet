@@ -715,7 +715,7 @@ func (s *Server) unknownOutcome(id, issuer, subject string, until time.Time) {
 	ending := s.heldFor(issuer, subject, func(webauth.Principal) bool { return false })
 	every := s.settleEvery
 	s.mu.Unlock()
-	endGrants(ending)
+	s.endGrants(ending)
 
 	if running {
 		return
@@ -755,7 +755,7 @@ func (s *Server) settled(key, issuer, subject string) bool {
 	ending := s.heldFor(issuer, subject, func(webauth.Principal) bool { return false })
 	delete(s.unsettled, key)
 	s.mu.Unlock()
-	endGrants(ending)
+	s.endGrants(ending)
 
 	return true
 }
@@ -836,11 +836,21 @@ func (s *Server) isBarred(id string, now time.Time) bool {
 }
 
 // endGrants ends, outside s.mu, the grants taken from the live map under it.
-func endGrants(ending []*live) {
+func (s *Server) endGrants(ending []*live) {
+	var people []int64
+
 	for _, l := range ending {
 		l.mu.Lock()
 		l.grant.End()
+		if id, ok := l.grant.Principal.GitHubID(); ok {
+			people = append(people, id)
+		}
 		l.mu.Unlock()
+	}
+
+	// WHAT THE CONTROL PLANE KEEPS OF THESE PEOPLE IN MEMORY GOES WITH THEIR SESSIONS (#2099).
+	if len(people) > 0 && s.opts.PeopleSignedOut != nil {
+		s.opts.PeopleSignedOut(people)
 	}
 }
 
@@ -875,7 +885,7 @@ func (s *Server) relinked(issuer, subject string, now GitHubLink) {
 	ending := s.heldFor(issuer, subject, func(p webauth.Principal) bool { return sameGitHub(p, want) })
 	s.mu.Unlock()
 
-	endGrants(ending)
+	s.endGrants(ending)
 }
 
 // unlinked ends every grant this process holds for one subject of one issuer,
@@ -887,7 +897,7 @@ func (s *Server) unlinked(issuer, subject string) {
 	ending := s.heldFor(issuer, subject, func(webauth.Principal) bool { return false })
 	s.mu.Unlock()
 
-	endGrants(ending)
+	s.endGrants(ending)
 }
 
 // liveFor is the live entry for a standing session. An issuer's session is
@@ -1307,7 +1317,7 @@ func (s *Server) drop(id string) {
 	s.mu.Unlock()
 
 	if ok {
-		endGrants([]*live{l})
+		s.endGrants([]*live{l})
 	}
 }
 
@@ -1323,7 +1333,7 @@ func (s *Server) ended(id string) {
 	s.mu.Unlock()
 
 	if ok {
-		endGrants([]*live{l})
+		s.endGrants([]*live{l})
 	}
 }
 
