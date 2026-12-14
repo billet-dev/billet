@@ -43,6 +43,10 @@ const (
 	Private Access = "private"
 	// Lock is a lock the command takes, which Take performs as the command does.
 	Lock Access = "lock"
+	// NoLinks is a directory the command opens beneath the root following no link of any kind
+	// (regularfile.OpenDirBeneathRoot), as a suspension's scratch is opened (#2071): exercised under
+	// the unit's own sandbox, whose syscall filters it must get through.
+	NoLinks Access = "no-links"
 )
 
 // Need is one path a command needs, and how. A command's needs are exercised in
@@ -208,6 +212,9 @@ func Exercise(ctx context.Context, n Need, marker string) (func() error, error) 
 
 		return nil, writeMarker(n.Path, marker)
 
+	case NoLinks:
+		return nil, probeNoLinks(n.Path)
+
 	case Lock:
 		if n.Take == nil {
 			return nil, fmt.Errorf("lock %s: the command declares no way to take it", n.Path)
@@ -291,6 +298,16 @@ func writeMarker(dir, marker string) error {
 
 	if marker == "" {
 		return root.Remove(name)
+	}
+
+	return nil
+}
+
+// probeNoLinks opens the directory path beneath the root following no link, as the command does, and
+// closes it.
+func probeNoLinks(path string) error {
+	if err := regularfile.ProbeDirBeneathRoot(path); err != nil {
+		return fmt.Errorf("open %s beneath the root, following no link: %w", path, err)
 	}
 
 	return nil
