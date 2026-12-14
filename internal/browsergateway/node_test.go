@@ -199,6 +199,16 @@ func TestAnInterceptorThatCannotServeAGuestClosesItsListener(t *testing.T) {
 		netip.MustParseAddrPort("127.0.0.1:53"), nil, l)
 	defer stop()
 
+	// A BOUND ON THE WAIT, so a listener left open fails rather than hangs.
+	tl, ok := l.(*net.TCPListener)
+	if !ok {
+		t.Fatal("the test's listener is no TCP listener")
+	}
+
+	if err := tl.SetDeadline(time.Now().Add(2 * time.Second)); err != nil && !errors.Is(err, net.ErrClosed) {
+		t.Fatal(err)
+	}
+
 	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("a guest the interceptor could not serve has its listener open: %v", err)
 	}
@@ -304,6 +314,16 @@ func TestANodesInterceptorServesNoGuestWithoutAList(t *testing.T) {
 
 	stop := NewNodeInterceptor(nil).Serve(t.Context(), "guest", nil, netip.MustParseAddrPort("127.0.0.1:53"), nil, l)
 	defer stop()
+
+	// A BOUND ON THE WAIT, so a listener left open fails rather than hangs.
+	tl, ok := l.(*net.TCPListener)
+	if !ok {
+		t.Fatal("the test's listener is no TCP listener")
+	}
+
+	if err := tl.SetDeadline(time.Now().Add(2 * time.Second)); err != nil && !errors.Is(err, net.ErrClosed) {
+		t.Fatal(err)
+	}
 
 	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("a guest with no list has its listener open: %v", err)

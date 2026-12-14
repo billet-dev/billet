@@ -1755,8 +1755,10 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	}
 
 	// WHAT IS IN FORCE IS UNKNOWN UNTIL NFT SAYS IT COMMITTED: nft can fail after the kernel took
-	// the script, so a failure leaves nothing a sweep may take for written.
+	// the script, so a failure leaves nothing a sweep may take for written, and its gateway nothing
+	// to judge by but refusing all.
 	a.applied = ""
+	a.refusals.Store(nil)
 
 	if _, err := h.nft(ctx, baseScript()+attachScript(b), "-f", "-"); err != nil {
 		return err

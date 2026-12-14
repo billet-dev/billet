@@ -96,8 +96,8 @@ func TestAListedBrowserGuestsTCPGoesToItsGateway(t *testing.T) {
 		t.Errorf("the interceptor was held to %+v, want the guest's list and upstream", g)
 	}
 
-	// ITS REFUSALS ARE ITS RULES', and asked live: the deny list, the internal ranges and the host's
-	// own networks, and a public address the host is on once a sweep finds the host there.
+	// ITS REFUSALS ARE ITS RULES', and asked live: the deny list and the internal ranges, and a public
+	// network the host is on once a sweep finds the host there.
 	for _, a := range []string{"198.51.100.7", "10.1.2.3"} {
 		if !g.Refused(netip.MustParseAddr(a)) {
 			t.Errorf("the guest's gateway is not refused %s", a)
@@ -240,5 +240,59 @@ func TestAListWithNoGatewaysPortIsNoBinding(t *testing.T) {
 
 	if b := a.binding(hostNets{}); errors.Is(b.err, errNoInterceptor) {
 		t.Error("a list's binding with its gateway's port is refused as having none")
+	}
+}
+
+// A GATEWAY REFUSES ALL WHILE ITS GUEST'S RULES ARE UNKNOWN (#1641): a write of its rules that nft
+// failed may or may not be in force, so until one succeeds its gateway judges by nothing but refusing.
+func TestAGatewayRefusesAllWhileItsGuestsRulesAreUnknown(t *testing.T) {
+	t.Parallel()
+
+	icpt := &recordingInterceptor{}
+	locals := &mutableLocals{}
+	locals.set("10.9.0.5/24")
+
+	f := newFakeNft()
+	h := aHost(t, f, WithInterceptor(icpt))
+	h.locals = locals.read
+	h.Prepare(t.Context())
+
+	if err := h.Attach(t.Context(), aWorkspace(), mustHosts(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	local, err := h.networks()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.mu.Lock()
+	f.tableListing = workspaceListing(h.live[guestKey].binding(local))
+	f.mu.Unlock()
+
+	icpt.mu.Lock()
+	g := icpt.served[0]
+	icpt.mu.Unlock()
+
+	if g.Refused(netip.MustParseAddr("9.9.9.9")) {
+		t.Fatal("the guest's gateway is refused a public address while its rules hold")
+	}
+
+	// ITS NEXT WRITE FAILS, after the host joined a network.
+	f.mu.Lock()
+	f.refuse = func(script string, _ []string) error {
+		if strings.Contains(script, "job_"+guestKey) {
+			return errors.New("nft: the kernel said nothing")
+		}
+
+		return nil
+	}
+	f.mu.Unlock()
+
+	locals.set("10.9.0.5/24", "45.12.7.130/26")
+	h.verify(t.Context())
+
+	if !g.Refused(netip.MustParseAddr("9.9.9.9")) {
+		t.Error("the guest's gateway is not refused a public address while its rules' write is unknown")
 	}
 }

@@ -607,7 +607,8 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 	keep := !req.Close
 
 	// ITS HOST IS ITS AUTHORITY: Go's reader set req.Host to the absolute URL's host, whatever Host
-	// line the request carried (RFC 7230, 5.4), and req.Write sends it.
+	// line the request carried (RFC 7230, 5.4), or an intercepted request's reader set it to the name
+	// judged (interceptedRequest), and req.Write sends it.
 	stripHop(req.Header)
 	req.Close = true // ONE REQUEST AN ORIGIN CONNECTION: each is judged and dialled alone.
 

@@ -164,7 +164,15 @@ func (g *Gateway) interceptedRequest(cctx context.Context, conn net.Conn, req *h
 		return false
 	}
 
+	// THE NAME JUDGED IS THE NAME SENT, never the Host line as written (brackets, case, a port spelled
+	// another way), with the port where the line named one.
+	_, _, named := net.SplitHostPort(req.Host)
 	req.URL.Scheme, req.URL.Host = "http", net.JoinHostPort(t.host, strconv.Itoa(int(port)))
+
+	req.Host = t.host
+	if named == nil {
+		req.Host = req.URL.Host
+	}
 
 	return g.plain(cctx, conn, req, rule)
 }

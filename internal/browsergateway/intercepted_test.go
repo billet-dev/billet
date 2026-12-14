@@ -174,11 +174,28 @@ func TestAnInterceptedPlainConnectionIsEachRequestsHost(t *testing.T) {
 		t.Errorf("a listed Host's request answered %d %q", code, body)
 	}
 
+	// A HOST NAMING ITS CONNECTION'S OWN PORT, as a browser does off port 80: carried, as itself.
+	if code, body := ask("listed.example:" + strconv.Itoa(int(ap.Port()))); code != 200 ||
+		body != "host listed.example:"+strconv.Itoa(int(ap.Port())) {
+		t.Errorf("a Host naming its connection's own port answered %d %q", code, body)
+	}
+
+	// A BRACKETED NAME IS SENT AS THE NAME JUDGED.
+	if code, body := ask("[listed.example]"); code != 200 || body != "host listed.example" {
+		t.Errorf("a bracketed Host reached its origin as %q, not the name judged", body)
+	}
+
 	if code, _ := ask("unlisted.example"); code != 403 {
 		t.Errorf("an unlisted Host's request on the same connection answered %d, want 403", code)
 	}
 
-	// A HOST NAMING ANOTHER PORT than the one the connection was opened to: mail's, never dialled.
+	// A HOST NAMING ANOTHER PORT than the one the connection was opened to, where an origin answers
+	// (as mail's would): never dialled.
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "elsewhere") //nolint:errcheck // a test origin's answer
+	}))
+	t.Cleanup(elsewhere.Close)
+
 	other := r.open()
 	obr := bufio.NewReader(other)
 
@@ -186,12 +203,13 @@ func TestAnInterceptedPlainConnectionIsEachRequestsHost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := io.WriteString(other, "GET / HTTP/1.1\r\nHost: listed.example:25\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(other, "GET / HTTP/1.1\r\nHost: listed.example:"+
+		strings.TrimPrefix(elsewhere.URL, "http://127.0.0.1:")+"\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 
 	if got := statusOf(t, obr); got != 403 {
-		t.Errorf("a request whose Host names another port answered %d, want 403", got)
+		t.Errorf("a request whose Host names another port, where an origin answers, answered %d, want 403", got)
 	}
 
 	connect := r.open()
