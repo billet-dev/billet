@@ -56,15 +56,31 @@ SELECT rtrim(substr(rec, 1, 64)),
  WHERE EXISTS (SELECT 1 FROM job_guest_reports g WHERE g.lease_id = rtrim(substr(slot.rec, 1, 64)))
 ON CONFLICT (lease_id) DO NOTHING;
 
--- name: ListJobGuestReportsWithoutMemory :many
--- A page of the guest reports kept with no memory peak beside them yet, oldest
--- lease id first after @after_lease, for `billet jobs guest-memory backfill`
--- (#1043): each report's bytes and what the node counted, which the backfill
--- judges and derives the peak from as the node would have.
-SELECT g.lease_id, g.codec, g.data, g.accepted, g.final_seen, g.node_restarted
-  FROM job_guest_reports g
-  LEFT JOIN job_guest_memory m ON m.lease_id = g.lease_id
- WHERE m.lease_id IS NULL
-   AND g.lease_id > CAST(@after_lease AS TEXT)
- ORDER BY g.lease_id
- LIMIT CAST(@max_rows AS BIGINT);
+-- name: ListJobGuestReportMemoryPage :many
+-- A page of the kept guest reports, the next @max_rows in lease id order after
+-- @after_lease, for `billet jobs guest-memory backfill` (#1043): each lease, whether
+-- its memory peak is kept, and, only where it is not, the report's bytes and what
+-- the node counted, which the backfill judges and derives the peak from as the node
+-- would have.
+--
+-- THE PAGE IS OF REPORTS, NOT OF REPORTS WITHOUT A PEAK, so a rerun over a ledger
+-- whose every report has one reads a bounded range of keys a transaction rather
+-- than walk every key in one; and a report with a peak is not joined, so none of
+-- its bytes is read.
+WITH page AS (
+    SELECT lease_id FROM job_guest_reports
+     WHERE lease_id > CAST(@after_lease AS TEXT)
+     ORDER BY lease_id
+     LIMIT CAST(@max_rows AS BIGINT)
+)
+SELECT p.lease_id,
+       CAST(CASE WHEN m.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_memory,
+       CAST(COALESCE(g.codec, 0) AS BIGINT) AS codec,
+       COALESCE(g.data, '') AS data,
+       CAST(COALESCE(g.accepted, 0) AS BIGINT) AS accepted,
+       CAST(COALESCE(g.final_seen, 0) AS BIGINT) AS final_seen,
+       CAST(COALESCE(g.node_restarted, 0) AS BIGINT) AS node_restarted
+  FROM page p
+  LEFT JOIN job_guest_memory m ON m.lease_id = p.lease_id
+  LEFT JOIN job_guest_reports g ON g.lease_id = p.lease_id AND m.lease_id IS NULL
+ ORDER BY p.lease_id;

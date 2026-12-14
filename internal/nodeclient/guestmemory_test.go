@@ -49,6 +49,7 @@ func TestAMemoryPeakReachesOnlyAPlaneThatKnowsIt(t *testing.T) {
 		c := registeredAt(t, plane)
 
 		report := aGuestReport()
+		report.NodeRestarted = false
 		peak := alloc.GuestMemory{KeptWhole: true, Samples: 9, PeakUsedBytes: 3, PeakTotalBytes: 4}
 		report.Memory = &peak
 		if err := c.RecordGuestReport(t.Context(), "l1", 7, report); err != nil {

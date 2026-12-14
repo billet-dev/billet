@@ -17,7 +17,8 @@ const guestMemoryReadPage = alloc.MaxGuestMemoryBatch
 
 // guestMemoryStore is what the backfill reads from and writes to: the ledger, through the allocator.
 type guestMemoryStore interface {
-	GuestReportsWithoutMemory(ctx context.Context, after string, limit int) ([]alloc.PendingGuestMemory, error)
+	GuestReportsWithoutMemory(ctx context.Context, after string, limit int) ([]alloc.PendingGuestMemory, string,
+		error)
 	RecordGuestMemories(ctx context.Context, rows []alloc.LeaseGuestMemory) (int, error)
 }
 
@@ -65,11 +66,11 @@ func backfillGuestMemory(ctx context.Context, store guestMemoryStore, out io.Wri
 				kept, err)
 		}
 
-		page, err := store.GuestReportsWithoutMemory(ctx, after, guestMemoryReadPage)
+		page, last, err := store.GuestReportsWithoutMemory(ctx, after, guestMemoryReadPage)
 		if err != nil {
 			return fmt.Errorf("billet jobs guest-memory backfill: after %d reports, %d kept: %w", read, kept, err)
 		}
-		if len(page) == 0 {
+		if last == "" {
 			break
 		}
 
@@ -85,7 +86,7 @@ func backfillGuestMemory(ctx context.Context, store guestMemoryStore, out io.Wri
 			rows = append(rows, alloc.LeaseGuestMemory{LeaseID: p.LeaseID, Memory: memory})
 		}
 		read += len(page)
-		after = page[len(page)-1].LeaseID
+		after = last
 
 		n, err := store.RecordGuestMemories(ctx, rows)
 		if err != nil {

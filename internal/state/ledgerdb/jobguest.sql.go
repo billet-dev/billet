@@ -10,23 +10,34 @@ import (
 	"database/sql"
 )
 
-const listJobGuestReportsWithoutMemory = `-- name: ListJobGuestReportsWithoutMemory :many
-SELECT g.lease_id, g.codec, g.data, g.accepted, g.final_seen, g.node_restarted
-  FROM job_guest_reports g
-  LEFT JOIN job_guest_memory m ON m.lease_id = g.lease_id
- WHERE m.lease_id IS NULL
-   AND g.lease_id > CAST($1 AS TEXT)
- ORDER BY g.lease_id
- LIMIT CAST($2 AS BIGINT)
+const listJobGuestReportMemoryPage = `-- name: ListJobGuestReportMemoryPage :many
+WITH page AS (
+    SELECT lease_id FROM job_guest_reports
+     WHERE lease_id > CAST($1 AS TEXT)
+     ORDER BY lease_id
+     LIMIT CAST($2 AS BIGINT)
+)
+SELECT p.lease_id,
+       CAST(CASE WHEN m.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_memory,
+       CAST(COALESCE(g.codec, 0) AS BIGINT) AS codec,
+       COALESCE(g.data, '') AS data,
+       CAST(COALESCE(g.accepted, 0) AS BIGINT) AS accepted,
+       CAST(COALESCE(g.final_seen, 0) AS BIGINT) AS final_seen,
+       CAST(COALESCE(g.node_restarted, 0) AS BIGINT) AS node_restarted
+  FROM page p
+  LEFT JOIN job_guest_memory m ON m.lease_id = p.lease_id
+  LEFT JOIN job_guest_reports g ON g.lease_id = p.lease_id AND m.lease_id IS NULL
+ ORDER BY p.lease_id
 `
 
-type ListJobGuestReportsWithoutMemoryParams struct {
+type ListJobGuestReportMemoryPageParams struct {
 	AfterLease string
 	MaxRows    int64
 }
 
-type ListJobGuestReportsWithoutMemoryRow struct {
+type ListJobGuestReportMemoryPageRow struct {
 	LeaseID       string
+	HasMemory     int64
 	Codec         int64
 	Data          string
 	Accepted      int64
@@ -34,21 +45,28 @@ type ListJobGuestReportsWithoutMemoryRow struct {
 	NodeRestarted int64
 }
 
-// A page of the guest reports kept with no memory peak beside them yet, oldest
-// lease id first after @after_lease, for `billet jobs guest-memory backfill`
-// (#1043): each report's bytes and what the node counted, which the backfill
-// judges and derives the peak from as the node would have.
-func (q *Queries) ListJobGuestReportsWithoutMemory(ctx context.Context, arg ListJobGuestReportsWithoutMemoryParams) ([]ListJobGuestReportsWithoutMemoryRow, error) {
-	rows, err := q.db.QueryContext(ctx, listJobGuestReportsWithoutMemory, arg.AfterLease, arg.MaxRows)
+// A page of the kept guest reports, the next @max_rows in lease id order after
+// @after_lease, for `billet jobs guest-memory backfill` (#1043): each lease, whether
+// its memory peak is kept, and, only where it is not, the report's bytes and what
+// the node counted, which the backfill judges and derives the peak from as the node
+// would have.
+//
+// THE PAGE IS OF REPORTS, NOT OF REPORTS WITHOUT A PEAK, so a rerun over a ledger
+// whose every report has one reads a bounded range of keys a transaction rather
+// than walk every key in one; and a report with a peak is not joined, so none of
+// its bytes is read.
+func (q *Queries) ListJobGuestReportMemoryPage(ctx context.Context, arg ListJobGuestReportMemoryPageParams) ([]ListJobGuestReportMemoryPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobGuestReportMemoryPage, arg.AfterLease, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListJobGuestReportsWithoutMemoryRow
+	var items []ListJobGuestReportMemoryPageRow
 	for rows.Next() {
-		var i ListJobGuestReportsWithoutMemoryRow
+		var i ListJobGuestReportMemoryPageRow
 		if err := rows.Scan(
 			&i.LeaseID,
+			&i.HasMemory,
 			&i.Codec,
 			&i.Data,
 			&i.Accepted,

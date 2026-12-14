@@ -22,15 +22,24 @@ type memoryStore struct {
 }
 
 func (s *memoryStore) GuestReportsWithoutMemory(_ context.Context, after string, limit int,
-) ([]alloc.PendingGuestMemory, error) {
-	var out []alloc.PendingGuestMemory
+) ([]alloc.PendingGuestMemory, string, error) {
+	var (
+		out  []alloc.PendingGuestMemory
+		last string
+		seen int
+	)
 	for _, r := range s.reports {
-		if _, ok := s.kept[r.LeaseID]; !ok && r.LeaseID > after && len(out) < limit {
+		if r.LeaseID <= after || seen == limit {
+			continue
+		}
+		seen++
+		last = r.LeaseID
+		if _, ok := s.kept[r.LeaseID]; !ok {
 			out = append(out, r)
 		}
 	}
 
-	return out, nil
+	return out, last, nil
 }
 
 func (s *memoryStore) RecordGuestMemories(_ context.Context, rows []alloc.LeaseGuestMemory) (int, error) {

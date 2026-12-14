@@ -210,16 +210,19 @@ func TestGuestReportsWithoutMemoryPageInLeaseOrder(t *testing.T) {
 		t.Fatalf("RecordGuestMemories: %v", err)
 	}
 
-	var got []string
-	after := ""
+	var (
+		got, lasts []string
+		after      string
+	)
 	for {
-		page, err := a.GuestReportsWithoutMemory(t.Context(), after, 2)
+		page, last, err := a.GuestReportsWithoutMemory(t.Context(), after, 2)
 		if err != nil {
 			t.Fatalf("GuestReportsWithoutMemory: %v", err)
 		}
-		if len(page) == 0 {
+		if last == "" {
 			break
 		}
+		lasts = append(lasts, last)
 		for _, p := range page {
 			got = append(got, p.LeaseID)
 			// The fixture's report: its bytes, five accepted, its last batch seen, no restart.
@@ -228,12 +231,17 @@ func TestGuestReportsWithoutMemoryPageInLeaseOrder(t *testing.T) {
 				t.Errorf("lease %s read back %+v", p.LeaseID, p)
 			}
 		}
-		after = page[len(page)-1].LeaseID
+		after = last
 	}
 
 	want := []string{leaseNamed(1), leaseNamed(2), leaseNamed(4), leaseNamed(5)}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("read %v, want %v", got, want)
+	}
+	// A PAGE IS OF REPORTS, THE KEPT ONE AMONG THEM: two a page, the third holding only the last.
+	wantLasts := []string{leaseNamed(2), leaseNamed(4), leaseNamed(5)}
+	if strings.Join(lasts, ",") != strings.Join(wantLasts, ",") {
+		t.Errorf("pages ended at %v, want %v", lasts, wantLasts)
 	}
 }
 
@@ -248,7 +256,7 @@ func TestAReportThatIsNotBase64IsReadAsNoBytes(t *testing.T) {
 		{lease: leaseNamed(3), started: base, guest: true},
 	})
 
-	page, err := a.GuestReportsWithoutMemory(t.Context(), "", 10)
+	page, _, err := a.GuestReportsWithoutMemory(t.Context(), "", 10)
 	if err != nil || len(page) != 3 {
 		t.Fatalf("GuestReportsWithoutMemory = %d rows, %v; want all three", len(page), err)
 	}

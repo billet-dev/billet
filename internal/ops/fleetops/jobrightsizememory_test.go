@@ -42,7 +42,7 @@ func TestTheBackfillLeavesTheRecommendationAsTheHeadsReadMadeIt(t *testing.T) {
 		if err := backfillGuestMemory(t.Context(), a, &bytes.Buffer{}); err != nil {
 			t.Fatalf("%s: backfillGuestMemory: %v", name, err)
 		}
-		pending, err := a.GuestReportsWithoutMemory(t.Context(), "", 100)
+		pending, _, err := a.GuestReportsWithoutMemory(t.Context(), "", 100)
 		if err != nil || len(pending) != 0 {
 			t.Fatalf("%s: %d reports are still without a peak (%v)", name, len(pending), err)
 		}

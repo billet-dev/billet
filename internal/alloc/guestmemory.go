@@ -103,6 +103,10 @@ func recordGuestMemories(ctx context.Context, tx *sql.Tx, rows []LeaseGuestMemor
 // transaction: a lease that has one already, or whose report was retired meanwhile, keeps what it has. It
 // answers how many it kept.
 func (a *Allocator) RecordGuestMemories(ctx context.Context, rows []LeaseGuestMemory) (int, error) {
+	// NOTHING TO KEEP TAKES NO WRITER SLOT, which a serving controller may be holding.
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	if len(rows) > MaxGuestMemoryBatch {
 		return 0, fmt.Errorf("alloc: a batch of %d guest memory peaks is over the %d a write takes", len(rows),
 			MaxGuestMemoryBatch)
@@ -131,21 +135,29 @@ type PendingGuestMemory struct {
 	NodeRestarted bool
 }
 
-// GuestReportsWithoutMemory is up to limit kept guest reports with no memory peak beside them, in lease id
-// order after after, read in a read transaction of their own.
+// GuestReportsWithoutMemory reads the next limit kept guest reports in lease id order after after, in a read
+// transaction of their own, and answers those with no memory peak beside them and the last lease it read,
+// where the next page starts; an empty last is no report after after.
 func (a *Allocator) GuestReportsWithoutMemory(ctx context.Context, after string, limit int,
-) ([]PendingGuestMemory, error) {
-	var out []PendingGuestMemory
+) ([]PendingGuestMemory, string, error) {
+	var (
+		out  []PendingGuestMemory
+		last string
+	)
 
 	err := a.db.View(ctx, func(q querier) error {
-		rows, err := state.ReadQueries(q).ListJobGuestReportsWithoutMemory(ctx,
-			ledgerdb.ListJobGuestReportsWithoutMemoryParams{AfterLease: after, MaxRows: int64(limit)})
+		rows, err := state.ReadQueries(q).ListJobGuestReportMemoryPage(ctx,
+			ledgerdb.ListJobGuestReportMemoryPageParams{AfterLease: after, MaxRows: int64(limit)})
 		if err != nil {
 			return fmt.Errorf("alloc: list guest reports without a memory peak: %w", err)
 		}
 
 		out = make([]PendingGuestMemory, 0, len(rows))
 		for _, r := range rows {
+			last = r.LeaseID
+			if r.HasMemory == 1 {
+				continue
+			}
 			// A ROW WHOSE BYTES ARE NOT BASE64 IS READ AS NO BYTES, which keeps no peak and is a reader's to
 			// judge; refusing the page would stop every backfill at it.
 			data, err := base64.StdEncoding.DecodeString(r.Data)
@@ -159,5 +171,5 @@ func (a *Allocator) GuestReportsWithoutMemory(ctx context.Context, after string,
 		return nil
 	})
 
-	return out, err
+	return out, last, err
 }

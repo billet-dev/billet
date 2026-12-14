@@ -238,8 +238,8 @@ type ReadOps interface {
 	ReadJobDestinations(ctx context.Context, leaseID string) ([]ledgerdb.ReadJobDestinationsRow, error)
 	ReadJobDestinationOpenings(ctx context.Context, leaseID string) (ledgerdb.ReadJobDestinationOpeningsRow, error)
 	ReadJobGuestReport(ctx context.Context, leaseID string) (ledgerdb.JobGuestReport, error)
-	ListJobGuestReportsWithoutMemory(ctx context.Context,
-		arg ledgerdb.ListJobGuestReportsWithoutMemoryParams) ([]ledgerdb.ListJobGuestReportsWithoutMemoryRow, error)
+	ListJobGuestReportMemoryPage(ctx context.Context,
+		arg ledgerdb.ListJobGuestReportMemoryPageParams) ([]ledgerdb.ListJobGuestReportMemoryPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
