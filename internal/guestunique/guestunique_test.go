@@ -3983,3 +3983,52 @@ func TestAPopulatedUnitWithNoCgroupRefusesBeforeAnyKill(t *testing.T) {
 		}
 	}
 }
+
+// TWO UNITS OF ONE BATCH WITH NO CGROUP ARE BOTH ASKED AGAIN BEFORE ANY KILL (#939): the second's read
+// comes before anything of the batch is killed, and one call restarts all five.
+func TestTwoUnitsWithNoCgroupAreAskedAgainBeforeAnyKill(t *testing.T) {
+	t.Parallel()
+
+	g, _, _ := batchedCron(t, "", false)
+
+	if err := os.WriteFile(g.b.path(cgroupRoot+"/system.slice/systemd-networkd.service/cgroup.events"),
+		[]byte("populated 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	asked, killedAtReread := 0, false
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value systemd-networkd.service" {
+			asked++
+
+			if asked == 2 {
+				for _, unit := range []string{"rsyslog.service", "systemd-journald.service", "systemd-timesyncd.service"} {
+					if raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill")); err == nil &&
+						string(raw) == "1" {
+						killedAtReread = true
+					}
+				}
+			}
+
+			return "\n", nil
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	if asked != 2 || killedAtReread {
+		t.Errorf("networkd's cgroup was asked %d times, a unit of its batch killed before its second read: %v", asked,
+			killedAtReread)
+	}
+
+	if want := "systemctl restart rsyslog.service systemd-journald.service cron.service systemd-networkd.service " +
+		"systemd-timesyncd.service"; !slices.Contains(g.ran, want) {
+		t.Errorf("no %q: the barrier ran %v", want, g.ran)
+	}
+}

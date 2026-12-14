@@ -3164,9 +3164,8 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 // timedated exit once their bus name goes, measured on systemd 255.4-1ubuntu8.19, 2026-12-14), so it has
 // nothing left to kill. Its cgroup is asked again just before the kills and before any of them, so one
 // activated since is killed by the cgroup it has then, no unit lies dead while a cgroup is asked for, and
-// one holding a process in a cgroup systemd does not name refuses. Split at
-// such a unit, v0.74's image restarted its run as four batches of about two units each, buying nothing.
-// The call is given as long as its units one after another were, the serial loop's tolerance, since
+// one holding a process in a cgroup systemd does not name refuses; a run split at each such unit
+// restarts as small batches, each call costing as much as one unit's. The call is given as long as its units one after another were, the serial loop's tolerance, since
 // jobs started at once share the guest; the barrier's own deadline bounds it whole.
 func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) error {
 	if len(run) == 0 {
@@ -3213,7 +3212,7 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 
 		if groups[i] == "" {
 			if err := b.foundEmpty(p); err != nil {
-				return checked("kill", filepath.Base(p), err)
+				return checked("cgroup", filepath.Base(p), err)
 			}
 		}
 	}
