@@ -447,6 +447,8 @@ type API struct {
 	wsTerminals    WorkspaceTerminals
 	wsTerminalAsks perPerson
 	wsTerminalsAll perPerson
+	// wsTerminalHourAsks bounds a person's preflights an hour, so no one person spends the deployment's.
+	wsTerminalHourAsks perPerson
 	// wsTerminalsHour bounds the deployment's preflights an hour, for GitHub's hourly allowance.
 	wsTerminalsHour perPerson
 	// alerts is the deployment's alert rules (#537), nil where it names none.

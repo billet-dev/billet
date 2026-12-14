@@ -26,15 +26,17 @@ type WorkspaceTerminal struct {
 	Attach string `json:"attach"`
 }
 
-// The preflight's bounds: each yes proves the workspace's owner through GitHub, about three reads, on the
-// workspaces App's allowance (5,000 an hour) that every standing terminal's recheck shares (128 open
-// terminals' five-minute rechecks alone come to about 4,600), so a person asks it at most a few times a
-// minute, the deployment at most a minute's worth of terminals opened by hand, and at most 100 an hour,
-// about 300 reads, leaving the rest to the rechecks.
+// The preflight's bounds: each yes proves the workspace's owner through GitHub, and a collaborator's the
+// collaborator too, about three reads each, on the workspaces App's allowance (5,000 an hour) that every
+// standing terminal's recheck shares (128 open terminals' five-minute rechecks alone come to about
+// 4,600). So a person asks it at most 6 times a minute and 20 an hour, and the deployment 30 a minute and
+// 50 an hour, at most about 300 reads, leaving the rest to the rechecks; no one person spends the
+// deployment's hour.
 const (
-	workspaceTerminalsPerPerson = 6
-	workspaceTerminalsAll       = 60
-	workspaceTerminalsHour      = 100
+	workspaceTerminalsPerPerson     = 6
+	workspaceTerminalsPerPersonHour = 20
+	workspaceTerminalsAll           = 30
+	workspaceTerminalsHour          = 50
 	// workspaceTerminalsAllKey is the deployment's own count in the bound's window.
 	workspaceTerminalsAllKey = "\x00all"
 )
@@ -46,6 +48,8 @@ var (
 		"you asked about terminals too often; try again in a minute"}
 	refuseWorkspaceTerminalsBusy = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
 		"the control plane was asked about terminals too often; try again in a minute"}
+	refuseWorkspaceTerminalsPersonHour = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"you asked about terminals as often as you may this hour; try again within the hour"}
 	refuseWorkspaceTerminalsHour = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
 		"the control plane was asked about terminals as often as it may this hour; try again within the hour"}
 )
@@ -55,6 +59,7 @@ func WithWorkspaceTerminals(t WorkspaceTerminals) Option {
 	return func(a *API) {
 		a.wsTerminals = t
 		a.wsTerminalAsks = perPerson{now: a.now, span: time.Minute, limit: workspaceTerminalsPerPerson}
+		a.wsTerminalHourAsks = perPerson{now: a.now, span: time.Hour, limit: workspaceTerminalsPerPersonHour}
 		a.wsTerminalsAll = perPerson{now: a.now, span: time.Minute, limit: workspaceTerminalsAll}
 		a.wsTerminalsHour = perPerson{now: a.now, span: time.Hour, limit: workspaceTerminalsHour}
 	}
@@ -83,6 +88,11 @@ func (a *API) workspaceTerminal(w http.ResponseWriter, r *http.Request, g *webau
 
 	if !a.wsTerminalAsks.take(personKey(g)) {
 		a.writeRefusal(w, refuseWorkspaceTerminalsTooMany)
+
+		return
+	}
+	if !a.wsTerminalHourAsks.take(personKey(g)) {
+		a.writeRefusal(w, refuseWorkspaceTerminalsPersonHour)
 
 		return
 	}

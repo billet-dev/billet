@@ -160,7 +160,7 @@ func TestAWorkspacesTerminalPreflightIsBoundedPerPersonAndDeployment(t *testing.
 }
 
 // THE DEPLOYMENT'S PREFLIGHTS ARE BOUNDED A MINUTE AND AN HOUR, across people and workspaces, and a
-// refused one asks nothing: exactly sixty in a fresh minute, and a hundred in an hour.
+// refused one asks nothing: exactly thirty in a fresh minute, and fifty in an hour, said as the hour's.
 func TestAWorkspacesTerminalPreflightIsBoundedForTheDeployment(t *testing.T) {
 	t.Parallel()
 
@@ -176,23 +176,24 @@ func TestAWorkspacesTerminalPreflightIsBoundedForTheDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("api.New: %v", err)
 	}
-	asks := 0
-	minute := func(people int) []int {
-		var codes []int
-		for p := range people {
+	people := 0
+	// asks is n asks, each a new person's of a workspace of its own, answering their statuses and the last body.
+	asks := func(n int) ([]int, []byte) {
+		var (
+			codes []int
+			last  []byte
+		)
+		for range n {
+			people++
 			g := personGrant(t, webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "p",
-				SubjectID: fmt.Sprint(1000 + asks + p), SessionID: "s"}, "acme/api")
-			for w := range 6 {
-				target := fmt.Sprintf("/api/v1/workspaces/%032x/terminal", p*6+w)
-				code, _ := get(t, a, g, workspaceTerminalPattern, target)
-				codes = append(codes, code)
-			}
+				SubjectID: fmt.Sprint(1000 + people), SessionID: "s"}, "acme/api")
+			code, body := get(t, a, g, workspaceTerminalPattern, fmt.Sprintf("/api/v1/workspaces/%032x/terminal", people))
+			codes, last = append(codes, code), body
 		}
-		asks += people
 
-		return codes
+		return codes, last
 	}
-	ok := func(codes []int) int {
+	yes := func(codes []int) int {
 		n := 0
 		for _, c := range codes {
 			if c == http.StatusOK {
@@ -202,34 +203,73 @@ func TestAWorkspacesTerminalPreflightIsBoundedForTheDeployment(t *testing.T) {
 
 		return n
 	}
+	next := func() {
+		mu.Lock()
+		clock = clock.Add(time.Minute)
+		mu.Unlock()
+	}
 
-	// A FRESH MINUTE: sixty yeses across ten people and sixty workspaces, then the sixty-first refused,
-	// asking nothing.
-	if got := ok(minute(10)); got != 60 {
-		t.Fatalf("the first minute's sixty: %d answered yes", got)
+	// A FRESH MINUTE: thirty yeses, then the thirty-first refused, asking nothing.
+	if codes, _ := asks(30); yes(codes) != 30 {
+		t.Fatalf("the first minute's thirty: %d answered yes", yes(codes))
 	}
 	decided := len(terminals.asked())
-	if codes := minute(1); codes[0] != http.StatusTooManyRequests || len(terminals.asked()) != decided {
-		t.Errorf("the sixty-first in a minute: %d, the decision asked %d times; want 429 and %d", codes[0],
-			len(terminals.asked()), decided)
+	if codes, body := asks(1); codes[0] != http.StatusTooManyRequests || len(terminals.asked()) != decided ||
+		strings.Contains(messageOf(t, body), "hour") {
+		t.Errorf("the thirty-first in a minute: %d %s, the decision asked %d times; want the minute's 429 and %d",
+			codes[0], body, len(terminals.asked()), decided)
 	}
 
-	// AN HOUR'S HUNDRED: forty more the next minute, then the next minute refused, and said for the hour.
-	mu.Lock()
-	clock = clock.Add(time.Minute)
-	mu.Unlock()
-	codes := minute(7)
-	if got := ok(codes); got != 40 {
-		t.Fatalf("the second minute: %d answered yes; want the hour's last 40", got)
+	// THE HOUR'S FIFTY: twenty more the next minute, then the next minute refused for the hour.
+	next()
+	if codes, _ := asks(25); yes(codes) != 20 {
+		t.Fatalf("the second minute: %d answered yes; want the hour's last 20", yes(codes))
 	}
-	mu.Lock()
-	clock = clock.Add(time.Minute)
-	mu.Unlock()
-	g := personGrant(t, webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "p", SubjectID: "4242",
-		SessionID: "s"}, "acme/api")
-	if code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget); code != http.StatusTooManyRequests ||
-		!strings.Contains(messageOf(t, body), "this hour") {
-		t.Errorf("past a hundred in an hour: %d %s; want 429 said for the hour", code, body)
+	next()
+	if codes, body := asks(1); codes[0] != http.StatusTooManyRequests || !strings.Contains(messageOf(t, body), "this hour") {
+		t.Errorf("past fifty in an hour: %d %s; want 429 said for the hour", codes[0], body)
+	}
+}
+
+// ONE PERSON NEVER SPENDS THE DEPLOYMENT'S HOUR: past twenty an hour they are refused for the hour, and
+// another person is still answered.
+func TestAWorkspacesTerminalPreflightIsBoundedPerPersonAnHour(t *testing.T) {
+	t.Parallel()
+
+	clock := now
+	var mu sync.Mutex
+	a, err := api.New(&fakeJobs{records: map[string]jobrecord.Record{}}, nil, nil, nil, func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return clock
+	}, api.WithWorkspaceTerminals(&fakeWorkspaceTerminals{}))
+	if err != nil {
+		t.Fatalf("api.New: %v", err)
+	}
+	seven := personGrant(t, session7, "acme/api")
+	answered := 0
+	for range 4 {
+		for range 6 {
+			if code, _ := get(t, a, seven, workspaceTerminalPattern, workspaceTerminalTarget); code == http.StatusOK {
+				answered++
+			}
+		}
+		mu.Lock()
+		clock = clock.Add(time.Minute)
+		mu.Unlock()
+	}
+	if answered != 20 {
+		t.Errorf("one person answered %d times in four minutes of six; want the hour's twenty", answered)
+	}
+	if code, body := get(t, a, seven, workspaceTerminalPattern, workspaceTerminalTarget); code != http.StatusTooManyRequests ||
+		!strings.Contains(messageOf(t, body), "you asked about terminals as often as you may this hour") {
+		t.Errorf("past twenty in an hour: %d %s; want the person's hourly 429", code, body)
+	}
+	other := personGrant(t, webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "o", SubjectID: "8",
+		SessionID: "s8"}, "acme/api")
+	if code, _ := get(t, a, other, workspaceTerminalPattern, workspaceTerminalTarget); code != http.StatusOK {
+		t.Errorf("another person after one spent their hour: %d; want 200", code)
 	}
 }
 
