@@ -189,7 +189,7 @@ var engineKinds = map[byte]engineKind{
 // which a kind the engine keeps only the newest of waits for beside its view's own, the longer of
 // the two; the control kinds are tiny and wait for their view's own alone. Its waits are a view's,
 // at most a second: what a wait holds back the engine drops, carrying the newest after it, and no
-// engine's write is held past its own ten seconds. Once every view is down to a frame a second,
+// engine's write is held past its own ten seconds. Once every view is down to a message a second,
 // the budget gives way rather than holding one longer.
 type sharedPace struct {
 	mu sync.Mutex

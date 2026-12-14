@@ -56,9 +56,9 @@ type BrowsersConfig struct {
 	// so a zero written is refused rather than taken for absent.
 	ViewBandwidth *ByteSize `yaml:"view_bandwidth,omitempty"`
 	// EdgeViewBandwidth is every live view's budget together a second (#1346): what the edge
-	// carries to all its viewers at once, each view's screencast frames waiting for it beside its
-	// own, so a busy edge shows every view fewer frames rather than saturating its link, until
-	// every view is down to a frame a second. Absent, DefaultEdgeViewBandwidth; from
+	// carries to all its viewers at once, each view's screencast frames, focus and page lists
+	// waiting for it beside its own, so a busy edge shows every view fewer frames rather than
+	// saturating its link, until every view is down to a message a second. Absent, DefaultEdgeViewBandwidth; from
 	// MinEdgeViewBandwidth to MaxEdgeViewBandwidth, and never less than the view_bandwidth one view
 	// may take.
 	EdgeViewBandwidth *ByteSize `yaml:"edge_view_bandwidth,omitempty"`

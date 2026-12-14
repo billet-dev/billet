@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1337,6 +1338,47 @@ func TestAnEngineSpeakingAsTheEdgeEndsTheView(t *testing.T) {
 // THE EDGE'S KIND IS THE VIEWER'S SESSION KIND, AND NO OTHER (#1587): read from the viewer's own
 // core.js, whose KIND mirrors every kind the engine and a viewer speak, so a kind added to either
 // cannot take the edge's letter unnoticed.
+// THE EDGE ENDS A VIEW ONLY PAST WHAT A VIEWER READS (#1346): the focus, the held and the pages
+// bounds are view.js's own, so no message a viewer would read ends its view.
+func TestTheEnginesKindBoundsAreTheViewersOwn(t *testing.T) {
+	t.Parallel()
+
+	src, err := os.ReadFile(filepath.Join("..", "..", "sdk", "live-view", "viewer", "view.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func(name string) int64 {
+		t.Helper()
+
+		m := regexp.MustCompile(`(?m)^const ` + name + ` = ([0-9 *]+);`).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("view.js declares no %s", name)
+		}
+
+		n := int64(1)
+
+		for f := range strings.SplitSeq(string(m[1]), "*") {
+			v, err := strconv.ParseInt(strings.TrimSpace(f), 10, 64)
+			if err != nil {
+				t.Fatalf("view.js's %s is %q", name, m[1])
+			}
+
+			n *= v
+		}
+
+		return n
+	}
+
+	focus, pages := read("MAX_FOCUS"), read("MAX_PAGES")
+
+	for kind, want := range map[byte]int64{'c': focus, 'i': focus, 't': pages} {
+		if got := engineKinds[kind].bound; got != want {
+			t.Errorf("the edge bounds %q at %d bytes, a viewer reads %d", kind, got, want)
+		}
+	}
+}
+
 func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
 	t.Parallel()
 

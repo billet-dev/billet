@@ -440,7 +440,7 @@ server:
   # asks: the session ends when its VMM is proved gone. Each at least 30s. Each live
   # view's screencast is held to view_bandwidth a second (#1026), from 256KiB to 64MiB,
   # and every view's together to edge_view_bandwidth (#1346), from 4MiB to 16GiB, until
-  # every view is down to a frame a second.
+  # every view is down to a message a second.
   # browsers:
   #   golden_images: [chrome@verified]
   #   max_vcpu: 2

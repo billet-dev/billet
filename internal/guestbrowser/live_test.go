@@ -1245,6 +1245,28 @@ func TestAScreencastThatDidNotStartIsTriedAgain(t *testing.T) {
 	})
 }
 
+// THE LONGEST PAGE LIST A SITE CAN MAKE IS WITHIN WHAT A VIEWER READS OF ONE (#1346): every page
+// listed, its address and title at their clip and each byte escaped six-fold, stays under view.js's
+// MAX_PAGES, which the edge ends a view past.
+func TestTheLongestPageListIsWithinWhatAViewerReads(t *testing.T) {
+	t.Parallel()
+
+	h := newHub(&fakeCaller{}, quiet())
+	worst := strings.Repeat("<", maxPageText+64)
+
+	for i := range maxPages {
+		h.addPage(fmt.Sprintf("S%d", i), strings.Repeat("F", 32)+fmt.Sprint(i), worst, worst)
+	}
+
+	h.mu.Lock()
+	n := len(h.pagesJSONLocked())
+	h.mu.Unlock()
+
+	if n < maxPages*maxPageText*2*6 || n > 2<<20 {
+		t.Fatalf("the longest page list is %d bytes; want every page at its clip, within a viewer's 2 MiB", n)
+	}
+}
+
 // A PAGE LEFT OFF A FULL LIST COMES ONTO IT WHEN ANOTHER GOES.
 func TestAPageLeftOffTheListComesOntoItWhenAnotherGoes(t *testing.T) {
 	t.Parallel()
