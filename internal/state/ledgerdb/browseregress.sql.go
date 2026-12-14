@@ -51,8 +51,13 @@ DELETE FROM browser_session_egress
     SELECT e.session_id
       FROM browser_session_egress e
       LEFT JOIN browser_sessions s ON s.id = e.session_id
-     WHERE (s.id IS NULL AND e.created_at < CAST($1 AS TEXT))
-        OR (s.ended_at <> '' AND s.ended_at < CAST($1 AS TEXT))
+     WHERE ((s.id IS NULL AND e.created_at < CAST($1 AS TEXT))
+        OR (s.ended_at <> '' AND s.ended_at < CAST($1 AS TEXT)))
+       AND NOT EXISTS (
+           SELECT 1
+             FROM browser_context_versions v
+             JOIN browser_contexts c ON c.ready_version = v.id
+            WHERE v.session_id = e.session_id)
      LIMIT CAST($2 AS BIGINT))
 `
 
@@ -62,7 +67,9 @@ type ForgetBrowserSessionEgressBeforeParams struct {
 }
 
 // Forgets at most @max_rows sessions' measured addresses whose session ended before @before, or
-// whose session row is gone and whose probe was made before it.
+// whose session row is gone and whose probe was made before it. NEVER THE ADDRESS OF A SESSION
+// THAT WROTE A CONTEXT'S READY VERSION: that is the context's last address (#1565), kept as long
+// as the version is its context's.
 func (q *Queries) ForgetBrowserSessionEgressBefore(ctx context.Context, arg ForgetBrowserSessionEgressBeforeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, forgetBrowserSessionEgressBefore, arg.Before, arg.MaxRows)
 	if err != nil {
@@ -93,6 +100,96 @@ func (q *Queries) InsertBrowserSessionEgressProbe(ctx context.Context, arg Inser
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const listBrowserContextRuns = `-- name: ListBrowserContextRuns :many
+SELECT s.id, s.state, s.keep_alive_run, s.release_reason, s.created_at, s.started_at, s.ended_at,
+       CAST(CASE WHEN e.session_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS probed,
+       CAST(COALESCE(e.address, '') AS TEXT) AS egress_address,
+       CAST(COALESCE(e.measured_at, '') AS TEXT) AS egress_measured_at,
+       CAST(CASE WHEN k.id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS run_kept,
+       CAST(COALESCE(k.answer, '') AS TEXT) AS answer,
+       CAST(COALESCE(k.reason, '') AS TEXT) AS reason
+  FROM browser_sessions s
+  LEFT JOIN browser_session_egress e ON e.session_id = s.id
+  LEFT JOIN browser_keepalive_runs k ON k.id = s.keep_alive_run AND s.keep_alive_run <> ''
+ WHERE s.context_id = CAST($1 AS TEXT)
+   AND s.application_id = CAST($2 AS TEXT)
+   AND (s.created_at, s.id) < (CAST($3 AS TEXT), $4)
+ ORDER BY s.created_at DESC, s.id DESC
+ LIMIT CAST($5 AS BIGINT)
+`
+
+type ListBrowserContextRunsParams struct {
+	ContextID     string
+	ApplicationID string
+	BeforeAt      string
+	BeforeID      string
+	MaxRows       int64
+}
+
+type ListBrowserContextRunsRow struct {
+	ID               string
+	State            string
+	KeepAliveRun     string
+	ReleaseReason    string
+	CreatedAt        string
+	StartedAt        string
+	EndedAt          string
+	Probed           int64
+	EgressAddress    string
+	EgressMeasuredAt string
+	RunKept          int64
+	Answer           string
+	Reason           string
+}
+
+// One application's context's runs, every session started from it (a keep-alive's among them:
+// whether a session persisted is not kept once it ends without a save), newest first, from before the place (@before_at, @before_id) in their order of (created_at, id)
+// descending: each with its measured egress (#1565) and its keep-alive run's answer (#1032), a
+// left join each, so a run neither was kept for is still listed. probed and run_kept say whether
+// each joined row exists, apart from what it holds.
+func (q *Queries) ListBrowserContextRuns(ctx context.Context, arg ListBrowserContextRunsParams) ([]ListBrowserContextRunsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listBrowserContextRuns,
+		arg.ContextID,
+		arg.ApplicationID,
+		arg.BeforeAt,
+		arg.BeforeID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBrowserContextRunsRow
+	for rows.Next() {
+		var i ListBrowserContextRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.KeepAliveRun,
+			&i.ReleaseReason,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.Probed,
+			&i.EgressAddress,
+			&i.EgressMeasuredAt,
+			&i.RunKept,
+			&i.Answer,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const readBrowserSessionEgress = `-- name: ReadBrowserSessionEgress :many

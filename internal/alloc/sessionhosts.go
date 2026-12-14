@@ -428,8 +428,7 @@ func (a *Allocator) SessionHostRecordsOf(ctx context.Context, appID string, limi
 }
 
 // ForgetSessionHostsBefore forgets the records, and their hosts, of sessions that ended before
-// before, and their measured egress addresses (#1565), a batch at a time, never one younger than
-// SessionHostsKept.
+// before, a batch at a time, never one younger than SessionHostsKept.
 func (a *Allocator) ForgetSessionHostsBefore(ctx context.Context, before time.Time) (int64, error) {
 	if before.After(a.now().Add(-SessionHostsKept)) {
 		return 0, fmt.Errorf("alloc: a session's hosts are kept %s after it ends; refusing to forget what is "+
@@ -445,11 +444,6 @@ func (a *Allocator) ForgetSessionHostsBefore(ctx context.Context, before time.Ti
 		},
 		func(q state.WriteOps) (int64, error) {
 			return q.ForgetBrowserSessionHostRecordsBefore(ctx, ledgerdb.ForgetBrowserSessionHostRecordsBeforeParams{
-				Before: ts(before), MaxRows: auditForgetBatch})
-		},
-		// AND ITS MEASURED EGRESS ADDRESS (#1565), kept as long as its hosts.
-		func(q state.WriteOps) (int64, error) {
-			return q.ForgetBrowserSessionEgressBefore(ctx, ledgerdb.ForgetBrowserSessionEgressBeforeParams{
 				Before: ts(before), MaxRows: auditForgetBatch})
 		},
 	} {

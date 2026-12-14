@@ -401,7 +401,7 @@ func baseRoutes() []Route {
 
 // Routes is every route of the API.
 func Routes() []Route {
-	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), keepAliveRoutes(), eventRoutes(),
+	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), contextRunRoutes(), keepAliveRoutes(), eventRoutes(),
 		auditRoutes())
 }
 
@@ -677,6 +677,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("DELETE /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.clearKeepAlive)))
 	handle("GET /api/v1/browser/contexts", on(a.contextRoute(a.findBrowserContext)))
 	handle("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
+	handle("GET /api/v1/browser/contexts/{id}/runs", on(a.contextRoute(a.listBrowserContextRuns)))
 	handle("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
 	handle("GET /api/v1/events", on(a.listEvents))
 	handle("GET /api/v1/audit", on(a.listAudit))
