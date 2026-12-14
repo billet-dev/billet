@@ -397,6 +397,16 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	p.hostRulesMu.Lock()
 	defer p.hostRulesMu.Unlock()
 
+	// A WRITE THAT ENDS BEFORE ITS ROUTING IS DECIDED NARROWS NO GUEST (#2088): only one that proves
+	// billet's policy rules says a guest is routed by main.
+	decided := false
+
+	defer func() {
+		if !decided && p.egress != nil {
+			p.egress.SetRoutedByMain(false)
+		}
+	}()
+
 	// WHAT WAS LAST WRITTEN IS FORGOTTEN UNTIL THIS WRITE IS PROVED (#1467): a write that fails, or
 	// writes the rules without the host's networks, leaves rules in force that no record vouches for,
 	// so the next change of the networks rewrites them.
@@ -477,15 +487,14 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 			// can be, every table's networks refused and any way out but an Ethernet device: a launch is
 			// not started on a routing the node was not asked for, and a sweep says why.
 			if err != nil {
-				routeErr = fmt.Errorf("firecracker: node.firecracker.workspace_routing is main, and billet's policy "+
-					"rules are not in place, so guests in namespaces of their own are refused every table's networks: "+
-					"%w", err)
+				routeErr = fmt.Errorf("%w: %w", errNotRoutedByMain, err)
 			} else {
 				routeMain = true
 			}
 		}
 
 		p.egress.SetRoutedByMain(routeMain)
+		decided = true
 
 		// THE REFUSAL OF EVERY TUNNEL WHENEVER MAIN IS ASKED FOR, proved or not: it lends nothing, and
 		// billet check holds main's own way out to Ethernet. AND WHILE ANY GUEST'S OWN RULES MAY STILL BE
@@ -520,7 +529,8 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// rules gone.
 	if onLinkErr != nil {
 		if p.hostRulesHold(ctx, script) == nil ||
-			(p.hostScriptApplied != "" && (!tunnels || strings.Contains(p.hostScriptApplied, tunnelsRefused)) &&
+			(p.hostScriptApplied != "" && p.hostScriptByMain == routeMain &&
+				(!tunnels || strings.Contains(p.hostScriptApplied, tunnelsRefused)) &&
 				p.hostRulesHold(ctx, p.hostScriptApplied) == nil) {
 			return onLinkErr
 		}
@@ -529,7 +539,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 			return errors.Join(onLinkErr, err)
 		}
 
-		p.hostScriptApplied = script
+		p.hostScriptApplied, p.hostScriptByMain = script, routeMain
 
 		return onLinkErr
 	}
@@ -538,7 +548,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		return err
 	}
 
-	p.hostScriptApplied = script
+	p.hostScriptApplied, p.hostScriptByMain = script, routeMain
 
 	if err := p.hostRulesHold(ctx, script); err != nil {
 		return err
@@ -553,8 +563,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		// with them. A NODE THAT NEVER ROUTED BY MAIN, holding none of them, does nothing here.
 		if !p.routesByMain() && p.mayHoldRouteRules() && !p.egress.AnyRoutedByMain() {
 			if err := p.removeRouteRules(ctx); err != nil {
-				p.log.Warn("could not take away billet's policy rules for guests routed by main, which route "+
-					"nothing while no rule marks a guest; this is tried again at the next write", "error", err)
+				return fmt.Errorf("%w: %w", errRouteRulesLeft, err)
 			}
 		}
 	}
@@ -1512,7 +1521,12 @@ func (p *Provider) KeepWorkspaces(ctx context.Context, running []*provider.Insta
 	}
 
 	if anyWorkspace {
-		if err := p.ensureHostRules(ctx); err != nil {
+		switch err := p.ensureHostRules(ctx); {
+		case errors.Is(err, errNotRoutedByMain) || errors.Is(err, errRouteRulesLeft):
+			p.log.Warn("the host's rules around running workspaces are in force, and guests in namespaces of their "+
+				"own are not routed as configured, so none is launched until they are; this is tried again at the "+
+				"next sweep", "error", err)
+		case err != nil:
 			p.log.Error("the host's rules around running workspaces are not in force, so their masquerade and "+
 				"the host's refusal of new connections toward them may be gone; this is tried again at the next "+
 				"sweep", "error", err)

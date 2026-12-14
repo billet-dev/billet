@@ -100,11 +100,19 @@ func TestTheMainTablesExitIsReadFromItsRoutes(t *testing.T) {
 				addr4(syscall.RTA_DST, "203.0.113.0"), u32(syscall.RTA_OIF, 9))},
 			devices: []string{"eno2np1"}, fit: "by CloudflareWARP", tunnels: []string{"CloudflareWARP"},
 		},
-		"an internal network in main by a tunnel, and loopback": {
+		"an internal network in main by a tunnel": {
 			routes: []nlMessage{uplink, routeMsg(16, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN,
-				addr4(syscall.RTA_DST, "10.99.0.0"), u32(syscall.RTA_OIF, 9)), routeMsg(8, syscall.RTN_UNICAST,
-				syscall.RT_TABLE_MAIN, addr4(syscall.RTA_DST, "198.18.0.0"), u32(syscall.RTA_OIF, 1))},
+				addr4(syscall.RTA_DST, "10.99.0.0"), u32(syscall.RTA_OIF, 9))},
+			devices: []string{"eno2np1"}, fit: "by CloudflareWARP", tunnels: []string{"CloudflareWARP"},
+		},
+		"a network in main by loopback": {
+			routes: []nlMessage{uplink, routeMsg(8, syscall.RTN_UNICAST, syscall.RT_TABLE_MAIN,
+				addr4(syscall.RTA_DST, "198.18.0.0"), u32(syscall.RTA_OIF, 1))},
 			devices: []string{"eno2np1"},
+		},
+		"a default for one traffic class": {
+			routes:  []nlMessage{withTOS(uplink, 0x10)},
+			devices: []string{"eno2np1"}, fit: "only part",
 		},
 		"no default in main": {routes: []nlMessage{mainDefault(65743, u32(syscall.RTA_OIF, 9))}, fit: "no default"},
 	} {
@@ -145,22 +153,58 @@ func TestTheMainTablesExitIsReadFromItsRoutes(t *testing.T) {
 	}
 }
 
-// A ROUTE INTO A STORAGE NETWORK BY ANOTHER TABLE IS FOUND, HOWEVER NARROW (#2088): a mesh's /32 to one
-// daemon inside a network main reaches; a VPN's default in its own table, a route elsewhere, and main's and
-// local's own are not.
+// A ROUTE INTO A STORAGE NETWORK BY ANOTHER TABLE IS FOUND, HOWEVER NARROW, WHEN IT LEAVES ANOTHER WAY
+// (#2088): a mesh's /32 to one daemon inside a network main reaches by Ethernet. A per-ENI table holding
+// the storage subnet by main's own device, a VPN's default in its own table, a route elsewhere, and main's
+// and local's own are not; a route by a nexthop object, whose device is unread, is.
 func TestARouteIntoStorageByAnotherTableIsFound(t *testing.T) {
 	t.Parallel()
 
 	storage := []interval{intervalOf(netip.MustParsePrefix("10.20.0.0/24"))}
-	route := func(dst string, bits uint8, table uint32) nlMessage {
-		return routeMsg(bits, syscall.RTN_UNICAST, table, addr4(syscall.RTA_DST, dst), u32(syscall.RTA_OIF, 9))
+	route := func(dst string, bits uint8, table, oif uint32) nlMessage {
+		return routeMsg(bits, syscall.RTN_UNICAST, table, addr4(syscall.RTA_DST, dst), u32(syscall.RTA_OIF, oif))
 	}
 
-	got, err := storageTablesOf([]nlMessage{
-		route("10.20.0.0", 24, syscall.RT_TABLE_MAIN), route("10.20.0.5", 32, syscall.RT_TABLE_LOCAL),
-		mainDefault(65743, u32(syscall.RTA_OIF, 9)), route("10.30.0.0", 24, 52), route("10.20.0.7", 32, 52),
-	}, storage)
-	if err != nil || !slices.Equal(got, []uint32{52}) {
-		t.Errorf("the tables routing into storage read as %v (%v), want [52]", got, err)
+	base := []nlMessage{
+		mainDefault(syscall.RT_TABLE_MAIN, u32(syscall.RTA_OIF, 2)), route("10.20.0.0", 24, syscall.RT_TABLE_MAIN, 3),
+		route("10.20.0.5", 32, syscall.RT_TABLE_LOCAL, 3), mainDefault(65743, u32(syscall.RTA_OIF, 9)),
+		route("10.30.0.0", 24, 52, 9),
 	}
+
+	for name, c := range map[string]struct {
+		extra []nlMessage
+		want  []string
+	}{
+		"nothing but main's own":           {},
+		"a per-ENI table by main's device": {extra: []nlMessage{route("10.20.0.0", 24, 10001, 3)}},
+		"a mesh's /32 by its tunnel":       {extra: []nlMessage{route("10.20.0.7", 32, 52, 9)}, want: []string{"table 52"}},
+		"a per-ENI table by another device": {
+			extra: []nlMessage{route("10.20.0.0", 24, 10001, 4)}, want: []string{"table 10001"},
+		},
+		"a route by a nexthop object": {
+			extra: []nlMessage{routeMsg(32, syscall.RTN_UNICAST, 52, addr4(syscall.RTA_DST, "10.20.0.9"),
+				u32(rtaNHID, 5))},
+			want: []string{"table 52"},
+		},
+		"a throw in main inside it": {
+			extra: []nlMessage{routeMsg(28, syscall.RTN_THROW, syscall.RT_TABLE_MAIN, addr4(syscall.RTA_DST, "10.20.0.16"))},
+			want:  []string{"a route of main to 10.20.0.16/28 that is not unicast"},
+		},
+		"a throw in main elsewhere": {
+			extra: []nlMessage{routeMsg(28, syscall.RTN_THROW, syscall.RT_TABLE_MAIN, addr4(syscall.RTA_DST, "10.30.0.16"))},
+		},
+	} {
+		got, err := storageTablesOf(append(slices.Clone(base), c.extra...), storage)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: the tables routing into storage read as %v (%v), want %v", name, got, err, c.want)
+		}
+	}
+}
+
+// withTOS is a route message m with its header's TOS selector set to tos.
+func withTOS(m nlMessage, tos byte) nlMessage {
+	data := slices.Clone(m.data)
+	data[3] = tos
+
+	return nlMessage{kind: m.kind, data: data}
 }

@@ -39,7 +39,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		exitErr    error
 		storage    map[netip.Addr]string
 		storageErr error
-		tables     []uint32
+		tables     []string
 		wantErr    string
 		wantLine   string
 	}{
@@ -66,7 +66,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		},
 		"main, a route into storage by another table": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
-			storage: map[netip.Addr]string{storage: "main"}, tables: []uint32{52}, wantErr: "table 52 routes into",
+			storage: map[netip.Addr]string{storage: "main"}, tables: []string{"table 52"}, wantErr: "table 52 routes into",
 		},
 		"main, storage unread": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, storageErr: unread,
@@ -95,10 +95,13 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		"main, its exit unread": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exitErr: unread, wantErr: "leaves this host could not be read",
 		},
-		"host, billet's rules left":       {rules: proved, exitErr: unread, wantLine: "still here"},
-		"host, billet's lookup left":      {rules: egress.RouteRules{Main: true}, wantLine: "still here"},
-		"host, billet's unreachable left": {rules: egress.RouteRules{Unreachable: true}, wantLine: "still here"},
-		"host, nothing":                   {routing: config.WorkspaceRoutingHost, rulesErr: unread, exitErr: unread},
+		"host, billet's rules left":  {rules: proved, exitErr: unread, wantLine: "still here"},
+		"host, billet's lookup left": {rules: egress.RouteRules{Main: true}, wantLine: "still here"},
+		"host, billet's unreachable left alone": {
+			rules:   egress.RouteRules{Unreachable: true, Source: netip.MustParsePrefix("10.231.0.0/18")},
+			wantErr: "answering 10.231.0.0/18 unreachable is here without its lookup",
+		},
+		"host, nothing": {routing: config.WorkspaceRoutingHost, rulesErr: unread, exitErr: unread},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -113,7 +116,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 				rules:         func() (egress.RouteRules, error) { return c.rules, c.rulesErr },
 				exit:          func() (egress.MainExit, error) { return c.exit, c.exitErr },
 				storage:       func() (map[netip.Addr]string, error) { return c.storage, c.storageErr },
-				storageTables: func() ([]uint32, error) { return c.tables, nil },
+				storageTables: func() ([]string, error) { return c.tables, nil },
 			})
 
 			if c.wantErr == "" && err != nil {

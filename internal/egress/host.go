@@ -208,7 +208,7 @@ type Host struct {
 	// mainExit reads how the main table leaves this host (ReadMainExit), for the provider's proof.
 	mainExit func() (MainExit, error)
 	// storageTables, set by a test, says which tables route into the storage networks (StorageTables).
-	storageTables func(ctx context.Context) ([]uint32, error)
+	storageTables func(ctx context.Context) ([]string, error)
 	routedByMain  atomic.Bool
 	// own is this node's own public addresses as its probe answered them (#1437), refused to
 	// every workspace beside the host's networks; nil for a node that learns none.
@@ -1643,8 +1643,13 @@ func (h *Host) verify(ctx context.Context) {
 			// A TABLE ITS RULES REST ON THAT COULD NOT BE READ PROVES NOTHING EITHER WAY (#1485): rules
 			// written and not proved gone are left as they are, as when no table could be read, and one
 			// this process closed has its drop written again here, since its rules were never written.
+			//
+			// AND ONE WHOSE RULES REFUSE IT ONLY MAIN'S NETWORKS, ONCE ITS ROUTING BY MAIN IS NOT PROVED
+			// (#2088): another rule ahead of billet's may now send it by a table whose networks those rules
+			// do not refuse, and its wider refusal cannot be written from what could not be read.
 			if a.listed && (a.applied == "" || held.enforcement(a.installed) == proofGone ||
-				(a.refusing() && !refusesEach(a.installed.own, local.own))) {
+				(a.refusing() && !refusesEach(a.installed.own, local.own)) ||
+				(a.installed.byMain && !local.byMainFor(a.Kind, a.gateway))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
 		case held.enforcement(judged()) == proofGone:
@@ -3114,7 +3119,7 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 		}
 
 		if a.Kind == Routed || p.Refuses() || p.IsPublic() {
-			onLink, err := local.onLinkFor(a.Kind, a.Gateway)
+			onLink, err := local.onLinkFor(a.Kind, gateway)
 			if err != nil {
 				return err
 			}

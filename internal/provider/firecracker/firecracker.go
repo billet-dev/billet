@@ -467,7 +467,9 @@ type Provider struct {
 	// cannot read the host's networks leaves them in force rather than replace them with rules for
 	// another routing that refuse none of those networks (#2088).
 	hostScriptApplied string
-	watchNetworks     func(ctx context.Context, changed func(lost bool)) error
+	// hostScriptByMain says whether hostScriptApplied was written for guests routed by main.
+	hostScriptByMain bool
+	watchNetworks    func(ctx context.Context, changed func(lost bool)) error
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)

@@ -110,3 +110,30 @@ func TestALostGuestCarriesWhatItReplacesMayHaveLeftMains(t *testing.T) {
 		}
 	}
 }
+
+// A GUEST SERVED AGAIN AS A BRIDGE PORT THAT KEPT WHAT ITS ROUTED DISPATCH MAY HAVE LEFT IS COUNTED
+// (#2088): once a mixed entry is taken up, its first kind is a bridge port's, and only the bit says that a
+// routed chain of its may still be main's.
+func TestAServedGuestThatMayHaveLeftMainsIsCountedWhateverItsFirstKind(t *testing.T) {
+	t.Parallel()
+
+	h := aHost(t, newFakeNft())
+	h.Prepare(t.Context())
+
+	if h.AnyRoutedByMain() || h.AnyRouted() {
+		t.Fatal("an empty host counts a guest")
+	}
+
+	h.mu.Lock()
+	h.live["billet-both"] = &attached{Attachment: Attachment{Key: "billet-both", Kind: BridgePort}, mayByMain: true}
+	h.mu.Unlock()
+
+	if !h.AnyRoutedByMain() || !h.AnyRouted() {
+		t.Errorf("a served bridge port that may have left a routed chain main's is counted %v, %v",
+			h.AnyRoutedByMain(), h.AnyRouted())
+	}
+
+	h.mu.Lock()
+	delete(h.live, "billet-both")
+	h.mu.Unlock()
+}

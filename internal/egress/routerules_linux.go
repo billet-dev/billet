@@ -261,11 +261,12 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 		}
 	}
 
-	// THE KERNEL'S LOOKUP OF THE LOCAL TABLE FIRST, SEEN, never taken as there: without it, the host's own
-	// addresses (a guest's resolver, a storage daemon on the host) would be looked up in main or answered
-	// unreachable before they are delivered.
-	if !local && (out.Main || out.Unreachable) {
-		block("no lookup of the local table comes before billet's rules")
+	// THE KERNEL'S LOOKUP OF THE LOCAL TABLE FIRST, SEEN, never taken as there, whether billet's rules are
+	// in place or not: without it, the host's own addresses (a guest's resolver, a storage daemon on the
+	// host) would be looked up in main or answered unreachable before they are delivered, and the first rule
+	// billet added would cut off every guest already running.
+	if !local {
+		block("no lookup of the local table at priority 0 decides first, as billet's rules need")
 	}
 
 	return out, nil

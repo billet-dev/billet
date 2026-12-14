@@ -672,7 +672,7 @@ type routingReads struct {
 	rules         func() (egress.RouteRules, error)
 	exit          func() (egress.MainExit, error)
 	storage       func() (map[netip.Addr]string, error)
-	storageTables func() ([]uint32, error)
+	storageTables func() ([]string, error)
 }
 
 // hostRoutingReads reads them from this host: the kernel over rtnetlink, the guard's storage set, and
@@ -681,7 +681,7 @@ func hostRoutingReads(ctx context.Context) routingReads {
 	return routingReads{
 		rules:         egress.ReadRouteRules,
 		exit:          egress.ReadMainExit,
-		storageTables: func() ([]uint32, error) { return egress.ReadStorageTables(ctx) },
+		storageTables: func() ([]string, error) { return egress.ReadStorageTables(ctx) },
 		storage: func() (map[netip.Addr]string, error) {
 			addrs, err := egress.ReadStorageAddresses(ctx)
 			if err != nil {
@@ -717,6 +717,13 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 	r, rulesErr := read.rules()
 
 	if fc.WorkspaceRouting != config.WorkspaceRoutingMain {
+		// BILLET'S UNREACHABLE RULE WITHOUT ITS LOOKUP answers every guest in a namespace unreachable.
+		if rulesErr == nil && r.Unreachable && !r.Main {
+			return fmt.Errorf("billet's policy rule answering %s unreachable is here without its lookup of main, so "+
+				"guests in namespaces of their own reach nothing; the node takes it away at its next write, and "+
+				"launches none until it has", r.Source)
+		}
+
 		if rulesErr == nil && (r.Main || r.Unreachable) {
 			fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by this host's policy "+
 				"routing; billet's rules for routing them by main are still here, and the node takes them away\n")
@@ -738,8 +745,8 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and this host's policy rules "+
 			"could not be read: %w", rulesErr))
 	case r.Blocked != "":
-		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s, so the node routes "+
-			"guests in namespaces of their own by this host's policy instead", r.Blocked))
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s, so the node adds "+
+			"none of billet's policy rules and refuses to launch a guest in a namespace of its own", r.Blocked))
 	case r.Proved() && r.Source == pool.Masked():
 		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone: "+
 			"billet's policy rules route %s by main or nowhere\n", pool.Masked())
@@ -762,13 +769,14 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 		}
 	}
 
-	switch tables, err := read.storageTables(); {
+	switch others, err := read.storageTables(); {
 	case err != nil:
-		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and which tables route into "+
-			"this host's storage network could not be read: %w", err))
-	case len(tables) > 0:
-		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and table %d routes into this "+
-			"host's storage network, so a guest routed by main would not reach all of it as the host does", tables[0]))
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and what routes into this "+
+			"host's storage network could not be read: %w", err))
+	case len(others) > 0:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s routes into this host's "+
+			"storage network otherwise than main does, so a guest routed by main would not reach all of it as the "+
+			"host does", others[0]))
 	}
 
 	e, err := read.exit()

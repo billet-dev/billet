@@ -7,11 +7,42 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
 	"github.com/billet-dev/billet/internal/workspacenet"
 )
+
+// anyWorkspaceLink says whether this host holds any workspace veth, made or being made, or could not
+// tell: a guest whose egress this process has not taken up yet (a handover, a restore under way) is on
+// one, and its veth is routed by billet's rules whatever egress knows of it.
+func (p *Provider) anyWorkspaceLink() bool {
+	devices, err := p.hostAddrs()
+	if err != nil {
+		return true
+	}
+
+	for name := range devices {
+		if strings.HasPrefix(name, config.WorkspaceLinkPrefix) || strings.HasPrefix(name, config.WorkspacePendingPrefix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// errRouteRulesLeft is what a write of the host's rules answers when node.firecracker.workspace_routing is
+// host and billet's policy rules could not all be taken away: the unreachable rule alone answers every
+// guest in a namespace of its own unreachable, so none is launched until they are (#2088).
+var errRouteRulesLeft = errors.New("firecracker: billet's policy rules for routing guests by main could not " +
+	"all be taken away")
+
+// errNotRoutedByMain is what a write of the host's rules answers when node.firecracker.workspace_routing
+// is main and billet's policy rules are not in place: the host's rules are written, the guests refused every
+// table's networks, and a launch of one in a namespace of its own refused (#2088).
+var errNotRoutedByMain = errors.New("firecracker: node.firecracker.workspace_routing is main, and billet's " +
+	"policy rules are not in place, so guests in namespaces of their own are refused every table's networks")
 
 // routedMarker names the empty file beside the jails that says this node has routed a guest by main
 // (#2088): written before any guest's own rules may be narrowed, removed only once billet's policy rules
@@ -116,15 +147,16 @@ func (p *Provider) storageByMain(ctx context.Context) error {
 		}
 	}
 
-	// AND NOTHING INSIDE IT BY ANOTHER TABLE: a mesh's route to one daemon within a network main reaches.
-	tables, err := p.egress.StorageTables(ctx)
+	// AND NOTHING INSIDE IT ANOTHER WAY: a mesh's route to one daemon within a network main reaches, or a
+	// throw in main that sends the host on to a later table.
+	others, err := p.egress.StorageTables(ctx)
 	if err != nil {
-		return fmt.Errorf("firecracker: read which tables route into this host's storage network: %w", err)
+		return fmt.Errorf("firecracker: read what routes into this host's storage network: %w", err)
 	}
 
-	if len(tables) > 0 {
-		return fmt.Errorf("firecracker: table %d routes into this host's storage network, so a guest routed by main "+
-			"would not reach all of it as the host does", tables[0])
+	if len(others) > 0 {
+		return fmt.Errorf("firecracker: %s routes into this host's storage network otherwise than main does, so a "+
+			"guest routed by main would not reach all of it as the host does", others[0])
 	}
 
 	return nil
@@ -164,7 +196,7 @@ func (p *Provider) ensureRouteRules(ctx context.Context) error {
 	if rules.Source.IsValid() && rules.Source != p.pool.Masked() {
 		// NOT UNDER A RUNNING GUEST: its veth, in both ranges, is routed by them, and would be by nothing
 		// between their delete and the new rules' add.
-		if p.egress.AnyRouted() {
+		if p.egress.AnyRouted() || p.anyWorkspaceLink() {
 			return fmt.Errorf("firecracker: billet's policy rules route %s, not %s, and are replaced only once no "+
 				"guest in a namespace of its own runs", rules.Source, p.pool.Masked())
 		}

@@ -123,7 +123,9 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 			t.Fatalf("list the namespace's forward chain: %v", err)
 		}
 
-		return counterOf(t, out, func(expr string) bool { return strings.Contains(expr, "invalid") })
+		return counterOf(t, out, func(expr string) bool {
+			return strings.Contains(expr, "invalid") && strings.Contains(expr, "drop")
+		})
 	}
 
 	invalidBefore := invalid()

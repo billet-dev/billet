@@ -216,14 +216,14 @@ With `main`, the node routes the guest by the main table alone, by its source ad
 - `priority 99 from <workspace_network> unreachable`.
 
 They hold in the kernel, independent of any firewall table. Then:
-- **Refused:** only the main and local tables' networks, beside the internal ranges.
+- **Refused:** only the main and local tables' networks and every network an address of the host's is on, beside the internal ranges.
 - **Dropped:** a guest packet leaving by any device that is not Ethernet. A rule removed by hand therefore fails closed, never into a tunnel.
-- **Storage:** a guest's storage traffic comes from the range too and goes by main. The node refuses `main` on a host whose own route to its storage network, or any route into it, is in another table, a mesh's for example.
+- **Storage:** a guest's storage traffic comes from the range too and goes by main. The node refuses `main` on a host whose own route to its storage network is in another table, or where another table routes into part of it by a device main does not use there, a mesh's for example.
 
-**When the node narrows the refusal:** only once both rules read back from the kernel as billet's, for this node's range, with the local table's plain lookup ahead of them and nothing else, and no unicast route in the local table; and once main's way out is fit: a default route, or both `/1` halves, by Ethernet devices alone, none refusing, and no public network reached by a tunnel.
+**When the node narrows the refusal:** only once both rules read back from the kernel as billet's, for this node's range, with the local table's plain lookup ahead of them and nothing else, and no unicast route in the local table; and once main's way out is fit: a default route, or both `/1` halves, by Ethernet devices alone, none refusing, and no network reached by a tunnel.
 - Until then, guests are refused every table's networks, as with `host`, and the node refuses to launch one, saying why.
 - Where another rule already holds priority 98 or 99, or decides ahead of them, the node adds nothing.
-- Rules left for a range the node was given before are replaced, but only once no guest in a namespace runs.
+- Rules left for a range the node was given before are replaced, but only once no guest in a namespace runs; until then the node launches none.
 
 **Turning `main` off:** guests' refusals widen at the next sweep. Billet's two rules, and a marker file beside the jails written before any guest was routed by main, are removed only once no guest's own refusal may still be narrowed, an earlier process's included. While the marker is there, the refusal of a tunnel stays, however billet's rules have gone.
 
@@ -232,9 +232,12 @@ They hold in the kernel, independent of any firewall table. Then:
 `billet check` says which way guests leave. With `main` it fails when:
 - another rule decides first, or no local lookup does;
 - the rules cannot be read;
-- the host reaches its storage network, or any part of it, by another table;
-- main has no default route covering every address, one refuses, or one goes through a nexthop object it cannot read;
-- main's default route leaves by a device that is not Ethernet, or main reaches a public network by one.
+- the host reaches its storage network by another table, another table routes into part of it by a device main does not use there, or main holds a throw, blackhole, unreachable or prohibit route into it;
+- main has no default route covering every address, or one refuses, counting only a route for every traffic class (no TOS);
+- a route in main goes through a nexthop object, whose device the node does not read;
+- main's default route leaves by a device that is not Ethernet, or main reaches any network by one (a loopback device aside).
+
+With `host`, it fails when billet's unreachable rule is left without its lookup of main, which answers every such guest unreachable.
 
 ### `node.ceph` (required for firecracker, refused otherwise)
 

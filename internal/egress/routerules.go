@@ -37,7 +37,7 @@ type MainExit struct {
 	Ethernet bool
 	// Covered says the default, or both catch-alls, cover every address; Refusing that a default or a
 	// catch-all refuses (a blackhole, unreachable or prohibit route); and Tunnels names each device not
-	// Ethernet that another route of main leaves by toward a network not wholly internal.
+	// Ethernet nor loopback that another route of main leaves by, whatever its network.
 	Covered  bool
 	Refusing bool
 	Tunnels  []string
@@ -56,7 +56,7 @@ func (e MainExit) Fit() string {
 	case !e.Ethernet:
 		return "the main table's default route leaves by " + strings.Join(e.Devices, ", ") + ", not only Ethernet devices"
 	case len(e.Tunnels) > 0:
-		return "the main table routes public addresses by " + strings.Join(e.Tunnels, ", ") + ", which is not an Ethernet device"
+		return "the main table routes a network by " + strings.Join(e.Tunnels, ", ") + ", which is not an Ethernet device"
 	}
 
 	return ""
@@ -70,9 +70,9 @@ func WithMainExit(read func() (MainExit, error)) Option {
 	return func(h *Host) { h.mainExit = read }
 }
 
-// StorageTables is the tables but main and local holding a route more specific than a default into one of
-// the guard's storage networks (#2088), as ReadStorageTables reads them or a test says.
-func (h *Host) StorageTables(ctx context.Context) ([]uint32, error) {
+// StorageTables says what routes part of one of the guard's storage networks otherwise than main's own
+// unicast routes do (#2088), as ReadStorageTables reads it or a test says.
+func (h *Host) StorageTables(ctx context.Context) ([]string, error) {
 	if h.storageTables != nil {
 		return h.storageTables(ctx)
 	}
@@ -81,6 +81,6 @@ func (h *Host) StorageTables(ctx context.Context) ([]uint32, error) {
 }
 
 // WithStorageTables replaces reading which tables route into the storage networks, for a test.
-func WithStorageTables(read func(context.Context) ([]uint32, error)) Option {
+func WithStorageTables(read func(context.Context) ([]string, error)) Option {
 	return func(h *Host) { h.storageTables = read }
 }

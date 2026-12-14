@@ -98,7 +98,7 @@ func (h *Host) AnyRoutedByMain() bool {
 	}
 
 	for _, a := range h.live {
-		if a.Kind == Routed && a.mayByMain {
+		if a.mayByMain {
 			return true
 		}
 	}
@@ -133,7 +133,7 @@ func (h *Host) AnyRouted() bool {
 	}
 
 	for _, a := range h.live {
-		if a.anyRouted() {
+		if a.anyRouted() || a.mayByMain {
 			return true
 		}
 	}

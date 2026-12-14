@@ -13,11 +13,11 @@ func ReadMainExit() (MainExit, error) {
 }
 
 // ReadStorageTables is could-not-tell off Linux, where no guest is routed by main.
-func ReadStorageTables(context.Context) ([]uint32, error) {
+func ReadStorageTables(context.Context) ([]string, error) {
 	return nil, errors.New("egress: this platform has no route tables to read")
 }
 
 // readStorageTables is ReadStorageTables, off Linux.
-func readStorageTables(ctx context.Context, _ runFunc) ([]uint32, error) {
+func readStorageTables(ctx context.Context, _ runFunc) ([]string, error) {
 	return ReadStorageTables(ctx)
 }
