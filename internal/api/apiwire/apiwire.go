@@ -200,8 +200,8 @@ type PreviewURL struct {
 // The words a setup's state is read in (#1588), beside the agent's: Read is SetupRead or
 // SetupUnknown, Why one of the agent's AgentWhy words, ReportedBy AgentReportedByGuest.
 const (
-	SetupRead    = "read"
-	SetupUnknown = "unknown"
+	SetupRead    AgentReading = "read"
+	SetupUnknown AgentReading = "unknown"
 )
 
 // SetupState is what became of a workspace's repository's setup, as its guest reports it
@@ -214,35 +214,82 @@ const (
 // has taken. A setup that failed leaves the workspace running. Only a read the guest
 // answered says any of them, and its warm-up's output is in its guest's journal.
 type SetupState struct {
-	Read       string  `json:"read"`
-	Why        string  `json:"why,omitempty"`
-	ReportedBy string  `json:"reported_by"`
-	State      string  `json:"state,omitempty"`
-	Reason     string  `json:"reason,omitempty"`
-	Step       string  `json:"step,omitempty"`
-	Commit     string  `json:"commit,omitempty"`
-	Seconds    float64 `json:"seconds,omitempty"`
+	Read       AgentReading  `json:"read"`
+	Why        AgentWhy      `json:"why,omitempty"`
+	ReportedBy AgentReporter `json:"reported_by"`
+	State      string        `json:"state,omitempty"`
+	Reason     string        `json:"reason,omitempty"`
+	Step       string        `json:"step,omitempty"`
+	Commit     string        `json:"commit,omitempty"`
+	Seconds    float64       `json:"seconds,omitempty"`
 }
 
 // The words an agent's state is read in (#1324): closed sets, so nothing a guest wrote
-// reaches a reader.
+// reaches a reader. Each is a type of its own, so the API's document names its values and its tests
+// refuse another (#1328).
+type (
+	// AgentReading is whether a read was answered.
+	AgentReading string
+	// AgentReporter is whose word a state is.
+	AgentReporter string
+	// AgentWhy is why a read is unknown.
+	AgentWhy string
+)
+
 const (
 	// AgentRead is a read the guest answered; AgentUnknown one it did not, or whose answer
 	// could not be read, which says nothing of whether an agent runs.
-	AgentRead    = "read"
-	AgentUnknown = "unknown"
+	AgentRead    AgentReading = "read"
+	AgentUnknown AgentReading = "unknown"
 
 	// AgentReportedByGuest labels every state: the guest's word, never billet's judgement.
-	AgentReportedByGuest = "guest"
+	AgentReportedByGuest AgentReporter = "guest"
 
 	// Why a read is unknown.
-	AgentWhyNotOffered  = "not_offered"  // this control plane serves no node wire to ask through
-	AgentWhyNodeTooOld  = "node_too_old" // its node's billet does not ask an agent's state
-	AgentWhyNoService   = "no_service"   // its guest serves no state: still starting, or its golden predates it
-	AgentWhyStarting    = "starting"     // its guest is not yet proved running
-	AgentWhyUnreachable = "unreachable"  // its node could not be reached, or did not answer in time
-	AgentWhyUnreadable  = "unreadable"   // its guest's answer is not one billet reads
-	AgentWhyBusy        = "busy"         // the control plane is asking as many guests as it asks at once
+	AgentWhyNotOffered  AgentWhy = "not_offered"  // this control plane serves no node wire to ask through
+	AgentWhyNodeTooOld  AgentWhy = "node_too_old" // its node's billet does not ask an agent's state
+	AgentWhyNoService   AgentWhy = "no_service"   // its guest serves no state: still starting, or its golden predates it
+	AgentWhyStarting    AgentWhy = "starting"     // its guest is not yet proved running
+	AgentWhyUnreachable AgentWhy = "unreachable"  // its node could not be reached, or did not answer in time
+	AgentWhyUnreadable  AgentWhy = "unreadable"   // its guest's answer is not one billet reads
+	AgentWhyBusy        AgentWhy = "busy"         // the control plane is asking as many guests as it asks at once
+)
+
+// The guest's own words for its agent (#1324), as internal/guestagentstate says them; a test in
+// internal/app holds each set equal to the guest's, since this package imports nothing of billet's.
+type (
+	// AgentSession is whether the agent's session is up.
+	AgentSession string
+	// AgentActivity is what the agent's hooks last recorded.
+	AgentActivity string
+	// AgentEvent is the hook that recorded it.
+	AgentEvent string
+	// AgentExit is how an agent that ended ended.
+	AgentExit string
+)
+
+const (
+	AgentSessionUp         AgentSession = "up"
+	AgentSessionDown       AgentSession = "down"
+	AgentSessionUnknown    AgentSession = "unknown"
+	AgentSessionRestarting AgentSession = "restarting"
+	AgentSessionExited     AgentSession = "exited"
+
+	AgentActivityNone     AgentActivity = "none"
+	AgentActivityWorking  AgentActivity = "working"
+	AgentActivityWaiting  AgentActivity = "waiting"
+	AgentActivityFinished AgentActivity = "finished"
+	AgentActivityUnknown  AgentActivity = "unknown"
+
+	AgentEventUserPromptSubmit AgentEvent = "UserPromptSubmit"
+	AgentEventNotification     AgentEvent = "Notification"
+	AgentEventStop             AgentEvent = "Stop"
+	AgentEventOther            AgentEvent = "other"
+
+	AgentExitDeliberate AgentExit = "deliberate"
+	AgentExitStopped    AgentExit = "stopped"
+	AgentExitCrashed    AgentExit = "crashed"
+	AgentExitUnknown    AgentExit = "unknown"
 )
 
 // AgentState is what a workspace's coding agent is doing, as its guest reports it: whether
@@ -263,30 +310,34 @@ const (
 // (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the
 // workspace's own task superseded. Only a read the guest answered says any of them.
 type AgentState struct {
-	Read         string `json:"read"`
-	Why          string `json:"why,omitempty"`
-	ReportedBy   string `json:"reported_by"`
-	Session      string `json:"session,omitempty"`
-	State        string `json:"state,omitempty"`
-	Event        string `json:"event,omitempty"`
-	At           string `json:"at,omitempty"`
-	Exit         string `json:"exit,omitempty"`
-	Restarts     int    `json:"restarts,omitempty"`
-	StartRequest string `json:"start_request,omitempty"`
-	StartOutcome string `json:"start_outcome,omitempty"`
+	Read         AgentReading      `json:"read"`
+	Why          AgentWhy          `json:"why,omitempty"`
+	ReportedBy   AgentReporter     `json:"reported_by"`
+	Session      AgentSession      `json:"session,omitempty"`
+	State        AgentActivity     `json:"state,omitempty"`
+	Event        AgentEvent        `json:"event,omitempty"`
+	At           string            `json:"at,omitempty"`
+	Exit         AgentExit         `json:"exit,omitempty"`
+	Restarts     int               `json:"restarts,omitempty"`
+	StartRequest string            `json:"start_request,omitempty"`
+	StartOutcome AgentStartOutcome `json:"start_outcome,omitempty"`
 
 	Replaced        bool   `json:"replaced,omitempty"`
 	FinishedAttempt string `json:"finished_attempt,omitempty"`
 	FinishedAt      string `json:"finished_at,omitempty"`
 }
 
-// What became of an owner's start of a workspace's agent, as its guest reports it (#1462).
+// AgentStartOutcome is what became of an owner's start of a workspace's agent, as its guest reports
+// it (#1462).
+type AgentStartOutcome string
+
+// The outcomes of a start.
 const (
-	AgentStartStarting   = "starting"
-	AgentStartStarted    = "started"
-	AgentStartEnded      = "ended"
-	AgentStartNotStarted = "not_started"
-	AgentStartUnknown    = "unknown"
+	AgentStartStarting   AgentStartOutcome = "starting"
+	AgentStartStarted    AgentStartOutcome = "started"
+	AgentStartEnded      AgentStartOutcome = "ended"
+	AgentStartNotStarted AgentStartOutcome = "not_started"
+	AgentStartUnknown    AgentStartOutcome = "unknown"
 )
 
 // StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a

@@ -104,7 +104,7 @@ func agentTask(ctx context.Context, env cli.Env, args []string) error {
 
 // taskEnded says what became of the task's start, as JSON or in words, and fails for anything but
 // a start that stayed up.
-func taskEnded(out io.Writer, id string, answer apiwire.GiveTaskResponse, outcome string, agent *apiwire.AgentState,
+func taskEnded(out io.Writer, id string, answer apiwire.GiveTaskResponse, outcome apiwire.AgentStartOutcome, agent *apiwire.AgentState,
 	asJSON bool,
 ) error {
 	if asJSON {
@@ -113,8 +113,8 @@ func taskEnded(out io.Writer, id string, answer apiwire.GiveTaskResponse, outcom
 
 		if err := enc.Encode(struct {
 			apiwire.GiveTaskResponse
-			Outcome string              `json:"outcome"`
-			Agent   *apiwire.AgentState `json:"agent,omitempty"`
+			Outcome apiwire.AgentStartOutcome `json:"outcome"`
+			Agent   *apiwire.AgentState       `json:"agent,omitempty"`
 		}{answer, outcome, agent}); err != nil {
 			return err
 		}
