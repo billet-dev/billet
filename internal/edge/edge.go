@@ -341,6 +341,8 @@ type Server struct {
 	viewerSDK     []byte
 	viewerReading chan struct{}
 	viewerWaiting chan struct{}
+	// viewerMinting is the places of mints' reads of origins (#1345), apart from the page's.
+	viewerMinting chan struct{}
 	viewerWait    time.Duration
 	viewerKept    viewerCache
 	// codes and devices are the authorisation server's approvals waiting to be
@@ -439,7 +441,8 @@ func New(base context.Context, o Options) (*Server, error) {
 			edge:  &sharedPace{p: pace{rate: float64(o.EdgeViewBandwidth), cap: viewPauseCap}},
 			input: viewInputBandwidth},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
-		viewerWait: viewerReadWait, viewerSDK: sdk}, nil
+		viewerMinting: make(chan struct{}, viewerMints),
+		viewerWait:    viewerReadWait, viewerSDK: sdk}, nil
 }
 
 // route is one route the edge may serve: its pattern, whether this edge serves it, and its

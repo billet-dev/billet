@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/websocket"
 	liveview "github.com/billet-dev/billet/sdk/live-view"
@@ -314,6 +315,220 @@ func TestAMintedTokensSessionIsFramedUnderAFlood(t *testing.T) {
 
 	if asked != 1 {
 		t.Errorf("the source was asked %d times, want once, by the mint the API answered", asked)
+	}
+}
+
+// THE MINT KEEPS ONLY WHAT IT PROVES, BEFORE ITS ANSWER (#1345): the 201 is held until the
+// read answers; a read past its bound answers the mint at the bound and keeps nothing, holding
+// its place until it returns; a failed read, an application with no origins, an id of no
+// session's shape and a mint finding every place taken keep nothing; and an edge without views
+// passes the mint through untouched.
+func TestAMintKeepsOnlyWhatItProvesBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+	vr.keys.add(appKey, ApplicationKey{ID: keyID, ApplicationID: appID, ApplicationName: "backend",
+		CreatedAt: time.Unix(1, 0), Scopes: []string{webauth.ScopeBrowserLiveView}})
+
+	held, late, failed, none := strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32),
+		strings.Repeat("4", 32)
+
+	vr.views.mu.Lock()
+	vr.views.origins = map[string][]string{held: {"https://app.example"}, late: {"https://app.example"},
+		failed: {"https://app.example"}}
+	vr.views.mu.Unlock()
+
+	gate := make(chan struct{})
+
+	var closeGate sync.Once
+
+	release := func() { closeGate.Do(func() { close(gate) }) }
+
+	t.Cleanup(func() {
+		release()
+		waitFor(t, func() bool {
+			vr.views.mu.Lock()
+			defer vr.views.mu.Unlock()
+
+			return vr.views.originsDone == vr.views.originsAsked
+		})
+	})
+
+	mint := func(id string) int {
+		return vr.do(http.MethodPost, mintPrefix+id+mintSuffix, bearer(appKey)).Code
+	}
+
+	asked := func() int {
+		vr.views.mu.Lock()
+		defer vr.views.mu.Unlock()
+
+		return vr.views.originsAsked
+	}
+
+	// THE ANSWER WAITS FOR THE READ: held at the gate, the mint has not answered.
+	vr.srv.viewerWait = time.Hour
+
+	vr.views.mu.Lock()
+	vr.views.originsGate = gate
+	vr.views.mu.Unlock()
+
+	answered := make(chan int, 1)
+
+	go func() { answered <- mint(held) }()
+
+	waitFor(t, func() bool { return asked() == 1 })
+
+	select {
+	case code := <-answered:
+		t.Fatalf("the mint answered %d while its read was held", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	release()
+
+	if code := <-answered; code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	if kept := vr.srv.viewerKept.get(held, time.Now()); len(kept) != 1 {
+		t.Errorf("once its read answered, the mint kept %q", kept)
+	}
+
+	// A READ PAST ITS BOUND: the mint answers at the bound and keeps nothing, its place held
+	// until the read returns.
+	stuck := make(chan struct{})
+
+	t.Cleanup(func() {
+		select {
+		case <-stuck:
+		default:
+			close(stuck)
+		}
+	})
+
+	vr.srv.viewerWait = 100 * time.Millisecond
+
+	vr.views.mu.Lock()
+	vr.views.originsGate = stuck
+	vr.views.mu.Unlock()
+
+	start := time.Now()
+
+	if code := mint(late); code != http.StatusCreated {
+		t.Fatalf("the late mint answered %d", code)
+	}
+
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("a mint whose read never answered took %s", took)
+	}
+
+	if len(vr.srv.viewerMinting) != 1 {
+		t.Errorf("a read past its bound holds %d places, want its own until it returns", len(vr.srv.viewerMinting))
+	}
+
+	close(stuck)
+
+	waitFor(t, func() bool { return len(vr.srv.viewerMinting) == 0 })
+
+	if kept := vr.srv.viewerKept.get(late, time.Now()); kept != nil {
+		t.Errorf("a read past its bound kept %q", kept)
+	}
+
+	vr.views.mu.Lock()
+	vr.views.originsGate = nil
+	vr.views.originsErr = errors.New("the ledger is gone")
+	vr.views.mu.Unlock()
+
+	vr.srv.viewerWait = 2 * time.Second
+
+	if code := mint(failed); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	if kept := vr.srv.viewerKept.get(failed, time.Now()); kept != nil {
+		t.Errorf("a failed read kept %q", kept)
+	}
+
+	vr.views.mu.Lock()
+	vr.views.originsErr = nil
+	vr.views.mu.Unlock()
+
+	if code := mint(none); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	if kept := vr.srv.viewerKept.get(none, time.Now()); kept != nil {
+		t.Errorf("an application with no origins kept %q", kept)
+	}
+
+	// AN ID OF NO SESSION'S SHAPE, and every mint's place taken: neither is read.
+	before := asked()
+
+	if code := mint("s1"); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	for range viewerMints {
+		vr.srv.viewerMinting <- struct{}{}
+	}
+
+	if code := mint(held); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	for range viewerMints {
+		<-vr.srv.viewerMinting
+	}
+
+	if got := asked(); got != before {
+		t.Errorf("the source was asked %d more times for an id of no session's shape and a mint with no place",
+			got-before)
+	}
+
+	// AN EDGE WITHOUT VIEWS passes the mint through, reading nothing.
+	plain := newKeyRig(t, nil, false)
+	plain.keys.add(otherKey, ApplicationKey{ID: keyID, ApplicationID: appID, ApplicationName: "backend",
+		CreatedAt: time.Unix(1, 0), Scopes: []string{webauth.ScopeBrowserLiveView}})
+
+	if rec := plain.do(http.MethodPost, mintPrefix+held+mintSuffix, bearer(otherKey)); rec.Code != http.StatusCreated {
+		t.Errorf("an edge without views answered the mint %d", rec.Code)
+	}
+}
+
+// THE MINT KEPT FOR IS THE API'S MINT: its method, its path around the session's id and its
+// 201 are the API's route's own, so a change to either cannot quietly stop the keep (#1345).
+func TestTheMintKeptForIsTheAPIsMint(t *testing.T) {
+	t.Parallel()
+
+	for _, r := range api.Routes() {
+		if r.OperationID != "mintLiveView" {
+			continue
+		}
+
+		if r.Method != http.MethodPost || r.Pattern != mintPrefix+"{id}"+mintSuffix || r.Status != http.StatusCreated {
+			t.Fatalf("the API mints at %s %s answering %d; the edge keeps for POST %s{id}%s answered 201",
+				r.Method, r.Pattern, r.Status, mintPrefix, mintSuffix)
+		}
+
+		return
+	}
+
+	t.Fatal("the API has no mintLiveView")
+}
+
+// A LATER READ IS NEVER OVERWRITTEN by an earlier one finishing after it (#1345).
+func TestAnEarlierReadNeverOverwritesALaterOne(t *testing.T) {
+	t.Parallel()
+
+	var c viewerCache
+
+	now := time.Now()
+
+	c.put(viewerSID, []string{"https://new.example"}, now, now.Add(time.Hour))
+	c.put(viewerSID, []string{"https://old.example"}, now.Add(-time.Second), now.Add(time.Hour))
+
+	if got := c.get(viewerSID, now); len(got) != 1 || got[0] != "https://new.example" {
+		t.Errorf("after an earlier read finished second, the cache keeps %q", got)
 	}
 }
 
