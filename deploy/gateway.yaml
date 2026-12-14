@@ -30,3 +30,11 @@ resolvers:
 # deployment's own public addresses (its control plane's, its nodes', its
 # gateway's), and anything else of its own a session must never reach.
 deny: []
+
+# The control plane's edge, as an https origin with no path (its
+# server.edge.public_url's: a name or a public IPv4 address, never IPv6, the
+# default port left out), at which the gateway presents its sessions' egress
+# probes where server.browsers.egress_probe is set (#1565): the one place its
+# own probe may reach though deny names it, never a session. Left out, it
+# presents none, and its sessions' egress addresses are unknown.
+# edge_origin: https://billet.example.com

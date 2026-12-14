@@ -1,0 +1,240 @@
+package egressprobe
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+)
+
+// probeOrigin is a TLS origin answering status to the probe's POST, recording the bodies it took.
+type probeOrigin struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	bodies []string
+	status int
+	hang   chan struct{}
+}
+
+func newProbeOrigin(t *testing.T, status int) *probeOrigin {
+	t.Helper()
+
+	o := &probeOrigin{status: status}
+	o.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body) //nolint:errcheck // what the origin took is the test's
+
+		o.mu.Lock()
+		o.bodies = append(o.bodies, r.Method+" "+r.URL.Path+" "+string(body))
+		status, hang := o.status, o.hang
+		o.mu.Unlock()
+
+		if hang != nil {
+			select {
+			case <-hang:
+			case <-r.Context().Done():
+			}
+		}
+
+		if status == http.StatusFound {
+			w.Header().Set("Location", "https://example.com/elsewhere")
+		}
+
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(o.srv.Close)
+
+	return o
+}
+
+// probeTo is a probe of the origin under the name its certificate holds, and what reaches it: a
+// resolver answering the origin's address for that name, a dial recording what it was asked, and
+// the origin's certificate as the roots.
+func (o *probeOrigin) probeTo(t *testing.T) (Probe,
+	func(context.Context, string, string) ([]netip.Addr, error),
+	func(context.Context, netip.AddrPort) (net.Conn, error), *x509.CertPool, *[]netip.AddrPort,
+) {
+	t.Helper()
+
+	u, err := url.Parse(o.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at, err := netip.ParseAddrPort(u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := Probe{URL: "https://example.com:" + u.Port() + "/browser/egress-probe", Secret: NewSecret("the-probe")}
+
+	resolve := func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		if network != "ip4" || host != "example.com" {
+			return nil, errors.New("asked another name")
+		}
+
+		return []netip.Addr{at.Addr()}, nil
+	}
+
+	var dialled []netip.AddrPort
+
+	var mu sync.Mutex
+
+	dial := func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+		mu.Lock()
+		dialled = append(dialled, to)
+		mu.Unlock()
+
+		return (&net.Dialer{}).DialContext(ctx, "tcp4", to.String())
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(o.srv.Certificate())
+
+	return probe, resolve, dial, roots, &dialled
+}
+
+// admitAll admits every address: the tests' origin is on loopback.
+func admitAll(netip.Addr) error { return nil }
+
+// A SESSION'S PROBE IS PRESENTED AT ITS EDGE (#1565): its body the probe alone, POSTed to the
+// route its URL names, dialled at the address the name resolved to through the dial it is given
+// (the session's namespace's), over TLS verified for the name; a 204 is its one success.
+func TestAProbeIsPresentedAtItsEdgeThroughTheDialGiven(t *testing.T) {
+	t.Parallel()
+
+	o := newProbeOrigin(t, http.StatusNoContent)
+	probe, resolve, dial, roots, dialled := o.probeTo(t)
+
+	if err := Present(t.Context(), probe, resolve, admitAll, dial, roots); err != nil {
+		t.Fatalf("a probe the edge took: %v", err)
+	}
+
+	o.mu.Lock()
+	bodies := o.bodies
+	o.mu.Unlock()
+
+	if len(bodies) != 1 || bodies[0] != "POST /browser/egress-probe the-probe" {
+		t.Errorf("the edge took %q", bodies)
+	}
+
+	u, _ := url.Parse(o.srv.URL) //nolint:errcheck // parsed above
+
+	if len(*dialled) != 1 || (*dialled)[0].String() != u.Host {
+		t.Errorf("the dial was asked %v, want the origin's address once", *dialled)
+	}
+}
+
+// A PROBE THE EDGE DID NOT TAKE IS AN ERROR, never followed elsewhere: a redirect, a refusal, a
+// certificate not for its name, a name with no IPv4 address, or a URL that is no https one.
+func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
+	t.Parallel()
+
+	// A 404 IS THE EDGE RECORDING NOTHING FOR THE PROBE, said apart.
+	refused := newProbeOrigin(t, http.StatusNotFound)
+	rp, rresolve, rdial, rroots, _ := refused.probeTo(t)
+
+	if err := Present(t.Context(), rp, rresolve, admitAll, rdial, rroots); !errors.Is(err, ErrRefused) {
+		t.Errorf("an edge answering 404: %v, want ErrRefused", err)
+	}
+
+	// AN ADDRESS ITS CALLER DOES NOT ADMIT IS NEVER DIALLED.
+	kept, kresolve, kdial, kroots, kdialled := newProbeOrigin(t, http.StatusNoContent).probeTo(t)
+
+	if err := Present(t.Context(), kept, kresolve, func(netip.Addr) error { return errors.New("kept from") }, kdial,
+		kroots); err == nil || len(*kdialled) != 0 {
+		t.Errorf("an address the host keeps sessions from answered %v and dialled %v", err, *kdialled)
+	}
+
+	for _, status := range []int{http.StatusFound, http.StatusNotFound, http.StatusOK} {
+		o := newProbeOrigin(t, status)
+		probe, resolve, dial, roots, _ := o.probeTo(t)
+
+		if err := Present(t.Context(), probe, resolve, admitAll, dial, roots); !errors.Is(err, ErrAnswer) {
+			t.Errorf("an edge answering %d: %v, want ErrAnswer", status, err)
+		}
+
+		o.mu.Lock()
+		n := len(o.bodies)
+		o.mu.Unlock()
+
+		if n != 1 {
+			t.Errorf("an edge answering %d was asked %d times: a redirect was followed", status, n)
+		}
+	}
+
+	o := newProbeOrigin(t, http.StatusNoContent)
+	probe, resolve, dial, _, _ := o.probeTo(t)
+
+	if err := Present(t.Context(), probe, resolve, admitAll, dial, x509.NewCertPool()); err == nil {
+		t.Error("a certificate no root vouches for was taken")
+	}
+
+	sixOnly := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("2001:db8::1")}, nil
+	}
+
+	if err := Present(t.Context(), probe, sixOnly, admitAll, dial, nil); err == nil {
+		t.Error("a name with no IPv4 address was dialled")
+	}
+
+	// A URL THAT IS NO HTTPS ONE TO A HOST, AND A PROBE WITH NO SECRET, DIAL NOTHING.
+	u, _ := url.Parse(o.srv.URL) //nolint:errcheck // parsed by probeTo
+
+	quiet, resolve, dial, _, dialled := o.probeTo(t)
+
+	for _, bad := range []Probe{
+		{URL: "http://example.com:" + u.Port() + "/browser/egress-probe", Secret: quiet.Secret},
+		{URL: "https://u:p@example.com:" + u.Port() + "/x", Secret: quiet.Secret},
+		{URL: "https:///x", Secret: quiet.Secret},
+		{URL: quiet.URL},
+		{URL: quiet.URL, Secret: new(Secret)},
+	} {
+		if err := Present(t.Context(), bad, resolve, admitAll, dial, nil); err == nil {
+			t.Errorf("the probe %+v was presented", bad)
+		}
+	}
+
+	if len(*dialled) != 0 {
+		t.Errorf("a probe that is no usable one dialled %v", *dialled)
+	}
+}
+
+// A PROBE IS BOUNDED BY ITS CONTEXT: an edge that never answers holds it no longer.
+func TestAProbeIsBoundedByItsContext(t *testing.T) {
+	t.Parallel()
+
+	o := newProbeOrigin(t, http.StatusNoContent)
+	hang := make(chan struct{})
+
+	o.mu.Lock()
+	o.hang = hang
+	o.mu.Unlock()
+
+	t.Cleanup(func() { close(hang) })
+
+	probe, resolve, dial, roots, _ := o.probeTo(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	answered := make(chan error, 1)
+
+	go func() { answered <- Present(ctx, probe, resolve, admitAll, dial, roots) }()
+
+	select {
+	case err := <-answered:
+		if err == nil {
+			t.Error("an edge that never answered was taken as recording the probe")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a probe outlived its context")
+	}
+}
