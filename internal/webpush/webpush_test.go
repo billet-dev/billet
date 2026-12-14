@@ -231,6 +231,7 @@ func TestOnlyAnAllowedServiceIsSentTo(t *testing.T) {
 		"https://wns2-by3p.notify.windows.com/w/?token=x":      true,
 		"https://a.b.notify.windows.com/w/":                    true,
 		"https://notify.windows.com/w/":                        false,
+		"https://evilnotify.windows.com/w/":                    false,
 		"https://fcm.googleapis.com.evil.example/fcm/send/abc": false,
 		"https://evilfcm.googleapis.com/x":                     false,
 		"http://fcm.googleapis.com/fcm/send/abc":               false,

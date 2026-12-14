@@ -125,7 +125,8 @@ func (a *API) pushOwner(g *webauth.Grant) (int64, *Refusal) {
 	if a.push == nil {
 		return 0, refusePushOff
 	}
-	if g.IsApplication() || g.IsToken() || g.Principal.SessionID == "" {
+	// A TOKEN OR A KEY CARRIES NO SESSION, so the session alone is the test, as the host choices' is.
+	if g.IsApplication() || g.Principal.SessionID == "" {
 		return 0, refusePushToToken
 	}
 	id, ok := g.Principal.GitHubID()

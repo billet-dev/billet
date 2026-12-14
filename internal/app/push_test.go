@@ -95,6 +95,14 @@ func TestDecidePushFollowsTheAgentsStateOnceAMinute(t *testing.T) {
 		{"working after the minute", read("working", "d"), 90 * time.Second, ""},
 	})
 
+	// COULD-NOT-TELL IS NO CHANGE: the same finish read after it is the finish already pushed.
+	run(t, []step{
+		{"baseline", read("working", "a"), 0, ""},
+		{"finished", read("finished", "b"), 10 * time.Second, "finished"},
+		{"could not tell", unknown, 80 * time.Second, ""},
+		{"the same finish, read again", read("finished", "b"), 150 * time.Second, ""},
+	})
+
 	// A NEW COMPUTE IS A NEW BASELINE: a resumed workspace's agent is not pushed for what it says first.
 	var prev alloc.PushObservation
 	prev, _, _ = decidePush(prev, false, ws, read("working", "a"), t0)
@@ -454,5 +462,13 @@ func TestTheVAPIDKeyIsMadeOnceAndOpensForAnotherController(t *testing.T) {
 	}
 	if key, err := r.a.PushVAPIDKey(t.Context()); err != nil || key.Public != first {
 		t.Errorf("the ledger keeps %+v (%v)", key, err)
+	}
+
+	// A KEY WHOSE PUBLIC HALF IS NOT ITS ROW'S IS NOT SENT WITH: the row names another key than it opens to.
+	r.exec(t, `UPDATE push_vapid_keys SET public_key = 'another' WHERE id = 1`)
+	third := &pushService{a: r.svc.a, ring: r.svc.ring, services: r.svc.services, subject: r.svc.subject,
+		now: r.svc.now, log: r.svc.log, send: r.svc.send}
+	if key, err := third.PublicKey(t.Context()); err == nil {
+		t.Errorf("a key whose row names another public half was opened: %q", key)
 	}
 }
