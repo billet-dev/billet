@@ -1631,13 +1631,13 @@ func (h *Host) reopenStorage(ctx context.Context, a *attached, local hostNets) {
 // interceptorOf is what serves guest's intercepted TCP, held to p's list, the upstream its names
 // were answered by and what its rules refuse (read once it serves); nil for a guest with no list of
 // allowed hosts, or a host that serves none.
-func (h *Host) interceptorOf(guest *attached, p *Policy, upstream netip.AddrPort) func(net.Listener) func() {
+func (h *Host) interceptorOf(guest *attached, p *Policy, upstream netip.AddrPort) func(context.Context, net.Listener) func() {
 	if !p.IsHosts() || h.intercept == nil {
 		return nil
 	}
 
-	return func(l net.Listener) func() {
-		return h.intercept.Serve(guest.Key, p.Hosts(), upstream, slices.Clone(guest.refused), l)
+	return func(ctx context.Context, l net.Listener) func() {
+		return h.intercept.Serve(ctx, guest.Key, p.Hosts(), upstream, slices.Clone(guest.refused), l)
 	}
 }
 

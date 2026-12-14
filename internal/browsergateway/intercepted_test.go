@@ -110,7 +110,7 @@ func TestAnInterceptedTLSConnectionIsItsServerNames(t *testing.T) {
 	tlsTo := func(name string) bool {
 		c := r.open()
 
-		return echoesOn(tls.Client(c, &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})) //nolint:gosec // a test origin's self-signed certificate
+		return echoesOn(tls.Client(c, &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}))
 	}
 
 	if !tlsTo("listed.example") {

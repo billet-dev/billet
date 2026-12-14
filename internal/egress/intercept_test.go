@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -29,8 +30,8 @@ type interceptedGuest struct {
 	Refused  []netip.Prefix
 }
 
-func (r *recordingInterceptor) Serve(key string, hosts []string, upstream netip.AddrPort, refused []netip.Prefix,
-	l net.Listener,
+func (r *recordingInterceptor) Serve(_ context.Context, key string, hosts []string, upstream netip.AddrPort,
+	refused []netip.Prefix, l net.Listener,
 ) func() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

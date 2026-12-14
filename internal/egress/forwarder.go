@@ -72,7 +72,7 @@ type forwarder struct {
 	// that. Nil for every other guest.
 	icptL    *net.TCPListener
 	icptPort uint16
-	icpt     func(net.Listener) (stop func())
+	icpt     func(context.Context, net.Listener) func()
 	icptStop func()
 }
 
@@ -112,7 +112,7 @@ func listenPair(addr netip.Addr) (*net.UDPConn, *net.TCPListener, uint16, error)
 // can be put in the guest's rules before anything can reach it, asking upstream. A listed
 // browser guest's binds its intercept listener too, served by icpt, without which it is refused.
 func newForwarder(policy *Policy, rec *recorder, gateway netip.Prefix, upstream netip.AddrPort, log *slog.Logger,
-	admit func(context.Context, []netip.Addr) error, icpt func(net.Listener) (stop func()),
+	admit func(context.Context, []netip.Addr) error, icpt func(context.Context, net.Listener) func(),
 ) (*forwarder, error) {
 	if policy.IsHosts() && icpt == nil {
 		return nil, errNoInterceptor
@@ -172,7 +172,7 @@ func (f *forwarder) serve(ctx context.Context) {
 	}()
 
 	if f.icptL != nil {
-		f.icptStop = f.icpt(interceptListener{TCPListener: f.icptL, clients: f.clients})
+		f.icptStop = f.icpt(ctx, interceptListener{TCPListener: f.icptL, clients: f.clients})
 	}
 }
 

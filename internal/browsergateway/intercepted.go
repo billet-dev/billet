@@ -163,8 +163,8 @@ func (g *Gateway) refuseIntercepted(ctx context.Context, why error) {
 		return
 	}
 
-	var r refusal
-	if !errors.As(why, &r) {
+	r, ok := errors.AsType[refusal](why)
+	if !ok {
 		r = refusedIntercepted
 	}
 

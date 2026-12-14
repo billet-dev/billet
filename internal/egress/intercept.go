@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -12,10 +13,11 @@ import (
 // each of which knows the port it was opened to (OriginalPort). Serve holds them to the guest
 // key's hosts, resolved by upstream (the resolver its own names were answered by), refusing
 // refused whatever its list (its chain's refusals: the internal ranges, the host's networks, the
-// operator's deny list and the node's own public addresses), until stop, which closes l and
-// returns once nothing of it runs.
+// operator's deny list and the node's own public addresses), until ctx ends or the func it answers
+// is called, which closes l and returns once nothing of it runs.
 type Interceptor interface {
-	Serve(key string, hosts []string, upstream netip.AddrPort, refused []netip.Prefix, l net.Listener) (stop func())
+	Serve(ctx context.Context, key string, hosts []string, upstream netip.AddrPort, refused []netip.Prefix,
+		l net.Listener) func()
 }
 
 // WithInterceptor serves every listed browser guest's intercepted TCP through i (#1641). A host with

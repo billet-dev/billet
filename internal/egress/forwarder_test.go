@@ -944,4 +944,4 @@ func TestARecordListsWhatWasRefusedMostFirst(t *testing.T) {
 }
 
 // stubInterceptor serves an intercept listener by closing it once stopped.
-func stubInterceptor(l net.Listener) func() { return func() { _ = l.Close() } }
+func stubInterceptor(_ context.Context, l net.Listener) func() { return func() { _ = l.Close() } }
