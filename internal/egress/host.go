@@ -1755,10 +1755,16 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	}
 
 	// WHAT IS IN FORCE IS UNKNOWN UNTIL NFT SAYS IT COMMITTED: nft can fail after the kernel took
-	// the script, so a failure leaves nothing a sweep may take for written, and its gateway nothing
-	// to judge by but refusing all.
+	// the script, so a failure leaves nothing a sweep may take for written. ITS GATEWAY IS HELD TO
+	// BOTH meanwhile: one transaction, so either the old rules or these are in force, and refusing
+	// what either refuses refuses no less than whichever it is. None written yet stays none, which
+	// refuses all.
 	a.applied = ""
-	a.refusals.Store(nil)
+
+	if old := a.refusals.Load(); old != nil {
+		both := append(slices.Clone(*old), b.refused()...)
+		a.refusals.Store(&both)
+	}
 
 	if _, err := h.nft(ctx, baseScript()+attachScript(b), "-f", "-"); err != nil {
 		return err

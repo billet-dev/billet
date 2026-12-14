@@ -243,9 +243,11 @@ func TestAListWithNoGatewaysPortIsNoBinding(t *testing.T) {
 	}
 }
 
-// A GATEWAY REFUSES ALL WHILE ITS GUEST'S RULES ARE UNKNOWN (#1641): a write of its rules that nft
-// failed may or may not be in force, so until one succeeds its gateway judges by nothing but refusing.
-func TestAGatewayRefusesAllWhileItsGuestsRulesAreUnknown(t *testing.T) {
+// A GATEWAY REFUSES WHAT EITHER RULES REFUSE WHILE ITS GUEST'S ARE UNKNOWN (#1641): a write of its
+// rules that nft failed may or may not be in force, so until one succeeds its gateway refuses what the
+// old rules and the new both refuse, a public address neither names still carried; and the next
+// write that succeeds holds it to that write's alone.
+func TestAGatewayRefusesWhatEitherRulesRefuseWhileItsGuestsAreUnknown(t *testing.T) {
 	t.Parallel()
 
 	icpt := &recordingInterceptor{}
@@ -292,7 +294,24 @@ func TestAGatewayRefusesAllWhileItsGuestsRulesAreUnknown(t *testing.T) {
 	locals.set("10.9.0.5/24", "45.12.7.130/26")
 	h.verify(t.Context())
 
-	if !g.Refused(netip.MustParseAddr("9.9.9.9")) {
-		t.Error("the guest's gateway is not refused a public address while its rules' write is unknown")
+	if !g.Refused(netip.MustParseAddr("45.12.7.140")) {
+		t.Error("the guest's gateway is not refused the network its unknown rules would refuse")
+	}
+
+	if g.Refused(netip.MustParseAddr("9.9.9.9")) {
+		t.Error("the guest's gateway is refused a public address neither rules name while their write is unknown")
+	}
+
+	// THE NEXT WRITE SUCCEEDS, and holds it to that write's refusals.
+	f.mu.Lock()
+	f.refuse = nil
+	f.mu.Unlock()
+
+	locals.set("10.9.0.5/24", "45.12.7.130/26", "45.13.0.5/24")
+	h.verify(t.Context())
+
+	if !g.Refused(netip.MustParseAddr("45.13.0.9")) || !g.Refused(netip.MustParseAddr("45.12.7.140")) ||
+		g.Refused(netip.MustParseAddr("9.9.9.9")) {
+		t.Error("after a write succeeded the guest's gateway is not held to that write's refusals")
 	}
 }
