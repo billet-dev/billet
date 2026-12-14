@@ -147,10 +147,9 @@ func sweepTestTier() config.Tier {
 // THE DRIVER RECORDS EVERY PATH, CONTINUES PAST ONE THAT FAILS, AND HANDS THE
 // SWEEPER THE LEDGER'S ANSWER AND NOTHING ELSE.
 //
-// Two paths are registered. One holds a registration for a lease the ledger closed
-// long ago and one for a lease it has never seen; the other's sweeper refuses to be
-// built. Both passes are recorded, the failing one with its reason, and the pass on
-// the first path is not skipped because the second failed.
+// Two paths are registered. Path a holds a registration for a lease the ledger closed
+// long ago and one for a lease it has never seen; path b's sweeper refuses to be
+// built. The sweep records path b's refusal, then sweeps and records path a.
 func TestTheControllerSweepRecordsEveryPathAndContinuesPastAFailingOne(t *testing.T) {
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
