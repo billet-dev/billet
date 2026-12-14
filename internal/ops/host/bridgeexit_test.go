@@ -17,9 +17,10 @@ import (
 )
 
 // BILLET CHECK SAYS HOW EACH GUEST BRIDGE LEAVES THE HOST, AND WARNS WITHOUT FAILING (GHSA-7m25): routed
-// by main and kept off tunnels; by the host's own routing where the operator asks or main itself leaves by
-// a tunnel; and WARNING for a bridge with no drop, one another rule decides first, one not yet routed, or
-// a host that could not be read. None of it is an error, as the node refuses no launch on it.
+// by main and kept off tunnels but main's own default's, which it names when one is not Ethernet; by the
+// host's own routing where the operator asks; and WARNING for a bridge with no drop or one that could not
+// be listed, one another rule decides first, one not yet routed, what of main's way out a guest is not
+// given, or a host that could not be read. None of it is an error, as the node refuses no launch on it.
 func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 	t.Parallel()
 
@@ -63,15 +64,18 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 			want: []string{"WARNING: guests on billet1 are not routed by the main table until the node"},
 		},
 		"main leaves by a tunnel": {
-			report:  firecracker.BridgeExitReport{Bridges: both, Tunnel: true, Devices: []string{"wg0"}},
-			want:    []string{"leave by this host's own routing, since the main table's default route leaves by wg0"},
+			report: firecracker.BridgeExitReport{Bridges: both, Through: []string{"wg0"}, Dropped: true,
+				Routed: map[string]egress.BridgeRoute{"billet0": routed, "billet1": routed}},
+			want: []string{"the main table's default route leaves by wg0, this host's own way out, which guests on the " +
+				"bridges are let out by too", "guests on billet1 leave by the main table alone"},
 			notWant: "WARNING",
 		},
 		"a tunnel route of main's beside an Ethernet default": {
-			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true,
-				Exit:   "the main table routes a network by wg0, which is not an Ethernet device",
+			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true, Through: []string{"eno2np1"}, Ethernet: true,
+				Note:   "the main table routes a network by wg0, which guests on the bridges are kept from",
 				Routed: map[string]egress.BridgeRoute{"billet0": routed, "billet1": routed}},
-			want: []string{"WARNING: the main table routes a network by wg0", "guests on billet1 leave by the main table alone"},
+			want:    []string{"WARNING: the main table routes a network by wg0", "guests on billet1 leave by the main table alone"},
+			notWant: "this host's own way out",
 		},
 		"the drop unread": {
 			report: firecracker.BridgeExitReport{Bridges: both, DropErr: errors.New("nft: Operation not permitted"),

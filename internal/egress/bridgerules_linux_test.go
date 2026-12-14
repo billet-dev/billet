@@ -155,6 +155,12 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 		}
 
 		r := got.Bridges[bridge]
+
+		// NO LOCAL LOOKUP SAID AS ITS OWN, so billet adds no rule ahead of the host's own addresses.
+		if r.NoLocal != strings.Contains(c.blocked, "local table") {
+			t.Errorf("%s: no local lookup read as %v", name, r.NoLocal)
+		}
+
 		if r.Routed != c.routed || (c.blocked == "") != (r.Blocked == "") || !strings.Contains(r.Blocked, c.blocked) ||
 			r.Lookup != c.lookup || r.Unreachable != c.unreachable {
 			t.Errorf("%s: read as %+v, want routed %v, blocked %q, billet's lookup %v and unreachable %v", name, r,

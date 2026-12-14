@@ -10,8 +10,11 @@ type BridgeRoute struct {
 	// forwards looks it up in main, and the next answers it unreachable, each selecting the bridge as its
 	// input device and nothing else.
 	Routed bool
-	// Blocked is why not, when a rule decides such a packet first; "" for none.
+	// Blocked is why not, when a rule decides such a packet first; "" for none. NoLocal says the local
+	// table's plain lookup at priority 0 is not seen first: billet's rules would then decide a packet to
+	// the host's own addresses before it is delivered, and are not added.
 	Blocked string
+	NoLocal bool
 	// Lookup and Unreachable say billet's own rules for the bridge (workspacenet.BridgeLookupArgs and
 	// BridgeUnreachableArgs, RouteProtocol) are there.
 	Lookup, Unreachable bool

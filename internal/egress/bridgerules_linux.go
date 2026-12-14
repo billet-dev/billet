@@ -66,11 +66,16 @@ func judgeBridgeRules(msgs []nlMessage, bridges map[string]netip.Prefix) (Bridge
 	for bridge, network := range bridges {
 		route := out.Owned[bridge]
 		route.Routed, route.Blocked = bridgeRouted(rules, bridge, network)
+		route.NoLocal = route.Blocked == noLocalLookup
 		out.Bridges[bridge] = route
 	}
 
 	return out, nil
 }
+
+// noLocalLookup is what decides a bridge's packets first when the local table's plain lookup at priority 0
+// is not seen ahead of every rule that can match them.
+const noLocalLookup = "no lookup of the local table at priority 0 decides first"
 
 // bridgeRouted judges one bridge's forwarded packets against rules, in order: routed by main or nowhere,
 // or what decides them first.
@@ -105,7 +110,7 @@ func bridgeRouted(rules []policyRule, bridge string, network netip.Prefix) (bool
 
 		switch {
 		case !local:
-			return false, "no lookup of the local table at priority 0 decides first"
+			return false, noLocalLookup
 		case want == wantLookup && lookup:
 			want = wantUnreachable
 		case want == wantUnreachable && lookup:
@@ -117,7 +122,7 @@ func bridgeRouted(rules []policyRule, bridge string, network netip.Prefix) (bool
 	}
 
 	if !local {
-		return false, "no lookup of the local table at priority 0 decides first"
+		return false, noLocalLookup
 	}
 
 	return false, ""

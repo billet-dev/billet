@@ -98,11 +98,11 @@ type FirecrackerConfig struct {
 
 	// BridgeRouting is how a guest on the trusted bridge leaves the host (GHSA-7m25):
 	// BridgeRoutingMain, the default, by the main table alone or not at all, by two policy
-	// rules of billet's own keyed on the bridge, and never by a device that is not Ethernet,
-	// so a VPN that routes the host's traffic by a table of its own never carries a guest's;
-	// or BridgeRoutingHost, by the host's own policy routing, for an operator who sends
-	// trusted jobs through a VPN on purpose. The untrusted bridge is routed by main whatever
-	// this says. Either way only where main's own way out is Ethernet.
+	// rules of billet's own keyed on the bridge, and never by a device that is not Ethernet
+	// but main's own default's, so a VPN that routes the host's traffic by a table of its own
+	// never carries a guest's; or BridgeRoutingHost, by the host's own policy routing, for an
+	// operator who sends trusted jobs through a VPN on purpose. The untrusted bridge is
+	// routed by main whatever this says.
 	BridgeRouting string `yaml:"bridge_routing,omitempty"`
 
 	// FreePageReporting attaches a balloon device to every guest this node boots,

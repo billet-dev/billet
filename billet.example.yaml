@@ -1055,7 +1055,8 @@ node:
     # that is not Ethernet, so a VPN that routes by a table of its own (WARP in
     # Include mode) never carries it under the host's identity. `host` leaves it to
     # the host's own routing, for trusted jobs sent through a VPN on purpose. The
-    # untrusted bridge is always routed by main. Only where main leaves by Ethernet.
+    # untrusted bridge is always routed by main. Main's own default device is let out
+    # whatever it is, so a host whose way out is a tunnel keeps working.
     #
     # bridge_routing: host
 
