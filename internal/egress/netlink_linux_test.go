@@ -101,14 +101,15 @@ func TestTheRecordedDumpsReadAsTheHostsNetworks(t *testing.T) {
 		t.Error("a route names the noprefixroute address's network, so this recording proves nothing of it")
 	}
 
-	// A GUEST ROUTED BY MAIN READS ONLY MAIN'S AND LOCAL'S (#2088): table 100's network is another's.
-	tables, err := tableRoutesOf(readRecorded(t, "route", routesWhat))
+	// A GUEST ROUTED BY MAIN IS REFUSED TABLE 100'S NETWORK TOO (#2088), by a device no link dump named
+	// here, which is never taken for a tunnel's.
+	tables, err := tableRoutesOf(readRecorded(t, "route", routesWhat), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}; !slices.Equal(tables.main, want) {
-		t.Errorf("the recorded main routes read as %v, want %v", tables.main, want)
+	if !slices.Equal(tables.narrow, routes) {
+		t.Errorf("the recorded narrow routes read as %v, want %v", tables.narrow, routes)
 	}
 }
 
@@ -605,8 +606,8 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	}
 
 	type read struct {
-		links                     string
-		addrs, routes, mainRoutes []netip.Prefix
+		links                       string
+		addrs, routes, narrowRoutes []netip.Prefix
 		// rules are billet's policy rules as read at each step: none, both, one gone, and another ahead.
 		rules  []RouteRules
 		exit   MainExit
@@ -658,6 +659,9 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 			{"addr", "add", "198.51.100.7/24", "dev", "d0", "noprefixroute"},
 			{"route", "add", "203.0.113.0/24", "dev", "d0", "table", "100"},
 			{"route", "add", "10.99.0.0/16", "via", "192.0.2.1"},
+			{"tuntap", "add", "t0", "mode", "tun"},
+			{"link", "set", "t0", "up"},
+			{"route", "add", "45.12.7.0/24", "dev", "t0", "table", "100"},
 		} {
 			if out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput(); err != nil {
 				r.err = errors.Join(err, errors.New(string(out)))
@@ -679,7 +683,7 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 			return
 		}
 
-		if r.mainRoutes, r.err = mainLinkRoutes(); r.err != nil {
+		if r.narrowRoutes, r.err = narrowLinkRoutes(); r.err != nil {
 			return
 		}
 
@@ -745,15 +749,19 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 
 	slices.SortFunc(r.routes, netip.Prefix.Compare)
 
-	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("203.0.113.0/24")}; !slices.Equal(r.routes, want) {
+	if want := []netip.Prefix{
+		netip.MustParsePrefix("45.12.7.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+	}; !slices.Equal(r.routes, want) {
 		t.Errorf("the namespace's routes read as %v, want %v", r.routes, want)
 	}
 
-	// MAIN'S ALONE leave out what table 100 reaches.
-	slices.SortFunc(r.mainRoutes, netip.Prefix.Compare)
+	// A GUEST ROUTED BY MAIN is refused what table 100 reaches by d0, an Ethernet device, and not what it
+	// reaches only by t0, a tun, read from the kernel's own link dump.
+	slices.SortFunc(r.narrowRoutes, netip.Prefix.Compare)
 
-	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}; !slices.Equal(r.mainRoutes, want) {
-		t.Errorf("the namespace's main routes read as %v, want %v", r.mainRoutes, want)
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("203.0.113.0/24")}; !slices.Equal(r.narrowRoutes, want) {
+		t.Errorf("the namespace's narrow routes read as %v, want %v", r.narrowRoutes, want)
 	}
 
 	for i, want := range []struct {

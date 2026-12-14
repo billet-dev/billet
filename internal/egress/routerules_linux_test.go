@@ -3,6 +3,7 @@ package egress
 import (
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -282,34 +283,74 @@ func TestALocalUnicastRouteIsFound(t *testing.T) {
 	}
 }
 
-// A NEXTHOP OBJECT MAKES UNKNOWN ONLY THE VIEWS THAT HOLD ITS TABLE (#2088): one in a VPN's table leaves
-// main's and local's read, and every table's unknown; one in main makes both unknown.
-func TestANexthopObjectSpoilsOnlyTheViewsOfItsTable(t *testing.T) {
+// A NEXTHOP OBJECT MAKES BOTH VIEWS UNKNOWN (#2088): its device is in the object, which this does not
+// read, so whether it is a tunnel's is not known, in a VPN's table or in main.
+func TestANexthopObjectMakesBothViewsUnknown(t *testing.T) {
 	t.Parallel()
 
 	lan := routeMsg(24, syscall.RTN_UNICAST, rtTableMain, addr4(syscall.RTA_DST, "192.0.2.0"), u32(syscall.RTA_OIF, 2))
 
-	for name, c := range map[string]struct {
-		table           uint32
-		allBad, mainBad bool
-	}{
-		"in a VPN's table": {table: 65743, allBad: true},
-		"in main":          {table: rtTableMain, allBad: true, mainBad: true},
-	} {
-		nh := routeMsg(24, syscall.RTN_UNICAST, c.table, addr4(syscall.RTA_DST, "198.51.100.0"), u32(rtaNHID, 7))
+	for _, table := range []uint32{65743, rtTableMain} {
+		nh := routeMsg(24, syscall.RTN_UNICAST, table, addr4(syscall.RTA_DST, "198.51.100.0"), u32(rtaNHID, 7))
 
-		got, err := tableRoutesOf([]nlMessage{lan, nh})
+		got, err := tableRoutesOf([]nlMessage{lan, nh}, nil)
 		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+			t.Fatalf("table %d: %v", table, err)
 		}
 
-		if (got.allErr != nil) != c.allBad || (got.mainErr != nil) != c.mainBad {
-			t.Errorf("%s: every table's unknown %v, main's %v; want %v, %v", name, got.allErr != nil,
-				got.mainErr != nil, c.allBad, c.mainBad)
+		if got.allErr == nil || got.narrowErr == nil {
+			t.Errorf("table %d: every table's unknown %v, the narrow view's %v; want both", table, got.allErr != nil,
+				got.narrowErr != nil)
+		}
+	}
+}
+
+// A GUEST ROUTED BY MAIN IS REFUSED EVERY TABLE'S NETWORKS BUT A TUNNEL'S (#2088): a network another
+// table reaches only by devices the link dump names as neither Ethernet nor loopback (a VPN's /32 on its
+// tun) is left out, since a packet routed by main never takes it and the host's rules drop one leaving
+// by such a device. One another table reaches by Ethernet is refused, since a rule put ahead of billet's
+// could send a guest there; so is one by a device the dump does not name, one by a tunnel and Ethernet
+// both, and one of main's whatever its device.
+func TestANarrowedGuestIsRefusedEveryTablesNetworksButATunnels(t *testing.T) {
+	t.Parallel()
+
+	kinds := map[int32]linkKind{
+		1: {name: "lo", arphrd: syscall.ARPHRD_LOOPBACK}, 2: {name: "eno2np1", arphrd: syscall.ARPHRD_ETHER},
+		9: {name: "CloudflareWARP", arphrd: syscall.ARPHRD_NONE},
+	}
+	route := func(dst string, bits uint8, table uint32, attrs ...ruleAttr) nlMessage {
+		return routeMsg(bits, syscall.RTN_UNICAST, table, append([]ruleAttr{addr4(syscall.RTA_DST, dst)}, attrs...)...)
+	}
+
+	for name, c := range map[string]struct {
+		route   nlMessage
+		refused bool
+	}{
+		"a VPN's /32 on its tun":                       {route: route("172.66.3.170", 32, 65743, u32(syscall.RTA_OIF, 9))},
+		"another table's network by Ethernet":          {route: route("45.12.7.0", 24, 100, u32(syscall.RTA_OIF, 2)), refused: true},
+		"another table's network by loopback":          {route: route("45.12.8.0", 24, 100, u32(syscall.RTA_OIF, 1)), refused: true},
+		"another table's network by an unnamed device": {route: route("45.12.9.0", 24, 100, u32(syscall.RTA_OIF, 42)), refused: true},
+		"another table's network by no device":         {route: route("45.12.10.0", 24, 100), refused: true},
+		"a tunnel and Ethernet both, directly": {
+			route: route("45.12.11.0", 24, 100, hops(9, 2)), refused: true,
+		},
+		"main's network by a tun": {route: route("45.12.12.0", 24, rtTableMain, u32(syscall.RTA_OIF, 9)), refused: true},
+	} {
+		got, err := tableRoutesOf([]nlMessage{c.route}, kinds)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+
+			continue
 		}
 
-		if !c.mainBad && (len(got.main) != 1 || got.main[0] != netip.MustParsePrefix("192.0.2.0/24")) {
-			t.Errorf("%s: main's routes read as %v", name, got.main)
+		if len(got.all) != 1 {
+			t.Errorf("%s: every table's read as %v, want the route", name, got.all)
+
+			continue
+		}
+
+		if refused := slices.Contains(got.narrow, got.all[0]); refused != c.refused {
+			t.Errorf("%s: refused a guest routed by main %v, want %v", name, refused, c.refused)
 		}
 	}
 }

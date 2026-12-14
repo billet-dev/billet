@@ -8,5 +8,5 @@ import "net/netip"
 // say what networks the host is on.
 func linkRoutes() ([]netip.Prefix, error) { return nil, nil }
 
-// mainLinkRoutes is none off Linux, as linkRoutes is.
-func mainLinkRoutes() ([]netip.Prefix, error) { return nil, nil }
+// narrowLinkRoutes is none off Linux, as linkRoutes is.
+func narrowLinkRoutes() ([]netip.Prefix, error) { return nil, nil }

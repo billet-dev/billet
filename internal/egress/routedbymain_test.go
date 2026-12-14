@@ -22,7 +22,7 @@ func vpnHost(t *testing.T, f *fakeNft, rules func() (RouteRules, error)) *Host {
 
 	h := aHost(t, f)
 	h.routes = func() ([]netip.Prefix, error) { return []netip.Prefix{mainLAN, vpnRouted}, nil }
-	h.mainRoutes = func() ([]netip.Prefix, error) { return []netip.Prefix{mainLAN}, nil }
+	h.narrowRoutes = func() ([]netip.Prefix, error) { return []netip.Prefix{mainLAN}, nil }
 	h.rules = rules
 	h.Prepare(t.Context())
 
@@ -100,7 +100,7 @@ func TestARoutedGuestIsRefusedOnlyWhatMainReachesWhileBothHalvesHold(t *testing.
 			h.SetRoutedByMain(c.routedByMain)
 
 			if c.mainErr != nil {
-				h.mainRoutes = func() ([]netip.Prefix, error) { return nil, c.mainErr }
+				h.narrowRoutes = func() ([]netip.Prefix, error) { return nil, c.mainErr }
 			}
 
 			if err := h.Attach(t.Context(), aWorkspace(), listed(t, "example.com")); err != nil {
@@ -165,8 +165,8 @@ func TestARoutedGuestIsRefusedOnlyWhatMainReachesWhileBothHalvesHold(t *testing.
 		t.Errorf("OnLinkByMain read %v, want %s and not %s", byMain, mainLAN, vpnRouted)
 	}
 
-	h.mainRoutes = func() ([]netip.Prefix, error) { return nil, unreadable }
-	if _, err := h.OnLinkByMain(); err == nil || !strings.Contains(err.Error(), "main table") {
+	h.narrowRoutes = func() ([]netip.Prefix, error) { return nil, unreadable }
+	if _, err := h.OnLinkByMain(); err == nil || !strings.Contains(err.Error(), "but by a tunnel") {
 		t.Errorf("OnLinkByMain with main's routes unread answered %v, want could-not-tell", err)
 	}
 }

@@ -199,8 +199,9 @@ type Host struct {
 	guestBridges []string
 	locals       func() ([]netip.Prefix, error)
 	routes       func() ([]netip.Prefix, error)
-	// mainRoutes reads the networks the main and local tables alone reach, for a guest routed by main.
-	mainRoutes func() ([]netip.Prefix, error)
+	// narrowRoutes reads the networks a guest routed by main is refused of the host's routes: every
+	// table's but those another table reaches only by a tunnel (narrowLinkRoutes).
+	narrowRoutes func() ([]netip.Prefix, error)
 	// rules reads this host's policy rules for a guest's route by main (#2088), and routedByMain is
 	// its provider's word that the rules around its namespaced guests mark them for it, written and
 	// proved in force (SetRoutedByMain): only both together narrow what such a guest is refused.
@@ -306,12 +307,12 @@ func WithLinkRoutes(routes func() ([]netip.Prefix, error)) Option {
 	return func(h *Host) { h.routes = routes }
 }
 
-// WithTableRoutes is WithLinkRoutes with the networks the main and local tables reach apart from
+// WithTableRoutes is WithLinkRoutes with the networks a guest routed by main is refused apart from
 // every table's, for a test of a guest routed by main (#2088).
-func WithTableRoutes(all, main []netip.Prefix) Option {
+func WithTableRoutes(all, narrow []netip.Prefix) Option {
 	return func(h *Host) {
 		h.routes = func() ([]netip.Prefix, error) { return slices.Clone(all), nil }
-		h.mainRoutes = func() ([]netip.Prefix, error) { return slices.Clone(main), nil }
+		h.narrowRoutes = func() ([]netip.Prefix, error) { return slices.Clone(narrow), nil }
 	}
 }
 
@@ -414,7 +415,7 @@ func WithGateway(addrOf func(iface string) (netip.Prefix, error)) Option {
 // It is not ready until Prepare has said so.
 func NewHost(stateDir string, log *slog.Logger, opts ...Option) *Host {
 	h := &Host{
-		log: log, stateDir: stateDir, addrOf: InterfaceAddress, locals: localAddresses, routes: linkRoutes, mainRoutes: mainLinkRoutes, rules: readRouteRules, mainExit: ReadMainExit, forget: forgetConnections, upstreamPort: upstreamDNSPort,
+		log: log, stateDir: stateDir, addrOf: InterfaceAddress, locals: localAddresses, routes: linkRoutes, narrowRoutes: narrowLinkRoutes, rules: readRouteRules, mainExit: ReadMainExit, forget: forgetConnections, upstreamPort: upstreamDNSPort,
 		linkPresent: kernelLinkPresent,
 		notReady:    fmt.Errorf("%w: it has not been prepared", ErrNotReady),
 		live:        map[string]*attached{}, foundOnStart: map[string]*attached{}, byIface: map[string]string{},
@@ -505,13 +506,14 @@ func InterfaceAddress(iface string) (netip.Prefix, error) {
 
 // hostNets is what a guest's rules are made from of the host itself: its addresses, each with
 // its network, the networks its routes reach directly, and its own public addresses as its
-// probe answered them (#1437), each a /32; and, for a guest routed by main (#2088), the networks
-// the main and local tables alone reach, which byMain says are all a guest in source's range reaches.
+// probe answered them (#1437), each a /32; and, for a guest routed by main (#2088), the networks it is
+// refused of the host's routes, every table's but a tunnel's, which byMain says hold for a guest in
+// source's range.
 // routesErr is the every-table read's failure, which stops only a guest that needs it.
 type hostNets struct {
 	addrs, routes, own []netip.Prefix
 	routesErr          error
-	mainRoutes         []netip.Prefix
+	narrowRoutes       []netip.Prefix
 	byMain             bool
 	source             netip.Prefix
 }
@@ -527,15 +529,15 @@ func (n hostNets) onLink() []netip.Prefix {
 	return slices.Concat(out, n.routes, n.own)
 }
 
-// onMain is the networks the main and local tables reach, the host's addresses' and its own among them:
-// all a guest routed by main reaches of the host (#2088).
+// onMain is what a guest routed by main is refused of the host's networks (#2088): every table's but a
+// network another table reaches only by a tunnel, the host's addresses' and its own among them.
 func (n hostNets) onMain() []netip.Prefix {
-	out := make([]netip.Prefix, 0, len(n.addrs)+len(n.mainRoutes)+len(n.own))
+	out := make([]netip.Prefix, 0, len(n.addrs)+len(n.narrowRoutes)+len(n.own))
 	for _, p := range n.addrs {
 		out = append(out, p.Masked())
 	}
 
-	return slices.Concat(out, n.mainRoutes, n.own)
+	return slices.Concat(out, n.narrowRoutes, n.own)
 }
 
 // byMainFor says whether a guest of kind on the veth whose network is gateway is routed by main: a routed
@@ -546,10 +548,11 @@ func (n hostNets) byMainFor(kind Kind, gateway netip.Prefix) bool {
 		n.source.Contains(gateway.Masked().Addr())
 }
 
-// onLinkFor is what a guest of kind whose veth holds gateway is refused of the host's networks: main's
-// and local's alone while it is routed by main, since another table's networks (a VPN's, routing the
-// host's own traffic by a policy of its own) are none of what it reaches; every table's otherwise, or
-// could-not-tell where those could not be read.
+// onLinkFor is what a guest of kind whose veth holds gateway is refused of the host's networks: while it
+// is routed by main, every table's but a network another table reaches only by a tunnel (a VPN's, routing
+// the host's own traffic by a policy of its own), which a packet routed by main never takes and the
+// host's rules drop at any device but Ethernet; every table's otherwise, or could-not-tell where those
+// could not be read.
 func (n hostNets) onLinkFor(kind Kind, gateway netip.Prefix) ([]netip.Prefix, error) {
 	if n.byMainFor(kind, gateway) {
 		return n.onMain(), nil
@@ -603,8 +606,8 @@ func (h *Host) nets(addrs, routes []netip.Prefix) hostNets {
 		return n
 	}
 
-	if main, err := h.mainRoutes(); err == nil {
-		n.mainRoutes, n.byMain, n.source = main, true, r.Source
+	if main, err := h.narrowRoutes(); err == nil {
+		n.narrowRoutes, n.byMain, n.source = main, true, r.Source
 	}
 
 	return n
@@ -652,21 +655,20 @@ func (h *Host) OnLink() ([]netip.Prefix, error) {
 }
 
 // OnLinkByMain is OnLink as a guest routed by main reaches it, whatever the provider last said: for
-// the provider's own write of the host's rules once it has proved billet's policy rules (#2088). MAIN'S
-// AND LOCAL'S ALONE: another table's routes, a nexthop object in a VPN's among them, are none of what a
-// guest routed by main reaches, so one that cannot be read stops nothing here.
+// the provider's own write of the host's rules once it has proved billet's policy rules (#2088): every
+// table's networks but a network another table reaches only by a tunnel.
 func (h *Host) OnLinkByMain() ([]netip.Prefix, error) {
 	addrs, err := h.locals()
 	if err != nil {
 		return nil, err
 	}
 
-	main, err := h.mainRoutes()
+	main, err := h.narrowRoutes()
 	if err != nil {
-		return nil, fmt.Errorf("egress: read the networks this host's main table reaches directly: %w", err)
+		return nil, fmt.Errorf("egress: read the networks this host reaches directly but by a tunnel: %w", err)
 	}
 
-	return hostNets{addrs: addrs, own: h.own.prefixes(), mainRoutes: main}.onMain(), nil
+	return hostNets{addrs: addrs, own: h.own.prefixes(), narrowRoutes: main}.onMain(), nil
 }
 
 // Prepare proves this host can enforce a policy, and finds what earlier processes
