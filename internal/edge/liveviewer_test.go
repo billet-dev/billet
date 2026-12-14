@@ -956,7 +956,7 @@ func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 
 	select {
 	case d := <-waited:
-		if d <= 0 {
+		if d < time.Minute {
 			t.Errorf("the second view waited %s after its frame", d)
 		}
 	case <-time.After(5 * time.Second):
@@ -1010,7 +1010,7 @@ func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 
 	select {
 	case d := <-waited:
-		if d <= 0 {
+		if d < time.Minute {
 			t.Errorf("the focus waited %s", d)
 		}
 	case <-time.After(5 * time.Second):

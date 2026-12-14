@@ -11,6 +11,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1246,13 +1248,22 @@ func TestAScreencastThatDidNotStartIsTriedAgain(t *testing.T) {
 }
 
 // THE LONGEST PAGE LIST A SITE CAN MAKE IS WITHIN WHAT A VIEWER READS OF ONE (#1346): every page
-// listed, its address and title at their clip and each byte escaped six-fold, stays under view.js's
-// MAX_PAGES, which the edge ends a view past.
+// listed, its address and title clipped, and each byte a control character JSON writes six-fold,
+// stays under view.js's MAX_PAGES, which the edge ends a view past.
 func TestTheLongestPageListIsWithinWhatAViewerReads(t *testing.T) {
 	t.Parallel()
 
+	src, err := os.ReadFile(filepath.Join("..", "..", "sdk", "live-view", "viewer", "view.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Contains(src, []byte("\nconst MAX_PAGES = 2 * 1024 * 1024;\n")) {
+		t.Fatal("view.js's MAX_PAGES is no longer 2 MiB; hold this test, and the edge's bound, to it")
+	}
+
 	h := newHub(&fakeCaller{}, quiet())
-	worst := strings.Repeat("<", maxPageText+64)
+	worst := strings.Repeat("\x01", 2*maxPageText)
 
 	for i := range maxPages {
 		h.addPage(fmt.Sprintf("S%d", i), strings.Repeat("F", 32)+fmt.Sprint(i), worst, worst)

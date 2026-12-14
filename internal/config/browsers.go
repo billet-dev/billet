@@ -58,9 +58,9 @@ type BrowsersConfig struct {
 	// EdgeViewBandwidth is every live view's budget together a second (#1346): what the edge
 	// carries to all its viewers at once, each view's screencast frames, focus and page lists
 	// waiting for it beside its own, so a busy edge shows every view fewer frames rather than
-	// saturating its link, until every view is down to a message a second. Absent, DefaultEdgeViewBandwidth; from
-	// MinEdgeViewBandwidth to MaxEdgeViewBandwidth, and never less than the view_bandwidth one view
-	// may take.
+	// saturating its link, until every view is down to a message a second. Absent,
+	// DefaultEdgeViewBandwidth; from MinEdgeViewBandwidth to MaxEdgeViewBandwidth, and never less
+	// than the view_bandwidth one view may take.
 	EdgeViewBandwidth *ByteSize `yaml:"edge_view_bandwidth,omitempty"`
 	// RequireAllowedHosts refuses a session that would run with no list of allowed hosts
 	// (#1031): its application, its context and its request must between them name one, so

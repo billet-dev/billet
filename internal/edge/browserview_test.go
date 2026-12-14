@@ -1335,11 +1335,8 @@ func TestAnEngineSpeakingAsTheEdgeEndsTheView(t *testing.T) {
 	}
 }
 
-// THE EDGE'S KIND IS THE VIEWER'S SESSION KIND, AND NO OTHER (#1587): read from the viewer's own
-// core.js, whose KIND mirrors every kind the engine and a viewer speak, so a kind added to either
-// cannot take the edge's letter unnoticed.
 // THE EDGE ENDS A VIEW ONLY PAST WHAT A VIEWER READS (#1346): the focus, the held and the pages
-// bounds are view.js's own, so no message a viewer would read ends its view.
+// bounds are view.js's own, so none of them a viewer would read ends its view.
 func TestTheEnginesKindBoundsAreTheViewersOwn(t *testing.T) {
 	t.Parallel()
 
@@ -1379,6 +1376,9 @@ func TestTheEnginesKindBoundsAreTheViewersOwn(t *testing.T) {
 	}
 }
 
+// THE EDGE'S KIND IS THE VIEWER'S SESSION KIND, AND NO OTHER (#1587): read from the viewer's own
+// core.js, whose KIND mirrors every kind the engine and a viewer speak, so a kind added to either
+// cannot take the edge's letter unnoticed.
 func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
 	t.Parallel()
 
