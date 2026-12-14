@@ -177,7 +177,10 @@ func TestARouteIntoStorageByAnotherTableIsFound(t *testing.T) {
 	}{
 		"nothing but main's own":           {},
 		"a per-ENI table by main's device": {extra: []nlMessage{route("10.20.0.0", 24, 10001, 3)}},
-		"a mesh's /32 by its tunnel":       {extra: []nlMessage{route("10.20.0.7", 32, 52, 9)}, want: []string{"table 52"}},
+		"a second ENI on the subnet, main's route by it read first": {
+			extra: []nlMessage{route("10.20.0.0", 24, syscall.RT_TABLE_MAIN, 4), route("10.20.0.0", 24, 10002, 4)},
+		},
+		"a mesh's /32 by its tunnel": {extra: []nlMessage{route("10.20.0.7", 32, 52, 9)}, want: []string{"table 52"}},
 		"a per-ENI table by another device": {
 			extra: []nlMessage{route("10.20.0.0", 24, 10001, 4)}, want: []string{"table 10001"},
 		},

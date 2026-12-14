@@ -561,9 +561,28 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, once no guest's own rules
 		// may still be main's: they are what says a tunnel is still refused, and the refusal goes only
 		// with them. A NODE THAT NEVER ROUTED BY MAIN, holding none of them, does nothing here.
-		if !p.routesByMain() && p.mayHoldRouteRules() && !p.egress.AnyRoutedByMain() {
-			if err := p.removeRouteRules(ctx); err != nil {
+		//
+		// RULES THAT DO NOT ALL GO REFUSE THE CALLER, and so does billet's unreachable rule left without its
+		// lookup while it waits for them (a node killed between its two adds): it answers every guest in a
+		// namespace of its own unreachable. A read that fails on a node with no marker is no refusal, since
+		// a node that never routed by main holds none of them.
+		switch {
+		case p.routesByMain():
+		case p.mayHoldRouteRules() && !p.egress.AnyRoutedByMain():
+			err := p.removeRouteRules(ctx)
+
+			switch {
+			case err == nil:
+			case !p.hasRoutedByMain() && errors.Is(err, errRouteRulesUnread):
+				p.log.Warn("could not read this host's policy rules to tell whether billet's for routing guests by "+
+					"main are still here; this is asked again at the next write", "error", err)
+			default:
 				return fmt.Errorf("%w: %w", errRouteRulesLeft, err)
+			}
+		default:
+			if rules, err := p.egress.RouteRules(); err == nil && rules.Unreachable && !rules.Main {
+				return fmt.Errorf("%w: billet's rule answering %s unreachable is here without its lookup of main, "+
+					"and is taken away once no guest's own rules may be main's", errRouteRulesLeft, rules.Source)
 			}
 		}
 	}

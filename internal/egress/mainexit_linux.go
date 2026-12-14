@@ -415,7 +415,9 @@ type tableRoute struct {
 	nexthop bool
 }
 
-// mainCovering is main's most specific unicast route holding the whole of p.
+// mainCovering is main's most specific unicast routes holding the whole of p, as one: the devices of
+// every one at that length (two interfaces on one subnet, one by a higher metric), and a nexthop object
+// if any names one.
 func mainCovering(routes []tableRoute, p netip.Prefix) (tableRoute, bool) {
 	var (
 		best  tableRoute
@@ -427,8 +429,12 @@ func mainCovering(routes []tableRoute, p netip.Prefix) (tableRoute, bool) {
 			continue
 		}
 
-		if !found || r.dst.Bits() > best.dst.Bits() {
-			best, found = r, true
+		switch {
+		case !found || r.dst.Bits() > best.dst.Bits():
+			best, found = tableRoute{table: r.table, dst: r.dst, oifs: slices.Clone(r.oifs), nexthop: r.nexthop}, true
+		case r.dst.Bits() == best.dst.Bits():
+			best.oifs = append(best.oifs, r.oifs...)
+			best.nexthop = best.nexthop || r.nexthop
 		}
 	}
 

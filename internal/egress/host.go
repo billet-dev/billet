@@ -1575,6 +1575,30 @@ func (h *Host) verify(ctx context.Context) {
 			"error", err)
 	}
 
+	// WHETHER BILLET'S POLICY RULES NO LONGER ROUTE A GUEST'S VETH BY MAIN, read once a sweep and only if
+	// asked: read now and not proved, or proved for a range that does not hold it. A read that fails says
+	// nothing either way, and neither does the provider's flag, which a write that ended early for
+	// another reason clears.
+	var (
+		rulesNow    RouteRules
+		rulesNowErr error
+		rulesRead   bool
+	)
+
+	routedByMainDisproved := func(gateway netip.Prefix) bool {
+		if !rulesRead {
+			rulesNow, rulesNowErr = h.rules()
+			rulesRead = true
+		}
+
+		if rulesNowErr != nil {
+			return false
+		}
+
+		return !rulesNow.Proved() || !rulesNow.Source.IsValid() || !gateway.IsValid() ||
+			rulesNow.Source.Bits() > gateway.Bits() || !rulesNow.Source.Contains(gateway.Masked().Addr())
+	}
+
 	for _, a := range guests {
 		// ONLY A REFUSED GUEST NEEDS THE ROUTES, a listed workspace or a refusing bridge guest (#1454):
 		// an open routed guest's rules (a browser session an older node started) are its DNS alone.
@@ -1649,7 +1673,7 @@ func (h *Host) verify(ctx context.Context) {
 			// do not refuse, and its wider refusal cannot be written from what could not be read.
 			if a.listed && (a.applied == "" || held.enforcement(a.installed) == proofGone ||
 				(a.refusing() && !refusesEach(a.installed.own, local.own)) ||
-				(a.installed.byMain && !local.byMainFor(a.Kind, a.gateway))) {
+				(a.installed.byMain && !local.byMainFor(a.Kind, a.gateway) && routedByMainDisproved(a.gateway))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
 		case held.enforcement(judged()) == proofGone:

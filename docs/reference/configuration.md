@@ -227,7 +227,7 @@ They hold in the kernel, independent of any firewall table. Then:
 
 **Turning `main` off:** guests' refusals widen at the next sweep. Billet's two rules, and a marker file beside the jails written before any guest was routed by main, are removed only once no guest's own refusal may still be narrowed, an earlier process's included. While the marker is there, the refusal of a tunnel stays, however billet's rules have gone.
 
-**What the refusal of a tunnel does not cover:** a VPN on an Ethernet-type device, such as a TAP, or policy-based IPsec. Neither is a way out a guest routed by `main` is promised to be kept from.
+**What the refusal of a tunnel does not cover:** a VPN on an Ethernet-type device, such as a TAP (ZeroTier's, or OpenVPN's `dev tap`), or policy-based IPsec. Neither is a way out a guest routed by `main` is promised to be kept from.
 
 `billet check` says which way guests leave. With `main` it fails when:
 - another rule decides first, or no local lookup does;

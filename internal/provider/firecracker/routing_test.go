@@ -297,6 +297,50 @@ func TestAGuestIsRoutedByMainOnlyOnceBilletsRulesAreProved(t *testing.T) {
 		}
 	})
 
+	t.Run("host once more, the unreachable rule alone while a guest may be main's", func(t *testing.T) {
+		t.Parallel()
+
+		rules := &fakeRouteRules{}
+		h, _, pool := setUp(t, config.WorkspaceRoutingMain, rules)
+
+		if err := h.p.ensureHostRules(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		policy, err := egress.Compile([]string{"example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.p.egress.Attach(t.Context(), egress.Attachment{
+			Key: "billet-guest", Interface: "bw-7", Network: "bw-7", Kind: egress.Routed,
+			Gateway: netip.MustParsePrefix("127.0.0.1/30"), Upstream: netip.MustParseAddrPort("127.0.0.1:5353"),
+			Made: true,
+		}, policy); err != nil {
+			t.Fatal(err)
+		}
+
+		if !h.p.egress.AnyRoutedByMain() {
+			t.Fatal("the guest was not narrowed to begin with")
+		}
+
+		// A NODE KILLED BETWEEN ITS TWO ADDS, AND HOST ASKED FOR: billet's unreachable rule alone.
+		before := len(h.commands())
+		rules.start, rules.fixed = egress.RouteRules{Unreachable: true, Source: netip.MustParsePrefix(pool)}, true
+		h.p.cfg.WorkspaceRouting = config.WorkspaceRoutingHost
+
+		if err := h.p.ensureHostRules(t.Context()); !errors.Is(err, errRouteRulesLeft) ||
+			!strings.Contains(err.Error(), "without its lookup") {
+			t.Fatalf("a write with billet's unreachable rule alone answered %v, want refused", err)
+		}
+
+		for _, c := range h.commands()[before:] {
+			if c.bin == ipBinary && len(c.args) > 1 && c.args[0] == "rule" {
+				t.Errorf("a rule was changed while a guest's own rules may still be main's: %q", c.args)
+			}
+		}
+	})
+
 	t.Run("rules for a range given before, a guest running", func(t *testing.T) {
 		t.Parallel()
 

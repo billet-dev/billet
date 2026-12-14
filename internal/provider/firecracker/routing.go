@@ -32,6 +32,9 @@ func (p *Provider) anyWorkspaceLink() bool {
 	return false
 }
 
+// errRouteRulesUnread is a read of this host's policy rules that failed.
+var errRouteRulesUnread = errors.New("firecracker: read this host's policy rules")
+
 // errRouteRulesLeft is what a write of the host's rules answers when node.firecracker.workspace_routing is
 // host and billet's policy rules could not all be taken away: the unreachable rule alone answers every
 // guest in a namespace of its own unreachable, so none is launched until they are (#2088).
@@ -114,7 +117,7 @@ func (p *Provider) changeRouteRule(ctx context.Context, verb string, args []stri
 func (p *Provider) readRouteRules() (egress.RouteRules, error) {
 	rules, err := p.egress.RouteRules()
 	if err != nil {
-		return rules, fmt.Errorf("firecracker: read this host's policy rules: %w", err)
+		return rules, fmt.Errorf("%w: %w", errRouteRulesUnread, err)
 	}
 
 	return rules, nil
@@ -177,8 +180,8 @@ func (p *Provider) ensureRouteRules(ctx context.Context) error {
 		return err
 	}
 
-	// MAIN'S WAY OUT BY ETHERNET ALONE, every address covered and none refused, and no public network it
-	// reaches by a tunnel: what a guest routed by main is promised.
+	// MAIN'S WAY OUT BY ETHERNET ALONE, every address covered and none refused, and no network it reaches
+	// by a tunnel: what a guest routed by main is promised.
 	exit, err := p.egress.MainExit()
 	if err != nil {
 		return fmt.Errorf("firecracker: read how the main table leaves this host: %w", err)

@@ -247,16 +247,29 @@ func TestASweepCarriesARunningGuestBetweenTheRoutings(t *testing.T) {
 // A NARROWED GUEST WHOSE ROUTING BY MAIN IS NO LONGER PROVED IS CLOSED WHILE THE TABLES CANNOT BE READ
 // (#2088): another rule ahead of billet's may send it by a table whose networks its rules do not refuse,
 // and its wider refusal cannot be written from what could not be read. While billet's rules still hold,
-// the same unread tables leave it served, since its routing needs nothing but main's.
+// the same unread tables leave it served, since its routing needs nothing but main's; and so does the
+// provider's flag cleared by a write that ended early for another reason, which disproves nothing.
 func TestANarrowedGuestWhoseRoutingIsNoLongerProvedIsClosedWhileTheTablesCannotBeRead(t *testing.T) {
 	t.Parallel()
 
-	for name, rules := range map[string]RouteRules{
-		"billet's rules still hold": {Main: true, Unreachable: true, Source: netip.MustParsePrefix("127.0.0.0/8")},
-		"a rule decides ahead of them": {
-			Main: true, Unreachable: true, Source: netip.MustParsePrefix("127.0.0.0/8"),
-			Blocked: "a policy rule at priority 50 decides first",
-		},
+	held := RouteRules{Main: true, Unreachable: true, Source: netip.MustParsePrefix("127.0.0.0/8")}
+	blocked := held
+	blocked.Blocked = "a policy rule at priority 50 decides first"
+	elsewhere := held
+	elsewhere.Source = netip.MustParsePrefix("10.240.0.0/18")
+
+	for name, c := range map[string]struct {
+		rules    RouteRules
+		rulesErr error
+		flagOff  bool
+		closed   bool
+	}{
+		"billet's rules still hold":                      {rules: held},
+		"billet's rules still hold, the flag cleared":    {rules: held, flagOff: true},
+		"billet's rules unread, the flag cleared":        {rulesErr: errors.New("netlink is busy"), flagOff: true},
+		"a rule decides ahead of them":                   {rules: blocked, closed: true},
+		"a rule decides ahead of them, the flag cleared": {rules: blocked, flagOff: true, closed: true},
+		"the rules route another range":                  {rules: elsewhere, closed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -283,9 +296,13 @@ func TestANarrowedGuestWhoseRoutingIsNoLongerProvedIsClosedWhileTheTablesCannotB
 			f.mu.Unlock()
 
 			h.lifecycle.Lock()
-			h.rules = func() (RouteRules, error) { return rules, nil }
+			h.rules = func() (RouteRules, error) { return c.rules, c.rulesErr }
 			h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("a nexthop object in table 52") }
 			h.lifecycle.Unlock()
+
+			if c.flagOff {
+				h.SetRoutedByMain(false)
+			}
 
 			h.verify(t.Context())
 
@@ -294,8 +311,8 @@ func TestANarrowedGuestWhoseRoutingIsNoLongerProvedIsClosedWhileTheTablesCannotB
 				t.Fatal("the host's state could not be read")
 			}
 
-			if closed := state.Closed[guestKey] != ""; closed != (rules.Blocked != "") {
-				t.Errorf("closed %v (%q), want %v", closed, state.Closed[guestKey], rules.Blocked != "")
+			if closed := state.Closed[guestKey] != ""; closed != c.closed {
+				t.Errorf("closed %v (%q), want %v", closed, state.Closed[guestKey], c.closed)
 			}
 		})
 	}
