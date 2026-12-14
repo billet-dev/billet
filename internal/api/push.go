@@ -22,7 +22,7 @@ type Push interface {
 	// Devices are ownerID's subscribed devices, newest first.
 	Devices(ctx context.Context, ownerID int64) ([]PushDevice, error)
 	// Remove removes one of ownerID's devices, and says whether it was theirs.
-	Remove(ctx context.Context, ownerID int64, id string) (bool, error)
+	Remove(ctx context.Context, ownerID int64, sessionID, id string) (bool, error)
 }
 
 // PushDevice is one of a person's subscribed devices as the API says it.
@@ -254,7 +254,7 @@ func (a *API) removePush(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 
 		return
 	}
-	removed, err := a.push.Remove(r.Context(), owner, r.PathValue("id"))
+	removed, err := a.push.Remove(r.Context(), owner, g.Principal.SessionID, r.PathValue("id"))
 	if err != nil {
 		a.pushRefusal(w, err)
 

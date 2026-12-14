@@ -370,13 +370,18 @@ func (p *pushService) Devices(ctx context.Context, ownerID int64) ([]api.PushDev
 	return out, nil
 }
 
-// Remove removes one of a person's devices, and says whether it was theirs.
-func (p *pushService) Remove(ctx context.Context, ownerID int64, id string) (bool, error) {
+// Remove removes one of a person's devices, asked from sessionID, and says whether it was theirs.
+func (p *pushService) Remove(ctx context.Context, ownerID int64, sessionID, id string) (bool, error) {
 	if p == nil {
 		return false, api.ErrPushOff
 	}
 
-	return p.a.DeletePushSubscription(ctx, ownerID, id)
+	removed, err := p.a.DeletePushSubscription(ctx, ownerID, sessionID, id)
+	if errors.Is(err, alloc.ErrPushSessionEnded) {
+		return false, fmt.Errorf("%w: %w", api.ErrPushSessionEnded, err)
+	}
+
+	return removed, err
 }
 
 // pushable says an agent's state is one its owner is told of.
@@ -646,6 +651,11 @@ func (p *pushService) prepare(ctx context.Context, ws alloc.PushWorkspace) (webp
 		if errP != nil || errA != nil {
 			continue
 		}
+		// ONLY A DEVICE A SEND COULD REACH IS A RECIPIENT, so a push none could reach spends no minute: one
+		// whose service the operator no longer allows, or whose session has too little time left to send in.
+		if _, err := p.services.Endpoint(opened.Endpoint); err != nil || s.Expires.Sub(now)-pushSendBudget < time.Second {
+			continue
+		}
 		out = append(out, pushRecipient{id: s.ID, sealed: s.Sealed, expires: s.Expires,
 			sub: webpush.Subscription{Endpoint: opened.Endpoint, P256dh: pub, Auth: auth}})
 	}
@@ -681,10 +691,12 @@ func (p *pushService) sendOne(ctx context.Context, key webpush.Key, r pushRecipi
 	if ttl < time.Second {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, pushSendBudget)
+	// THE SEND'S DEADLINE IS ITS REQUEST'S ALONE: forgetting a device its service says is gone is a write of
+	// its own, never cut short by a service that answered slowly.
+	sending, cancel := context.WithTimeout(ctx, pushSendBudget)
 	defer cancel()
 
-	req, err := webpush.Request(ctx, webpush.Message{Subscription: r.sub, Payload: payload, TTL: ttl,
+	req, err := webpush.Request(sending, webpush.Message{Subscription: r.sub, Payload: payload, TTL: ttl,
 		Urgency: webpush.UrgencyHigh}, key, p.subject, now, p.services)
 	if err != nil {
 		p.log.Warn("web push: a message could not be built", "subscription", r.id, "error", err)

@@ -46,7 +46,7 @@ func (f *fakePush) Devices(_ context.Context, ownerID int64) ([]api.PushDevice, 
 	return append([]api.PushDevice(nil), f.devices[ownerID]...), nil
 }
 
-func (f *fakePush) Remove(_ context.Context, ownerID int64, id string) (bool, error) {
+func (f *fakePush) Remove(_ context.Context, ownerID int64, _, id string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 

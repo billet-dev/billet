@@ -336,11 +336,22 @@ func (a *Allocator) PushSubscriptionStands(ctx context.Context, id, sealed strin
 	return session, stands, err
 }
 
-// DeletePushSubscription removes one of a person's devices, and says whether it was theirs to remove.
-func (a *Allocator) DeletePushSubscription(ctx context.Context, ownerID int64, id string) (bool, error) {
+// DeletePushSubscription removes one of a person's devices, asked from sessionID, and says whether it was
+// theirs to remove; a session that no longer stands for them is ErrPushSessionEnded.
+func (a *Allocator) DeletePushSubscription(ctx context.Context, ownerID int64, sessionID, id string) (bool, error) {
 	var n int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		// THE SESSION ASKING STILL STANDS FOR THE OWNER, read in the write: a request held up while its session
+		// was revoked removes nothing.
+		if _, err := state.ReadQueries(tx).ReadStandingPushSession(ctx, ledgerdb.ReadStandingPushSessionParams{
+			SessionID: sessionID, Now: ts(a.now()), SubjectID: strconv.FormatInt(ownerID, 10), LinkedID: ownerID,
+		}); errors.Is(err, sql.ErrNoRows) {
+			return ErrPushSessionEnded
+		} else if err != nil {
+			return fmt.Errorf("alloc: read the removing session: %w", err)
+		}
+
 		var err error
 		n, err = state.WriteQueries(tx).DeletePushSubscription(ctx, ledgerdb.DeletePushSubscriptionParams{
 			OwnerID: ownerID, SubscriptionID: id})

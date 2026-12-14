@@ -183,7 +183,7 @@ func TestOnlyAStandingSessionsDevicesAreSentToAndTheRestSwept(t *testing.T) {
 	}
 
 	// ITS OWNER'S LAST DEVICE GONE, WHAT WAS OBSERVED GOES TOO: a device subscribed again starts afresh.
-	if removed, err := a.DeletePushSubscription(t.Context(), 7, "live"); err != nil || !removed {
+	if removed, err := a.DeletePushSubscription(t.Context(), 7, "live", "live"); err != nil || !removed {
 		t.Fatal(err)
 	}
 	if _, observed, err := a.SweepPush(t.Context(), now); err != nil || observed != 1 {
@@ -378,10 +378,10 @@ func TestADeviceIsRemovedOnlyByItsOwnerItsServiceOrItsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if removed, err := a.DeletePushSubscription(t.Context(), 7, "theirs"); err != nil || removed {
+	if removed, err := a.DeletePushSubscription(t.Context(), 7, "live", "theirs"); err != nil || removed {
 		t.Errorf("removing another's device = %t, %v", removed, err)
 	}
-	if removed, err := a.DeletePushSubscription(t.Context(), 7, "mine"); err != nil || !removed {
+	if removed, err := a.DeletePushSubscription(t.Context(), 7, "live", "mine"); err != nil || !removed {
 		t.Errorf("removing one's own = %t, %v", removed, err)
 	}
 	if err := a.ForgetPushSubscription(t.Context(), "gone", "sealed-gone"); err != nil {
@@ -451,5 +451,23 @@ func TestEveryEndOfSessionsDropsTheirDevices(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A DEVICE IS REMOVED ONLY FROM A SESSION THAT STILL STANDS FOR ITS OWNER, read in the write: a request held up
+// while its session was revoked removes nothing.
+func TestARemovalFromASessionNoLongerStandingRemovesNothing(t *testing.T) {
+	a, _ := pushLedger(t)
+	if _, _, err := recordPushSub(t, a, pushSub("mine", 7, "live", "a")); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []string{"ended", "expired", "live8"} {
+		if removed, err := a.DeletePushSubscription(t.Context(), 7, session, "mine"); !errors.Is(err, ErrPushSessionEnded) ||
+			removed {
+			t.Errorf("a removal from %s = %t, %v", session, removed, err)
+		}
+	}
+	if devices, err := a.PushDevices(t.Context(), 7); err != nil || len(devices) != 1 {
+		t.Errorf("the device was removed: %+v (%v)", devices, err)
 	}
 }

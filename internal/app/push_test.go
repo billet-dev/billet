@@ -745,9 +745,19 @@ func TestATTLIsCountedAsEachDeviceIsSentTo(t *testing.T) {
 	r.advance(time.Minute)
 	r.says("finished", "2")
 
-	r.onSend = func(*http.Request) { r.advance(2 * time.Minute) }
+	var deadlines []time.Duration
+	r.onSend = func(req *http.Request) {
+		if deadline, ok := req.Context().Deadline(); ok {
+			deadlines = append(deadlines, time.Until(deadline))
+		}
+		r.advance(2 * time.Minute)
+	}
 	r.svc.pass(t.Context(), r.read)
 	r.onSend = nil
+	// EACH SEND HAS A DEADLINE OF ITS OWN, no longer than the time its TTL leaves out.
+	if len(deadlines) != 2 || deadlines[0] > 10*time.Second || deadlines[1] > 10*time.Second {
+		t.Errorf("the sends' deadlines are %v, want two of at most ten seconds", deadlines)
+	}
 
 	sent := r.taken()
 	// EACH LESS THE TEN SECONDS ITS SEND MAY TAKE.
@@ -828,7 +838,7 @@ func TestADeviceThatDoesNotCountLeavesTheNextAFreshLook(t *testing.T) {
 	if n := len(r.taken()); n != 1 {
 		t.Fatalf("the first push reached %d devices, want the one that counts", n)
 	}
-	if removed, err := r.a.DeletePushSubscription(t.Context(), pushOwner, first); err != nil || !removed {
+	if removed, err := r.a.DeletePushSubscription(t.Context(), pushOwner, pushSession, first); err != nil || !removed {
 		t.Fatalf("remove the first device: %t, %v", removed, err)
 	}
 
@@ -898,5 +908,26 @@ func TestASealMovedToAnotherRowDoesNotOpen(t *testing.T) {
 			urls = append(urls, req.URL.String())
 		}
 		t.Errorf("sent to %v, want the intact device alone", urls)
+	}
+}
+
+// A DEVICE TOO NEAR ITS SESSION'S END TO BE SENT TO IS NO RECIPIENT: a push to it alone is not sent and spends
+// no minute.
+func TestADeviceTooNearItsEndSpendsNoMinute(t *testing.T) {
+	r := newPushRig(t)
+	r.exec(t, `UPDATE edge_sessions SET expires_at = $1 WHERE session_id = $2`,
+		pushStamp(r.now.Add(time.Minute+5*time.Second)), pushSession)
+	r.subscribe(t, "https://push.example.com/send/abc")
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+
+	if n := len(r.taken()); n != 0 {
+		t.Errorf("sent %d pushes to a device with five seconds left", n)
+	}
+	if got, _, err := r.a.PushObserved(t.Context(), pushWS); err != nil || !got.PushedAt.IsZero() {
+		t.Errorf("a push nobody could be sent spent the minute: %+v (%v)", got, err)
 	}
 }

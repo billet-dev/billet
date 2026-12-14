@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"slices"
 	"strings"
@@ -62,10 +63,15 @@ func validContact(subject string) bool {
 		return false
 	}
 	if addr, ok := strings.CutPrefix(subject, "mailto:"); ok {
-		local, domain, found := strings.Cut(addr, "@")
+		// ONE MAILBOX, as net/mail reads an address and no other way, on a domain of DNS labels.
+		parsed, err := mail.ParseAddress(addr)
+		if err != nil || parsed.Name != "" || parsed.Address != addr {
+			return false
+		}
+		_, domain, _ := strings.Cut(addr, "@")
 		labels := strings.Split(domain, ".")
 
-		return found && local != "" && !strings.ContainsAny(local, "@/?#:") && len(labels) >= 2 &&
+		return len(labels) >= 2 &&
 			!slices.ContainsFunc(labels, func(l string) bool { return !dnsLabel(strings.ToLower(l)) })
 	}
 	// SPELLED AS IT IS SENT: url.Parse lowers a scheme the signer then reads as written.
