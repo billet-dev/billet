@@ -269,11 +269,11 @@ func (d *JobDetail) GuestMemory() (*GuestMemory, error) {
 }
 
 // Guest is the job's guest report, nil where none is kept, and nil where its memory peak is (GuestMemory),
-// since the page reads no report's bytes then. A row the ledger cannot read back is an error naming the
-// lease, never no report.
+// since the page does not read the report then (ListJobDetailPage). A row the ledger cannot read back is an
+// error naming the lease, never no report.
 func (d *JobDetail) Guest() (*RecordedGuestReport, error) {
 	r := d.row
-	if r.HasGuest != 1 || r.HasMemory == 1 {
+	if r.HasGuest != 1 {
 		return nil, nil //nolint:nilnil // no report kept is a state, not an error
 	}
 

@@ -146,9 +146,11 @@ func (a *Allocator) GuestReportsWithoutMemory(ctx context.Context, after string,
 
 		out = make([]PendingGuestMemory, 0, len(rows))
 		for _, r := range rows {
+			// A ROW WHOSE BYTES ARE NOT BASE64 IS READ AS NO BYTES, which keeps no peak and is a reader's to
+			// judge; refusing the page would stop every backfill at it.
 			data, err := base64.StdEncoding.DecodeString(r.Data)
 			if err != nil {
-				return fmt.Errorf("alloc: the guest report of lease %s does not decode: %w", r.LeaseID, err)
+				data = nil
 			}
 			out = append(out, PendingGuestMemory{LeaseID: r.LeaseID, Codec: int(r.Codec), Data: data,
 				Accepted: r.Accepted, FinalSeen: r.FinalSeen == 1, NodeRestarted: r.NodeRestarted == 1})

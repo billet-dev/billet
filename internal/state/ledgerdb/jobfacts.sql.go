@@ -37,7 +37,7 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        COALESCE(g.agent_version, '') AS guest_agent_version,
        CAST(COALESCE(g.agent_schema, 0) AS BIGINT) AS guest_agent_schema,
        CAST(COALESCE(g.codec, 0) AS BIGINT) AS guest_codec,
-       CASE WHEN m.lease_id IS NULL THEN COALESCE(g.data, '') ELSE '' END AS guest_data,
+       COALESCE(g.data, '') AS guest_data,
        CAST(COALESCE(g.accepted, 0) AS BIGINT) AS guest_accepted,
        CAST(COALESCE(g.refused, 0) AS BIGINT) AS guest_refused,
        CAST(COALESCE(g.dropped_bytes, 0) AS BIGINT) AS guest_dropped_bytes,
@@ -51,13 +51,13 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        m.peak_used_bytes AS memory_peak_used_bytes, m.peak_total_bytes AS memory_peak_total_bytes
   FROM job_history h
   LEFT JOIN job_series s ON s.lease_id = h.lease_id
-  LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id
   LEFT JOIN job_guest_memory m ON m.lease_id = h.lease_id
+  LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id AND m.lease_id IS NULL
  WHERE h.started_at IS NOT NULL
    AND h.started_at >= CAST($1 AS TEXT)
    AND h.started_at <= CAST($2 AS TEXT)
    AND (h.started_at < CAST($2 AS TEXT) OR h.lease_id < CAST($3 AS TEXT))
-   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL)
+   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL OR m.lease_id IS NOT NULL)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($4 AS BIGINT)
 `
@@ -114,9 +114,12 @@ type ListJobDetailPageRow struct {
 // has_series and has_guest SAY WHETHER A ROW EXISTS, because every column below
 // them is empty both for a row that holds nothing and for no row at all.
 //
-// A GUEST REPORT WHOSE MEMORY PEAK IS KEPT (#1043) IS NOT READ: has_memory says
-// the small row is there, and guest_data is then empty, so a cold ledger reads no
-// page of the report's bytes; the reader takes the peak from the row.
+// A GUEST REPORT WHOSE MEMORY PEAK IS KEPT (#1043) IS NOT JOINED AT ALL: has_memory
+// says the small row is there, and has_guest is then 0, so a cold ledger reads no
+// page of the report. Its row is not merely left unselected: data comes before
+// every other column of job_guest_reports but its key, node, times, version,
+// schema and codec, so reading its counts and flags walks the blob's overflow
+// pages. The reader takes the peak from the small row.
 func (q *Queries) ListJobDetailPage(ctx context.Context, arg ListJobDetailPageParams) ([]ListJobDetailPageRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobDetailPage,
 		arg.Since,

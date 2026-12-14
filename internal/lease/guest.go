@@ -107,6 +107,8 @@ func (m *GuestMemory) Validate() error {
 		return errors.New("alloc: a guest memory peak has a negative sample count")
 	case m.PeakTotalBytes == 0 && m.PeakUsedBytes != 0:
 		return errors.New("alloc: a guest memory peak has a used size with no total")
+	case m.PeakTotalBytes > 0 && m.Samples == 0:
+		return errors.New("alloc: a guest memory peak was read from no sample")
 	case m.PeakTotalBytes < 0 || m.PeakUsedBytes < 0 || m.PeakUsedBytes > m.PeakTotalBytes:
 		return errors.New("alloc: a guest memory peak's sizes are not a part of a whole")
 	}
@@ -152,12 +154,31 @@ func (g GuestReport) Validate() error {
 			"dropped %d bytes)", g.Accepted, g.Refused, g.DroppedBytes)
 	}
 	if g.Memory != nil {
-		if err := g.Memory.Validate(); err != nil {
+		if err := g.validateMemory(); err != nil {
 			return err
 		}
 	}
 
 	return g.validateTimes()
+}
+
+// validateMemory refuses a memory peak its own report contradicts, read from what the report says of itself
+// and never from its bytes: a peak with no bytes to be read from, or one kept whole of a report whose node
+// accepted nothing, missed the agent's last batch or restarted, which no reader would judge complete.
+func (g GuestReport) validateMemory() error {
+	if err := g.Memory.Validate(); err != nil {
+		return err
+	}
+
+	switch {
+	case len(g.Data) == 0:
+		return errors.New("alloc: a guest memory peak was read from a report with no bytes")
+	case g.Memory.KeptWhole && (g.Accepted <= 0 || !g.FinalSeen || g.NodeRestarted):
+		return fmt.Errorf("alloc: a guest memory peak says its report was kept whole, and its report says "+
+			"accepted %d, final %t, node restarted %t", g.Accepted, g.FinalSeen, g.NodeRestarted)
+	}
+
+	return nil
 }
 
 // validateTests refuses test results the ledger could not keep faithfully: an

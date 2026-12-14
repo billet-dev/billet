@@ -39,19 +39,28 @@ func keptGuestMemory(t *testing.T, a *Allocator, leaseID string) (GuestMemory, b
 	return m, true
 }
 
+// wholeGuestReport is aGuestReport as a node that kept it whole sends it: its last batch seen and no restart.
+func wholeGuestReport() GuestReport {
+	r := aGuestReport()
+	r.FinalSeen, r.NodeRestarted = true, false
+
+	return r
+}
+
 // A REPORT'S MEMORY PEAK IS KEPT AS ITS NODE SENT IT, ONCE, WITH THE REPORT IT CAME WITH: a retry that
-// carries another does not replace it, and a report sent without one keeps none.
+// carries another does not replace it, a retry carrying one after a report kept without one adds none, and a
+// report sent without one keeps none.
 func TestAGuestReportsMemoryPeakIsKeptAsSentWithItsReport(t *testing.T) {
 	now := time.Now().UTC()
 	a := retentionFleet(t, &now)
 
 	lease := busyLease(t, a)
-	report := aGuestReport()
+	report := wholeGuestReport()
 	report.Memory = &GuestMemory{KeptWhole: true, Samples: 912, PeakUsedBytes: 7 << 30, PeakTotalBytes: 31 << 30}
 	if err := a.RecordGuestReport(t.Context(), lease.ID, lease.Epoch, report); err != nil {
 		t.Fatalf("RecordGuestReport: %v", err)
 	}
-	retry := aGuestReport()
+	retry := wholeGuestReport()
 	retry.Memory = &GuestMemory{Samples: 3, PeakUsedBytes: 1, PeakTotalBytes: 2}
 	if err := a.RecordGuestReport(t.Context(), lease.ID, lease.Epoch, retry); err != nil {
 		t.Fatalf("RecordGuestReport (retry): %v", err)
@@ -66,6 +75,16 @@ func TestAGuestReportsMemoryPeakIsKeptAsSentWithItsReport(t *testing.T) {
 	}
 	if got, ok := keptGuestMemory(t, a, none.ID); ok {
 		t.Errorf("a report sent with no memory peak kept %+v", got)
+	}
+	// THE PEAK GOES ONLY WITH THE REPORT THAT WAS KEPT: a retry's, beside a report kept without one, is not
+	// that report's peak.
+	late := wholeGuestReport()
+	late.Memory = &GuestMemory{KeptWhole: true, Samples: 5, PeakUsedBytes: 1, PeakTotalBytes: 2}
+	if err := a.RecordGuestReport(t.Context(), none.ID, none.Epoch, late); err != nil {
+		t.Fatalf("RecordGuestReport (retry with a peak): %v", err)
+	}
+	if got, ok := keptGuestMemory(t, a, none.ID); ok {
+		t.Errorf("a retry's peak was kept beside the report kept without one: %+v", got)
 	}
 
 	noPeak := busyLease(t, a)
@@ -85,14 +104,29 @@ func TestAGuestMemoryPeakThatIsNotAPartOfAWholeIsRefused(t *testing.T) {
 	a := quarantineFleet(t, &now)
 	lease := busyLease(t, a)
 
-	for name, m := range map[string]GuestMemory{
-		"a negative count":    {Samples: -1},
-		"used past its total": {Samples: 1, PeakUsedBytes: 3, PeakTotalBytes: 2},
-		"used with no total":  {Samples: 1, PeakUsedBytes: 3},
-		"a negative used":     {Samples: 1, PeakUsedBytes: -1, PeakTotalBytes: 2},
-		"a negative total":    {Samples: 1, PeakTotalBytes: -2},
+	for name, c := range map[string]struct {
+		m      GuestMemory
+		adjust func(*GuestReport)
+	}{
+		"a negative count":         {m: GuestMemory{Samples: -1}},
+		"used past its total":      {m: GuestMemory{Samples: 1, PeakUsedBytes: 3, PeakTotalBytes: 2}},
+		"used with no total":       {m: GuestMemory{Samples: 1, PeakUsedBytes: 3}},
+		"a negative used":          {m: GuestMemory{Samples: 1, PeakUsedBytes: -1, PeakTotalBytes: 2}},
+		"a negative total":         {m: GuestMemory{Samples: 1, PeakTotalBytes: -2}},
+		"a peak of no sample":      {m: GuestMemory{PeakUsedBytes: 1, PeakTotalBytes: 2}},
+		"no bytes to read it from": {m: GuestMemory{Samples: 1}, adjust: func(r *GuestReport) { r.Data = nil }},
+		"whole, its last batch missed": {m: GuestMemory{KeptWhole: true, Samples: 1},
+			adjust: func(r *GuestReport) { r.FinalSeen = false }},
+		"whole, its node restarted": {m: GuestMemory{KeptWhole: true, Samples: 1},
+			adjust: func(r *GuestReport) { r.NodeRestarted = true }},
+		"whole, nothing accepted": {m: GuestMemory{KeptWhole: true, Samples: 1},
+			adjust: func(r *GuestReport) { r.Accepted = 0 }},
 	} {
-		report := aGuestReport()
+		report := wholeGuestReport()
+		if c.adjust != nil {
+			c.adjust(&report)
+		}
+		m := c.m
 		report.Memory = &m
 		if err := a.RecordGuestReport(t.Context(), lease.ID, lease.Epoch, report); err == nil ||
 			!strings.Contains(err.Error(), "guest memory peak") {
@@ -101,6 +135,13 @@ func TestAGuestMemoryPeakThatIsNotAPartOfAWholeIsRefused(t *testing.T) {
 	}
 	if _, err := a.LeaseGuestReport(t.Context(), lease.ID); !errors.Is(err, ErrLeaseNotFound) {
 		t.Errorf("a refused report was kept: %v", err)
+	}
+
+	// The control: the same report, whole, is kept.
+	report := wholeGuestReport()
+	report.Memory = &GuestMemory{KeptWhole: true, Samples: 1, PeakUsedBytes: 1, PeakTotalBytes: 2}
+	if err := a.RecordGuestReport(t.Context(), lease.ID, lease.Epoch, report); err != nil {
+		t.Errorf("a whole report with its peak was refused: %v", err)
 	}
 }
 
@@ -196,12 +237,36 @@ func TestGuestReportsWithoutMemoryPageInLeaseOrder(t *testing.T) {
 	}
 }
 
+// A REPORT WHOSE BYTES ARE NOT BASE64 IS READ AS NO BYTES, never a page refused: refusing it would stop every
+// backfill at the same row, its neighbours with it.
+func TestAReportThatIsNotBase64IsReadAsNoBytes(t *testing.T) {
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	writeDetailRows(t, a, []detailRow{
+		{lease: leaseNamed(1), started: base, guest: true},
+		{lease: leaseNamed(2), started: base, guest: true, notBase64Guest: true},
+		{lease: leaseNamed(3), started: base, guest: true},
+	})
+
+	page, err := a.GuestReportsWithoutMemory(t.Context(), "", 10)
+	if err != nil || len(page) != 3 {
+		t.Fatalf("GuestReportsWithoutMemory = %d rows, %v; want all three", len(page), err)
+	}
+	for _, p := range page {
+		bad := p.LeaseID == leaseNamed(2)
+		if bad != (p.Data == nil) {
+			t.Errorf("lease %s read %q", p.LeaseID, p.Data)
+		}
+	}
+}
+
 // THE DETAIL PAGE READS A KEPT PEAK IN PLACE OF ITS REPORT, and the report where none is kept.
 func TestTheDetailPageReadsAKeptPeakAndNotItsReport(t *testing.T) {
 	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
 	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	writeDetailRows(t, a, []detailRow{
-		{lease: leaseNamed(1), started: base, guest: true},
+		// NOT BASE64, so a page that read this report's row at all would fail on it.
+		{lease: leaseNamed(1), started: base, guest: true, notBase64Guest: true},
 		{lease: leaseNamed(2), started: base.Add(time.Minute), guest: true},
 		{lease: leaseNamed(3), started: base.Add(2 * time.Minute), guest: true},
 	})
