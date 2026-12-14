@@ -88,8 +88,8 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 		}
 	})
 
-	// ROUTED BY MAIN: billet's rules proved, the mark written, and the guest's own rules narrowed, and
-	// marking, at the sweep that follows.
+	// ROUTED BY MAIN: billet's rules for the workspace range proved, and the guest's own rules narrowed at
+	// the sweep that follows.
 	n.p.cfg.WorkspaceRouting = config.WorkspaceRoutingMain
 	if err := n.p.ensureHostRules(t.Context()); err != nil {
 		t.Fatalf("route guests by main: %v", err)
@@ -109,23 +109,23 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 	resolve()
 	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main to an address its list admits")
 
-	// THE GUEST'S OWN CHAIN MARKS IT, the host's mark chain flushed: its way by main needs nothing of the
-	// host's table.
-	sh(t, "nft", "flush", "chain", "inet", "billet_workspace", "prerouting")
-	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main with the host's mark chain flushed")
+	// THE KERNEL'S RULES ROUTE IT BY ITS SOURCE, the host's workspace table flushed: its way by main needs
+	// nothing of nftables.
+	sh(t, "nft", "flush", "table", "inet", "billet_workspace")
+	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main with the host's workspace table flushed")
 
 	if err := n.p.ensureHostRules(t.Context()); err != nil {
-		t.Fatalf("put the host's mark chain back: %v", err)
+		t.Fatalf("put the host's workspace table back: %v", err)
 	}
 
-	// BILLET'S RULES TAKEN AWAY BY HAND: the mark still on, so the VPN's rule would take the packet, and
-	// the host's rules drop it at the tunnel.
+	// BILLET'S RULES TAKEN AWAY BY HAND: the guest's own chain still narrowed, so the VPN's rule would take
+	// its packet, and the host's rules drop it at the tunnel.
 	tunnel := func() int64 {
 		return hostCounterOf(t, "forward", func(expr string) bool { return strings.Contains(expr, "oiftype") })
 	}
 
 	before := tunnel()
-	lookup, unreachable := workspacenet.RouteLookupArgs(), workspacenet.RouteUnreachableArgs()
+	lookup, unreachable := workspacenet.RouteLookupArgs(n.p.pool), workspacenet.RouteUnreachableArgs(n.p.pool)
 
 	for _, args := range [][]string{lookup, unreachable} {
 		sh(t, append([]string{"ip", "rule", "del"}, args...)...)

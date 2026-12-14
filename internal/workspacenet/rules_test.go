@@ -709,14 +709,14 @@ func TestTheHostRulesRefuseTheHostsNetworks(t *testing.T) {
 	}
 }
 
-// A GUEST ROUTED BY MAIN IS MARKED, ONLY WHERE NOTHING ELSE MARKED IT, AND LEAVES BY NOTHING BUT AN
-// ETHERNET DEVICE (#2088); A HOST'S ROUTING DECLARES THE MARK'S CHAIN EMPTY, so turning main off
-// flushes what it held, and a listing still holding its rules is not the host's routing in force.
-func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
+// A GUEST ROUTED BY MAIN LEAVES BY NOTHING BUT AN ETHERNET DEVICE (#2088): the refusal of a tunnel is
+// written ahead of every other forward rule while asked for, and not at all otherwise, so a listing still
+// holding it is not the host's own routing in force.
+func TestTheRefusalOfATunnelIsWrittenOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
 
 	r := testHostRules(netip.MustParsePrefix("10.77.0.0/18"))
-	r.RouteMain = true
+	r.Tunnels = true
 
 	s, err := HostScript(r)
 	if err != nil {
@@ -726,14 +726,8 @@ func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
 	at := -1
 
 	for _, want := range []string{
-		"add chain inet billet_workspace prerouting { type filter hook prerouting priority mangle; policy accept; }",
-		"flush chain inet billet_workspace prerouting",
-		`prerouting iifname "bw-*" meta mark 0 meta mark set 0xb1e90000`,
-		`prerouting iifname "bw-*" meta mark 0xb1e90000 ct mark 0 ct mark set 0xb1e90000`,
-		`prerouting ct mark 0xb1e90000 meta mark 0 meta mark set 0xb1e90000`,
 		"flush chain inet billet_workspace forward",
-		`forward iifname "bw-*" meta mark != { 0xb1e90000, 0xb1e80000 } counter drop`,
-		`forward iifname "bw-*" meta mark != 0xb1e80000 meta oiftype != ether counter drop`,
+		`forward iifname "bw-*" meta oiftype != ether counter drop`,
 		`forward iifname "bw-*" oifname "bw-*" counter drop`,
 	} {
 		i := strings.Index(s, want)
@@ -744,85 +738,47 @@ func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
 		at = i
 	}
 
-	if got := ScriptRules(s)["inet billet_workspace prerouting"]; got != MarkRules {
-		t.Errorf("the mark chain holds %d rules, MarkRules says %d", got, MarkRules)
-	}
-
-	r.RouteMain = false
+	r.Tunnels = false
 
 	host, err := HostScript(r)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(host, "flush chain inet billet_workspace prerouting") {
-		t.Errorf("the host's routing does not declare the mark's chain, so main's rules would outlive it:\n%s", host)
+	if strings.Contains(host, "oiftype") || strings.Contains(host, "prerouting") {
+		t.Errorf("the host's own routing writes more than it did:\n%s", host)
 	}
 
-	for _, gone := range []string{"0xb1e90000", "oiftype"} {
-		if strings.Contains(host, gone) {
-			t.Errorf("the host's routing still writes %q:\n%s", gone, host)
+	// WHAT MAIN WROTE, LISTED, IS NOT THE HOST'S ROUTING IN FORCE, and is said to be the forward chain.
+	listed := ScriptRules(s)
+
+	for line := range strings.SplitSeq(s, "\n") {
+		if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "add" && fields[1] == "chain" {
+			listed[strings.Join(fields[2:5], " ")] += 0
 		}
 	}
 
-	// THE HOST'S OWN, AS nft LISTS THEM: every chain it declares named, the mark's with no rule.
-	listing := func(script string) RuleCounts {
-		listed := ScriptRules(script)
-
-		for line := range strings.SplitSeq(script, "\n") {
-			if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "add" && fields[1] == "chain" {
-				listed[strings.Join(fields[2:5], " ")] += 0
-			}
-		}
-
-		return listed
-	}
-
-	listed := listing(host)
-	if err := listed.Holds(host); err != nil {
-		t.Errorf("the host's own rules do not hold it: %v", err)
-	}
-
-	// WHAT MAIN LEFT IN THE MARK'S CHAIN, every other chain as the host's routing writes it, is not the
-	// host's routing in force, and is said to be the mark's chain.
-	listed["inet billet_workspace prerouting"] = 2
-	if err := listed.Holds(host); err == nil || !strings.Contains(err.Error(), "prerouting") {
-		t.Errorf("main's marks left in force hold the host's routing: %v", err)
-	}
-
-	// THE REFUSAL OF A TUNNEL ALONE, while a guest's own chain may still be narrowed: no mark.
-	r.Tunnels = true
-
-	tunnels, err := HostScript(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !strings.Contains(tunnels, `forward iifname "bw-*" meta mark != 0xb1e80000 meta oiftype != ether counter drop`) ||
-		strings.Contains(tunnels, "0xb1e90000") {
-		t.Errorf("the refusal of a tunnel alone is not that alone:\n%s", tunnels)
+	if err := listed.Holds(host); err == nil || !strings.Contains(err.Error(), "forward") {
+		t.Errorf("main's rules, listed, hold the host's routing: %v", err)
 	}
 }
 
-// THE ROUTE MARK IS ALL BILLET'S RULES MATCH (#2088): not the storage mark, whose storage network the
-// host's own policy reaches, nor any DNS mark (0xb1e70000-0xb1e7ffff), every one matched exactly elsewhere.
-// testStorageMark is the egress package's StorageMark and 0xb1e7 its markBase, which this package cannot
-// import. And the two rules are consecutive and ahead of a VPN's, so no rule between them takes a marked
-// packet main could not route before it is refused.
-func TestTheRouteRulesMatchTheRouteMarkAlone(t *testing.T) {
+// BILLET'S TWO RULES ROUTE THE WORKSPACE RANGE ITSELF BY MAIN OR NOWHERE (#2088), as ip is asked them:
+// from the range, masked, each tagged billet's, consecutive and ahead of a VPN's, so no rule between them
+// takes a packet main could not route before it is refused.
+func TestTheRouteRulesRouteTheWorkspaceRange(t *testing.T) {
 	t.Parallel()
 
-	matches := func(mark uint32) bool { return mark&RouteRuleMask == RouteRuleMark }
+	pool := netip.MustParsePrefix("10.231.0.0/18")
 
-	if !matches(RouteMark) || matches(testStorageMark) || matches(0) {
-		t.Errorf("the rules (%#x/%#x) match other than the route mark %#x alone", RouteRuleMark, RouteRuleMask,
-			RouteMark)
+	if got, want := RouteLookupArgs(pool), []string{"priority", "98", "from", "10.231.0.0/18", "lookup", "main",
+		"protocol", "177"}; !slices.Equal(got, want) {
+		t.Errorf("the lookup is asked as %q, want %q", got, want)
 	}
 
-	for _, dns := range []uint32{0xb1e70000, 0xb1e70001, 0xb1e7ffff} {
-		if matches(dns) {
-			t.Errorf("the rules match the DNS mark %#x", dns)
-		}
+	if got, want := RouteUnreachableArgs(netip.MustParsePrefix("10.231.7.9/18")), []string{"priority", "99",
+		"from", "10.231.0.0/18", "unreachable", "protocol", "177"}; !slices.Equal(got, want) {
+		t.Errorf("the unreachable rule is asked as %q, want %q", got, want)
 	}
 
 	if RoutePref <= 0 || UnreachablePref != RoutePref+1 || UnreachablePref >= 32765 {

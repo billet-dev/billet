@@ -6,68 +6,66 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
-	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // THE CHECK SAYS HOW A NAMESPACED GUEST LEAVES THIS HOST (#2088), AND FAILS A ROUTING BY MAIN THE NODE
 // WOULD NOT CARRY OUT OR THAT WOULD LEAVE ITS GUESTS NO WAY OUT: another rule deciding first, rules that
-// cannot be read, no default in main, a default by a tunnel the host's rules refuse, or a strict reverse
-// path blind to the mark on main's way out. Billet's rules or the host's mark not yet in place are the
-// node's to put there, said and never fatal; and billet's rules left under a host's routing are said.
+// cannot be read, a storage network the host reaches by another table, no default in main, or a default by
+// a tunnel the host's rules refuse. Billet's rules not yet there, or for another range than this node's,
+// are the node's to put in place, said and never fatal; and billet's rules left under a host's routing are
+// said.
 func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 	t.Parallel()
 
-	proved := egress.RouteRules{Main: true, Unreachable: true}
+	pool := netip.MustParsePrefix("10.231.0.0/18")
+	proved := egress.RouteRules{Main: true, Unreachable: true, Source: pool}
+	elsewhere := egress.RouteRules{Main: true, Unreachable: true, Source: netip.MustParsePrefix("10.240.0.0/18")}
 	uplink := egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true}
+	storage := netip.MustParseAddr("192.168.1.0")
 	unread := errors.New("netlink is busy")
-	loose := map[string]int{"rp_filter": 2}
-	strict := map[string]int{"rp_filter": 1}
-	strictMarked := map[string]int{"rp_filter": 1, "src_valid_mark": 1}
 
 	for name, c := range map[string]struct {
-		routing   string
-		rules     egress.RouteRules
-		rulesErr  error
-		exit      egress.MainExit
-		exitErr   error
-		sysctl    map[string]int // the uplink's; all's are 0
-		sysctlErr error
-		marking   int
-		markErr   error
-		wantErr   string
-		wantLine  string
+		routing    string
+		rules      egress.RouteRules
+		rulesErr   error
+		exit       egress.MainExit
+		exitErr    error
+		storage    map[netip.Addr]string
+		storageErr error
+		wantErr    string
+		wantLine   string
 	}{
-		"main, in place and marking": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose, marking: workspacenet.MarkRules,
-			wantLine: "mark guests by them",
+		"main, in place": {
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
+			storage: map[netip.Addr]string{storage: "main"}, wantLine: "route 10.231.0.0/18 by main",
 		},
-		"main, in place, not yet marking": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose,
-			wantLine: "mark no guest by them yet",
+		"main, storage in local": {
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
+			storage: map[netip.Addr]string{storage: "local"}, wantLine: "route 10.231.0.0/18 by main",
 		},
-		"main, in place, the marking unread": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose, markErr: unread,
-			wantLine: "could not be read",
-		},
-		"main, in place, the mark chain partial": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose, marking: 1,
-			wantLine: "cannot be told",
-		},
-		"main, not yet in place": {
-			routing: config.WorkspaceRoutingMain, exit: uplink, sysctl: loose, wantLine: "once the node puts",
+		"main, not yet in place": {routing: config.WorkspaceRoutingMain, exit: uplink, wantLine: "once the node puts"},
+		"main, rules for another range": {
+			routing: config.WorkspaceRoutingMain, rules: elsewhere, exit: uplink, wantLine: "once the node puts",
 		},
 		"main, another rule first": {
 			routing: config.WorkspaceRoutingMain, rules: egress.RouteRules{Blocked: "a policy rule at priority 50 decides before billet's"},
-			exit: uplink, sysctl: loose, wantErr: "priority 50",
+			exit: uplink, wantErr: "priority 50",
 		},
-		"main, rules unread": {
-			routing: config.WorkspaceRoutingMain, rulesErr: unread, exit: uplink, sysctl: loose, wantErr: "netlink is busy",
+		"main, rules unread": {routing: config.WorkspaceRoutingMain, rulesErr: unread, exit: uplink, wantErr: "netlink is busy"},
+		"main, storage by another table": {
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink,
+			storage: map[netip.Addr]string{storage: "52"}, wantErr: "by table 52",
+		},
+		"main, storage unread": {
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, storageErr: unread,
+			wantErr: "storage network could not be read",
 		},
 		"main, no default": {routing: config.WorkspaceRoutingMain, rules: proved, wantErr: "no default route"},
 		"main, by a tunnel": {
@@ -75,19 +73,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 			wantErr: "leaves by wg0",
 		},
 		"main, its exit unread": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exitErr: unread, wantErr: "could not be read",
-		},
-		"main, a strict reverse path": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: strict, marking: workspacenet.MarkRules,
-			wantErr: "src_valid_mark=1",
-		},
-		"main, a strict reverse path that takes the mark": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: strictMarked, marking: workspacenet.MarkRules,
-			wantLine: "mark guests by them",
-		},
-		"main, the reverse path unread": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctlErr: unread, marking: workspacenet.MarkRules,
-			wantErr: "reverse-path filter could not be read",
+			routing: config.WorkspaceRoutingMain, rules: proved, exitErr: unread, wantErr: "leaves this host could not be read",
 		},
 		"host, billet's rules left":       {rules: proved, exitErr: unread, wantLine: "still here"},
 		"host, billet's lookup left":      {rules: egress.RouteRules{Main: true}, wantLine: "still here"},
@@ -101,25 +87,12 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 
 			env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
 
-			err := judgeWorkspaceRouting(env, c.routing, routingReads{
-				rules: func() (egress.RouteRules, error) { return c.rules, c.rulesErr },
-				exit:  func() (egress.MainExit, error) { return c.exit, c.exitErr },
-				sysctl: func(device, name string) (int, error) {
-					if c.sysctlErr != nil {
-						return 0, c.sysctlErr
-					}
-
-					if device == "all" {
-						return 0, nil
-					}
-
-					if device != "eno2np1" {
-						t.Errorf("the check read %s of %q, which is not main's way out", name, device)
-					}
-
-					return c.sysctl[name], nil
-				},
-				marking: func() (int, error) { return c.marking, c.markErr },
+			err := judgeWorkspaceRouting(env, config.FirecrackerConfig{
+				WorkspaceRouting: c.routing, WorkspaceNetwork: pool.String(),
+			}, routingReads{
+				rules:   func() (egress.RouteRules, error) { return c.rules, c.rulesErr },
+				exit:    func() (egress.MainExit, error) { return c.exit, c.exitErr },
+				storage: func() (map[netip.Addr]string, error) { return c.storage, c.storageErr },
 			})
 
 			if c.wantErr == "" && err != nil {

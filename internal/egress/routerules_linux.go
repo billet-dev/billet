@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"syscall"
 
 	"github.com/billet-dev/billet/internal/workspacenet"
@@ -91,6 +92,7 @@ const (
 
 	fibRulePermanent = 0x1
 
+	fraSrc               = 2
 	fraPriority          = 6
 	fraFwmark            = 10
 	fraSuppressIfgroup   = 13
@@ -110,9 +112,11 @@ const (
 type policyRule struct {
 	pref, table uint32
 	action      uint8
-	mark, mask  uint32
 	hasMark     bool
-	plain       bool
+	// plain says it selects nothing but, perhaps, a source (src).
+	plain bool
+	// src is the source it selects, invalid for none.
+	src netip.Prefix
 	// protocol is who added it (FRA_PROTOCOL), which is how billet's are told from another manager's.
 	protocol uint8
 }
@@ -136,7 +140,7 @@ func readRule(data []byte) (policyRule, error) {
 		return policyRule{}, fmt.Errorf("egress: read a policy rule's attributes: %w", err)
 	}
 
-	r := policyRule{table: uint32(table), action: action, plain: dstLen == 0 && srcLen == 0 && tos == 0}
+	r := policyRule{table: uint32(table), action: action, plain: dstLen == 0 && tos == 0}
 
 	// THE KERNEL'S OWN RULES ARE PERMANENT, and that says nothing of what they match; any other flag
 	// (an inversion, an interface not there) is a rule this does not take for a plain one.
@@ -161,10 +165,15 @@ func readRule(data []byte) (policyRule, error) {
 			r.pref = v
 		case fraTable:
 			r.table = v
-		case fraFwmark:
-			r.mark, r.hasMark = v, true
-		case fraFwmask:
-			r.mask, r.hasMark = v, true
+		case fraFwmark, fraFwmask:
+			r.hasMark = true
+		case fraSrc:
+			addr, ok := netip.AddrFromSlice(a.value)
+			if !ok || !addr.Is4() || srcLen > 32 {
+				return policyRule{}, errors.New("egress: a policy rule's source is not an IPv4 network")
+			}
+
+			r.src = netip.PrefixFrom(addr, int(srcLen))
 		case fraSuppressPrefixlen, fraSuppressIfgroup:
 			if v != noSuppress {
 				r.plain = false
@@ -181,6 +190,11 @@ func readRule(data []byte) (policyRule, error) {
 			// matches, so it is not a rule this takes for one of its own, nor the local table's.
 			r.plain = false
 		}
+	}
+
+	// A SOURCE LENGTH WITH NO SOURCE, or a source with none, is no rule this reads.
+	if (srcLen > 0) != r.src.IsValid() {
+		return policyRule{}, errors.New("egress: a policy rule's source does not read")
 	}
 
 	return r, nil
@@ -207,19 +221,21 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 			return RouteRules{}, err
 		}
 
-		ours := r.plain && r.hasMark && r.mark == workspacenet.RouteRuleMark && r.mask == workspacenet.RouteRuleMask &&
-			r.protocol == workspacenet.RouteProtocol
+		// BILLET'S: a source and nothing else, its own protocol, and the same source as the other's.
+		ours := r.plain && !r.hasMark && r.src.IsValid() && r.src == r.src.Masked() &&
+			r.protocol == workspacenet.RouteProtocol && (!out.Source.IsValid() || out.Source == r.src)
 
 		switch {
 		case r.pref < workspacenet.RoutePref:
 			// ONLY THE KERNEL'S LOOKUP OF THE LOCAL TABLE comes first: anything else ahead decides a
 			// guest's packet before billet's rules do.
-			if r.pref != 0 || !r.plain || r.hasMark || r.action != frActToTbl || r.table != rtTableLocal {
+			if r.pref != 0 || !r.plain || r.src.IsValid() || r.hasMark || r.action != frActToTbl ||
+				r.table != rtTableLocal {
 				block("a policy rule at priority %d decides before billet's", r.pref)
 			}
 		case r.pref == workspacenet.RoutePref:
 			if ours && r.action == frActToTbl && r.table == rtTableMain && !out.Main {
-				out.Main = true
+				out.Main, out.Source = true, r.src
 
 				continue
 			}
@@ -229,7 +245,7 @@ func judgeRules(msgs []nlMessage) (RouteRules, error) {
 			block("another policy rule holds priority %d", r.pref)
 		case r.pref == workspacenet.UnreachablePref:
 			if ours && r.action == frActUnreachable && !out.Unreachable {
-				out.Unreachable = true
+				out.Unreachable, out.Source = true, r.src
 
 				continue
 			}

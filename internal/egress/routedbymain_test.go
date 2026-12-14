@@ -15,9 +15,6 @@ var (
 	vpnRouted = netip.MustParsePrefix("172.66.3.170/32")
 )
 
-// routeMarkRule is the rule a guest's own chain marks what it admits by, while narrowed.
-const routeMarkRule = "meta mark set 0xb1e90000\n"
-
 // vpnHost is a prepared host whose routes are mainLAN in main and vpnRouted in another table, and
 // whose policy rules read as rules says.
 func vpnHost(t *testing.T, f *fakeNft, rules func() (RouteRules, error)) *Host {
@@ -33,7 +30,9 @@ func vpnHost(t *testing.T, f *fakeNft, rules func() (RouteRules, error)) *Host {
 }
 
 // provedRules are billet's two rules, nothing ahead of them.
-func provedRules() (RouteRules, error) { return RouteRules{Main: true, Unreachable: true}, nil }
+func provedRules() (RouteRules, error) {
+	return RouteRules{Main: true, Unreachable: true, Source: netip.MustParsePrefix("127.0.0.0/8")}, nil
+}
 
 // lastScriptWith is the last script f ran holding needle.
 func lastScriptWith(t *testing.T, f *fakeNft, needle string) string {
@@ -65,8 +64,16 @@ func TestARoutedGuestIsRefusedOnlyWhatMainReachesWhileBothHalvesHold(t *testing.
 		rules        func() (RouteRules, error)
 		mainErr      error
 		refused      bool
+		// hostNarrowed says OnLink, the host's own refusal, is main's alone though this guest's is not.
+		hostNarrowed bool
 	}{
-		"both halves":               {routedByMain: true, rules: provedRules},
+		"both halves": {routedByMain: true, rules: provedRules, hostNarrowed: true},
+		"rules routing another range": {
+			routedByMain: true, refused: true, hostNarrowed: true,
+			rules: func() (RouteRules, error) {
+				return RouteRules{Main: true, Unreachable: true, Source: netip.MustParsePrefix("10.231.0.0/18")}, nil
+			},
+		},
 		"the provider's word alone": {routedByMain: true, rules: func() (RouteRules, error) { return RouteRules{Main: true}, nil }, refused: true},
 		"rules with another ahead": {
 			routedByMain: true, refused: true,
@@ -103,17 +110,13 @@ func TestARoutedGuestIsRefusedOnlyWhatMainReachesWhileBothHalvesHold(t *testing.
 				t.Errorf("a workspace's rules refuse the VPN's network: %v, want %v", got, c.refused)
 			}
 
-			if got := strings.Contains(script, routeMarkRule); got == c.refused {
-				t.Errorf("a workspace's rules mark what they admit: %v, want %v", got, !c.refused)
-			}
-
 			onLink, err := h.OnLink()
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			if got := slices.Contains(onLink, vpnRouted); got != c.refused {
-				t.Errorf("OnLink holds the VPN's network: %v, want %v", got, c.refused)
+			if got := slices.Contains(onLink, vpnRouted); got == c.hostNarrowed {
+				t.Errorf("OnLink holds the VPN's network: %v, want %v", got, !c.hostNarrowed)
 			}
 
 			if got := h.AnyRoutedByMain(); got == c.refused {
@@ -136,8 +139,7 @@ func TestARoutedGuestIsRefusedOnlyWhatMainReachesWhileBothHalvesHold(t *testing.
 		t.Fatal(err)
 	}
 
-	if script := scriptWith(t, f, "goto deny_"+guestKey); !strings.Contains(script, vpnRouted.String()) ||
-		strings.Contains(script, routeMarkRule) {
+	if script := scriptWith(t, f, "goto deny_"+guestKey); !strings.Contains(script, vpnRouted.String()) {
 		t.Errorf("a refusing bridge guest is routed by main:\n%s", script)
 	}
 
@@ -228,10 +230,6 @@ func TestASweepCarriesARunningGuestBetweenTheRoutings(t *testing.T) {
 		script := lastScriptWith(t, f, "goto deny_"+guestKey)
 		if got := strings.Contains(script, vpnRouted.String()); got == routed {
 			t.Errorf("sweep %d, routed by main %v: the guest's rules refuse the VPN: %v\n%s", i, routed, got, script)
-		}
-
-		if got := strings.Contains(script, routeMarkRule); got != routed {
-			t.Errorf("sweep %d, routed by main %v: the guest's rules mark: %v", i, routed, got)
 		}
 
 		if got := h.AnyRoutedByMain(); got != routed {

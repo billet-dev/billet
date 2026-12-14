@@ -502,11 +502,14 @@ func InterfaceAddress(iface string) (netip.Prefix, error) {
 // hostNets is what a guest's rules are made from of the host itself: its addresses, each with
 // its network, the networks its routes reach directly, and its own public addresses as its
 // probe answered them (#1437), each a /32; and, for a guest routed by main (#2088), the networks
-// the main and local tables alone reach, which byMain says are all it reaches.
+// the main and local tables alone reach, which byMain says are all a guest in source's range reaches.
+// routesErr is the every-table read's failure, which stops only a guest that needs it.
 type hostNets struct {
 	addrs, routes, own []netip.Prefix
+	routesErr          error
 	mainRoutes         []netip.Prefix
 	byMain             bool
+	source             netip.Prefix
 }
 
 // onLink is every network the host is on, its interfaces' and its routes' with no gateway, and
@@ -520,15 +523,9 @@ func (n hostNets) onLink() []netip.Prefix {
 	return slices.Concat(out, n.routes, n.own)
 }
 
-// onLinkOf is onLink for a guest of kind: a routed guest's, while it is routed by main, reaches
-// only what the main and local tables do, so another table's networks (a VPN's, routing the host's
-// own traffic by a policy of its own) are none of its host's to refuse it, nor to keep out of its
-// public ranges (#2088).
-func (n hostNets) onLinkOf(kind Kind) []netip.Prefix {
-	if kind != Routed || !n.byMain {
-		return n.onLink()
-	}
-
+// onMain is the networks the main and local tables reach, the host's addresses' and its own among them:
+// all a guest routed by main reaches of the host (#2088).
+func (n hostNets) onMain() []netip.Prefix {
 	out := make([]netip.Prefix, 0, len(n.addrs)+len(n.mainRoutes)+len(n.own))
 	for _, p := range n.addrs {
 		out = append(out, p.Masked())
@@ -537,8 +534,32 @@ func (n hostNets) onLinkOf(kind Kind) []netip.Prefix {
 	return slices.Concat(out, n.mainRoutes, n.own)
 }
 
+// byMainFor says whether a guest of kind whose veth holds gateway is routed by main: a routed guest in
+// the range billet's policy rules route by main, while they are proved (#2088).
+func (n hostNets) byMainFor(kind Kind, gateway netip.Addr) bool {
+	return kind == Routed && n.byMain && n.source.Contains(gateway)
+}
+
+// onLinkFor is what a guest of kind whose veth holds gateway is refused of the host's networks: main's
+// and local's alone while it is routed by main, since another table's networks (a VPN's, routing the
+// host's own traffic by a policy of its own) are none of what it reaches; every table's otherwise, or
+// could-not-tell where those could not be read.
+func (n hostNets) onLinkFor(kind Kind, gateway netip.Addr) ([]netip.Prefix, error) {
+	if n.byMainFor(kind, gateway) {
+		return n.onMain(), nil
+	}
+
+	if n.routesErr != nil {
+		return nil, n.routesErr
+	}
+
+	return n.onLink(), nil
+}
+
 // networks reads the host's addresses and the networks its routes reach directly; either that
-// cannot be read is could-not-tell, never a host on no network.
+// cannot be read is could-not-tell, never a host on no network, BUT WHILE GUESTS ARE ROUTED BY MAIN an
+// every-table read that fails is kept for the guests that need it (routesErr), never stopping those that
+// reach main's alone.
 func (h *Host) networks() (hostNets, error) {
 	addrs, err := h.locals()
 	if err != nil {
@@ -546,39 +567,46 @@ func (h *Host) networks() (hostNets, error) {
 	}
 
 	routes, err := h.routes()
+	n := h.nets(addrs, routes)
+
 	if err != nil {
-		return hostNets{}, fmt.Errorf("egress: read the networks this host reaches directly: %w", err)
+		err = fmt.Errorf("egress: read the networks this host reaches directly: %w", err)
+		if !n.byMain {
+			return hostNets{}, err
+		}
+
+		n.routes, n.routesErr = nil, err
 	}
 
-	return h.nets(addrs, routes), nil
+	return n, nil
 }
 
-// nets is what a guest's rules are made from of addrs and routes as read: a routed guest's by main
-// only while the provider says its rules mark it and this host's policy rules, and main's own routes,
-// read now; anything of that which cannot be read leaves it refused every table's networks.
+// nets is what a guest's rules are made from of addrs and routes as read: routed guests' by main only
+// while the provider says it routes them so and this host's policy rules, and main's own routes, read
+// now as billet's; anything of that which cannot be read leaves every guest refused every table's
+// networks.
 func (h *Host) nets(addrs, routes []netip.Prefix) hostNets {
 	n := hostNets{addrs: addrs, routes: routes, own: h.own.prefixes()}
 
-	if h.routedByMain.Load() && h.mainRuled() {
-		if main, err := h.mainRoutes(); err == nil {
-			n.mainRoutes, n.byMain = main, true
-		}
+	if !h.routedByMain.Load() {
+		return n
+	}
+
+	r, err := h.rules()
+	if err != nil || !r.Proved() || !r.Source.IsValid() {
+		return n
+	}
+
+	if main, err := h.mainRoutes(); err == nil {
+		n.mainRoutes, n.byMain, n.source = main, true, r.Source
 	}
 
 	return n
 }
 
-// mainRuled says whether this host's policy rules, read now, route a marked guest by main or nowhere.
-// One that cannot be read is no.
-func (h *Host) mainRuled() bool {
-	r, err := h.rules()
-
-	return err == nil && r.Proved()
-}
-
-// SetRoutedByMain is the provider's word that the host's rules around its namespaced guests mark
-// them to be routed by main (#2088), written and proved in force, or that they are not, or not known
-// to be. A guest's rules written meanwhile follow it at the next sweep.
+// SetRoutedByMain is the provider's word that it routes its namespaced guests by main (#2088), billet's
+// policy rules proved, or that it does not: a guest's own rules are narrowed only while it does and the
+// rules still read as billet's, and are every table's again at the next sweep once it does not.
 func (h *Host) SetRoutedByMain(on bool) { h.routedByMain.Store(on) }
 
 // RouteRules reads this host's policy rules for a guest's route by main (#2088).
@@ -610,28 +638,29 @@ func (h *Host) OnLink() ([]netip.Prefix, error) {
 		return nil, err
 	}
 
-	return local.onLinkOf(Routed), nil
+	if local.byMain {
+		return local.onMain(), nil
+	}
+
+	return local.onLink(), nil
 }
 
 // OnLinkByMain is OnLink as a guest routed by main reaches it, whatever the provider last said: for
-// the provider's own write of the host's rules, which marks guests in the same transaction, once it
-// has proved this host's policy rules (#2088).
+// the provider's own write of the host's rules once it has proved billet's policy rules (#2088). MAIN'S
+// AND LOCAL'S ALONE: another table's routes, a nexthop object in a VPN's among them, are none of what a
+// guest routed by main reaches, so one that cannot be read stops nothing here.
 func (h *Host) OnLinkByMain() ([]netip.Prefix, error) {
 	addrs, err := h.locals()
 	if err != nil {
 		return nil, err
 	}
 
-	// MAIN'S AND LOCAL'S ALONE: another table's routes, a nexthop object in a VPN's among them, are none
-	// of what a guest routed by main reaches, so one that cannot be read stops nothing here.
 	main, err := h.mainRoutes()
 	if err != nil {
 		return nil, fmt.Errorf("egress: read the networks this host's main table reaches directly: %w", err)
 	}
 
-	local := hostNets{addrs: addrs, own: h.own.prefixes(), mainRoutes: main, byMain: true}
-
-	return local.onLinkOf(Routed), nil
+	return hostNets{addrs: addrs, own: h.own.prefixes(), mainRoutes: main}.onMain(), nil
 }
 
 // Prepare proves this host can enforce a policy, and finds what earlier processes
@@ -1532,6 +1561,7 @@ func (h *Host) verify(ctx context.Context) {
 	addrs, addrsErr := h.locals()
 	routes, routesErr := h.routes()
 	local := h.nets(addrs, routes)
+	local.routesErr = routesErr
 
 	if err := errors.Join(addrsErr, routesErr); err != nil {
 		h.log.Warn("could not read this host's networks, so whether a workspace's refusal still covers them is "+
@@ -1543,7 +1573,7 @@ func (h *Host) verify(ctx context.Context) {
 		// ONLY A REFUSED GUEST NEEDS THE ROUTES, a listed workspace or a refusing bridge guest (#1454):
 		// an open routed guest's rules (a browser session an older node started) are its DNS alone.
 		netsErr := addrsErr
-		if a.refusing() && netsErr == nil {
+		if a.refusing() && netsErr == nil && !local.byMainFor(a.Kind, a.gateway.Addr()) {
 			netsErr = routesErr
 		}
 
@@ -1616,11 +1646,10 @@ func (h *Host) verify(ctx context.Context) {
 		case held.enforcement(judged()) == proofUnknown:
 			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
 			h.unproved(ctx, a, err)
-		case (a.refusing() || a.Kind == Routed) && a.binding(local).derived() != a.applied:
+		case a.refusing() && a.binding(local).derived() != a.applied:
 			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED since a workspace's rules were written,
 			// those rules proved in force as written, or nft could not say they were: written again, so
 			// a network it joined or an address it learned is refused, and never inside a public range.
-			// AND A ROUTED GUEST'S ROUTING BY MAIN (#2088), open ones' among them, whose rules mark it.
 			h.rewrite(ctx, a, local)
 		case a.storageOff:
 			h.reopenStorage(ctx, a, local)
@@ -1734,20 +1763,27 @@ func (a *attached) binding(local hostNets) binding {
 		local: local.addrs, public: a.policy.IsPublic(), tcpOnly: a.policy.IsHosts(),
 	}
 
-	if a.refusing() {
-		b.refuse, b.err = workspacenet.RefusedRanges(local.onLinkOf(a.Kind), a.policy.Deny())
-		if b.err == nil && len(b.refuse) == 0 {
-			b.err = errors.New("egress: a workspace's refusal came to nothing")
+	if a.refusing() || b.public {
+		onLink, err := local.onLinkFor(a.Kind, a.gateway.Addr())
+
+		switch {
+		case err != nil:
+			b.err = err
+		case a.refusing():
+			b.refuse, b.err = workspacenet.RefusedRanges(onLink, a.policy.Deny())
+			if b.err == nil && len(b.refuse) == 0 {
+				b.err = errors.New("egress: a workspace's refusal came to nothing")
+			}
+
+			b.own = slices.Clone(local.own)
 		}
 
-		b.own = slices.Clone(local.own)
-	}
+		if b.public && b.err == nil {
+			b.prefixes, b.err = workspacenet.PublicRanges(onLink)
+		}
 
-	if b.public && b.err == nil {
-		b.prefixes, b.err = workspacenet.PublicRanges(local.onLinkOf(a.Kind))
+		b.byMain = local.byMainFor(a.Kind, a.gateway.Addr())
 	}
-
-	b.byMain = local.byMain && a.Kind == Routed
 
 	return b
 }
@@ -3071,22 +3107,22 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 			return err
 		}
 
-		if a.Kind == Routed || p.Refuses() {
-			if _, err := workspacenet.RefusedRanges(local.onLinkOf(a.Kind), p.Deny()); err != nil {
+		if a.Kind == Routed || p.Refuses() || p.IsPublic() {
+			onLink, err := local.onLinkFor(a.Kind, a.Gateway.Addr())
+			if err != nil {
 				return err
 			}
-		}
 
-		if p.IsPublic() {
-			if _, err := workspacenet.PublicRanges(local.onLinkOf(a.Kind)); err != nil {
+			if _, err := workspacenet.RefusedRanges(onLink, p.Deny()); err != nil {
 				return err
 			}
-		}
-	}
 
-	// AN OPEN ROUTED GUEST IS ROUTED BY MAIN TOO (#2088), and needs nothing of the host's networks to be.
-	if !p.Listed() && a.Kind == Routed {
-		local.byMain = h.routedByMain.Load() && h.mainRuled()
+			if p.IsPublic() {
+				if _, err := workspacenet.PublicRanges(onLink); err != nil {
+					return err
+				}
+			}
+		}
 	}
 
 	restoring, mark := reserved != 0, reserved

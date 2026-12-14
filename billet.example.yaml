@@ -1024,11 +1024,11 @@ node:
 
     # HOW A GUEST IN A NAMESPACE OF ITS OWN LEAVES THE HOST (#2088): a workspace,
     # a browser session or a runner's fork. `host`, the default, routes it by the
-    # host's own policy, and refuses it every table's networks so a VPN on the
-    # host never carries it. `main` routes it by the main table alone, under
-    # billet's own mark and two policy rules at priorities 98 and 99, so a VPN
-    # that routes by a table of its own (WARP in Include mode) neither carries it
-    # nor refuses it the hosts that VPN routes.
+    # host's own policy, and refuses it every network any table reaches directly.
+    # `main` routes it by the main table alone, by two policy rules for
+    # workspace_network at priorities 98 and 99, so a VPN that routes by a table
+    # of its own (WARP in Include mode) neither carries it nor refuses it the
+    # hosts that VPN routes. The host must reach its storage network by main.
     #
     # workspace_routing: main
 

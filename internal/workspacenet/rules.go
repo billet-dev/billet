@@ -27,47 +27,35 @@ const (
 // workspace, which these rules judge. IPv6 never leaves a workspace at all.
 var internalRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
 
-// A guest's route by the main table (#2088): RouteMark is the mark the host's rules put on
-// every connection a guest on a workspace veth opens, both ways, where nothing else marked it,
-// and the host's two policy rules route a packet carrying it by the main table (RoutePref), or
-// nowhere (UnreachablePref), ahead of any VPN's.
-//
-// THE RULES MATCH RouteMark EXACTLY (RouteRuleMark under RouteRuleMask), never the egress package's
-// storage mark (0xb1e80000): a guest's packet to its storage network, on Ceph's ports alone, follows
-// the host's own policy as the host's own Ceph traffic does, so a storage network a mesh reaches by a
-// table of its own stays reached, and is never sent to main's default instead. AND CARRY
-// RouteProtocol, so a rule is billet's only by it, and a delete, which the kernel matches on it
-// (measured on kernel 7.0, 2026-12-14), never takes another manager's rule at the same priority.
+// A guest's route by the main table (#2088): every packet a guest in a namespace of its own sends
+// leaves its namespace under its veth's own address in the workspace range (NamespaceScript's
+// masquerade), so the host's two policy rules route a packet from that range by the main table
+// (RoutePref), or nowhere (UnreachablePref), ahead of any VPN's: by source, in the kernel, with nothing
+// of nftables between, so no flush, reload or restart of a firewall can make a guest's packet skip them.
+// The host's own packets from a veth's address, its resolver's answers and DHCP, are main's anyway, and
+// a reply to a guest is to the range, never from it. THE RULES CARRY RouteProtocol, so a rule is billet's
+// only by it, and a delete, which the kernel matches on it (measured on kernel 7.0, 2026-12-14), never
+// takes another manager's rule at the same priority.
 const (
-	RouteMark       = uint32(0xb1e90000)
-	RouteRuleMark   = RouteMark
-	RouteRuleMask   = uint32(0xffffffff)
 	RouteProtocol   = 177
 	RoutePref       = 98
 	UnreachablePref = 99
 )
 
-// MarkRules is how many rules HostScript writes in the host table's mark chain while a guest is routed
-// by main (#2088), for a reader judging that chain from its listing.
-const MarkRules = 3
-
-// RouteLookupArgs and RouteUnreachableArgs are ip's words for billet's two policy rules after "rule
-// add" or "rule del" (#2088): a packet whose mark is RouteRuleMark under RouteRuleMask looked up in the
-// main table, and one main cannot route answered unreachable, so it is never handed to another table;
-// each carrying RouteProtocol.
-func RouteLookupArgs() []string {
-	return []string{"priority", strconv.Itoa(RoutePref), "fwmark", routeRuleMatch(), "lookup", "main",
+// RouteLookupArgs and RouteUnreachableArgs are ip's words for billet's two policy rules for the
+// workspace range pool, after "rule add" or "rule del" (#2088): a packet from pool looked up in the main
+// table, and one main cannot route answered unreachable, so it is never handed to another table; each
+// carrying RouteProtocol.
+func RouteLookupArgs(pool netip.Prefix) []string {
+	return []string{"priority", strconv.Itoa(RoutePref), "from", pool.Masked().String(), "lookup", "main",
 		"protocol", strconv.Itoa(RouteProtocol)}
 }
 
 // RouteUnreachableArgs is RouteLookupArgs' unreachable rule.
-func RouteUnreachableArgs() []string {
-	return []string{"priority", strconv.Itoa(UnreachablePref), "fwmark", routeRuleMatch(), "unreachable",
+func RouteUnreachableArgs(pool netip.Prefix) []string {
+	return []string{"priority", strconv.Itoa(UnreachablePref), "from", pool.Masked().String(), "unreachable",
 		"protocol", strconv.Itoa(RouteProtocol)}
 }
-
-// routeRuleMatch is the rules' mark and mask in ip's words.
-func routeRuleMatch() string { return fmt.Sprintf("%#x/%#x", RouteRuleMark, RouteRuleMask) }
 
 // InternalRanges is internalRanges for the egress package, which refuses them in a
 // workspace's own chain too. A copy, so a caller cannot change what the host refuses.
@@ -90,14 +78,10 @@ type HostRules struct {
 	// with no storage mark's exception (#1510), which OwnScript writes alone when the host's other
 	// networks cannot be read.
 	Own []netip.Prefix
-	// RouteMain marks every connection a workspace veth's guest opens with RouteMark (#2088),
-	// given only once the host's two policy rules are proved: the main table's, or none. OnLink is
-	// then the networks main reaches, written in the same transaction as the mark and Tunnels, so
-	// the narrower refusal is never in force without them.
-	RouteMain bool
-	// Tunnels refuses a workspace veth's guest any way out but an Ethernet device (#2088): given
-	// with RouteMain, and on its own while any guest's own chain may still be narrowed to main's
-	// networks, so that chain is never in force without it.
+	// Tunnels refuses a workspace veth's guest any way out but an Ethernet device (#2088): given while
+	// guests are routed by main, and while any guest's own chain may still be narrowed to main's
+	// networks, so a policy rule removed by hand drops a guest's packet at a tunnel rather than lend it
+	// the host's identity.
 	Tunnels bool
 }
 
@@ -350,8 +334,8 @@ func NamespaceScript(b Binding) (string, error) {
 //
 // THE MASQUERADE IS KEYED ON THE RANGE, and a workspace's veth is never its way out.
 //
-// AND A GUEST ROUTED BY MAIN (RouteMain, #2088) leaves by the main table's routes or not at all,
-// so a VPN that routes the host's own traffic by a table of its own (WARP's, a tailnet's) never
+// AND A GUEST ROUTED BY MAIN (RouteLookupArgs, #2088) leaves by the main table's routes or not at
+// all, so a VPN that routes the host's own traffic by a table of its own (WARP's, a tailnet's) never
 // carries it under the host's identity, and its table is no network of the host's to refuse.
 func HostScript(r HostRules) (string, error) {
 	pool, storageMark, guestNets := r.Pool, r.StorageMark, r.GuestNets
@@ -400,41 +384,15 @@ func HostScript(r HostRules) (string, error) {
 
 	line("add table %s", hostTable)
 
-	// THE MARK, ONLY ON WHAT CARRIES NONE: at mangle priority, after the egress package's chains
-	// (priority -200) have marked a guest's DNS and its storage traffic, so neither is ever rerouted,
-	// and a narrowed guest's chain has put this mark on all else it admits; on the packet itself, so one
-	// conntrack does not track is marked too; and on the connection, so its replies, which arrive by the
-	// uplink, are routed by main as well. DECLARED WHATEVER THE ROUTING, so turning it off empties the
-	// chain and Holds proves it empty.
-	chain(hostTable, "prerouting", "type filter hook prerouting priority mangle; policy accept;")
-
-	if r.RouteMain {
-		line("add rule %s prerouting iifname %s meta mark 0 meta mark set %#x", hostTable, links, RouteMark)
-		line("add rule %s prerouting iifname %s meta mark %#x ct mark 0 ct mark set %#x", hostTable, links,
-			RouteMark, RouteMark)
-		line("add rule %s prerouting ct mark %#x meta mark 0 meta mark set %#x", hostTable, RouteMark, RouteMark)
-	}
-
 	chain(hostTable, "forward", "type filter hook forward priority filter; policy accept;")
 
-	// NOTHING FORWARDED BUT WHAT THE RULES ROUTE BY MAIN while a guest is routed so: a packet some other
-	// rule marked before this table's (a connmark tool's), which billet's policy rules do not match, is
-	// dropped rather than routed by the host's own policy.
-	if r.RouteMain {
-		line("add rule %s forward iifname %s meta mark != { %#x, %#x } counter drop", hostTable, links, RouteMark,
-			r.StorageMark)
-	}
-
-	// NO WAY OUT BUT AN ETHERNET DEVICE while a guest routes by main, or its own chain may still be
-	// narrowed to main's networks: a tunnel (a tun, WireGuard) is ARPHRD_NONE, so a policy rule
-	// removed between two sweeps, which would hand a guest's packet to a VPN's table, drops it rather
-	// than lend the host's identity (measured on kernel 7.0, 2026-12-14). BUT ITS STORAGE NETWORK, on
-	// Ceph's ports alone, which may be reached by a mesh's device and lends nothing of the host's to
-	// anywhere public. AN ETHERNET-TYPE VPN (a TAP) OR POLICY IPSEC IS NOT TOLD APART by this, and is
-	// no exit a guest routed by main is promised.
-	if r.RouteMain || r.Tunnels {
-		line("add rule %s forward iifname %s meta mark != %#x meta oiftype != ether counter drop", hostTable, links,
-			r.StorageMark)
+	// NO WAY OUT BUT AN ETHERNET DEVICE while guests are routed by main, or one's own chain may still be
+	// narrowed to main's networks: a tunnel (a tun, WireGuard) is ARPHRD_NONE, so a policy rule removed
+	// between two sweeps, which would hand a guest's packet to a VPN's table, drops it rather than lend the
+	// host's identity (measured on kernel 7.0, 2026-12-14). AN ETHERNET-TYPE VPN (a TAP) OR POLICY IPSEC IS
+	// NOT TOLD APART by this, and is no exit a guest routed by main is promised.
+	if r.Tunnels {
+		line("add rule %s forward iifname %s meta oiftype != ether counter drop", hostTable, links)
 	}
 
 	line("add rule %s forward iifname %s oifname %s counter drop", hostTable, links, links)
@@ -611,4 +569,29 @@ func (listed RuleCounts) Holds(script string) error {
 	}
 
 	return nil
+}
+
+// RouteGetTable reads `ip -4 -j route get <address>`'s answer (iproute2 6.1) for the table the route it
+// found is in (#2088): "main" where the answer names none, as iproute2 leaves main out. An answer that is
+// not one route is an error, never main.
+func RouteGetTable(listing []byte) (string, error) {
+	var routes []struct {
+		Dst   string `json:"dst"`
+		Table string `json:"table"`
+		Type  string `json:"type"`
+	}
+
+	if err := json.Unmarshal(listing, &routes); err != nil {
+		return "", fmt.Errorf("workspacenet: read ip's route: %w", err)
+	}
+
+	if len(routes) != 1 || routes[0].Dst == "" {
+		return "", fmt.Errorf("workspacenet: ip answered %d routes, not one", len(routes))
+	}
+
+	if routes[0].Table == "" {
+		return "main", nil
+	}
+
+	return routes[0].Table, nil
 }

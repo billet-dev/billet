@@ -757,3 +757,30 @@ func elementInterval(e json.RawMessage) (interval, error) {
 		return interval{}, errors.New("an element is not one billet reads")
 	}
 }
+
+// StorageAddresses is the first address of each of the host role's guard's storage networks (#2088): what
+// a guest routed by main must reach as the host's own routing does, read from the guard's set. A guard
+// with no storage network answers none; one that cannot be read is could-not-tell.
+func (h *Host) StorageAddresses(ctx context.Context) ([]netip.Addr, error) {
+	return storageAddresses(ctx, h.nft)
+}
+
+// ReadStorageAddresses is StorageAddresses for `billet check`, which holds no Host.
+func ReadStorageAddresses(ctx context.Context) ([]netip.Addr, error) {
+	return storageAddresses(ctx, runNft)
+}
+
+// storageAddresses reads the guard's storage set through run.
+func storageAddresses(ctx context.Context, run runFunc) ([]netip.Addr, error) {
+	_, g, err := readGuardTable(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]netip.Addr, 0, len(g.held))
+	for _, iv := range g.held {
+		out = append(out, iv.first)
+	}
+
+	return out, nil
+}

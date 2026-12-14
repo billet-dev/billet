@@ -51,11 +51,21 @@ func ruleMsg(table, action uint8, flags uint32, attrs ...ruleAttr) nlMessage {
 	return nlMessage{kind: syscall.RTM_NEWRULE, data: appendAttrs(data, attrs)}
 }
 
-// billet's two rules' mark and mask, as the kernel stores them.
+// fromRange is msg selecting src as its source: its header's source length and its FRA_SRC, as the
+// kernel writes a rule's source.
+func fromRange(msg nlMessage, src netip.Prefix) nlMessage {
+	data := append([]byte(nil), msg.data...)
+	data[2] = uint8(src.Bits())
+	b := src.Addr().As4()
+
+	return nlMessage{kind: msg.kind, data: appendAttrs(data, []ruleAttr{{fraSrc, b[:]}})}
+}
+
+// The workspace range billet's rules route, and another.
 var (
-	billetMark = u32(fraFwmark, workspacenet.RouteRuleMark)
-	billetMask = u32(fraFwmask, workspacenet.RouteRuleMask)
-	billetProt = proto(workspacenet.RouteProtocol)
+	billetRange = netip.MustParsePrefix("10.231.0.0/18")
+	otherRange  = netip.MustParsePrefix("10.232.0.0/18")
+	billetProt  = proto(workspacenet.RouteProtocol)
 )
 
 // The rules a host holds, as its kernel writes them (#2088): the local table's lookup, billet's two,
@@ -63,18 +73,18 @@ var (
 var (
 	localRule = ruleMsg(rtTableLocal, frActToTbl, fibRulePermanent, u32(fraTable, rtTableLocal),
 		u32(fraSuppressPrefixlen, noSuppress), proto(2))
-	billetMain = ruleMsg(rtTableMain, frActToTbl, 0, u32(fraTable, rtTableMain), u32(fraSuppressPrefixlen, noSuppress),
-		billetProt, u32(fraPriority, workspacenet.RoutePref), billetMark, billetMask)
-	billetUnreachable = ruleMsg(0, frActUnreachable, 0, u32(fraTable, 0), u32(fraSuppressPrefixlen, noSuppress),
-		billetProt, u32(fraPriority, workspacenet.UnreachablePref), billetMark, billetMask)
+	billetMain = fromRange(ruleMsg(rtTableMain, frActToTbl, 0, u32(fraTable, rtTableMain),
+		u32(fraSuppressPrefixlen, noSuppress), billetProt, u32(fraPriority, workspacenet.RoutePref)), billetRange)
+	billetUnreachable = fromRange(ruleMsg(0, frActUnreachable, 0, u32(fraTable, 0), u32(fraSuppressPrefixlen, noSuppress),
+		billetProt, u32(fraPriority, workspacenet.UnreachablePref)), billetRange)
 	vpnRule = ruleMsg(0, frActToTbl, 0x2, u32(fraTable, 65743), u32(fraSuppressPrefixlen, noSuppress),
 		u32(fraPriority, 32765), u32(fraFwmark, 0x100cf), u32(fraFwmask, 0xffffffff))
 )
 
 // BILLET'S RULES ARE PROVED ONLY AS IT WRITES THEM, WITH NOTHING BUT THE LOCAL TABLE'S PLAIN LOOKUP AHEAD
 // (#2088): a rule ahead of them, another at their priority, or one of theirs that matches more narrowly
-// or otherwise (an inversion, another mark or mask, an interface, a suppression, another manager's
-// protocol) decides a guest's packet some other way.
+// or otherwise (an inversion, a mark, an interface, a suppression, another manager's protocol, another
+// range than the other's) decides a guest's packet some other way.
 func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 	t.Parallel()
 
@@ -88,15 +98,15 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 		return ruleMsg(rtTableLocal, action, 0, attrs...)
 	}
 
-	// ours is billet's lookup or unreachable rule at pref, as written but for what is changed.
-	ours := func(action, table uint8, pref uint32, flags uint32, mark, mask ruleAttr, prot ruleAttr, extra ...ruleAttr) nlMessage {
-		attrs := append([]ruleAttr{u32(fraTable, uint32(table)), u32(fraPriority, pref), mark, mask, prot}, extra...)
+	// ours is billet's lookup or unreachable rule at pref from src, as written but for what is changed.
+	ours := func(action, table uint8, pref uint32, flags uint32, src netip.Prefix, prot ruleAttr, extra ...ruleAttr) nlMessage {
+		attrs := append([]ruleAttr{u32(fraTable, uint32(table)), u32(fraPriority, pref), prot}, extra...)
 
-		return ruleMsg(table, action, flags, attrs...)
+		return fromRange(ruleMsg(table, action, flags, attrs...), src)
 	}
 
-	lookup := func(flags uint32, mark, mask, prot ruleAttr, extra ...ruleAttr) nlMessage {
-		return ours(frActToTbl, rtTableMain, workspacenet.RoutePref, flags, mark, mask, prot, extra...)
+	lookup := func(flags uint32, src netip.Prefix, prot ruleAttr, extra ...ruleAttr) nlMessage {
+		return ours(frActToTbl, rtTableMain, workspacenet.RoutePref, flags, src, prot, extra...)
 	}
 
 	for name, c := range map[string]struct {
@@ -120,6 +130,10 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 				billetUnreachable},
 			main: true, unreachable: true, blocked: "priority 0 decides before",
 		},
+		"a lookup of local from a range at priority 0": {
+			msgs: []nlMessage{fromRange(local(0, frActToTbl), otherRange), billetMain, billetUnreachable},
+			main: true, unreachable: true, blocked: "priority 0 decides before",
+		},
 		"a lookup of local on one interface at priority 0": {
 			msgs: []nlMessage{local(0, frActToTbl, ruleAttr{3, []byte("bw-0\x00")}), billetMain, billetUnreachable},
 			main: true, unreachable: true, blocked: "priority 0 decides before",
@@ -132,40 +146,39 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 			msgs: []nlMessage{ruleMsg(100, frActToTbl, 0, u32(fraTable, 100)), billetMain, billetUnreachable},
 			main: true, unreachable: true, blocked: "priority 0 decides before",
 		},
-		"another mark's lookup of main at billet's priority": {
-			msgs: []nlMessage{localRule, lookup(0, u32(fraFwmark, 1), billetMask, billetProt), billetMain, billetUnreachable},
-			main: true, unreachable: true, blocked: "holds priority 98",
+		"billet's two rules for two ranges": {
+			msgs: []nlMessage{localRule, billetMain, ours(frActUnreachable, 0, workspacenet.UnreachablePref, 0, otherRange, billetProt)},
+			main: true, blocked: "holds priority 99",
 		},
 		"billet's lookup inverted": {
-			msgs:        []nlMessage{localRule, lookup(0x2, billetMark, billetMask, billetProt), billetUnreachable},
+			msgs:        []nlMessage{localRule, lookup(0x2, billetRange, billetProt), billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup in another table": {
-			msgs: []nlMessage{localRule, ours(frActToTbl, 100, workspacenet.RoutePref, 0, billetMark, billetMask, billetProt),
+			msgs: []nlMessage{localRule, ours(frActToTbl, 100, workspacenet.RoutePref, 0, billetRange, billetProt),
 				billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup on one interface": {
-			msgs: []nlMessage{localRule, lookup(0, billetMark, billetMask, billetProt, ruleAttr{3, []byte("bw-0\x00")}),
+			msgs: []nlMessage{localRule, lookup(0, billetRange, billetProt, ruleAttr{3, []byte("bw-0\x00")}),
+				billetUnreachable},
+			unreachable: true, blocked: "holds priority 98",
+		},
+		"billet's lookup with a mark": {
+			msgs: []nlMessage{localRule, lookup(0, billetRange, billetProt, u32(fraFwmark, 1), u32(fraFwmask, 0xffffffff)),
 				billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup suppressing its default": {
-			msgs: []nlMessage{localRule, lookup(0, billetMark, billetMask, billetProt, u32(fraSuppressPrefixlen, 0)),
-				billetUnreachable},
-			unreachable: true, blocked: "holds priority 98",
-		},
-		"billet's lookup on another mask": {
-			msgs:        []nlMessage{localRule, lookup(0, billetMark, u32(fraFwmask, 0xffff0000), billetProt), billetUnreachable},
+			msgs:        []nlMessage{localRule, lookup(0, billetRange, billetProt, u32(fraSuppressPrefixlen, 0)), billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup by another manager": {
-			msgs:        []nlMessage{localRule, lookup(0, billetMark, billetMask, proto(4)), billetUnreachable},
+			msgs:        []nlMessage{localRule, lookup(0, billetRange, proto(4)), billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's unreachable rule a blackhole": {
-			msgs: []nlMessage{localRule, billetMain, ours(6, 0, workspacenet.UnreachablePref, 0, billetMark, billetMask,
-				billetProt)},
+			msgs: []nlMessage{localRule, billetMain, ours(6, 0, workspacenet.UnreachablePref, 0, billetRange, billetProt)},
 			main: true, blocked: "holds priority 99",
 		},
 	} {
@@ -185,6 +198,11 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 		// CONTESTED ONLY BY ANOTHER RULE AT BILLET'S OWN PRIORITY, which a delete could take for billet's.
 		if want := strings.Contains(c.blocked, "holds priority"); got.Contested != want {
 			t.Errorf("%s: contested %v, want %v", name, got.Contested, want)
+		}
+
+		// THE RANGE THEY ROUTE, read from billet's own.
+		if want := (c.main || c.unreachable); got.Source.IsValid() != want || (want && got.Source != billetRange) {
+			t.Errorf("%s: the range read as %v", name, got.Source)
 		}
 	}
 

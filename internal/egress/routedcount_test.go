@@ -2,7 +2,6 @@ package egress
 
 import (
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -90,39 +89,6 @@ func TestALostGuestCarriesWhatItReplacesMayHaveLeftMains(t *testing.T) {
 
 		if got := h.AnyRoutedByMain(); got == dropsGoIn {
 			t.Errorf("its drops in %v: AnyRoutedByMain says %v", dropsGoIn, got)
-		}
-	}
-}
-
-// AN OPEN ROUTED GUEST (A RUNNER'S FORK) ROUTED BY MAIN MARKS ALL BUT ITS DNS ITSELF (#2088), so its way by
-// main needs nothing of the host's table; routed by the host it marks nothing.
-func TestAnOpenRoutedGuestRoutedByMainMarksItself(t *testing.T) {
-	t.Parallel()
-
-	for _, routed := range []bool{true, false} {
-		f := newFakeNft()
-		h := vpnHost(t, f, provedRules)
-		h.SetRoutedByMain(routed)
-
-		if err := h.Attach(t.Context(), aWorkspace(), Observe()); err != nil {
-			t.Fatal(err)
-		}
-
-		script := scriptWith(t, f, "add chain inet billet_egress_routed job_"+guestKey)
-
-		dns := strings.Index(script, "th dport 53 meta mark set 0xb1e7")
-		mark := strings.Index(script, "meta mark 0 meta mark set 0xb1e90000")
-
-		if routed && (dns < 0 || mark < dns) {
-			t.Errorf("an open guest routed by main does not mark all but its DNS after it:\n%s", script)
-		}
-
-		if !routed && mark >= 0 {
-			t.Errorf("an open guest routed by the host marks:\n%s", script)
-		}
-
-		if got := h.AnyRoutedByMain(); got != routed {
-			t.Errorf("routed by main %v: AnyRoutedByMain says %v", routed, got)
 		}
 	}
 }
