@@ -67,6 +67,7 @@ adr-059-firecracker-suspend-and-resume
 adr-060-untrusted-runner-forks
 adr-061-pull-request-comments
 adr-062-measured-session-egress
+adr-063-web-push
 ```
 
 | Record | Decides |
@@ -133,3 +134,4 @@ adr-062-measured-session-egress
 | [ADR-060](adr-060-untrusted-runner-forks.md) | why an untrusted tier's runner may start from a golden: its fork's vsock, which a cold untrusted guest has none of, was measured reaching nothing on the host from a root job in its guest; why the conditions are no host listener on a fork's vsock, the node dialling a runner's fork at its hold alone, and a golden that carries no secret; and why the one more virtio device in the jailed VMM is accepted; and (amended) why a fork reaches its node's registry mirrors through forwarders of its own and an open tier's runner forks only where the host role's guard is proved to keep its cold runner off every internal range a fork is refused |
 | [ADR-061](adr-061-pull-request-comments.md) | why a pull request's comment of its own jobs is written by a third App holding `pull_requests: write` alone, whose installation is the opt-in; why which pull request a run belongs to is read once by the runner App from the record its proof already reads, and "not read" is never "none"; why a job is in a comment only by its proved ids, its run's listing and the same base repository id; and why every name GitHub gave is inert text |
 | [ADR-062](adr-062-measured-session-egress.md) | why a browser session's egress address is the edge's measurement of a connection its node makes from the session's own network namespace as it starts, before its list or its guest exists, and not a node's declaration, a registration's probe or a dial from the host; why the operator turns it on as their word that the edge sees its peers; and why it is bounded and never holds a start |
+| [ADR-063](adr-063-web-push.md) | why a person's device is told when their workspace's agent finishes or waits by web push from the controller, reading the guest's word through the page's own reader with a baseline first and one push a minute; why a subscription is sealed for its person and lives as long as the session that made it; why the deployment's VAPID key is sealed in the ledger rather than a file; and why only the operator's allowed push services are sent to |
