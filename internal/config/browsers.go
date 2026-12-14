@@ -55,6 +55,12 @@ type BrowsersConfig struct {
 	// holds back. Absent, DefaultViewBandwidth; from MinViewBandwidth to MaxViewBandwidth,
 	// so a zero written is refused rather than taken for absent.
 	ViewBandwidth *ByteSize `yaml:"view_bandwidth,omitempty"`
+	// EdgeViewBandwidth is every live view's budget together a second (#1346): what the edge
+	// carries to all its viewers at once, each view's frames drawing on it beside its own, so a busy
+	// edge slows every view a little rather than saturating its link. Absent,
+	// DefaultEdgeViewBandwidth; from MinEdgeViewBandwidth to MaxEdgeViewBandwidth, and never less
+	// than the view_bandwidth one view may take.
+	EdgeViewBandwidth *ByteSize `yaml:"edge_view_bandwidth,omitempty"`
 	// RequireAllowedHosts refuses a session that would run with no list of allowed hosts
 	// (#1031): its application, its context and its request must between them name one, so
 	// no session of this deployment reaches every public destination. Absent, false: a
@@ -68,6 +74,14 @@ const (
 	DefaultViewBandwidth = 4 * MiB
 	MinViewBandwidth     = 256 * KiB
 	MaxViewBandwidth     = 64 * MiB
+)
+
+// Every live view's bandwidth together (#1346): the default, about two gigabits a second, and the
+// least and most it may be.
+const (
+	DefaultEdgeViewBandwidth = 256 * MiB
+	MinEdgeViewBandwidth     = 4 * MiB
+	MaxEdgeViewBandwidth     = 16 * GiB
 )
 
 // OffersSite says whether a session may run at site: every site when b names none, and
@@ -132,6 +146,15 @@ func mappingValue(node *yaml.Node, key string) *yaml.Node {
 	}
 
 	return nil
+}
+
+// EffectiveEdgeViewBandwidth is every live view's budget together in force, in bytes a second.
+func (b *BrowsersConfig) EffectiveEdgeViewBandwidth() ByteSize {
+	if b == nil || b.EdgeViewBandwidth == nil {
+		return DefaultEdgeViewBandwidth
+	}
+
+	return *b.EdgeViewBandwidth
 }
 
 // EffectiveViewBandwidth is each live view's budget in force, in bytes a second.
@@ -328,6 +351,16 @@ func (c *Config) validateBrowsers() []error {
 	if v := b.ViewBandwidth; v != nil && (*v < MinViewBandwidth || *v > MaxViewBandwidth) {
 		errs = append(errs, fmt.Errorf("server.browsers.view_bandwidth %s is not from %s to %s a second", *v,
 			MinViewBandwidth, MaxViewBandwidth))
+	}
+
+	switch e := b.EdgeViewBandwidth; {
+	case e == nil:
+	case *e < MinEdgeViewBandwidth || *e > MaxEdgeViewBandwidth:
+		errs = append(errs, fmt.Errorf("server.browsers.edge_view_bandwidth %s is not from %s to %s a second", *e,
+			MinEdgeViewBandwidth, MaxEdgeViewBandwidth))
+	case *e < b.EffectiveViewBandwidth():
+		errs = append(errs, fmt.Errorf("server.browsers.edge_view_bandwidth %s is less than the view_bandwidth %s "+
+			"one view may take", *e, b.EffectiveViewBandwidth()))
 	}
 
 	seen := make(map[string]bool, len(b.GoldenImages))

@@ -78,6 +78,44 @@ func TestAnEmptyBrowsersBlockHasTheDefaults(t *testing.T) {
 	if got := cfg.Server.Browsers.EffectiveViewBandwidth(); got != 4*MiB {
 		t.Errorf("an empty block's view bandwidth is %s, want 4MiB", got)
 	}
+
+	if got := cfg.Server.Browsers.EffectiveEdgeViewBandwidth(); got != 256*MiB {
+		t.Errorf("an empty block's edge view bandwidth is %s, want 256MiB", got)
+	}
+}
+
+// EVERY VIEW'S BANDWIDTH TOGETHER IS TAKEN WITHIN ITS BOUNDS, AS WRITTEN, AND NEVER UNDER ONE VIEW'S
+// (#1346).
+func TestTheEdgesViewBandwidthIsTakenWithinItsBounds(t *testing.T) {
+	t.Parallel()
+
+	for raw, want := range map[string]ByteSize{"4MiB": 4 * MiB, "16GiB": 16 * GiB, "1GiB": GiB} {
+		cfg, err := Load(writeConfig(t, browsersYAML(goodBrowsers+"edge_view_bandwidth: "+raw+"\n")))
+		if err != nil {
+			t.Fatalf("edge_view_bandwidth %s was refused: %v", raw, err)
+		}
+
+		if got := cfg.Server.Browsers.EffectiveEdgeViewBandwidth(); got != want {
+			t.Errorf("edge_view_bandwidth %s is in force as %s", raw, got)
+		}
+	}
+
+	for raw, want := range map[string]string{
+		"2MiB":                        "is not from",
+		"17GiB":                       "is not from",
+		"8MiB\nview_bandwidth: 16MiB": "is less than the view_bandwidth",
+		"4MiB\nview_bandwidth: 4MiB":  "",
+		"0":                           "is not from",
+	} {
+		_, err := Load(writeConfig(t, browsersYAML(goodBrowsers+"edge_view_bandwidth: "+raw+"\n")))
+
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("edge_view_bandwidth %q was refused: %v", raw, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("edge_view_bandwidth %q answered %v, want %q", raw, err, want)
+		}
+	}
 }
 
 // A VIEW'S BANDWIDTH IS TAKEN AT EITHER BOUND, AS WRITTEN (#1026).

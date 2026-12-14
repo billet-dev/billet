@@ -438,7 +438,8 @@ server:
   # interactive session, one a person signs in through its live view, idles for
   # interactive_idle_timeout instead, up to max_interactive_idle_timeout. Time only
   # asks: the session ends when its VMM is proved gone. Each at least 30s. Each live
-  # view's screencast is held to view_bandwidth a second (#1026), from 256KiB to 64MiB.
+  # view's screencast is held to view_bandwidth a second (#1026), from 256KiB to 64MiB,
+  # and every view's together to edge_view_bandwidth (#1346), from 4MiB to 16GiB.
   # browsers:
   #   golden_images: [chrome@verified]
   #   max_vcpu: 2
@@ -451,6 +452,7 @@ server:
   #   max_lifetime: 24h
   #   start_timeout: 3m
   #   view_bandwidth: 4MiB
+  #   edge_view_bandwidth: 256MiB
   #   # Refuse a session whose application, context and request name no list of
   #   # allowed hosts (#1031); an application's operator sets its list with
   #   # `billet applications allowed-hosts`. A listed session runs only on a node

@@ -297,7 +297,8 @@ func newViewRigIn(t *testing.T, base context.Context, input bool) *viewRig {
 	srv, err := New(base, Options{Origin: origin, Secure: true, Lifetime: 12 * time.Hour,
 		Recheck: 5 * time.Minute, Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh,
 		API: r.api, Schema: []byte(`{}`), Now: r.clock.Now, Log: slog.New(slog.DiscardHandler),
-		Applications: &ApplicationOptions{Store: r.keys}, Views: views, ViewBandwidth: 3 << 20})
+		Applications: &ApplicationOptions{Store: r.keys}, Views: views, ViewBandwidth: 3 << 20,
+		EdgeViewBandwidth: 300 << 20})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -1366,5 +1367,50 @@ func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
 		if name != "session" && k == string(kindSession) {
 			t.Errorf("core.js's %s takes the edge's kind %q", name, k)
 		}
+	}
+}
+
+// A VIEWER'S INPUT IS HELD TO ITS OWN BUDGET (#1346): frames past it wait to be read, each wait within
+// the view's cap, so one viewer never floods its engine's input port.
+func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+	vr.srv.views.input = 100
+	vr.srv.views.pauseCap = 200 * time.Millisecond
+
+	waits := make(chan time.Duration, 8)
+	vr.srv.views.waitingInput = func(d time.Duration) {
+		select {
+		case waits <- d:
+		default:
+		}
+	}
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	// THE ENGINE READS WHAT IT IS SENT, so the relay's write never waits on it.
+	engine := vr.engineEnd(t)
+
+	go func() { _, _ = io.Copy(io.Discard, engine) }() //nolint:errcheck // the engine's end, read until the view ends
+
+	frame := append([]byte{'k', 0, 0, 0, 100}, make([]byte, 100)...)
+
+	for range 3 {
+		if _, err := s.Write(frame); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	select {
+	case d := <-waits:
+		if d <= 0 || d > 200*time.Millisecond {
+			t.Errorf("a viewer past its input's budget waited %s, want a wait within its cap", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a viewer past its input's budget never waited")
 	}
 }

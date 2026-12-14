@@ -137,8 +137,14 @@ type views struct {
 	// wait for it, viewPauseCap, which a test shortens.
 	budget   int64
 	pauseCap time.Duration
-	// waiting, nil outside a test, is told each budget's wait as it begins.
-	waiting func(time.Duration)
+	// edge is every view's bandwidth together (#1346), each view's frames drawing on it beside
+	// its own budget; input each view's budget for what its viewer sends its engine, in bytes a
+	// second.
+	edge  *sharedPace
+	input int64
+	// waiting and waitingInput, nil outside a test, are told each wait as it begins: a frame's
+	// to the viewer, and a frame's to the engine.
+	waiting, waitingInput func(time.Duration)
 }
 
 // The live view's bandwidth (#1026): each view's engine frames are held to its budget
@@ -148,7 +154,29 @@ type views struct {
 const (
 	viewPauseCap = time.Second
 	viewBurst    = time.Second
+	// edgeViewPauseCap is the longest one wait for every view's budget together (#1346): longer
+	// than one view's, since a busy edge's debt is every view's, and still well inside the
+	// engine's ten seconds. Past a frame every edgeViewPauseCap for each view, the edge's budget
+	// gives way rather than ending a view.
+	edgeViewPauseCap = 5 * time.Second
+	// viewInputBandwidth is each viewer's budget for what it sends its engine (#1346): input is
+	// small, and a second of it is far past what a person types or moves.
+	viewInputBandwidth = 1 << 20
 )
+
+// sharedPace is a pace every view draws on together, under its own lock.
+type sharedPace struct {
+	mu sync.Mutex
+	p  pace
+}
+
+// after is the shared pace's wait for a frame of n bytes, as pace.after.
+func (s *sharedPace) after(n int64, now time.Time) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.p.after(n, now)
+}
 
 // pace is one view's place against its budget: when the frames it has carried would
 // have finished at the budget's rate.
@@ -475,6 +503,7 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 	var wg sync.WaitGroup
 
 	budget := pace{rate: float64(s.views.budget), cap: s.views.pauseCap}
+	inputBudget := pace{rate: float64(s.views.input), cap: s.views.pauseCap}
 
 	// broke says the engine's stream failed: mid-frame, a frame past its bound, or between
 	// frames other than by its end. It is read before the view's own reset, which a read
@@ -559,9 +588,10 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 			}
 
 			// THE BUDGET, BETWEEN FRAMES AND NEVER INSIDE ONE: the engine keeps only each
-			// viewer's newest frame, so what this wait holds back is dropped there. A view's
-			// end ends the wait.
-			if wait := budget.after(5+n, time.Now()); wait > 0 {
+			// viewer's newest frame, so what this wait holds back is dropped there. The view's own
+			// and every view's together (#1346), the longer of the two. A view's end ends the wait.
+			now := time.Now()
+			if wait := max(budget.after(5+n, now), s.views.edge.after(5+n, now)); wait > 0 {
 				if s.views.waiting != nil {
 					s.views.waiting(wait)
 				}
@@ -605,6 +635,24 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 				}
 
 				return
+			}
+
+			// ITS INPUT'S BUDGET, BETWEEN FRAMES (#1346): one viewer never floods its engine's input
+			// port; it waits to be read, holding nothing of the engine's. A view's end ends the wait.
+			if wait := inputBudget.after(int64(len(msg)), time.Now()); wait > 0 {
+				if s.views.waitingInput != nil {
+					s.views.waitingInput(wait)
+				}
+
+				pause := time.NewTimer(wait)
+
+				select {
+				case <-pause.C:
+				case <-authority.Done():
+					pause.Stop()
+
+					return
+				}
 			}
 		}
 	})
