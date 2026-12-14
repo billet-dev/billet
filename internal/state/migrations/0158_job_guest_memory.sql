@@ -1,11 +1,11 @@
--- migration 157: job_guest_memory
+-- migration 158: job_guest_memory
 --
 -- A JOB'S GUEST MEMORY PEAK, KEPT SMALL BESIDE ITS REPORT (#1043), so `billet jobs rightsize`
 -- reads a row a run rather than decode the head of each run's guest report, which a cold
 -- ledger reads a scattered page at a time.
 --
 -- One row a lease, written once, in the transaction that records the job's guest report when
--- its node derived it (wire 122), or by `billet jobs guest-memory backfill` for a report kept
+-- its node derived it (wire 123), or by `billet jobs guest-memory backfill` for a report kept
 -- before. Its node, or the backfill, reads it from the report as encoded, by the rules the
 -- readers judge a report by: kept_whole says the report is complete (the node accepted the
 -- agent's last batch, the report holds every batch it accepted, and the node did not restart),

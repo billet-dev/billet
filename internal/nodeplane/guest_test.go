@@ -554,7 +554,7 @@ func TestAMemoryPeakFromAWireThatDoesNotCarryItIsDropped(t *testing.T) {
 	for _, tc := range []struct {
 		version int
 		kept    bool
-	}{{121, false}, {122, true}} {
+	}{{122, false}, {123, true}} {
 		store := &fakeStore{}
 		_, base := serve(t, store)
 		incarnation := fmt.Sprintf("wire-%d", tc.version)

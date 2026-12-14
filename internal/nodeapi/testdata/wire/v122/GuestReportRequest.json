@@ -14,12 +14,6 @@
     "final_seen": true,
     "node_restarted": true,
     "first_received": "2027-02-20T12:52:28Z",
-    "last_received": "2055-02-16T23:16:26Z",
-    "memory": {
-      "kept_whole": true,
-      "samples": 1331272948,
-      "peak_used_bytes": 997182845,
-      "peak_total_bytes": 1920859630
-    }
+    "last_received": "2055-02-16T23:16:26Z"
   }
 }

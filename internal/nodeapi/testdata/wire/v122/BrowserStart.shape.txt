@@ -20,3 +20,8 @@ BrowserStart.probe.signed_out string
 BrowserStart.probe.within_ms int64
 BrowserStart.record_hosts tag omitempty
 BrowserStart.record_hosts bool
+BrowserStart.egress_probe tag omitempty
+BrowserStart.egress_probe pointer
+BrowserStart.egress_probe.url string
+BrowserStart.egress_probe.probe pointer
+BrowserStart.egress_probe.probe string

@@ -15,5 +15,9 @@
     "signed_out": "BrowserStart.probe.signed_out",
     "within_ms": 1894682253
   },
-  "record_hosts": true
+  "record_hosts": true,
+  "egress_probe": {
+    "url": "BrowserStart.egress_probe.url",
+    "probe": "BrowserStart.egress_probe.probe"
+  }
 }

@@ -23,7 +23,7 @@ type guestMemoryStore interface {
 }
 
 // cmdJobsGuestMemory is `billet jobs guest-memory backfill` (#1043): the memory peak of every guest report
-// kept before its node derived one (wire 122), derived here by the node's own rules from the bytes the
+// kept before its node derived one (wire 123), derived here by the node's own rules from the bytes the
 // ledger kept, so `billet jobs rightsize` reads a small row for those runs too.
 func cmdJobsGuestMemory(ctx context.Context, env cli.Env, args []string) error {
 	const usage = "usage: billet jobs guest-memory backfill [--config PATH]"

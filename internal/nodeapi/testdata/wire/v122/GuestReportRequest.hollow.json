@@ -12,10 +12,6 @@
     "final_seen": false,
     "node_restarted": false,
     "first_received": "0001-01-01T00:00:00Z",
-    "last_received": "0001-01-01T00:00:00Z",
-    "memory": {
-      "kept_whole": false,
-      "samples": 0
-    }
+    "last_received": "0001-01-01T00:00:00Z"
   }
 }

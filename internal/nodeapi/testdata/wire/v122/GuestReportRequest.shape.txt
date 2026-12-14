@@ -15,11 +15,3 @@ GuestReportRequest.report.final_seen bool
 GuestReportRequest.report.node_restarted bool
 GuestReportRequest.report.first_received time
 GuestReportRequest.report.last_received time
-GuestReportRequest.report.memory tag omitempty
-GuestReportRequest.report.memory pointer
-GuestReportRequest.report.memory.kept_whole bool
-GuestReportRequest.report.memory.samples int64
-GuestReportRequest.report.memory.peak_used_bytes tag omitempty
-GuestReportRequest.report.memory.peak_used_bytes int64
-GuestReportRequest.report.memory.peak_total_bytes tag omitempty
-GuestReportRequest.report.memory.peak_total_bytes int64

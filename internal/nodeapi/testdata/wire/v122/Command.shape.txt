@@ -424,6 +424,11 @@ Command.workspace.browser.probe.signed_out string
 Command.workspace.browser.probe.within_ms int64
 Command.workspace.browser.record_hosts tag omitempty
 Command.workspace.browser.record_hosts bool
+Command.workspace.browser.egress_probe tag omitempty
+Command.workspace.browser.egress_probe pointer
+Command.workspace.browser.egress_probe.url string
+Command.workspace.browser.egress_probe.probe pointer
+Command.workspace.browser.egress_probe.probe string
 Command.workspace.home_probe tag omitempty
 Command.workspace.home_probe pointer
 Command.workspace.home_probe.efs pointer

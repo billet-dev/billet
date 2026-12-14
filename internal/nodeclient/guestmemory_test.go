@@ -44,7 +44,7 @@ func TestAMemoryPeakReachesOnlyAPlaneThatKnowsIt(t *testing.T) {
 	for _, tc := range []struct {
 		version int
 		carried bool
-	}{{121, false}, {122, true}} {
+	}{{122, false}, {123, true}} {
 		plane := &rawPlane{guestPlane: &guestPlane{version: tc.version}}
 		c := registeredAt(t, plane)
 

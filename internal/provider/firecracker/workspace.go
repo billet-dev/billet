@@ -769,7 +769,9 @@ func (w *workspaceNet) close() {
 //  2. The veth, made inside it with the host's end placed in the host's namespace,
 //     which a name already taken there refuses; then the alias that names this
 //     microVM on the host's end, which is all a teardown deletes it on.
-//  3. The two ends' addresses and the namespace's own settings.
+//  3. The two ends' addresses and the namespace's own settings, and its route out through
+//     the host; then a browser session's egress probe (#1565), from inside the namespace
+//     before the list: no guest exists to speak, and no list refuses the edge.
 //  4. The guest's list on the host's end, once it holds the address the list's
 //     resolver binds to, and before the tap: no guest can send before it.
 //  5. The tap, with the golden's gateway on it.
@@ -904,6 +906,14 @@ func (p *Provider) buildWorkspaceNetwork(ctx context.Context, j jail, spec provi
 		{"route the namespace through the host", func() error {
 			return inside(ipBinary, "route", "add", "default", "via", n.link.HostAddr.Addr().String(), "dev",
 				workspacenet.Uplink)
+		}},
+		// A SESSION'S EGRESS, MEASURED (#1565): routed out as its guest's will be, and before its list
+		// or its guest exists, so the probe is the node's alone and no list refuses it. Never an
+		// error, and bounded.
+		{"measure a browser session's egress", func() error {
+			p.probeEgress(ctx, spec, w.ns)
+
+			return nil
 		}},
 		{"put the guest's list on the veth", func() error { return p.attachWorkspaceEgress(ctx, spec, n) }},
 		{"make the guest's tap", func() error { return p.guestLink(inside, res.Tap, res.UID) }},

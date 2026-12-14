@@ -260,6 +260,14 @@ func (e *edgeBrowsers) Session(ctx context.Context, id string) (api.BrowserSessi
 		return api.BrowserSessionView{}, err
 	}
 
+	// ITS MEASURED EGRESS (#1565), zero while unknown.
+	egress, err := e.a.BrowserSessionEgress(ctx, s.ID)
+	if err != nil {
+		return api.BrowserSessionView{}, err
+	}
+
+	v.EgressAddress, v.EgressMeasuredAt = egress.Address, egress.MeasuredAt
+
 	return v, nil
 }
 

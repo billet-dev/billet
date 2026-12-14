@@ -198,6 +198,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {
@@ -416,6 +420,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {
@@ -634,6 +642,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {
@@ -852,7 +864,11 @@
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
       },
-      "record_hosts": true
+      "record_hosts": true,
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
+      }
     },
     "home_probe": {
       "efs": {
@@ -1070,6 +1086,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {
@@ -1288,6 +1308,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {
@@ -1506,6 +1530,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {
@@ -1724,6 +1752,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {
@@ -1942,6 +1974,10 @@
         "signed_in": "WorkspaceCommand.browser.probe.signed_in",
         "signed_out": "WorkspaceCommand.browser.probe.signed_out",
         "within_ms": 39429009
+      },
+      "egress_probe": {
+        "url": "WorkspaceCommand.browser.egress_probe.url",
+        "probe": "WorkspaceCommand.browser.egress_probe.probe"
       }
     },
     "home_probe": {

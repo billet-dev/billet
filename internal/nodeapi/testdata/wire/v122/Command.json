@@ -379,7 +379,11 @@
         "signed_out": "Command.workspace.browser.probe.signed_out",
         "within_ms": 723666211
       },
-      "record_hosts": true
+      "record_hosts": true,
+      "egress_probe": {
+        "url": "Command.workspace.browser.egress_probe.url",
+        "probe": "Command.workspace.browser.egress_probe.probe"
+      }
     },
     "home_probe": {
       "efs": {
