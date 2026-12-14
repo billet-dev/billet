@@ -1133,6 +1133,10 @@ export interface components {
             context_id?: string;
             /** @description CreatedAt, StartedAt, EndedAt and ExpiresAt are RFC 3339; ExpiresAt is when the session's release is asked whatever its activity. */
             created_at: string;
+            /** @description EgressAddress is the public address the session's traffic leaves from, as billet measured it when the session started (#1565): its node dialled the edge from the session's own network, before its browser existed, and the edge recorded the address it came from. On a session's own read alone, and absent while unknown (the deployment measures none, the session's node is too old to, or the measurement did not arrive). */
+            egress_address?: string;
+            /** @description EgressMeasuredAt is when the edge measured EgressAddress, absent while it is unknown. */
+            egress_measured_at?: string;
             ended_at?: string;
             expires_at: string;
             from_version?: string;

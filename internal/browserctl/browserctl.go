@@ -71,6 +71,7 @@ type options struct {
 	kick             chan struct{}
 	profiles         Profiles
 	deny             []string
+	egressProbe      string
 }
 
 // WithClock replaces the clock.
@@ -93,6 +94,11 @@ func WithKick(kick chan struct{}) Option { return func(o *options) { o.kick = ki
 // WithDeny is the operator's deny list (server.workspaces.network.egress.deny), which every
 // session's start carries and its node refuses it, as it does every workspace (#1469).
 func WithDeny(deny []string) Option { return func(o *options) { o.deny = slices.Clone(deny) } }
+
+// WithEgressProbe is the edge's probe URL (server.browsers.egress_probe, #1565), which every
+// session's start on a node at VersionBrowserEgressProbe carries with the session's probe, so
+// its node measures the session's egress address; empty, none is measured.
+func WithEgressProbe(url string) Option { return func(o *options) { o.egressProbe = url } }
 
 func resolve(opts []Option) options {
 	o := options{now: time.Now, every: 2 * time.Second, findEvery: 30 * time.Second, grace: 2 * time.Minute}
@@ -522,6 +528,8 @@ type Controller struct {
 	every time.Duration
 	// deny is the operator's deny list every session's start carries (#1469).
 	deny []string
+	// egressProbe is the edge's probe URL a start carries (#1565), empty for none.
+	egressProbe string
 
 	// mu guards busy and failures. busy is the hosts whose worker is still carrying
 	// what a pass gave it, which a later pass leaves to it rather than waiting on it;
@@ -580,7 +588,8 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 
 	return &Controller{
 		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles},
-		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, busy: map[string]bool{},
+		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, egressProbe: o.egressProbe,
+		busy:         map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
 		heldBack: map[string]bool{}, kicked: map[string]time.Time{},
 	}, nil
@@ -1083,9 +1092,10 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 	}
 
 	record := c.recordsNow(ctx, s, cmp)
+	probe := c.egressProbeOf(ctx, s, cmp)
 
-	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch, c.launchBody(s, g, profile, record),
-		recordingWire(launchWireOf(s), record))
+	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch,
+		c.launchBody(s, g, profile, record, probe), recordingWire(launchWireOf(s), record))
 	if err != nil || !started {
 		return err
 	}
@@ -1103,6 +1113,30 @@ func recordingWire(wire int, record bool) int {
 	return wire
 }
 
+// egressProbeOf is the probe s's start carries (#1565): none where no probe is configured, on a
+// node below VersionBrowserEgressProbe, or where the ledger could not make one, which leaves the
+// session's address unknown and never holds its start.
+func (c *Controller) egressProbeOf(ctx context.Context, s browser.Session, cmp workspace.Compute,
+) *nodeapi.EgressProbe {
+	if c.egressProbe == "" {
+		return nil
+	}
+
+	if target, ok := c.wire.WorkspaceTargetOf(cmp.Node); !ok || target.Wire < nodeapi.VersionBrowserEgressProbe {
+		return nil
+	}
+
+	probe, err := c.alloc.SessionEgressProbe(ctx, s.ID)
+	if err != nil {
+		c.log.Warn("a browser session starts without its egress measured: its probe could not be made",
+			"session", s.ID, "error", err)
+
+		return nil
+	}
+
+	return &nodeapi.EgressProbe{URL: c.egressProbe, Probe: nodeapi.NewCredential(probe)}
+}
+
 // startRecordTries bounds the records of a start a session moving under it refuses.
 const startRecordTries = 4
 
@@ -1111,11 +1145,12 @@ const startRecordTries = 4
 // now. A start asked again after the list changed ends its fork, never recorded running,
 // and restores it under the list configured now (#1469).
 func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *nodeapi.BrowserProfile, record bool,
+	probe *nodeapi.EgressProbe,
 ) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
-			RecordHosts: record},
+			RecordHosts: record, EgressProbe: probe},
 		Network: sessionNetwork(s, c.deny),
 	}
 }
@@ -1155,7 +1190,7 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 
 	record := c.recordsNow(ctx, s, cmp)
 
-	body := c.launchBody(s, g, profile, record)
+	body := c.launchBody(s, g, profile, record, c.egressProbeOf(ctx, s, cmp))
 	body.Compute, body.Provider = cmp.ID, cmp.Provider
 
 	// THE PROCESS THAT RUNS THE HOST NOW IS ASKED, whichever took the start: a node

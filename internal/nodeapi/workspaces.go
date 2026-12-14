@@ -468,6 +468,19 @@ type BrowserStart struct {
 	// VersionBrowserRecordHosts); only a start carries it. An engine too old to record is
 	// started without it, and the start's answer says so (BrowserStarted.HostsUnrecorded).
 	RecordHosts bool `json:"record_hosts,omitempty"`
+	// EgressProbe asks a start to measure the session's egress address (#1565,
+	// VersionBrowserEgressProbe): the node dials it from the session's network namespace
+	// before the guest exists. Only a start carries it; absent, the session's address is
+	// unknown.
+	EgressProbe *EgressProbe `json:"egress_probe,omitempty"`
+}
+
+// EgressProbe is where a session's start measures its egress (#1565): the edge's probe URL,
+// https, verified by the system's roots, and the session's probe, a bearer credential whose
+// only power is to record that session's address once. It never reaches the guest.
+type EgressProbe struct {
+	URL   string      `json:"url"`
+	Probe *Credential `json:"probe"`
 }
 
 // BrowserProbe is a signed-in probe on the wire (#1032): the page the engine opens, the

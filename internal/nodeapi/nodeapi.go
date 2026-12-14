@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 121
+	Version = 122
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1558,6 +1558,16 @@ const (
 	// it; an older node decodes a start leniently and would record nothing in silence.
 	// MinVersion does not move.
 	VersionBrowserRecordHosts = 121
+
+	// VersionBrowserEgressProbe is the version from which a node measures a browser session's
+	// egress address (#1565): BrowserStart.EgressProbe asks it to dial the edge's probe from the
+	// session's own network namespace, before the session's guest exists, presenting the
+	// session's probe, so the edge records the address it saw.
+	//
+	// REPORTED: an older node decodes a start leniently and dials nothing, which leaves that
+	// session's address unknown, the meaning of no probe; the plane sends a probe to no node
+	// below it all the same. MinVersion does not move.
+	VersionBrowserEgressProbe = 122
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
