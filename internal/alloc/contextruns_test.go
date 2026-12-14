@@ -353,7 +353,7 @@ func TestAnUnreadableAddressFailsNothingOfItsContext(t *testing.T) {
 	// NOT AN ADDRESS, AN IPv4 ADDRESS MAPPED INTO IPv6, AND AN IPv6 ONE: none is what billet writes.
 	for _, odd := range []string{"8.8.8.8x", "::ffff:8.8.8.8", "2001:db8::1"} {
 		if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE browser_session_egress SET address = ? WHERE session_id = ?`, odd,
+			_, err := tx.ExecContext(ctx, `UPDATE browser_session_egress SET address = $1 WHERE session_id = $2`, odd,
 				saved.ID)
 
 			return err
@@ -384,7 +384,7 @@ func TestAnUnreadableAddressFailsNothingOfItsContext(t *testing.T) {
 	for _, created := range []string{"2999-99-99", f.clock.Now().In(time.FixedZone("", 3600)).Format(
 		"2006-01-02T15:04:05.000000000-07:00")} {
 		if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE browser_sessions SET created_at = ? WHERE id = ?`, created, odd.ID)
+			_, err := tx.ExecContext(ctx, `UPDATE browser_sessions SET created_at = $1 WHERE id = $2`, created, odd.ID)
 
 			return err
 		}); err != nil {

@@ -131,7 +131,7 @@ func TestTheAuditIsNotForgottenWithNoApplicationsBlock(t *testing.T) {
 	kept := &forgotRows{}
 	forgetEdgeRows(t.Context(), kept, time.Now(), 90*24*time.Hour, slog.New(slog.DiscardHandler))
 
-	if len(kept.order) != 7 || kept.order[0] != "audit" {
+	if len(kept.order) != 8 || kept.order[0] != "audit" {
 		t.Errorf("a pass forgot in the order %v; want the audit first", kept.order)
 	}
 
