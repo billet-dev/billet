@@ -13,7 +13,7 @@
 // characters escaped one by one, a reference resolved before GitHub looks for mentions,
 // still left a SHA or a configured autolink such as TICKET-123 a link. Its fence is longer
 // than any run of backticks inside it, a pipe is escaped for the table it sits in, and a
-// line break is a space. Not yet measured on GitHub's renderer (#519).
+// line break is a space. Measured on GitHub's renderer on 2026-12-14: each rendered as plain code.
 package prcomment
 
 import (
@@ -92,8 +92,9 @@ var results = map[string]string{
 	"canceled":  "cancelled",
 }
 
-// maxBody is the most bytes a body's rows may take, under GitHub's limit on a comment's size (65,536
-// characters, not yet measured, #519); the rows past it are counted, not shown.
+// maxBody is the most bytes a body's rows may take: under GitHub's limit on a comment's size, which
+// accepted 262,144 ASCII characters and refused 262,145 on 2026-12-14 while its refusal named 65,536,
+// so under both figures. The rows past it are counted, not shown.
 const maxBody = 60_000
 
 // maxName is how many characters of a name are shown.

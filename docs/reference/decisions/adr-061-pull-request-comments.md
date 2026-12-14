@@ -58,12 +58,12 @@ Only a 422 naming the body is a refusal of it: that body is recorded by its dige
 
 ## Consequences
 
-- **Measured 2026-12-13:** a run's record lists each pull request by `number` and `base.repo.id`, the id of the run's own repository for its own pull requests ([Pull request comments](../records/pull-request-comments.md)).
-- **Not measured yet**, so held to fakes until the owner's temporary grant of `pull_requests: write` on the test organisation's App lets them be measured:
-  - that a `pull_requests: write` token may create, edit and list a pull request's issue comments, `performed_via_github_app` included;
-  - that a fork's pull request is listed by no run's record of its base repository;
-  - GitHub's limit on a comment's size;
-  - whether the escaping holds in GitHub's renderer.
+- **Measured 2026-12-13 and 2026-12-14** ([Pull request comments](../records/pull-request-comments.md)):
+  - a run's record lists each pull request by `number` and `base.repo.id`, the id of the run's own repository for its own pull requests;
+  - a token holding only `pull_requests: write` creates, edits and lists a pull request's comments, each naming the App;
+  - GitHub accepted bodies up to 262,144 characters and refused 262,145 with a 422 of field `data` and message "Body is too long", which billet reads as a refusal of the body;
+  - names in code spans rendered as plain code, with no link, mention or reference.
+- **Not measured:** that a fork's pull request is listed by no run of its base repository, which needs a second account; a pull request no run lists gets no comment.
 - **Two kinds of run are never commented on.** A run proved before migration 150 was never read for its pull requests, so a pull request open across the upgrade is commented on from its next push. A pull request opened after its run's proof is listed by that run's next read alone, which does not happen, so it is commented on from its next push too.
 - **The key is file-only**, as a workspaces App's is: refused under `aws-ssm` and `token_broker`, not archived ([#991](https://github.com/billet-dev/billet/issues/991)).
 - **A pull request whose jobs ran for two targets**, or one whose job's lease recorded another target than its tier maps to now, is commented on by neither, since which App speaks for it must not depend on the order its jobs were read or on how a tier is mapped today.

@@ -21,9 +21,10 @@ import (
 // nothing else, and is revoked when the session closes, a revocation GitHub did not confirm
 // asked again until the token expires.
 //
-// NOT YET MEASURED (#519), so held to fakes until it is: that a token holding only
-// `pull_requests: write` may create, edit and list a pull request's issue comments, GitHub's
-// limit on a comment's size, and the 422 it answers a body too long with.
+// MEASURED 2026-12-14 on the test organization (docs/reference/records/pull-request-comments.md): a
+// token holding only `pull_requests: write` creates, edits and lists a pull request's issue comments,
+// each naming the App; a body of 262,144 characters is accepted and one of 262,145 refused with a 422
+// that refusesBody reads.
 
 var (
 	// ErrCommentRefused is GitHub refusing a comment's body itself (a 422 naming the body): a
@@ -352,19 +353,23 @@ func commentError(operation string, status int, header http.Header, answer []byt
 	}
 }
 
-// refusesBody reports a 422 whose errors name the body field: GitHub's refusal of what was said,
-// not of where. Anything else a 422 says decides nothing about the body.
+// refusesBody reports a 422 that refuses the comment's body itself, as GitHub answered one on
+// 2026-12-14 for a body of 262,145 characters (one of 262,144 was accepted): an error of resource
+// IssueComment, field "data", whose message begins "Body is too long". A 422 naming the field "body"
+// is taken as one too. Anything else a 422 says decides nothing about the body.
 func refusesBody(answer []byte) bool {
 	var out struct {
 		Errors []struct {
-			Field string `json:"field"`
+			Resource string `json:"resource"`
+			Field    string `json:"field"`
+			Message  string `json:"message"`
 		} `json:"errors"`
 	}
 	if json.Unmarshal(answer, &out) != nil {
 		return false
 	}
 	for _, e := range out.Errors {
-		if e.Field == "body" {
+		if e.Field == "body" || e.Resource == "IssueComment" && strings.HasPrefix(e.Message, "Body is too long") {
 			return true
 		}
 	}

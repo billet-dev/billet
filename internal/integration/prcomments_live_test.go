@@ -18,7 +18,7 @@ import (
 // App's id and its marker. That GitHub lets such a token create, edit and list a pull request's comments,
 // and names the App on each, is GitHub's to say, so it is measured against GitHub: a fake answers what
 // billet's author expects, which is the thing being measured. It also says how GitHub answers a body at and
-// just past 65,536 characters.
+// just past 65,536 characters, or at the sizes BILLET_LIVE_COMMENTS_SIZES lists.
 //
 // It needs an App holding `pull_requests: write` (and `metadata: read`), installed on a repository with an
 // open pull request:
@@ -93,7 +93,18 @@ func TestLivePullRequestComments(t *testing.T) {
 	t.Logf("found comment %d among the pull request's comments by the App's id and the marker", id)
 
 	// THE SIZE: one body at 65,536 characters and one past it, each said as GitHub answered it.
-	for _, size := range []int{65536, 65537} {
+	sizes := []int{65536, 65537}
+	if raw := os.Getenv("BILLET_LIVE_COMMENTS_SIZES"); raw != "" {
+		sizes = nil
+		for _, f := range strings.Split(raw, ",") {
+			n, err := strconv.Atoi(f)
+			if err != nil || n < 100 {
+				t.Fatalf("BILLET_LIVE_COMMENTS_SIZES: %q is no size", f)
+			}
+			sizes = append(sizes, n)
+		}
+	}
+	for _, size := range sizes {
 		filler := prcomment.Marker + "\nsize " + strconv.Itoa(size) + "\n"
 		big := filler + strings.Repeat("x", size-len(filler))
 		got, err := session.Create(t.Context(), pr, big)
@@ -101,7 +112,7 @@ func TestLivePullRequestComments(t *testing.T) {
 		case err == nil:
 			t.Logf("a body of %d characters was accepted as comment %d", len(big), got)
 		case errors.Is(err, github.ErrCommentRefused):
-			t.Logf("a body of %d characters was refused as a body (422 naming the body field): %v", len(big), err)
+			t.Logf("a body of %d characters was refused as a body (GitHub's 422 for a body too long): %v", len(big), err)
 		default:
 			t.Logf("a body of %d characters was answered otherwise: %v", len(big), err)
 		}

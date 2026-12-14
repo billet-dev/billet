@@ -335,6 +335,11 @@ func TestACommentsRefusalsAreToldApart(t *testing.T) {
 		refused  bool
 		notReach bool
 	}{
+		"a body too long, as GitHub answered it on 2026-12-14": {status: 422, body: `{"message":"Validation Failed",` +
+			`"errors":[{"resource":"IssueComment","code":"unprocessable","field":"data",` +
+			`"message":"Body is too long (maximum is 65536 characters)"}]}`, refused: true},
+		"another IssueComment 422": {status: 422, body: `{"message":"Validation Failed","errors":[{"resource":"IssueComment",` +
+			`"field":"data","message":"Something else"}]}`},
 		"a body too long": {status: 422, body: `{"message":"Validation Failed","errors":[{"field":"body","code":"custom"}]}`,
 			refused: true},
 		"another 422":              {status: 422, body: `{"message":"Validation Failed","errors":[{"field":"issue"}]}`},
