@@ -367,12 +367,22 @@ func enumsOf(files []*ast.File) (map[string][]string, error) {
 		return n
 	}
 
-	// THE CONSTANTS DECLARED WITH A CLOSED TYPE, by name: what one computed from them would be of.
+	// THE CONSTANTS OF A CLOSED TYPE, by name, declared with it or converted to it: what one computed from
+	// them would be of.
 	closed := map[string]string{}
 	for _, spec := range specsOf(files, token.CONST) {
-		if vs, ok := spec.(*ast.ValueSpec); ok && vs.Type != nil && named[typeOf(vs.Type)] {
-			for _, n := range vs.Names {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for i, n := range vs.Names {
+			switch {
+			case vs.Type != nil && named[typeOf(vs.Type)]:
 				closed[n.Name] = typeOf(vs.Type)
+			case vs.Type == nil && i < len(vs.Values):
+				if call := conversion(unparen(vs.Values[i]), named, typeOf); call != nil {
+					closed[n.Name] = typeOf(call.Fun)
+				}
 			}
 		}
 	}
@@ -396,7 +406,8 @@ func enumsOf(files []*ast.File) (map[string][]string, error) {
 			if !ok || gd.Tok != token.CONST {
 				continue
 			}
-			last := ""
+			// closedBefore says the spec before held a constant of a closed type, which one repeating it would be.
+			closedBefore := false
 			for _, spec := range gd.Specs {
 				vs, ok := spec.(*ast.ValueSpec)
 				if !ok {
@@ -404,20 +415,22 @@ func enumsOf(files []*ast.File) (map[string][]string, error) {
 				}
 				// A SPEC WITH NO TYPE AND NO VALUE REPEATS THE ONE BEFORE IT, whose type it takes.
 				if vs.Type == nil && len(vs.Values) == 0 {
-					if named[last] {
+					if closedBefore {
 						return nil, fmt.Errorf("constant %s repeats the one before it", vs.Names[0].Name)
 					}
 
 					continue
 				}
 
-				last = ""
+				// EACH INITIALISER'S TYPE IS ITS OWN where the spec declares none: one conversion types no other.
+				declared := ""
 				if vs.Type != nil {
-					last = typeOf(vs.Type)
+					declared = typeOf(vs.Type)
 				}
+				closedBefore = named[declared]
 				for i, n := range vs.Names {
 					if i >= len(vs.Values) {
-						if named[last] {
+						if named[declared] {
 							return nil, fmt.Errorf("constant %s has no value of its own", n.Name)
 						}
 
@@ -426,20 +439,20 @@ func enumsOf(files []*ast.File) (map[string][]string, error) {
 					v := unparen(vs.Values[i])
 					call := conversion(v, named, typeOf)
 					switch {
-					case named[last]:
-						if err := add(last, n.Name, v); err != nil {
+					case named[declared]:
+						if err := add(declared, n.Name, v); err != nil {
 							return nil, err
 						}
 					case vs.Type != nil:
 					case call != nil:
-						last = typeOf(call.Fun)
-						if err := add(last, n.Name, call.Args[0]); err != nil {
+						closedBefore = true
+						if err := add(typeOf(call.Fun), n.Name, call.Args[0]); err != nil {
 							return nil, err
 						}
 					default:
-						if from := mentioned(v, closed); from != "" {
-							return nil, fmt.Errorf("constant %s is computed from %s, of the closed type %s; give it "+
-								"a literal of its own", n.Name, from, closed[from])
+						if from := mentioned(v, closed, named, typeOf); from != "" {
+							return nil, fmt.Errorf("constant %s is computed from %s, of a closed type; give it a "+
+								"literal of its own", n.Name, from)
 						}
 					}
 				}
@@ -485,13 +498,18 @@ func conversion(v ast.Expr, named map[string]bool, typeOf func(ast.Expr) string)
 	return call
 }
 
-// mentioned is the first constant of a closed type e names, "" for none.
-func mentioned(e ast.Expr, closed map[string]string) string {
+// mentioned is the first constant of a closed type, or conversion to one, e holds, "" for none.
+func mentioned(e ast.Expr, closed map[string]string, named map[string]bool, typeOf func(ast.Expr) string) string {
 	found := ""
 	ast.Inspect(e, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && found == "" {
-			if _, ok := closed[id.Name]; ok {
-				found = id.Name
+		switch x := n.(type) {
+		case *ast.Ident:
+			if _, ok := closed[x.Name]; ok && found == "" {
+				found = x.Name
+			}
+		case *ast.CallExpr:
+			if found == "" && named[typeOf(x.Fun)] {
+				found = typeOf(x.Fun) + "(...)"
 			}
 		}
 

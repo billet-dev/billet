@@ -113,9 +113,11 @@ func TestAConstantTheDocumentCannotSayIsRefused(t *testing.T) {
 		"iota":     "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB\n",
 		"a number": "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB sampleWord = 2\n",
 		// UNTYPED, BUT OF THE CLOSED TYPE, as Go gives an expression of one of its constants.
-		"computed untyped":       "\tsampleWordA sampleWord = \"a\"\n\tsampleWordLater = sampleWordA + \"_later\"\n",
-		"converted computed":     "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB = sampleWord(\"b\" + \"c\")\n",
-		"repeating a conversion": "\tsampleWordA = sampleWord(\"a\")\n\tsampleWordB\n",
+		"computed untyped":             "\tsampleWordA sampleWord = \"a\"\n\tsampleWordLater = sampleWordA + \"_later\"\n",
+		"converted computed":           "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB = sampleWord(\"b\" + \"c\")\n",
+		"repeating a conversion":       "\tsampleWordA = sampleWord(\"a\")\n\tsampleWordB\n",
+		"computed from a conversion":   "\tsampleWordA = sampleWord(\"a\")\n\tsampleWordLater = sampleWordA + \"_later\"\n",
+		"a conversion computed inline": "\tsampleWordA sampleWord = \"a\"\n\tsampleWordLater = sampleWord(\"b\") + \"_later\"\n",
 	} {
 		if _, err := wordDocument(t, consts); err == nil {
 			t.Errorf("%s: a document was written", name)
@@ -207,4 +209,27 @@ func TestAFixedArrayOfAClosedMemberHoldsItsValues(t *testing.T) {
 // samplePair is an answer holding a fixed-length array of a closed member.
 type samplePair struct {
 	Pair [2]sampleWord `json:"pair"`
+}
+
+// ONE CONVERSION TYPES NO OTHER NAME OF ITS SPEC: a plain string declared beside a closed constant is no value
+// of the closed type.
+func TestAConversionTypesNoOtherNameOfItsSpec(t *testing.T) {
+	t.Parallel()
+
+	doc, err := wordDocument(t, "\tsampleWordA, sampleLabel = sampleWord(\"a\"), \"display\"\n")
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	var d map[string]any
+	if err := json.Unmarshal(doc, &d); err != nil {
+		t.Fatal(err)
+	}
+	props, ok := dig(d, "components", "schemas", "openapi.sampleWorded", "properties").(map[string]any)
+	if !ok {
+		t.Fatalf("no schema for the answer: %s", doc)
+	}
+	if enum := memberEnum(t, props, "word"); !slices.Equal(enum, []any{"a"}) {
+		t.Errorf("the closed member's values are %v, want [a]", enum)
+	}
 }
