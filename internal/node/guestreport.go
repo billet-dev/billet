@@ -419,16 +419,14 @@ func (s *CacheService) TakeGuestReport(ctx context.Context, instance string) (al
 // guestMemoryOf is report's memory peak as its head decodes, nil for a report with no bytes or a head that
 // does not decode, which a reader then judges itself.
 func guestMemoryOf(report *alloc.GuestReport) *alloc.GuestMemory {
-	if len(report.Data) == 0 || report.Codec != alloc.GuestReportCodec {
+	if report.Codec != alloc.GuestReportCodec {
 		return nil
 	}
 
-	head, err := guestreport.DecodeHead(report.Data)
-	if err != nil {
+	m, ok := guestreport.DecodeMemory(report.Data, report.Accepted, report.FinalSeen, report.NodeRestarted)
+	if !ok {
 		return nil
 	}
-
-	m := guestreport.MemoryOf(&head, report.Accepted, report.FinalSeen, report.NodeRestarted)
 	out := &alloc.GuestMemory{KeptWhole: m.KeptWhole, Samples: m.Samples}
 	if m.HasPeak {
 		out.PeakUsedBytes, out.PeakTotalBytes = m.Peak.UsedBytes, m.Peak.TotalBytes

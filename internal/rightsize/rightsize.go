@@ -471,6 +471,9 @@ func guestPeakOf(d *alloc.JobDetail) (int64, int64, bool, error) {
 		return 0, 0, false, err
 	}
 	if memory != nil {
+		if !memory.KeptWhole {
+			return 0, 0, false, nil
+		}
 		used, total, ok := memory.Peak()
 
 		return used, total, ok, nil

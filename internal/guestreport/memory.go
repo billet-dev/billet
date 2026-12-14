@@ -67,3 +67,19 @@ func MemoryOf(r *Report, accepted int64, finalSeen, nodeRestarted bool) Memory {
 	return Memory{KeptWhole: KeptWhole(r, accepted, finalSeen, nodeRestarted), Samples: int64(len(r.Samples)),
 		Peak: peak, HasPeak: ok}
 }
+
+// DecodeMemory is the memory of a report's encoded bytes as its head decodes, and false for no bytes or a
+// head that does not decode, which a reader then judges itself: what the node keeps beside a report it
+// records, and the operator's backfill beside one kept before.
+func DecodeMemory(data []byte, accepted int64, finalSeen, nodeRestarted bool) (Memory, bool) {
+	if len(data) == 0 {
+		return Memory{}, false
+	}
+
+	head, err := DecodeHead(data)
+	if err != nil {
+		return Memory{}, false
+	}
+
+	return MemoryOf(&head, accepted, finalSeen, nodeRestarted), true
+}

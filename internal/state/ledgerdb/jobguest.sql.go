@@ -102,21 +102,21 @@ func (q *Queries) ReadJobGuestReport(ctx context.Context, leaseID string) (JobGu
 
 const recordJobGuestMemories = `-- name: RecordJobGuestMemories :execrows
 WITH RECURSIVE slot (n, rec, rest) AS (
-    SELECT 0, substr(CAST($1 AS TEXT), 1, 90),
-           substr(CAST($1 AS TEXT), 91)
+    SELECT 0, substr(CAST($1 AS TEXT), 1, 122),
+           substr(CAST($1 AS TEXT), 123)
      WHERE 0 < CAST($2 AS BIGINT)
     UNION ALL
-    SELECT n + 1, substr(rest, 1, 90), substr(rest, 91)
+    SELECT n + 1, substr(rest, 1, 122), substr(rest, 123)
       FROM slot WHERE n + 1 < CAST($2 AS BIGINT)
 )
 INSERT INTO job_guest_memory (lease_id, kept_whole, samples, peak_used_bytes, peak_total_bytes)
-SELECT substr(rec, 1, 32),
-       CAST(substr(rec, 33, 1) AS BIGINT),
-       CAST(substr(rec, 34, 19) AS BIGINT),
-       CAST(NULLIF(rtrim(substr(rec, 53, 19)), '') AS BIGINT),
-       CAST(NULLIF(rtrim(substr(rec, 72, 19)), '') AS BIGINT)
+SELECT rtrim(substr(rec, 1, 64)),
+       CAST(substr(rec, 65, 1) AS BIGINT),
+       CAST(substr(rec, 66, 19) AS BIGINT),
+       CAST(NULLIF(rtrim(substr(rec, 85, 19)), '') AS BIGINT),
+       CAST(NULLIF(rtrim(substr(rec, 104, 19)), '') AS BIGINT)
   FROM slot
- WHERE EXISTS (SELECT 1 FROM job_guest_reports g WHERE g.lease_id = substr(slot.rec, 1, 32))
+ WHERE EXISTS (SELECT 1 FROM job_guest_reports g WHERE g.lease_id = rtrim(substr(slot.rec, 1, 64)))
 ON CONFLICT (lease_id) DO NOTHING
 `
 
@@ -132,9 +132,10 @@ type RecordJobGuestMemoriesParams struct {
 //
 // ONE STATEMENT FOR A BATCH, as RecordJobDestinations is: the caller packs the
 // rows into one string of fixed-width records (internal/alloc
-// packGuestMemories: the lease id's 32 characters, the kept-whole flag's 1, the
-// sample count as 19 zero-padded digits, then the peak's used and total bytes
-// the same way or 19 spaces each where no sample said one, 90 characters a row),
+// packGuestMemories: the lease id space-padded to 64 characters, the kept-whole
+// flag's 1, the sample count as 19 zero-padded digits, then the peak's used and
+// total bytes the same way or 19 spaces each where no sample said one, 122
+// characters a row),
 // and each step of the recursive slot list carries the rest.
 func (q *Queries) RecordJobGuestMemories(ctx context.Context, arg RecordJobGuestMemoriesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordJobGuestMemories, arg.Packed, arg.RowCount)

@@ -23,13 +23,28 @@ type LeaseGuestMemory struct {
 
 // The packed record a guest memory peak is written as (queries/jobguest.sql RecordJobGuestMemories).
 const (
-	packedMemoryLeaseWidth = 32
+	packedMemoryLeaseWidth = 64
 	packedMemoryCountWidth = 19
 	packedMemoryRowWidth   = packedMemoryLeaseWidth + 1 + 3*packedMemoryCountWidth
 )
 
 // MaxGuestMemoryBatch is the most rows one backfill write takes, one short transaction.
 const MaxGuestMemoryBatch = 256
+
+// GuestMemoryLeaseFits says a lease id fits the record a guest memory peak is written as: printable ASCII
+// with no space, at most 64 bytes, which every id the ledger makes is.
+func GuestMemoryLeaseFits(id string) bool {
+	if id == "" || len(id) > packedMemoryLeaseWidth {
+		return false
+	}
+	for i := range len(id) {
+		if c := id[i]; c <= ' ' || c > '~' {
+			return false
+		}
+	}
+
+	return true
+}
 
 // packGuestMemories is rows as the statement's fixed-width records, and their count.
 func packGuestMemories(rows []LeaseGuestMemory) (string, int64, error) {
@@ -38,7 +53,7 @@ func packGuestMemories(rows []LeaseGuestMemory) (string, int64, error) {
 
 	for i := range rows {
 		r := &rows[i]
-		if len(r.LeaseID) != packedMemoryLeaseWidth || strings.ContainsAny(r.LeaseID, " \t\r\n") {
+		if !GuestMemoryLeaseFits(r.LeaseID) {
 			return "", 0, fmt.Errorf("alloc: lease %q does not fit the ledger's record", r.LeaseID)
 		}
 		if err := r.Memory.Validate(); err != nil {
@@ -49,7 +64,8 @@ func packGuestMemories(rows []LeaseGuestMemory) (string, int64, error) {
 		if r.Memory.KeptWhole {
 			whole = 1
 		}
-		fmt.Fprintf(&b, "%s%d%0*d", r.LeaseID, whole, packedMemoryCountWidth, r.Memory.Samples)
+		fmt.Fprintf(&b, "%-*s%d%0*d", packedMemoryLeaseWidth, r.LeaseID, whole, packedMemoryCountWidth,
+			r.Memory.Samples)
 
 		// NO PEAK IS SPACES, which the statement keeps as NULL: zeros would say a sample said none was used.
 		if used, total, ok := r.Memory.Peak(); ok {
