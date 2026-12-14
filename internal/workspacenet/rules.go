@@ -27,6 +27,37 @@ const (
 // workspace, which these rules judge. IPv6 never leaves a workspace at all.
 var internalRanges = []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}
 
+// A guest's route by the main table (#2088): every packet a guest in a namespace of its own sends
+// leaves its namespace under its veth's own address in the workspace range (NamespaceScript's
+// masquerade), and the host drops any other source a veth forwards (HostScript), so the host's two
+// policy rules route a packet from that range by the main table
+// (RoutePref), or nowhere (UnreachablePref), ahead of any VPN's: by source, in the kernel, with nothing
+// of nftables between, so no flush, reload or restart of a firewall can make a guest's packet skip them.
+// The host's own packets from a veth's address, its resolver's answers and DHCP, are main's anyway, and
+// a reply to a guest is to the range, never from it. THE RULES CARRY RouteProtocol, so a rule is billet's
+// only by it, and a delete, which the kernel matches on it (measured on kernel 7.0, 2026-12-14), never
+// takes another manager's rule at the same priority.
+const (
+	RouteProtocol   = 177
+	RoutePref       = 98
+	UnreachablePref = 99
+)
+
+// RouteLookupArgs and RouteUnreachableArgs are ip's words for billet's two policy rules for the
+// workspace range pool, after "rule add" or "rule del" (#2088): a packet from pool looked up in the main
+// table, and one main cannot route answered unreachable, so it is never handed to another table; each
+// carrying RouteProtocol.
+func RouteLookupArgs(pool netip.Prefix) []string {
+	return []string{"priority", strconv.Itoa(RoutePref), "from", pool.Masked().String(), "lookup", "main",
+		"protocol", strconv.Itoa(RouteProtocol)}
+}
+
+// RouteUnreachableArgs is RouteLookupArgs' unreachable rule.
+func RouteUnreachableArgs(pool netip.Prefix) []string {
+	return []string{"priority", strconv.Itoa(UnreachablePref), "from", pool.Masked().String(), "unreachable",
+		"protocol", strconv.Itoa(RouteProtocol)}
+}
+
 // InternalRanges is internalRanges for the egress package, which refuses them in a
 // workspace's own chain too. A copy, so a caller cannot change what the host refuses.
 func InternalRanges() []string { return slices.Clone(internalRanges) }
@@ -52,6 +83,11 @@ type HostRules struct {
 	// with no storage mark's exception (#1510), which OwnScript writes alone when the host's other
 	// networks cannot be read.
 	Own []netip.Prefix
+	// Tunnels refuses a workspace veth's guest any way out but an Ethernet device (#2088): given while
+	// guests are routed by main, and while any guest's own chain may still be narrowed to main's
+	// networks, so a policy rule removed by hand drops a guest's packet at a tunnel rather than lend it
+	// the host's identity.
+	Tunnels bool
 }
 
 // ifaceRe keeps what is rendered into a script to what is safe there: a device name
@@ -232,6 +268,12 @@ func NamespaceScript(b Binding) (string, error) {
 	rule("postrouting", "oifname %s masquerade", uplink)
 
 	line("add chain %s forward { type filter hook forward priority filter; policy drop; }", namespaceTable)
+	// NOTHING CONNTRACK CANNOT TRACK LEAVES (#2088): it NATs no packet it judges invalid (a SYN with a FIN,
+	// a segment out of its window), which would leave by the uplink with whatever source the guest wrote,
+	// past the host's rules that route the workspace range by main. Here, in the namespace's own table,
+	// no flush of the host's tables takes it away.
+	rule("forward", "ct state invalid counter drop")
+
 	// THE GUEST'S ONLY WAY OUT, ITS RESOLVER'S INCLUDED, and none while it is held: not
 	// even a flow a namespace's earlier rules admitted.
 	if !b.Held {
@@ -302,6 +344,10 @@ func NamespaceScript(b Binding) (string, error) {
 // on this host past the input chain's, but never one in guestNets or the range.
 //
 // THE MASQUERADE IS KEYED ON THE RANGE, and a workspace's veth is never its way out.
+//
+// AND A GUEST ROUTED BY MAIN (RouteLookupArgs, #2088) leaves by the main table's routes or not at
+// all, so a VPN that routes the host's own traffic by a table of its own (WARP's, a tailnet's) never
+// carries it under the host's identity, and its table is no network of the host's to refuse.
 func HostScript(r HostRules) (string, error) {
 	pool, storageMark, guestNets := r.Pool, r.StorageMark, r.GuestNets
 
@@ -348,7 +394,24 @@ func HostScript(r HostRules) (string, error) {
 	}
 
 	line("add table %s", hostTable)
+
 	chain(hostTable, "forward", "type filter hook forward priority filter; policy accept;")
+
+	// NO WAY OUT BUT AN ETHERNET DEVICE while guests are routed by main, or one's own chain may still be
+	// narrowed to main's networks: a tunnel (a tun, WireGuard) is ARPHRD_NONE, so a policy rule removed
+	// between two sweeps, which would hand a guest's packet to a VPN's table, drops it rather than lend the
+	// host's identity (measured on kernel 7.0, 2026-12-14). AN ETHERNET-TYPE VPN (a TAP) OR POLICY IPSEC IS
+	// NOT TOLD APART by this, and is no exit a guest routed by main is promised.
+	if r.Tunnels {
+		line("add rule %s forward iifname %s meta oiftype != ether counter drop", hostTable, links)
+	}
+
+	// NOTHING FORWARDED FROM A WORKSPACE VETH BUT FROM THE RANGE (#2088): the namespace's masquerade puts
+	// every packet it forwards under its veth's address, but conntrack NATs no packet it judges invalid (a
+	// SYN with a FIN, a segment out of its window), which would leave with whatever source the guest wrote,
+	// past the policy rules that route the range by main and the host's masquerade alike. Whatever the
+	// routing, a source outside the range is no guest's.
+	line("add rule %s forward iifname %s ip saddr != %s counter drop", hostTable, links, pool)
 	line("add rule %s forward iifname %s oifname %s counter drop", hostTable, links, links)
 	line("add rule %s forward oifname %s ct state new counter drop", hostTable, links)
 	line("add rule %s forward iifname %s ip daddr { %s } counter drop", hostTable, links, guestSet)
@@ -530,4 +593,29 @@ func (listed RuleCounts) Holds(script string) error {
 	}
 
 	return nil
+}
+
+// RouteGetTable reads `ip -4 -j route get <address>`'s answer (iproute2 6.1) for the table the route it
+// found is in (#2088): "main" where the answer names none, as iproute2 leaves main out. An answer that is
+// not one route is an error, never main.
+func RouteGetTable(listing []byte) (string, error) {
+	var routes []struct {
+		Dst   string `json:"dst"`
+		Table string `json:"table"`
+		Type  string `json:"type"`
+	}
+
+	if err := json.Unmarshal(listing, &routes); err != nil {
+		return "", fmt.Errorf("workspacenet: read ip's route: %w", err)
+	}
+
+	if len(routes) != 1 || routes[0].Dst == "" {
+		return "", fmt.Errorf("workspacenet: ip answered %d routes, not one", len(routes))
+	}
+
+	if routes[0].Table == "" {
+		return "main", nil
+	}
+
+	return routes[0].Table, nil
 }

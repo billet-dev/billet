@@ -146,7 +146,13 @@ func (p *Provider) hostNetworksChanged(ctx context.Context, lost bool) {
 		return
 	}
 
-	if err := p.ensureHostRules(ctx); err != nil && ctx.Err() == nil {
+	switch err := p.ensureHostRules(ctx); {
+	case err == nil || ctx.Err() != nil:
+	case errors.Is(err, errNotRoutedByMain) || errors.Is(err, errRouteRulesLeft):
+		p.log.Warn("this host's networks changed, and the rules around running workspaces are rewritten for them, "+
+			"but guests in namespaces of their own are not routed as configured, so none is launched until they "+
+			"are; this is tried again at the next notice or sweep", "error", err)
+	default:
 		p.log.Error("this host's networks changed, and the rules around running workspaces could not be rewritten "+
 			"for them; this is tried again at the next notice or sweep", "error", err)
 	}

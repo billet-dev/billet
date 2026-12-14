@@ -316,6 +316,11 @@ type binding struct {
 	// own is the node's own public addresses, each a /32 (#1437), which a workspace's chain refuses
 	// before its storage network as well as within refuse (#1510).
 	own []netip.Prefix
+	// byMain says a routed guest is routed by main (#2088), billet's policy rules routing its range: its
+	// refusal and a public guest's prefixes were made from the networks the main table reaches alone. The
+	// host's rules refuse it any way out but an Ethernet device for as long as such rules are in force
+	// (Host.AnyRoutedByMain).
+	byMain bool
 	// storage is the storage network the guest reaches on Ceph's ports, marked for
 	// the role's guard; nil for none.
 	storage []netip.Prefix
