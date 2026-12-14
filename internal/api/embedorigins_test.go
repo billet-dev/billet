@@ -155,10 +155,11 @@ func TestAnEmbedOriginsWriteSaysWhatCouldNotBeDone(t *testing.T) {
 		Limit: application.EmbedOriginChangesPerMinute, RetryAfter: 30 * time.Second})
 	apps.mu.Unlock()
 
-	if code, body := send(t, a, keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserEmbed), http.MethodPut, embedPath,
-		embedPath, `{"origins": []}`); code != http.StatusTooManyRequests ||
-		!strings.Contains(string(body), `"quota":"embed_origin_changes"`) {
-		t.Errorf("changes past the bound: %d %s; want 429 naming embed_origin_changes", code, body)
+	if code, body, header := sendHeaders(t, a, keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserEmbed),
+		http.MethodPut, embedPath, embedPath, `{"origins": []}`); code != http.StatusTooManyRequests ||
+		!strings.Contains(string(body), `"quota":"embed_origin_changes"`) || header.Get("Retry-After") != "30" {
+		t.Errorf("changes past the bound: %d %s, Retry-After %q; want 429 naming embed_origin_changes, and 30",
+			code, body, header.Get("Retry-After"))
 	}
 
 	apps.mu.Lock()
