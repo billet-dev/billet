@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,7 +14,9 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
+	"github.com/billet-dev/billet/internal/openapi"
 	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // fakeSchedules is the schedules backend, in memory: octocat (1001) holds one, hubot (2002)
@@ -33,6 +36,8 @@ type fakeSchedules struct {
 	sealingAsked int
 	// ranBy are the grants each run asked now was handed, in order (#1421).
 	ranBy []schedule.Attribution
+	// runRefused is what RunNow answers, when set.
+	runRefused error
 }
 
 func scheduleID(n int) string { return strings.Repeat("a", 31) + string(rune('0'+n)) }
@@ -131,7 +136,11 @@ func (f *fakeSchedules) RunNow(_ context.Context, id string, by schedule.Attribu
 ) {
 	f.mu.Lock()
 	f.ranBy = append(f.ranBy, by)
+	refused := f.runRefused
 	f.mu.Unlock()
+	if refused != nil {
+		return schedule.Run{}, refused
+	}
 
 	if guard != nil {
 		f.mu.Lock()
@@ -233,6 +242,49 @@ func TestAScheduleIsItsOwners(t *testing.T) {
 
 	if f.rows[scheduleID(2)].Paused() || f.rows[scheduleID(2)].Deleted() {
 		t.Error("another's schedule was changed")
+	}
+}
+
+// A RUN ASKED NOW PAST ITS OWNER'S RATE ANSWERS 429 WITH A RETRY-AFTER THE DOCUMENT DESCRIBES (#1244), in
+// whole seconds rounded up; one past a count says no time, since none frees it.
+func TestARunAskedPastItsRateSaysWhenToAskAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSchedules()
+	a := schedulesAPI(t, f)
+	g := person(t, "")
+	mine := "/api/v1/schedules/" + scheduleID(1) + "/run"
+
+	for _, c := range []struct {
+		refused *schedule.Exceeded
+		retry   string
+	}{
+		{&schedule.Exceeded{Which: schedule.QuotaRunsNow, Limit: schedule.RunsNowPerMinute,
+			RetryAfter: 1500 * time.Millisecond}, "2"},
+		{&schedule.Exceeded{Which: schedule.QuotaRunsPerDay, Limit: 4, RetryAfter: time.Hour}, "3600"},
+		{&schedule.Exceeded{Which: schedule.QuotaConcurrentRuns, Limit: 2}, ""},
+	} {
+		f.mu.Lock()
+		f.runRefused = c.refused
+		f.mu.Unlock()
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, mine, http.NoBody)
+		req = req.WithContext(webauth.WithGrant(req.Context(), g))
+		rec := httptest.NewRecorder()
+		a.ServeHTTP(rec, req)
+
+		if err := openapi.Validate(schema(t), http.MethodPost, "/api/v1/schedules/{id}/run", rec.Code,
+			rec.Body.Bytes()); err != nil {
+			t.Errorf("%s: the answer is not the document's: %v", c.refused.Which, err)
+		}
+		if err := openapi.ValidateHeaders(schema(t), http.MethodPost, "/api/v1/schedules/{id}/run", rec.Code,
+			rec.Header()); err != nil {
+			t.Errorf("%s: the answer's headers are not the document's: %v", c.refused.Which, err)
+		}
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != c.retry {
+			t.Errorf("%s answered %d, Retry-After %q; want 429 and %q", c.refused.Which, rec.Code,
+				rec.Header().Get("Retry-After"), c.retry)
+		}
 	}
 }
 

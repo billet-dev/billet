@@ -275,6 +275,9 @@ func send(t *testing.T, a *api.API, g *webauth.Grant, method, pattern, target, b
 		t.Errorf("%s %s answered %d with what the document does not describe: %v\n%s", method, target, rec.Code,
 			err, rec.Body)
 	}
+	if err := openapi.ValidateHeaders(schema(t), method, pattern, rec.Code, rec.Header()); err != nil {
+		t.Errorf("%s %s: %v", method, target, err)
+	}
 
 	return rec.Code, rec.Body.Bytes()
 }

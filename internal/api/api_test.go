@@ -507,6 +507,9 @@ func get(t *testing.T, a *api.API, g *webauth.Grant, pattern, target string) (in
 	if err := openapi.Validate(schema(t), http.MethodGet, pattern, rec.Code, body); err != nil {
 		t.Errorf("GET %s answered %d with what the document does not describe: %v\n%s", target, rec.Code, err, body)
 	}
+	if err := openapi.ValidateHeaders(schema(t), http.MethodGet, pattern, rec.Code, rec.Header()); err != nil {
+		t.Errorf("GET %s: %v", target, err)
+	}
 
 	return rec.Code, body
 }
