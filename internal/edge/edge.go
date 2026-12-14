@@ -439,7 +439,7 @@ func New(base context.Context, o Options) (*Server, error) {
 		views: views{byApp: map[string]int{}, slots: make(chan struct{}, viewAll), frameWait: viewWriteWait,
 			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap,
 			edge:  &sharedPace{p: pace{rate: float64(o.EdgeViewBandwidth), cap: viewPauseCap}},
-			input: viewInputBandwidth},
+			input: viewInputBandwidth, shares: map[string]*pace{}, edgeRate: float64(o.EdgeViewBandwidth)},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
 		viewerMinting: make(chan struct{}, viewerMints),
 		viewerWait:    viewerReadWait, viewerSDK: sdk}, nil
