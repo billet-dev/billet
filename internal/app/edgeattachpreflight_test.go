@@ -1,0 +1,89 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/webauth"
+	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacectl"
+)
+
+// A TERMINAL'S PREFLIGHT ANSWERS THE ATTACH'S OWN DECISION AND OPENS NOTHING: a proved owner's yes,
+// each of GitHub's noes, no node wire, another person and a workspace not running, each answered as
+// Open answers it, with no stream opened and no binding held.
+func TestATerminalsPreflightAnswersTheAttachsDecision(t *testing.T) {
+	t.Parallel()
+
+	streams := &attachStreams{}
+	a, bindings := anAttach(attachProver{}, streams)
+	if refused := a.Check(t.Context(), theOwner(t), previewWS); refused != nil {
+		t.Errorf("a proved owner's preflight was refused: %+v", refused)
+	}
+	bindings.mu.Lock()
+	held := len(bindings.bound)
+	bindings.mu.Unlock()
+	if len(streams.opens) != 0 || held != 0 {
+		t.Errorf("a preflight opened %d streams and holds %d bindings; want none", len(streams.opens), held)
+	}
+
+	for name, prover := range map[string]attachProver{
+		"GitHub refused": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, workspacectl.ErrNotProved,
+			github.ErrNoWriteAccess)},
+		"GitHub could not tell": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, workspacectl.ErrNotProved,
+			errors.New("GitHub did not answer"))},
+	} {
+		a, _ := anAttach(prover, &attachStreams{})
+		_, opened := a.Open(t.Context(), theOwner(t), previewWS)
+		if checked := a.Check(t.Context(), theOwner(t), previewWS); checked == nil || opened == nil ||
+			*checked != *opened {
+			t.Errorf("%s: the preflight answered %+v and the open %+v; want the same refusal", name, checked, opened)
+		}
+	}
+
+	noWire, _ := anAttach(attachProver{}, &attachStreams{})
+	noWire.plane, noWire.bindings = nil, nil
+	if refused := noWire.Check(t.Context(), theOwner(t), previewWS); refused != refuseAttachNoWire {
+		t.Errorf("no node wire: the preflight answered %+v; want not offered", refused)
+	}
+
+	other := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Subject: "mallory",
+		SubjectID: "2002"}, webauth.NewScope([]string{"acme"}, nil), time.Now().Add(time.Hour))
+	if refused := a.Check(t.Context(), other, previewWS); refused == nil || refused.Status != http.StatusNotFound {
+		t.Errorf("another person's preflight answered %+v; want 404", refused)
+	}
+
+	suspended := aRunningPreviewWorkspace()
+	suspended.State = workspace.StateSuspended
+	a.ops = api.NewWorkspaceOps(attachWorkspaces{ws: suspended})
+	if refused := a.Check(t.Context(), theOwner(t), previewWS); refused == nil || refused.Status != http.StatusConflict {
+		t.Errorf("a suspended workspace's preflight answered %+v; want 409", refused)
+	}
+}
+
+// THE PREFLIGHT IS THE EDGE'S ATTACH'S, wired before the edge is built, and one asked of an edge
+// whose attach was never built is not offered.
+func TestTheWorkspacesTerminalPreflightIsTheEdgesAttach(t *testing.T) {
+	t.Parallel()
+
+	if refused := (&edgeWorkspaces{}).Check(t.Context(), theOwner(t), previewWS); refused != refuseTerminalUnbuilt {
+		t.Errorf("an unbuilt attach's preflight answered %+v; want not offered", refused)
+	}
+
+	body := bodyOfFunc(t, "edge.go", "func serveEdge(")
+	set := strings.Index(body, "workspaces.terminal = attach")
+	built := strings.Index(body, "edge.New(")
+	if set < 0 || built < 0 || built < set {
+		t.Errorf("serveEdge sets the preflight's attach at %d and builds the edge at %d; want it set first", set, built)
+	}
+	if !strings.Contains(bodyOfFunc(t, "edge.go", "func edgeOptions("), "api.WithWorkspaceTerminals(workspaces)") {
+		t.Error("edgeOptions does not hand the API the workspaces' preflight")
+	}
+}

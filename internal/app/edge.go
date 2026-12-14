@@ -157,6 +157,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// the node wire is served, and previews where they are configured.
 	var bindings *edgePreviews
 	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx}
+	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
+	workspaces.terminal = attach
 
 	if plane != nil {
 		bindings = newEdgePreviews(a, plane, cfg.Server.Workspaces, log)
@@ -427,6 +429,9 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	if opt, ok := jobLogsOption(cfg, a, plane); ok {
 		apiOpts = append(apiOpts, opt)
 	}
+
+	// WORKSPACES' TERMINALS' PREFLIGHT, the edge's attach's decision once serveEdge has built it.
+	apiOpts = append(apiOpts, api.WithWorkspaceTerminals(workspaces))
 
 	// JOBS' TERMINALS WHERE A TIER OFFERS ONE (#533), decided by the SSH gateway's authority.
 	if terminals != nil {

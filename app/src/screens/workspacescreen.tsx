@@ -10,6 +10,7 @@ import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
 import { moving, startSettled } from "../workspaces/words";
 import { WorkspaceView } from "./workspace";
+import { WorkspaceTerminalView } from "./workspaceterminal";
 
 // How long an agent start is followed, as `billet ws agent start` follows one: past it, its
 // guest has not said, and the workspace's agent shows whatever it says later.
@@ -205,6 +206,7 @@ function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { a
       refusal={refusal}
       offerDiscard={offerDiscard}
       startOutcome={start ? "starting" : outcome}
+      terminal={<WorkspaceTerminalView id={ws.value.id} api={api} ask={ask} />}
       actions={{
         onSuspend: () => run("Suspending…", () => ask(api.POST("/api/v1/workspaces/{id}/suspend", path)), readAfter),
         onResume: () => run("Resuming…", () => ask(api.POST("/api/v1/workspaces/{id}/resume", path)), readAfter),

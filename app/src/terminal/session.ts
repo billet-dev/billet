@@ -37,15 +37,26 @@ export interface SocketLike {
 
 const socketOpen = 1;
 
-// attachPath is the one shape of path a terminal is opened at: a job's attach, by a lease's
-// characters, so nothing the API answers can name another host. Its endings are worded for a
-// job's VM; a workspace's terminal would add its own path and words together.
-const attachPath = /^\/api\/v1\/jobs\/[0-9a-f]{32}\/attach$/;
+// The two shapes of path a terminal is opened at, each by its id's characters, so nothing the API
+// answers can name another host: a job's attach (#533) and a workspace's (ADR-040). Each is worded
+// for what it reaches.
+const jobAttachPath = /^\/api\/v1\/jobs\/[0-9a-f]{32}\/attach$/;
+const workspaceAttachPath = /^\/api\/v1\/workspaces\/[0-9a-f]{32}\/attach$/;
+
+// Subject is what a terminal reaches, which its endings are worded for.
+export type Subject = "job" | "workspace";
+
+// subjectOf is what a terminal at url or path reaches: a workspace's attach path, or a job's VM.
+export function subjectOf(urlOrPath: string): Subject {
+  const path = urlOrPath.replace(/^wss?:\/\/[^/]*/, "");
+
+  return workspaceAttachPath.test(path) ? "workspace" : "job";
+}
 
 // attachURL is the WebSocket's URL for path at the page's own origin, wss on an https page, or
 // undefined for a path of any other shape.
 export function attachURL(page: { protocol: string; host: string }, path: string): string | undefined {
-  if (!attachPath.test(path)) {
+  if (!jobAttachPath.test(path) && !workspaceAttachPath.test(path)) {
     return undefined;
   }
 
@@ -54,8 +65,10 @@ export function attachURL(page: { protocol: string; host: string }, path: string
 
 // endingWords is how a terminal ended, in billet's words, by the edge's code: a shell's exit
 // with its status where the guest sent one, and a connection that never opened as one that
-// could not be opened.
-export function endingWords(code: number, status: number | undefined, opened: boolean): string {
+// could not be opened; worded for what the terminal reached.
+export function endingWords(code: number, status: number | undefined, opened: boolean, subject: Subject = "job"): string {
+  const reached = subject === "workspace" ? "the workspace" : "the job's VM";
+
   switch (code) {
     case closeNormal:
       if (status === undefined) {
@@ -68,9 +81,11 @@ export function endingWords(code: number, status: number | undefined, opened: bo
     case closeAuthorisationEnded:
       return "Your authorisation ended, or could not be asked again: you signed out, GitHub no longer lets you write to the repository, or it could not be asked just now. Open the terminal again.";
     case closeMoved:
-      return "The job's VM is no longer running.";
+      return subject === "workspace"
+        ? "The workspace stopped, or moved to another host; open the terminal again once it runs."
+        : "The job's VM is no longer running.";
     case closeRelayLost:
-      return "The relay to the job's VM was lost; open the terminal again.";
+      return `The relay to ${reached} was lost; open the terminal again.`;
     case closeUnsupported:
       return "The terminal was sent something it does not read, and closed.";
     default:
@@ -90,6 +105,7 @@ export class TerminalSession {
     url: string,
     private readonly sink: TerminalSink,
     make: (url: string, protocol: string) => SocketLike = (u, p) => new WebSocket(u, p) as unknown as SocketLike,
+    private readonly subject: Subject = subjectOf(url),
   ) {
     this.socket = make(url, attachProtocol);
     this.socket.binaryType = "arraybuffer";
@@ -131,7 +147,7 @@ export class TerminalSession {
       return;
     }
     this.done = true;
-    this.sink.ended({ code, words: endingWords(code, this.status, this.wasOpen) });
+    this.sink.ended({ code, words: endingWords(code, this.status, this.wasOpen, this.subject) });
   }
 
   // send is the person's input, as data frames, while the terminal is open.

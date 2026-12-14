@@ -84,22 +84,12 @@ const attachWhyWait = 5 * time.Second
 // the owner is proved again, whoever attaches: a terminal reaches what the owner's
 // credentials reach.
 func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*edge.Attachment, *api.Refusal) {
-	access, refused := e.ops.Attachable(ctx, g, id)
+	access, refused := e.admit(ctx, g, id)
 	if refused != nil {
 		return nil, refused
 	}
 
 	ws := access.Workspace
-
-	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
-	// workspace, as the API says every other refusal.
-	if e.plane == nil {
-		return nil, refuseAttachNoWire
-	}
-
-	if refused := e.prove(ctx, ws, !access.Owner()); refused != nil {
-		return nil, refused
-	}
 
 	compute, err := e.computes.WorkspaceCompute(ctx, ws.CurrentCompute)
 	if err != nil {
@@ -168,6 +158,36 @@ func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*ed
 	e.bindings.Used(ctx, edge.PreviewTarget{Workspace: ws.ID, Compute: ws.CurrentCompute})
 
 	return &edge.Attachment{Stream: stream, Life: life, End: end, Abort: abort, Shared: !access.Owner()}, nil
+}
+
+// admit is everything an attach decides before it opens a stream: the API's decision, a node wire,
+// and the owner proved again, whoever attaches. The one decision the preflight answers (Check).
+func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string) (api.Access, *api.Refusal) {
+	access, refused := e.ops.Attachable(ctx, g, id)
+	if refused != nil {
+		return api.Access{}, refused
+	}
+
+	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
+	// workspace, as the API says every other refusal.
+	if e.plane == nil {
+		return api.Access{}, refuseAttachNoWire
+	}
+
+	if refused := e.prove(ctx, access.Workspace, !access.Owner()); refused != nil {
+		return api.Access{}, refused
+	}
+
+	return access, nil
+}
+
+// Check is the preflight a browser asks before it opens a terminal (GET
+// /api/v1/workspaces/{id}/terminal), since it cannot read why an upgrade was refused: admit's
+// answer, nothing opened.
+func (e *edgeAttach) Check(ctx context.Context, g *webauth.Grant, id string) *api.Refusal {
+	_, refused := e.admit(ctx, g, id)
+
+	return refused
 }
 
 // stillOn is nil when workspace id still runs on compute for g, read again from the
