@@ -54,8 +54,10 @@ func TestEdgePushServicesAndSubjectAreRefusedWhenNotUsable(t *testing.T) {
 		{"upper case", "push:\n  enabled: true\n  services: [Push.Example.com]\n", "lower-case letters"},
 		{"an address", "push:\n  enabled: true\n  services: [10.0.0.1]\n", "is an address"},
 		{"twice", "push:\n  enabled: true\n  services: [push.example.com, push.example.com]\n", "names \"push.example.com\" twice"},
-		{"a subject that is neither", "push:\n  enabled: true\n  subject: ops@example.com\n", "must be a mailto: or an https: URL"},
-		{"an empty mailto", "push:\n  enabled: true\n  subject: \"mailto:\"\n", "must be a mailto: or an https: URL"},
+		{"a subject that is neither", "push:\n  enabled: true\n  subject: ops@example.com\n", "must be a mailto: address"},
+		{"an empty mailto", "push:\n  enabled: true\n  subject: \"mailto:\"\n", "must be a mailto: address"},
+		{"an https with no host", "push:\n  enabled: true\n  subject: \"https://\"\n", "must be a mailto: address"},
+		{"a mailto with no domain", "push:\n  enabled: true\n  subject: \"mailto:ops\"\n", "must be a mailto: address"},
 	} {
 		_, err := Load(writeConfig(t, edgeYAML(goodEdge+tc.block)))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -71,5 +73,9 @@ func TestEdgePushServicesAndSubjectAreRefusedWhenNotUsable(t *testing.T) {
 	}
 	if _, err := Load(writeConfig(t, edgeYAML(plain+"push:\n  enabled: true\n  subject: mailto:ops@example.com\n"))); err != nil {
 		t.Errorf("an http edge's push with a subject: %v", err)
+	}
+	// A DEPLOYMENT THAT SENDS NOTHING IS ASKED NO SUBJECT.
+	if _, err := Load(writeConfig(t, edgeYAML(plain+"push:\n  enabled: false\n"))); err != nil {
+		t.Errorf("an http edge's push turned off: %v", err)
 	}
 }

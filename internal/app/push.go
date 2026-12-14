@@ -22,6 +22,7 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guestagentstate"
 	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/webpush"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -42,8 +43,10 @@ const (
 	// pushGap is the least time between two pushes about one workspace: one owed sooner waits, and the
 	// latest state wins.
 	pushGap = time.Minute
-	// pushTTL is how long a push service holds a message for a device that is away.
-	pushTTL = 12 * time.Hour
+	// pushTTL is the longest a push service holds a message for a device that is away, and a message is
+	// never held past its session's expiry: a device signed out hears at most what was sent before, for
+	// this long.
+	pushTTL = 10 * time.Minute
 	// pushDeploymentOwner is the owner of the deployment's own data key in the push domain, the VAPID
 	// key's: never a GitHub id, which is decimal.
 	pushDeploymentOwner = "deployment"
@@ -75,9 +78,15 @@ type pushService struct {
 	log      *slog.Logger
 	// send sends one request and answers the push service's status, or why it could not.
 	send func(*http.Request) (int, error)
+	// run is this process's run of the notifier: what it observed before its start is a baseline to it.
+	run string
 
 	mu  sync.Mutex
 	key *webpush.Key
+	// after is where the next pass's read of the workspaces starts, and limit how many one pass reads
+	// (pushWorkspacesAPass where zero).
+	after string
+	limit int
 }
 
 // newPushService is web push over the controller's ledger and sealing keys, nil where it is off. Its ring is
@@ -90,7 +99,12 @@ func newPushService(cfg *config.Config, a *alloc.Allocator) *pushService {
 
 	client := alerts.NewClient()
 
-	return &pushService{a: a, ring: func(ctx context.Context) (sealing.Ring, error) {
+	run, err := sealing.NewID()
+	if err != nil {
+		run = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+
+	return &pushService{a: a, run: run, ring: func(ctx context.Context) (sealing.Ring, error) {
 		deployment, err := SealingDeployment(cfg)
 		if err != nil {
 			return sealing.Ring{}, err
@@ -249,20 +263,22 @@ func serviceOf(endpoint string) string {
 }
 
 // Subscribe keeps a device's subscription for ownerID, made from sessionID, sealed under the owner's data
-// key, and answers its id: one device subscribing again replaces its row.
+// key for the row it is kept in, and answers its id: one device subscribing again replaces its row.
 func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID, endpoint string, p256dh,
 	auth []byte,
 ) (string, error) {
 	if p == nil {
 		return "", api.ErrPushOff
 	}
-	sub := webpush.Subscription{Endpoint: endpoint, P256dh: p256dh, Auth: auth}
 	if ownerID <= 0 || sessionID == "" {
 		return "", errors.New("app: a subscription is a signed-in person's, by GitHub's id for them")
 	}
-	if err := p.services.Check(sub.Endpoint); err != nil {
+	// THE ENDPOINT KEPT IS THE ONE SENT TO, spelled once, so one device is one row however it spelled it.
+	normal, err := p.services.Endpoint(endpoint)
+	if err != nil {
 		return "", fmt.Errorf("%w: %w", api.ErrPushSubscription, err)
 	}
+	sub := webpush.Subscription{Endpoint: normal, P256dh: p256dh, Auth: auth}
 	if err := sub.Check(); err != nil {
 		return "", fmt.Errorf("%w: %w", api.ErrPushSubscription, err)
 	}
@@ -271,35 +287,40 @@ func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID, e
 	if err != nil {
 		return "", err
 	}
-	owner := strconv.FormatInt(ownerID, 10)
-	dk, err := DataKeyFor(ctx, p.a, ring, sealing.DomainPush, owner)
+	dk, err := DataKeyFor(ctx, p.a, ring, sealing.DomainPush, strconv.FormatInt(ownerID, 10))
 	if err != nil {
 		return "", fmt.Errorf("app: the person's push data key: %w", err)
 	}
 
-	hash := sha256.Sum256([]byte(sub.Endpoint))
+	hash := sha256.Sum256([]byte(normal))
 	endpointHash := hex.EncodeToString(hash[:])
 
-	// THE ROW'S ID IS WHAT ITS SEAL IS BOUND TO, so a device subscribing again is sealed for the id its row
-	// keeps.
-	id, err := sealing.NewID()
-	if err != nil {
-		return "", err
-	}
-	plain, err := json.Marshal(sealedSubscription{Endpoint: sub.Endpoint,
+	plain, err := json.Marshal(sealedSubscription{Endpoint: normal,
 		P256dh: base64.RawURLEncoding.EncodeToString(sub.P256dh), Auth: base64.RawURLEncoding.EncodeToString(sub.Auth)})
 	if err != nil {
 		return "", err
 	}
 
-	for range 2 {
+	// SEALED FOR THE ROW IT IS KEPT IN: the device's own row where it subscribed before, else a new one; a
+	// row that turns out to be another's is sealed for again, and nothing sealed for another id is written.
+	id, found, err := p.a.PushSubscriptionByEndpoint(ctx, ownerID, endpointHash)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		if id, err = sealing.NewID(); err != nil {
+			return "", err
+		}
+	}
+
+	for range 3 {
 		sealed, err := ring.SealValue(ctx, dataKeyPlace(dk), dk.Wrapped, subscriptionPlace(dk, ownerID, id),
 			sealing.NewValue(plain))
 		if err != nil {
 			return "", fmt.Errorf("app: seal the subscription: %w", err)
 		}
-		kept, err := p.a.RecordPushSubscription(ctx, alloc.PushSubscription{ID: id, OwnerID: ownerID,
-			SessionID: sessionID, EndpointHash: endpointHash, Service: serviceOf(sub.Endpoint), DataKeyID: dk.ID,
+		kept, written, err := p.a.RecordPushSubscription(ctx, alloc.PushSubscription{ID: id, OwnerID: ownerID,
+			SessionID: sessionID, EndpointHash: endpointHash, Service: serviceOf(normal), DataKeyID: dk.ID,
 			Sealed: sealed})
 		if errors.Is(err, alloc.ErrTooManyPushSubscriptions) {
 			return "", fmt.Errorf("%w: %w", api.ErrTooManyPushDevices, err)
@@ -307,14 +328,13 @@ func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID, e
 		if err != nil {
 			return "", err
 		}
-		if kept == id {
-			return id, nil
+		if written {
+			return kept, nil
 		}
-		// THE DEVICE'S EARLIER ROW KEPT ITS ID: sealed again for that id, so it opens as its own.
 		id = kept
 	}
 
-	return id, nil
+	return "", errors.New("app: the device's subscription moved under three attempts to keep it")
 }
 
 // Devices are a person's subscribed devices.
@@ -346,27 +366,30 @@ func (p *pushService) Remove(ctx context.Context, ownerID int64, id string) (boo
 // pushable says an agent's state is one its owner is told of.
 func pushable(state string) bool { return state == PushFinished || state == PushWaiting }
 
-// decidePush is what the notifier keeps of a workspace's agent after reading st now, the event it pushes, if
-// any, and whether anything changed to keep.
+// decidePush is what the notifier keeps of a workspace's agent after reading st now, the event it owes a push
+// of now, if any, and whether anything changed to keep.
 //
-//   - A read the guest did not answer changes nothing: could-not-tell is never finished.
-//   - The first read of a workspace on a compute is a baseline that pushes nothing, so an agent already
-//     finished when push was turned on, the device subscribed or the controller started is not pushed.
+//   - A read the guest did not answer, or one it answered that it could not read its own record (unknown),
+//     changes nothing: could-not-tell is never finished.
+//   - The first read of a workspace on a compute, or by a run of the notifier, is a baseline that pushes
+//     nothing, so an agent already finished when push was turned on, the device subscribed, the controller
+//     started or the workspace resumed is not pushed; the last push's time is kept across it.
 //   - A change into finished or waiting is owed; any other change clears what was owed: the latest wins.
 //   - What is owed is pushed once a minute has passed since the workspace's last push.
 //
 // The observed state is the agent's state and the time its hook recorded it, so waiting, then working, then
 // waiting again is two waits, and so is a second wait recorded at another time.
-func decidePush(prev alloc.PushObservation, have bool, ws alloc.PushWorkspace, st api.AgentState,
+func decidePush(prev alloc.PushObservation, have bool, ws alloc.PushWorkspace, run string, st api.AgentState,
 	now time.Time,
 ) (alloc.PushObservation, string, bool) {
-	if st.Read != apiwire.AgentRead {
+	if st.Read != apiwire.AgentRead || st.State == string(guestagentstate.StateUnknown) {
 		return prev, "", false
 	}
 
 	marker := st.State + "@" + st.At
-	if !have || prev.ComputeID != ws.CurrentCompute {
-		return alloc.PushObservation{WorkspaceID: ws.ID, ComputeID: ws.CurrentCompute, Observed: marker}, "", true
+	if !have || prev.ComputeID != ws.CurrentCompute || prev.Run != run {
+		return alloc.PushObservation{WorkspaceID: ws.ID, ComputeID: ws.CurrentCompute, Run: run, Observed: marker,
+			PushedAt: prev.PushedAt}, "", true
 	}
 
 	next := prev
@@ -407,19 +430,40 @@ func (p *pushService) Run(ctx context.Context, read func(context.Context, worksp
 	}
 }
 
-// pass is one read of every subscribed owner's running workspaces.
+// pass is one read of subscribed owners' running workspaces, at most pushWorkspacesAPass of them, resuming
+// where the last pass stopped and starting again from the first once it reaches the last.
 func (p *pushService) pass(ctx context.Context, read func(context.Context, workspace.Workspace) api.AgentState) {
 	now := p.now()
 	if _, _, err := p.a.SweepPush(ctx, now); err != nil {
 		p.log.Warn("web push: could not sweep ended sessions' subscriptions", "error", err)
 	}
 
-	workspaces, err := p.a.PushWorkspaces(ctx, now, pushWorkspacesAPass)
+	p.mu.Lock()
+	after := p.after
+	p.mu.Unlock()
+
+	limit := p.limit
+	if limit <= 0 {
+		limit = pushWorkspacesAPass
+	}
+	workspaces, err := p.a.PushWorkspaces(ctx, now, after, limit)
+	// PAST THE LAST, FROM THE FIRST, in the same pass: no pass reads nothing while there is something to read.
+	if err == nil && len(workspaces) == 0 && after != "" {
+		workspaces, err = p.a.PushWorkspaces(ctx, now, "", limit)
+	}
 	if err != nil {
 		p.log.Warn("web push: could not list the workspaces to read", "error", err)
 
 		return
 	}
+
+	next := ""
+	if len(workspaces) == limit {
+		next = workspaces[len(workspaces)-1].ID
+	}
+	p.mu.Lock()
+	p.after = next
+	p.mu.Unlock()
 
 	slots := make(chan struct{}, pushAtOnce)
 
@@ -438,8 +482,19 @@ func (p *pushService) pass(ctx context.Context, read func(context.Context, works
 	wg.Wait()
 }
 
-// observe reads one workspace's agent, keeps what it observed under the controller's fence and, only once
-// that is kept, sends what it owes: a send whose answer is lost is never sent again.
+// pushRecipient is one subscription a push is sent to: where, its keys, its seal as read (which it must
+// still be when it is sent), and how long a push service may hold the message for it.
+type pushRecipient struct {
+	id     string
+	sealed string
+	sub    webpush.Subscription
+	ttl    time.Duration
+}
+
+// observe reads one workspace's agent and decides. What it owes is prepared first (the key, and every
+// subscription opened), so nothing local can lose it after it is kept; then what it observed is kept under
+// the controller's fence, only while the workspace still runs on the compute it was read on; and only then
+// is anything sent, so a send whose answer is lost is never sent again.
 func (p *pushService) observe(ctx context.Context, ws alloc.PushWorkspace,
 	read func(context.Context, workspace.Workspace) api.AgentState,
 ) {
@@ -452,17 +507,40 @@ func (p *pushService) observe(ctx context.Context, ws alloc.PushWorkspace,
 
 	st := read(ctx, workspace.Workspace{ID: ws.ID, State: workspace.StateRunning, CurrentCompute: ws.CurrentCompute})
 
-	next, event, changed := decidePush(prev, have, ws, st, p.now())
+	next, event, changed := decidePush(prev, have, ws, p.run, st, p.now())
 	if !changed {
 		return
 	}
-	if err := p.a.RecordPushObservation(ctx, next); err != nil {
+
+	var (
+		key        webpush.Key
+		recipients []pushRecipient
+	)
+	if event != "" {
+		if key, recipients, err = p.prepare(ctx, ws); err != nil {
+			// NOTHING IS KEPT, so what is owed stays owed for the next pass.
+			p.log.Warn("web push: could not prepare a push; it stays owed", "workspace", ws.ID, "error", err)
+
+			return
+		}
+	}
+
+	kept, err := p.a.RecordPushObservation(ctx, next)
+	if err != nil {
 		p.log.Warn("web push: could not keep what was observed; nothing is sent", "workspace", ws.ID, "error", err)
 
 		return
 	}
-	if event != "" {
-		p.notify(ctx, ws, event)
+	if !kept || event == "" {
+		return
+	}
+
+	payload, err := json.Marshal(pushPayload{Workspace: ws.ID, Name: ws.Name, Event: event})
+	if err != nil {
+		return
+	}
+	for _, r := range recipients {
+		p.sendOne(ctx, key, r, payload)
 	}
 }
 
@@ -473,41 +551,33 @@ type pushPayload struct {
 	Event     string `json:"event"`
 }
 
-// notify sends event about ws to every live subscription of its owner.
-func (p *pushService) notify(ctx context.Context, ws alloc.PushWorkspace, event string) {
+// prepare is the VAPID key and every live subscription of ws's owner, opened, each with the time a push
+// service may hold a message for it.
+func (p *pushService) prepare(ctx context.Context, ws alloc.PushWorkspace) (webpush.Key, []pushRecipient, error) {
 	key, err := p.vapid(ctx)
 	if err != nil {
-		p.log.Warn("web push: no VAPID key to send with", "error", err)
-
-		return
-	}
-	payload, err := json.Marshal(pushPayload{Workspace: ws.ID, Name: ws.Name, Event: event})
-	if err != nil {
-		return
+		return webpush.Key{}, nil, err
 	}
 
-	subs, err := p.a.LivePushSubscriptions(ctx, ws.OwnerID, p.now())
+	now := p.now()
+	subs, err := p.a.LivePushSubscriptions(ctx, ws.OwnerID, now)
 	if err != nil {
-		p.log.Warn("web push: could not read the owner's subscriptions", "workspace", ws.ID, "error", err)
-
-		return
+		return webpush.Key{}, nil, err
+	}
+	if len(subs) == 0 {
+		return key, nil, nil
 	}
 
 	ring, err := p.ring(ctx)
 	if err != nil {
-		p.log.Warn("web push: no sealing keys to open subscriptions with", "error", err)
-
-		return
+		return webpush.Key{}, nil, err
 	}
-	owner := strconv.FormatInt(ws.OwnerID, 10)
-
-	dk, err := p.a.ExistingDataKey(ctx, string(sealing.DomainPush), owner)
+	dk, err := p.a.ExistingDataKey(ctx, string(sealing.DomainPush), strconv.FormatInt(ws.OwnerID, 10))
 	if err != nil {
-		p.log.Warn("web push: the owner's data key", "workspace", ws.ID, "error", err)
-
-		return
+		return webpush.Key{}, nil, err
 	}
 
+	out := make([]pushRecipient, 0, len(subs))
 	for _, s := range subs {
 		if s.DataKeyID != dk.ID {
 			continue
@@ -529,38 +599,49 @@ func (p *pushService) notify(ctx context.Context, ws alloc.PushWorkspace, event 
 			continue
 		}
 
-		// A TOPIC REPLACES AN UNDELIVERED MESSAGE ABOUT THE SAME WORKSPACE on the push service, where the
-		// workspace's id can be one.
-		topic := ""
-		if webpush.ValidTopic(ws.ID) {
-			topic = ws.ID
-		}
-		req, err := webpush.Request(ctx, webpush.Message{
-			Subscription: webpush.Subscription{Endpoint: sealed.Endpoint, P256dh: pub, Auth: auth},
-			Payload:      payload, TTL: pushTTL, Urgency: webpush.UrgencyHigh, Topic: topic,
-		}, key, p.subject, p.now(), p.services)
-		if err != nil {
-			p.log.Warn("web push: a message could not be built", "subscription", s.ID, "error", err)
-
+		// NEVER HELD PAST ITS SESSION'S EXPIRY, and never long.
+		ttl := min(pushTTL, s.Expires.Sub(now))
+		if ttl <= 0 {
 			continue
 		}
+		out = append(out, pushRecipient{id: s.ID, sealed: s.Sealed, ttl: ttl,
+			sub: webpush.Subscription{Endpoint: sealed.Endpoint, P256dh: pub, Auth: auth}})
+	}
 
-		status, err := p.send(req)
-		if err != nil {
-			p.log.Warn("web push: not sent", "subscription", s.ID, "error", err)
+	return key, out, nil
+}
 
-			continue
+// sendOne sends payload to one recipient, asking first whether its subscription still stands as it was read:
+// a device signed out, removed or replaced since the pass read it is not sent to.
+func (p *pushService) sendOne(ctx context.Context, key webpush.Key, r pushRecipient, payload []byte) {
+	stands, err := p.a.PushSubscriptionStands(ctx, r.id, r.sealed, p.now())
+	if err != nil || !stands {
+		return
+	}
+
+	req, err := webpush.Request(ctx, webpush.Message{Subscription: r.sub, Payload: payload, TTL: r.ttl,
+		Urgency: webpush.UrgencyHigh}, key, p.subject, p.now(), p.services)
+	if err != nil {
+		p.log.Warn("web push: a message could not be built", "subscription", r.id, "error", err)
+
+		return
+	}
+
+	status, err := p.send(req)
+	if err != nil {
+		p.log.Warn("web push: not sent", "subscription", r.id, "error", err)
+
+		return
+	}
+
+	switch webpush.OutcomeOf(status) {
+	case webpush.Delivered:
+	case webpush.Gone:
+		if err := p.a.ForgetPushSubscription(ctx, r.id, r.sealed); err != nil {
+			p.log.Warn("web push: could not forget a subscription its service says is gone",
+				"subscription", r.id, "error", err)
 		}
-
-		switch webpush.OutcomeOf(status) {
-		case webpush.Delivered:
-		case webpush.Gone:
-			if err := p.a.ForgetPushSubscription(ctx, s.ID); err != nil {
-				p.log.Warn("web push: could not forget a subscription its service says is gone",
-					"subscription", s.ID, "error", err)
-			}
-		default:
-			p.log.Warn("web push: the push service did not take a message", "subscription", s.ID, "status", status)
-		}
+	default:
+		p.log.Warn("web push: the push service did not take a message", "subscription", r.id, "status", status)
 	}
 }

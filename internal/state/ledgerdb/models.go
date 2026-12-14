@@ -534,6 +534,7 @@ type PoolRunner struct {
 type PushNotified struct {
 	WorkspaceID string
 	ComputeID   string
+	Run         string
 	Observed    string
 	Pending     string
 	PushedAt    string

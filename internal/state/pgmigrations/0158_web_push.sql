@@ -36,6 +36,7 @@ CREATE INDEX push_subscriptions_session ON push_subscriptions (session_id);
 CREATE TABLE push_notified (
     workspace_id text PRIMARY KEY NOT NULL,
     compute_id text NOT NULL,
+    run text NOT NULL DEFAULT '',
     observed text NOT NULL,
     pending text NOT NULL DEFAULT '',
     pushed_at text NOT NULL DEFAULT ''

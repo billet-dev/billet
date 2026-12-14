@@ -1,5 +1,10 @@
 -- WEB PUSH (#519): the deployment's VAPID key, the devices people subscribed, and what the
 -- controller last observed of each running workspace's agent.
+--
+-- A SUBSCRIPTION STANDS WHILE ITS SESSION DOES AND IS STILL ITS OWNER'S: the session not
+-- ended, not past its expiry, and its GitHub person (a GitHub sign-in's subject id, an
+-- issuer's linked id) the subscription's owner, so a session relinked to another account
+-- stops being sent the first account's names.
 
 -- name: ReadPushVAPIDKey :one
 -- The deployment's VAPID key, sealed, and its public half.
@@ -26,15 +31,19 @@ SELECT subscription_id
   FROM push_subscriptions
  WHERE owner_id = @owner_id AND endpoint_hash = @endpoint_hash;
 
--- name: RecordPushSubscription :exec
--- Keep a device's subscription, or replace the one the same device made before:
--- one endpoint is one row of its person's.
+-- name: InsertPushSubscription :exec
+-- Keep a device's first subscription.
 INSERT INTO push_subscriptions
     (subscription_id, owner_id, session_id, endpoint_hash, service, data_key_id, sealed, created_at)
-VALUES (@subscription_id, @owner_id, @session_id, @endpoint_hash, @service, @data_key_id, @sealed, @created_at)
-ON CONFLICT (owner_id, endpoint_hash) DO UPDATE
-   SET session_id = excluded.session_id, service = excluded.service, data_key_id = excluded.data_key_id,
-       sealed = excluded.sealed, created_at = excluded.created_at;
+VALUES (@subscription_id, @owner_id, @session_id, @endpoint_hash, @service, @data_key_id, @sealed, @created_at);
+
+-- name: ReplacePushSubscription :execrows
+-- Replace the subscription one device made before, by its own row: the same
+-- endpoint of the same person, sealed again for that row.
+UPDATE push_subscriptions
+   SET session_id = @session_id, service = @service, data_key_id = @data_key_id, sealed = @sealed,
+       created_at = @created_at
+ WHERE subscription_id = @subscription_id AND owner_id = @owner_id AND endpoint_hash = @endpoint_hash;
 
 -- name: ListPushSubscriptions :many
 -- A person's devices, newest first, as the person sees them: never their keys.
@@ -44,15 +53,29 @@ SELECT subscription_id, service, created_at, session_id
  ORDER BY created_at DESC, subscription_id;
 
 -- name: ListLivePushSubscriptions :many
--- A person's subscriptions sealed, those whose session still stands alone: not
--- ended, and not past its expiry at @now.
-SELECT p.subscription_id, p.data_key_id, p.sealed
+-- A person's subscriptions that stand at @now, sealed.
+SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at
   FROM push_subscriptions p
   JOIN edge_sessions s ON s.session_id = p.session_id
  WHERE p.owner_id = @owner_id
    AND s.ended_at = ''
-   AND s.expires_at > CAST(@now AS TEXT)
+                  AND s.expires_at > CAST(@now AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
  ORDER BY p.subscription_id;
+
+-- name: PushSubscriptionStands :one
+-- Whether one subscription, as it was sealed, still stands at @now: asked again
+-- just before each send.
+SELECT CAST(COUNT(*) AS BIGINT) AS stands
+  FROM push_subscriptions p
+  JOIN edge_sessions s ON s.session_id = p.session_id
+ WHERE p.subscription_id = @subscription_id
+   AND p.sealed = @sealed
+   AND s.ended_at = ''
+                  AND s.expires_at > CAST(@now AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id));
 
 -- name: DeletePushSubscription :execrows
 -- A person's removal of one of their devices.
@@ -60,9 +83,10 @@ DELETE FROM push_subscriptions
  WHERE owner_id = @owner_id AND subscription_id = @subscription_id;
 
 -- name: ForgetPushSubscription :execrows
--- A subscription its push service said is gone (404 or 410).
+-- A subscription its push service said is gone (404 or 410), as it was sealed
+-- when it was sent to: one the same device replaced since is not the one gone.
 DELETE FROM push_subscriptions
- WHERE subscription_id = @subscription_id;
+ WHERE subscription_id = @subscription_id AND sealed = @sealed;
 
 -- name: DeletePushSubscriptionsOfSession :execrows
 -- The subscriptions one session made, at its sign-out or revocation.
@@ -70,46 +94,66 @@ DELETE FROM push_subscriptions
  WHERE session_id = @session_id;
 
 -- name: DeleteStalePushSubscriptions :execrows
--- The subscriptions whose session no longer stands: ended, past its expiry at
--- @now, or gone.
+-- The subscriptions that no longer stand at @now.
 DELETE FROM push_subscriptions
- WHERE NOT EXISTS (SELECT 1 FROM edge_sessions s
-                    WHERE s.session_id = push_subscriptions.session_id
+ WHERE NOT EXISTS (SELECT 1 FROM edge_sessions s, push_subscriptions p
+                    WHERE p.subscription_id = push_subscriptions.subscription_id
+                      AND s.session_id = p.session_id
                       AND s.ended_at = ''
-                      AND s.expires_at > CAST(@now AS TEXT));
+                  AND s.expires_at > CAST(@now AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)));
 
 -- name: ListPushWorkspaces :many
--- The running workspaces whose owner holds a subscription whose session stands:
--- what the notifier reads the agents of, at most @max_rows of them by id.
+-- The running workspaces whose owner holds a subscription that stands: what the
+-- notifier reads the agents of, at most @max_rows of them by id after
+-- @after_id, so a pass resumes where the last stopped.
 SELECT w.id, w.owner_id, w.name, w.current_compute
   FROM workspaces w
  WHERE w.state = 'running'
    AND w.current_compute <> ''
    AND w.owner_id > 0
+   AND w.id > CAST(@after_id AS TEXT)
    AND EXISTS (SELECT 1 FROM push_subscriptions p
                  JOIN edge_sessions s ON s.session_id = p.session_id
                 WHERE p.owner_id = w.owner_id
                   AND s.ended_at = ''
-                  AND s.expires_at > CAST(@now AS TEXT))
+                  AND s.expires_at > CAST(@now AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)))
  ORDER BY w.id
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: ReadPushNotified :one
 -- What the notifier last observed of one workspace's agent.
-SELECT workspace_id, compute_id, observed, pending, pushed_at
+SELECT workspace_id, compute_id, run, observed, pending, pushed_at
   FROM push_notified
  WHERE workspace_id = @workspace_id;
 
--- name: RecordPushNotified :exec
--- What the notifier observed of one workspace's agent now, and whether it pushed.
-INSERT INTO push_notified (workspace_id, compute_id, observed, pending, pushed_at)
-VALUES (@workspace_id, @compute_id, @observed, @pending, @pushed_at)
+-- name: RecordPushNotified :execrows
+-- What the notifier observed of one workspace's agent now, and whether it pushed,
+-- kept only while the workspace still runs on the compute it was read on: an
+-- answer from a compute since stopped or replaced is nobody's.
+INSERT INTO push_notified (workspace_id, compute_id, run, observed, pending, pushed_at)
+SELECT @workspace_id, @compute_id, @run, @observed, @pending, @pushed_at
+ WHERE EXISTS (SELECT 1 FROM workspaces w
+                WHERE w.id = CAST(@workspace_id AS TEXT) AND w.state = 'running'
+                  AND w.current_compute = CAST(@compute_id AS TEXT))
 ON CONFLICT (workspace_id) DO UPDATE
-   SET compute_id = excluded.compute_id, observed = excluded.observed, pending = excluded.pending,
-       pushed_at = excluded.pushed_at;
+   SET compute_id = excluded.compute_id, run = excluded.run, observed = excluded.observed,
+       pending = excluded.pending, pushed_at = excluded.pushed_at;
 
 -- name: DeleteStalePushNotified :execrows
--- What the notifier observed of workspaces no longer running.
+-- What the notifier observed of workspaces no longer running, or whose owner no
+-- longer holds a subscription that stands at @now: a device subscribed again
+-- starts from a fresh look, never from what was seen before it.
 DELETE FROM push_notified
  WHERE NOT EXISTS (SELECT 1 FROM workspaces w
-                    WHERE w.id = push_notified.workspace_id AND w.state = 'running');
+                    WHERE w.id = push_notified.workspace_id AND w.state = 'running'
+                      AND EXISTS (SELECT 1 FROM push_subscriptions p
+                                    JOIN edge_sessions s ON s.session_id = p.session_id
+                                   WHERE p.owner_id = w.owner_id
+                                     AND s.ended_at = ''
+                  AND s.expires_at > CAST(@now AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))));

@@ -60,12 +60,21 @@ func (q *Queries) DeletePushSubscriptionsOfSession(ctx context.Context, sessionI
 const deleteStalePushNotified = `-- name: DeleteStalePushNotified :execrows
 DELETE FROM push_notified
  WHERE NOT EXISTS (SELECT 1 FROM workspaces w
-                    WHERE w.id = push_notified.workspace_id AND w.state = 'running')
+                    WHERE w.id = push_notified.workspace_id AND w.state = 'running'
+                      AND EXISTS (SELECT 1 FROM push_subscriptions p
+                                    JOIN edge_sessions s ON s.session_id = p.session_id
+                                   WHERE p.owner_id = w.owner_id
+                                     AND s.ended_at = ''
+                  AND s.expires_at > CAST($1 AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))))
 `
 
-// What the notifier observed of workspaces no longer running.
-func (q *Queries) DeleteStalePushNotified(ctx context.Context) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteStalePushNotified)
+// What the notifier observed of workspaces no longer running, or whose owner no
+// longer holds a subscription that stands at @now: a device subscribed again
+// starts from a fresh look, never from what was seen before it.
+func (q *Queries) DeleteStalePushNotified(ctx context.Context, now string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteStalePushNotified, now)
 	if err != nil {
 		return 0, err
 	}
@@ -74,14 +83,16 @@ func (q *Queries) DeleteStalePushNotified(ctx context.Context) (int64, error) {
 
 const deleteStalePushSubscriptions = `-- name: DeleteStalePushSubscriptions :execrows
 DELETE FROM push_subscriptions
- WHERE NOT EXISTS (SELECT 1 FROM edge_sessions s
-                    WHERE s.session_id = push_subscriptions.session_id
+ WHERE NOT EXISTS (SELECT 1 FROM edge_sessions s, push_subscriptions p
+                    WHERE p.subscription_id = push_subscriptions.subscription_id
+                      AND s.session_id = p.session_id
                       AND s.ended_at = ''
-                      AND s.expires_at > CAST($1 AS TEXT))
+                  AND s.expires_at > CAST($1 AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)))
 `
 
-// The subscriptions whose session no longer stands: ended, past its expiry at
-// @now, or gone.
+// The subscriptions that no longer stand at @now.
 func (q *Queries) DeleteStalePushSubscriptions(ctx context.Context, now string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteStalePushSubscriptions, now)
 	if err != nil {
@@ -92,25 +103,65 @@ func (q *Queries) DeleteStalePushSubscriptions(ctx context.Context, now string) 
 
 const forgetPushSubscription = `-- name: ForgetPushSubscription :execrows
 DELETE FROM push_subscriptions
- WHERE subscription_id = $1
+ WHERE subscription_id = $1 AND sealed = $2
 `
 
-// A subscription its push service said is gone (404 or 410).
-func (q *Queries) ForgetPushSubscription(ctx context.Context, subscriptionID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, forgetPushSubscription, subscriptionID)
+type ForgetPushSubscriptionParams struct {
+	SubscriptionID string
+	Sealed         string
+}
+
+// A subscription its push service said is gone (404 or 410), as it was sealed
+// when it was sent to: one the same device replaced since is not the one gone.
+func (q *Queries) ForgetPushSubscription(ctx context.Context, arg ForgetPushSubscriptionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, forgetPushSubscription, arg.SubscriptionID, arg.Sealed)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
+const insertPushSubscription = `-- name: InsertPushSubscription :exec
+INSERT INTO push_subscriptions
+    (subscription_id, owner_id, session_id, endpoint_hash, service, data_key_id, sealed, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+`
+
+type InsertPushSubscriptionParams struct {
+	SubscriptionID string
+	OwnerID        int64
+	SessionID      string
+	EndpointHash   string
+	Service        string
+	DataKeyID      string
+	Sealed         string
+	CreatedAt      string
+}
+
+// Keep a device's first subscription.
+func (q *Queries) InsertPushSubscription(ctx context.Context, arg InsertPushSubscriptionParams) error {
+	_, err := q.db.ExecContext(ctx, insertPushSubscription,
+		arg.SubscriptionID,
+		arg.OwnerID,
+		arg.SessionID,
+		arg.EndpointHash,
+		arg.Service,
+		arg.DataKeyID,
+		arg.Sealed,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const listLivePushSubscriptions = `-- name: ListLivePushSubscriptions :many
-SELECT p.subscription_id, p.data_key_id, p.sealed
+SELECT p.subscription_id, p.data_key_id, p.sealed, s.expires_at
   FROM push_subscriptions p
   JOIN edge_sessions s ON s.session_id = p.session_id
  WHERE p.owner_id = $1
    AND s.ended_at = ''
-   AND s.expires_at > CAST($2 AS TEXT)
+                  AND s.expires_at > CAST($2 AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
  ORDER BY p.subscription_id
 `
 
@@ -123,10 +174,10 @@ type ListLivePushSubscriptionsRow struct {
 	SubscriptionID string
 	DataKeyID      string
 	Sealed         string
+	ExpiresAt      string
 }
 
-// A person's subscriptions sealed, those whose session still stands alone: not
-// ended, and not past its expiry at @now.
+// A person's subscriptions that stand at @now, sealed.
 func (q *Queries) ListLivePushSubscriptions(ctx context.Context, arg ListLivePushSubscriptionsParams) ([]ListLivePushSubscriptionsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listLivePushSubscriptions, arg.OwnerID, arg.Now)
 	if err != nil {
@@ -136,7 +187,12 @@ func (q *Queries) ListLivePushSubscriptions(ctx context.Context, arg ListLivePus
 	var items []ListLivePushSubscriptionsRow
 	for rows.Next() {
 		var i ListLivePushSubscriptionsRow
-		if err := rows.Scan(&i.SubscriptionID, &i.DataKeyID, &i.Sealed); err != nil {
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.DataKeyID,
+			&i.Sealed,
+			&i.ExpiresAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -199,16 +255,20 @@ SELECT w.id, w.owner_id, w.name, w.current_compute
  WHERE w.state = 'running'
    AND w.current_compute <> ''
    AND w.owner_id > 0
+   AND w.id > CAST($1 AS TEXT)
    AND EXISTS (SELECT 1 FROM push_subscriptions p
                  JOIN edge_sessions s ON s.session_id = p.session_id
                 WHERE p.owner_id = w.owner_id
                   AND s.ended_at = ''
-                  AND s.expires_at > CAST($1 AS TEXT))
+                  AND s.expires_at > CAST($2 AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id)))
  ORDER BY w.id
- LIMIT CAST($2 AS BIGINT)
+ LIMIT CAST($3 AS BIGINT)
 `
 
 type ListPushWorkspacesParams struct {
+	AfterID string
 	Now     string
 	MaxRows int64
 }
@@ -220,10 +280,11 @@ type ListPushWorkspacesRow struct {
 	CurrentCompute string
 }
 
-// The running workspaces whose owner holds a subscription whose session stands:
-// what the notifier reads the agents of, at most @max_rows of them by id.
+// The running workspaces whose owner holds a subscription that stands: what the
+// notifier reads the agents of, at most @max_rows of them by id after
+// @after_id, so a pass resumes where the last stopped.
 func (q *Queries) ListPushWorkspaces(ctx context.Context, arg ListPushWorkspacesParams) ([]ListPushWorkspacesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listPushWorkspaces, arg.Now, arg.MaxRows)
+	rows, err := q.db.QueryContext(ctx, listPushWorkspaces, arg.AfterID, arg.Now, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -250,8 +311,35 @@ func (q *Queries) ListPushWorkspaces(ctx context.Context, arg ListPushWorkspaces
 	return items, nil
 }
 
+const pushSubscriptionStands = `-- name: PushSubscriptionStands :one
+SELECT CAST(COUNT(*) AS BIGINT) AS stands
+  FROM push_subscriptions p
+  JOIN edge_sessions s ON s.session_id = p.session_id
+ WHERE p.subscription_id = $1
+   AND p.sealed = $2
+   AND s.ended_at = ''
+                  AND s.expires_at > CAST($3 AS TEXT)
+                  AND ((s.kind = 'github' AND s.subject_id = CAST(p.owner_id AS TEXT))
+                       OR (s.kind = 'oidc' AND s.linked_id = p.owner_id))
+`
+
+type PushSubscriptionStandsParams struct {
+	SubscriptionID string
+	Sealed         string
+	Now            string
+}
+
+// Whether one subscription, as it was sealed, still stands at @now: asked again
+// just before each send.
+func (q *Queries) PushSubscriptionStands(ctx context.Context, arg PushSubscriptionStandsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, pushSubscriptionStands, arg.SubscriptionID, arg.Sealed, arg.Now)
+	var stands int64
+	err := row.Scan(&stands)
+	return stands, err
+}
+
 const readPushNotified = `-- name: ReadPushNotified :one
-SELECT workspace_id, compute_id, observed, pending, pushed_at
+SELECT workspace_id, compute_id, run, observed, pending, pushed_at
   FROM push_notified
  WHERE workspace_id = $1
 `
@@ -263,6 +351,7 @@ func (q *Queries) ReadPushNotified(ctx context.Context, workspaceID string) (Pus
 	err := row.Scan(
 		&i.WorkspaceID,
 		&i.ComputeID,
+		&i.Run,
 		&i.Observed,
 		&i.Pending,
 		&i.PushedAt,
@@ -305,6 +394,11 @@ type ReadPushVAPIDKeyRow struct {
 
 // WEB PUSH (#519): the deployment's VAPID key, the devices people subscribed, and what the
 // controller last observed of each running workspace's agent.
+//
+// A SUBSCRIPTION STANDS WHILE ITS SESSION DOES AND IS STILL ITS OWNER'S: the session not
+// ended, not past its expiry, and its GitHub person (a GitHub sign-in's subject id, an
+// issuer's linked id) the subscription's owner, so a session relinked to another account
+// stops being sent the first account's names.
 // The deployment's VAPID key, sealed, and its public half.
 func (q *Queries) ReadPushVAPIDKey(ctx context.Context) (ReadPushVAPIDKeyRow, error) {
 	row := q.db.QueryRowContext(ctx, readPushVAPIDKey)
@@ -318,68 +412,42 @@ func (q *Queries) ReadPushVAPIDKey(ctx context.Context) (ReadPushVAPIDKeyRow, er
 	return i, err
 }
 
-const recordPushNotified = `-- name: RecordPushNotified :exec
-INSERT INTO push_notified (workspace_id, compute_id, observed, pending, pushed_at)
-VALUES ($1, $2, $3, $4, $5)
+const recordPushNotified = `-- name: RecordPushNotified :execrows
+INSERT INTO push_notified (workspace_id, compute_id, run, observed, pending, pushed_at)
+SELECT $1, $2, $3, $4, $5, $6
+ WHERE EXISTS (SELECT 1 FROM workspaces w
+                WHERE w.id = CAST($1 AS TEXT) AND w.state = 'running'
+                  AND w.current_compute = CAST($2 AS TEXT))
 ON CONFLICT (workspace_id) DO UPDATE
-   SET compute_id = excluded.compute_id, observed = excluded.observed, pending = excluded.pending,
-       pushed_at = excluded.pushed_at
+   SET compute_id = excluded.compute_id, run = excluded.run, observed = excluded.observed,
+       pending = excluded.pending, pushed_at = excluded.pushed_at
 `
 
 type RecordPushNotifiedParams struct {
 	WorkspaceID string
 	ComputeID   string
+	Run         string
 	Observed    string
 	Pending     string
 	PushedAt    string
 }
 
-// What the notifier observed of one workspace's agent now, and whether it pushed.
-func (q *Queries) RecordPushNotified(ctx context.Context, arg RecordPushNotifiedParams) error {
-	_, err := q.db.ExecContext(ctx, recordPushNotified,
+// What the notifier observed of one workspace's agent now, and whether it pushed,
+// kept only while the workspace still runs on the compute it was read on: an
+// answer from a compute since stopped or replaced is nobody's.
+func (q *Queries) RecordPushNotified(ctx context.Context, arg RecordPushNotifiedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordPushNotified,
 		arg.WorkspaceID,
 		arg.ComputeID,
+		arg.Run,
 		arg.Observed,
 		arg.Pending,
 		arg.PushedAt,
 	)
-	return err
-}
-
-const recordPushSubscription = `-- name: RecordPushSubscription :exec
-INSERT INTO push_subscriptions
-    (subscription_id, owner_id, session_id, endpoint_hash, service, data_key_id, sealed, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (owner_id, endpoint_hash) DO UPDATE
-   SET session_id = excluded.session_id, service = excluded.service, data_key_id = excluded.data_key_id,
-       sealed = excluded.sealed, created_at = excluded.created_at
-`
-
-type RecordPushSubscriptionParams struct {
-	SubscriptionID string
-	OwnerID        int64
-	SessionID      string
-	EndpointHash   string
-	Service        string
-	DataKeyID      string
-	Sealed         string
-	CreatedAt      string
-}
-
-// Keep a device's subscription, or replace the one the same device made before:
-// one endpoint is one row of its person's.
-func (q *Queries) RecordPushSubscription(ctx context.Context, arg RecordPushSubscriptionParams) error {
-	_, err := q.db.ExecContext(ctx, recordPushSubscription,
-		arg.SubscriptionID,
-		arg.OwnerID,
-		arg.SessionID,
-		arg.EndpointHash,
-		arg.Service,
-		arg.DataKeyID,
-		arg.Sealed,
-		arg.CreatedAt,
-	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const recordPushVAPIDKey = `-- name: RecordPushVAPIDKey :execrows
@@ -402,6 +470,43 @@ func (q *Queries) RecordPushVAPIDKey(ctx context.Context, arg RecordPushVAPIDKey
 		arg.SealedPrivate,
 		arg.PublicKey,
 		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const replacePushSubscription = `-- name: ReplacePushSubscription :execrows
+UPDATE push_subscriptions
+   SET session_id = $1, service = $2, data_key_id = $3, sealed = $4,
+       created_at = $5
+ WHERE subscription_id = $6 AND owner_id = $7 AND endpoint_hash = $8
+`
+
+type ReplacePushSubscriptionParams struct {
+	SessionID      string
+	Service        string
+	DataKeyID      string
+	Sealed         string
+	CreatedAt      string
+	SubscriptionID string
+	OwnerID        int64
+	EndpointHash   string
+}
+
+// Replace the subscription one device made before, by its own row: the same
+// endpoint of the same person, sealed again for that row.
+func (q *Queries) ReplacePushSubscription(ctx context.Context, arg ReplacePushSubscriptionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, replacePushSubscription,
+		arg.SessionID,
+		arg.Service,
+		arg.DataKeyID,
+		arg.Sealed,
+		arg.CreatedAt,
+		arg.SubscriptionID,
+		arg.OwnerID,
+		arg.EndpointHash,
 	)
 	if err != nil {
 		return 0, err

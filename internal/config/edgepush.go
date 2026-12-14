@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -51,6 +52,22 @@ func (e *EdgeConfig) PushSubject() string {
 	}
 
 	return e.Push.Subject
+}
+
+// validContact says subject is a mailto: with an address (something@a.domain) or an https: URL with a host,
+// with no space or control character.
+func validContact(subject string) bool {
+	if strings.ContainsAny(subject, " \t\r\n") {
+		return false
+	}
+	if addr, ok := strings.CutPrefix(subject, "mailto:"); ok {
+		local, domain, found := strings.Cut(addr, "@")
+
+		return found && local != "" && strings.Contains(domain, ".") && !strings.ContainsAny(domain, "@/?#")
+	}
+	u, err := url.Parse(subject)
+
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
 // CheckPushService refuses a push service that is not a lower-case DNS name of at least two labels, or "*."
@@ -108,15 +125,20 @@ func (e *EdgeConfig) pushErrors() []error {
 		seen[s] = true
 	}
 
+	// A SUBJECT IS ASKED OF A DEPLOYMENT THAT SENDS, and must be one a push service can contact: a mail
+	// address, or an https URL naming a host.
+	if !p.Enabled {
+		return errs
+	}
 	subject := e.PushSubject()
 	switch {
-	case strings.HasPrefix(subject, "mailto:") && len(subject) > len("mailto:") && !strings.ContainsAny(subject, " \t\r\n"):
-	case strings.HasPrefix(subject, "https://") && !strings.ContainsAny(subject, " \t\r\n"):
+	case validContact(subject):
 	case p.Subject == "":
 		errs = append(errs, errors.New("server.edge.push needs a subject a push service can contact: the edge's "+
 			"public_url is not https, so name server.edge.push.subject (mailto: or https:)"))
 	default:
-		errs = append(errs, errors.New("server.edge.push.subject must be a mailto: or an https: URL"))
+		errs = append(errs, errors.New("server.edge.push.subject must be a mailto: address or an https: URL "+
+			"naming a host"))
 	}
 
 	return errs

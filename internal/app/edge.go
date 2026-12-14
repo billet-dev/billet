@@ -165,6 +165,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
 	// the node wire is served, and previews where they are configured.
 	var bindings *edgePreviews
+	// pushRead is the agent reader web push's notifier reads through, nil where no node wire is served.
+	var pushRead func(context.Context, workspace.Workspace) api.AgentState
 	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
 		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
 	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
@@ -188,10 +190,11 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		// AND WHAT BECAME OF ITS REPOSITORY'S SETUP, for one from the base golden (#1588).
 		workspaces.setup = newSetupReader(a, plane).read
 
-		// AND ITS OWNER'S DEVICES TOLD WHEN ITS AGENT FINISHES OR WAITS (#519), through the same
-		// reader, on the controller alone, which serves the edge.
-		if push := workspaces.push; push != nil {
-			background("web push", func(loop context.Context) { push.Run(loop, agents.read) })
+		// AND ITS OWNER'S DEVICES TOLD WHEN ITS AGENT FINISHES OR WAITS (#519), through the same reader,
+		// started below once the edge is bound, so nothing is sent by an edge a person cannot reach to sign
+		// out or remove a device.
+		if workspaces.push != nil {
+			pushRead = agents.read
 		}
 	}
 
@@ -334,6 +337,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	if bindings != nil {
 		background("edge workspace bindings", bindings.Run)
+	}
+
+	if push := workspaces.push; push != nil && pushRead != nil {
+		background("web push", func(loop context.Context) { push.Run(loop, pushRead) })
 	}
 
 	log.Info("serving the edge", "listen", ln.Addr().String(), "origin", e.Origin(), "tls", tlsConfig != nil)

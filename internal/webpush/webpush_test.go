@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"strings"
@@ -97,8 +98,12 @@ func TestEncryptRefusesWhatOneRecordCannotCarry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Equal(one[:headerSize], two[:headerSize]) {
-		t.Error("two encryptions share a salt and a key")
+	// EACH OF THE SALT AND THE SENDER'S KEY IS FRESH, apart: one fixed is hidden by the other changing.
+	if bytes.Equal(one[:saltSize], two[:saltSize]) {
+		t.Error("two encryptions share a salt")
+	}
+	if bytes.Equal(one[headerSize-pointSize:headerSize], two[headerSize-pointSize:headerSize]) {
+		t.Error("two encryptions share the sender's key")
 	}
 }
 
@@ -122,7 +127,7 @@ func TestTheVAPIDTokenIsAnES256JWTForTheEndpointsOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	auth, err := key.Authorization("https://web.push.apple.com:443/QGuQyavXutnMH0?x=1", "mailto:ops@example.com",
+	auth, err := key.Authorization("https://Web.Push.Apple.com:443/QGuQyavXutnMH0?x=1", "mailto:ops@example.com",
 		now.Add(12*time.Hour), now)
 	if err != nil {
 		t.Fatalf("Authorization: %v", err)
@@ -146,7 +151,7 @@ func TestTheVAPIDTokenIsAnES256JWTForTheEndpointsOrigin(t *testing.T) {
 	if err := json.Unmarshal(b64(t, parts[0]), &header); err != nil || header["alg"] != "ES256" || header["typ"] != "JWT" {
 		t.Errorf("the header is %v (%v)", header, err)
 	}
-	if err := json.Unmarshal(b64(t, parts[1]), &claims); err != nil || claims.Aud != "https://web.push.apple.com:443" ||
+	if err := json.Unmarshal(b64(t, parts[1]), &claims); err != nil || claims.Aud != "https://web.push.apple.com" ||
 		claims.Exp != now.Add(12*time.Hour).Unix() || claims.Sub != "mailto:ops@example.com" {
 		t.Errorf("the claims are %+v (%v)", claims, err)
 	}
@@ -209,6 +214,17 @@ func TestAVAPIDKeyRoundTripsAndRendersRedacted(t *testing.T) {
 	}
 
 	sub := Subscription{Endpoint: "https://x", P256dh: []byte("secret-point"), Auth: []byte("secret-auth")}
+	for _, v := range []any{key, sub} {
+		b, err := json.Marshal(v)
+		if err != nil || strings.Contains(string(b), "secret") || !strings.Contains(string(b), "[redacted]") {
+			t.Errorf("as JSON %s (%v)", b, err)
+		}
+		var logged bytes.Buffer
+		slog.New(slog.NewJSONHandler(&logged, nil)).Info("x", "v", v)
+		if strings.Contains(logged.String(), "secret") || !strings.Contains(logged.String(), "[redacted]") {
+			t.Errorf("logged %s", logged.String())
+		}
+	}
 	for _, rendered := range []string{fmt.Sprintf("%v %+v %#v %s %x %q", key, key, key, key, key, key),
 		fmt.Sprintf("%v %+v %#v %s %x %q", sub, sub, sub, sub, sub, sub), fmt.Sprint([]any{key, sub}),
 		fmt.Sprintf("%v", map[string]any{"k": key, "s": &sub})} {
@@ -240,11 +256,23 @@ func TestOnlyAnAllowedServiceIsSentTo(t *testing.T) {
 		"https://fcm.googleapis.com/x#frag":                    false,
 		"https://evil.example/x":                               false,
 		"https://127.0.0.1/x":                                  false,
+		"https://[::1]/x":                                      false,
+		"https://[fe80::1%25.notify.windows.com]/x":            false,
+		"https://xn--fcm-googleapis.com/x":                     false,
+		"https://fcm.googleapis.com\u3002com/x":                false,
+		"https://fcm.googleapis.com./x":                        false,
+		"https://1.2.3.4/x":                                    false,
 		"":                                                     false,
 	} {
 		if got := testServices.Check(endpoint) == nil; got != ok {
 			t.Errorf("%q allowed %t, want %t", endpoint, got, ok)
 		}
+	}
+
+	// THE ENDPOINT SENT TO IS THE ONE CHECKED, spelled once: lower case, no port.
+	if got, err := testServices.Endpoint("https://FCM.GoogleAPIs.com:443/fcm/send/abc?x=1"); err != nil ||
+		got != "https://fcm.googleapis.com/fcm/send/abc?x=1" {
+		t.Errorf("the endpoint sent to is %q (%v)", got, err)
 	}
 
 	if (Services{}).Check("https://fcm.googleapis.com/x") == nil {

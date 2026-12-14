@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -71,6 +72,13 @@ func (s Subscription) GoString() string { return s.String() }
 
 // Format renders the subscription redacted for every verb.
 func (s Subscription) Format(f fmt.State, _ rune) { writeRedacted(f, s.String()) }
+
+// MarshalJSON renders the subscription redacted, as encoding/json and slog's JSON handler would otherwise
+// write its fields.
+func (s Subscription) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }
+
+// LogValue renders the subscription redacted to slog.
+func (s Subscription) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
 // Check refuses a subscription whose keys are not a point on P-256 and a 16-byte secret.
 func (s Subscription) Check() error {
@@ -206,6 +214,12 @@ func (k Key) GoString() string { return k.String() }
 // Format renders the key redacted for every verb.
 func (k Key) Format(f fmt.State, _ rune) { writeRedacted(f, k.String()) }
 
+// MarshalJSON renders the key redacted.
+func (k Key) MarshalJSON() ([]byte, error) { return json.Marshal(k.String()) }
+
+// LogValue renders the key redacted to slog.
+func (k Key) LogValue() slog.Value { return slog.StringValue(k.String()) }
+
 // writeRedacted writes a redacted rendering; a writer that refuses it has nothing else to be told.
 func writeRedacted(w io.Writer, s string) {
 	if _, err := io.WriteString(w, s); err != nil {
@@ -219,9 +233,9 @@ func (k Key) Authorization(endpoint, subject string, exp time.Time, now time.Tim
 	if k.private == nil {
 		return "", errors.New("webpush: no VAPID key")
 	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return "", errors.New("webpush: the endpoint is not an https URL")
+	host, err := dnsHost(endpoint)
+	if err != nil {
+		return "", err
 	}
 	if !exp.After(now) || exp.Sub(now) > MaxVAPIDLifetime {
 		return "", fmt.Errorf("webpush: a VAPID token is valid for at most %s", MaxVAPIDLifetime)
@@ -238,7 +252,7 @@ func (k Key) Authorization(endpoint, subject string, exp time.Time, now time.Tim
 		Aud string `json:"aud"`
 		Exp int64  `json:"exp"`
 		Sub string `json:"sub"`
-	}{Aud: u.Scheme + "://" + u.Host, Exp: exp.Unix(), Sub: subject})
+	}{Aud: "https://" + host, Exp: exp.Unix(), Sub: subject})
 	if err != nil {
 		return "", err
 	}
@@ -289,7 +303,10 @@ type Message struct {
 // now; its endpoint must be one Allowed admits.
 func Request(ctx context.Context, m Message, key Key, subject string, now time.Time, allowed Services,
 ) (*http.Request, error) {
-	if err := allowed.Check(m.Subscription.Endpoint); err != nil {
+	// THE ENDPOINT DIALLED IS THE ONE CHECKED, normalised once: never a spelling another layer reads as
+	// another host.
+	endpoint, err := allowed.Endpoint(m.Subscription.Endpoint)
+	if err != nil {
 		return nil, err
 	}
 	if m.TTL < 0 || m.TTL > MaxTTL {
@@ -306,12 +323,12 @@ func Request(ctx context.Context, m Message, key Key, subject string, now time.T
 	if err != nil {
 		return nil, err
 	}
-	auth, err := key.Authorization(m.Subscription.Endpoint, subject, now.Add(12*time.Hour), now)
+	auth, err := key.Authorization(endpoint, subject, now.Add(12*time.Hour), now)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.Subscription.Endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("webpush: %w", err)
 	}
@@ -384,28 +401,79 @@ type Services []string
 // ErrEndpoint is an endpoint that is not https on an allowed push service.
 var ErrEndpoint = errors.New("webpush: the endpoint is not an https URL on an allowed push service")
 
-// Check refuses an endpoint that is not an https URL, with no user information or port but 443, whose host
-// the services allow.
+// Check refuses an endpoint that is not an https URL whose host the services allow.
 func (s Services) Check(endpoint string) error {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Fragment != "" ||
-		(u.Port() != "" && u.Port() != "443") {
-		return ErrEndpoint
+	_, err := s.Endpoint(endpoint)
+
+	return err
+}
+
+// Endpoint is endpoint as billet sends to it, or ErrEndpoint: an https URL, with no user information,
+// fragment or port but 443, whose host is a DNS name of ASCII letters, digits and hyphens (never an address,
+// a zone or a name another layer would read as another host) that the services allow, spelled in lower case
+// with no port, its path and query kept.
+func (s Services) Endpoint(endpoint string) (string, error) {
+	host, err := dnsHost(endpoint)
+	if err != nil {
+		return "", err
 	}
-	host := strings.ToLower(u.Hostname())
 	for _, allowed := range s {
 		allowed = strings.ToLower(allowed)
 		if domain, ok := strings.CutPrefix(allowed, "*."); ok {
 			if strings.HasSuffix(host, "."+domain) && len(host) > len(domain)+1 {
-				return nil
+				return normalised(endpoint, host), nil
 			}
 
 			continue
 		}
 		if host == allowed {
-			return nil
+			return normalised(endpoint, host), nil
 		}
 	}
 
-	return ErrEndpoint
+	return "", ErrEndpoint
+}
+
+// dnsHost is endpoint's host in lower case where endpoint is an https URL with no user information, fragment
+// or port but 443, and its host is ASCII DNS labels of letters, digits and hyphens, at least two of them, the
+// last not all digits; anything else is ErrEndpoint.
+func dnsHost(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Fragment != "" ||
+		(u.Port() != "" && u.Port() != "443") || strings.ContainsAny(u.Host, "[]%") {
+		return "", ErrEndpoint
+	}
+	host := u.Hostname()
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 || len(host) > 253 {
+		return "", ErrEndpoint
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return "", ErrEndpoint
+		}
+		for i := range len(l) {
+			c := l[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return "", ErrEndpoint
+			}
+		}
+	}
+	if last := labels[len(labels)-1]; strings.Trim(last, "0123456789") == "" {
+		return "", ErrEndpoint
+	}
+
+	return strings.ToLower(host), nil
+}
+
+// normalised is endpoint with its host spelled as host and no port: the one spelling billet sends to, signs
+// for and knows a device by.
+func normalised(endpoint, host string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return endpoint
+	}
+	u.Host = host
+
+	return u.String()
 }

@@ -61,26 +61,33 @@ func pushSub(id string, owner int64, session, endpoint string) PushSubscription 
 func TestAPersonsDevicesAreOneRowEachAndBounded(t *testing.T) {
 	a, _ := pushLedger(t)
 
-	id, err := a.RecordPushSubscription(t.Context(), pushSub("s0", 7, "live", "e0"))
-	if err != nil || id != "s0" {
-		t.Fatalf("RecordPushSubscription = %q, %v", id, err)
+	id, written, err := a.RecordPushSubscription(t.Context(), pushSub("s0", 7, "live", "e0"))
+	if err != nil || id != "s0" || !written {
+		t.Fatalf("RecordPushSubscription = %q, %t, %v", id, written, err)
 	}
-	again := pushSub("s0-again", 7, "live", "e0")
+	// THE SAME DEVICE UNDER ANOTHER ID IS ANSWERED ITS ROW, NOTHING WRITTEN: what was sealed for the other id
+	// would not open as the row's.
+	other := pushSub("s0-other", 7, "live", "e0")
+	other.Sealed = "sealed for another id"
+	if id, written, err := a.RecordPushSubscription(t.Context(), other); err != nil || id != "s0" || written {
+		t.Errorf("the same device under another id = %q, %t, %v; want its row s0 and nothing written", id, written, err)
+	}
+	again := pushSub("s0", 7, "live", "e0")
 	again.Sealed = "resealed"
-	if id, err := a.RecordPushSubscription(t.Context(), again); err != nil || id != "s0" {
-		t.Errorf("the same device again = %q, %v; want its row s0", id, err)
+	if id, written, err := a.RecordPushSubscription(t.Context(), again); err != nil || id != "s0" || !written {
+		t.Errorf("the same device sealed for its row = %q, %t, %v", id, written, err)
 	}
 	for i := 1; i < MaxPushSubscriptions; i++ {
-		if _, err := a.RecordPushSubscription(t.Context(), pushSub(fmt.Sprintf("s%d", i), 7, "live",
+		if _, _, err := a.RecordPushSubscription(t.Context(), pushSub(fmt.Sprintf("s%d", i), 7, "live",
 			fmt.Sprintf("e%d", i))); err != nil {
 			t.Fatalf("device %d: %v", i, err)
 		}
 	}
-	if _, err := a.RecordPushSubscription(t.Context(), pushSub("s10", 7, "live", "e10")); !errors.Is(err,
+	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("s10", 7, "live", "e10")); !errors.Is(err,
 		ErrTooManyPushSubscriptions) {
 		t.Errorf("an eleventh device: %v", err)
 	}
-	if _, err := a.RecordPushSubscription(t.Context(), pushSub("other", 8, "live", "e0")); err != nil {
+	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("other", 8, "live", "e0")); err != nil {
 		t.Errorf("another person's first device: %v", err)
 	}
 
@@ -106,7 +113,7 @@ func TestOnlyAStandingSessionsDevicesAreSentToAndTheRestSwept(t *testing.T) {
 
 	for _, s := range []PushSubscription{pushSub("live", 7, "live", "a"), pushSub("ended", 7, "ended", "b"),
 		pushSub("expired", 7, "expired", "c"), pushSub("other-ended", 8, "ended", "d")} {
-		if _, err := a.RecordPushSubscription(t.Context(), s); err != nil {
+		if _, _, err := a.RecordPushSubscription(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -116,23 +123,26 @@ func TestOnlyAStandingSessionsDevicesAreSentToAndTheRestSwept(t *testing.T) {
 		t.Errorf("the live subscriptions are %+v (%v), want the standing session's alone", live, err)
 	}
 
-	ws, err := a.PushWorkspaces(t.Context(), now, 100)
+	ws, err := a.PushWorkspaces(t.Context(), now, "", 100)
 	if err != nil || len(ws) != 1 || ws[0].ID != "w-running" || ws[0].CurrentCompute != "c1" || ws[0].OwnerID != 7 {
 		t.Errorf("the workspaces to read are %+v (%v), want the running one of the owner with a standing session", ws, err)
 	}
 
-	if err := a.RecordPushObservation(t.Context(), PushObservation{WorkspaceID: "w-stopped", ComputeID: "c0",
-		Observed: "x"}); err != nil {
-		t.Fatal(err)
+	// AN OBSERVATION IS KEPT ONLY ON THE COMPUTE THE WORKSPACE STILL RUNS ON.
+	for _, o := range []PushObservation{{WorkspaceID: "w-stopped", ComputeID: "", Observed: "x"},
+		{WorkspaceID: "w-running", ComputeID: "c-old", Observed: "x"}} {
+		if kept, err := a.RecordPushObservation(t.Context(), o); err != nil || kept {
+			t.Errorf("an observation of %s on %q was kept (%v)", o.WorkspaceID, o.ComputeID, err)
+		}
 	}
-	if err := a.RecordPushObservation(t.Context(), PushObservation{WorkspaceID: "w-running", ComputeID: "c1",
-		Observed: "working@1", Pending: "waiting", PushedAt: now}); err != nil {
-		t.Fatal(err)
+	if kept, err := a.RecordPushObservation(t.Context(), PushObservation{WorkspaceID: "w-running", ComputeID: "c1",
+		Run: "r1", Observed: "working@1", Pending: "waiting", PushedAt: now}); err != nil || !kept {
+		t.Fatalf("the running workspace's observation: %t, %v", kept, err)
 	}
 
 	subs, observed, err := a.SweepPush(t.Context(), now)
-	if err != nil || subs != 3 || observed != 1 {
-		t.Errorf("SweepPush = %d, %d, %v; want the three of sessions that do not stand and the stopped workspace's", subs,
+	if err != nil || subs != 3 || observed != 0 {
+		t.Errorf("SweepPush = %d, %d, %v; want the three of sessions that do not stand and no observation", subs,
 			observed, err)
 	}
 	devices, err := a.PushDevices(t.Context(), 7)
@@ -140,11 +150,81 @@ func TestOnlyAStandingSessionsDevicesAreSentToAndTheRestSwept(t *testing.T) {
 		t.Errorf("after the sweep the devices are %+v (%v)", devices, err)
 	}
 	got, found, err := a.PushObserved(t.Context(), "w-running")
-	if err != nil || !found || got.Observed != "working@1" || got.Pending != "waiting" || !got.PushedAt.Equal(now) {
+	if err != nil || !found || got.Observed != "working@1" || got.Pending != "waiting" || !got.PushedAt.Equal(now) ||
+		got.Run != "r1" {
 		t.Errorf("the running workspace's observation read back %+v, %t, %v", got, found, err)
 	}
-	if _, found, err := a.PushObserved(t.Context(), "w-stopped"); err != nil || found {
-		t.Errorf("the stopped workspace's observation stayed (%v)", err)
+
+	// ITS OWNER'S LAST DEVICE GONE, WHAT WAS OBSERVED GOES TOO: a device subscribed again starts afresh.
+	if removed, err := a.DeletePushSubscription(t.Context(), 7, "live"); err != nil || !removed {
+		t.Fatal(err)
+	}
+	if _, observed, err := a.SweepPush(t.Context(), now); err != nil || observed != 1 {
+		t.Errorf("an owner with no device left kept %d observations (%v)", 1-observed, err)
+	}
+}
+
+// A SESSION RELINKED TO ANOTHER GITHUB ACCOUNT STOPS BEING SENT THE FIRST ACCOUNT'S NAMES: a subscription stands
+// only while its session's GitHub person is its owner.
+func TestARelinkedSessionsDevicesNoLongerStand(t *testing.T) {
+	a, now := pushLedger(t)
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), query, args...)
+
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	exec(`INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, created_at,
+		expires_at, linked_id) VALUES ('oidc', 'token-oidc', 'c', 'oidc', 'corp', 'someone', $1, $2, 7)`,
+		ts(now.Add(-time.Hour)), ts(now.Add(time.Hour)))
+	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("via-oidc", 7, "oidc", "o")); err != nil {
+		t.Fatal(err)
+	}
+	if stands, err := a.PushSubscriptionStands(t.Context(), "via-oidc", "sealed-via-oidc", now); err != nil || !stands {
+		t.Fatalf("a linked session's device stands %t (%v)", stands, err)
+	}
+
+	exec(`UPDATE edge_sessions SET linked_id = 8 WHERE session_id = 'oidc'`)
+	if stands, err := a.PushSubscriptionStands(t.Context(), "via-oidc", "sealed-via-oidc", now); err != nil || stands {
+		t.Errorf("a session relinked to another account still stands for the first's device (%v)", err)
+	}
+	if live, err := a.LivePushSubscriptions(t.Context(), 7, now); err != nil || len(live) != 0 {
+		t.Errorf("the first account's live devices are %+v (%v)", live, err)
+	}
+	// A GITHUB SESSION'S OWN SUBJECT ID IS ITS PERSON: "live" is 7's.
+	if stands, err := a.PushSubscriptionStands(t.Context(), "via-oidc", "another seal", now); err != nil || stands {
+		t.Errorf("a subscription stood under a seal it does not hold (%v)", err)
+	}
+}
+
+// A SERVICE'S "GONE" FORGETS ONLY THE SUBSCRIPTION IT WAS SENT AS: one its device replaced since is kept.
+func TestAGoneForgetsOnlyTheRevisionSentTo(t *testing.T) {
+	a, _ := pushLedger(t)
+
+	if _, _, err := a.RecordPushSubscription(t.Context(), pushSub("d", 7, "live", "e")); err != nil {
+		t.Fatal(err)
+	}
+	replaced := pushSub("d", 7, "live", "e")
+	replaced.Sealed = "replaced"
+	if _, _, err := a.RecordPushSubscription(t.Context(), replaced); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ForgetPushSubscription(t.Context(), "d", "sealed-d"); err != nil {
+		t.Fatal(err)
+	}
+	if devices, err := a.PushDevices(t.Context(), 7); err != nil || len(devices) != 1 {
+		t.Errorf("a replaced subscription was forgotten for its old revision: %+v (%v)", devices, err)
+	}
+	if err := a.ForgetPushSubscription(t.Context(), "d", "replaced"); err != nil {
+		t.Fatal(err)
+	}
+	if devices, err := a.PushDevices(t.Context(), 7); err != nil || len(devices) != 0 {
+		t.Errorf("the revision sent to stayed: %+v (%v)", devices, err)
 	}
 }
 
@@ -155,7 +235,7 @@ func TestADeviceIsRemovedOnlyByItsOwnerItsServiceOrItsSession(t *testing.T) {
 
 	for _, s := range []PushSubscription{pushSub("mine", 7, "live", "a"), pushSub("theirs", 8, "live", "b"),
 		pushSub("gone", 7, "live", "c"), pushSub("other-session", 7, "ended", "d")} {
-		if _, err := a.RecordPushSubscription(t.Context(), s); err != nil {
+		if _, _, err := a.RecordPushSubscription(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,7 +246,7 @@ func TestADeviceIsRemovedOnlyByItsOwnerItsServiceOrItsSession(t *testing.T) {
 	if removed, err := a.DeletePushSubscription(t.Context(), 7, "mine"); err != nil || !removed {
 		t.Errorf("removing one's own = %t, %v", removed, err)
 	}
-	if err := a.ForgetPushSubscription(t.Context(), "gone"); err != nil {
+	if err := a.ForgetPushSubscription(t.Context(), "gone", "sealed-gone"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.DropPushSubscriptionsOfSession(t.Context(), "ended"); err != nil {

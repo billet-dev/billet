@@ -98,49 +98,92 @@ type PushSubscription struct {
 }
 
 // RecordPushSubscription keeps a device a person subscribed, or replaces the one the same device subscribed
-// before; a device past the person's MaxPushSubscriptions is refused, ErrTooManyPushSubscriptions. It
-// answers the row's id, the earlier one's where it replaced one.
-func (a *Allocator) RecordPushSubscription(ctx context.Context, s PushSubscription) (string, error) {
+// before; a device past the person's MaxPushSubscriptions is refused, ErrTooManyPushSubscriptions. It answers
+// the row's id and whether s was written: a device that subscribed before under another id is answered that
+// id with nothing written, since s was sealed for its own id, and its caller seals again for the row's.
+func (a *Allocator) RecordPushSubscription(ctx context.Context, s PushSubscription) (string, bool, error) {
 	if s.ID == "" || s.OwnerID <= 0 || s.SessionID == "" || s.EndpointHash == "" || s.Service == "" ||
 		s.DataKeyID == "" || s.Sealed == "" {
-		return "", errors.New("alloc: a push subscription names its id, its owner, its session, its endpoint's " +
-			"hash, its service, its data key and its sealed value")
+		return "", false, errors.New("alloc: a push subscription names its id, its owner, its session, its " +
+			"endpoint's hash, its service, its data key and its sealed value")
 	}
 
-	id := s.ID
+	var (
+		id      = s.ID
+		written bool
+	)
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		read := state.ReadQueries(tx)
+		read, write := state.ReadQueries(tx), state.WriteQueries(tx)
 
 		earlier, err := read.ReadPushSubscriptionByEndpoint(ctx, ledgerdb.ReadPushSubscriptionByEndpointParams{
 			OwnerID: s.OwnerID, EndpointHash: s.EndpointHash})
 		switch {
-		case err == nil:
-			// THE SAME DEVICE SUBSCRIBING AGAIN keeps its row's id and replaces its keys.
+		case err == nil && earlier != s.ID:
+			// THE SAME DEVICE SUBSCRIBED BEFORE UNDER ANOTHER ID: nothing is written, since s is sealed for
+			// its own id and would not open as the row's.
 			id = earlier
+
+			return nil
+		case err == nil:
+			n, err := write.ReplacePushSubscription(ctx, ledgerdb.ReplacePushSubscriptionParams{
+				SessionID: s.SessionID, Service: s.Service, DataKeyID: s.DataKeyID, Sealed: s.Sealed,
+				CreatedAt: ts(a.now()), SubscriptionID: s.ID, OwnerID: s.OwnerID, EndpointHash: s.EndpointHash})
+			if err != nil {
+				return fmt.Errorf("alloc: replace a push subscription: %w", err)
+			}
+			written = n == 1
+
+			return nil
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("alloc: read a person's subscription: %w", err)
-		default:
-			held, err := read.CountPushSubscriptions(ctx, s.OwnerID)
-			if err != nil {
-				return fmt.Errorf("alloc: count a person's subscriptions: %w", err)
-			}
-			if held >= MaxPushSubscriptions {
-				return ErrTooManyPushSubscriptions
-			}
 		}
 
-		if err := state.WriteQueries(tx).RecordPushSubscription(ctx, ledgerdb.RecordPushSubscriptionParams{
-			SubscriptionID: id, OwnerID: s.OwnerID, SessionID: s.SessionID, EndpointHash: s.EndpointHash,
+		held, err := read.CountPushSubscriptions(ctx, s.OwnerID)
+		if err != nil {
+			return fmt.Errorf("alloc: count a person's subscriptions: %w", err)
+		}
+		if held >= MaxPushSubscriptions {
+			return ErrTooManyPushSubscriptions
+		}
+		if err := write.InsertPushSubscription(ctx, ledgerdb.InsertPushSubscriptionParams{
+			SubscriptionID: s.ID, OwnerID: s.OwnerID, SessionID: s.SessionID, EndpointHash: s.EndpointHash,
 			Service: s.Service, DataKeyID: s.DataKeyID, Sealed: s.Sealed, CreatedAt: ts(a.now()),
 		}); err != nil {
 			return fmt.Errorf("alloc: record a push subscription: %w", err)
 		}
+		written = true
 
 		return nil
 	})
 
-	return id, err
+	return id, written, err
+}
+
+// PushSubscriptionByEndpoint is the id of a person's subscription of one endpoint, by its hash, and whether
+// they hold one.
+func (a *Allocator) PushSubscriptionByEndpoint(ctx context.Context, ownerID int64, endpointHash string,
+) (string, bool, error) {
+	var (
+		id    string
+		found bool
+	)
+
+	err := a.db.View(ctx, func(q querier) error {
+		got, err := state.ReadQueries(q).ReadPushSubscriptionByEndpoint(ctx,
+			ledgerdb.ReadPushSubscriptionByEndpointParams{OwnerID: ownerID, EndpointHash: endpointHash})
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("alloc: read a person's subscription: %w", err)
+		}
+		id, found = got, true
+
+		return nil
+	})
+
+	return id, found, err
 }
 
 // PushDevice is one of a person's subscribed devices as they see it: never its keys.
@@ -172,11 +215,13 @@ func (a *Allocator) PushDevices(ctx context.Context, ownerID int64) ([]PushDevic
 	return out, err
 }
 
-// SealedPushSubscription is one subscription to send to, sealed under the data key it names.
+// SealedPushSubscription is one subscription to send to, sealed under the data key it names, and when the
+// session that made it expires.
 type SealedPushSubscription struct {
 	ID        string
 	DataKeyID string
 	Sealed    string
+	Expires   time.Time
 }
 
 // LivePushSubscriptions are a person's subscriptions whose session stands at now: not ended and not expired.
@@ -192,13 +237,37 @@ func (a *Allocator) LivePushSubscriptions(ctx context.Context, ownerID int64, no
 		}
 		out = make([]SealedPushSubscription, 0, len(rows))
 		for _, r := range rows {
-			out = append(out, SealedPushSubscription{ID: r.SubscriptionID, DataKeyID: r.DataKeyID, Sealed: r.Sealed})
+			expires, err := time.Parse(time.RFC3339Nano, r.ExpiresAt)
+			if err != nil {
+				return fmt.Errorf("alloc: subscription %s's session's expiry is not a time", r.SubscriptionID)
+			}
+			out = append(out, SealedPushSubscription{ID: r.SubscriptionID, DataKeyID: r.DataKeyID, Sealed: r.Sealed,
+				Expires: expires})
 		}
 
 		return nil
 	})
 
 	return out, err
+}
+
+// PushSubscriptionStands says one subscription, as it was sealed, still stands at now: its session not ended
+// or expired and still its owner's. The notifier asks it again just before each send.
+func (a *Allocator) PushSubscriptionStands(ctx context.Context, id, sealed string, now time.Time) (bool, error) {
+	var n int64
+
+	err := a.db.View(ctx, func(q querier) error {
+		var err error
+		n, err = state.ReadQueries(q).PushSubscriptionStands(ctx, ledgerdb.PushSubscriptionStandsParams{
+			SubscriptionID: id, Sealed: sealed, Now: ts(now)})
+		if err != nil {
+			return fmt.Errorf("alloc: ask whether a subscription stands: %w", err)
+		}
+
+		return nil
+	})
+
+	return n == 1, err
 }
 
 // DeletePushSubscription removes one of a person's devices, and says whether it was theirs to remove.
@@ -219,10 +288,12 @@ func (a *Allocator) DeletePushSubscription(ctx context.Context, ownerID int64, i
 	return n > 0, err
 }
 
-// ForgetPushSubscription removes a subscription its push service said is gone.
-func (a *Allocator) ForgetPushSubscription(ctx context.Context, id string) error {
+// ForgetPushSubscription removes a subscription its push service said is gone, as it was sealed when it was
+// sent to: one its device replaced since is another.
+func (a *Allocator) ForgetPushSubscription(ctx context.Context, id, sealed string) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := state.WriteQueries(tx).ForgetPushSubscription(ctx, id); err != nil {
+		if _, err := state.WriteQueries(tx).ForgetPushSubscription(ctx, ledgerdb.ForgetPushSubscriptionParams{
+			SubscriptionID: id, Sealed: sealed}); err != nil {
 			return fmt.Errorf("alloc: forget a push subscription: %w", err)
 		}
 
@@ -253,7 +324,7 @@ func (a *Allocator) SweepPush(ctx context.Context, now time.Time) (int64, int64,
 		if subs, err = w.DeleteStalePushSubscriptions(ctx, ts(now)); err != nil {
 			return fmt.Errorf("alloc: sweep push subscriptions: %w", err)
 		}
-		if observed, err = w.DeleteStalePushNotified(ctx); err != nil {
+		if observed, err = w.DeleteStalePushNotified(ctx, ts(now)); err != nil {
 			return fmt.Errorf("alloc: sweep what the notifier observed: %w", err)
 		}
 
@@ -272,14 +343,15 @@ type PushWorkspace struct {
 	CurrentCompute string
 }
 
-// PushWorkspaces are up to limit running workspaces whose owner holds a subscription whose session stands
-// at now.
-func (a *Allocator) PushWorkspaces(ctx context.Context, now time.Time, limit int) ([]PushWorkspace, error) {
+// PushWorkspaces are up to limit running workspaces, by id after after, whose owner holds a subscription that
+// stands at now.
+func (a *Allocator) PushWorkspaces(ctx context.Context, now time.Time, after string, limit int,
+) ([]PushWorkspace, error) {
 	var out []PushWorkspace
 
 	err := a.db.View(ctx, func(q querier) error {
-		rows, err := state.ReadQueries(q).ListPushWorkspaces(ctx, ledgerdb.ListPushWorkspacesParams{Now: ts(now),
-			MaxRows: int64(limit)})
+		rows, err := state.ReadQueries(q).ListPushWorkspaces(ctx, ledgerdb.ListPushWorkspacesParams{AfterID: after,
+			Now: ts(now), MaxRows: int64(limit)})
 		if err != nil {
 			return fmt.Errorf("alloc: list the workspaces to notify about: %w", err)
 		}
@@ -295,11 +367,13 @@ func (a *Allocator) PushWorkspaces(ctx context.Context, now time.Time, limit int
 	return out, err
 }
 
-// PushObservation is what the notifier last observed of a workspace's agent, on which compute, the event
-// owed once a minute has passed since its last push, and when it last pushed (zero for never).
+// PushObservation is what the notifier last observed of a workspace's agent, on which compute and by which
+// run of the notifier, the event owed once a minute has passed since its last push, and when it last pushed
+// (zero for never).
 type PushObservation struct {
 	WorkspaceID string
 	ComputeID   string
+	Run         string
 	Observed    string
 	Pending     string
 	PushedAt    time.Time
@@ -320,8 +394,8 @@ func (a *Allocator) PushObserved(ctx context.Context, ws string) (PushObservatio
 		if err != nil {
 			return fmt.Errorf("alloc: read what the notifier observed: %w", err)
 		}
-		out = PushObservation{WorkspaceID: row.WorkspaceID, ComputeID: row.ComputeID, Observed: row.Observed,
-			Pending: row.Pending}
+		out = PushObservation{WorkspaceID: row.WorkspaceID, ComputeID: row.ComputeID, Run: row.Run,
+			Observed: row.Observed, Pending: row.Pending}
 		if row.PushedAt != "" {
 			if out.PushedAt, err = time.Parse(time.RFC3339Nano, row.PushedAt); err != nil {
 				return fmt.Errorf("alloc: workspace %s's last push is not a time", ws)
@@ -336,16 +410,20 @@ func (a *Allocator) PushObserved(ctx context.Context, ws string) (PushObservatio
 }
 
 // RecordPushObservation keeps what the notifier observed of a workspace's agent now, under the controller's
-// fence, before anything it decided is sent.
-func (a *Allocator) RecordPushObservation(ctx context.Context, o PushObservation) error {
+// fence, before anything it decided is sent, and says whether it was kept: only while the workspace still runs
+// on the compute it was read on.
+func (a *Allocator) RecordPushObservation(ctx context.Context, o PushObservation) (bool, error) {
 	pushed := ""
 	if !o.PushedAt.IsZero() {
 		pushed = ts(o.PushedAt)
 	}
 
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if err := state.WriteQueries(tx).RecordPushNotified(ctx, ledgerdb.RecordPushNotifiedParams{
-			WorkspaceID: o.WorkspaceID, ComputeID: o.ComputeID, Observed: o.Observed, Pending: o.Pending,
+	var n int64
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if n, err = state.WriteQueries(tx).RecordPushNotified(ctx, ledgerdb.RecordPushNotifiedParams{
+			WorkspaceID: o.WorkspaceID, ComputeID: o.ComputeID, Run: o.Run, Observed: o.Observed, Pending: o.Pending,
 			PushedAt: pushed,
 		}); err != nil {
 			return fmt.Errorf("alloc: record what the notifier observed: %w", err)
@@ -353,4 +431,6 @@ func (a *Allocator) RecordPushObservation(ctx context.Context, o PushObservation
 
 		return nil
 	})
+
+	return n == 1, err
 }

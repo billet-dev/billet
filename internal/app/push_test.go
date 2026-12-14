@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,7 +60,7 @@ func TestDecidePushFollowsTheAgentsStateOnceAMinute(t *testing.T) {
 			have bool
 		)
 		for _, s := range steps {
-			next, event, changed := decidePush(prev, have, ws, s.st, t0.Add(s.after))
+			next, event, changed := decidePush(prev, have, ws, "r1", s.st, t0.Add(s.after))
 			if event != s.push {
 				t.Errorf("%s: pushed %q, want %q (kept %+v)", s.name, event, s.push, next)
 			}
@@ -95,6 +96,38 @@ func TestDecidePushFollowsTheAgentsStateOnceAMinute(t *testing.T) {
 		{"working after the minute", read("working", "d"), 90 * time.Second, ""},
 	})
 
+	// THE GUEST SAYING IT COULD NOT READ ITS OWN RECORD IS NO CHANGE EITHER, in the shape the reader answers it.
+	run(t, []step{
+		{"baseline", read("working", "a"), 0, ""},
+		{"finished", read("finished", "b"), 10 * time.Second, "finished"},
+		{"the guest's record unread", read("unknown", ""), 80 * time.Second, ""},
+		{"the same finish, read again", read("finished", "b"), 150 * time.Second, ""},
+	})
+	run(t, []step{
+		{"baseline", read("working", "a"), 0, ""},
+		{"finished", read("finished", "b"), 10 * time.Second, "finished"},
+		{"waiting, within the minute: owed", read("waiting", "c"), 20 * time.Second, ""},
+		{"the guest's record unread while it is owed", read("unknown", ""), 30 * time.Second, ""},
+		{"still waiting after the minute: sent", read("waiting", "c"), 80 * time.Second, "waiting"},
+	})
+
+	// A NEW RUN OF THE NOTIFIER IS A NEW BASELINE that keeps the last push's time: a controller restarted
+	// after the agent finished pushes nothing, and its next push still waits out the minute.
+	var before alloc.PushObservation
+	before, _, _ = decidePush(before, false, ws, "r1", read("working", "a"), t0)
+	before, event, _ := decidePush(before, true, ws, "r1", read("finished", "b"), t0.Add(10*time.Second))
+	if event != "finished" {
+		t.Fatalf("the first run's finish pushed %q", event)
+	}
+	after, event, _ := decidePush(before, true, ws, "r2", read("finished", "b"), t0.Add(20*time.Second))
+	if event != "" || !after.PushedAt.Equal(before.PushedAt) || after.Run != "r2" {
+		t.Errorf("a new run's first read pushed %q and kept %+v", event, after)
+	}
+	after, _, _ = decidePush(after, true, ws, "r2", read("working", "c"), t0.Add(30*time.Second))
+	if _, event, _ := decidePush(after, true, ws, "r2", read("waiting", "d"), t0.Add(40*time.Second)); event != "" {
+		t.Errorf("a new run pushed %q within the minute of the last push", event)
+	}
+
 	// COULD-NOT-TELL IS NO CHANGE: the same finish read after it is the finish already pushed.
 	run(t, []step{
 		{"baseline", read("working", "a"), 0, ""},
@@ -105,10 +138,10 @@ func TestDecidePushFollowsTheAgentsStateOnceAMinute(t *testing.T) {
 
 	// A NEW COMPUTE IS A NEW BASELINE: a resumed workspace's agent is not pushed for what it says first.
 	var prev alloc.PushObservation
-	prev, _, _ = decidePush(prev, false, ws, read("working", "a"), t0)
+	prev, _, _ = decidePush(prev, false, ws, "r1", read("working", "a"), t0)
 	moved := ws
 	moved.CurrentCompute = "c2"
-	if _, event, _ := decidePush(prev, true, moved, read("finished", "b"), t0.Add(time.Hour)); event != "" {
+	if _, event, _ := decidePush(prev, true, moved, "r1", read("finished", "b"), t0.Add(time.Hour)); event != "" {
 		t.Errorf("a new compute's first read pushed %q", event)
 	}
 }
@@ -129,6 +162,8 @@ type pushRig struct {
 	// device is the device's key, which reads what it was sent.
 	device *ecdh.PrivateKey
 	auth   []byte
+	// onSend, when set, runs as each request is sent, before it is answered.
+	onSend func(*http.Request)
 }
 
 const (
@@ -208,6 +243,13 @@ func (r *pushRig) advance(d time.Duration) {
 }
 
 func (r *pushRig) send(req *http.Request) (int, error) {
+	r.mu.Lock()
+	hook := r.onSend
+	r.mu.Unlock()
+	if hook != nil {
+		hook(req)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -329,15 +371,28 @@ func TestADeviceIsToldOnceWhenTheAgentFinishes(t *testing.T) {
 	r.svc.pass(t.Context(), r.read)
 	r.advance(30 * time.Second)
 	r.says("finished", "3")
+
+	// WHAT IS SENT WAS KEPT FIRST: by the time the push service is asked, the ledger records the push.
+	var committed bool
+	r.onSend = func(*http.Request) {
+		got, found, err := r.a.PushObserved(context.Background(), pushWS)
+		committed = err == nil && found && got.PushedAt.Equal(r.clock()) && got.Pending == ""
+	}
 	r.svc.pass(t.Context(), r.read)
+	r.onSend = nil
+	if !committed {
+		t.Error("the push was sent before what it pushed was kept")
+	}
 
 	sent := r.taken()
 	if len(sent) != 1 {
 		t.Fatalf("a finish was pushed %d times, want once", len(sent))
 	}
 	req := sent[0]
+	// NO TOPIC: it would carry the workspace's id to the push service in the clear.
 	if req.URL.String() != "https://push.example.com/send/abc" || req.Header.Get("Content-Encoding") != "aes128gcm" ||
-		!strings.HasPrefix(req.Header.Get("Authorization"), "vapid t=") || req.Header.Get("Topic") != pushWS {
+		!strings.HasPrefix(req.Header.Get("Authorization"), "vapid t=") || req.Header.Get("Topic") != "" ||
+		req.Header.Get("TTL") != "600" {
 		t.Errorf("the push was %s %v", req.URL, req.Header)
 	}
 	if got := r.open(t, req); got["workspace"] != pushWS || got["name"] != "fix-login" || got["event"] != "finished" ||
@@ -470,5 +525,102 @@ func TestTheVAPIDKeyIsMadeOnceAndOpensForAnotherController(t *testing.T) {
 		now: r.svc.now, log: r.svc.log, send: r.svc.send}
 	if key, err := third.PublicKey(t.Context()); err == nil {
 		t.Errorf("a key whose row names another public half was opened: %q", key)
+	}
+}
+
+// A DEVICE SIGNED OUT WHILE A PUSH IS UNDER WAY IS NOT SENT TO: each subscription is asked again just before
+// its send, so the first device's send ending the second's session keeps the second from hearing it.
+func TestADeviceSignedOutMidPushIsNotSentTo(t *testing.T) {
+	r := newPushRig(t)
+	r.exec(t, `INSERT INTO edge_sessions (session_id, token_hash, csrf_hash, kind, issuer, subject, subject_id,
+		created_at, expires_at) VALUES ('session-2', 'th2', 'ch', 'github', 'github', 'octocat', '583231', $1, $2)`,
+		pushStamp(r.now.Add(-time.Hour)), pushStamp(r.now.Add(24*time.Hour)))
+	r.subscribe(t, "https://push.example.com/send/one")
+	if _, err := r.svc.Subscribe(t.Context(), pushOwner, "session-2", "https://push.example.com/send/two",
+		r.device.PublicKey().Bytes(), r.auth); err != nil {
+		t.Fatal(err)
+	}
+
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+
+	var once sync.Once
+	r.onSend = func(*http.Request) {
+		once.Do(func() {
+			r.exec(t, `UPDATE edge_sessions SET ended_at = $1 WHERE session_id IN ('session-1', 'session-2')
+				AND session_id <> (SELECT session_id FROM push_subscriptions WHERE endpoint_hash = (
+				SELECT endpoint_hash FROM push_subscriptions ORDER BY subscription_id LIMIT 1))`, pushStamp(r.clock()))
+		})
+	}
+	r.svc.pass(t.Context(), r.read)
+
+	if sent := r.taken(); len(sent) != 1 {
+		t.Errorf("sent %d pushes, want the first device's alone", len(sent))
+	}
+}
+
+// A PASS RESUMES WHERE THE LAST STOPPED: past one pass's bound, the next reads the workspaces after it, and
+// then starts again from the first, so none goes unread.
+func TestAPassResumesWhereTheLastStopped(t *testing.T) {
+	r := newPushRig(t)
+	r.subscribe(t, "https://push.example.com/send/abc")
+	r.exec(t, `INSERT INTO workspaces (id, owner, organisation, repository, name, golden_id, volume, state,
+		current_compute, owner_id, created_at, updated_at)
+		VALUES ('ffffffffffffffffffffffffffffffff', 'octocat', 'acme', 'acme/api', 'other', 'g', 'v', 'running', 'c9', $1, $2, $2)`,
+		pushOwner, pushStamp(r.now))
+	r.svc.limit = 1
+
+	var seen []string
+	read := func(_ context.Context, ws workspace.Workspace) api.AgentState {
+		seen = append(seen, ws.ID)
+
+		return api.AgentState{Read: apiwire.AgentUnknown}
+	}
+	for range 3 {
+		r.svc.pass(t.Context(), read)
+	}
+	if want := []string{pushWS, "ffffffffffffffffffffffffffffffff", pushWS}; !slices.Equal(seen, want) {
+		t.Errorf("the passes read %v, want %v", seen, want)
+	}
+}
+
+// A CONTROLLER STARTED AGAIN PUSHES NOTHING FOR WHAT HAPPENED WHILE IT WAS DOWN: its first read is a baseline.
+func TestARestartedControllerTakesABaseline(t *testing.T) {
+	r := newPushRig(t)
+	r.subscribe(t, "https://push.example.com/send/abc")
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+
+	restarted := &pushService{a: r.svc.a, ring: r.svc.ring, services: r.svc.services, subject: r.svc.subject,
+		now: r.svc.now, log: r.svc.log, send: r.svc.send, run: "a new run"}
+	r.advance(time.Hour)
+	r.says("finished", "2")
+	restarted.pass(t.Context(), r.read)
+	if n := len(r.taken()); n != 0 {
+		t.Errorf("a restarted controller pushed %d times for a finish it did not see happen", n)
+	}
+}
+
+// ONE DEVICE IS ONE ROW HOWEVER ITS ENDPOINT IS SPELLED, and the row is sealed for its own id, so it opens
+// and is sent to.
+func TestOneDeviceIsOneRowHoweverItsEndpointIsSpelled(t *testing.T) {
+	r := newPushRig(t)
+	first := r.subscribe(t, "https://push.example.com/send/abc")
+	if again := r.subscribe(t, "https://PUSH.Example.com:443/send/abc"); again != first {
+		t.Fatalf("the same device spelled otherwise is row %q, want %q", again, first)
+	}
+	r.says("working", "1")
+	r.svc.pass(t.Context(), r.read)
+	r.advance(time.Minute)
+	r.says("finished", "2")
+	r.svc.pass(t.Context(), r.read)
+	sent := r.taken()
+	if len(sent) != 1 || sent[0].URL.String() != "https://push.example.com/send/abc" {
+		t.Fatalf("sent %d pushes, want one to the device's one spelling", len(sent))
+	}
+	if got := r.open(t, sent[0]); got["event"] != "finished" {
+		t.Errorf("the device read %v", got)
 	}
 }

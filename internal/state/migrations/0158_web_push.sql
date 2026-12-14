@@ -16,9 +16,10 @@
 -- removes it then, as it does on a push service's word that it is gone.
 --
 -- push_notified is what the controller last observed of each running workspace's agent, on which
--- compute, and when it last pushed about it, so a transition is pushed once whichever controller
--- sees it, an agent already finished when first seen pushes nothing, and a workspace is pushed
--- about at most once a minute: pending is the state owed once the minute has passed.
+-- compute and by which run of the notifier, and when it last pushed about it, so a transition is
+-- pushed once whichever controller sees it, an agent already finished when first seen (by a new
+-- compute, a new run or a device subscribed again) pushes nothing, and a workspace is pushed about
+-- at most once a minute: pending is the state owed once the minute has passed.
 --
 -- None references another table: an archive restored from before this migration drops them
 -- alone.
@@ -58,6 +59,7 @@ CREATE INDEX push_subscriptions_session ON push_subscriptions (session_id)
 CREATE TABLE push_notified (
     workspace_id TEXT PRIMARY KEY NOT NULL,
     compute_id TEXT NOT NULL,
+    run TEXT NOT NULL DEFAULT '',
     observed TEXT NOT NULL,
     pending TEXT NOT NULL DEFAULT '',
     pushed_at TEXT NOT NULL DEFAULT ''
