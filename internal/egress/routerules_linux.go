@@ -92,6 +92,10 @@ const (
 	frActUnreachable = 7
 
 	fibRulePermanent = 0x1
+	// fibRuleIifDetached and fibRuleOifDetached mark a rule whose input or output device is not there,
+	// which the kernel matches no packet by until it is.
+	fibRuleIifDetached = 0x8
+	fibRuleOifDetached = 0x10
 
 	fraSrc               = 2
 	fraIifname           = 3
@@ -126,6 +130,8 @@ type policyRule struct {
 	// or a TOS, a suppression).
 	iif    string
 	others bool
+	// detached says its input or output device is not there, so it matches nothing until it is.
+	detached bool
 }
 
 // readRule reads one rule dump message's body, every attribute: one that does not read is
@@ -151,9 +157,16 @@ func readRule(data []byte) (policyRule, error) {
 	r.others = !r.plain
 
 	// THE KERNEL'S OWN RULES ARE PERMANENT, and that says nothing of what they match; any other flag
-	// (an inversion, an interface not there) is a rule this does not take for a plain one.
+	// (an inversion, an interface not there) is a rule this does not take for a plain one. A DEVICE NOT
+	// THERE is said apart: such a rule matches nothing until the device comes back.
 	if flags&^fibRulePermanent != 0 {
-		r.plain, r.others = false, true
+		r.plain = false
+	}
+
+	r.detached = flags&(fibRuleIifDetached|fibRuleOifDetached) != 0
+
+	if flags&^(fibRulePermanent|fibRuleIifDetached|fibRuleOifDetached) != 0 {
+		r.others = true
 	}
 
 	for _, a := range attrs {

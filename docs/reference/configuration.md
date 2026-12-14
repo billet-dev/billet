@@ -254,6 +254,8 @@ What a guest is not given of main's way out is said: on a host with no default i
 
 **What it does not cover:** a VPN on an Ethernet-type device, such as a TAP (ZeroTier's, or OpenVPN's `dev tap`), or policy-based IPsec; a VLAN, macvlan or ipvlan device stacked on a guest bridge, whose frames arrive on that device rather than the bridge; and a flow an nft flowtable offloads past the forward hook.
 
+**What it changes besides:** a guest's reply to a connection that reached it over a tunnel (a subnet router, a WireGuard peer forwarding to a guest's port) is routed by main and dropped at the tunnel like any other packet. And the rules are judged as if guests send from their bridge's network: a rule ahead of billet's selecting another source is taken as not deciding a guest's packets, so a guest that spoofs that source is routed by it, and kept off a tunnel by the drop all the same.
+
 `billet check` says how each bridge's guests leave, names main's own default devices when one is not Ethernet, and warns, never fails, when the drop is not in force or cannot be listed, another rule decides a bridge's packets first, a guest is not given part of main's way out, or the rules cannot be read.
 
 **One node a namespace.** A node that does not own its network namespace's egress tables writes none of this, and the owner keeps only the bridges its own configuration names.

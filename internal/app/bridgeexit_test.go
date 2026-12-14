@@ -41,27 +41,29 @@ func topCalls(t *testing.T, file, fn string) []string {
 		var out []string
 
 		for _, stmt := range decl.Body.List {
-			var call *ast.CallExpr
+			var expr ast.Expr
 
 			switch st := stmt.(type) {
 			case *ast.ExprStmt:
-				call, _ = st.X.(*ast.CallExpr)
+				expr = st.X
 			case *ast.AssignStmt:
 				if len(st.Rhs) == 1 {
-					call, _ = st.Rhs[0].(*ast.CallExpr)
+					expr = st.Rhs[0]
 				}
 			}
 
-			if call == nil {
+			call, ok := expr.(*ast.CallExpr)
+			if !ok {
 				continue
 			}
 
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				if x, ok := sel.X.(*ast.Ident); ok {
-					out = append(out, x.Name+"."+sel.Sel.Name)
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if x, ok := fun.X.(*ast.Ident); ok {
+					out = append(out, x.Name+"."+fun.Sel.Name)
 				}
-			} else if id, ok := call.Fun.(*ast.Ident); ok {
-				out = append(out, id.Name)
+			case *ast.Ident:
+				out = append(out, fun.Name)
 			}
 		}
 

@@ -8,9 +8,11 @@ import (
 	"maps"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
@@ -23,6 +25,12 @@ const (
 	bridgeExitTable = "inet billet_bridge_exit"
 	bridgeExitChain = "forward"
 )
+
+// bridgeExitBound is the longest a keep of the guest bridges' way out runs, whatever its caller.
+const bridgeExitBound = 30 * time.Second
+
+// deviceName is a device name nft's quoted strings read as written.
+var deviceName = regexp.MustCompile(`^[A-Za-z0-9_.@:-]{1,15}$`)
 
 // errBridgesNotRouted says guest bridges are not routed by main, and why, for a log or billet check.
 var errBridgesNotRouted = errors.New("firecracker: guests on the bridges are not routed by main")
@@ -69,14 +77,16 @@ func bridgeExitScript(bridges, through []string) string {
 	// VPN, PPPoE, raw-ip LTE) leaves by it itself, and so does a guest routed by main.
 	except := ""
 
-	if len(through) > 0 {
-		quoted := make([]string, 0, len(through))
-		for _, d := range slices.Sorted(slices.Values(through)) {
-			if !slices.Contains(quoted, strconv.Quote(d)) {
-				quoted = append(quoted, strconv.Quote(d))
-			}
-		}
+	// A NAME NFT WOULD NOT READ AS WRITTEN is left out, which lets out less, never the script refused.
+	var quoted []string
 
+	for _, d := range slices.Sorted(slices.Values(through)) {
+		if deviceName.MatchString(d) && !slices.Contains(quoted, strconv.Quote(d)) {
+			quoted = append(quoted, strconv.Quote(d))
+		}
+	}
+
+	if len(quoted) > 0 {
 		except = fmt.Sprintf(" oifname != { %s }", strings.Join(quoted, ", "))
 	}
 
@@ -279,6 +289,11 @@ func (p *Provider) writeBridgeExit(ctx context.Context) error {
 func (p *Provider) keepBridgeExit(ctx context.Context) {
 	p.bridgeExitMu.Lock()
 	defer p.bridgeExitMu.Unlock()
+
+	// PAST ITS CALLER'S CANCELLATION, bounded: a launch or a sweep that ends must not cut the write between
+	// billet's two rules, which would leave the unreachable rule alone until the next keep.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bridgeExitBound)
+	defer cancel()
 
 	err := p.writeBridgeExit(ctx)
 

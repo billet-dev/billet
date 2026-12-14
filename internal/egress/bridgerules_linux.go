@@ -94,6 +94,11 @@ func bridgeRouted(rules []policyRule, bridge string, network netip.Prefix) (bool
 	own := func(r policyRule) bool { return r.iif == bridge && !r.others && !r.src.IsValid() }
 
 	for _, r := range rules {
+		// A RULE WHOSE DEVICE IS NOT THERE matches nothing, a bridge renamed among them.
+		if r.detached {
+			continue
+		}
+
 		if r.pref == 0 && r.plain && !r.src.IsValid() && !r.hasMark && r.action == frActToTbl &&
 			r.table == rtTableLocal {
 			local = true

@@ -696,6 +696,14 @@ func sayBridgeExit(env cli.Env, fc config.FirecrackerConfig, report firecracker.
 			"which guests on the bridges are let out by too\n", strings.Join(report.Through, ", "))
 	}
 
+	// NOT ETHERNET BUT MAIN'S OWN, where main's default is a tunnel: said in every line.
+	never := "never by a device that is not Ethernet"
+	if !report.Ethernet && len(report.Through) > 0 {
+		never += " but main's own (" + strings.Join(report.Through, ", ") + ")"
+	}
+
+	neverLeave := "never leave by" + strings.TrimPrefix(never, "never by")
+
 	for _, bridge := range report.Bridges {
 		route, read := report.Routed[bridge]
 
@@ -709,16 +717,15 @@ func sayBridgeExit(env cli.Env, fc config.FirecrackerConfig, report firecracker.
 				"sweep\n", bridge)
 		case !read:
 			fmt.Fprintf(env.Stdout, "bridges  WARNING: how guests on %s are routed could not be told (%v); they "+
-				"never leave by a device that is not Ethernet\n", bridge, report.NetworksErr)
+				"%s\n", bridge, report.NetworksErr, neverLeave)
 		case !route.Routed && route.Blocked != "":
 			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table, since %s; "+
-				"they never leave by a device that is not Ethernet but main's own\n", bridge, route.Blocked)
+				"they %s\n", bridge, route.Blocked, neverLeave)
 		case !route.Routed:
 			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table until the node "+
-				"puts its rules in place; they never leave by a device that is not Ethernet\n", bridge)
+				"puts its rules in place; they %s\n", bridge, neverLeave)
 		default:
-			fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by the main table alone, and never by a device "+
-				"that is not Ethernet\n", bridge)
+			fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by the main table alone, and %s\n", bridge, never)
 		}
 	}
 }

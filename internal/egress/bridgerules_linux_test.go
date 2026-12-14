@@ -114,6 +114,23 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 			blocked: "priority 100", unreachable: true,
 		},
 		"the lookup and nothing after it": {msgs: []nlMessage{localRule, billetsListed[0]}, lookup: true},
+		"a rule for a bridge renamed away, its device gone, ahead": {
+			msgs: append([]nlMessage{localRule, ruleMsg(0, frActToTbl, fibRuleIifDetached, u32(fraTable, 65743),
+				u32(fraPriority, 50), iif("billet9"))}, billetsListed...),
+			routed: true, lookup: true, unreachable: true,
+		},
+		"no local lookup, nothing for the bridge": {msgs: []nlMessage{lookupOn("billet0", 100)}, blocked: "local table"},
+		"nothing at all": {msgs: nil, blocked: "local table"},
+		"a lookup of local at priority 0 from one source": {
+			msgs: append([]nlMessage{fromRange(ruleMsg(rtTableLocal, frActToTbl, 0, u32(fraTable, rtTableLocal)),
+				netip.MustParsePrefix("10.0.0.0/8"))}, billetsListed...),
+			blocked: "local table", lookup: true, unreachable: true,
+		},
+		"the local table answered unreachable at priority 0": {
+			msgs: append([]nlMessage{ruleMsg(rtTableLocal, frActUnreachable, 0, u32(fraTable, rtTableLocal))},
+				billetsListed...),
+			blocked: "local table", lookup: true, unreachable: true,
+		},
 		"a plain lookup of the VPN's table ahead": {
 			msgs: append([]nlMessage{localRule, ruleMsg(0, frActToTbl, 0, u32(fraTable, 65743), u32(fraPriority, 50))},
 				billetsListed...),
@@ -175,6 +192,9 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 		lookupOn("billet7", 100, billetProt, u32(fraFwmark, 1)), lookupOn("billet6", 102, billetProt),
 		ruleMsg(0, frActToTbl, 0, u32(fraTable, 65743), u32(fraPriority, 100), iif("billet4"), billetProt),
 		ruleMsg(0, frActToTbl, 0, u32(fraTable, rtTableMain), u32(fraPriority, 101), iif("billet3"), billetProt),
+		unreachableOn("billet8", 102, billetProt),
+		ruleMsg(rtTableMain, frActUnreachable, 0, u32(fraTable, rtTableMain), u32(fraPriority, 100), iif("billet2"), billetProt),
+		ruleMsg(rtTableMain, frActToTbl, 0, u32(fraTable, rtTableMain), u32(fraPriority, 100), billetProt),
 		fromRange(unreachableOn("billet5", 101, billetProt), netip.MustParsePrefix("172.31.5.0/24"))}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -200,4 +220,26 @@ func withDst(msg nlMessage, dst string, bits uint8) nlMessage {
 	b := netip.MustParseAddr(dst).As4()
 
 	return nlMessage{kind: msg.kind, data: appendAttrs(data, []ruleAttr{{1, b[:]}})}
+}
+
+// BILLET'S OWN RULES FOR A BRIDGE WHOSE DEVICE IS GONE ARE STILL BILLET'S, so they come off; the kernel
+// marks them detached, and they match nothing meanwhile.
+func TestBilletsRulesForAGoneBridgeAreStillNamed(t *testing.T) {
+	t.Parallel()
+
+	iif := func(name string) ruleAttr { return ruleAttr{fraIifname, []byte(name + "\x00")} }
+
+	got, err := judgeBridgeRules([]nlMessage{localRule,
+		ruleMsg(rtTableMain, frActToTbl, fibRuleIifDetached, u32(fraTable, rtTableMain), u32(fraPriority, 100),
+			iif("oldbr"), billetProt),
+		ruleMsg(0, frActUnreachable, fibRuleIifDetached, u32(fraTable, 0), u32(fraPriority, 101), iif("oldbr"),
+			billetProt),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if o := got.Owned["oldbr"]; !o.Lookup || !o.Unreachable {
+		t.Errorf("billet's rules for a gone bridge read as %+v, want both named", got.Owned)
+	}
 }

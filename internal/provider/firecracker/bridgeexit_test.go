@@ -2,6 +2,7 @@ package firecracker
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -45,8 +46,11 @@ type fakeBridgeHost struct {
 	// readErr fails every read of the rules; refuse refuses billet's unreachable rule's add for a bridge.
 	readErr error
 	refuse  map[string]bool
-	// noLocal says a bridge's local lookup is not first.
-	noLocal map[string]bool
+	// noLocal says a bridge's local lookup is not first; readErrFrom fails every read from that one on,
+	// counting from 1; tablesErr fails nft's listing of the host's tables.
+	noLocal     map[string]bool
+	readErrFrom int
+	tablesErr   bool
 }
 
 func (f *fakeBridgeHost) read(bridges map[string]netip.Prefix) (egress.BridgeRules, error) {
@@ -57,6 +61,10 @@ func (f *fakeBridgeHost) read(bridges map[string]netip.Prefix) (egress.BridgeRul
 
 	if f.readErr != nil {
 		return egress.BridgeRules{}, f.readErr
+	}
+
+	if f.readErrFrom > 0 && len(f.asked) >= f.readErrFrom {
+		return egress.BridgeRules{}, errors.New("netlink is busy")
 	}
 
 	out := egress.BridgeRules{Bridges: map[string]egress.BridgeRoute{}, Owned: map[string]egress.BridgeRoute{}}
@@ -122,6 +130,8 @@ func (f *fakeBridgeHost) observe(bin string, args []string) error {
 		if f.script == "" || f.deleted {
 			return errors.New("Error: No such file or directory")
 		}
+	case bin == nftBinary && slices.Equal(args, []string{"-j", "list", "tables"}) && f.tablesErr:
+		return errors.New("Error: Could not process rule: Operation not permitted")
 	}
 
 	return nil
@@ -427,8 +437,9 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		h := bridgeHarness(t, uplinkExit, f, "br0")
 
 		err := h.p.ensureBridgeExit(t.Context())
-		if err == nil || !strings.Contains(err.Error(), "no address on br0") {
-			t.Fatalf("an unread bridge answered %v, want said", err)
+		if err == nil || !strings.Contains(err.Error(), "no address on br0") ||
+			strings.Contains(err.Error(), "br0: billet's rules") {
+			t.Fatalf("an unread bridge answered %v, want its address said and nothing of its rules", err)
 		}
 
 		// ITS DROP ALL THE SAME, and only its rules wait.
@@ -463,8 +474,8 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		h := bridgeHarness(t, uplinkExit, f)
 		h.p.cfg.BridgeRouting = config.BridgeRoutingHost
 
-		if err := h.p.ensureBridgeExit(t.Context()); err == nil {
-			t.Fatal("a drop that does not list answered nothing")
+		if err := h.p.ensureBridgeExit(t.Context()); err == nil || !strings.Contains(err.Error(), "billet_bridge_exit") {
+			t.Fatalf("a drop that does not list answered %v, want said", err)
 		}
 
 		// NOTHING TAKEN AWAY until the drop is proved.
@@ -512,7 +523,8 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		h := bridgeHarness(t, uplinkExit, f)
 
 		err := h.p.ensureBridgeExit(t.Context())
-		if err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+		if err == nil || !strings.Contains(err.Error(), "Operation not permitted") ||
+			!strings.Contains(err.Error(), "br1: billet's rules for it do not read back") {
 			t.Fatalf("a refused add answered %v, want said", err)
 		}
 
@@ -594,6 +606,86 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		}
 	})
 
+	t.Run("no bridge routed", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{billets: map[string]egress.BridgeRoute{"br0": {Lookup: true, Unreachable: true}}}
+		h := bridgeHarness(t, uplinkExit, f)
+		h.p.cfg.UntrustedBridge, h.p.cfg.BridgeRouting = "", config.BridgeRoutingHost
+
+		if err := h.p.ensureBridgeExit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		want := []string{"exit table", "rule del priority 101 iif br0 unreachable protocol 177",
+			"rule del priority 100 iif br0 lookup main protocol 177"}
+		if got := bridgeEvents(f); !f.deleted || !slices.Equal(got, want) {
+			t.Errorf("with no bridge routed billet did %q, the table deleted %v", got, f.deleted)
+		}
+	})
+
+	t.Run("billet's lookup alone, for a bridge no longer routed", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{billets: map[string]egress.BridgeRoute{"br0": {Lookup: true}}, operator: map[string]bool{"br1": true}}
+		h := bridgeHarness(t, uplinkExit, f)
+		h.p.cfg.BridgeRouting = config.BridgeRoutingHost
+
+		if err := h.p.ensureBridgeExit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		want := []string{"exit table", "rule del priority 100 iif br0 lookup main protocol 177"}
+		if got := bridgeEvents(f); !slices.Equal(got, want) {
+			t.Errorf("billet did %q, want %q", got, want)
+		}
+	})
+
+	t.Run("main's devices twice, and one nft would not read", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{operator: map[string]bool{"br0": true, "br1": true}}
+		h := bridgeHarness(t, func() (egress.MainExit, error) {
+			return egress.MainExit{Devices: []string{"wg0", "eno2np1", "wg0", `we"ird`}, Covered: true}, nil
+		}, f)
+
+		if err := h.p.ensureBridgeExit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		want := `add rule inet billet_bridge_exit forward iifname "br1" meta oiftype != ether oifname != { "eno2np1", "wg0" } counter drop`
+		if !strings.Contains(f.script, want+"\n") {
+			t.Errorf("the exit table was written as\n%s\nwant a line\n%s", f.script, want)
+		}
+	})
+
+	t.Run("the read-back fails", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{readErrFrom: 2}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		if err := h.p.ensureBridgeExit(t.Context()); err == nil || !strings.Contains(err.Error(), "read back") {
+			t.Fatalf("a read-back that failed answered %v, want said", err)
+		}
+	})
+
+	t.Run("a keep whose caller has gone", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		h.p.keepBridgeExit(ctx)
+
+		if got := bridgeEvents(f); !slices.Equal(got, addBoth) {
+			t.Errorf("a keep whose caller had gone did %q, want it whole", got)
+		}
+	})
+
 	t.Run("the sweep keeps it", func(t *testing.T) {
 		t.Parallel()
 
@@ -663,8 +755,53 @@ func TestBilletCheckReadsTheGuestBridgesWayOut(t *testing.T) {
 		f.mu.Unlock()
 
 		r, err := h.p.CheckBridgeExit(t.Context())
-		if err != nil || r.Dropped || r.DropErr == nil {
+		if err != nil || r.Dropped || r.DropErr == nil || !strings.Contains(r.DropErr.Error(), "holds 0 rules") {
 			t.Errorf("a drop listed short read as %+v (%v), want could-not-tell", r, err)
+		}
+	})
+
+	t.Run("the host's tables unlisted", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{tablesErr: true}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		r, err := h.p.CheckBridgeExit(t.Context())
+		if err != nil || r.Dropped || r.DropErr == nil || !strings.Contains(r.DropErr.Error(), "list the host's tables") {
+			t.Errorf("tables nft would not list read as %+v (%v), want could-not-tell", r, err)
+		}
+	})
+
+	t.Run("main's way out unread", func(t *testing.T) {
+		t.Parallel()
+
+		h := bridgeHarness(t, func() (egress.MainExit, error) { return egress.MainExit{}, errors.New("netlink is busy") },
+			&fakeBridgeHost{})
+
+		if _, err := h.p.CheckBridgeExit(t.Context()); err == nil || !strings.Contains(err.Error(), "read how the main table") {
+			t.Errorf("an unread way out answered %v, want said", err)
+		}
+	})
+
+	t.Run("the rules unread", func(t *testing.T) {
+		t.Parallel()
+
+		h := bridgeHarness(t, uplinkExit, &fakeBridgeHost{readErr: errors.New("netlink is busy")})
+
+		if _, err := h.p.CheckBridgeExit(t.Context()); err == nil || !strings.Contains(err.Error(), "policy rules for guest bridges") {
+			t.Errorf("unread rules answered %v, want said", err)
+		}
+	})
+
+	t.Run("no bridge routed", func(t *testing.T) {
+		t.Parallel()
+
+		h := bridgeHarness(t, uplinkExit, &fakeBridgeHost{})
+		h.p.cfg.UntrustedBridge, h.p.cfg.BridgeRouting = "", config.BridgeRoutingHost
+
+		r, err := h.p.CheckBridgeExit(t.Context())
+		if err != nil || len(r.Bridges) != 0 || r.Dropped || r.DropErr != nil {
+			t.Errorf("no bridge routed read as %+v (%v)", r, err)
 		}
 	})
 
@@ -693,7 +830,9 @@ func TestBilletCheckReadsTheGuestBridgesWayOut(t *testing.T) {
 		f := &fakeBridgeHost{}
 		h := bridgeHarness(t, func() (egress.MainExit, error) { return exit, nil }, f)
 
-		_ = h.p.ensureBridgeExit(t.Context()) //nolint:errcheck // it says the tunnel route, which the check reads
+		if err := h.p.ensureBridgeExit(t.Context()); !errors.Is(err, errBridgesNotRouted) {
+			t.Fatalf("a tunnel route beside an uplink answered %v, want said", err)
+		}
 
 		r, err := h.p.CheckBridgeExit(t.Context())
 		if err != nil || !strings.Contains(r.Note, "routes a network by wg0") || !r.Dropped {

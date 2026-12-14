@@ -32,21 +32,21 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 		report    firecracker.BridgeExitReport
 		err       error
 		want      []string
-		notWant   string
+		notWant   []string
 		noTrusted bool
 	}{
 		"both routed": {
-			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true,
+			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true, Through: []string{"eno2np1"}, Ethernet: true,
 				Routed: map[string]egress.BridgeRoute{"billet0": routed, "billet1": routed}},
 			want:    []string{"guests on billet0 leave by the main table alone", "guests on billet1 leave by the main table alone"},
-			notWant: "WARNING",
+			notWant: []string{"WARNING", "own routing", "own way out", "but main's own"},
 		},
 		"the trusted bridge by the host": {
 			routing: config.BridgeRoutingHost,
 			report: firecracker.BridgeExitReport{Bridges: []string{"billet1"}, Dropped: true,
 				Routed: map[string]egress.BridgeRoute{"billet1": routed}},
 			want:    []string{"guests on billet0 leave by this host's own routing", "guests on billet1 leave by the main table alone"},
-			notWant: "WARNING",
+			notWant: []string{"WARNING"},
 		},
 		"no drop": {
 			report: firecracker.BridgeExitReport{Bridges: both, Routed: map[string]egress.BridgeRoute{"billet0": routed,
@@ -67,21 +67,22 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 			report: firecracker.BridgeExitReport{Bridges: both, Through: []string{"wg0"}, Dropped: true,
 				Routed: map[string]egress.BridgeRoute{"billet0": routed, "billet1": routed}},
 			want: []string{"the main table's default route leaves by wg0, this host's own way out, which guests on the " +
-				"bridges are let out by too", "guests on billet1 leave by the main table alone"},
-			notWant: "WARNING",
+				"bridges are let out by too", "guests on billet1 leave by the main table alone, and never by a device " +
+				"that is not Ethernet but main's own (wg0)"},
+			notWant: []string{"WARNING"},
 		},
 		"a tunnel route of main's beside an Ethernet default": {
 			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true, Through: []string{"eno2np1"}, Ethernet: true,
 				Note:   "the main table routes a network by wg0, which guests on the bridges are kept from",
 				Routed: map[string]egress.BridgeRoute{"billet0": routed, "billet1": routed}},
 			want:    []string{"WARNING: the main table routes a network by wg0", "guests on billet1 leave by the main table alone"},
-			notWant: "this host's own way out",
+			notWant: []string{"this host's own way out"},
 		},
 		"the drop unread": {
 			report: firecracker.BridgeExitReport{Bridges: both, DropErr: errors.New("nft: Operation not permitted"),
 				Routed: map[string]egress.BridgeRoute{"billet0": routed, "billet1": routed}},
 			want:    []string{"WARNING: whether a drop keeps guests on billet0", "could not be told: nft: Operation not permitted"},
-			notWant: "no drop",
+			notWant: []string{"no drop"},
 		},
 		"a bridge's network unread": {
 			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true, NetworksErr: errors.New("no address on billet1"),
@@ -91,12 +92,12 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 		},
 		"unread": {
 			report: firecracker.BridgeExitReport{Bridges: both}, err: errors.New("netlink is busy"),
-			want: []string{"WARNING: whether guests on the bridges", "netlink is busy"}, notWant: "no drop",
+			want: []string{"WARNING: whether guests on the bridges", "netlink is busy"}, notWant: []string{"no drop"},
 		},
 		"no trusted bridge": {
 			report: firecracker.BridgeExitReport{Bridges: []string{"billet1"}, Dropped: true,
 				Routed: map[string]egress.BridgeRoute{"billet1": routed}},
-			noTrusted: true, notWant: "own routing", want: []string{"guests on billet1 leave by the main table alone"},
+			noTrusted: true, notWant: []string{"own routing"}, want: []string{"guests on billet1 leave by the main table alone"},
 		},
 	} {
 		var out bytes.Buffer
@@ -115,8 +116,10 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 			}
 		}
 
-		if c.notWant != "" && strings.Contains(out.String(), c.notWant) {
-			t.Errorf("%s: the check said %q", name, out.String())
+		for _, notWant := range c.notWant {
+			if strings.Contains(out.String(), notWant) {
+				t.Errorf("%s: the check said %q, which holds %q", name, out.String(), notWant)
+			}
 		}
 	}
 }
@@ -153,27 +156,29 @@ func topCalls(t *testing.T, file, fn string) []string {
 		var out []string
 
 		for _, stmt := range decl.Body.List {
-			var call *ast.CallExpr
+			var expr ast.Expr
 
 			switch st := stmt.(type) {
 			case *ast.ExprStmt:
-				call, _ = st.X.(*ast.CallExpr)
+				expr = st.X
 			case *ast.AssignStmt:
 				if len(st.Rhs) == 1 {
-					call, _ = st.Rhs[0].(*ast.CallExpr)
+					expr = st.Rhs[0]
 				}
 			}
 
-			if call == nil {
+			call, ok := expr.(*ast.CallExpr)
+			if !ok {
 				continue
 			}
 
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				if x, ok := sel.X.(*ast.Ident); ok {
-					out = append(out, x.Name+"."+sel.Sel.Name)
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if x, ok := fun.X.(*ast.Ident); ok {
+					out = append(out, x.Name+"."+fun.Sel.Name)
 				}
-			} else if id, ok := call.Fun.(*ast.Ident); ok {
-				out = append(out, id.Name)
+			case *ast.Ident:
+				out = append(out, fun.Name)
 			}
 		}
 
