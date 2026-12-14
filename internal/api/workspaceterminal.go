@@ -26,18 +26,31 @@ type WorkspaceTerminal struct {
 	Attach string `json:"attach"`
 }
 
+// The preflight's bounds: each yes proves the workspace's owner through GitHub, on the workspaces App's
+// allowance every standing terminal's recheck shares, so a person asks it at most a few times a minute
+// and the deployment at most a minute's worth of terminals opened by hand.
+const (
+	workspaceTerminalsPerPerson = 6
+	workspaceTerminalsAll       = 60
+	// workspaceTerminalsAllKey is the deployment's own count in the bound's window.
+	workspaceTerminalsAllKey = "\x00all"
+)
+
 var (
 	refuseWorkspaceTerminalsNotOffered = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"this deployment offers no terminal in a workspace"}
 	refuseWorkspaceTerminalsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
 		"you asked about terminals too often; try again in a minute"}
+	refuseWorkspaceTerminalsBusy = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"the control plane was asked about terminals too often; try again in a minute"}
 )
 
 // WithWorkspaceTerminals decides workspaces' terminals with t.
 func WithWorkspaceTerminals(t WorkspaceTerminals) Option {
 	return func(a *API) {
 		a.wsTerminals = t
-		a.wsTerminalAsks = perPerson{now: a.now, span: time.Minute, limit: terminalsPerMinute}
+		a.wsTerminalAsks = perPerson{now: a.now, span: time.Minute, limit: workspaceTerminalsPerPerson}
+		a.wsTerminalsAll = perPerson{now: a.now, span: time.Minute, limit: workspaceTerminalsAll}
 	}
 }
 
@@ -60,9 +73,22 @@ func (a *API) workspaceTerminal(w http.ResponseWriter, r *http.Request, g *webau
 
 		return
 	}
+	if !a.wsTerminalsAll.take(workspaceTerminalsAllKey) {
+		a.writeRefusal(w, refuseWorkspaceTerminalsBusy)
+
+		return
+	}
 
 	id := r.PathValue("id")
-	if refused := a.wsTerminals.Check(r.Context(), g, id); refused != nil {
+	refused := a.wsTerminals.Check(r.Context(), g, id)
+
+	// AN AUTHORISATION THAT ENDED WHILE IT WAS DECIDED is why, whatever the decision answered.
+	if !g.Holds() {
+		WriteError(w, http.StatusUnauthorized, CodeUnauthenticated, "the authorisation ended; sign in again")
+
+		return
+	}
+	if refused != nil {
 		a.writeRefusal(w, refused)
 
 		return

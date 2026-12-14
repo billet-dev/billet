@@ -79,7 +79,9 @@ export function endingWords(code: number, status: number | undefined, opened: bo
     case closeGoingAway:
       return "The control plane is stopping; open the terminal again in a moment.";
     case closeAuthorisationEnded:
-      return "Your authorisation ended, or could not be asked again: you signed out, GitHub no longer lets you write to the repository, or it could not be asked just now. Open the terminal again.";
+      return subject === "workspace"
+        ? "Your authorisation ended, or could not be asked again: you signed out, the workspace is no longer shared with you, GitHub no longer lets you or its owner write to its repository, or it could not be asked just now. Open the terminal again."
+        : "Your authorisation ended, or could not be asked again: you signed out, GitHub no longer lets you write to the repository, or it could not be asked just now. Open the terminal again.";
     case closeMoved:
       return subject === "workspace"
         ? "The workspace stopped, or moved to another host; open the terminal again once it runs."

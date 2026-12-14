@@ -93,10 +93,13 @@ function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { a
     }
     following.current++;
 
-    return reload().finally(() => {
+    // IN THE BACKGROUND, as a timed read is: a refusal keeps what is shown, said stale, so a read that
+    // failed after an action never takes the page, and an open terminal on it, away. A read that says
+    // the workspace may no longer be seen still does (gone, above).
+    return refresh().finally(() => {
       following.current--;
     });
-  }, [reload]);
+  }, [refresh]);
   // AN ACTION IN FLIGHT, set as it is sent and cleared as it is answered, never a render later.
   const busyNow = useRef("");
   // A TIMED READ IS IN THE BACKGROUND: its refusal keeps what is shown, said stale, never takes the page

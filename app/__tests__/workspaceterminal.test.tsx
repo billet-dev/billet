@@ -67,7 +67,40 @@ describe("a workspace's terminal", () => {
     await render(<WorkspaceTerminalView id={id} api={none.api} ask={(c) => answer(c)} />);
     await fireEvent.press(screen.getByText("Open a terminal"));
     expect(await screen.findByText("this deployment offers no terminal in a workspace")).toBeTruthy();
+    // SAID PLAINLY, never as a refusal to act on.
+    expect(screen.queryByText("Refused")).toBeNull();
+    expect(screen.queryByText("Not offered")).toBeNull();
     expect(screen.queryByText("Try again")).toBeNull();
+
+    const unsure = aControlPlane(503, { error: { code: "unavailable", message: "could not be told just now; try again" } });
+    await render(<WorkspaceTerminalView id={id} api={unsure.api} ask={(c) => answer(c)} />);
+    await fireEvent.press(screen.getByText("Open a terminal"));
+    expect(await screen.findByText("Could not tell")).toBeTruthy();
+    await fireEvent.press(screen.getByText("Try again"));
+    expect(unsure.asked.length).toBe(2);
+  });
+
+  it("asks again after a refusal for asking too often, when the person asks", async () => {
+    let status = 429;
+    const asked: string[] = [];
+    const fetchImpl = (async (req: Request) => {
+      asked.push(new URL(req.url).pathname);
+      const body =
+        status === 429
+          ? { error: { code: "too_many_requests", message: "you asked about terminals too often; try again in a minute" } }
+          : { attach: `/api/v1/workspaces/${id}/attach` };
+
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const api = newApi("https://billet.example.com", fetchImpl);
+    await render(<WorkspaceTerminalView id={id} api={api} ask={(c) => answer(c)} />);
+    await fireEvent.press(screen.getByText("Open a terminal"));
+    expect(await screen.findByText("you asked about terminals too often; try again in a minute")).toBeTruthy();
+
+    status = 200;
+    await fireEvent.press(screen.getByText("Ask again"));
+    expect(await screen.findByText(`a terminal at /api/v1/workspaces/${id}/attach`)).toBeTruthy();
+    expect(asked.length).toBe(2);
   });
 });
 

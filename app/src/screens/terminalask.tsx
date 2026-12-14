@@ -67,6 +67,15 @@ export function TerminalAsk({ preflight, intro }: { preflight: () => Promise<{ a
       if (notOffered(state.refusal)) {
         return <Body muted>{state.refusal.message}</Body>;
       }
+      // ASKED TOO OFTEN: said, and asked again by the person once the minute has passed.
+      if (state.refusal.status === 429) {
+        return (
+          <>
+            <Refused refusal={state.refusal} />
+            <Button title="Ask again" onPress={open} />
+          </>
+        );
+      }
 
       return <Refused refusal={state.refusal} retry={open} />;
   }

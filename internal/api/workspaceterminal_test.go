@@ -105,24 +105,93 @@ func TestAWorkspacesTerminalPreflightAnswersTheAttachsDecision(t *testing.T) {
 	}
 }
 
-// A PERSON'S PREFLIGHTS ARE BOUNDED, since the decision behind them asks GitHub: past the bound a
-// minute, refused before anything is asked.
-func TestAWorkspacesTerminalPreflightIsBoundedPerPerson(t *testing.T) {
+// A PERSON'S PREFLIGHTS ARE BOUNDED, and the deployment's, since each yes asks GitHub: a person past
+// six a minute is refused whichever of their sessions asks, another person is not, the next minute
+// they are asked again, and past sixty a minute everyone is refused.
+func TestAWorkspacesTerminalPreflightIsBoundedPerPersonAndDeployment(t *testing.T) {
 	t.Parallel()
 
+	clock := now
+	var mu sync.Mutex
 	terminals := &fakeWorkspaceTerminals{}
-	a := workspaceTerminalsAPI(t, terminals)
-	g := personGrant(t, session7, "acme/api")
+	a, err := api.New(&fakeJobs{records: map[string]jobrecord.Record{}}, nil, nil, nil, func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
 
-	for i := range 30 {
-		if code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget); code != http.StatusOK {
-			t.Fatalf("ask %d: %d %s", i+1, code, body)
+		return clock
+	}, api.WithWorkspaceTerminals(terminals))
+	if err != nil {
+		t.Fatalf("api.New: %v", err)
+	}
+	person := func(id, session string) *webauth.Grant {
+		return personGrant(t, webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "p" + id,
+			SubjectID: id, SessionID: session}, "acme/api")
+	}
+	ask := func(g *webauth.Grant) int {
+		code, _ := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget)
+
+		return code
+	}
+
+	seven := person("7", "s1")
+	for i := range 6 {
+		if code := ask(seven); code != http.StatusOK {
+			t.Fatalf("ask %d: %d", i+1, code)
 		}
 	}
-	code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget)
-	if code != http.StatusTooManyRequests || len(terminals.asked()) != 30 {
-		t.Errorf("the 31st ask in a minute: %d %s, asked %d times; want 429 and 30 asks", code, body,
-			len(terminals.asked()))
+	if code := ask(seven); code != http.StatusTooManyRequests {
+		t.Errorf("the 7th ask in a minute: %d; want 429", code)
+	}
+	if code := ask(person("7", "s2")); code != http.StatusTooManyRequests {
+		t.Errorf("the same person's other session: %d; want 429", code)
+	}
+	if code := ask(person("8", "s3")); code != http.StatusOK {
+		t.Errorf("another person: %d; want 200", code)
+	}
+
+	mu.Lock()
+	clock = clock.Add(time.Minute)
+	mu.Unlock()
+	if code := ask(seven); code != http.StatusOK {
+		t.Errorf("the next minute: %d; want 200", code)
+	}
+
+	// THE DEPLOYMENT'S MINUTE: ten people's six each, then anyone is refused.
+	for p := range 10 {
+		g := person(string(rune('a'+p))+"0", "s")
+		for range 6 {
+			ask(g)
+		}
+	}
+	if code := ask(person("99", "s")); code != http.StatusTooManyRequests {
+		t.Errorf("past the deployment's sixty a minute: %d; want 429", code)
+	}
+}
+
+// endingTerminals ends the grant it decides for while it decides, then answers refused.
+type endingTerminals struct{ refused *api.Refusal }
+
+func (e endingTerminals) Check(_ context.Context, g *webauth.Grant, _ string) *api.Refusal {
+	g.End()
+
+	return e.refused
+}
+
+// AN AUTHORISATION THAT ENDED WHILE THE PREFLIGHT DECIDED is why, whatever the decision answered: never
+// a yes, and never a refusal that says something of the workspace.
+func TestAWorkspacesTerminalPreflightAnswersAnEndedAuthorisation(t *testing.T) {
+	t.Parallel()
+
+	for name, refused := range map[string]*api.Refusal{
+		"a yes": nil,
+		"a no":  {Status: http.StatusConflict, Code: api.CodeConflict, Message: "the workspace is not running"},
+	} {
+		a := workspaceTerminalsAPI(t, endingTerminals{refused: refused})
+		g := webauth.NewGrant(t.Context(), session7, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+		code, body := get(t, a, g, workspaceTerminalPattern, workspaceTerminalTarget)
+		if code != http.StatusUnauthorized || codeOf(t, body) != api.CodeUnauthenticated {
+			t.Errorf("%s decided as the authorisation ended: %d %s; want 401", name, code, body)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -86,4 +87,56 @@ func TestTheWorkspacesTerminalPreflightIsTheEdgesAttach(t *testing.T) {
 	if !strings.Contains(bodyOfFunc(t, "edge.go", "func edgeOptions("), "api.WithWorkspaceTerminals(workspaces)") {
 		t.Error("edgeOptions does not hand the API the workspaces' preflight")
 	}
+}
+
+// movingWorkspaces answers its first read with the workspace as it was and every later one with moved,
+// as a workspace that moved while its owner was proved.
+type movingWorkspaces struct {
+	attachWorkspaces
+
+	reads *int
+	moved workspace.Workspace
+}
+
+func (w movingWorkspaces) Get(context.Context, string) (workspace.Workspace, error) {
+	*w.reads++
+	if *w.reads > 1 {
+		return w.moved, nil
+	}
+
+	return w.ws, nil
+}
+
+// A PREFLIGHT READS THE WORKSPACE AGAIN AFTER THE OWNER'S PROOF, as an open does before it hands its
+// terminal over, and reads its compute as an open does before it binds: a workspace that moved meanwhile,
+// and a compute that could not be read, are refused, never answered yes.
+func TestATerminalsPreflightReadsAgainAfterTheProof(t *testing.T) {
+	t.Parallel()
+
+	a, _ := anAttach(attachProver{}, &attachStreams{})
+	moved := aRunningPreviewWorkspace()
+	moved.CurrentCompute = "elsewhere"
+	reads := 0
+	a.ops = api.NewWorkspaceOps(movingWorkspaces{attachWorkspaces: attachWorkspaces{ws: aRunningPreviewWorkspace()},
+		reads: &reads, moved: moved})
+	if refused := a.Check(t.Context(), theOwner(t), previewWS); refused != refuseAttachMoved {
+		t.Errorf("a workspace that moved during the proof: the preflight answered %+v; want moved", refused)
+	}
+
+	unread, _ := anAttach(attachProver{}, &attachStreams{})
+	ledger, ok := unread.computes.(*previewLedgerFake)
+	if !ok {
+		t.Fatalf("the computes are %T", unread.computes)
+	}
+	unread.computes = unreadComputes{ledger}
+	if refused := unread.Check(t.Context(), theOwner(t), previewWS); refused != refuseAttachUnread {
+		t.Errorf("a compute that could not be read: the preflight answered %+v; want could-not-tell", refused)
+	}
+}
+
+// unreadComputes is a ledger whose computes cannot be read.
+type unreadComputes struct{ *previewLedgerFake }
+
+func (unreadComputes) WorkspaceCompute(context.Context, string) (workspace.Compute, error) {
+	return workspace.Compute{}, errors.New("the ledger could not be read")
 }

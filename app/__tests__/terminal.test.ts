@@ -354,6 +354,10 @@ describe("a workspace's terminal session (ADR-040)", () => {
       "The relay to the workspace was lost; open the terminal again.",
     );
     expect(endingWords(closeMoved, undefined, true)).toBe("The job's VM is no longer running.");
+    expect(endingWords(closeAuthorisationEnded, undefined, true, "workspace")).toContain(
+      "the workspace is no longer shared with you",
+    );
+    expect(endingWords(closeAuthorisationEnded, undefined, true)).not.toContain("shared");
 
     // AND A SESSION AT A WORKSPACE'S URL ENDS IN ITS WORDS, never a job's.
     const endings: Ending[] = [];
