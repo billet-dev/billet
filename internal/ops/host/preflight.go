@@ -686,7 +686,7 @@ func hostRoutingReads(ctx context.Context) routingReads {
 				return 0, fmt.Errorf("%q is no device name", device)
 			}
 
-			raw, err := os.ReadFile(filepath.Join("/proc", "sys", "net", "ipv4", "conf", device, name))
+			raw, err := os.ReadFile("/proc/sys/net/ipv4/conf/" + device + "/" + name)
 			if err != nil {
 				return 0, err
 			}
