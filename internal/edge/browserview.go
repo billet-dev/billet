@@ -146,8 +146,9 @@ type views struct {
 	// views of several applications are sending, each application's views together are held to an equal
 	// part of edgeRate, the edge's budget a second, so no one tenant's views spend the budget the others'
 	// need. An application whose views sent nothing within the last second takes no part, so one sending
-	// alone has the whole of it.
-	shares   map[string]*pace
+	// alone has the whole of it. An application's share outlives its last view until it has refilled, so a
+	// view closed and opened again inherits its debt rather than a fresh burst.
+	shares   map[string]*appShare
 	edgeRate float64
 	// waiting and waitingInput, nil outside a test, are told each wait as it begins: a frame's
 	// to the viewer, and a frame's to the engine.
@@ -192,27 +193,52 @@ var engineKinds = map[byte]engineKind{
 	'r':            {},
 }
 
+// appShare is one application's pace against its share of the edge's budget, and when its views were last
+// carried something, which says whether it is sending whatever size its frames are.
+type appShare struct {
+	p    pace
+	last time.Time
+}
+
 // share is application's wait after a frame of n bytes against its share of the edge's budget: the edge's
-// rate divided among the applications sending now (this one, and each whose views were carried something
-// within the last second), as pace.after.
+// rate divided among the applications sending now (this one, and each with a view open whose views were
+// carried something within the last second), as pace.after. What the application owes is carried across a
+// change of rate in bytes, never in time, so a share that grows or shrinks prices its debt at the new rate.
 func (v *views) share(application string, n int64, now time.Time) time.Duration {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	p, ok := v.shares[application]
-	if !ok {
+	sh, ok := v.shares[application]
+	if !ok || v.edgeRate <= 0 {
 		return 0
 	}
 
 	sending := 0
 	for other, q := range v.shares {
-		if other == application || q.at.After(now.Add(-viewBurst)) {
+		if other == application || v.byApp[other] > 0 && q.last.After(now.Add(-viewBurst)) {
 			sending++
 		}
 	}
-	p.rate = v.edgeRate / float64(sending)
+	rate := v.edgeRate / float64(sending)
+	if sh.p.rate > 0 && sh.p.rate != rate && !sh.p.at.IsZero() {
+		sh.p.at = now.Add(time.Duration(float64(sh.p.at.Sub(now)) * sh.p.rate / rate))
+	}
+	sh.p.rate = rate
+	if now.After(sh.last) {
+		sh.last = now
+	}
 
-	return p.after(n, now)
+	return sh.p.after(n, now)
+}
+
+// forgetRefilled removes the share of every application with no view open whose share has refilled, which
+// a fresh one equals. Under mu.
+func (v *views) forgetRefilled(now time.Time) {
+	for application, sh := range v.shares {
+		if v.byApp[application] == 0 && !sh.p.at.After(now.Add(-viewBurst)) {
+			delete(v.shares, application)
+		}
+	}
 }
 
 // sharedPace is every view's budget together (#1346): the pace of one view, under its own lock,
@@ -505,8 +531,9 @@ func (s *Server) takeView(application string) (func(), bool) {
 	}
 
 	s.views.byApp[application]++
+	s.views.forgetRefilled(time.Now())
 	if _, ok := s.views.shares[application]; !ok {
-		s.views.shares[application] = &pace{cap: s.views.pauseCap}
+		s.views.shares[application] = &appShare{p: pace{cap: s.views.pauseCap}}
 	}
 
 	return func() {
@@ -516,8 +543,8 @@ func (s *Server) takeView(application string) (func(), bool) {
 		s.views.byApp[application]--
 		if s.views.byApp[application] <= 0 {
 			delete(s.views.byApp, application)
-			delete(s.views.shares, application)
 		}
+		s.views.forgetRefilled(time.Now())
 	}, true
 }
 
