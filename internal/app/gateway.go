@@ -125,7 +125,9 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log,
 		Refusals: func(ctx context.Context, public []netip.Addr) []browsergateway.Refusal {
 			return browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(hostAddresses(), public), 2*time.Second)
-		}}
+		},
+		// A SESSION'S EGRESS PROBE, PRESENTED FROM THIS UNIT (#1565), as a session's traffic leaves.
+		Probe: gw.ProbeEgress}
 
 	// EITHER'S END ENDS BOTH: a gateway that cannot take a node's registrations serves no session.
 	ctx, cancel := context.WithCancel(ctx)

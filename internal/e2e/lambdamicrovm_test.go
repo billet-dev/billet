@@ -312,6 +312,8 @@ func (g *e2eGateway) Forget(_ context.Context, d browsergateway.Digest) error {
 	return nil
 }
 
+func (g *e2eGateway) Probe(context.Context, string, string) error { return nil }
+
 func (g *e2eGateway) Registered(context.Context) ([]browsergateway.Digest, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

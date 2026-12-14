@@ -69,6 +69,10 @@ On a host that also runs the node, any account could ask the instance's metadata
 
 The gateway refuses to start as root or as the node's account, with a key another account may read, or in a state directory another account may change. A socket systemd hands it is held to its configured path; one it binds itself, to directories no other account could change. Each node holds the socket to the same rule before it asks the gateway anything.
 
+## Measuring a session's address
+
+Where `server.browsers.egress_probe` is set, a session's node asks this gateway, on its control channel, to present the session's egress probe at the control plane's edge before the session's MicroVM runs ([#1565](https://github.com/billet-dev/billet/issues/1565), [ADR-061](../reference/decisions/adr-061-measured-session-egress.md)). The gateway dials the edge from its own unit as it dials any session's origin: through its own `resolvers`, refused its `deny` and every address the drop-in above denies it, so the edge records the address a session's traffic leaves from. A control plane on this gateway's own host, or at an address in `deny`, is one no session reaches, so its sessions' addresses are unknown; measure them by reaching the edge at a public address the gateway may dial.
+
 ## Production
 
 On an instance of its own the gateway holds the deployment's Elastic IP, its fixed egress address, and its security group admits the sessions' connector on `listen`'s port. Its nodes reach its control socket on that host. A node on another host, over TCP with mutual TLS, is not built yet: until it is, the node and the gateway share a host.

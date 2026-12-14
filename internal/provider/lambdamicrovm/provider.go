@@ -56,6 +56,8 @@ type Gateway interface {
 	Forget(ctx context.Context, d browsergateway.Digest) error
 	Registered(ctx context.Context) ([]browsergateway.Digest, error)
 	Identity(ctx context.Context) ([32]byte, error)
+	// Probe presents a session's egress probe at its edge from the gateway's own unit (#1565).
+	Probe(ctx context.Context, url, probe string) error
 }
 
 // Dialer opens one bridge connection of class to a MicroVM's endpoint; microvmbridge.Dial,

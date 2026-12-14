@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -358,6 +359,20 @@ type fakeGateway struct {
 	forgetErr error
 	order     *[]string
 	identity  [32]byte
+	// probes is each probe the gateway was asked to present, as "url probe", and probeErr what it
+	// answers.
+	probes   []string
+	probeErr error
+}
+
+func (g *fakeGateway) Probe(_ context.Context, url, probe string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.probes = append(g.probes, url+" "+probe)
+	*g.order = append(*g.order, "probe")
+
+	return g.probeErr
 }
 
 func (g *fakeGateway) Register(_ context.Context, d browsergateway.Digest, hosts []string) error {
@@ -1612,5 +1627,45 @@ func TestTheStoreIsTheAccountAndRegion(t *testing.T) {
 		if id, err := other.p.StoreID(t.Context()); err == nil {
 			t.Errorf("an account %s is the store %q", name, id)
 		}
+	}
+}
+
+// A SESSION'S EGRESS IS MEASURED BY ITS GATEWAY BEFORE ITS MICROVM RUNS (#1565): the gateway presents
+// the session's probe once, before the run is sent; a probe the gateway could not present leaves
+// the launch to go on; and a launch with no probe asks the gateway for none.
+func TestASessionsEgressIsProbedByItsGatewayBeforeItsRun(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-probed", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+		Probe: provider.NewProbeSecret("the-probe")}
+	r.g.probeErr = errors.New("the gateway could not present it")
+
+	if inst, err := r.launch(t, spec); err != nil || !inst.Running {
+		t.Fatalf("a launch whose probe failed: %+v, %v", inst, err)
+	}
+
+	r.g.mu.Lock()
+	probes, order := slices.Clone(r.g.probes), slices.Clone(r.order)
+	r.g.mu.Unlock()
+
+	if len(probes) != 1 || probes[0] != "https://edge.example/browser/egress-probe the-probe" {
+		t.Errorf("the gateway was asked to present %q", probes)
+	}
+
+	probe, run := slices.Index(order, "probe"), slices.Index(order, "run")
+	if probe < 0 || run < 0 || probe > run {
+		t.Errorf("the order was %q, want the probe before the run", order)
+	}
+
+	none := newRig(t)
+
+	if _, err := none.launch(t, browserSpec(t, "billet-ws-none", nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(none.g.probes) != 0 {
+		t.Errorf("a launch with no probe asked the gateway for %q", none.g.probes)
 	}
 }

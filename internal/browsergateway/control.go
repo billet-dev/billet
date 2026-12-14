@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/peercred"
 )
 
@@ -42,6 +43,9 @@ const (
 	// metadata service, loopback, this host's own addresses and the public ones the node names,
 	// and billet's state. Read-only, and asked by `billet check`.
 	opRefusals = "refusals"
+	// opProbe asks the gateway to present a session's egress probe at its edge (#1565), dialled
+	// from its own unit as the session's traffic leaves, so the edge records the address it saw.
+	opProbe = "probe"
 )
 
 // maxRefusalAddresses bounds the public addresses a refusals request names.
@@ -57,6 +61,9 @@ type controlRequest struct {
 	// Addresses is a refusals request's: this host's public addresses, which the gateway cannot
 	// see on its own interfaces, to prove it cannot dial.
 	Addresses []string `json:"addresses,omitempty"`
+	// URL and Probe are a probe request's: the edge's probe URL and the session's probe.
+	URL   string `json:"url,omitempty"`
+	Probe string `json:"probe,omitempty"`
 }
 
 // controlAnswer is the gateway's answer: an error's kind, or what was asked.
@@ -72,6 +79,10 @@ const (
 	controlRefusedRequest    = "request"
 	controlRefusedRule       = "rule"
 	controlRefusedRegistrant = "registrant"
+	// controlProbeRefused is a probe the edge recorded nothing for, and controlProbeFailed one the
+	// gateway could not present.
+	controlProbeRefused = "probe_refused"
+	controlProbeFailed  = "probe_failed"
 )
 
 // ErrControl is a request the gateway refused, or an answer the client could not read.
@@ -89,6 +100,9 @@ type ControlServer struct {
 	// Refusals proves, from inside the gateway's own unit, what it cannot reach, beside public, the
 	// host's public addresses its node named; nil refuses the request.
 	Refusals func(ctx context.Context, public []netip.Addr) []Refusal
+	// Probe presents a session's egress probe at its edge (#1565, Gateway.ProbeEgress); nil refuses
+	// the request.
+	Probe func(ctx context.Context, url, probe string) error
 }
 
 // Serve serves l until ctx ends.
@@ -160,6 +174,21 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 
 		cancel()
 	}
+
+	// A PROBE WITHIN ITS OWN BOUND, inside the connection's.
+	if req.Op == opProbe && ans.Error == "" {
+		probeCtx, cancel := context.WithTimeout(ctx, egressprobe.Within)
+
+		switch err := s.Probe(probeCtx, req.URL, req.Probe); {
+		case err == nil:
+		case errors.Is(err, egressprobe.ErrRefused):
+			ans = controlAnswer{Error: controlProbeRefused}
+		default:
+			ans = controlAnswer{Error: controlProbeFailed}
+		}
+
+		cancel()
+	}
 	if ans.Error != "" {
 		s.Log.Info("the gateway's control channel refused a request", "op", opName(req.Op), "why", ans.Error)
 	}
@@ -170,7 +199,7 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 // opName is op as a log may say it: one of the operations, or "other", never a peer's words.
 func opName(op string) string {
 	switch op {
-	case opRegister, opForget, opRegistered, opIdentity, opRefusals:
+	case opRegister, opForget, opRegistered, opIdentity, opRefusals, opProbe:
 		return op
 	}
 
@@ -179,11 +208,18 @@ func opName(op string) string {
 
 // answer carries out req for registrant.
 func (s *ControlServer) answer(registrant string, req controlRequest) controlAnswer {
-	if req.Op != opRefusals && req.Addresses != nil {
+	if req.Op != opRefusals && req.Addresses != nil || req.Op != opProbe && (req.URL != "" || req.Probe != "") {
 		return controlAnswer{Error: controlRefusedRequest}
 	}
 
 	switch req.Op {
+	case opProbe:
+		// ITS PRESENTATION IS MADE BY handle, under the connection's context.
+		if req.Digest != "" || req.Open || req.Hosts != nil || req.URL == "" || req.Probe == "" || s.Probe == nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		return controlAnswer{}
 	case opRefusals:
 		// ITS PROOF IS MADE BY handle, under the connection's context, once nothing here refuses it.
 		if req.Digest != "" || req.Open || req.Hosts != nil || len(req.Addresses) > maxRefusalAddresses ||
@@ -382,6 +418,10 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return ans, fmt.Errorf("%w: the gateway says another holds the session", ErrRegistrant)
 	case controlRefusedRequest:
 		return ans, fmt.Errorf("%w: the request", ErrControl)
+	case controlProbeRefused:
+		return ans, egressprobe.ErrRefused
+	case controlProbeFailed:
+		return ans, fmt.Errorf("%w: the gateway could not present the probe", ErrControl)
 	default:
 		return ans, fmt.Errorf("%w: an answer of no kind it speaks", ErrControl)
 	}
@@ -453,6 +493,18 @@ func (c *Control) Register(ctx context.Context, d Digest, hosts []string) error 
 	}
 
 	_, err := c.ask(ctx, req)
+
+	return err
+}
+
+// Probe has the gateway present a session's egress probe at its edge, from its own unit (#1565):
+// egressprobe.ErrRefused for a probe the edge records nothing for.
+func (c *Control) Probe(ctx context.Context, url, probe string) error {
+	if url == "" || probe == "" {
+		return fmt.Errorf("%w: a probe with no URL or none to present", ErrControl)
+	}
+
+	_, err := c.ask(ctx, controlRequest{Op: opProbe, URL: url, Probe: probe})
 
 	return err
 }

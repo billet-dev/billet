@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/billet-dev/billet/internal/egressprobe"
 )
 
 // controlRig is a control server on a Unix socket in a directory of the test's own, admitting the
@@ -30,6 +32,10 @@ type controlRig struct {
 	// setRefusals, under refusalsMu, since its server reads it on a goroutine of its own.
 	refusalsMu sync.Mutex
 	refusals   func(ctx context.Context, public []netip.Addr) []Refusal
+	// probe is what the rig's gateway answers a probe request, and probed each it was asked, under
+	// refusalsMu (#1565).
+	probe  error
+	probed []string
 }
 
 func (r *controlRig) setRefusals(f func(ctx context.Context, public []netip.Addr) []Refusal) {
@@ -90,6 +96,14 @@ func newControlRigAs(t *testing.T, admit func(int) bool, asRoot bool) *controlRi
 			}
 
 			return f(ctx, public)
+		},
+		Probe: func(_ context.Context, url, probe string) error {
+			r.refusalsMu.Lock()
+			defer r.refusalsMu.Unlock()
+
+			r.probed = append(r.probed, url+" "+probe)
+
+			return r.probe
 		}}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -385,5 +399,60 @@ func TestAGatewaysRefusalReachesTheNodeAsItsKind(t *testing.T) {
 
 	if err := r.client.Register(t.Context(), held, nil); !errors.Is(err, ErrRegistrant) {
 		t.Errorf("a session another registrant holds: %v, want ErrRegistrant", err)
+	}
+}
+
+// A NODE ASKS ITS GATEWAY TO PRESENT A SESSION'S EGRESS PROBE (#1565): the gateway is handed the URL and
+// the probe, and its answer reaches the node as its kind: done, the edge recording nothing
+// (egressprobe.ErrRefused), or not presented; a probe request carrying anything else, or missing
+// either half, is refused unasked.
+func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
+	t.Parallel()
+
+	r := newControlRig(t, ownAccount)
+
+	if err := r.client.Probe(t.Context(), "https://edge.example/browser/egress-probe", "the-probe"); err != nil {
+		t.Fatalf("a probe the gateway presented: %v", err)
+	}
+
+	r.refusalsMu.Lock()
+	r.probe = egressprobe.ErrRefused
+	r.refusalsMu.Unlock()
+
+	if err := r.client.Probe(t.Context(), "https://edge.example/x", "p"); !errors.Is(err, egressprobe.ErrRefused) {
+		t.Errorf("a probe the edge recorded nothing for: %v, want egressprobe.ErrRefused", err)
+	}
+
+	r.refusalsMu.Lock()
+	r.probe = errors.New("unreachable")
+	r.refusalsMu.Unlock()
+
+	if err := r.client.Probe(t.Context(), "https://edge.example/x", "p"); !errors.Is(err, ErrControl) ||
+		errors.Is(err, egressprobe.ErrRefused) {
+		t.Errorf("a probe the gateway could not present: %v, want ErrControl alone", err)
+	}
+
+	r.refusalsMu.Lock()
+	asked := len(r.probed)
+	r.refusalsMu.Unlock()
+
+	for _, raw := range []string{
+		`{"op":"probe","url":"https://edge.example/x"}`,
+		`{"op":"probe","probe":"p"}`,
+		`{"op":"probe","url":"https://edge.example/x","probe":"p","digest":"00"}`,
+		`{"op":"probe","url":"https://edge.example/x","probe":"p","open":true}`,
+		`{"op":"identity","url":"https://edge.example/x"}`,
+		`{"op":"identity","probe":"p"}`,
+	} {
+		if got := r.ask(t, raw+"\n"); !strings.Contains(got, `"request"`) {
+			t.Errorf("%s answered %s, want the request refused", raw, got)
+		}
+	}
+
+	r.refusalsMu.Lock()
+	defer r.refusalsMu.Unlock()
+
+	if len(r.probed) != asked || r.probed[0] != "https://edge.example/browser/egress-probe the-probe" {
+		t.Errorf("the gateway was asked %q; want the first probe as sent, and nothing for a refused request", r.probed)
 	}
 }

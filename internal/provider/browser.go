@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"time"
+
+	"github.com/billet-dev/billet/internal/egressprobe"
 )
 
 // WorkloadBrowser is an application's browser session (#1022): a restore of a browser
@@ -30,7 +31,7 @@ type BrowserSpec struct {
 }
 
 // EgressProbeWithin bounds a session's egress probe: it never holds a start longer.
-const EgressProbeWithin = 3 * time.Second
+const EgressProbeWithin = egressprobe.Within
 
 // EgressProbe is where a session's start measures its egress (#1565): the edge's probe URL, https,
 // verified by the system's roots, and the session's probe, which is held by pointer and renders

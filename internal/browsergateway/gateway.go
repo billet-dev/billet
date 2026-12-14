@@ -3,6 +3,7 @@ package browsergateway
 import (
 	"bufio"
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/microvmegress"
 )
 
@@ -76,6 +78,9 @@ type Gateway struct {
 	// head is how long a request's head may take, and exchange how long a plain request's body and
 	// its answer may: what a test shortens.
 	head, exchange time.Duration
+	// probeRoots verifies the edge a session's egress probe is presented at (#1565): nil, the
+	// system's roots, which a test replaces.
+	probeRoots *x509.CertPool
 }
 
 // New is a gateway over cfg.
@@ -317,6 +322,29 @@ func asciiLower(s string) string {
 	}
 
 	return string(b)
+}
+
+// ProbeEgress presents a session's egress probe at url from the gateway's own unit (#1565): the
+// edge's name resolved by the gateway's resolvers, its address held to what every session may
+// reach, and dialled as the gateway dials a session's origin, so the edge records the address a
+// session's traffic leaves from. egressprobe.ErrRefused for a probe the edge records nothing for.
+func (g *Gateway) ProbeEgress(ctx context.Context, url, probe string) error {
+	resolve := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		// FULLY QUALIFIED, as every name the gateway resolves.
+		return g.cfg.Resolver.LookupNetIP(ctx, network, host+".")
+	}
+
+	admit := func(a netip.Addr) error {
+		if !g.reachable(a) {
+			return errors.New("browsergateway: the edge's address is one no session reaches")
+		}
+
+		return nil
+	}
+
+	dial := func(ctx context.Context, to netip.AddrPort) (net.Conn, error) { return g.dial(ctx, to.String()) }
+
+	return egressprobe.Present(ctx, egressprobe.Probe{URL: url, Secret: probe}, resolve, admit, dial, g.probeRoots)
 }
 
 // judge answers the addresses a session may reach t at, in the order to try them: its name held to

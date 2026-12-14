@@ -175,6 +175,13 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 		t.Errorf("a node's registration: %v", err)
 	}
 
+	// A SESSION'S EGRESS PROBE IS THE GATEWAY'S TO PRESENT (#1565): asked of an edge no session reaches
+	// (loopback), the gateway tries and refuses it by its own rule, rather than refusing the request.
+	if err := control.Probe(t.Context(), "https://127.0.0.1:1/browser/egress-probe", "a-probe"); err == nil ||
+		!strings.Contains(err.Error(), "could not present the probe") {
+		t.Errorf("a probe to an edge no session reaches answered %v, want the gateway's own refusal", err)
+	}
+
 	cancel()
 
 	if err := <-done; err != nil {
