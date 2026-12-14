@@ -1,6 +1,7 @@
 package openapi
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,23 @@ type sampleOddChoice struct {
 }
 
 func (sampleOddChoice) OpenAPIOneOf() [][]string { return [][]string{{"login"}, {"count"}} }
+
+// sampleEmptyChoice names an alternative of no member.
+type sampleEmptyChoice struct {
+	Login string `json:"login,omitempty"`
+}
+
+func (sampleEmptyChoice) OpenAPIOneOf() [][]string { return [][]string{{"login"}, {}} }
+
+// sampleTwiceChoice names a member twice in one alternative.
+type sampleTwiceChoice struct {
+	Login   string `json:"login,omitempty"`
+	Writers bool   `json:"writers,omitempty"`
+}
+
+func (sampleTwiceChoice) OpenAPIOneOf() [][]string {
+	return [][]string{{"login", "login"}, {"writers"}}
+}
 
 // sampleLoneChoice names one alternative alone, which is no choice.
 type sampleLoneChoice struct {
@@ -95,9 +113,30 @@ func TestAlternativesTheDocumentCannotSayAreRefused(t *testing.T) {
 		"a member it has not": {sampleBadChoice{}, `names "nobody", which it has not`},
 		"a number":            {sampleOddChoice{}, `"count" is neither a boolean nor a string`},
 		"one alone":           {sampleLoneChoice{}, "names 1 alternatives, not two or more"},
+		"an empty group":      {sampleEmptyChoice{}, "is empty or names a member twice"},
+		"a member twice":      {sampleTwiceChoice{}, "is empty or names a member twice"},
 	} {
 		if _, err := choiceDocument(t, c.request); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: Generate = %v, want one saying %q", name, err, c.want)
 		}
+	}
+}
+
+// THE CHECK COUNTS CODE POINTS, as JSON Schema's minLength does, and a branch the document got wrong is the
+// document's fault even beside a branch that matches.
+func TestTheCheckCountsCodePointsAndSaysTheDocumentsOwnFault(t *testing.T) {
+	t.Parallel()
+
+	v := &validator{doc: map[string]any{}}
+	if err := v.check(map[string]any{"minLength": float64(2)}, "\u00e9", "$"); err == nil {
+		t.Error("one code point of two bytes met a minLength of two")
+	}
+	if err := v.check(map[string]any{"minLength": float64(2)}, "ab", "$"); err != nil {
+		t.Errorf("two code points: %v", err)
+	}
+
+	broken := map[string]any{"oneOf": []any{map[string]any{}, map[string]any{"$ref": "#/components/schemas/gone"}}}
+	if err := v.check(broken, "anything", "$"); !errors.Is(err, errDocument) {
+		t.Errorf("a oneOf with a broken branch: %v", err)
 	}
 }

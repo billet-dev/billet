@@ -16,8 +16,12 @@ export type ShareRole = components["schemas"]["apiwire.ShareRequest"]["role"];
 // The roles a share gives, in the API's words, each one the document names.
 export const shareRoles = ["viewer", "collaborator"] as const satisfies readonly ShareRole[];
 
-// What a share asks: a person by login, or everyone who may write the repository, as a role.
-export type ShareAsk = { login?: string; writers?: boolean; role: ShareRole; acknowledge: boolean };
+// What a share asks: a person by login, or everyone who may write the repository, never both and never
+// neither, as a role.
+export type ShareAsk = { role: ShareRole; acknowledge: boolean } & (
+  | { login: string; writers?: false }
+  | { writers: true; login?: never }
+);
 
 // What a revocation names: a person by GitHub's id (which a login renamed and taken cannot confuse), or
 // the writers' share.

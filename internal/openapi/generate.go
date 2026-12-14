@@ -821,6 +821,13 @@ func (g *generator) oneOf(t reflect.Type, props map[string]any, groups [][]strin
 
 	out := make([]any, 0, len(groups))
 	for _, group := range groups {
+		// A GROUP NAMES ONE MEMBER OR MORE, each once: JSON Schema's required is an array of unique names.
+		if len(group) == 0 || len(slices.Compact(slices.Sorted(slices.Values(group)))) != len(group) {
+			g.problems = append(g.problems, fmt.Errorf("%s names an alternative %v that is empty or names a member "+
+				"twice", name(t), group))
+
+			continue
+		}
 		set := map[string]any{}
 		for _, m := range group {
 			p, ok := props[m].(map[string]any)

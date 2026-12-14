@@ -46,6 +46,9 @@ func Validate(document []byte, method, pattern string, status int, answer []byte
 	return (&validator{doc: d}).check(schema, v, "$")
 }
 
+// errDocument is a fault of the document's own, as against a value it does not describe.
+var errDocument = errors.New("the document is not one the check can read")
+
 // ValidateRequest checks a JSON request body against the schema the document gives method and pattern's
 // request, as Validate checks an answer: what a client generated from the document would send.
 func ValidateRequest(document []byte, method, pattern string, body []byte) error {
@@ -143,7 +146,8 @@ func (c *validator) check(schema map[string]any, v any, at string) error {
 	if ref, ok := schema["$ref"].(string); ok {
 		target, ok := dig(c.doc, "components", "schemas", strings.TrimPrefix(ref, "#/components/schemas/")).(map[string]any)
 		if !ok || !strings.HasPrefix(ref, "#/components/schemas/") {
-			return fmt.Errorf("%s: the schema refers to %s, which the document does not define", at, ref)
+			return fmt.Errorf("%s: the schema refers to %s, which the document does not define: %w", at, ref,
+				errDocument)
 		}
 
 		return c.check(target, v, at)
@@ -159,7 +163,7 @@ func (c *validator) check(schema map[string]any, v any, at string) error {
 		for _, s := range list {
 			sub, ok := s.(map[string]any)
 			if !ok {
-				return fmt.Errorf("%s: the document's %s holds a schema that is not an object", at, key)
+				return fmt.Errorf("%s: the document's %s holds a schema that is not an object: %w", at, key, errDocument)
 			}
 			err := c.check(sub, v, at)
 			switch {
@@ -200,10 +204,14 @@ func (c *validator) check(schema map[string]any, v any, at string) error {
 		for _, s := range list {
 			sub, ok := s.(map[string]any)
 			if !ok {
-				return fmt.Errorf("%s: the document's oneOf holds a schema that is not an object", at)
+				return fmt.Errorf("%s: the document's oneOf holds a schema that is not an object: %w", at, errDocument)
 			}
-			if c.check(sub, v, at) == nil {
+			// A BRANCH THE DOCUMENT GOT WRONG IS THE DOCUMENT'S FAULT, never a branch the value does not match.
+			switch err := c.check(sub, v, at); {
+			case err == nil:
 				matched++
+			case errors.Is(err, errDocument):
+				return err
 			}
 		}
 		if matched != 1 {

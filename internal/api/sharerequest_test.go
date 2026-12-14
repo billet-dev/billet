@@ -23,24 +23,29 @@ func TestTheDocumentRefusesTheShareRequestsTheRouteRefuses(t *testing.T) {
 	me := person(t, "")
 	target := "/api/v1/workspaces/" + wsID(2) + "/shares"
 
-	for _, body := range []string{
-		`{"login":"hubot","role":"viewer"}`,
-		`{"writers":true,"role":"viewer"}`,
-		`{"login":"hubot","writers":false,"role":"viewer"}`,
-		`{"login":"","writers":true,"role":"viewer"}`,
-		`{"login":"hubot","writers":true,"role":"viewer"}`,
-		`{"role":"viewer"}`,
-		`{"writers":false,"role":"viewer"}`,
-		`{"login":"","role":"viewer"}`,
-		`{"login":"hubot","role":"owner"}`,
-		`{"login":"hubot","role":""}`,
-		`{"login":"hubot","role":"Viewer"}`,
-		`{"login":"hubot"}`,
+	for body, want := range map[string]int{
+		`{"login":"hubot","role":"viewer"}`:                 http.StatusNotFound,
+		`{"writers":true,"role":"viewer"}`:                  http.StatusNotFound,
+		`{"login":"hubot","writers":false,"role":"viewer"}`: http.StatusNotFound,
+		`{"login":"","writers":true,"role":"viewer"}`:       http.StatusNotFound,
+		`{"login":"hubot","writers":true,"role":"viewer"}`:  http.StatusBadRequest,
+		`{"role":"viewer"}`:                                 http.StatusBadRequest,
+		`{"writers":false,"role":"viewer"}`:                 http.StatusBadRequest,
+		`{"login":"","role":"viewer"}`:                      http.StatusBadRequest,
+		`{"login":"hubot","role":"owner"}`:                  http.StatusBadRequest,
+		`{"login":"hubot","role":""}`:                       http.StatusBadRequest,
+		`{"login":"hubot","role":"Viewer"}`:                 http.StatusBadRequest,
+		`{"login":"hubot"}`:                                 http.StatusBadRequest,
+		`{"login":"hubot","role":"viewer","extra":true}`:    http.StatusBadRequest,
+		`{"login":"hubot","role":"viewer","writers":null}`:  http.StatusBadRequest,
 	} {
 		code, got := send(t, a, me, http.MethodPut, "/api/v1/workspaces/{id}/shares", target, body)
+		if code != want {
+			t.Errorf("%s: the route answered %d %s, want %d", body, code, got, want)
+		}
 		docErr := openapi.ValidateRequest(api.Schema, http.MethodPut, "/api/v1/workspaces/{id}/shares", []byte(body))
-		if routeRefused := code == http.StatusBadRequest; routeRefused != (docErr != nil) {
-			t.Errorf("%s: the route answered %d %s, the document %v", body, code, got, docErr)
+		if refused := want == http.StatusBadRequest; refused != (docErr != nil) {
+			t.Errorf("%s: the document says %v, want refused %t", body, docErr, refused)
 		}
 	}
 	if len(ws.sharing.shares[wsID(2)]) != 0 {
