@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -605,6 +606,8 @@ type whoAPI struct {
 	// deadlines is the deadline each held-open request's context had as it
 	// entered, zero for none, and whether it was already over.
 	deadlines chan entry
+	// minted is the status a live view's mint is answered with, 201 when zero.
+	minted atomic.Int32
 }
 
 // entry is what a held-open request's context said as it entered the API.
@@ -635,6 +638,17 @@ func (a *whoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/live-view") {
+		code := int(a.minted.Load())
+		if code == 0 {
+			code = http.StatusCreated
+		}
+
+		w.WriteHeader(code)
+
+		return
+	}
+
 	login, _ := g.Principal.GitHubLogin()
 	id, _ := g.Principal.GitHubID()
 	encodeAnswer(w, map[string]any{"subject": g.Principal.Subject, "kind": g.Principal.Kind,
