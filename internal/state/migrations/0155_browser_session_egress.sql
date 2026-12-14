@@ -7,8 +7,9 @@
 -- word.
 --
 -- One row a session, made by the controller before it first asks the session's start, with a
--- probe of 256 random bits (its only power is to record this session's address once, so it is
--- kept as it is sent, and a start asked again sends the same one). address is '' until the edge
+-- probe of 256 random bits. Its only power is to record this session's address once, within an
+-- hour, so it is kept as it is sent (in the ledger and its backups), and a start asked again
+-- sends the same one. address is '' until the edge
 -- records a public address it saw, with measured_at; it is written once, and only within an
 -- hour of the row's making. A row with no address is a session whose address is unknown: no
 -- probe was asked of its node, or none arrived.

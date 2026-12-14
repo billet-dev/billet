@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -106,6 +107,9 @@ func (o *probeOrigin) probeTo(t *testing.T) (*provider.EgressProbe,
 	return probe, resolve, dial, roots, &dialled
 }
 
+// admitAll admits every address: the tests' origin is on loopback, which probeAdmits refuses.
+func admitAll(netip.Addr) error { return nil }
+
 // A SESSION'S PROBE IS PRESENTED AT ITS EDGE (#1565): its body the probe alone, POSTed to the
 // route its URL names, dialled at the address the name resolved to through the dial it is given
 // (the session's namespace's), over TLS verified for the name; a 204 is its one success.
@@ -115,7 +119,7 @@ func TestAProbeIsPresentedAtItsEdgeThroughTheDialGiven(t *testing.T) {
 	o := newProbeOrigin(t, http.StatusNoContent)
 	probe, resolve, dial, roots, dialled := o.probeTo(t)
 
-	if err := sendEgressProbe(t.Context(), probe, resolve, dial, roots); err != nil {
+	if err := sendEgressProbe(t.Context(), probe, resolve, dial, roots, admitAll); err != nil {
 		t.Fatalf("a probe the edge took: %v", err)
 	}
 
@@ -139,11 +143,27 @@ func TestAProbeIsPresentedAtItsEdgeThroughTheDialGiven(t *testing.T) {
 func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
 	t.Parallel()
 
+	// A 404 IS THE EDGE RECORDING NOTHING FOR THE PROBE, said apart.
+	refused := newProbeOrigin(t, http.StatusNotFound)
+	rp, rresolve, rdial, rroots, _ := refused.probeTo(t)
+
+	if err := sendEgressProbe(t.Context(), rp, rresolve, rdial, rroots, admitAll); !errors.Is(err, errProbeRefused) {
+		t.Errorf("an edge answering 404: %v, want errProbeRefused", err)
+	}
+
+	// AN ADDRESS THE HOST KEEPS SESSIONS FROM IS NEVER DIALLED.
+	kept, kresolve, kdial, kroots, kdialled := newProbeOrigin(t, http.StatusNoContent).probeTo(t)
+
+	if err := sendEgressProbe(t.Context(), kept, kresolve, kdial, kroots,
+		func(netip.Addr) error { return errors.New("kept from") }); err == nil || len(*kdialled) != 0 {
+		t.Errorf("an address the host keeps sessions from answered %v and dialled %v", err, *kdialled)
+	}
+
 	for _, status := range []int{http.StatusFound, http.StatusNotFound, http.StatusOK} {
 		o := newProbeOrigin(t, status)
 		probe, resolve, dial, roots, _ := o.probeTo(t)
 
-		if err := sendEgressProbe(t.Context(), probe, resolve, dial, roots); !errors.Is(err, errProbeAnswer) {
+		if err := sendEgressProbe(t.Context(), probe, resolve, dial, roots, admitAll); !errors.Is(err, errProbeAnswer) {
 			t.Errorf("an edge answering %d: %v, want errProbeAnswer", status, err)
 		}
 
@@ -159,7 +179,7 @@ func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
 	o := newProbeOrigin(t, http.StatusNoContent)
 	probe, resolve, dial, _, _ := o.probeTo(t)
 
-	if err := sendEgressProbe(t.Context(), probe, resolve, dial, x509.NewCertPool()); err == nil {
+	if err := sendEgressProbe(t.Context(), probe, resolve, dial, x509.NewCertPool(), admitAll); err == nil {
 		t.Error("a certificate no root vouches for was taken")
 	}
 
@@ -167,7 +187,7 @@ func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("2001:db8::1")}, nil
 	}
 
-	if err := sendEgressProbe(t.Context(), probe, sixOnly, dial, nil); err == nil {
+	if err := sendEgressProbe(t.Context(), probe, sixOnly, dial, nil, admitAll); err == nil {
 		t.Error("a name with no IPv4 address was dialled")
 	}
 
@@ -183,7 +203,7 @@ func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
 		{URL: quiet.URL},
 		nil,
 	} {
-		if err := sendEgressProbe(t.Context(), bad, resolve, dial, nil); err == nil {
+		if err := sendEgressProbe(t.Context(), bad, resolve, dial, nil, admitAll); err == nil {
 			t.Errorf("the probe %+v was presented", bad)
 		}
 	}
@@ -213,7 +233,7 @@ func TestAProbeIsBoundedByItsContext(t *testing.T) {
 
 	answered := make(chan error, 1)
 
-	go func() { answered <- sendEgressProbe(ctx, probe, resolve, dial, roots) }()
+	go func() { answered <- sendEgressProbe(ctx, probe, resolve, dial, roots, admitAll) }()
 
 	select {
 	case err := <-answered:
@@ -257,5 +277,83 @@ func TestTheProbeIsMadeAfterTheRouteAndBeforeTheList(t *testing.T) {
 	step := body[probe:list]
 	if !strings.Contains(step, "p.probeEgress(ctx, spec, w.ns)") || !strings.Contains(step, "return nil") {
 		t.Errorf("the probe's step is %q, want the probe made and nil answered", step)
+	}
+}
+
+// recordingNS is a namespace whose Dial dials for real, recording each address asked: what a
+// session's namespace's Dial does, on the test's own network.
+type recordingNS struct {
+	*fakeNS
+
+	mu     sync.Mutex
+	dialed []netip.AddrPort
+}
+
+func (n *recordingNS) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	n.mu.Lock()
+	n.dialed = append(n.dialed, to)
+	n.mu.Unlock()
+
+	return (&net.Dialer{}).DialContext(ctx, "tcp4", to.String())
+}
+
+// A SESSION'S PROBE IS MADE THROUGH ITS NAMESPACE, BOUNDED, AND HELD TO WHAT THE HOST ADMITS
+// (#1565): probeEgress dials through the namespace it is given, never the host's own, gives up at
+// provider.EgressProbeWithin whatever its edge does, and never dials an address probeAdmits refuses
+// (here, loopback, which is not public).
+func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T) {
+	t.Parallel()
+
+	o := newProbeOrigin(t, http.StatusNoContent)
+	probe, resolve, _, roots, _ := o.probeTo(t)
+
+	p := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots,
+		probeAdmit: admitAll}
+	spec := provider.Spec{Browser: &provider.BrowserSpec{SessionID: "s1", EgressProbe: probe}}
+
+	ns := &recordingNS{fakeNS: &fakeNS{}}
+	p.probeEgress(t.Context(), spec, ns)
+
+	o.mu.Lock()
+	taken := len(o.bodies)
+	o.mu.Unlock()
+
+	if len(ns.dialed) != 1 || taken != 1 {
+		t.Fatalf("the probe dialled %v through the namespace and the edge took %d", ns.dialed, taken)
+	}
+
+	// THE PROBE'S OWN BOUND: an edge that never answers holds the start no longer.
+	hang := make(chan struct{})
+
+	o.mu.Lock()
+	o.hang = hang
+	o.mu.Unlock()
+
+	t.Cleanup(func() { close(hang) })
+
+	done := make(chan struct{})
+	began := time.Now()
+
+	go func() {
+		p.probeEgress(t.Context(), spec, ns)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		if took := time.Since(began); took < provider.EgressProbeWithin/2 {
+			t.Errorf("a probe to an edge that never answered returned in %s, before its bound", took)
+		}
+	case <-time.After(provider.EgressProbeWithin + 10*time.Second):
+		t.Fatal("a probe to an edge that never answered outlived its bound")
+	}
+
+	// PROBEADMITS REFUSES LOOPBACK, which is no public address: nothing is dialled.
+	strict := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots}
+	quiet := &recordingNS{fakeNS: &fakeNS{}}
+	strict.probeEgress(t.Context(), spec, quiet)
+
+	if len(quiet.dialed) != 0 {
+		t.Errorf("a probe to a loopback edge dialled %v", quiet.dialed)
 	}
 }

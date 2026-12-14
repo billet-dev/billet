@@ -191,11 +191,11 @@ func TestASessionSaysItsMeasuredEgressAddress(t *testing.T) {
 		t.Errorf("a session whose address is unknown answered %s", body)
 	}
 
-	b.egress = map[string]netip.Addr{wsID(20): netip.MustParseAddr("198.51.100.7")}
+	b.egress = map[string]netip.Addr{wsID(20): netip.MustParseAddr("9.9.9.9")}
 	b.egressAt = time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
 
 	_, body := get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20))
-	if !strings.Contains(string(body), `"egress_address":"198.51.100.7"`) ||
+	if !strings.Contains(string(body), `"egress_address":"9.9.9.9"`) ||
 		!strings.Contains(string(body), `"egress_measured_at":"2026-12-14T07:00:00Z"`) {
 		t.Errorf("a measured session answered %s", body)
 	}

@@ -13,6 +13,13 @@ SELECT session_id, probe, address, created_at, measured_at
   FROM browser_session_egress
  WHERE session_id = @session_id;
 
+-- name: AwaitingBrowserSessionEgress :many
+-- The session whose probe @probe is, while its address is unrecorded and the probe was made at or
+-- after @made_after: read before a record takes the writer.
+SELECT session_id
+  FROM browser_session_egress
+ WHERE probe = @probe AND address = '' AND created_at >= CAST(@made_after AS TEXT);
+
 -- name: RecordBrowserSessionEgress :execrows
 -- Records the address the edge saw for the session holding @probe, once, and only for a probe
 -- made at or after @made_after: a recorded address is never replaced.

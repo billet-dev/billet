@@ -15,21 +15,30 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // A SESSION'S EGRESS, MEASURED (#1565). As a browser session's network is made, after its
 // namespace routes out through the host and before its list is attached or its guest exists,
 // the node dials the edge's probe from inside the namespace and presents the session's probe:
 // the edge records the source address it saw, which is where this session's traffic leaves
-// from, the namespace's own masquerade and the host's routes and translation all taken as the
-// guest's will be. Nothing of the guest's exists to speak, so the address is billet's
-// measurement, never a guest's word.
+// from. The connection's source is the namespace's own address, translated by the host's rules
+// and routes as the guest's traffic will be once the namespace's own rules (not yet in force)
+// have put it on that address too. Nothing of the guest's exists to speak.
 //
 // BOUNDED, AND NEVER THE LAUNCH'S ERROR: a probe that fails or is slow is logged and leaves the
-// session's address unknown, holding the start no longer than provider.EgressProbeWithin.
+// session's address unknown, holding the start no longer than provider.EgressProbeWithin. AN EDGE
+// THE HOST KEEPS SESSIONS FROM (an address that is not public, the node's own, or on a network
+// the host is on) is never dialled: the host's rules drop it, and the dial would only wait out
+// the bound.
 
-// errProbeAnswer is an edge that did not take the probe: it answered something but 204.
-var errProbeAnswer = errors.New("the edge did not record the probe")
+// errProbeAnswer is an edge that did not take the probe: it answered something but 204, and
+// errProbeRefused one that answered 404, a probe it records nothing for (recorded already, too
+// old, or never made).
+var (
+	errProbeAnswer  = errors.New("the edge did not record the probe")
+	errProbeRefused = fmt.Errorf("%w: it records nothing for it", errProbeAnswer)
+)
 
 // probeEgress measures spec's session's egress from ns, when its start asks it.
 func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNamespace) {
@@ -42,26 +51,72 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNa
 	ctx, cancel := context.WithTimeout(ctx, provider.EgressProbeWithin)
 	defer cancel()
 
-	began := time.Now()
-
-	err := sendEgressProbe(ctx, probe, net.DefaultResolver.LookupNetIP, ns.Dial, nil)
-	if err != nil {
-		p.log.Warn("a browser session starts with its egress address unknown: its probe failed",
-			"session", spec.Browser.SessionID, "took", time.Since(began).Round(time.Millisecond), "error", err)
-
-		return
+	resolve, admit := net.DefaultResolver.LookupNetIP, p.probeAdmits
+	if p.probeResolve != nil {
+		resolve = p.probeResolve
 	}
 
-	p.log.Info("a browser session's egress was measured", "session", spec.Browser.SessionID,
-		"took", time.Since(began).Round(time.Millisecond))
+	if p.probeAdmit != nil {
+		admit = p.probeAdmit
+	}
+
+	began := time.Now()
+
+	err := sendEgressProbe(ctx, probe, resolve, ns.Dial, p.probeRoots, admit)
+
+	took := time.Since(began).Round(time.Millisecond)
+
+	switch {
+	case err == nil:
+		p.log.Info("a browser session's egress was measured", "session", spec.Browser.SessionID, "took", took)
+	case errors.Is(err, errProbeRefused):
+		// A START ASKED AGAIN probes again, and finds its session's address recorded.
+		p.log.Info("a browser session's egress probe was refused: its address is recorded already, or its "+
+			"probe is unknown", "session", spec.Browser.SessionID, "took", took)
+	default:
+		p.log.Warn("a browser session starts with its egress address unknown: its probe failed",
+			"session", spec.Browser.SessionID, "took", took, "error", err)
+	}
+}
+
+// probeAdmits refuses an edge address the host keeps every session from: one that is not public, one
+// of the node's own, or one on a network the host is on, which could not be read is refused too.
+func (p *Provider) probeAdmits(addr netip.Addr) error {
+	if !workspacenet.IsPublic(addr) {
+		return errors.New("the edge's address is not a public one, which a session's traffic cannot reach")
+	}
+
+	if p.egress == nil {
+		return nil
+	}
+
+	for _, own := range p.egress.OwnPrefixes() {
+		if own.Contains(addr) {
+			return errors.New("the edge's address is this node's own, which every session is refused")
+		}
+	}
+
+	onLink, err := p.egress.OnLink()
+	if err != nil {
+		return fmt.Errorf("could not tell which networks this host is on: %w", err)
+	}
+
+	for _, n := range onLink {
+		if n.Contains(addr) {
+			return errors.New("the edge's address is on a network this host is on, which every session is refused")
+		}
+	}
+
+	return nil
 }
 
 // sendEgressProbe presents probe at its URL: the name resolved by resolve, outside the session's
-// namespace, its IPv4 address dialled by dial, inside it, over TLS verified by roots (nil, the
-// system's), and answered 204. It follows no redirect.
+// namespace, its IPv4 address held to admit and dialled by dial, inside it, over TLS verified by
+// roots (nil, the system's), and answered 204. It follows no redirect.
 func sendEgressProbe(ctx context.Context, probe *provider.EgressProbe,
 	resolve func(ctx context.Context, network, host string) ([]netip.Addr, error),
 	dial func(ctx context.Context, to netip.AddrPort) (net.Conn, error), roots *x509.CertPool,
+	admit func(netip.Addr) error,
 ) error {
 	if probe == nil || probe.Probe == nil {
 		return errors.New("no probe")
@@ -85,6 +140,10 @@ func sendEgressProbe(ctx context.Context, probe *provider.EgressProbe,
 
 	addr, err := probeAddress(ctx, u.Hostname(), resolve)
 	if err != nil {
+		return err
+	}
+
+	if err := admit(addr); err != nil {
 		return err
 	}
 
@@ -117,7 +176,11 @@ func sendEgressProbe(ctx context.Context, probe *provider.EgressProbe,
 	// NOTHING OF THE ANSWER IS READ OR QUOTED but its status.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // drained for the close alone
 
-	if resp.StatusCode != http.StatusNoContent {
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+	case http.StatusNotFound:
+		return errProbeRefused
+	default:
 		return fmt.Errorf("%w: it answered %d", errProbeAnswer, resp.StatusCode)
 	}
 

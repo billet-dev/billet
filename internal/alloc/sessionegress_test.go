@@ -38,14 +38,26 @@ func TestASessionsEgressProbeIsMadeOnce(t *testing.T) {
 		t.Errorf("the probe %q is not 32 bytes of unpadded base64url", first)
 	}
 
+	// TWO MAKINGS RACING (two controllers' starts, each past its read): the second answers the first's.
+	racing := strings.Repeat("f", 32)
+
+	won, err := a.makeEgressProbe(ctx, racing, strings.Repeat("W", 43))
+	if err != nil || won != strings.Repeat("W", 43) {
+		t.Fatalf("the first making answered %q, %v", won, err)
+	}
+
+	if lost, err := a.makeEgressProbe(ctx, racing, strings.Repeat("L", 43)); err != nil || lost != won {
+		t.Errorf("the second making answered %q, %v; want the first's, %q", lost, err, won)
+	}
+
 	if _, err := a.SessionEgressProbe(ctx, "not-a-session"); !errors.Is(err, ErrBrowserSessionNotFound) {
 		t.Errorf("a session of no session's shape answered %v, want ErrBrowserSessionNotFound", err)
 	}
 }
 
-// THE EDGE RECORDS A SESSION'S PUBLIC ADDRESS ONCE (#1565): the address its probe came from, when,
-// never replaced; an address no session leaves from records nothing and leaves the probe to a
-// public one; and a probe unknown, malformed or made more than EgressProbeWithin ago records nothing.
+// THE EDGE RECORDS A SESSION'S ADDRESS ONCE (#1565): the address its probe came from, when, never
+// replaced; no IPv4 address records nothing and leaves the probe to one; and a probe unknown,
+// malformed or made more than EgressProbeWithin ago records nothing.
 func TestTheEdgeRecordsASessionsPublicAddressOnce(t *testing.T) {
 	t.Parallel()
 
@@ -66,35 +78,35 @@ func TestTheEdgeRecordsASessionsPublicAddressOnce(t *testing.T) {
 		t.Fatalf("a session whose probe has not come reads %+v, %v; want unknown", got, err)
 	}
 
-	for _, raw := range []string{"10.1.2.3", "127.0.0.1", "100.64.0.9", "169.254.169.254", "192.168.1.1",
-		"::ffff:10.0.0.1", "::1", "fe80::1", "0.0.0.0", "224.0.0.1"} {
-		if err := a.RecordSessionEgress(ctx, probe, netip.MustParseAddr(raw)); !errors.Is(err, ErrEgressNotPublic) {
-			t.Errorf("%s answered %v, want ErrEgressNotPublic", raw, err)
+	// NO IPv4 ADDRESS records nothing; whether an IPv4 one is public is the edge's caller's to judge.
+	for _, raw := range []string{"::1", "fe80::1", "2600::1"} {
+		if err := a.RecordSessionEgress(ctx, probe, netip.MustParseAddr(raw)); !errors.Is(err, ErrEgressAddress) {
+			t.Errorf("%s answered %v, want ErrEgressAddress", raw, err)
 		}
 	}
 
-	if err := a.RecordSessionEgress(ctx, probe, netip.Addr{}); !errors.Is(err, ErrEgressNotPublic) {
-		t.Errorf("no address answered %v, want ErrEgressNotPublic", err)
+	if err := a.RecordSessionEgress(ctx, probe, netip.Addr{}); !errors.Is(err, ErrEgressAddress) {
+		t.Errorf("no address answered %v, want ErrEgressAddress", err)
 	}
 
 	clock.Advance(time.Minute)
 
-	public := netip.MustParseAddr("::ffff:198.51.100.7")
+	public := netip.MustParseAddr("::ffff:9.9.9.9")
 	if err := a.RecordSessionEgress(ctx, probe, public); err != nil {
 		t.Fatalf("a public address: %v", err)
 	}
 
 	got, err := a.BrowserSessionEgress(ctx, session)
-	if err != nil || got.Address != netip.MustParseAddr("198.51.100.7") || !got.MeasuredAt.Equal(clock.Now()) {
-		t.Errorf("the session reads %+v, %v; want 198.51.100.7, measured now", got, err)
+	if err != nil || got.Address != netip.MustParseAddr("9.9.9.9") || !got.MeasuredAt.Equal(clock.Now()) {
+		t.Errorf("the session reads %+v, %v; want 9.9.9.9, measured now", got, err)
 	}
 
-	if err := a.RecordSessionEgress(ctx, probe, netip.MustParseAddr("203.0.113.9")); !errors.Is(err,
+	if err := a.RecordSessionEgress(ctx, probe, netip.MustParseAddr("1.1.1.1")); !errors.Is(err,
 		ErrEgressProbeUnknown) {
 		t.Errorf("the probe presented again answered %v, want ErrEgressProbeUnknown", err)
 	}
 
-	if got, err := a.BrowserSessionEgress(ctx, session); err != nil || got.Address != netip.MustParseAddr("198.51.100.7") {
+	if got, err := a.BrowserSessionEgress(ctx, session); err != nil || got.Address != netip.MustParseAddr("9.9.9.9") {
 		t.Errorf("a second record replaced the first: %s, %v", got.Address, err)
 	}
 
@@ -148,7 +160,7 @@ func TestASessionsEgressIsForgottenWithItsHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := a.RecordSessionEgress(ctx, probe, netip.MustParseAddr("198.51.100.7")); err != nil {
+		if err := a.RecordSessionEgress(ctx, probe, netip.MustParseAddr("9.9.9.9")); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -34,6 +34,7 @@ package firecracker
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,10 +182,16 @@ func rootUseOf(spec provider.Spec, restore bool) RootUse {
 
 // Provider launches one Firecracker microVM per job.
 type Provider struct {
-	log   *slog.Logger
-	owner string
-	cfg   config.FirecrackerConfig
-	disk  RootDisk
+	log *slog.Logger
+	// probeResolve, probeRoots and probeAdmit replace, for a test, how a session's egress probe
+	// resolves its edge's name, which roots verify it and what of its address is admitted
+	// (#1565); nil, the system's resolver and roots, and probeAdmits.
+	probeResolve func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	probeRoots   *x509.CertPool
+	probeAdmit   func(netip.Addr) error
+	owner        string
+	cfg          config.FirecrackerConfig
+	disk         RootDisk
 
 	// guestService is node.cache.listen, which a runner's fork reaches through its
 	// namespace's forwarder (WithGuestService); invalid restores no runner in a namespace.

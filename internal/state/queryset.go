@@ -389,6 +389,7 @@ type ReadOps interface {
 	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
 	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)
 	ReadBrowserSessionEgress(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionEgress, error)
+	AwaitingBrowserSessionEgress(ctx context.Context, arg ledgerdb.AwaitingBrowserSessionEgressParams) ([]string, error)
 	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
 	ListBrowserSessionHostRecordsOf(ctx context.Context,
 		arg ledgerdb.ListBrowserSessionHostRecordsOfParams) ([]ledgerdb.BrowserSessionHostRecord, error)

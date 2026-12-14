@@ -9,6 +9,42 @@ import (
 	"context"
 )
 
+const awaitingBrowserSessionEgress = `-- name: AwaitingBrowserSessionEgress :many
+SELECT session_id
+  FROM browser_session_egress
+ WHERE probe = $1 AND address = '' AND created_at >= CAST($2 AS TEXT)
+`
+
+type AwaitingBrowserSessionEgressParams struct {
+	Probe     string
+	MadeAfter string
+}
+
+// The session whose probe @probe is, while its address is unrecorded and the probe was made at or
+// after @made_after: read before a record takes the writer.
+func (q *Queries) AwaitingBrowserSessionEgress(ctx context.Context, arg AwaitingBrowserSessionEgressParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, awaitingBrowserSessionEgress, arg.Probe, arg.MadeAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const forgetBrowserSessionEgressBefore = `-- name: ForgetBrowserSessionEgressBefore :execrows
 DELETE FROM browser_session_egress
  WHERE session_id IN (

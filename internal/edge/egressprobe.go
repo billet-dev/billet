@@ -27,28 +27,33 @@ type EgressProbes interface {
 // ErrEgressProbeRefused is a probe the ledger records nothing for.
 var ErrEgressProbeRefused = errors.New("edge: the egress probe records nothing")
 
-// The probe's bounds: its body (a probe is 43 bytes), how many records anybody may ask for at
-// once, the rest answered at once, and how long one is waited for.
+// The probe's bounds: its body (a probe is 43 bytes) and how long it may take to arrive, how many
+// records anybody may ask for at once, the rest answered at once, and how long one is waited for.
 const (
-	egressProbeBody = 64
-	egressProbing   = 16
-	egressProbeWait = 5 * time.Second
+	egressProbeBody     = 64
+	egressProbeBodyWait = 2 * time.Second
+	egressProbing       = 16
+	egressProbeWait     = 5 * time.Second
 )
 
 // egressProbe records the address a session's probe came from.
 func (s *Server) egressProbe(w http.ResponseWriter, r *http.Request) {
+	// THE BODY FIRST, WITHIN ITS OWN SHORT DEADLINE, before a place is taken: a client sending it
+	// slowly holds a connection, never one of the places a session's probe needs.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(egressProbeBodyWait)) //nolint:errcheck // a writer without deadlines keeps the server's
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, egressProbeBody))
+	if err != nil || len(body) == 0 {
+		w.WriteHeader(http.StatusBadRequest)
+
+		return
+	}
+
 	select {
 	case s.probing <- struct{}{}:
 		defer func() { <-s.probing }()
 	default:
 		w.WriteHeader(http.StatusServiceUnavailable)
-
-		return
-	}
-
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, egressProbeBody))
-	if err != nil || len(body) == 0 {
-		w.WriteHeader(http.StatusBadRequest)
 
 		return
 	}

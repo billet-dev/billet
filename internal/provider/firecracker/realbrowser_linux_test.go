@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,18 +191,36 @@ func runRealBrowserSession(t *testing.T, p *Provider, env realHost, snapshot str
 		}
 	})
 
+	// ITS EGRESS PROBED AS A REAL START PROBES IT (#1565), at a public https site that answers no
+	// probe: the probe's own cost inside a real launch is read from the provider's log, and the start
+	// goes on all the same.
+	probes := &probeLog{next: p.log.Handler()}
+	p.log = slog.New(probes)
+
+	t.Cleanup(func() { p.log = slog.New(probes.next) })
+
 	began := time.Now()
 
 	if _, err := p.LaunchBrowser(t.Context(), provider.Spec{
 		Name: name, Image: env.image, VCPU: 2, Memory: 4 * config.GiB, Trust: provider.TrustTrusted,
 		Egress: egress.Public(), Workload: provider.WorkloadBrowser,
 		Workspace: &provider.WorkspaceSpec{WorkspaceID: session},
-		Browser:   &provider.BrowserSpec{SessionID: session},
+		Browser: &provider.BrowserSpec{SessionID: session, EgressProbe: &provider.EgressProbe{
+			URL: "https://example.com/browser/egress-probe", Probe: provider.NewProbeSecret("a-probe-no-edge-records")}},
 	}, snapshot, evidence); err != nil {
 		t.Fatalf("LaunchBrowser: %v", err)
 	}
 
 	restored := time.Now()
+
+	switch took, n := probes.took(); {
+	case n != 1:
+		t.Errorf("the launch probed its egress %d times, want once", n)
+	case took > provider.EgressProbeWithin+time.Second:
+		t.Errorf("the probe took %s, past its bound of %s", took, provider.EgressProbeWithin)
+	default:
+		t.Logf("the egress probe took %s inside a launch of %s", took, restored.Sub(began).Round(time.Millisecond))
+	}
 
 	res, err := resourcesOf(p.jailFor(name))
 	if err != nil || !res.Released || !res.Unique.proved() || res.Workspace == nil {
@@ -540,4 +559,59 @@ func (c *cdpClient) readFrame() ([]byte, error) {
 			return message, nil
 		}
 	}
+}
+
+// probeLog records how long each egress probe the provider logs took (#1565), passing every
+// record on.
+type probeLog struct {
+	next slog.Handler
+
+	mu    sync.Mutex
+	times []time.Duration
+}
+
+func (l *probeLog) Enabled(ctx context.Context, level slog.Level) bool { return true }
+
+func (l *probeLog) Handle(ctx context.Context, r slog.Record) error {
+	if strings.Contains(r.Message, "egress") && strings.Contains(r.Message, "probe") ||
+		strings.Contains(r.Message, "egress was measured") {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "took" {
+				if d, ok := a.Value.Any().(time.Duration); ok {
+					l.mu.Lock()
+					l.times = append(l.times, d)
+					l.mu.Unlock()
+				}
+			}
+
+			return true
+		})
+	}
+
+	if l.next.Enabled(ctx, r.Level) {
+		return l.next.Handle(ctx, r)
+	}
+
+	return nil
+}
+
+func (l *probeLog) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &probeLog{next: l.next.WithAttrs(attrs)}
+}
+
+func (l *probeLog) WithGroup(name string) slog.Handler {
+	return &probeLog{next: l.next.WithGroup(name)}
+}
+
+// took is the longest probe recorded, and how many were.
+func (l *probeLog) took() (time.Duration, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	var most time.Duration
+	for _, d := range l.times {
+		most = max(most, d)
+	}
+
+	return most, len(l.times)
 }

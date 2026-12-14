@@ -24,9 +24,10 @@ import (
 // session's address is recorded already, or it was made more than EgressProbeWithin ago.
 var ErrEgressProbeUnknown = errors.New("alloc: no session waits for this egress probe")
 
-// ErrEgressNotPublic is an address the edge saw that is not one a session leaves from: a
-// proxy's, a tunnel's or this network's own, which says nothing of where a session goes.
-var ErrEgressNotPublic = errors.New("alloc: the address seen is not a public one a session leaves from")
+// ErrEgressAddress is an address the edge saw that is no IPv4 address, which no session leaves
+// from. Whether it is a public one is the edge's caller's to judge (workspacenet.IsPublic, the one
+// judge), before it asks the ledger.
+var ErrEgressAddress = errors.New("alloc: the address seen is no IPv4 address a session leaves from")
 
 // EgressProbeWithin is how long after its making a session's probe records an address: a
 // session's start, its restore and its fork's proof among it, is far shorter.
@@ -34,10 +35,6 @@ const EgressProbeWithin = time.Hour
 
 // egressProbe is a probe's one form: 32 random bytes, unpadded base64url.
 var egressProbe = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
-
-// sharedAddressSpace is RFC 6598's carrier-grade NAT range, which netip counts neither private
-// nor anything else.
-var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
 
 // SessionEgress is what was measured of a session's egress: Address is zero while unknown (no
 // probe was asked of its node, or none arrived).
@@ -47,10 +44,27 @@ type SessionEgress struct {
 }
 
 // SessionEgressProbe is session's probe, made once: a start asked again sends the one made
-// first, so a node asked twice presents the same probe.
+// first, so a node asked twice presents the same probe, read without the writer once made.
 func (a *Allocator) SessionEgressProbe(ctx context.Context, session string) (string, error) {
 	if !edgeSessionID.MatchString(session) {
 		return "", fmt.Errorf("%w: %q", ErrBrowserSessionNotFound, session)
+	}
+
+	var made string
+
+	if err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ReadBrowserSessionEgress(ctx, session)
+		if err == nil && len(rows) == 1 {
+			made = rows[0].Probe
+		}
+
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("alloc: read session %s's egress probe: %w", session, err)
+	}
+
+	if made != "" {
+		return made, nil
 	}
 
 	var raw [32]byte
@@ -58,8 +72,12 @@ func (a *Allocator) SessionEgressProbe(ctx context.Context, session string) (str
 		return "", fmt.Errorf("alloc: make a session's egress probe: %w", err)
 	}
 
-	made := base64.RawURLEncoding.EncodeToString(raw[:])
+	return a.makeEgressProbe(ctx, session, base64.RawURLEncoding.EncodeToString(raw[:]))
+}
 
+// makeEgressProbe makes made session's probe, unless one was made meanwhile (another controller's
+// start, between the read and this write), which it answers instead.
+func (a *Allocator) makeEgressProbe(ctx context.Context, session, made string) (string, error) {
 	var probe string
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -89,23 +107,42 @@ func (a *Allocator) SessionEgressProbe(ctx context.Context, session string) (str
 }
 
 // RecordSessionEgress records seen as the address of the session holding probe, once and within
-// EgressProbeWithin of the probe's making: ErrEgressNotPublic for an address no session leaves
-// from, ErrEgressProbeUnknown for a probe that records nothing.
+// EgressProbeWithin of the probe's making: ErrEgressAddress for an address that is no IPv4 one,
+// ErrEgressProbeUnknown for a probe that records nothing. A probe no session awaits is answered
+// from a read, never taking the writer.
 func (a *Allocator) RecordSessionEgress(ctx context.Context, probe string, seen netip.Addr) error {
 	seen = seen.Unmap().WithZone("")
 
 	switch {
 	case !egressProbe.MatchString(probe):
 		return ErrEgressProbeUnknown
-	case !PublicEgress(seen):
-		return ErrEgressNotPublic
+	case !seen.Is4():
+		return ErrEgressAddress
 	}
 
 	now := a.now()
+	madeAfter := ts(now.Add(-EgressProbeWithin))
+
+	var awaited bool
+
+	if err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).AwaitingBrowserSessionEgress(ctx, ledgerdb.AwaitingBrowserSessionEgressParams{
+			Probe: probe, MadeAfter: madeAfter,
+		})
+		awaited = len(rows) == 1
+
+		return err
+	}); err != nil {
+		return fmt.Errorf("alloc: read a session's egress probe: %w", err)
+	}
+
+	if !awaited {
+		return ErrEgressProbeUnknown
+	}
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		n, err := state.WriteQueries(tx).RecordBrowserSessionEgress(ctx, ledgerdb.RecordBrowserSessionEgressParams{
-			Address: seen.String(), At: ts(now), Probe: probe, MadeAfter: ts(now.Add(-EgressProbeWithin)),
+			Address: seen.String(), At: ts(now), Probe: probe, MadeAfter: madeAfter,
 		})
 
 		switch {
@@ -117,13 +154,6 @@ func (a *Allocator) RecordSessionEgress(ctx context.Context, probe string, seen 
 
 		return nil
 	})
-}
-
-// PublicEgress says addr is one a session can leave from: a global unicast address that is
-// neither private, loopback, link-local nor carrier-grade NAT's.
-func PublicEgress(addr netip.Addr) bool {
-	return addr.IsValid() && addr.IsGlobalUnicast() && !addr.IsPrivate() && !addr.IsLoopback() &&
-		!addr.IsLinkLocalUnicast() && !sharedAddressSpace.Contains(addr)
 }
 
 // BrowserSessionEgress is what was measured of session's egress: zero while unknown.

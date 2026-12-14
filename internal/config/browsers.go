@@ -71,8 +71,10 @@ type BrowsersConfig struct {
 	// dials the edge's probe from the session's own network namespace before its guest exists,
 	// and the edge records the address it saw. It is the operator's word that the edge
 	// terminates its own connections, so the address it sees is the one a session leaves from:
-	// an edge behind a proxy (an identity-aware proxy among them) sees the proxy's, and must not
-	// turn it on. Absent, false: no session's address is measured, and every one is unknown.
+	// an edge behind a proxy sees the proxy's, so it needs the edge's own TLS and is refused
+	// beside an issuer's assertion. The edge must be reachable at a public address off the
+	// node's host and its networks, which a session is refused. Absent, false: no session's
+	// address is measured, and every one is unknown.
 	EgressProbe bool `yaml:"egress_probe,omitempty"`
 }
 
@@ -383,6 +385,13 @@ func (c *Config) validateBrowsers() []error {
 		case !strings.HasPrefix(e.PublicURL, "https://"):
 			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge.public_url to be https, "+
 				"which a session's node verifies"))
+		case e.TLS == nil:
+			// A PROXY TERMINATES TLS IN FRONT OF AN EDGE WITHOUT ITS OWN, and is what the edge sees.
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge.tls: an edge whose TLS "+
+				"a proxy terminates sees the proxy's address, never a session's"))
+		case slices.ContainsFunc(e.OIDC, func(i EdgeOIDCIssuer) bool { return i.Assertion != nil }):
+			errs = append(errs, errors.New("server.browsers.egress_probe is refused beside an issuer's assertion: an "+
+				"identity-aware proxy is in front of the edge, whose address the edge would see for every session"))
 		}
 	}
 

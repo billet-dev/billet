@@ -25,21 +25,27 @@ func TestTheEdgesProbeRecordsIntoTheLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := probes.RecordEgress(ctx, probe, netip.MustParseAddr("10.0.0.1")); !errors.Is(err,
-		edge.ErrEgressProbeRefused) {
-		t.Errorf("a private address answered %v, want edge.ErrEgressProbeRefused", err)
+	// WHAT NO SESSION LEAVES FROM, BY workspacenet.IsPublic: the internal and special-purpose ranges,
+	// documentation's among them, and any IPv6.
+	for _, raw := range []string{"10.0.0.1", "127.0.0.1", "100.64.0.9", "169.254.169.254", "192.168.1.1",
+		"192.0.2.1", "198.18.0.1", "198.51.100.7", "203.0.113.9", "240.0.0.1", "::ffff:10.0.0.1",
+		"2001:db8::1", "2600::1"} {
+		if err := probes.RecordEgress(ctx, probe, netip.MustParseAddr(raw)); !errors.Is(err,
+			edge.ErrEgressProbeRefused) {
+			t.Errorf("%s answered %v, want edge.ErrEgressProbeRefused", raw, err)
+		}
 	}
 
-	if err := probes.RecordEgress(ctx, strings.Repeat("Z", 43), netip.MustParseAddr("198.51.100.7")); !errors.Is(err,
+	if err := probes.RecordEgress(ctx, strings.Repeat("Z", 43), netip.MustParseAddr("9.9.9.9")); !errors.Is(err,
 		edge.ErrEgressProbeRefused) {
 		t.Errorf("an unknown probe answered %v, want edge.ErrEgressProbeRefused", err)
 	}
 
-	if err := probes.RecordEgress(ctx, probe, netip.MustParseAddr("198.51.100.7")); err != nil {
+	if err := probes.RecordEgress(ctx, probe, netip.MustParseAddr("9.9.9.9")); err != nil {
 		t.Fatalf("a public address: %v", err)
 	}
 
-	if got, err := a.BrowserSessionEgress(ctx, session); err != nil || got.Address != netip.MustParseAddr("198.51.100.7") {
+	if got, err := a.BrowserSessionEgress(ctx, session); err != nil || got.Address != netip.MustParseAddr("9.9.9.9") {
 		t.Errorf("the session reads %+v, %v", got, err)
 	}
 }

@@ -673,7 +673,9 @@ func (w *workspaceNet) close() {
 //  2. The veth, made inside it with the host's end placed in the host's namespace,
 //     which a name already taken there refuses; then the alias that names this
 //     microVM on the host's end, which is all a teardown deletes it on.
-//  3. The two ends' addresses and the namespace's own settings.
+//  3. The two ends' addresses and the namespace's own settings, and its route out through
+//     the host; then a browser session's egress probe (#1565), from inside the namespace
+//     before the list: no guest exists to speak, and no list refuses the edge.
 //  4. The guest's list on the host's end, once it holds the address the list's
 //     resolver binds to, and before the tap: no guest can send before it.
 //  5. The tap, with the golden's gateway on it.

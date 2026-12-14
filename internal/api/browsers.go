@@ -209,8 +209,9 @@ type BrowserSessionResponse struct {
 	// it when the session started (#1565): its node dialled the edge from the session's own
 	// network, before its browser existed, and the edge recorded the address it came from. On a
 	// session's own read alone, and absent while unknown (the deployment measures none, the
-	// session's node is too old to, or the measurement did not arrive); EgressMeasuredAt is when.
-	EgressAddress    string `json:"egress_address,omitempty"`
+	// session's node is too old to, or the measurement did not arrive).
+	EgressAddress string `json:"egress_address,omitempty"`
+	// EgressMeasuredAt is when the edge measured EgressAddress, absent while it is unknown.
 	EgressMeasuredAt string `json:"egress_measured_at,omitempty"`
 }
 

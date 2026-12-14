@@ -95,7 +95,7 @@ func TestAnEgressProbeIsRecordedAtTheAddressItCameFrom(t *testing.T) {
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/browser/egress-probe",
 		strings.NewReader(probe))
-	req.RemoteAddr = "198.51.100.7:41000"
+	req.RemoteAddr = "9.9.9.9:41000"
 	req.Header.Set("X-Forwarded-For", "203.0.113.1")
 	req.Header.Set("Forwarded", "for=203.0.113.2")
 	rec := httptest.NewRecorder()
@@ -109,7 +109,7 @@ func TestAnEgressProbeIsRecordedAtTheAddressItCameFrom(t *testing.T) {
 	asked, seen := probes.asked, probes.seen
 	probes.mu.Unlock()
 
-	if len(asked) != 1 || asked[0] != probe || seen[0] != netip.MustParseAddr("198.51.100.7") {
+	if len(asked) != 1 || asked[0] != probe || seen[0] != netip.MustParseAddr("9.9.9.9") {
 		t.Errorf("the ledger was asked %q at %v; want the probe at the connection's own address", asked, seen)
 	}
 
@@ -117,7 +117,7 @@ func TestAnEgressProbeIsRecordedAtTheAddressItCameFrom(t *testing.T) {
 	probes.err = ErrEgressProbeRefused
 	probes.mu.Unlock()
 
-	if got := presentProbe(t, h, "198.51.100.7:41000", probe); got != http.StatusNotFound {
+	if got := presentProbe(t, h, "9.9.9.9:41000", probe); got != http.StatusNotFound {
 		t.Errorf("a probe the ledger refuses answered %d, want 404", got)
 	}
 
@@ -125,14 +125,14 @@ func TestAnEgressProbeIsRecordedAtTheAddressItCameFrom(t *testing.T) {
 	probes.err = errors.New("the ledger is gone")
 	probes.mu.Unlock()
 
-	if got := presentProbe(t, h, "198.51.100.7:41000", probe); got != http.StatusServiceUnavailable {
+	if got := presentProbe(t, h, "9.9.9.9:41000", probe); got != http.StatusServiceUnavailable {
 		t.Errorf("a ledger that could not tell answered %d, want 503", got)
 	}
 
 	before := len(probes.asked)
 
 	for name, body := range map[string]string{"empty": "", "past its bound": strings.Repeat("p", egressProbeBody+1)} {
-		if got := presentProbe(t, h, "198.51.100.7:41000", body); got != http.StatusBadRequest {
+		if got := presentProbe(t, h, "9.9.9.9:41000", body); got != http.StatusBadRequest {
 			t.Errorf("a body %s answered %d, want 400", name, got)
 		}
 	}
@@ -164,7 +164,7 @@ func TestTheProbeRouteIsBoundedAndServedOnlyWhereAsked(t *testing.T) {
 		srv.probing <- struct{}{}
 	}
 
-	if got := presentProbe(t, h, "198.51.100.7:41000", strings.Repeat("p", 43)); got != http.StatusServiceUnavailable {
+	if got := presentProbe(t, h, "9.9.9.9:41000", strings.Repeat("p", 43)); got != http.StatusServiceUnavailable {
 		t.Errorf("a probe with every place taken answered %d, want 503", got)
 	}
 
@@ -180,15 +180,24 @@ func TestTheProbeRouteIsBoundedAndServedOnlyWhereAsked(t *testing.T) {
 		t.Errorf("the ledger was asked %d times with every place taken", n)
 	}
 
+	// AN EDGE GIVEN NO PROBES ANSWERS THE ROUTE AS IT ANSWERS A PATH IT HAS NOT.
 	_, none := probeEdge(t, nil)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/browser/egress-probe",
-		strings.NewReader(strings.Repeat("p", 43)))
-	req.RemoteAddr = "198.51.100.7:41000"
-	rec := httptest.NewRecorder()
-	none.ServeHTTP(rec, req)
+	answer := func(path string) (int, string) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+path,
+			strings.NewReader(strings.Repeat("p", 43)))
+		req.RemoteAddr = "9.9.9.9:41000"
+		rec := httptest.NewRecorder()
+		none.ServeHTTP(rec, req)
 
-	if rec.Code == http.StatusNoContent || rec.Code == http.StatusNotFound && rec.Body.Len() == 0 {
-		t.Errorf("an edge given no probes answered %d %q, as if it served the route", rec.Code, rec.Body.String())
+		return rec.Code, rec.Body.String()
+	}
+
+	code, body := answer("/browser/egress-probe")
+	unrouted, unroutedBody := answer("/browser/no-such-route")
+
+	if code != unrouted || body != unroutedBody {
+		t.Errorf("an edge given no probes answered %d %q, where a path it has not answers %d %q", code, body,
+			unrouted, unroutedBody)
 	}
 }
