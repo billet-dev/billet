@@ -65,17 +65,10 @@ const (
 	PushServiceOther     = "other"
 )
 
-// ErrPushOff is web push not turned on.
-var ErrPushOff = errors.New("app: web push is not turned on")
-
-// ErrPushSubscription is a subscription billet will not keep: an endpoint that is not https on an allowed
-// push service, or keys that are not a P-256 point and a 16-byte secret.
-var ErrPushSubscription = errors.New("app: not a subscription billet sends to")
-
 // pushService is web push's keys, subscriptions and notifier.
 type pushService struct {
 	a        *alloc.Allocator
-	ring     func(context.Context) sealing.Ring
+	ring     func(context.Context) (sealing.Ring, error)
 	services webpush.Services
 	subject  string
 	now      func() time.Time
@@ -87,8 +80,9 @@ type pushService struct {
 	key *webpush.Key
 }
 
-// newPushService is web push over the controller's ledger and sealing keys, nil where it is off.
-func newPushService(cfg *config.Config, a *alloc.Allocator, deployment string) *pushService {
+// newPushService is web push over the controller's ledger and sealing keys, nil where it is off. Its ring is
+// read for each use, so a key an operator rotated since the edge started is the one used.
+func newPushService(cfg *config.Config, a *alloc.Allocator) *pushService {
 	e := cfg.Server.Edge
 	if !e.PushOn() {
 		return nil
@@ -96,8 +90,13 @@ func newPushService(cfg *config.Config, a *alloc.Allocator, deployment string) *
 
 	client := alerts.NewClient()
 
-	return &pushService{a: a, ring: func(ctx context.Context) sealing.Ring {
-		return SealingRing(ctx, cfg, deployment, a)
+	return &pushService{a: a, ring: func(ctx context.Context) (sealing.Ring, error) {
+		deployment, err := SealingDeployment(cfg)
+		if err != nil {
+			return sealing.Ring{}, err
+		}
+
+		return SealingRing(ctx, cfg, deployment, a), nil
 	}, services: e.PushServices(), subject: e.PushSubject(), now: a.Now, log: slog.Default(),
 		send: func(req *http.Request) (int, error) {
 			resp, err := client.Do(req)
@@ -135,7 +134,10 @@ func (p *pushService) vapid(ctx context.Context) (webpush.Key, error) {
 		return *p.key, nil
 	}
 
-	ring := p.ring(ctx)
+	ring, err := p.ring(ctx)
+	if err != nil {
+		return webpush.Key{}, err
+	}
 	kept, err := p.a.PushVAPIDKey(ctx)
 	if errors.Is(err, alloc.ErrNoPushKey) {
 		kept, err = p.makeVAPID(ctx, ring)
@@ -204,7 +206,7 @@ func (p *pushService) makeVAPID(ctx context.Context, ring sealing.Ring) (alloc.P
 // PublicKey is the VAPID key's public half, base64url, which a page subscribes with.
 func (p *pushService) PublicKey(ctx context.Context) (string, error) {
 	if p == nil {
-		return "", ErrPushOff
+		return "", api.ErrPushOff
 	}
 	key, err := p.vapid(ctx)
 	if err != nil {
@@ -248,22 +250,27 @@ func serviceOf(endpoint string) string {
 
 // Subscribe keeps a device's subscription for ownerID, made from sessionID, sealed under the owner's data
 // key, and answers its id: one device subscribing again replaces its row.
-func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID string, sub webpush.Subscription,
+func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID, endpoint string, p256dh,
+	auth []byte,
 ) (string, error) {
 	if p == nil {
-		return "", ErrPushOff
+		return "", api.ErrPushOff
 	}
+	sub := webpush.Subscription{Endpoint: endpoint, P256dh: p256dh, Auth: auth}
 	if ownerID <= 0 || sessionID == "" {
 		return "", errors.New("app: a subscription is a signed-in person's, by GitHub's id for them")
 	}
 	if err := p.services.Check(sub.Endpoint); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrPushSubscription, err)
+		return "", fmt.Errorf("%w: %w", api.ErrPushSubscription, err)
 	}
 	if err := sub.Check(); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrPushSubscription, err)
+		return "", fmt.Errorf("%w: %w", api.ErrPushSubscription, err)
 	}
 
-	ring := p.ring(ctx)
+	ring, err := p.ring(ctx)
+	if err != nil {
+		return "", err
+	}
 	owner := strconv.FormatInt(ownerID, 10)
 	dk, err := DataKeyFor(ctx, p.a, ring, sealing.DomainPush, owner)
 	if err != nil {
@@ -294,6 +301,9 @@ func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID st
 		kept, err := p.a.RecordPushSubscription(ctx, alloc.PushSubscription{ID: id, OwnerID: ownerID,
 			SessionID: sessionID, EndpointHash: endpointHash, Service: serviceOf(sub.Endpoint), DataKeyID: dk.ID,
 			Sealed: sealed})
+		if errors.Is(err, alloc.ErrTooManyPushSubscriptions) {
+			return "", fmt.Errorf("%w: %w", api.ErrTooManyPushDevices, err)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -308,18 +318,26 @@ func (p *pushService) Subscribe(ctx context.Context, ownerID int64, sessionID st
 }
 
 // Devices are a person's subscribed devices.
-func (p *pushService) Devices(ctx context.Context, ownerID int64) ([]alloc.PushDevice, error) {
+func (p *pushService) Devices(ctx context.Context, ownerID int64) ([]api.PushDevice, error) {
 	if p == nil {
-		return nil, ErrPushOff
+		return nil, api.ErrPushOff
+	}
+	devices, err := p.a.PushDevices(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.PushDevice, 0, len(devices))
+	for _, d := range devices {
+		out = append(out, api.PushDevice{ID: d.ID, Service: d.Service, CreatedAt: d.CreatedAt, SessionID: d.SessionID})
 	}
 
-	return p.a.PushDevices(ctx, ownerID)
+	return out, nil
 }
 
 // Remove removes one of a person's devices, and says whether it was theirs.
 func (p *pushService) Remove(ctx context.Context, ownerID int64, id string) (bool, error) {
 	if p == nil {
-		return false, ErrPushOff
+		return false, api.ErrPushOff
 	}
 
 	return p.a.DeletePushSubscription(ctx, ownerID, id)
@@ -475,7 +493,12 @@ func (p *pushService) notify(ctx context.Context, ws alloc.PushWorkspace, event 
 		return
 	}
 
-	ring := p.ring(ctx)
+	ring, err := p.ring(ctx)
+	if err != nil {
+		p.log.Warn("web push: no sealing keys to open subscriptions with", "error", err)
+
+		return
+	}
 	owner := strconv.FormatInt(ws.OwnerID, 10)
 
 	dk, err := p.a.ExistingDataKey(ctx, string(sealing.DomainPush), owner)

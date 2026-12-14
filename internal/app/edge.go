@@ -187,6 +187,12 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		workspaces.agentStart, workspaces.agentTask = starter.start, starter.task
 		// AND WHAT BECAME OF ITS REPOSITORY'S SETUP, for one from the base golden (#1588).
 		workspaces.setup = newSetupReader(a, plane).read
+
+		// AND ITS OWNER'S DEVICES TOLD WHEN ITS AGENT FINISHES OR WAITS (#519), through the same
+		// reader, on the controller alone, which serves the edge.
+		if push := workspaces.push; push != nil {
+			background("web push", func(loop context.Context) { push.Run(loop, agents.read) })
+		}
 	}
 
 	// ATTACH IS SERVED WHETHER OR NOT A NODE WIRE IS: one that is not answers not offered,
@@ -421,6 +427,13 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 				apiOpts = append(apiOpts, api.WithKeepAlives(&edgeKeepAlives{requests: browsers.requests}))
 			}
 		}
+	}
+
+	// WEB PUSH TO A PERSON'S DEVICES (#519) where it is turned on: its routes, and its notifier, which
+	// serveEdge runs over the agent reader the workspaces' page reads through.
+	if push := newPushService(cfg, a); push != nil {
+		apiOpts = append(apiOpts, api.WithPush(push))
+		workspaces.push = push
 	}
 
 	// A PERSON'S OWN SCHEDULES (#1321) where workspaces run and an App can prove an owner.
