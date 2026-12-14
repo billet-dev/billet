@@ -1113,6 +1113,81 @@ func readWithin(r io.Reader, n int, d time.Duration) ([]byte, error) {
 	}
 }
 
+// A FRAME'S HEAD IS WEIGHED WITH IT (#1348): each frame is charged its five bytes of kind and
+// length beside its payload, by its view's budget and by every view's, so at ten bytes a second
+// two frames of a two-byte payload pass the second's burst, the second waiting four tenths of a
+// second, where their payloads alone would not.
+func TestAFramesHeadIsWeighedWithIt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("its view's budget", func(t *testing.T) {
+		t.Parallel()
+
+		vr := newViewRig(t, false)
+		vr.srv.views.budget = 10
+		vr.srv.views.pauseCap = time.Hour
+
+		weighsHeads(t, vr, 'i')
+	})
+
+	t.Run("every view's budget", func(t *testing.T) {
+		t.Parallel()
+
+		vr := newViewRig(t, false)
+		vr.srv.views.budget = 1 << 30
+		vr.srv.views.edge = &sharedPace{p: pace{rate: 10, cap: time.Hour}}
+
+		weighsHeads(t, vr, 'c')
+	})
+}
+
+// weighsHeads sends two frames of kind with a two-byte payload through vr's view, whose budget
+// is ten bytes a second, and holds the second's wait to the heads' weight.
+func weighsHeads(t *testing.T, vr *viewRig, kind byte) {
+	t.Helper()
+
+	waited := make(chan time.Duration, 4)
+	vr.srv.views.waiting = func(d time.Duration) {
+		select {
+		case waited <- d:
+		default:
+		}
+	}
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	toldOfSession(t, s, false)
+	engine := vr.engineEnd(t)
+
+	held := frame(kind, "{}")
+
+	go func() {
+		for range 2 {
+			if _, err := engine.Write(held); err != nil {
+				return
+			}
+		}
+	}()
+
+	for range 2 {
+		if got, err := readWithin(s, len(held), 5*time.Second); err != nil || !bytes.Equal(got, held) {
+			t.Fatalf("read %q (%v), want the held frame", got, err)
+		}
+	}
+
+	select {
+	case d := <-waited:
+		if d <= 300*time.Millisecond || d > 400*time.Millisecond {
+			t.Errorf("the second frame waited %s, want four tenths of a second less the moment between them", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("two frames whose heads pass the burst waited for nothing: the head was not weighed")
+	}
+}
+
 // A VIEW'S END ENDS ITS BUDGET'S WAIT: a revocation while the edge holds the engine's
 // next frame back closes the view at once with its code.
 func TestAViewsEndEndsItsBudgetsWait(t *testing.T) {
