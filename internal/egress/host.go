@@ -1625,13 +1625,8 @@ func (h *Host) reopenStorage(ctx context.Context, a *attached, local hostNets) {
 	h.log.Info("a running guest's storage network is reached again, the host's guard proving it", "guest", a.Key)
 }
 
-// binding is what a served guest's rules are made from, local as read now. A workspace's
-// refusal is the internal ranges, the host's own networks and its deny list; a public guest's
-// prefixes are every public destination but the host's own networks. Ranges that cannot be made
-// are the binding's err, which install refuses, since rules written without them would refuse
-// less than they must.
 // refuses says whether a's rules refuse addr now, as they were last written: could-not-tell (none
-// written yet) refuses.
+// written yet, or closed since) refuses.
 func (a *attached) refuses(addr netip.Addr) bool {
 	refused := a.refusals.Load()
 	if refused == nil {
@@ -1649,8 +1644,8 @@ func (a *attached) refuses(addr netip.Addr) bool {
 }
 
 // interceptorOf is what serves guest's intercepted TCP, held to p's list, the upstream its names
-// were answered by and what its rules refuse (read once it serves); nil for a guest with no list of
-// allowed hosts, or a host that serves none.
+// were answered by and what its rules refuse as each connection is judged; nil for a guest with no
+// list of allowed hosts, or a host that serves none.
 func (h *Host) interceptorOf(guest *attached, p *Policy, upstream netip.AddrPort) func(context.Context, net.Listener) func() {
 	if !p.IsHosts() || h.intercept == nil {
 		return nil
@@ -1661,6 +1656,11 @@ func (h *Host) interceptorOf(guest *attached, p *Policy, upstream netip.AddrPort
 	}
 }
 
+// binding is what a served guest's rules are made from, local as read now. A workspace's
+// refusal is the internal ranges, the host's own networks and its deny list; a public guest's
+// prefixes are every public destination but the host's own networks. Ranges that cannot be made
+// are the binding's err, which install refuses, since rules written without them would refuse
+// less than they must.
 func (a *attached) binding(local hostNets) binding {
 	b := binding{
 		key: a.Key, iface: a.Interface, kind: a.Kind, gateway: a.gateway, mark: a.mark, port: a.fwd.port,
@@ -1779,6 +1779,10 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 func (h *Host) closeLive(ctx context.Context, a *attached, why error, gone bool) {
 	was := a.closing
 	a.applied, a.closing = "", true
+
+	// ITS GATEWAY REFUSES ALL until its rules are written again: what they refused is what this close
+	// found does not hold.
+	a.refusals.Store(nil)
 
 	// WHY IT IS CLOSED, said of a workspace (#1484): its own rules had gone and could not be put
 	// back, or they could not be proved in force nor written. KEPT ACROSS SWEEPS: a later sweep's

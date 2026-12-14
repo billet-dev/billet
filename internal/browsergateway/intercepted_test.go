@@ -178,6 +178,22 @@ func TestAnInterceptedPlainConnectionIsEachRequestsHost(t *testing.T) {
 		t.Errorf("an unlisted Host's request on the same connection answered %d, want 403", code)
 	}
 
+	// A HOST NAMING ANOTHER PORT than the one the connection was opened to: mail's, never dialled.
+	other := r.open()
+	obr := bufio.NewReader(other)
+
+	if err := other.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.WriteString(other, "GET / HTTP/1.1\r\nHost: listed.example:25\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := statusOf(t, obr); got != 403 {
+		t.Errorf("a request whose Host names another port answered %d, want 403", got)
+	}
+
 	connect := r.open()
 	cbr := bufio.NewReader(connect)
 

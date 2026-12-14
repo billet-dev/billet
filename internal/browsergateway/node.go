@@ -46,6 +46,15 @@ func (n *NodeInterceptor) Serve(ctx context.Context, key string, hosts []string,
 		refused = func(netip.Addr) bool { return true }
 	}
 
+	// NO LIST IS NO SESSION OF A NODE'S: an empty rule would be every public host.
+	if len(hosts) == 0 {
+		log.Warn("a browser session's gateway was asked for no list of allowed hosts; its connections are refused")
+
+		_ = l.Close()
+
+		return func() {}
+	}
+
 	g, err := New(Config{Registry: reg, Resolver: resolverAt(upstream), Held: refused, IPv4Only: true, Log: log})
 	if err == nil {
 		err = reg.Register("node", d, Rule{Hosts: hosts})

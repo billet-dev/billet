@@ -97,14 +97,8 @@ func New(cfg Config) (*Gateway, error) {
 	g.reachable = func(a netip.Addr) bool {
 		a = a.Unmap()
 
-		if !g.public(a) || (cfg.IPv4Only && !a.Is4()) {
+		if !g.public(a) || (cfg.IPv4Only && !a.Is4()) || denied(a, deny) {
 			return false
-		}
-
-		for _, p := range deny {
-			if p.Contains(a) {
-				return false
-			}
 		}
 
 		return cfg.Held == nil || !cfg.Held(a)

@@ -98,7 +98,7 @@ func TestAListedBrowserGuestsTCPGoesToItsGateway(t *testing.T) {
 
 	// ITS REFUSALS ARE ITS RULES', and asked live: the deny list, the internal ranges and the host's
 	// own networks, and a public address the host is on once a sweep finds the host there.
-	for _, a := range []string{"198.51.100.7", "10.1.2.3", "10.9.0.5"} {
+	for _, a := range []string{"198.51.100.7", "10.1.2.3"} {
 		if !g.Refused(netip.MustParseAddr(a)) {
 			t.Errorf("the guest's gateway is not refused %s", a)
 		}
@@ -123,6 +123,17 @@ func TestAListedBrowserGuestsTCPGoesToItsGateway(t *testing.T) {
 
 	if !g.Refused(netip.MustParseAddr("45.12.7.140")) {
 		t.Error("the guest's gateway is not refused a network the host joined, once a sweep rewrote its rules")
+	}
+
+	// CLOSED, ITS GATEWAY REFUSES ALL: what its rules refused is what the close found does not hold.
+	if g.Refused(netip.MustParseAddr("9.9.9.9")) {
+		t.Fatal("the guest's gateway is refused a public address while its rules hold")
+	}
+
+	h.closeLive(t.Context(), h.live[guestKey], errors.New("its rules cannot be proved"), false)
+
+	if !g.Refused(netip.MustParseAddr("9.9.9.9")) {
+		t.Error("a closed guest's gateway is not refused a public address")
 	}
 
 	script := scriptWith(t, f, "job_"+guestKey)
@@ -204,9 +215,10 @@ func TestARestoredListedBrowserGuestsGatewayIsServedAgain(t *testing.T) {
 		t.Errorf("the restored guest's TCP is not redirected to its new listener's port %d:\n%s", ports[0], script)
 	}
 
-	// ITS REFUSALS WERE WRITTEN BEFORE IT SERVED: the internal ranges are refused.
-	if !served[0].Refused(netip.MustParseAddr("10.1.2.3")) {
-		t.Error("the restored guest's gateway is not refused the internal ranges")
+	// ITS REFUSALS ARE ITS RESTORED RULES': the internal ranges refused, and a public address not,
+	// which a gateway with none written would refuse too.
+	if !served[0].Refused(netip.MustParseAddr("10.1.2.3")) || served[0].Refused(netip.MustParseAddr("9.9.9.9")) {
+		t.Error("the restored guest's gateway is not held to its restored rules' refusals")
 	}
 }
 

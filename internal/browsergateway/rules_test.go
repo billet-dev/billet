@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -39,9 +40,14 @@ func TestAnAddressIsPublicOnlyOutsideEverySpecialRange(t *testing.T) {
 		}
 	}
 
-	deny := []netip.Prefix{netip.MustParsePrefix("1.1.1.0/24")}
-	if admitted(netip.MustParseAddr("1.1.1.1"), deny) || admitted(netip.MustParseAddr("::ffff:1.1.1.1"), deny) ||
-		!admitted(netip.MustParseAddr("8.8.8.8"), deny) {
+	g, err := New(Config{Registry: NewRegistry(), Resolver: names{}, Deny: []netip.Prefix{netip.MustParsePrefix("1.1.1.0/24")},
+		Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if g.reachable(netip.MustParseAddr("1.1.1.1")) || g.reachable(netip.MustParseAddr("::ffff:1.1.1.1")) ||
+		!g.reachable(netip.MustParseAddr("8.8.8.8")) {
 		t.Error("a denied prefix is not held")
 	}
 }

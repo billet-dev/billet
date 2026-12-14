@@ -17,8 +17,8 @@ import (
 )
 
 // fakeDNS answers every A query for a name in answers with its address, and refuses the rest, on
-// a UDP socket on the loopback.
-func fakeDNS(t *testing.T, answers map[string]netip.Addr) netip.AddrPort {
+// a UDP socket on the loopback, recording each question's type in types when it is given.
+func fakeDNS(t *testing.T, answers map[string]netip.Addr, types ...*askedTypes) netip.AddrPort {
 	t.Helper()
 
 	pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
@@ -47,6 +47,10 @@ func fakeDNS(t *testing.T, answers map[string]netip.Addr) netip.AddrPort {
 			q, err := p.Question()
 			if err != nil {
 				continue
+			}
+
+			for _, at := range types {
+				at.add(q.Type)
 			}
 
 			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RCode: dnsmessage.RCodeNameError})
@@ -85,9 +89,10 @@ func TestANodesInterceptorHoldsEachGuestToItsOwnList(t *testing.T) {
 	t.Parallel()
 
 	port := tlsOrigin(t, "listed.example")
+	types := &askedTypes{}
 	upstream := fakeDNS(t, map[string]netip.Addr{
 		"listed.example": netip.MustParseAddr("127.0.0.1"), "other.example": netip.MustParseAddr("127.0.0.1"),
-	})
+	}, types)
 	n := NewNodeInterceptor(slog.New(slog.DiscardHandler))
 	n.public = func(a netip.Addr) bool { return a == netip.MustParseAddr("127.0.0.1") }
 
@@ -138,6 +143,11 @@ func TestANodesInterceptorHoldsEachGuestToItsOwnList(t *testing.T) {
 	held, ok := reach(a, "listed.example")
 	if !ok {
 		t.Fatal("a guest's listed name was not carried")
+	}
+
+	// ITS NAMES ASKED FOR IPv4 ALONE, a node's sessions having no IPv6.
+	if got := types.got(); len(got) == 0 || slices.ContainsFunc(got, func(q dnsmessage.Type) bool { return q != dnsmessage.TypeA }) {
+		t.Errorf("a node's gateway asked its upstream for %v, want A alone", got)
 	}
 
 	if _, ok := reach(a, "other.example"); ok {
@@ -260,4 +270,42 @@ func (a *askedNetworks) got() []string {
 	defer a.mu.Unlock()
 
 	return slices.Clone(a.networks)
+}
+
+// askedTypes is the question types a resolver was asked.
+type askedTypes struct {
+	mu    sync.Mutex
+	types []dnsmessage.Type
+}
+
+func (a *askedTypes) add(q dnsmessage.Type) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.types = append(a.types, q)
+}
+
+func (a *askedTypes) got() []dnsmessage.Type {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return slices.Clone(a.types)
+}
+
+// A NODE'S INTERCEPTOR SERVES NO GUEST WITHOUT A LIST (#1641): an empty rule would be every public
+// host, so its listener is closed at once.
+func TestANodesInterceptorServesNoGuestWithoutAList(t *testing.T) {
+	t.Parallel()
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stop := NewNodeInterceptor(nil).Serve(t.Context(), "guest", nil, netip.MustParseAddrPort("127.0.0.1:53"), nil, l)
+	defer stop()
+
+	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("a guest with no list has its listener open: %v", err)
+	}
 }

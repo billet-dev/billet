@@ -145,10 +145,11 @@ func (g *Gateway) tunnelIntercepted(cctx context.Context, conn net.Conn, in *cap
 	g.splice(conn, br, origin)
 }
 
-// interceptedRequest carries one plain request in origin form, its authority its Host (on port
-// where its Host names none), as a proxied plain request is carried, answering whether the
-// connection may carry another. A CONNECT, an absolute form or an upgrade is refused: an
-// intercepted connection asks its origin, not a proxy.
+// interceptedRequest carries one plain request in origin form, its authority its Host's name on
+// port, the one the connection was opened to, as a proxied plain request is carried, answering
+// whether the connection may carry another. A CONNECT, an absolute form, an upgrade, or a Host
+// naming another port (which would have the node dial a port the guest never opened, mail's among
+// them) is refused: an intercepted connection asks its origin, not a proxy.
 func (g *Gateway) interceptedRequest(cctx context.Context, conn net.Conn, req *http.Request, rule Rule, port uint16) bool {
 	if req.Method == http.MethodConnect || req.URL == nil || req.URL.Host != "" || req.Host == "" {
 		g.refuse(cctx, conn, refusedIntercepted)
@@ -156,12 +157,14 @@ func (g *Gateway) interceptedRequest(cctx context.Context, conn net.Conn, req *h
 		return false
 	}
 
-	authority := req.Host
-	if _, _, err := net.SplitHostPort(authority); err != nil {
-		authority = net.JoinHostPort(authority, strconv.Itoa(int(port)))
+	t, err := parseAuthority(req.Host, port)
+	if err != nil || t.port != port {
+		g.refuse(cctx, conn, refusedIntercepted)
+
+		return false
 	}
 
-	req.URL.Scheme, req.URL.Host = "http", authority
+	req.URL.Scheme, req.URL.Host = "http", net.JoinHostPort(t.host, strconv.Itoa(int(port)))
 
 	return g.plain(cctx, conn, req, rule)
 }
