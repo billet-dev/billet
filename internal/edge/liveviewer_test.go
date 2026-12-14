@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/websocket"
 	liveview "github.com/billet-dev/billet/sdk/live-view"
 )
@@ -243,6 +244,76 @@ func TestASessionsOriginsAreKeptAWhile(t *testing.T) {
 	// THE KEEP RUNS OUT: read again.
 	if got := vr.srv.viewerKept.get(viewerSID, time.Now().Add(viewerKeep)); got != nil {
 		t.Errorf("origins kept past their keep: %q", got)
+	}
+}
+
+// A MINTED TOKEN'S SESSION IS FRAMED UNDER A FLOOD (#1345): with the page's one read held and
+// every place in its line taken, as a flood of ids naming no session holds them, a session
+// whose token the API just minted is still framed by its application's origins, read by the
+// mint itself; a mint the API refused keeps nothing, and a mint's read never takes the page's
+// slot.
+func TestAMintedTokensSessionIsFramedUnderAFlood(t *testing.T) {
+	t.Parallel()
+
+	vr := newViewRig(t, true)
+	vr.keys.add(appKey, ApplicationKey{ID: keyID, ApplicationID: appID, ApplicationName: "backend",
+		CreatedAt: time.Unix(1, 0), Scopes: []string{webauth.ScopeBrowserLiveView}})
+
+	minted, refused := viewerSID, strings.Repeat("c", 32)
+
+	vr.views.mu.Lock()
+	vr.views.origins = map[string][]string{minted: {"https://app.example"}, refused: {"https://app.example"}}
+	vr.views.mu.Unlock()
+
+	// THE FLOOD: the page's one read held and every place in its line taken.
+	vr.srv.viewerReading <- struct{}{}
+
+	for range viewerWaiters {
+		vr.srv.viewerWaiting <- struct{}{}
+	}
+
+	t.Cleanup(func() {
+		for range viewerWaiters {
+			<-vr.srv.viewerWaiting
+		}
+
+		<-vr.srv.viewerReading
+	})
+
+	mint := func(id string) int {
+		t.Helper()
+
+		return vr.do(http.MethodPost, "/api/v1/browser/sessions/"+id+"/live-view", bearer(appKey)).Code
+	}
+
+	if code := mint(minted); code != http.StatusCreated {
+		t.Fatalf("the mint answered %d", code)
+	}
+
+	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+minted+"/live")); got != "https://app.example" {
+		t.Errorf("under a flood, the page of a session whose token was just minted framed %q", got)
+	}
+
+	vr.api.minted.Store(http.StatusConflict)
+
+	if code := mint(refused); code != http.StatusConflict {
+		t.Fatalf("the refused mint answered %d", code)
+	}
+
+	if kept := vr.srv.viewerKept.get(refused, time.Now()); kept != nil {
+		t.Errorf("a refused mint kept %q", kept)
+	}
+
+	if got := frameAncestors(t, vr.page(t, "/browser/sessions/"+refused+"/live")); got != "'none'" {
+		t.Errorf("under a flood, the page of a session whose mint was refused framed %q", got)
+	}
+
+	vr.views.mu.Lock()
+	asked := vr.views.originsAsked
+	vr.views.mu.Unlock()
+
+	if asked != 1 {
+		t.Errorf("the source was asked %d times, want once, by the mint the API answered", asked)
 	}
 }
 

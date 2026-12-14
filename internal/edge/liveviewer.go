@@ -404,6 +404,96 @@ func (s *Server) viewerAncestors(ctx context.Context, id string) []string {
 	}
 }
 
+// keepingViewer is next, the API, where it answers a live view's token minted (POST
+// /api/v1/browser/sessions/{id}/live-view) keeping its session's page's origins before the
+// answer leaves, on an edge serving the page (#1345): the mint is an application's
+// own, authenticated and within its quotas, and every real page follows one within
+// seconds, so the page's first load is the cache's and a flood of ids naming no session,
+// which takes the page's one read, takes nothing from it. Only a mint the API answered
+// 201 is kept for, and its read is the mint's own, never the page's slot.
+func (s *Server) keepingViewer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rest, sessions := strings.CutPrefix(r.URL.Path, "/api/v1/browser/sessions/")
+		id, minting := strings.CutSuffix(rest, "/live-view")
+
+		if !s.viewsOn() || r.Method != http.MethodPost || !sessions || !minting || !viewerSession.MatchString(id) {
+			next.ServeHTTP(w, r)
+
+			return
+		}
+
+		next.ServeHTTP(&mintAnswer{ResponseWriter: w, s: s, r: r, id: id}, r)
+	})
+}
+
+// mintAnswer is a mint's answer, which keeps its session's origins before a 201's header
+// is written.
+type mintAnswer struct {
+	http.ResponseWriter
+
+	s      *Server
+	r      *http.Request
+	id     string
+	headed bool
+}
+
+func (m *mintAnswer) WriteHeader(code int) {
+	if !m.headed && code == http.StatusCreated {
+		m.s.keepViewer(m.r.Context(), m.id)
+	}
+
+	m.headed = true
+	m.ResponseWriter.WriteHeader(code)
+}
+
+func (m *mintAnswer) Write(b []byte) (int, error) {
+	m.headed = true
+
+	return m.ResponseWriter.Write(b)
+}
+
+// Unwrap is the writer below, for http.ResponseController.
+func (m *mintAnswer) Unwrap() http.ResponseWriter { return m.ResponseWriter }
+
+// keepViewer reads session id's origins and keeps those that frame somewhere, as a page's
+// read does, within the page's own bound. The read runs apart, so a source that ignores
+// its context holds nothing of the mint past the bound; anything it cannot prove keeps
+// nothing, and the page reads for itself.
+func (s *Server) keepViewer(ctx context.Context, id string) {
+	if !viewerSession.MatchString(id) {
+		return
+	}
+
+	began := time.Now()
+	by := began.Add(s.viewerWait)
+
+	read, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
+	defer cancel()
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		origins, err := s.opts.Views.EmbedOrigins(read, id)
+		if err != nil || read.Err() != nil || !time.Now().Before(by) {
+			return
+		}
+
+		held, err := application.ParseEmbedOrigins(origins)
+		if err != nil || len(held) == 0 {
+			return
+		}
+
+		s.viewerKept.put(id, held, began, by)
+	}()
+
+	select {
+	case <-done:
+	case <-read.Done():
+	}
+}
+
 // viewerFile serves one of the page's files.
 func (s *Server) viewerFile(w http.ResponseWriter, r *http.Request) {
 	asset, ok := viewerAssets[r.PathValue("file")]

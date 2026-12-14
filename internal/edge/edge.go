@@ -481,7 +481,7 @@ var edgeRoutes = []route{
 		})
 	}},
 	{"/api/v1/", always, func(s *Server) http.Handler {
-		return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI))
+		return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.keepingViewer(s.opts.API)), resourceAPI))
 	}},
 
 	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's
