@@ -12,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // THE CHECK SAYS HOW A NAMESPACED GUEST LEAVES THIS HOST (#2088), AND FAILS A ROUTING BY MAIN THE NODE
@@ -43,7 +44,7 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		wantLine  string
 	}{
 		"main, in place and marking": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose, marking: 3,
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose, marking: workspacenet.MarkRules,
 			wantLine: "mark guests by them",
 		},
 		"main, in place, not yet marking": {
@@ -53,6 +54,10 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 		"main, in place, the marking unread": {
 			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose, markErr: unread,
 			wantLine: "could not be read",
+		},
+		"main, in place, the mark chain partial": {
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: loose, marking: 1,
+			wantLine: "cannot be told",
 		},
 		"main, not yet in place": {
 			routing: config.WorkspaceRoutingMain, exit: uplink, sysctl: loose, wantLine: "once the node puts",
@@ -73,15 +78,15 @@ func TestTheCheckJudgesHowANamespacedGuestLeaves(t *testing.T) {
 			routing: config.WorkspaceRoutingMain, rules: proved, exitErr: unread, wantErr: "could not be read",
 		},
 		"main, a strict reverse path": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: strict, marking: 3,
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: strict, marking: workspacenet.MarkRules,
 			wantErr: "src_valid_mark=1",
 		},
 		"main, a strict reverse path that takes the mark": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: strictMarked, marking: 3,
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctl: strictMarked, marking: workspacenet.MarkRules,
 			wantLine: "mark guests by them",
 		},
 		"main, the reverse path unread": {
-			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctlErr: unread, marking: 3,
+			routing: config.WorkspaceRoutingMain, rules: proved, exit: uplink, sysctlErr: unread, marking: workspacenet.MarkRules,
 			wantErr: "reverse-path filter could not be read",
 		},
 		"host, billet's rules left":       {rules: proved, exitErr: unread, wantLine: "still here"},

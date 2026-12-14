@@ -14,16 +14,22 @@ import (
 // is on the host's network though no interface's mask says so.
 func linkRoutes() ([]netip.Prefix, error) {
 	r, err := readTableRoutes()
+	if err != nil {
+		return nil, err
+	}
 
-	return r.all, err
+	return r.all, r.allErr
 }
 
 // mainLinkRoutes is linkRoutes in the main and local tables alone, the only ones a guest routed by
 // main reaches (#2088).
 func mainLinkRoutes() ([]netip.Prefix, error) {
 	r, err := readTableRoutes()
+	if err != nil {
+		return nil, err
+	}
 
-	return r.main, err
+	return r.main, r.mainErr
 }
 
 // readTableRoutes reads this host's routes once, every table's and main's and local's apart.
@@ -37,10 +43,15 @@ func readTableRoutes() (hostRoutes, error) {
 }
 
 // hostRoutes is the networks this host's routes reach directly, in every table and in the main and
-// local tables alone.
+// local tables alone, and what made either view unknown.
 type hostRoutes struct {
-	all, main []netip.Prefix
+	all, main       []netip.Prefix
+	allErr, mainErr error
 }
+
+// errNexthopObject is a route through a nexthop object, whose gateway is in the object.
+var errNexthopObject = errors.New("egress: a route goes through a nexthop object, whose gateway this node " +
+	"does not read, so which networks this host reaches directly is not known")
 
 const (
 	// routesWhat names the route dump in its errors.
@@ -58,8 +69,11 @@ const (
 // this does not read.
 func routesOf(msgs []nlMessage) ([]netip.Prefix, error) {
 	r, err := tableRoutesOf(msgs)
+	if err != nil {
+		return nil, err
+	}
 
-	return r.all, err
+	return r.all, r.allErr
 }
 
 // tableRoutesOf is routesOf, each route also kept apart when it is in the main or the local table,
@@ -73,6 +87,19 @@ func tableRoutesOf(msgs []nlMessage) (hostRoutes, error) {
 		}
 
 		p, table, ok, err := linkRoute(msgs[i].data)
+
+		// A NEXTHOP OBJECT MAKES UNKNOWN ONLY THE VIEWS THAT HOLD ITS TABLE: every table's, and main's
+		// and local's only when it is in one of them (#2088).
+		if errors.Is(err, errNexthopObject) {
+			out.allErr = err
+
+			if table == syscall.RT_TABLE_MAIN || table == syscall.RT_TABLE_LOCAL {
+				out.mainErr = err
+			}
+
+			continue
+		}
+
 		if err != nil {
 			return hostRoutes{}, err
 		}
@@ -117,6 +144,7 @@ func linkRoute(data []byte) (netip.Prefix, uint32, bool, error) {
 		dst      netip.Addr
 		gateway  bool
 		onLinkNH bool
+		nexthop  bool
 	)
 
 	for _, a := range attrs {
@@ -158,9 +186,14 @@ func linkRoute(data []byte) (netip.Prefix, uint32, bool, error) {
 
 			table = binary.NativeEndian.Uint32(a.value)
 		case rtaNHID:
-			return netip.Prefix{}, 0, false, errors.New("egress: a route goes through a nexthop object, whose gateway " +
-				"this node does not read, so which networks this host reaches directly is not known")
+			nexthop = true
 		}
+	}
+
+	// A NEXTHOP OBJECT IS COULD-NOT-TELL, SAID ONCE ITS TABLE IS KNOWN: its gateway is in the object, which
+	// this does not read, and only the views that hold its table are made unknown by it.
+	if nexthop {
+		return netip.Prefix{}, table, false, errNexthopObject
 	}
 
 	if !dst.IsValid() {

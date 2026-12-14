@@ -47,6 +47,10 @@ const (
 	UnreachablePref = 99
 )
 
+// MarkRules is how many rules HostScript writes in the host table's mark chain while a guest is routed
+// by main (#2088), for a reader judging that chain from its listing.
+const MarkRules = 3
+
 // RouteLookupArgs and RouteUnreachableArgs are ip's words for billet's two policy rules after "rule
 // add" or "rule del" (#2088): a packet whose mark is RouteRuleMark under RouteRuleMask looked up in the
 // main table, and one main cannot route answered unreachable, so it is never handed to another table;

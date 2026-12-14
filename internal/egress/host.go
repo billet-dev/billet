@@ -617,17 +617,19 @@ func (h *Host) OnLink() ([]netip.Prefix, error) {
 // the provider's own write of the host's rules, which marks guests in the same transaction, once it
 // has proved this host's policy rules (#2088).
 func (h *Host) OnLinkByMain() ([]netip.Prefix, error) {
-	local, err := h.networks()
+	addrs, err := h.locals()
 	if err != nil {
 		return nil, err
 	}
 
+	// MAIN'S AND LOCAL'S ALONE: another table's routes, a nexthop object in a VPN's among them, are none
+	// of what a guest routed by main reaches, so one that cannot be read stops nothing here.
 	main, err := h.mainRoutes()
 	if err != nil {
 		return nil, fmt.Errorf("egress: read the networks this host's main table reaches directly: %w", err)
 	}
 
-	local.mainRoutes, local.byMain = main, true
+	local := hostNets{addrs: addrs, own: h.own.prefixes(), mainRoutes: main, byMain: true}
 
 	return local.onLinkOf(Routed), nil
 }
@@ -1108,6 +1110,9 @@ func (a *attached) interfaces() []string {
 // bookFoundLocked books a as rules an earlier process left, under every interface it holds;
 // the caller holds mu.
 func (h *Host) bookFoundLocked(a *attached) {
+	// RULES AN EARLIER PROCESS LEFT MAY BE MAIN'S (#2088), and stay so taken, wherever this entry goes,
+	// until a write of this process's replaces them or its drop goes in.
+	a.mayByMain = a.mayByMain || a.Kind == Routed
 	h.foundOnStart[a.Key] = a
 
 	for _, iface := range a.interfaces() {
@@ -1611,10 +1616,11 @@ func (h *Host) verify(ctx context.Context) {
 		case held.enforcement(judged()) == proofUnknown:
 			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
 			h.unproved(ctx, a, err)
-		case a.refusing() && a.binding(local).derived() != a.applied:
+		case (a.refusing() || a.Kind == Routed) && a.binding(local).derived() != a.applied:
 			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED since a workspace's rules were written,
 			// those rules proved in force as written, or nft could not say they were: written again, so
 			// a network it joined or an address it learned is refused, and never inside a public range.
+			// AND A ROUTED GUEST'S ROUTING BY MAIN (#2088), open ones' among them, whose rules mark it.
 			h.rewrite(ctx, a, local)
 		case a.storageOff:
 			h.reopenStorage(ctx, a, local)
@@ -1741,7 +1747,7 @@ func (a *attached) binding(local hostNets) binding {
 		b.prefixes, b.err = workspacenet.PublicRanges(local.onLinkOf(a.Kind))
 	}
 
-	b.byMain = local.byMain && a.Kind == Routed && (a.refusing() || b.public)
+	b.byMain = local.byMain && a.Kind == Routed
 
 	return b
 }
@@ -3061,6 +3067,11 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 				return err
 			}
 		}
+	}
+
+	// AN OPEN ROUTED GUEST IS ROUTED BY MAIN TOO (#2088), and needs nothing of the host's networks to be.
+	if !p.Listed() && a.Kind == Routed {
+		local.byMain = h.routedByMain.Load() && h.mainRuled()
 	}
 
 	restoring, mark := reserved != 0, reserved
@@ -4696,6 +4707,7 @@ func (h *Host) handBack(ctx context.Context, a *attached) {
 		h.log.Warn("could not remove the network rules an earlier process left", "guest", a.Key, "error", err)
 
 		h.mu.Lock()
+		a.mayByMain = a.mayByMain || a.Kind == Routed
 		h.foundOnStart[a.Key] = a
 		h.byIface[a.Interface] = a.Key
 		h.mu.Unlock()

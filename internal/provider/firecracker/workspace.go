@@ -410,7 +410,6 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	if p.egress != nil {
 		defer func() {
 			if !proved && !kept {
-				p.routedByMain = false
 				p.egress.SetRoutedByMain(false)
 			}
 		}()
@@ -485,10 +484,10 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 			switch {
 			case err == nil:
 				routeMain = true
-			case errors.Is(err, errRouteRulesUnread) && p.routedByMain:
+			case errors.Is(err, errRouteRulesUnread) && p.marksInForce(ctx):
 				// COULD-NOT-TELL LEAVES WHAT IS IN FORCE: the mark, the rules and every guest's own chain,
-				// written and proved by the last write, rather than un-mark every guest on a read that
-				// failed, rerouting what is open.
+				// whichever process wrote them, rather than un-mark every guest on a read that failed,
+				// rerouting what is open.
 				kept = true
 
 				return err
@@ -504,7 +503,8 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		}
 
 		// THE REFUSAL OF EVERY TUNNEL WHENEVER MAIN IS ASKED FOR, proved or not: it lends nothing, and
-		// billet check holds main's own way out to Ethernet.
+		// billet check holds main's own way out to Ethernet. AND WHILE ANY GUEST'S OWN RULES MAY STILL BE
+		// MAIN'S on a node that has routed by main, however billet's policy rules have gone.
 		tunnels = p.routesByMain() || p.mayBeRoutedByMain()
 
 		readOnLink := p.egress.OnLink
@@ -529,9 +529,15 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// NETWORKS THAT CANNOT BE READ REFUSE THE HOST'S RULES, never write them from a guess: rules
 	// proved in force stay as they are, and rules that are gone come back without the host's
 	// networks, which refuse every other guest, the internal ranges and the host itself, and
-	// are written whole again once the networks read. Either way the caller is refused.
+	// are written whole again once the networks read. Either way the caller is refused. RULES IN
+	// FORCE AS THE LAST WRITE LEFT THEM STAY TOO (#2088): a change of routing changes what a write
+	// would hold, so rules written for the routing before, the host's networks among them, are no
+	// rules gone.
 	if onLinkErr != nil {
-		if p.hostRulesHold(ctx, script) == nil {
+		if p.hostRulesHold(ctx, script) == nil ||
+			(p.hostScriptApplied != "" && p.hostRulesHold(ctx, p.hostScriptApplied) == nil) {
+			kept = true
+
 			return onLinkErr
 		}
 
@@ -539,12 +545,16 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 			return errors.Join(onLinkErr, err)
 		}
 
+		p.hostScriptApplied = script
+
 		return onLinkErr
 	}
 
 	if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), script, nil); err != nil {
 		return err
 	}
+
+	p.hostScriptApplied = script
 
 	if err := p.hostRulesHold(ctx, script); err != nil {
 		return err
@@ -554,8 +564,15 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	p.onLinkApplied = slices.Clone(onLink)
 
 	if p.egress != nil {
+		// THE NODE'S MARKER BEFORE ANY GUEST'S OWN RULES MAY BE NARROWED: what keeps the refusal of every
+		// tunnel once routing by main stops, however billet's policy rules have gone.
+		if routeMain {
+			if err := installEmpty(p.cfg.ChrootBase, routedMarker); err != nil {
+				return fmt.Errorf("firecracker: record that this node routes guests by main: %w", err)
+			}
+		}
+
 		proved = true
-		p.routedByMain = routeMain
 		p.egress.SetRoutedByMain(routeMain)
 
 		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, now that nothing it

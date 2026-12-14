@@ -109,6 +109,15 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 	resolve()
 	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main to an address its list admits")
 
+	// THE GUEST'S OWN CHAIN MARKS IT, the host's mark chain flushed: its way by main needs nothing of the
+	// host's table.
+	sh(t, "nft", "flush", "chain", "inet", "billet_workspace", "prerouting")
+	n.mustConnect(t, a.guestNS, admitted, "the guest routed by main with the host's mark chain flushed")
+
+	if err := n.p.ensureHostRules(t.Context()); err != nil {
+		t.Fatalf("put the host's mark chain back: %v", err)
+	}
+
 	// BILLET'S RULES TAKEN AWAY BY HAND: the mark still on, so the VPN's rule would take the packet, and
 	// the host's rules drop it at the tunnel.
 	tunnel := func() int64 {
@@ -158,14 +167,23 @@ func TestRealWorkspaceNetworksRoutedByMain(t *testing.T) { //nolint:paralleltest
 
 	refusedByItsChain("the guest routed by the host once more, to what the VPN's table routes")
 
-	// NOTHING OF THE GUEST'S EVER LEFT BY THE VPN.
-	if sent := txPackets(t, "wswarp"); sent != 0 {
-		t.Errorf("the VPN's tun sent %d packets", sent)
+	// NOTHING OF THE GUEST'S EVER LEFT BY THE VPN: a tun nothing reads counts what it is handed as
+	// dropped, so both count.
+	if handed := tunHanded(t, "wswarp"); handed != 0 {
+		t.Errorf("the VPN's tun was handed %d packets of the guest's", handed)
+	}
+
+	// AND THE COUNT SEES WHAT IT IS HANDED: the sandbox's own packet to the same address, by the VPN's rule.
+	_ = exec.CommandContext(t.Context(), "ping", "-c", "1", "-W", "1", realWorkspaceAllowed.String()).Run() //nolint:errcheck // into a tun nothing reads, which answers nothing
+
+	if handed := tunHanded(t, "wswarp"); handed == 0 {
+		t.Error("control: the VPN's tun counted nothing of a packet the host sent by its rule")
 	}
 }
 
-// txPackets is how many packets a device of this namespace has sent, as the kernel counts them.
-func txPackets(t *testing.T, dev string) int64 {
+// tunHanded is how many packets a device of this namespace has been handed to send, sent or dropped, as
+// the kernel counts them; a listing without the counters fails the test, never reads as none.
+func tunHanded(t *testing.T, dev string) int64 {
 	t.Helper()
 
 	out, err := exec.CommandContext(t.Context(), "ip", "-s", "-j", "link", "show", "dev", dev).Output()
@@ -174,16 +192,18 @@ func txPackets(t *testing.T, dev string) int64 {
 	}
 
 	var links []struct {
-		Stats struct {
-			TX struct {
-				Packets int64 `json:"packets"`
+		Stats *struct {
+			TX *struct {
+				Packets *int64 `json:"packets"`
+				Dropped *int64 `json:"dropped"`
 			} `json:"tx"`
 		} `json:"stats64"`
 	}
 
-	if err := json.Unmarshal(out, &links); err != nil || len(links) != 1 {
+	if err := json.Unmarshal(out, &links); err != nil || len(links) != 1 || links[0].Stats == nil ||
+		links[0].Stats.TX == nil || links[0].Stats.TX.Packets == nil || links[0].Stats.TX.Dropped == nil {
 		t.Fatalf("read %s's counters: %v: %s", dev, err, out)
 	}
 
-	return links[0].Stats.TX.Packets
+	return *links[0].Stats.TX.Packets + *links[0].Stats.TX.Dropped
 }

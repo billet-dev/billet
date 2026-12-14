@@ -751,9 +751,13 @@ func judgeWorkspaceRouting(env cli.Env, routing string, read routingReads) error
 		case n == 0:
 			fmt.Fprintf(env.Stdout, "routing  billet's policy rules are in place, and the host's rules mark no "+
 				"guest by them yet: the node does at its next write\n")
-		default:
+		case n == workspacenet.MarkRules:
 			fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone: "+
 				"billet's policy rules are in place and the host's rules mark guests by them\n")
+		default:
+			fmt.Fprintf(env.Stdout, "routing  billet's policy rules are in place, and the host's mark chain holds "+
+				"%d rules, not the %d the node writes, so whether it marks guests cannot be told; the node writes "+
+				"it whole at its next write\n", n, workspacenet.MarkRules)
 		}
 	}
 

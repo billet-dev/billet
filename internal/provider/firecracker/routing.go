@@ -4,10 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egress"
 	"github.com/billet-dev/billet/internal/workspacenet"
 )
+
+// routedMarker names the empty file beside the jails that says this node has routed a guest by main
+// (#2088): written before any guest's own rules may be narrowed, removed only once billet's policy rules
+// have come off with no guest's rules left that may be main's. Its presence keeps the refusal of every
+// tunnel on a node routing by the host again, however billet's rules have gone.
+const routedMarker = ".billet-routed-by-main"
+
+// errRouteRulesUnread is billet's policy rules that could not be read: could-not-tell, which leaves
+// what is in force rather than un-mark every guest.
+var errRouteRulesUnread = errors.New("could not read this host's policy rules")
 
 // routesByMain says whether node.firecracker.workspace_routing asks a namespaced guest to be routed
 // by the main table (#2088).
@@ -15,21 +28,46 @@ func (p *Provider) routesByMain() bool {
 	return p.cfg.WorkspaceRouting == config.WorkspaceRoutingMain && p.egress != nil
 }
 
-// errRouteRulesUnread is billet's policy rules that could not be read: could-not-tell, which leaves
-// what is in force rather than un-mark every guest.
-var errRouteRulesUnread = errors.New("could not read this host's policy rules")
+// hasRoutedByMain says whether this node has routed a guest by main, by its marker; one that cannot be
+// read is yes.
+func (p *Provider) hasRoutedByMain() bool {
+	_, err := os.Lstat(filepath.Join(p.cfg.ChrootBase, routedMarker))
+
+	return !errors.Is(err, os.ErrNotExist)
+}
 
 // mayBeRoutedByMain says whether a guest's own rules in force may still be the main table's alone, on a
-// node not routing by main now: billet's policy rules are still there, or cannot be read, and some
-// guest's own rules were written so, or not by this process (egress's AnyRoutedByMain). Billet's rules
-// are taken away only once no guest's may be, so their absence says none is.
+// node not routing by main now: some guest's may be (egress's AnyRoutedByMain), and this node has routed
+// by main, by its marker or by billet's policy rules still there or unread. A node that never has keeps
+// its guests' way out as it was, whatever an earlier process left.
 func (p *Provider) mayBeRoutedByMain() bool {
-	rules, err := p.egress.RouteRules()
-	if err == nil && !rules.Main && !rules.Unreachable {
+	if !p.egress.AnyRoutedByMain() {
 		return false
 	}
 
-	return p.egress.AnyRoutedByMain()
+	if p.hasRoutedByMain() {
+		return true
+	}
+
+	rules, err := p.egress.RouteRules()
+
+	return err != nil || rules.Main || rules.Unreachable
+}
+
+// marksInForce says whether the host's rules in force may mark guests: the host table's mark chain holds
+// a rule, or cannot be listed, which is could-not-tell.
+func (p *Provider) marksInForce(ctx context.Context) bool {
+	out, err := p.run(ctx, nftBinary, []string{"-j", "list", "chain", "inet", "billet_workspace", "prerouting"})
+	if err != nil {
+		return true
+	}
+
+	counts, err := workspacenet.ListedRules(out)
+	if err != nil {
+		return true
+	}
+
+	return counts["inet billet_workspace prerouting"] > 0
 }
 
 // changeRouteRule runs `ip rule <verb>` with args, holding the egress exclusion as the host's nft
@@ -48,43 +86,60 @@ func (p *Provider) changeRouteRule(ctx context.Context, verb string, args []stri
 	return nil
 }
 
-// ensureRouteRules puts billet's two policy rules in place where they are missing and proves them
-// as the kernel reads them back: both there as billet writes them, nothing but the local table's
-// plain lookup ahead, and nothing in the local table through a gateway. Anything else where they would
-// decide is refused untouched, since only an operator knows what it is for, and so is a host whose
-// rules cannot be read.
-func (p *Provider) ensureRouteRules(ctx context.Context) error {
+// readRouteRules is egress's read of billet's policy rules, its failure errRouteRulesUnread.
+func (p *Provider) readRouteRules() (egress.RouteRules, error) {
 	rules, err := p.egress.RouteRules()
 	if err != nil {
-		return fmt.Errorf("firecracker: %w: %w", errRouteRulesUnread, err)
+		return rules, fmt.Errorf("firecracker: %w: %w", errRouteRulesUnread, err)
+	}
+
+	return rules, nil
+}
+
+// ensureRouteRules puts billet's two policy rules in place where they are missing and proves them
+// as the kernel reads them back: both there as billet writes them, nothing ahead of them but the local
+// table's plain lookup, and no unicast route in the local table. Anything else where they would decide
+// is refused untouched, since only an operator knows what it is for, and so is a host whose rules cannot
+// be read (errRouteRulesUnread).
+//
+// THE UNREACHABLE RULE FIRST, AND THE LOOKUP ONLY ONCE IT READS BACK: alone, the unreachable rule refuses
+// every marked packet, which is closed, never open, while a lookup alone would hand one main cannot route
+// to the next rule.
+func (p *Provider) ensureRouteRules(ctx context.Context) error {
+	rules, err := p.readRouteRules()
+	if err != nil {
+		return err
 	}
 
 	if rules.Blocked != "" {
 		return fmt.Errorf("firecracker: %s, so a guest cannot be routed by main alone", rules.Blocked)
 	}
 
-	lookup, unreachable := workspacenet.RouteLookupArgs(), workspacenet.RouteUnreachableArgs()
-
-	// THE UNREACHABLE RULE FIRST: alone, it refuses every marked packet, which is closed, never open,
-	// while a lookup alone would hand one main cannot route to the next rule.
-	for _, add := range []struct {
-		there bool
-		args  []string
-	}{{rules.Unreachable, unreachable}, {rules.Main, lookup}} {
-		if add.there {
-			continue
-		}
-
+	if !rules.Unreachable {
 		// ONE ANOTHER WRITE ADDED MEANWHILE IS THERE ALL THE SAME: the read below decides.
-		if err := p.changeRouteRule(ctx, "add", add.args); err != nil {
+		if err := p.changeRouteRule(ctx, "add", workspacenet.RouteUnreachableArgs()); err != nil {
 			p.log.Warn("could not add a policy rule for guests routed by main; it is read back to decide",
 				"error", err)
 		}
+
+		if rules, err = p.readRouteRules(); err != nil {
+			return err
+		}
+
+		if !rules.Unreachable || rules.Blocked != "" {
+			return fmt.Errorf("firecracker: billet's unreachable rule does not read back (%q)", rules.Blocked)
+		}
 	}
 
-	rules, err = p.egress.RouteRules()
-	if err != nil {
-		return fmt.Errorf("firecracker: %w back: %w", errRouteRulesUnread, err)
+	if !rules.Main {
+		if err := p.changeRouteRule(ctx, "add", workspacenet.RouteLookupArgs()); err != nil {
+			p.log.Warn("could not add a policy rule for guests routed by main; it is read back to decide",
+				"error", err)
+		}
+
+		if rules, err = p.readRouteRules(); err != nil {
+			return err
+		}
 	}
 
 	if !rules.Proved() {
@@ -96,40 +151,52 @@ func (p *Provider) ensureRouteRules(ctx context.Context) error {
 }
 
 // removeRouteRules takes billet's two policy rules away where they read as billet's, for a node whose
-// guests are routed by the host once more: called only once the host's rules mark nothing, so no
-// packet carries the mark they route. NOTHING WHILE ANOTHER RULE IS IN THE WAY: the kernel deletes the
-// first rule a delete matches, and a rule at the same priority naming more than billet's could be it.
+// guests are routed by the host once more: called only once the host's rules mark nothing and no
+// guest's own rules may be main's, so no packet carries the mark they route; then the node's marker.
+// NOTHING WHILE ANOTHER RULE IS IN THE WAY: the kernel deletes the first rule a delete matches, and a
+// rule at the same priority naming more than billet's could be it. THE LOOKUP FIRST, AND THE
+// UNREACHABLE RULE ONLY ONCE IT READS GONE, so a marked packet meanwhile is refused, never handed on.
 func (p *Provider) removeRouteRules(ctx context.Context) error {
 	if p.egress == nil {
 		return nil
 	}
 
-	rules, err := p.egress.RouteRules()
+	rules, err := p.readRouteRules()
 	if err != nil {
-		return fmt.Errorf("firecracker: read this host's policy rules: %w", err)
+		return err
 	}
 
-	if !rules.Main && !rules.Unreachable {
-		return nil
-	}
-
-	if rules.Blocked != "" {
+	if rules.Blocked != "" && (rules.Main || rules.Unreachable) {
 		return fmt.Errorf("firecracker: billet's policy rules are left in place, since %s", rules.Blocked)
 	}
 
-	lookup, unreachable := workspacenet.RouteLookupArgs(), workspacenet.RouteUnreachableArgs()
+	if rules.Main {
+		if err := p.changeRouteRule(ctx, "del", workspacenet.RouteLookupArgs()); err != nil {
+			return err
+		}
 
-	var errs []error
+		if rules, err = p.readRouteRules(); err != nil {
+			return err
+		}
 
-	// THE LOOKUP FIRST, so a marked packet meanwhile is refused, never handed to the next rule.
-	for _, del := range []struct {
-		there bool
-		args  []string
-	}{{rules.Main, lookup}, {rules.Unreachable, unreachable}} {
-		if del.there {
-			errs = append(errs, p.changeRouteRule(ctx, "del", del.args))
+		if rules.Main {
+			return errors.New("firecracker: billet's lookup rule still reads as there after its delete")
 		}
 	}
 
-	return errors.Join(errs...)
+	if rules.Unreachable {
+		if err := p.changeRouteRule(ctx, "del", workspacenet.RouteUnreachableArgs()); err != nil {
+			return err
+		}
+
+		if rules, err = p.readRouteRules(); err != nil {
+			return err
+		}
+
+		if rules.Unreachable {
+			return errors.New("firecracker: billet's unreachable rule still reads as there after its delete")
+		}
+	}
+
+	return removeDurably(p.cfg.ChrootBase, routedMarker)
 }

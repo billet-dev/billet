@@ -156,7 +156,7 @@ func TestBilletsRouteRulesAreProvedOnlyAsItWritesThem(t *testing.T) {
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup on another mask": {
-			msgs:        []nlMessage{localRule, lookup(0, billetMark, u32(fraFwmask, 0xffffffff), billetProt), billetUnreachable},
+			msgs:        []nlMessage{localRule, lookup(0, billetMark, u32(fraFwmask, 0xffff0000), billetProt), billetUnreachable},
 			unreachable: true, blocked: "holds priority 98",
 		},
 		"billet's lookup by another manager": {
@@ -221,28 +221,65 @@ func addr4(kind uint16, a string) ruleAttr {
 	return ruleAttr{kind, b[:]}
 }
 
-// THE LOCAL TABLE DECIDES BEFORE BILLET'S RULES, so a unicast route there through a gateway is one more
-// way out (#2088); the kernel's own entries (local and broadcast addresses) and a direct route are not.
-func TestALocalRouteThroughAGatewayIsFound(t *testing.T) {
+// THE LOCAL TABLE DECIDES BEFORE BILLET'S RULES, so a unicast route there is one more way out (#2088):
+// one through a gateway, one direct, a default through a device; the kernel's own entries (local and
+// broadcast addresses) and main's default are not.
+func TestALocalUnicastRouteIsFound(t *testing.T) {
 	t.Parallel()
 
 	own := routeMsg(32, syscall.RTN_LOCAL, rtTableLocal, addr4(syscall.RTA_DST, "192.0.2.10"))
+	broadcast := routeMsg(32, syscall.RTN_BROADCAST, rtTableLocal, addr4(syscall.RTA_DST, "192.0.2.255"))
+	mainVia := routeMsg(0, syscall.RTN_UNICAST, rtTableMain, addr4(syscall.RTA_GATEWAY, "192.0.2.1"))
 	direct := routeMsg(24, syscall.RTN_UNICAST, rtTableLocal, addr4(syscall.RTA_DST, "198.51.100.0"),
 		u32(syscall.RTA_OIF, 2))
-	mainVia := routeMsg(0, syscall.RTN_UNICAST, rtTableMain, addr4(syscall.RTA_GATEWAY, "192.0.2.1"))
 	localVia := routeMsg(24, syscall.RTN_UNICAST, rtTableLocal, addr4(syscall.RTA_DST, "203.0.113.0"),
 		addr4(syscall.RTA_GATEWAY, "192.0.2.1"))
+	localDefault := routeMsg(0, syscall.RTN_UNICAST, rtTableLocal, u32(syscall.RTA_OIF, 9))
 
 	for name, c := range map[string]struct {
 		msgs []nlMessage
 		want bool
 	}{
-		"the kernel's own, a direct route, main's default": {msgs: []nlMessage{own, direct, mainVia}},
-		"a local route through a gateway":                  {msgs: []nlMessage{own, localVia, mainVia}, want: true},
+		"the kernel's own and main's default": {msgs: []nlMessage{own, broadcast, mainVia}},
+		"a direct route in local":             {msgs: []nlMessage{own, direct, mainVia}, want: true},
+		"a route through a gateway in local":  {msgs: []nlMessage{own, localVia, mainVia}, want: true},
+		"a default through a device in local": {msgs: []nlMessage{own, localDefault, mainVia}, want: true},
 	} {
-		got, err := localRoutesThroughAGateway(c.msgs)
+		got, err := localUnicastRoutes(c.msgs)
 		if err != nil || got != c.want {
 			t.Errorf("%s: read as %v (%v), want %v", name, got, err, c.want)
+		}
+	}
+}
+
+// A NEXTHOP OBJECT MAKES UNKNOWN ONLY THE VIEWS THAT HOLD ITS TABLE (#2088): one in a VPN's table leaves
+// main's and local's read, and every table's unknown; one in main makes both unknown.
+func TestANexthopObjectSpoilsOnlyTheViewsOfItsTable(t *testing.T) {
+	t.Parallel()
+
+	lan := routeMsg(24, syscall.RTN_UNICAST, rtTableMain, addr4(syscall.RTA_DST, "192.0.2.0"), u32(syscall.RTA_OIF, 2))
+
+	for name, c := range map[string]struct {
+		table           uint32
+		allBad, mainBad bool
+	}{
+		"in a VPN's table": {table: 65743, allBad: true},
+		"in main":          {table: rtTableMain, allBad: true, mainBad: true},
+	} {
+		nh := routeMsg(24, syscall.RTN_UNICAST, c.table, addr4(syscall.RTA_DST, "198.51.100.0"), u32(rtaNHID, 7))
+
+		got, err := tableRoutesOf([]nlMessage{lan, nh})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if (got.allErr != nil) != c.allBad || (got.mainErr != nil) != c.mainBad {
+			t.Errorf("%s: every table's unknown %v, main's %v; want %v, %v", name, got.allErr != nil,
+				got.mainErr != nil, c.allBad, c.mainBad)
+		}
+
+		if !c.mainBad && (len(got.main) != 1 || got.main[0] != netip.MustParsePrefix("192.0.2.0/24")) {
+			t.Errorf("%s: main's routes read as %v", name, got.main)
 		}
 	}
 }

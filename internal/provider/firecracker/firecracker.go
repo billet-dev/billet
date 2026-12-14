@@ -463,11 +463,11 @@ type Provider struct {
 	// nil before any write; under hostRulesMu. watchNetworks says when the kernel changes them
 	// (netwatch.Watch), a seam (#1467).
 	onLinkApplied []netip.Prefix
-	// routedByMain says the host's rules were last written and proved marking guests to be routed by
-	// main (#2088), under hostRulesMu: a write that cannot read billet's policy rules then leaves what is
-	// in force, never un-marks every guest on a could-not-tell.
-	routedByMain  bool
-	watchNetworks func(ctx context.Context, changed func(lost bool)) error
+	// hostScriptApplied is the host's rules this process last applied, under hostRulesMu: a write that
+	// cannot read the host's networks leaves them in force rather than replace them with rules for
+	// another routing that refuse none of those networks (#2088).
+	hostScriptApplied string
+	watchNetworks     func(ctx context.Context, changed func(lost bool)) error
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)

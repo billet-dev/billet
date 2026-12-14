@@ -744,6 +744,10 @@ func TestAGuestRoutedByMainIsMarkedAndKeptOffTunnels(t *testing.T) {
 		at = i
 	}
 
+	if got := ScriptRules(s)["inet billet_workspace prerouting"]; got != MarkRules {
+		t.Errorf("the mark chain holds %d rules, MarkRules says %d", got, MarkRules)
+	}
+
 	r.RouteMain = false
 
 	host, err := HostScript(r)

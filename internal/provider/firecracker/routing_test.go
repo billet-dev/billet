@@ -3,6 +3,8 @@ package firecracker
 import (
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -252,11 +254,17 @@ func TestAGuestRoutedByMainIsMarkedOnlyOnceBilletsRulesAreProved(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if got, _, _ := ipRules(h); len(got) != 2 {
-			t.Errorf("billet's rules were asked as %q, want both added once", got)
+		// THE LOOKUP NEVER, ITS UNREACHABLE RULE NOT READ BACK: a lookup alone would hand on what main
+		// cannot route.
+		if got, _, _ := ipRules(h); !slices.EqualFunc(got, [][]string{billetRule("add", 99)}, slices.Equal) {
+			t.Errorf("billet's rules were asked as %q, want the unreachable rule alone", got)
 		}
 
 		unmarked(t, h, w)
+
+		if _, err := os.Lstat(filepath.Join(h.p.cfg.ChrootBase, routedMarker)); err == nil {
+			t.Error("a node that never routed a guest by main recorded that it had")
+		}
 	})
 
 	t.Run("a marking write that does not hold", func(t *testing.T) {
@@ -315,5 +323,71 @@ func TestAGuestRoutedByMainIsMarkedOnlyOnceBilletsRulesAreProved(t *testing.T) {
 		}
 
 		unmarked(t, h, w)
+
+		// THE UNREACHABLE RULE STAYS WHILE THE LOOKUP READS AS THERE.
+		if got, _, _ := ipRules(h); !slices.EqualFunc(got, [][]string{billetRule("del", 98)}, slices.Equal) {
+			t.Errorf("billet's rules were let go as %q, want the lookup's delete alone", got)
+		}
+	})
+
+	t.Run("the marker, written and let go", func(t *testing.T) {
+		t.Parallel()
+
+		h, _ := setUp(t, config.WorkspaceRoutingMain, &fakeRouteRules{})
+		marker := filepath.Join(h.p.cfg.ChrootBase, routedMarker)
+
+		if err := h.p.ensureHostRules(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := os.Lstat(marker); err != nil {
+			t.Fatalf("a node routing guests by main did not record it: %v", err)
+		}
+
+		h.p.cfg.WorkspaceRouting = config.WorkspaceRoutingHost
+
+		if err := h.p.ensureHostRules(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("billet's rules let go, the marker read as %v, want gone", err)
+		}
+	})
+
+	t.Run("billet's rules gone by hand, a guest's chain still main's", func(t *testing.T) {
+		t.Parallel()
+
+		rules := &fakeRouteRules{start: proved, fixed: true}
+		h, w := setUp(t, config.WorkspaceRoutingMain, rules)
+
+		if err := h.p.ensureHostRules(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		// A ROUTED GUEST WRITTEN NARROWED.
+		if err := h.p.egress.Attach(t.Context(), egress.Attachment{
+			Key: "billet-guest", Interface: "bw-7", Network: "bw-7", Kind: egress.Routed,
+			Gateway: netip.MustParsePrefix("127.0.0.1/30"), Upstream: netip.MustParseAddrPort("127.0.0.1:5353"),
+			Made: true,
+		}, egress.Observe()); err != nil {
+			t.Fatal(err)
+		}
+
+		if !h.p.egress.AnyRoutedByMain() {
+			t.Fatal("the guest was not written routed by main")
+		}
+
+		// BILLET'S RULES TAKEN AWAY BY HAND, then the node routed by the host.
+		rules.start = egress.RouteRules{}
+		h.p.cfg.WorkspaceRouting = config.WorkspaceRoutingHost
+
+		if err := h.p.ensureHostRules(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if script := hostScript(w); !strings.Contains(script, "meta oiftype != ether counter drop") {
+			t.Errorf("the refusal of a tunnel went though a guest's chain may still be main's:\n%s", script)
+		}
 	})
 }

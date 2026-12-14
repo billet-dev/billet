@@ -212,7 +212,7 @@ Its preflight requires `nsenter`, `sysctl` and `nft`. A workspace is also refuse
 With `host`, the default, it leaves by the host's own policy routing. A VPN on the host that routes by a table of its own, such as Cloudflare WARP in Include mode, would then carry the guest's traffic under the host's identity. To prevent that, every table's directly reached networks are refused to the guest, which can refuse it public addresses its egress list admits.
 
 With `main`, the node routes the guest by the main table alone:
-- **The mark:** every connection the guest opens is marked, both ways, with billet's own mark, `0xb1e90000`. A guest whose own egress chain is narrowed to main's networks carries the mark in that chain too, written in the same transaction, so the narrower refusal is never in force without it.
+- **The mark:** every connection the guest opens is marked, both ways, with billet's own mark, `0xb1e90000`. Every such guest's own egress chain, an open runner's fork's included, carries the mark too, written in the same transaction as its narrower refusal, so neither is ever in force without the other, whatever becomes of the host's table.
 - **Two policy rules,** ahead of any VPN's, tagged `protocol 177`:
   - `priority 98 fwmark 0xb1e90000/0xffffffff lookup main`;
   - `priority 99 fwmark 0xb1e90000/0xffffffff unreachable`.
@@ -224,11 +224,11 @@ With `main`, the node routes the guest by the main table alone:
 - **What is refused:** only the main and local tables' networks, beside the internal ranges.
 
 **When the node writes the mark:**
-- Only once both rules read back from the kernel as billet's, with nothing ahead of them but the local table's plain lookup, and nothing in the local table through a gateway. Until then, the guest is refused every table's networks, as with `host`.
+- Only once both rules read back from the kernel as billet's, with nothing ahead of them but the local table's plain lookup, and no unicast route in the local table. Until then, the guest is refused every table's networks, as with `host`.
 - Where another rule already holds priority 98 or 99, or decides ahead of them, the node adds nothing and routes guests as with `host`.
-- When the rules cannot be read after a write that marked, the node leaves what is in force rather than un-mark every guest.
+- When the rules cannot be read while the host's mark chain holds rules, or the host's networks cannot be read while the rules in force are those last written, the node leaves what is in force rather than un-mark every guest or write rules that refuse less.
 
-**Turning `main` off:** the mark's chain is emptied at once. Billet's two rules are removed only once no guest's own chain is still narrowed.
+**Turning `main` off:** the mark's chain is emptied at once. Billet's two rules, and a marker file beside the jails written before any guest was routed by main, are removed only once no guest's own chain may still be narrowed, an earlier process's included. While the marker is there, the refusal of a tunnel stays, however billet's rules have gone.
 
 **What the refusal of a tunnel does not cover:** a VPN on an Ethernet-type device, such as a TAP, or policy-based IPsec. Neither is a way out a guest routed by `main` is promised to be kept from.
 

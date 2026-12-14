@@ -308,9 +308,10 @@ type binding struct {
 	// own is the node's own public addresses, each a /32 (#1437), which a workspace's chain refuses
 	// before its storage network as well as within refuse (#1510).
 	own []netip.Prefix
-	// byMain says refuse and a public guest's prefixes were made from the networks the main table
-	// reaches alone, for a guest routed by main (#2088), which the host's rules then refuse any way out
-	// but an Ethernet device for as long as it is in force (Host.AnyRoutedByMain).
+	// byMain says a routed guest is routed by main (#2088): its chain marks what it sends to be, and its
+	// refusal and a public guest's prefixes were made from the networks the main table reaches alone. The
+	// host's rules refuse it any way out but an Ethernet device for as long as such rules are in force
+	// (Host.AnyRoutedByMain).
 	byMain bool
 	// storage is the storage network the guest reaches on Ceph's ports, marked for
 	// the role's guard; nil for none.
@@ -575,6 +576,12 @@ func attachScript(b binding) string {
 	} else {
 		chainIn(table, "job")
 		rule("job", "%s", markDNS)
+
+		// AN OPEN GUEST ROUTED BY MAIN (a runner's fork) MARKS ALL BUT ITS DNS ITSELF too (#2088), so its
+		// way by main needs nothing of the host's table, which a flush can take.
+		if b.byMain {
+			rule("job", "meta mark 0 meta mark set %#x", workspacenet.RouteMark)
+		}
 	}
 
 	line(`add element %s guests { "%s" : jump job_%s }`, table, b.iface, b.key)

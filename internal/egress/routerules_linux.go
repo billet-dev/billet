@@ -13,8 +13,8 @@ import (
 const routeRulesWhat = "this host's policy rules"
 
 // readRouteRules reads this host's IPv4 policy rules over rtnetlink and judges billet's (#2088), and
-// the local table their one predecessor looks in: a unicast route there through a gateway decides a
-// guest's packet before billet's rules, and leaves it by a way no refusal names.
+// the local table their one predecessor looks in: a unicast route there, a default through a device
+// among them, decides a guest's packet before billet's rules, by a way no refusal names.
 func readRouteRules() (RouteRules, error) {
 	msgs, err := nlDump(syscall.RTM_GETRULE, syscall.AF_INET, routeRulesWhat)
 	if err != nil {
@@ -31,21 +31,21 @@ func readRouteRules() (RouteRules, error) {
 		return RouteRules{}, err
 	}
 
-	gateway, err := localRoutesThroughAGateway(routes)
+	unicast, err := localUnicastRoutes(routes)
 	if err != nil {
 		return RouteRules{}, err
 	}
 
-	if gateway && r.Blocked == "" {
-		r.Blocked = "the local table routes through a gateway, which decides before billet's rules"
+	if unicast && r.Blocked == "" {
+		r.Blocked = "the local table holds a unicast route, which decides before billet's rules"
 	}
 
 	return r, nil
 }
 
-// localRoutesThroughAGateway says whether the local table holds a unicast route through a gateway,
-// which the kernel never makes there itself.
-func localRoutesThroughAGateway(msgs []nlMessage) (bool, error) {
+// localUnicastRoutes says whether the local table holds a unicast route, which the kernel never makes
+// there itself: its own are local and broadcast addresses.
+func localUnicastRoutes(msgs []nlMessage) (bool, error) {
 	for i := range msgs {
 		data := msgs[i].data
 		if msgs[i].kind != syscall.RTM_NEWROUTE {
@@ -63,22 +63,17 @@ func localRoutesThroughAGateway(msgs []nlMessage) (bool, error) {
 			return false, fmt.Errorf("egress: read a route's attributes: %w", err)
 		}
 
-		gateway := false
-
 		for _, a := range attrs {
-			switch a.kind {
-			case syscall.RTA_TABLE:
+			if a.kind == syscall.RTA_TABLE {
 				if len(a.value) != 4 {
 					return false, errors.New("egress: a route's table is not a number")
 				}
 
 				table = binary.NativeEndian.Uint32(a.value)
-			case syscall.RTA_GATEWAY, rtaVia, rtaNHID, syscall.RTA_MULTIPATH:
-				gateway = true
 			}
 		}
 
-		if family == syscall.AF_INET && kind == syscall.RTN_UNICAST && table == rtTableLocal && gateway {
+		if family == syscall.AF_INET && kind == syscall.RTN_UNICAST && table == rtTableLocal {
 			return true, nil
 		}
 	}
