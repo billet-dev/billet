@@ -1,4 +1,4 @@
--- migration 156: browser_session_egress
+-- migration 157: browser_session_egress
 --
 -- THE ADDRESS A BROWSER SESSION'S TRAFFIC LEAVES FROM, MEASURED (#1565). As a session starts,
 -- its node dials the edge's probe from the session's own network namespace before its guest

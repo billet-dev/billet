@@ -163,6 +163,8 @@ type Server struct {
 
 	// alerts is `server.alerts`, or nil where it names no rule; see WithAlerts.
 	alerts *Alerts
+	// comments is server.pull_request_comments turned on, nil where it is not.
+	comments *PullRequestComments
 	// alertEvaluateEvery, alertDeliverEvery and alertRetryFirst pace the alert loops;
 	// see WithAlertPacing. Zero selects each default.
 	alertEvaluateEvery, alertDeliverEvery, alertRetryFirst time.Duration
@@ -589,6 +591,14 @@ func (s *Server) Run(ctx context.Context) error {
 	group.Background("github repository proofs", func(ctx context.Context) {
 		s.proveRepositories(ctx, targets)
 	})
+
+	// AND A PULL REQUEST'S COMMENT OF ITS OWN JOBS IS WRITTEN WHERE THE DEPLOYMENT TURNED THEM ON
+	// (#519), under the same rule: it decides nothing.
+	if s.comments != nil {
+		group.Background("pull request comments", func(ctx context.Context) {
+			s.writeComments(ctx, targets)
+		})
+	}
 
 	// AND A JOB BILLET ENDED IS RE-RUN WHERE A TIER ASKS, under the same rule: GitHub
 	// slow, refusing or gone costs the re-run and never a job waiting to start.

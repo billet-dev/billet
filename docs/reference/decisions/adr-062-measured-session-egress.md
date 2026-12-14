@@ -1,4 +1,4 @@
-# ADR-061: A browser session's egress address is measured by the edge, from the session's own namespace, as it starts
+# ADR-062: A browser session's egress address is measured by the edge, from the session's own namespace, as it starts
 
 Accepted, 2026-12-14. Issue [#1565](https://github.com/billet-dev/billet/issues/1565), the first of its parts; the design is on the issue, approved by billet-manager on the reference deployment's owner's behalf.
 

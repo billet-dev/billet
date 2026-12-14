@@ -18,7 +18,7 @@ import (
 // A BROWSER SESSION'S EGRESS ADDRESS, MEASURED (#1565). As a session starts, its node dials the
 // edge's probe from the session's own network namespace before its guest exists, presenting
 // the session's probe, and the edge records the source address it saw: a session's address is
-// billet's measurement of that run, never a node's or a guest's word. Migration 156.
+// billet's measurement of that run, never a node's or a guest's word. Migration 157.
 
 // ErrEgressProbeUnknown is a probe the ledger records nothing for: none like it was made, its
 // session's address is recorded already, or it was made more than EgressProbeWithin ago.

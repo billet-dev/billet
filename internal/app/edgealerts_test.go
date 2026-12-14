@@ -93,7 +93,7 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 		repo           string
 		run, id, owner int64
 	}{{"acme/api", 41000, 501, 10}, {"acme/secret", 42000, 502, 10}} {
-		if n, err := a.RecordRepositoryProof(t.Context(), proof.repo, proof.run, proof.id, proof.owner); err != nil ||
+		if n, err := a.RecordRepositoryProof(t.Context(), proof.repo, proof.run, proof.id, proof.owner, alloc.RunPullRequests{}); err != nil ||
 			n != 1 {
 			t.Fatalf("prove %s: %d, %v", proof.repo, n, err)
 		}
