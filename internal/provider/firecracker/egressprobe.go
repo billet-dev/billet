@@ -70,40 +70,47 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNa
 	case err == nil:
 		p.log.Info("a browser session's egress was measured", "session", spec.Browser.SessionID, "took", took)
 	case errors.Is(err, errProbeRefused):
-		// A START ASKED AGAIN probes again, and finds its session's address recorded.
-		p.log.Info("a browser session's egress probe was refused: its address is recorded already, or its "+
-			"probe is unknown", "session", spec.Browser.SessionID, "took", took)
+		// A START ASKED AGAIN probes again, and finds its session's address recorded; but an edge that
+		// saw no public address (a private path to it, a balancer in front) answers so too.
+		p.log.Warn("a browser session's egress probe was refused: its address is recorded already, its probe "+
+			"is unknown, or the edge saw an address no session leaves from", "session", spec.Browser.SessionID,
+			"took", took)
 	default:
 		p.log.Warn("a browser session starts with its egress address unknown: its probe failed",
 			"session", spec.Browser.SessionID, "took", took, "error", err)
 	}
 }
 
-// probeAdmits refuses an edge address the host keeps every session from: one that is not public, one
-// of the node's own, or one on a network the host is on, which could not be read is refused too.
+// probeAdmits refuses an edge address the host keeps every session from (admitProbeAddress).
 func (p *Provider) probeAdmits(addr netip.Addr) error {
+	if p.egress == nil {
+		return admitProbeAddress(addr, nil)
+	}
+
+	return admitProbeAddress(addr, p.egress.OnLink)
+}
+
+// admitProbeAddress refuses an edge address the host keeps every session from: one that is not public,
+// or one on a network the host is on, the node's own addresses among them (egress.Host.OnLink), which
+// could not be read is refused too. onLink nil reads none: a host with no egress runs no session.
+func admitProbeAddress(addr netip.Addr, onLink func() ([]netip.Prefix, error)) error {
 	if !workspacenet.IsPublic(addr) {
 		return errors.New("the edge's address is not a public one, which a session's traffic cannot reach")
 	}
 
-	if p.egress == nil {
+	if onLink == nil {
 		return nil
 	}
 
-	for _, own := range p.egress.OwnPrefixes() {
-		if own.Contains(addr) {
-			return errors.New("the edge's address is this node's own, which every session is refused")
-		}
-	}
-
-	onLink, err := p.egress.OnLink()
+	nets, err := onLink()
 	if err != nil {
 		return fmt.Errorf("could not tell which networks this host is on: %w", err)
 	}
 
-	for _, n := range onLink {
+	for _, n := range nets {
 		if n.Contains(addr) {
-			return errors.New("the edge's address is on a network this host is on, which every session is refused")
+			return errors.New("the edge's address is on a network this host is on, or is its own, which every " +
+				"session is refused")
 		}
 	}
 

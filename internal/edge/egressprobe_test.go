@@ -1,9 +1,12 @@
 package edge
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -199,5 +202,76 @@ func TestTheProbeRouteIsBoundedAndServedOnlyWhereAsked(t *testing.T) {
 	if code != unrouted || body != unroutedBody {
 		t.Errorf("an edge given no probes answered %d %q, where a path it has not answers %d %q", code, body,
 			unrouted, unroutedBody)
+	}
+}
+
+// A PROBE'S BODY IS READ WITHIN ITS OWN DEADLINE, AND A SLOW ONE HOLDS NO PLACE (#1565): against a
+// real server, a sender that stalls its body is answered 400 within the deadline, and while every
+// place's worth of senders stall, a session's probe is still recorded.
+func TestASlowProbeBodyHoldsNoPlace(t *testing.T) {
+	t.Parallel()
+
+	probes := &fakeProbes{}
+	_, h := probeEdge(t, probes)
+
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	// stall opens a probe whose body never comes: its headers promise 43 bytes and send none.
+	stall := func() net.Conn {
+		c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", host)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = c.Close() })
+
+		if _, err := io.WriteString(c, "POST /browser/egress-probe HTTP/1.1\r\nHost: "+strings.TrimPrefix(origin,
+			"https://")+"\r\nContent-Length: 43\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+
+		return c
+	}
+
+	stalled := make([]net.Conn, 0, egressProbing)
+	for range egressProbing {
+		stalled = append(stalled, stall())
+	}
+
+	// A SESSION'S PROBE, while every place's worth of senders stall.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/browser/egress-probe",
+		strings.NewReader(strings.Repeat("p", 43)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req.Host = strings.TrimPrefix(origin, "https://")
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("a probe beside %d stalled senders answered %d, want 204", egressProbing, resp.StatusCode)
+	}
+
+	// EACH STALLED SENDER IS ANSWERED 400 within the deadline, never held for the server's own.
+	_ = stalled[0].SetReadDeadline(time.Now().Add(egressProbeBodyWait + 10*time.Second)) //nolint:errcheck // a failure guard
+
+	got, err := http.ReadResponse(bufio.NewReader(stalled[0]), nil)
+	if err != nil {
+		t.Fatalf("a stalled sender was answered nothing within the deadline: %v", err)
+	}
+
+	_ = got.Body.Close()
+
+	if got.StatusCode != http.StatusBadRequest {
+		t.Errorf("a stalled sender was answered %d, want 400", got.StatusCode)
 	}
 }

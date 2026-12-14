@@ -357,3 +357,38 @@ func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T)
 		t.Errorf("a probe to a loopback edge dialled %v", quiet.dialed)
 	}
 }
+
+// AN EDGE THE HOST KEEPS SESSIONS FROM IS NEVER ADMITTED (#1565): an address that is not public, one
+// on a network the host is on (its own addresses among them, as egress.Host.OnLink answers them), and
+// any when the host's networks cannot be read; a public address off them is admitted.
+func TestAnEdgeTheHostKeepsSessionsFromIsNeverAdmitted(t *testing.T) {
+	t.Parallel()
+
+	public := netip.MustParseAddr("9.9.9.9")
+	onLink := func() ([]netip.Prefix, error) {
+		return []netip.Prefix{netip.MustParsePrefix("1.2.3.0/24"), netip.MustParsePrefix("5.6.7.8/32")}, nil
+	}
+
+	if err := admitProbeAddress(public, onLink); err != nil {
+		t.Errorf("a public address off the host's networks was refused: %v", err)
+	}
+
+	for raw, read := range map[string]func() ([]netip.Prefix, error){
+		"10.0.0.1":    onLink,
+		"192.0.2.1":   onLink,
+		"1.2.3.4":     onLink,
+		"5.6.7.8":     onLink,
+		"9.9.9.9":     func() ([]netip.Prefix, error) { return nil, errors.New("unread") },
+		"2600::1":     onLink,
+		"127.0.0.1":   nil,
+		"100.64.0.10": nil,
+	} {
+		if err := admitProbeAddress(netip.MustParseAddr(raw), read); err == nil {
+			t.Errorf("%s was admitted", raw)
+		}
+	}
+
+	if err := admitProbeAddress(public, nil); err != nil {
+		t.Errorf("a public address on a host reading no networks was refused: %v", err)
+	}
+}

@@ -194,10 +194,9 @@ func runRealBrowserSession(t *testing.T, p *Provider, env realHost, snapshot str
 	// ITS EGRESS PROBED AS A REAL START PROBES IT (#1565), at a public https site that answers no
 	// probe: the probe's own cost inside a real launch is read from the provider's log, and the start
 	// goes on all the same.
+	// NEVER PUT BACK: a session a failed run left lives on until its settle, and reads the logger.
 	probes := &probeLog{next: p.log.Handler()}
 	p.log = slog.New(probes)
-
-	t.Cleanup(func() { p.log = slog.New(probes.next) })
 
 	began := time.Now()
 
