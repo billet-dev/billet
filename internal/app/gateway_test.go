@@ -185,8 +185,8 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 	}
 
 	if err := control.Probe(t.Context(), "https://127.0.0.1:2/browser/egress-probe", egressprobe.NewSecret("a-probe")); err == nil ||
-		!strings.Contains(err.Error(), "the request") {
-		t.Errorf("a probe at another edge answered %v, want the request refused", err)
+		!strings.Contains(err.Error(), "names another edge") {
+		t.Errorf("a probe at another edge answered %v, want it said to be another edge", err)
 	}
 
 	cancel()

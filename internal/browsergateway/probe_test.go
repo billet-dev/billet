@@ -189,8 +189,10 @@ func TestTheGatewaysProbeAloneReachesTheDeniedEdge(t *testing.T) {
 
 	none.dial = g.dial
 
-	if err := none.ProbeEgress(t.Context(), origin+egressprobe.Path, probe); !errors.Is(err, errProbeURL) {
-		t.Errorf("a gateway with no edge answered %v, want errProbeURL", err)
+	for _, at := range []string{origin + egressprobe.Path, egressprobe.Path} {
+		if err := none.ProbeEgress(t.Context(), at, probe); !errors.Is(err, errProbeURL) {
+			t.Errorf("a gateway with no edge answered %v at %s, want errProbeURL", err, at)
+		}
 	}
 
 	if after := dials(); after != before {

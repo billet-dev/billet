@@ -437,12 +437,34 @@ type rig struct {
 	l     *fakeLambda
 	g     *fakeGateway
 	order []string
+	// logs is what the provider logged.
+	logs *lockedLog
+}
+
+// lockedLog is a log a provider writes from its own goroutines and a test reads.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.String()
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
-	r := &rig{}
+	r := &rig{logs: &lockedLog{}}
 	r.l = newFakeLambda(t, &r.order)
 	r.g = &fakeGateway{held: map[browsergateway.Digest][]string{}, order: &r.order, identity: sha256.Sum256([]byte("gw"))}
 
@@ -461,7 +483,7 @@ func newRig(t *testing.T) *rig {
 
 			return microvmbridge.Dial(ctx, url, nil, client, class, secret, microvmbridge.Options{})
 		},
-		Log: slog.New(slog.DiscardHandler),
+		Log: slog.New(slog.NewTextHandler(r.logs, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1711,5 +1733,27 @@ func TestASessionsProbeHoldsItsLaunchNoLongerThanItsBound(t *testing.T) {
 
 	if left <= 0 || left > provider.EgressProbeWithin {
 		t.Errorf("the gateway was asked with %v left, want a deadline within %v", left, provider.EgressProbeWithin)
+	}
+
+	if logs := r.logs.String(); !strings.Contains(logs, "did not answer its probe within its bound") {
+		t.Errorf("a probe whose bound passed logged %q", logs)
+	}
+}
+
+// A START WHOSE PROBE HOLDS NO PROBE SAYS SO, AND ASKS ITS GATEWAY NOTHING (#1565).
+func TestAStartWhoseProbeHoldsNoProbeSaysSo(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	spec := browserSpec(t, "billet-ws-empty", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe"}
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	if logs := r.logs.String(); !strings.Contains(logs, "its start's probe holds no probe") || len(r.g.probes) != 0 {
+		t.Errorf("a start with no probe logged %q and asked the gateway %q", logs, r.g.probes)
 	}
 }

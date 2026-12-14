@@ -83,6 +83,9 @@ const (
 	// gateway could not present.
 	controlProbeRefused = "probe_refused"
 	controlProbeFailed  = "probe_failed"
+	// controlProbeEdge is a probe at an edge the gateway does not name: another's, or none, its
+	// file naming no edge_origin.
+	controlProbeEdge = "probe_edge"
 )
 
 // ErrControl is a request the gateway refused, or an answer the client could not read.
@@ -175,7 +178,8 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 		cancel()
 	}
 
-	// A PROBE WITHIN ITS OWN BOUND, inside the node's, so it answers before its node gives up.
+	// A PROBE WITHIN ITS OWN BOUND, which is the node's less a margin for the channel, so it
+	// normally answers before its node gives up.
 	if req.Op == opProbe && ans.Error == "" {
 		probeCtx, cancel := context.WithTimeout(ctx, probeWithin)
 
@@ -184,8 +188,8 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 		case errors.Is(err, egressprobe.ErrRefused):
 			ans = controlAnswer{Error: controlProbeRefused}
 		case errors.Is(err, errProbeURL):
-			// A URL BUT THE EDGE ITS FILE NAMES IS A REQUEST IT DOES NOT TAKE, never a failed probe.
-			ans = controlAnswer{Error: controlRefusedRequest}
+			// AN EDGE ITS FILE DOES NOT NAME is said apart, never as a failed probe.
+			ans = controlAnswer{Error: controlProbeEdge}
 		default:
 			ans = controlAnswer{Error: controlProbeFailed}
 		}
@@ -200,8 +204,8 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 }
 
 // probeWithin bounds the gateway's presentation of a probe below the node's own bound
-// (egressprobe.Within), so the node hears what became of it rather than giving up first while the
-// edge may still record it.
+// (egressprobe.Within), which began before the node reached the channel, so the node normally hears
+// what became of it rather than giving up first while the edge may still record it.
 const probeWithin = egressprobe.Within - 750*time.Millisecond
 
 // opName is op as a log may say it: one of the operations, or "other", never a peer's words.
@@ -223,8 +227,12 @@ func (s *ControlServer) answer(registrant string, req controlRequest) controlAns
 	switch req.Op {
 	case opProbe:
 		// ITS PRESENTATION IS MADE BY handle, under the connection's context.
-		if req.Digest != "" || req.Open || req.Hosts != nil || req.URL == "" || req.Probe == "" || s.Probe == nil {
+		if req.Digest != "" || req.Open || req.Hosts != nil || req.URL == "" || req.Probe == "" {
 			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		if s.Probe == nil {
+			return controlAnswer{Error: controlProbeEdge}
 		}
 
 		return controlAnswer{}
@@ -430,6 +438,8 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return ans, egressprobe.ErrRefused
 	case controlProbeFailed:
 		return ans, fmt.Errorf("%w: the gateway could not present the probe", ErrControl)
+	case controlProbeEdge:
+		return ans, fmt.Errorf("%w: the gateway names another edge, or none (its edge_origin)", ErrControl)
 	default:
 		return ans, fmt.Errorf("%w: an answer of no kind it speaks", ErrControl)
 	}

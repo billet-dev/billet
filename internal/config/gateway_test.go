@@ -54,6 +54,13 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		"an edge with a user":      {"edge_origin: https://plane.example:8443", "edge_origin: https://u@plane.example:8443", "edge_origin"},
 		"an edge with a query":     {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:8443?x", "edge_origin"},
 		"an edge with a dot":       {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example.:8443", "edge_origin"},
+		"an edge's default port":   {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:443", "edge_origin"},
+		"an edge's empty port":     {"edge_origin: https://plane.example:8443", `edge_origin: "https://plane.example:"`, "edge_origin"},
+		"an edge's padded port":    {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:08443", "edge_origin"},
+		"an edge's port too large": {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:99999", "edge_origin"},
+		"an edge's odd name":       {"edge_origin: https://plane.example:8443", "edge_origin: https://pl_ane.example:8443", "edge_origin"},
+		"an edge at IPv6":          {"edge_origin: https://plane.example:8443", "edge_origin: https://[2001:db8::1]:8443", "edge_origin"},
+		"an edge at a mapped IPv4": {"edge_origin: https://plane.example:8443", "edge_origin: https://[::ffff:1.2.3.4]:8443", "edge_origin"},
 	} {
 		bad := strings.Replace(goodGateway, c.from, c.to, 1)
 		if bad == goodGateway {

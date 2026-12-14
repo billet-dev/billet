@@ -118,15 +118,24 @@ func (c *GatewayConfig) Validate() error {
 	return nil
 }
 
-// httpsOrigin is whether o is an https origin as the edge spells its own (EdgeConfig.Origin): a
-// scheme and a lower-case host, with a port or none, and nothing else, not even a trailing slash.
+// httpsOrigin is whether o is an origin server.edge.public_url may name, https, spelled as the edge
+// spells its own (EdgeConfig.Origin), so the plane's probe URL can equal it: the edge's own rule of
+// a public URL, and a host that is a name or an IPv4 address, since a probe is presented over IPv4
+// alone.
 func httpsOrigin(o string) bool {
-	u, err := url.Parse(o)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Opaque != "" {
+	e := &EdgeConfig{PublicURL: o}
+	if !strings.HasPrefix(o, "https://") || len(e.publicURLErrors()) != 0 || o != e.Origin() {
 		return false
 	}
 
-	return !strings.HasSuffix(u.Hostname(), ".") && o == "https://"+strings.ToLower(u.Host)
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+
+	a, err := netip.ParseAddr(u.Hostname())
+
+	return err != nil || a.Is4()
 }
 
 // sharedAddressSpace is RFC 6598's, a carrier's, which netip calls neither private nor loopback.

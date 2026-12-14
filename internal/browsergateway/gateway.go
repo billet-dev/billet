@@ -334,8 +334,10 @@ func asciiLower(s string) string {
 // edge records the address a session's traffic leaves from: url exactly cfg.ProbeOrigin and the
 // probe's path, the edge's name resolved by the gateway's resolvers, and dialled as the gateway
 // dials a session's origin. ITS ONE EXCEPTION TO WHAT A SESSION REACHES IS cfg.Deny, which names
-// the deployment's own addresses and so its edge: an address that is not public, or one this host
-// holds, is refused it as a session's is, and nothing a session asks for is judged by it.
+// the deployment's own addresses and so its edge: lifted for whatever the configured name resolves
+// to, whose certificate is verified as that name before the probe is sent. An address that is not
+// public is refused it as a session's is (and, where Held is set, one this host holds; a
+// deployment's gateway leaves that to its unit), and nothing a session asks for is judged by it.
 // egressprobe.ErrRefused for a probe the edge records nothing for.
 func (g *Gateway) ProbeEgress(ctx context.Context, url string, probe *egressprobe.Secret) error {
 	if g.cfg.ProbeOrigin == "" || url != g.cfg.ProbeOrigin+egressprobe.Path {
