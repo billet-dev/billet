@@ -215,6 +215,13 @@ type ReadOps interface {
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
 	ListJobSummaries(ctx context.Context,
 		arg ledgerdb.ListJobSummariesParams) ([]ledgerdb.ListJobSummariesRow, error)
+	ListPullRequestsDue(ctx context.Context,
+		arg ledgerdb.ListPullRequestsDueParams) ([]ledgerdb.ListPullRequestsDueRow, error)
+	CountPullRequestBodyRefusals(ctx context.Context, arg ledgerdb.CountPullRequestBodyRefusalsParams) (int64, error)
+	ListPullRequestJobs(ctx context.Context,
+		arg ledgerdb.ListPullRequestJobsParams) ([]ledgerdb.ListPullRequestJobsRow, error)
+	ReadPullRequestComment(ctx context.Context,
+		arg ledgerdb.ReadPullRequestCommentParams) ([]ledgerdb.ReadPullRequestCommentRow, error)
 	ListJobsAwaitingRepositoryProof(ctx context.Context,
 		arg ledgerdb.ListJobsAwaitingRepositoryProofParams) ([]ledgerdb.ListJobsAwaitingRepositoryProofRow, error)
 	ListRunJobSummaries(ctx context.Context,
@@ -657,6 +664,20 @@ type WriteOps interface {
 	RecordJobResult(ctx context.Context, arg ledgerdb.RecordJobResultParams) error
 	RecordJobIdentity(ctx context.Context, arg ledgerdb.RecordJobIdentityParams) error
 	RecordRepositoryProof(ctx context.Context, arg ledgerdb.RecordRepositoryProofParams) (int64, error)
+	RecordRunPullRequestRead(ctx context.Context, arg ledgerdb.RecordRunPullRequestReadParams) error
+	RecordRunPullRequests(ctx context.Context, arg ledgerdb.RecordRunPullRequestsParams) error
+	ClearRunPullRequests(ctx context.Context, arg ledgerdb.ClearRunPullRequestsParams) error
+	RecordPullRequestComment(ctx context.Context, arg ledgerdb.RecordPullRequestCommentParams) error
+	RecordPullRequestCommentNext(ctx context.Context, arg ledgerdb.RecordPullRequestCommentNextParams) error
+	MarkRunPullRequestCommentsStale(ctx context.Context, arg ledgerdb.MarkRunPullRequestCommentsStaleParams) error
+	ClearPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.ClearPullRequestCommentCreateAskedParams) error
+	EnsurePullRequestComment(ctx context.Context, arg ledgerdb.EnsurePullRequestCommentParams) error
+	ForgetPullRequestComment(ctx context.Context, arg ledgerdb.ForgetPullRequestCommentParams) error
+	RecordPullRequestCommentFound(ctx context.Context, arg ledgerdb.RecordPullRequestCommentFoundParams) error
+	RecordPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.RecordPullRequestCommentCreateAskedParams) error
+	RecordPullRequestBodyRefused(ctx context.Context, arg ledgerdb.RecordPullRequestBodyRefusedParams) error
 	DecideStranded(ctx context.Context, arg ledgerdb.DecideStrandedParams) (int64, error)
 	DecideJobStranded(ctx context.Context, arg ledgerdb.DecideJobStrandedParams) (int64, error)
 	AskStrandedForTier(ctx context.Context, arg ledgerdb.AskStrandedForTierParams) error
