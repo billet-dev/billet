@@ -54,8 +54,9 @@ func TestRealEgressHoldsABrowserSessionsTCPToTheNameItCarries(t *testing.T) { //
 	n.upstream.answer = realPublic
 	n.upstream.mu.Unlock()
 
-	// THE GUARD ADMITS WHAT EGRESS'S REDIRECT MARKED, as the workspace host rules do.
-	addGuardRules(t, fmt.Sprintf("add rule inet billet_guard input iifname %q ct status dnat ct mark and %#x == %#x "+
+	// THE GUARD ADMITS WHAT EGRESS'S REDIRECT MARKED, ahead of its drop of the guest's own traffic,
+	// as the workspace host rules order them.
+	addGuardRules(t, fmt.Sprintf("insert rule inet billet_guard input iifname %q ct status dnat ct mark and %#x == %#x "+
 		"accept\n", n.network, GuestMarkMask, GuestMarkBase))
 
 	// THE CONTROLS: unlisted, the guest reaches the origin naming any host at all.
