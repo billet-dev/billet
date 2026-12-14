@@ -447,6 +447,35 @@ func (q *Queries) RecordPullRequestCommentCreateAsked(ctx context.Context, arg R
 	return err
 }
 
+const recordPullRequestCommentFound = `-- name: RecordPullRequestCommentFound :exec
+UPDATE pull_request_comments
+   SET comment_id = CAST($1 AS BIGINT), body_hash = '', target_path = CAST($2 AS TEXT),
+       app_id = CAST($3 AS BIGINT)
+ WHERE repository_id = CAST($4 AS BIGINT) AND number = CAST($5 AS BIGINT)
+`
+
+type RecordPullRequestCommentFoundParams struct {
+	CommentID    int64
+	TargetPath   string
+	AppID        int64
+	RepositoryID int64
+	Number       int64
+}
+
+// billet's comment on one pull request found on GitHub, recorded with its App before it is edited: its
+// id alone, its digest left unknown so the next look reads GitHub again, its last write time and any
+// create asked kept until a write is confirmed.
+func (q *Queries) RecordPullRequestCommentFound(ctx context.Context, arg RecordPullRequestCommentFoundParams) error {
+	_, err := q.db.ExecContext(ctx, recordPullRequestCommentFound,
+		arg.CommentID,
+		arg.TargetPath,
+		arg.AppID,
+		arg.RepositoryID,
+		arg.Number,
+	)
+	return err
+}
+
 const recordPullRequestCommentNext = `-- name: RecordPullRequestCommentNext :exec
 INSERT INTO pull_request_comments (repository_id, number, next_at)
 VALUES (CAST($1 AS BIGINT), CAST($2 AS BIGINT), CAST($3 AS TEXT))

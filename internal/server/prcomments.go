@@ -262,11 +262,14 @@ func (s *Server) writeComment(ctx context.Context, targets map[string]Target, pr
 		return s.alloc.RecordPullRequestComment(ctx, pr, held.ID, prcomment.Hash(held.Body), target.Writer,
 			fromNow(commentEvery), seen)
 	case ok:
-		// THE COMMENT FOUND IS RECORDED AS IT STANDS BEFORE IT IS EDITED, so a refusal of the edit keeps it,
-		// and its App, bound to the pull request.
-		if err := s.alloc.RecordPullRequestComment(ctx, pr, held.ID, prcomment.Hash(held.Body), target.Writer,
-			fromNow(commentEvery), 0); err != nil {
-			return err
+		// A COMMENT FOUND THAT THE LEDGER DOES NOT HOLD is recorded with its App before it is edited, so a
+		// refusal of the edit keeps it bound to the pull request; its digest is left unknown and its create
+		// asked kept, so the pull request stays due and its next look reads GitHub again, whatever this edit's
+		// answer was.
+		if held.ID != rec.CommentID {
+			if err := s.alloc.RecordPullRequestCommentFound(ctx, pr, held.ID, target.Writer); err != nil {
+				return err
+			}
 		}
 		err = session.Edit(ctx, held.ID, body)
 	default:

@@ -582,14 +582,14 @@ func TestARefusedEditKeepsTheCommentFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
-	if err != nil || rec.CommentID != 1001 || rec.Writer != acmeWriter || rec.CreateAskedAt != "" ||
-		rec.BodyHash != prcomment.Hash(prcomment.Marker+"\nan older body") {
-		t.Errorf("after a refused edit the record is %+v (%v); want 1001 as it stands, bound to acme's App", rec, err)
+	// ITS DIGEST UNKNOWN, so the next look reads GitHub again rather than trust a body it never confirmed.
+	if err != nil || rec.CommentID != 1001 || rec.Writer != acmeWriter || rec.CreateAskedAt != "" || rec.BodyHash != "" {
+		t.Errorf("after a refused edit the record is %+v (%v); want 1001 bound to acme's App, its digest unknown", rec, err)
 	}
 }
 
-// A COMMENT CONFIRMED ABSENT IS FORGOTTEN WHOLE: a create asked and retired takes the comment it replaced with it,
-// so a later body equal to the old one is written, never skipped as unchanged.
+// A COMMENT CONFIRMED ABSENT IS FORGOTTEN WHOLE: a recorded comment gone from GitHub, whose pull request lost its
+// last job, leaves no id, digest, write time or App behind, so when the job comes back the same body is written again.
 func TestACommentConfirmedAbsentIsForgotten(t *testing.T) {
 	t.Parallel()
 
@@ -601,22 +601,56 @@ func TestACommentConfirmedAbsentIsForgotten(t *testing.T) {
 	}
 	body := prcomment.Render(prcomment.Comment{Jobs: commentJobs(jobs), Edge: s.comments.Edge})
 	now := time.Now()
-	// THE OLD COMMENT SAID THIS BODY, a create since asked for its replacement, and the body is now refused.
 	if err := a.RecordPullRequestComment(t.Context(), pr7, 900, prcomment.Hash(body), acmeWriter, now, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.RecordPullRequestBodyRefused(t.Context(), pr7, prcomment.Hash(body), now, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now.Add(-time.Hour), acmeWriter); err != nil {
-		t.Fatal(err)
-	}
 
+	// ITS RUN READ AGAIN LISTING NONE, and GitHub holds no comment of billet's.
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 600, 1428, 3456, alloc.RunPullRequests{Read: true}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.writeComment(t.Context(), targets, pr7, now); err != nil {
 		t.Fatal(err)
 	}
 	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
-	if err != nil || rec.CommentID != 0 || rec.BodyHash != "" || rec.CreateAskedAt != "" || rec.Writer != (alloc.CommentWriter{}) {
-		t.Errorf("a comment confirmed absent left %+v (%v); want it forgotten whole", rec, err)
+	if err != nil || rec.CommentID != 0 || rec.BodyHash != "" || rec.WrittenAt != "" || rec.CreateAskedAt != "" ||
+		rec.Writer != (alloc.CommentWriter{}) {
+		t.Fatalf("a comment confirmed absent left %+v (%v); want it forgotten whole", rec, err)
+	}
+
+	// THE JOB BACK, THE SAME BODY: written again, never skipped as unchanged.
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 600, 1428, 3456, alloc.RunPullRequests{Read: true,
+		List: []alloc.RunPullRequest{{Number: 7, BaseRepositoryID: 1428}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeComment(t.Context(), targets, pr7, now); err != nil {
+		t.Fatal(err)
+	}
+	if creates, _, _, _ := writer.counts(); creates != 1 || writer.creates[0] != body {
+		t.Errorf("the job back: %d creates; want the original body created again", creates)
+	}
+}
+
+// A COMMENT FOUND AND EDITED IS READ FROM GITHUB AGAIN until a write is confirmed: its digest is never taken for
+// what GitHub holds, and its create stays asked.
+func TestAnEditNotConfirmedIsReadAgain(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeCommenter{}
+	s, a, targets := commentStack(t, writer)
+	now := time.Now()
+	if err := a.RecordPullRequestCommentCreateAsked(t.Context(), pr7, now.Add(-time.Hour), acmeWriter); err != nil {
+		t.Fatal(err)
+	}
+	writer.comment = &FoundComment{ID: 1001, Body: prcomment.Marker + "\nan older body"}
+	writer.writeErr = errors.New("connection reset after the edit")
+
+	if err := s.writeComment(t.Context(), targets, pr7, now); err == nil {
+		t.Fatal("an edit answered with an error was taken for a write")
+	}
+	rec, _, err := a.ReadPullRequestComment(t.Context(), pr7)
+	if err != nil || rec.CommentID != 1001 || rec.BodyHash != "" || rec.CreateAskedAt == "" || rec.WrittenAt != "" ||
+		rec.Writer != acmeWriter {
+		t.Errorf("an edit not confirmed left %+v (%v); want 1001 bound, its digest unknown, its create still asked", rec, err)
 	}
 }

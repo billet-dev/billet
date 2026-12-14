@@ -164,6 +164,15 @@ VALUES (CAST(@repository_id AS BIGINT), CAST(@number AS BIGINT), CAST(@body_hash
         CAST(@refused_at AS TEXT))
 ON CONFLICT (repository_id, number, body_hash) DO NOTHING;
 
+-- name: RecordPullRequestCommentFound :exec
+-- billet's comment on one pull request found on GitHub, recorded with its App before it is edited: its
+-- id alone, its digest left unknown so the next look reads GitHub again, its last write time and any
+-- create asked kept until a write is confirmed.
+UPDATE pull_request_comments
+   SET comment_id = CAST(@comment_id AS BIGINT), body_hash = '', target_path = CAST(@target_path AS TEXT),
+       app_id = CAST(@app_id AS BIGINT)
+ WHERE repository_id = CAST(@repository_id AS BIGINT) AND number = CAST(@number AS BIGINT);
+
 -- name: ForgetPullRequestComment :exec
 -- billet's comment on one pull request is confirmed absent: its id, digest, write time, App and any
 -- create asked go together, so nothing recorded stands for a comment GitHub does not hold.

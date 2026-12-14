@@ -652,6 +652,7 @@ type WriteOps interface {
 		arg ledgerdb.ClearPullRequestCommentCreateAskedParams) error
 	EnsurePullRequestComment(ctx context.Context, arg ledgerdb.EnsurePullRequestCommentParams) error
 	ForgetPullRequestComment(ctx context.Context, arg ledgerdb.ForgetPullRequestCommentParams) error
+	RecordPullRequestCommentFound(ctx context.Context, arg ledgerdb.RecordPullRequestCommentFoundParams) error
 	RecordPullRequestCommentCreateAsked(ctx context.Context,
 		arg ledgerdb.RecordPullRequestCommentCreateAskedParams) error
 	RecordPullRequestBodyRefused(ctx context.Context, arg ledgerdb.RecordPullRequestBodyRefusedParams) error

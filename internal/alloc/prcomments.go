@@ -277,6 +277,25 @@ func (a *Allocator) RecordPullRequestBodyRefused(ctx context.Context, pr PullReq
 	})
 }
 
+// RecordPullRequestCommentFound records billet's comment on pr found on GitHub, written by writer, before
+// it is edited: its id and App, its digest unknown so the next look reads GitHub again, its last write
+// time and any create asked kept until a write is confirmed.
+func (a *Allocator) RecordPullRequestCommentFound(ctx context.Context, pr PullRequestRef, commentID int64,
+	writer CommentWriter,
+) error {
+	if err := pr.valid(); err != nil || commentID <= 0 || !writer.valid() {
+		return fmt.Errorf("alloc: a comment found is recorded on a pull request by its id and its App, not %+v, "+
+			"comment %d, by %+v", pr, commentID, writer)
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		return state.WriteQueries(tx).RecordPullRequestCommentFound(ctx, ledgerdb.RecordPullRequestCommentFoundParams{
+			RepositoryID: pr.RepositoryID, Number: pr.Number, CommentID: commentID, TargetPath: writer.Path,
+			AppID: writer.AppID,
+		})
+	})
+}
+
 // ForgetPullRequestComment records billet's comment on pr confirmed absent: no comment of billet's was
 // found, so its id, digest, write time, App and any create asked go together.
 func (a *Allocator) ForgetPullRequestComment(ctx context.Context, pr PullRequestRef) error {
