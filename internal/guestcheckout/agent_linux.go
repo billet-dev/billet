@@ -220,8 +220,9 @@ func (a SystemdAgent) Sync(ctx context.Context) error {
 	}
 
 	go func() {
-		// THE GATE IS LET GO BEFORE THE ANSWER IS HANDED BACK (#2112): a sync that returned has
-		// returned, so the next one, asked the moment this one answers, is never refused.
+		// THE GATE IS LET GO BEFORE THE ANSWER IS HANDED BACK (#2112): a sync whose answer was
+		// handed back has let go, so the next one, asked the moment it answers, is never
+		// refused. One that answered with ctx's end still holds it until its syncfs returns.
 		var err error
 
 		func() {
