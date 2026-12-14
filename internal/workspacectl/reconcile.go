@@ -495,6 +495,7 @@ func (c *Controller) workspaces(ctx context.Context) error {
 	}
 
 	c.pruneRecoveries(open)
+	c.pruneSuspendPaces(open)
 
 	return errors.Join(errs...)
 }
@@ -533,6 +534,12 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		if !found {
 			return nil
 		}
+	}
+
+	// A SUSPEND ITS NODE DID NOT ANSWER IS ASKED AGAIN AT ITS PACE: one whose undo cannot be proved
+	// answers the same way every time, and was asked every pass for hours (#2071).
+	if pace, ok := c.suspendPaces[ws.ID]; ok && pace.generation == gen.ID && c.now().Before(pace.next) {
+		return nil
 	}
 
 	cmp, err := c.alloc.WorkspaceCompute(ctx, gen.SourceCompute)
@@ -647,11 +654,24 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceSuspend, body,
 		nodeplane.WorkspaceDispatch{Provider: cmp.Provider})
 	if err != nil {
-		return err
+		// A DELIVERY NOT ANSWERED is asked again at the same pace: its node may be carrying it out.
+		next := c.paceSuspend(ws.ID, gen.ID)
+
+		return fmt.Errorf("%w; asked again from %s", err, next.UTC().Format(time.RFC3339))
 	}
 
 	// WHAT THE NODE SAID IS RECORDED AND LOGGED BELOW, and never with the key it was sent.
 	res.Error = scrubbedCommand(res.Error, body)
+
+	// AN ANSWER THAT PROVED NO STOP IS PACED BEFORE ANYTHING OF IT IS RECORDED, so a record that
+	// fails, or evidence the ledger refuses, does not send the same suspend every pass; only a
+	// proved stop, or an abort, clears it below.
+	var next time.Time
+
+	unsettled := !res.Workspace.Aborted && (!res.OK || res.Workspace.Generation == nil)
+	if !res.Workspace.Aborted && (unsettled || !res.Workspace.Stopped) {
+		next = c.paceSuspend(ws.ID, gen.ID)
+	}
 
 	// THE HOLDERS ITS GUEST ENDED ARE GONE, whatever became of the suspend (#514 (d)): recorded on
 	// its generation by the first answer naming them, before anything else is recorded of it.
@@ -662,6 +682,8 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	}
 
 	if res.Workspace.Aborted {
+		delete(c.suspendPaces, ws.ID)
+
 		// AN ABORTED SUSPEND STOPPED NOTHING: what its home held before is what it holds.
 		c.keepHome(ctx, ws)
 
@@ -690,10 +712,11 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		return nil
 	}
 
-	if !res.OK || res.Workspace.Generation == nil {
-		// COULD-NOT-TELL: the next pass asks again with the same generation, which the
-		// node answers idempotently.
-		return fmt.Errorf("suspend on %s did not answer: %s", cmp.Node, res.Error)
+	if unsettled {
+		// COULD-NOT-TELL: asked again with the same generation, which the node answers
+		// idempotently, at the pace set above, which grows while it goes on not answering.
+		return fmt.Errorf("suspend on %s did not answer, asked again from %s: %s", cmp.Node,
+			next.UTC().Format(time.RFC3339), res.Error)
 	}
 
 	ev := *res.Workspace.Generation
@@ -727,9 +750,13 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		}
 	}
 
+	// A CAPTURE WHOSE STOP WAS NOT PROVED is asked again at the pace set above: its node's stop may
+	// go on failing, and would be asked every pass.
 	if !res.Workspace.Stopped {
 		return nil
 	}
+
+	delete(c.suspendPaces, ws.ID)
 
 	if err := c.recordHome(ctx, ws.ID, cmp, home, target.Wire, res.Workspace); err != nil {
 		return err
@@ -2343,4 +2370,56 @@ func (c *Controller) vmmEnded(ctx context.Context, ws workspace.Workspace, cmp w
 	}
 
 	return c.Stop(ctx, cmp)
+}
+
+// suspendPace is when a suspend its node did not answer is asked again, for its generation, and the
+// wait that pace was set with.
+type suspendPace struct {
+	generation string
+	next       time.Time
+	wait       time.Duration
+}
+
+// The pace of a suspend its node did not answer: from suspendRetryFirst, doubled each time it goes on
+// not answering, to suspendRetryMost.
+const (
+	suspendRetryFirst = 5 * time.Second
+	suspendRetryMost  = 5 * time.Minute
+)
+
+// paceSuspend sets when the suspend of workspace id's generation, which its node did not answer, is
+// asked again, and answers it: a wait doubled from the last one of the same generation's, within
+// suspendRetryMost.
+func (c *Controller) paceSuspend(id, generation string) time.Time {
+	if c.suspendPaces == nil {
+		c.suspendPaces = map[string]suspendPace{}
+	}
+
+	wait := suspendRetryFirst
+	if prior, ok := c.suspendPaces[id]; ok && prior.generation == generation {
+		wait = min(2*prior.wait, suspendRetryMost)
+	}
+
+	next := c.now().Add(wait)
+	c.suspendPaces[id] = suspendPace{generation: generation, next: next, wait: wait}
+
+	return next
+}
+
+// pruneSuspendPaces forgets the pace of every workspace no longer suspending among open, so one
+// removed, or suspended or resumed some other way, leaves nothing behind.
+func (c *Controller) pruneSuspendPaces(open []workspace.Workspace) {
+	suspending := map[string]bool{}
+
+	for idx := range open {
+		if open[idx].State == workspace.StateSuspending || open[idx].Request == workspace.RequestSuspend {
+			suspending[open[idx].ID] = true
+		}
+	}
+
+	for id := range c.suspendPaces {
+		if !suspending[id] {
+			delete(c.suspendPaces, id)
+		}
+	}
 }
