@@ -25,6 +25,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egressprobe"
 )
 
 // gatewayDir is a directory for a gateway's state and socket, directly under /tmp (a root-owned
@@ -78,6 +79,7 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 	cfg := &config.GatewayConfig{
 		Listen: "127.0.0.1:" + strconv.Itoa(freePort(t)), StateDir: filepath.Join(dir, "state"),
 		ControlSocket: filepath.Join(dir, "control.sock"), NodeUID: &node, Resolvers: []string{"1.1.1.1:53"},
+		EdgeOrigin: "https://127.0.0.1:1",
 	}
 
 	var (
@@ -173,6 +175,18 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 
 	if err := control.Register(t.Context(), sha256.Sum256([]byte("a session")), []string{"listed.example"}); err != nil {
 		t.Errorf("a node's registration: %v", err)
+	}
+
+	// A SESSION'S EGRESS PROBE IS THE GATEWAY'S TO PRESENT AT THE EDGE ITS FILE NAMES (#1565): taken as
+	// a request, not refused as one, and presented nowhere, since that edge is on loopback.
+	if err := control.Probe(t.Context(), cfg.EdgeOrigin+"/browser/egress-probe", egressprobe.NewSecret("a-probe")); err == nil ||
+		!strings.Contains(err.Error(), "could not present the probe") {
+		t.Errorf("a probe at the gateway's edge answered %v, want it taken and not presented", err)
+	}
+
+	if err := control.Probe(t.Context(), "https://127.0.0.1:2/browser/egress-probe", egressprobe.NewSecret("a-probe")); err == nil ||
+		!strings.Contains(err.Error(), "names another edge") {
+		t.Errorf("a probe at another edge answered %v, want it said to be another edge", err)
 	}
 
 	cancel()
