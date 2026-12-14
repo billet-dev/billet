@@ -11,6 +11,54 @@ import (
 	"github.com/billet-dev/billet/internal/state"
 )
 
+// A DAMAGED LIST OF EMBED ORIGINS IS SHOWN UNREADABLE, NEVER AS NONE (#1348): a row billet did
+// not write reads as unreadable in `show`'s text, which says how to set it again, and in its
+// JSON, where it carries no list.
+func TestADamagedEmbedOriginsRowIsShownUnreadable(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := writeJobsConfig(t, stateDir)
+	apps(t, cfg, "", "create", "--name", "backend", "--owner", "acme")
+	apps(t, cfg, "", "embed", "backend", "--origin", "https://a.example")
+
+	db, err := state.Open(t.Context(), stateDir)
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+
+	err = db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE applications SET embed_origins = ? WHERE name = ?`,
+			"https://a.example\nhttps://b.example", "backend")
+
+		return err
+	})
+	_ = db.Close()
+
+	if err != nil {
+		t.Fatalf("damage the row: %v", err)
+	}
+
+	if text, _ := apps(t, cfg, "", "show", "backend"); !strings.Contains(text,
+		"embeds: unreadable: the ledger holds a list billet did not write") ||
+		!strings.Contains(text, "billet applications embed") {
+		t.Errorf("show printed %q; want the list said unreadable and how to set it again", text)
+	}
+
+	shown, _ := apps(t, cfg, "", "show", "backend", "--json")
+
+	var got struct {
+		EmbedOrigins           []string `json:"embed_origins"`
+		EmbedOriginsUnreadable bool     `json:"embed_origins_unreadable"`
+	}
+	if err := json.Unmarshal([]byte(shown), &got); err != nil {
+		t.Fatalf("show --json: %v\n%s", err, shown)
+	}
+
+	if !got.EmbedOriginsUnreadable || len(got.EmbedOrigins) != 0 {
+		t.Errorf("show --json reads origins %q, unreadable %t; want none, said unreadable", got.EmbedOrigins,
+			got.EmbedOriginsUnreadable)
+	}
+}
+
 // recordedSession writes a recording session's record for app at stateDir, as the ledger holds
 // one made with its session, and settles it with hosts through the allocator, as its controller
 // would.

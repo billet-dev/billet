@@ -333,6 +333,7 @@ func edgeBrowserOptions(opts *edge.Options, cfg *config.Config, a *alloc.Allocat
 	opts.Browsers = cdp
 	opts.Views = cdp
 	opts.ViewBandwidth = int64(cfg.Server.Browsers.EffectiveViewBandwidth())
+	opts.EdgeViewBandwidth = int64(cfg.Server.Browsers.EffectiveEdgeViewBandwidth())
 
 	return cdp
 }
