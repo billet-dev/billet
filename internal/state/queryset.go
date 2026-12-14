@@ -249,6 +249,16 @@ type ReadOps interface {
 	ReadJobDestinations(ctx context.Context, leaseID string) ([]ledgerdb.ReadJobDestinationsRow, error)
 	ReadJobDestinationOpenings(ctx context.Context, leaseID string) (ledgerdb.ReadJobDestinationOpeningsRow, error)
 	ReadJobGuestReport(ctx context.Context, leaseID string) (ledgerdb.JobGuestReport, error)
+	ReadPushVAPIDKey(ctx context.Context) (ledgerdb.ReadPushVAPIDKeyRow, error)
+	CountPushSubscriptions(ctx context.Context, ownerID int64) (int64, error)
+	ReadPushSubscriptionByEndpoint(ctx context.Context,
+		arg ledgerdb.ReadPushSubscriptionByEndpointParams) (string, error)
+	ListPushSubscriptions(ctx context.Context, ownerID int64) ([]ledgerdb.ListPushSubscriptionsRow, error)
+	ListLivePushSubscriptions(ctx context.Context,
+		arg ledgerdb.ListLivePushSubscriptionsParams) ([]ledgerdb.ListLivePushSubscriptionsRow, error)
+	ListPushWorkspaces(ctx context.Context,
+		arg ledgerdb.ListPushWorkspacesParams) ([]ledgerdb.ListPushWorkspacesRow, error)
+	ReadPushNotified(ctx context.Context, workspaceID string) (ledgerdb.PushNotified, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
@@ -719,6 +729,14 @@ type WriteOps interface {
 	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) (int64, error)
 	RecordJobDestinationOpenings(ctx context.Context, arg ledgerdb.RecordJobDestinationOpeningsParams) error
 	RecordJobGuestReport(ctx context.Context, arg ledgerdb.RecordJobGuestReportParams) (int64, error)
+	RecordPushVAPIDKey(ctx context.Context, arg ledgerdb.RecordPushVAPIDKeyParams) (int64, error)
+	RecordPushSubscription(ctx context.Context, arg ledgerdb.RecordPushSubscriptionParams) error
+	DeletePushSubscription(ctx context.Context, arg ledgerdb.DeletePushSubscriptionParams) (int64, error)
+	ForgetPushSubscription(ctx context.Context, subscriptionID string) (int64, error)
+	DeletePushSubscriptionsOfSession(ctx context.Context, sessionID string) (int64, error)
+	DeleteStalePushSubscriptions(ctx context.Context, now string) (int64, error)
+	RecordPushNotified(ctx context.Context, arg ledgerdb.RecordPushNotifiedParams) error
+	DeleteStalePushNotified(ctx context.Context) (int64, error)
 	RecordJobTestResults(ctx context.Context, arg ledgerdb.RecordJobTestResultsParams) (int64, error)
 	DeleteJobTestResults(ctx context.Context, packed string) (int64, error)
 	RecordJobEgress(ctx context.Context, arg ledgerdb.RecordJobEgressParams) (int64, error)

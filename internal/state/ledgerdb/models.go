@@ -531,6 +531,14 @@ type PoolRunner struct {
 	GithubTarget       string
 }
 
+type PushNotified struct {
+	WorkspaceID string
+	ComputeID   string
+	Observed    string
+	Pending     string
+	PushedAt    string
+}
+
 type RerunTier struct {
 	Tier       string
 	AskedSince string
