@@ -91,7 +91,8 @@ func (p *ownerProofs) answered(k ownerKey, yes bool, asked time.Time, generation
 	case !yes:
 		delete(p.yes, k)
 		p.generation++
-	case p.generation == generation:
+	case p.generation == generation && asked.After(p.yes[k]):
+		// AN OLDER YES NEVER REPLACES A NEWER ONE that answered first.
 		p.yes[k] = asked
 	}
 }
@@ -122,8 +123,19 @@ func (p *ownerProofs) prove(ctx context.Context, ws workspace.Workspace, reuse b
 	ask func(context.Context) *api.Refusal,
 ) *api.Refusal {
 	k, recorded := ownerKeyOf(ws)
-	if p == nil || !recorded {
+	if p == nil {
 		return ask(ctx)
+	}
+	if !recorded {
+		// KEPT FOR NOTHING, but a no still moves the generation, so no yes in flight is kept across it.
+		refused := ask(ctx)
+		if refused != nil {
+			p.mu.Lock()
+			p.generation++
+			p.mu.Unlock()
+		}
+
+		return refused
 	}
 
 	if reuse && p.recent(k, within) {
