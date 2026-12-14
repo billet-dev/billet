@@ -43,7 +43,7 @@ func TestDecidePushFollowsTheAgentsStateOnceAMinute(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	ws := alloc.PushWorkspace{ID: "w1", OwnerID: 7, Name: "fix", CurrentCompute: "c1"}
 	read := func(state, at string) api.AgentState {
-		return api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: state, At: at}
+		return api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: apiwire.AgentActivity(state), At: at}
 	}
 	unknown := api.AgentState{Read: apiwire.AgentUnknown, Why: apiwire.AgentWhyUnreachable}
 
@@ -263,7 +263,7 @@ func (r *pushRig) says(agentState, at string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.agent = api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: agentState,
+	r.agent = api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, State: apiwire.AgentActivity(agentState),
 		At: at}
 }
 

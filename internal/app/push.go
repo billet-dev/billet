@@ -22,7 +22,6 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
-	"github.com/billet-dev/billet/internal/guestagentstate"
 	"github.com/billet-dev/billet/internal/sealing"
 	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/webpush"
@@ -412,11 +411,11 @@ func pushable(state string) bool { return state == PushFinished || state == Push
 func decidePush(prev alloc.PushObservation, have bool, ws alloc.PushWorkspace, run string, st api.AgentState,
 	now time.Time,
 ) (alloc.PushObservation, string, bool) {
-	if st.Read != apiwire.AgentRead || st.State == string(guestagentstate.StateUnknown) {
+	if st.Read != apiwire.AgentRead || st.State == apiwire.AgentActivityUnknown {
 		return prev, "", false
 	}
 
-	marker := st.State + "@" + st.At
+	marker := string(st.State) + "@" + st.At
 	if !have || prev.ComputeID != ws.CurrentCompute || prev.Run != run {
 		return alloc.PushObservation{WorkspaceID: ws.ID, ComputeID: ws.CurrentCompute, Run: run, Observed: marker,
 			PushedAt: prev.PushedAt}, "", true
@@ -425,8 +424,8 @@ func decidePush(prev alloc.PushObservation, have bool, ws alloc.PushWorkspace, r
 	next := prev
 	if marker != prev.Observed {
 		next.Observed, next.Pending = marker, ""
-		if pushable(st.State) {
-			next.Pending = st.State
+		if pushable(string(st.State)) {
+			next.Pending = string(st.State)
 		}
 	}
 	if next.Pending == "" || (!prev.PushedAt.IsZero() && now.Sub(prev.PushedAt) < pushGap) {
