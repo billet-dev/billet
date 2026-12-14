@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,12 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 		"a dangling link": {[]KeyPath{kp("github.workspaces_app.private_key_path", dangling),
 			kp("github.comments_app.private_key_path", filepath.Join(realDir, "later.pem"))},
 			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are one file"},
+		"a dot inside a missing directory": {[]KeyPath{kp("github.workspaces_app.private_key_path",
+			realDir+"/new/./key.pem"), kp("github.comments_app.private_key_path", realDir+"/new/key.pem")},
+			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are one file"},
+		"two missing keys of one name in two directories": {[]KeyPath{kp("github.workspaces_app.private_key_path",
+			filepath.Join(realDir, "k.pem")), kp("github.comments_app.private_key_path", filepath.Join(realDir, "sub", "k.pem"))},
+			""},
 		"distinct files": {[]KeyPath{kp("github.private_key_path", runner),
 			kp("github.comments_app.private_key_path", other), kp("github.workspaces_app.private_key_path",
 				filepath.Join(realDir, "gone.pem"))}, ""},
@@ -82,6 +89,84 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 		got := strings.Join(shared, "; ")
 		if len(unread) != 0 || (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: shared %q, unread %v; want %q", name, got, unread, tc.want)
+		}
+	}
+
+	// COULD-NOT-TELL, NEVER DISTINCT: names under one directory differing only in case (one file on a
+	// case-insensitive volume), and a path naming a directory, which no key is created at.
+	for name, paths := range map[string][]KeyPath{
+		"names differing in case": {kp("github.workspaces_app.private_key_path", filepath.Join(realDir, "Case.pem")),
+			kp("github.comments_app.private_key_path", filepath.Join(realDir, "case.pem"))},
+		"a trailing separator": {kp("github.workspaces_app.private_key_path", filepath.Join(realDir, "slash.pem")+"/"),
+			kp("github.comments_app.private_key_path", filepath.Join(realDir, "slash.pem"))},
+	} {
+		shared, unread := SharedKeyFiles(paths)
+		if len(shared) != 0 || !slices.Contains(unread, "github.workspaces_app.private_key_path") {
+			t.Errorf("%s: shared %q, unread %v; want could-not-tell", name, shared, unread)
+		}
+	}
+}
+
+// A RELATIVE KEY PATH IS READ FROM THE WORKING DIRECTORY AS THE KERNEL READS IT, through a link the working
+// directory was reached by, so a missing relative key and its physical absolute spelling are one.
+func TestARelativeKeyPathIsReadThroughTheWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "realDir")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(alias)
+
+	shared, unread := SharedKeyFiles([]KeyPath{{Where: "github.workspaces_app.private_key_path", Path: "rel.pem"},
+		{Where: "github.comments_app.private_key_path", Path: filepath.Join(realDir, "rel.pem")}})
+	if len(unread) != 0 || len(shared) != 1 {
+		t.Errorf("a relative key under a linked working directory: shared %q, unread %v; want one", shared, unread)
+	}
+
+	// A `..` FROM A WORKING DIRECTORY REACHED BY A LINK is the link target's parent, never the link's.
+	sub := filepath.Join(realDir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	toSub := filepath.Join(dir, "tosub")
+	if err := os.Symlink(sub, toSub); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(toSub)
+
+	shared, unread = SharedKeyFiles([]KeyPath{{Where: "github.workspaces_app.private_key_path", Path: "../up.pem"},
+		{Where: "github.comments_app.private_key_path", Path: filepath.Join(realDir, "up.pem")}})
+	if len(unread) != 0 || len(shared) != 1 {
+		t.Errorf("a relative `..` under a linked working directory: shared %q, unread %v; want one", shared, unread)
+	}
+}
+
+// A KEY PASTED AS ANY APP'S KEY PATH IS FOUND IN THE CONFIG'S NODES, by its field and index, and a config the
+// real reader refuses for another reason is left to it.
+func TestPeekKeyPathShapesFindsAPastedKeyAnywhere(t *testing.T) {
+	t.Parallel()
+
+	pasted := "\"-----BEGIN PRIVATE KEY----- KEYSENTINEL\""
+	for name, tc := range map[string]struct{ body, want string }{
+		"the runner": {"github:\n  private_key_path: " + pasted + "\n", "github.private_key_path is not a path"},
+		"a target's comments App": {"targets:\n  - name: a\n  - name: b\n    comments_app:\n      private_key_path: " +
+			pasted + "\n", "targets[1].comments_app.private_key_path is not a path"},
+		"a workspaces App through an alias": {"keys: &k " + pasted + "\ngithub:\n  workspaces_app:\n" +
+			"    private_key_path: *k\n", "github.workspaces_app.private_key_path is not a path"},
+		"a github block of another shape": {"github: [old]\n", ""},
+		"not YAML":                        {"github: [\n", ""},
+	} {
+		err := PeekKeyPathShapes([]byte(tc.body))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v; want it left to the reader", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) ||
+			strings.Contains(err.Error(), "KEYSENTINEL")):
+			t.Errorf("%s: %v; want %q, the key never quoted", name, err, tc.want)
 		}
 	}
 }

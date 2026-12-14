@@ -6,128 +6,153 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 // ONE FILE, ONE KEY, WHATEVER IT IS CALLED (#2015). Key paths are compared lexically and absolutely at load,
 // which by design cannot see two directories linked to one place, or two links to one file. Where a host is
-// at hand the files themselves are compared: two existing paths by their identity (one inode, through any
-// link), and a missing one by where the kernel would create it, its existing ancestors and any dangling link
-// resolved in order, since a restored host's second App's key is legitimately absent and its path can still
-// be another App's file.
+// at hand the files themselves are compared, as the kernel would reach them: two existing paths by their
+// identity (one inode, through any link), and a missing one by the directory it would be created under (its
+// deepest existing ancestor, by identity, so a bind mount or a link is seen through) and the names beneath
+// it, since a restored host's second App's key is legitimately absent and its path can still be another
+// App's file. Names beneath one directory that differ only in case may be one file on a case-insensitive
+// volume, which is could-not-tell.
 
-// maxKeyPathLinks bounds the links one key path's resolution follows, as the kernel's own limit does.
+// maxKeyPathLinks bounds the dangling links one key path's resolution follows, as the kernel's own limit does.
 const maxKeyPathLinks = 40
 
+// keyLocation is where the kernel would reach a key path: an existing file, or the deepest existing ancestor
+// of a missing one and the names beneath it.
+type keyLocation struct {
+	file     os.FileInfo
+	ancestor os.FileInfo
+	beneath  []string
+}
+
 // SharedKeyFiles is every pair of paths that are one file on this host, said by their fields, and every
-// path this host could not tell about (neither resolved nor proved absent), which decides nothing.
+// path this host could not tell about, which decides nothing by itself.
 func SharedKeyFiles(paths []KeyPath) ([]string, []string) {
-	type file struct {
-		KeyPath
-		info     os.FileInfo
-		resolved string
+	type located struct {
+		where string
+		at    keyLocation
 	}
 
 	var (
-		files          []file
+		found          []located
 		shared, unread []string
 	)
 	for _, p := range paths {
-		resolved, err := resolveKeyPath(p.Path, 0)
+		at, err := locateKeyPath(p.Path)
 		if err != nil {
 			unread = append(unread, p.Where)
 
 			continue
 		}
-		f := file{KeyPath: p, resolved: resolved}
-		switch info, err := os.Stat(p.Path); {
-		case err == nil:
-			f.info = info
-		case !errors.Is(err, fs.ErrNotExist):
-			unread = append(unread, p.Where)
-
-			continue
-		}
-		files = append(files, f)
+		found = append(found, located{p.Where, at})
 	}
 
-	for i := range files {
-		for j := i + 1; j < len(files); j++ {
-			a, b := files[i], files[j]
-			if a.resolved == b.resolved || a.info != nil && b.info != nil && os.SameFile(a.info, b.info) {
-				shared = append(shared, fmt.Sprintf("%s and %s are one file on this host", a.Where, b.Where))
+	for i := range found {
+		for j := i + 1; j < len(found); j++ {
+			a, b := found[i], found[j]
+			switch {
+			case a.at.file != nil && b.at.file != nil:
+				if os.SameFile(a.at.file, b.at.file) {
+					shared = append(shared, fmt.Sprintf("%s and %s are one file on this host", a.where, b.where))
+				}
+			case a.at.file == nil && b.at.file == nil && os.SameFile(a.at.ancestor, b.at.ancestor):
+				an, bn := strings.Join(a.at.beneath, "/"), strings.Join(b.at.beneath, "/")
+				switch {
+				case an == bn:
+					shared = append(shared, fmt.Sprintf("%s and %s are one file on this host", a.where, b.where))
+				case strings.EqualFold(an, bn):
+					unread = append(unread, a.where, b.where)
+				}
 			}
+			// A MISSING PATH IS NEVER AN EXISTING FILE: the kernel would reach the file at its name, and the path
+			// would exist.
 		}
 	}
+	slices.Sort(unread)
 
-	return shared, unread
+	return shared, slices.Compact(unread)
 }
 
-// resolveKeyPath is the absolute, link-free path the kernel would open or create for raw: an existing path
-// resolved whole (each `..` after the link before it, as the kernel walks it), a dangling link followed to
-// its target, and a missing name joined to its directory resolved the same way.
-func resolveKeyPath(raw string, links int) (string, error) {
-	if links > maxKeyPathLinks {
-		return "", errors.New("too many links")
+// locateKeyPath is where the kernel would open or create raw, a relative path read from the working
+// directory as the kernel reads it, never from a cleaned spelling, so a `..` follows the link before it.
+func locateKeyPath(raw string) (keyLocation, error) {
+	if raw == "" {
+		return keyLocation{}, errors.New("no path")
+	}
+	if !filepath.IsAbs(raw) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return keyLocation{}, err
+		}
+		raw = wd + string(filepath.Separator) + raw
 	}
 
-	info, err := os.Lstat(raw)
+	return locate(raw, 0)
+}
+
+// locate is locateKeyPath for an absolute raw, following at most maxKeyPathLinks dangling links.
+func locate(raw string, links int) (keyLocation, error) {
+	if links > maxKeyPathLinks {
+		return keyLocation{}, errors.New("too many links")
+	}
+
+	info, err := os.Stat(raw)
 	switch {
-	case err == nil && info.Mode()&fs.ModeSymlink != 0:
-		if _, err := os.Stat(raw); err == nil {
-			return resolvedAbsolute(raw)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
+	case err == nil:
+		return keyLocation{file: info}, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return keyLocation{}, err
+	}
+
+	// A DANGLING LINK is created at its target.
+	if l, err := os.Lstat(raw); err == nil && l.Mode()&fs.ModeSymlink != 0 {
 		target, err := os.Readlink(raw)
 		if err != nil {
-			return "", err
+			return keyLocation{}, err
 		}
 		if !filepath.IsAbs(target) {
 			dir, _ := splitRaw(raw)
 			target = dir + string(filepath.Separator) + target
 		}
 
-		return resolveKeyPath(target, links+1)
-	case err == nil:
-		return resolvedAbsolute(raw)
-	case errors.Is(err, fs.ErrNotExist):
-		dir, base := splitRaw(raw)
-		if base == "" || base == "." || base == ".." {
-			return "", fmt.Errorf("a missing path ending in %q", base)
-		}
-		resolved, err := resolveKeyPath(dir, links)
-		if err != nil {
-			return "", err
-		}
-
-		return filepath.Join(resolved, base), nil
-	default:
-		return "", err
-	}
-}
-
-// resolvedAbsolute is an existing path with every link resolved, made absolute.
-func resolvedAbsolute(raw string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(raw)
-	if err != nil {
-		return "", err
+		return locate(target, links+1)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return keyLocation{}, err
 	}
 
-	return filepath.Abs(resolved)
-}
+	dir, name := splitRaw(raw)
+	switch name {
+	case ".":
+		return locate(dir, links)
+	case "", "..":
+		return keyLocation{}, fmt.Errorf("a missing path ending in %q", name)
+	}
 
-// splitRaw splits raw at its last separator without cleaning it, so a `..` stays where the kernel reads it:
-// the directory (the current one for a bare name, the root for a name under it) and the name.
-func splitRaw(raw string) (string, string) {
-	raw = strings.TrimRight(raw, string(filepath.Separator))
-	i := strings.LastIndexByte(raw, filepath.Separator)
+	parent, err := locate(dir, links)
 	switch {
-	case i < 0:
-		return ".", raw
-	case i == 0:
-		return string(filepath.Separator), raw[1:]
+	case err != nil:
+		return keyLocation{}, err
+	case parent.file != nil && !parent.file.IsDir():
+		return keyLocation{}, errors.New("a missing path under a file")
+	case parent.file != nil:
+		return keyLocation{ancestor: parent.file, beneath: []string{name}}, nil
 	default:
-		return raw[:i], raw[i+1:]
+		return keyLocation{ancestor: parent.ancestor, beneath: append(slices.Clone(parent.beneath), name)}, nil
 	}
+}
+
+// splitRaw splits an absolute raw at its last separator without cleaning it, so a `..` stays where the
+// kernel reads it: the directory (the root for a name under it) and the name.
+func splitRaw(raw string) (string, string) {
+	i := strings.LastIndexByte(raw, filepath.Separator)
+	if i <= 0 {
+		return string(filepath.Separator), raw[i+1:]
+	}
+
+	return raw[:i], raw[i+1:]
 }

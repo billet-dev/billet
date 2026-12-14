@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,6 +125,11 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	// to refuse the next run (#2015). Zero chooses one.
 	if *port < 0 || *port > 65535 {
 		return fmt.Errorf("--port %d is no TCP port; give one from 1 to 65535, or leave it out to have one chosen", *port)
+	}
+	// A KEY PASTED AS --key-path is refused before any App's create can render it (#2015).
+	if config.KeyPathHoldsAKey(*keyPath) {
+		return errors.New("--key-path is not a path: it holds a line break or a key; name the file the key " +
+			"is to be written to")
 	}
 
 	if *workspaces && *comments {
@@ -270,10 +274,6 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 	// write on a descriptor this process already owns.
 	// NO OTHER APP'S KEY PATH, even one whose file is missing (a restored host's second App), since config
 	// refuses two Apps naming one key only once this run has spent the new App's key there (#2015).
-	if config.KeyPathHoldsAKey(*keyPath) {
-		return errors.New("--key-path is not a path: it holds a line break or a key; name the file the key " +
-			"is to be written to")
-	}
 	declared, err := config.PeekKeyPaths(plan.body, *targetName)
 	if err != nil {
 		return fmt.Errorf("%s: %w", plan.path, err)
@@ -1592,6 +1592,12 @@ func planConfigEdit(cfgPath string, identity GitHubBlock) (configEdit, error) {
 		return configEdit{}, fmt.Errorf("read --config %s: %w", cfgPath, err)
 	}
 
+	// A KEY PASTED AS ANY APP'S KEY PATH is refused by its field before the probe copies the config's bytes
+	// anywhere (#2015).
+	if err := config.PeekKeyPathShapes(raw); err != nil {
+		return configEdit{}, fmt.Errorf("--config %s: %w", cfgPath, err)
+	}
+
 	// BOTH SHAPES THE WRITE CAN TAKE, through the SAME render-and-verify it uses.
 	//
 	// An earlier version rendered with zero ids and skipped the read-back
@@ -2470,12 +2476,8 @@ func SetScalar(m *yaml.Node, key, value string) {
 // keyPathDistinctOnHost refuses a runner create's destination that this host resolves to another declared
 // App's key file, through a linked directory, a link or a hard link, before a key is spent there (#2015);
 // and one this host could not tell about, since a key is issued once.
-func keyPathDistinctOnHost(keyPath string, declared map[string]string) error {
-	paths := make([]config.KeyPath, 0, 1+len(declared))
-	paths = append(paths, config.KeyPath{Where: "--key-path", Path: keyPath})
-	for path, where := range declared {
-		paths = append(paths, config.KeyPath{Where: where, Path: path})
-	}
+func keyPathDistinctOnHost(keyPath string, declared []config.KeyPath) error {
+	paths := append([]config.KeyPath{{Where: "--key-path", Path: keyPath}}, declared...)
 	shared, unread := config.SharedKeyFiles(paths)
 	for _, pair := range shared {
 		if strings.HasPrefix(pair, "--key-path and ") {
@@ -2483,8 +2485,6 @@ func keyPathDistinctOnHost(keyPath string, declared map[string]string) error {
 		}
 	}
 	if len(unread) > 0 {
-		slices.Sort(unread)
-
 		return fmt.Errorf("could not tell whether --key-path is the file %s name on this host, and a key is "+
 			"issued once: make them readable, or pick another path", strings.Join(unread, ", "))
 	}
