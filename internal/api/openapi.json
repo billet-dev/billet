@@ -3582,9 +3582,21 @@
             "type": "string"
           },
           "event": {
+            "enum": [
+              "UserPromptSubmit",
+              "Notification",
+              "Stop",
+              "other"
+            ],
             "type": "string"
           },
           "exit": {
+            "enum": [
+              "deliberate",
+              "stopped",
+              "crashed",
+              "unknown"
+            ],
             "type": "string"
           },
           "finished_at": {
@@ -3594,12 +3606,19 @@
             "type": "string"
           },
           "read": {
+            "enum": [
+              "read",
+              "unknown"
+            ],
             "type": "string"
           },
           "replaced": {
             "type": "boolean"
           },
           "reported_by": {
+            "enum": [
+              "guest"
+            ],
             "type": "string"
           },
           "restarts": {
@@ -3607,18 +3626,48 @@
             "type": "integer"
           },
           "session": {
+            "enum": [
+              "up",
+              "down",
+              "unknown",
+              "restarting",
+              "exited"
+            ],
             "type": "string"
           },
           "start_outcome": {
+            "enum": [
+              "starting",
+              "started",
+              "ended",
+              "not_started",
+              "unknown"
+            ],
             "type": "string"
           },
           "start_request": {
             "type": "string"
           },
           "state": {
+            "enum": [
+              "none",
+              "working",
+              "waiting",
+              "finished",
+              "unknown"
+            ],
             "type": "string"
           },
           "why": {
+            "enum": [
+              "not_offered",
+              "node_too_old",
+              "no_service",
+              "starting",
+              "unreachable",
+              "unreadable",
+              "busy"
+            ],
             "type": "string"
           }
         },
@@ -4617,12 +4666,19 @@
             "type": "string"
           },
           "read": {
+            "enum": [
+              "read",
+              "unknown"
+            ],
             "type": "string"
           },
           "reason": {
             "type": "string"
           },
           "reported_by": {
+            "enum": [
+              "guest"
+            ],
             "type": "string"
           },
           "seconds": {
@@ -4635,6 +4691,15 @@
             "type": "string"
           },
           "why": {
+            "enum": [
+              "not_offered",
+              "node_too_old",
+              "no_service",
+              "starting",
+              "unreachable",
+              "unreadable",
+              "busy"
+            ],
             "type": "string"
           }
         },

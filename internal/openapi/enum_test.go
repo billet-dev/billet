@@ -24,7 +24,8 @@ func wordSource(t *testing.T, consts string) map[string]string {
 	t.Helper()
 
 	dir := t.TempDir()
-	src := "package openapi\n\n// sampleWord is a closed member.\ntype sampleWord string\n\nconst (\n" + consts + ")\n"
+	src := "package openapi\n\n// sampleWord is a closed member.\ntype sampleWord string\n\n" +
+		"// sampleOther is another.\ntype sampleOther string\n\nconst (\n" + consts + ")\n"
 	if err := os.WriteFile(filepath.Join(dir, "word.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +39,22 @@ func wordDocument(t *testing.T, consts string) ([]byte, error) {
 	return Generate(Document{Title: "t", Version: "1", Error: sampleError{}, SessionCookie: "s",
 		Sources: wordSource(t, consts),
 		Routes:  []Route{{Method: "GET", Pattern: "/w", OperationID: "getW", Summary: "w", Response: sampleWorded{}}}})
+}
+
+// memberEnum is the values the document names for one member of a schema's properties, nil for none.
+func memberEnum(t *testing.T, props map[string]any, member string) []any {
+	t.Helper()
+
+	schema, ok := props[member].(map[string]any)
+	if !ok {
+		t.Fatalf("no schema for %s: %v", member, props[member])
+	}
+	enum, ok := schema["enum"].([]any)
+	if !ok {
+		return nil
+	}
+
+	return enum
 }
 
 // A CLOSED MEMBER NAMES ITS VALUES, AND AN ANSWER OUTSIDE THEM FAILS THE DOCUMENT'S CHECK (#1328): a named
@@ -59,12 +76,11 @@ func TestAClosedMemberNamesItsValuesAndAnotherFailsTheCheck(t *testing.T) {
 	if !ok {
 		t.Fatalf("no schema for the answer: %s", doc)
 	}
-	word, _ := props["word"].(map[string]any)
-	if enum, _ := word["enum"].([]any); !slices.Equal(enum, []any{"a", "b"}) {
-		t.Errorf("the closed member's values are %v, want [a b] each once in order", word["enum"])
+	if enum := memberEnum(t, props, "word"); !slices.Equal(enum, []any{"a", "b"}) {
+		t.Errorf("the closed member's values are %v, want [a b] each once in order", enum)
 	}
-	if free, _ := props["free"].(map[string]any); free["enum"] != nil {
-		t.Errorf("a plain string named values: %v", free)
+	if enum := memberEnum(t, props, "free"); enum != nil {
+		t.Errorf("a plain string named values: %v", enum)
 	}
 
 	for answer, ok := range map[string]bool{
@@ -93,9 +109,38 @@ func TestAConstantTheDocumentCannotSayIsRefused(t *testing.T) {
 	for name, consts := range map[string]string{
 		"computed": "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB sampleWord = sampleWordA + \"b\"\n",
 		"iota":     "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB\n",
+		"a number": "\tsampleWordA sampleWord = \"a\"\n\tsampleWordB sampleWord = 2\n",
 	} {
 		if _, err := wordDocument(t, consts); err == nil {
 			t.Errorf("%s: a document was written", name)
 		}
+	}
+}
+
+// A CLOSED MEMBER'S VALUES ARE ITS OWN WHATEVER BLOCK DECLARES THEM: a block most of which is another closed
+// type, or a number, neither drops them nor lends them its own.
+func TestAClosedMembersValuesAreItsOwnInABlockOfSeveralTypes(t *testing.T) {
+	t.Parallel()
+
+	doc, err := wordDocument(t, "\tsampleOtherX sampleOther = \"x\"\n\tsampleWordA sampleWord = \"a\"\n"+
+		"\tsampleOtherY sampleOther = \"y\"\n\tsampleOtherZ sampleOther = \"z\"\n\tsampleCount = 3\n"+
+		"\tsampleWordB sampleWord = \"b\"\n")
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	var d map[string]any
+	if err := json.Unmarshal(doc, &d); err != nil {
+		t.Fatal(err)
+	}
+	props, ok := dig(d, "components", "schemas", "openapi.sampleWorded", "properties").(map[string]any)
+	if !ok {
+		t.Fatalf("no schema for the answer: %s", doc)
+	}
+	if enum := memberEnum(t, props, "word"); !slices.Equal(enum, []any{"a", "b"}) {
+		t.Errorf("the closed member's values are %v, want its own [a b]", enum)
+	}
+	if err := Validate(doc, "GET", "/w", 200, []byte(`{"word":"x","words":[],"free":""}`)); err == nil {
+		t.Error("another closed type's value was taken for this one's")
 	}
 }

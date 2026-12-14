@@ -2042,20 +2042,28 @@ export interface components {
         /** @description AgentState is what a workspace's coding agent is doing, as its guest reports it: whether its session is up (up, down, unknown, or, as its guest's supervisor says (#1391), restarting after an unexpected end or exited for good), what its hooks last recorded (none, working, waiting, finished, unknown) with the hook's event (UserPromptSubmit, Notification, Stop, other) and when, by the guest's clock. Beside restarting and exited alone, Exit says how the agent ended (deliberate: it exited by its own choice, its owner's /exit among them; stopped: it was told to stop; crashed; unknown); Restarts is how many times in a row its supervisor has started it again (over the whole run, for a scheduled run's agent, #1464), at most 5, after which it is left exited, beside any session once it is one or more. Beside restarting, the state is none, or the finished of the agent that ended, never of the one started again. StartRequest is the last start of the agent its owner asked (#1462), by the identity its start's answer named, and StartOutcome what became of it: starting, started, ended (it ended as it started), not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's attempt whose agent recorded it finished before it ended and was started again, and when (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the workspace's own task superseded. Only a read the guest answered says any of them. */
         "apiwire.AgentState": {
             at?: string;
-            event?: string;
-            exit?: string;
+            /** @enum {string} */
+            event?: "UserPromptSubmit" | "Notification" | "Stop" | "other";
+            /** @enum {string} */
+            exit?: "deliberate" | "stopped" | "crashed" | "unknown";
             finished_at?: string;
             finished_attempt?: string;
-            read: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
             replaced?: boolean;
-            reported_by: string;
+            /** @enum {string} */
+            reported_by: "guest";
             /** Format: int64 */
             restarts?: number;
-            session?: string;
-            start_outcome?: string;
+            /** @enum {string} */
+            session?: "up" | "down" | "unknown" | "restarting" | "exited";
+            /** @enum {string} */
+            start_outcome?: "starting" | "started" | "ended" | "not_started" | "unknown";
             start_request?: string;
-            state?: string;
-            why?: string;
+            /** @enum {string} */
+            state?: "none" | "working" | "waiting" | "finished" | "unknown";
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
         };
         /** @description ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session whose agent says it is working, as a task given directly may (GiveTaskRequest). A body is optional. */
         "apiwire.ConfirmTaskRequest": {
@@ -2375,13 +2383,16 @@ export interface components {
         /** @description SetupState is what became of a workspace's repository's setup, as its guest reports it (#1588): State is not_asked, none_declared (its repository declares none, which leaves setup to the person or the agent), running, ran or failed; a failure's Reason is declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed, start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at (warm_up, start). Commit is the commit the setup read its declaration at, and Seconds how long it took or has taken. A setup that failed leaves the workspace running. Only a read the guest answered says any of them, and its warm-up's output is in its guest's journal. */
         "apiwire.SetupState": {
             commit?: string;
-            read: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
             reason?: string;
-            reported_by: string;
+            /** @enum {string} */
+            reported_by: "guest";
             seconds?: number;
             state?: string;
             step?: string;
-            why?: string;
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
         };
         /** @description ShareRequest is a share asked by a workspace's owner: whom it names, exactly one of a person by login or the writers, and the role it gives. */
         "apiwire.ShareRequest": {

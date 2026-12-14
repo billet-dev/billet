@@ -24,7 +24,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -156,6 +158,28 @@ var (
 	startOutcomes = map[string]bool{StartStarting: true, StartStarted: true, StartEnded: true,
 		StartNotStarted: true, StartUnknown: true}
 )
+
+// Members is each closed member of an answer by its JSON name, and the values an answer is read with, sorted:
+// the one statement of what a guest may say, which the API's words for an agent are held to (#1328).
+func Members() map[string][]string {
+	return map[string][]string{
+		"session":       slices.Sorted(maps.Keys(stringKeys(sessions))),
+		"state":         slices.Sorted(maps.Keys(stringKeys(states))),
+		"event":         slices.Sorted(maps.Keys(events)),
+		"exit":          slices.Sorted(maps.Keys(exits)),
+		"start_outcome": slices.Sorted(maps.Keys(startOutcomes)),
+	}
+}
+
+// stringKeys is a set of a string type's values as plain strings.
+func stringKeys[T ~string](set map[T]bool) map[string]bool {
+	out := make(map[string]bool, len(set))
+	for k, v := range set {
+		out[string(k)] = v
+	}
+
+	return out
+}
 
 // Answer is what the agent is doing, as the guest says.
 type Answer struct {

@@ -306,68 +306,92 @@ func (g *generator) readDocs(sources map[string]string) error {
 				}
 			}
 			g.docs[pkg.Name+"."+t.Name] = td
+		}
 
-			values, err := enumOf(t)
-			if err != nil {
-				return fmt.Errorf("openapi: %s.%s: %w", pkg.Name, t.Name, err)
-			}
-			if len(values) > 0 {
-				g.enums[pkg.Name+"."+t.Name] = values
-			}
+		enums, err := enumsOf(files)
+		if err != nil {
+			return fmt.Errorf("openapi: %s: %w", path, err)
+		}
+		for t, values := range enums {
+			g.enums[pkg.Name+"."+t] = values
 		}
 	}
 
 	return nil
 }
 
-// enumOf is the values of t's own constants where t is a named string type (#1328): what a member of the
-// type may be, declared once beside it. A constant of the type whose value is not a string literal is
-// refused, since the document could not say it.
-func enumOf(t *doc.Type) ([]string, error) {
-	if len(t.Consts) == 0 || !isStringType(t) {
-		return nil, nil
-	}
-
-	var values []string
-	for _, c := range t.Consts {
-		for _, spec := range c.Decl.Specs {
-			vs, ok := spec.(*ast.ValueSpec)
-			if !ok {
+// enumsOf is the values of each named string type files declare (#1328), keyed by the type's name: what a
+// member of the type may be, read from every constant declared with that type, in the order they are
+// declared, whichever const block holds it. go/doc's association is not used: it gives a block of several
+// types to the one most of it is, or to none, so a type sharing a block would lose its values or take
+// another's. A constant of such a type the document could not say (computed, not a string, or repeating
+// the one before it) is refused.
+func enumsOf(files []*ast.File) (map[string][]string, error) {
+	named := map[string]bool{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
 				continue
 			}
-			for i, n := range vs.Names {
-				if i >= len(vs.Values) {
-					return nil, fmt.Errorf("constant %s has no value of its own", n.Name)
+			for _, spec := range gd.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok || ts.Assign.IsValid() {
+					continue
 				}
-				lit, ok := vs.Values[i].(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					return nil, fmt.Errorf("constant %s is not a string literal", n.Name)
-				}
-				v, err := strconv.Unquote(lit.Value)
-				if err != nil {
-					return nil, fmt.Errorf("constant %s: %w", n.Name, err)
-				}
-				if !slices.Contains(values, v) {
-					values = append(values, v)
+				if id, ok := ts.Type.(*ast.Ident); ok && id.Name == "string" {
+					named[ts.Name.Name] = true
 				}
 			}
 		}
 	}
 
-	return values, nil
-}
-
-// isStringType says t is declared as a string.
-func isStringType(t *doc.Type) bool {
-	for _, spec := range t.Decl.Specs {
-		if ts, ok := spec.(*ast.TypeSpec); ok {
-			if id, ok := ts.Type.(*ast.Ident); ok && id.Name == "string" {
-				return true
+	out := map[string][]string{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			last := ""
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				typ := ""
+				if id, ok := vs.Type.(*ast.Ident); ok {
+					typ = id.Name
+				}
+				// A SPEC WITH NO TYPE AND NO VALUE REPEATS THE ONE BEFORE IT, whose type it takes.
+				if vs.Type == nil && len(vs.Values) == 0 && named[last] {
+					return nil, fmt.Errorf("constant %s repeats the one before it", vs.Names[0].Name)
+				}
+				last = typ
+				if !named[typ] {
+					continue
+				}
+				for i, n := range vs.Names {
+					if i >= len(vs.Values) {
+						return nil, fmt.Errorf("constant %s has no value of its own", n.Name)
+					}
+					lit, ok := vs.Values[i].(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						return nil, fmt.Errorf("constant %s is not a string literal", n.Name)
+					}
+					v, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						return nil, fmt.Errorf("constant %s: %w", n.Name, err)
+					}
+					if !slices.Contains(out[typ], v) {
+						out[typ] = append(out[typ], v)
+					}
+				}
 			}
 		}
 	}
 
-	return false
+	return out, nil
 }
 
 // clean is a doc comment as one paragraph.
