@@ -89,7 +89,7 @@ export function parseEvent(data) {
 }
 
 // EFFECTS are every effect step may ask for; the component handles each (#1348, held to it
-// by sdk.test.js).
+// by rnview.test.js).
 export const EFFECTS = Object.freeze(["tell", "inject", "over", "armReady", "armConnect", "clearConnect"]);
 
 // READY_WAIT is how long the page has to say it is ready before the view ends as
