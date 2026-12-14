@@ -137,9 +137,9 @@ type views struct {
 	// wait for it, viewPauseCap, which a test shortens.
 	budget   int64
 	pauseCap time.Duration
-	// edge is every view's bandwidth together (#1346), which each view's frames are carried
-	// within or dropped at; input each view's budget for what its viewer sends its engine, in
-	// bytes a second.
+	// edge is every view's bandwidth together (#1346), which each view's frames the engine
+	// keeps only the newest of wait for beside its own; input each view's budget for what its
+	// viewer sends its engine, in bytes a second.
 	edge  *sharedPace
 	input int64
 	// waiting and waitingInput, nil outside a test, are told each wait as it begins: a frame's
@@ -161,28 +161,36 @@ const (
 	viewInputCharge    = 512
 )
 
-// The engine's kinds the edge carries (guestbrowser's live.go), each with the most its payload may
-// hold, as a viewer reads it (sdk/live-view's view.js): the screencast frame, the focus, the pages,
-// the held, and the two with no payload, ended and refused. A kind the engine sends that is not
-// here, or one past its bound, is read and carried nowhere, charged nothing (#1346): a viewer
-// reads nothing of it, and an engine newer than this edge has its view go on.
+// The engine's kinds the edge carries (guestbrowser's live.go), each with the most a viewer reads of
+// its payload (sdk/live-view's view.js: MAX_FOCUS, MAX_PAGES) and whether the engine keeps only its
+// newest, so a wait for every view's budget holds nothing back that a later one does not carry: the
+// screencast frame, the focus and the pages are; the held, ended and refused, each tiny, are not.
+// A kind past its bound ends the view as a relay lost, as one past maxEngineFrame does (#1346); a
+// kind the engine sends that is not here is read and carried nowhere, so an engine newer than this
+// edge has its view go on.
 const kindScreencast byte = 'f'
 
-var engineKinds = map[byte]int64{
-	kindScreencast: maxEngineFrame,
-	'c':            64 << 10,
-	't':            4 << 20,
-	'i':            1 << 10,
-	'e':            0,
-	'r':            0,
+// engineKind is what the edge carries of one engine kind.
+type engineKind struct {
+	bound  int64
+	latest bool
+}
+
+var engineKinds = map[byte]engineKind{
+	kindScreencast: {bound: maxEngineFrame, latest: true},
+	'c':            {bound: 4096, latest: true},
+	't':            {bound: 2 << 20, latest: true},
+	'i':            {bound: 4096},
+	'e':            {},
+	'r':            {},
 }
 
 // sharedPace is every view's budget together (#1346): the pace of one view, under its own lock,
-// which a screencast frame waits for beside its view's own, the longer of the two, and every other
-// kind is charged to and never waits for. Its waits are a view's, at most a second: the engine
-// keeps only each viewer's newest frame, so what a wait holds back is dropped there and the newest
-// is carried after it, and no engine's write is held past its own ten seconds. Once every view is
-// down to a frame a second, the budget gives way rather than holding one longer.
+// which a kind the engine keeps only the newest of waits for beside its view's own, the longer of
+// the two; the control kinds are tiny and wait for their view's own alone. Its waits are a view's,
+// at most a second: what a wait holds back the engine drops, carrying the newest after it, and no
+// engine's write is held past its own ten seconds. Once every view is down to a frame a second,
+// the budget gives way rather than holding one longer.
 type sharedPace struct {
 	mu sync.Mutex
 	p  pace
@@ -584,22 +592,26 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 			var (
 				n       int64
 				dropped bool
+				kind    engineKind
+				known   bool
 			)
 
 			if err == nil {
 				var head []byte
 
 				head, n, err = readEngineHead(first, engine)
-
-				bound, known := engineKinds[first[0]]
+				kind, known = engineKinds[first[0]]
 
 				switch {
 				case err != nil:
-				case !known || n > bound:
-					// A KIND NO VIEWER READS, OR PAST WHAT ONE READS OF IT (#1346): read whole and
-					// carried nowhere, charged nothing.
+				case !known:
+					// A KIND NO VIEWER READS (#1346): read whole and carried nowhere, under its view's
+					// own budget, since nothing went out.
 					dropped = true
 					_, err = io.CopyN(io.Discard, engine, n)
+				case n > kind.bound:
+					// PAST WHAT A VIEWER READS OF A KIND IT KNOWS: no engine of billet's sends one.
+					err = errEngineFrame
 				default:
 					write, cancel := context.WithDeadline(wire, by)
 					err = conn.WriteMessageFrom(write, head, n, engine, may)
@@ -619,19 +631,15 @@ func (s *Server) relayView(req context.Context, conn *websocket.Conn, g *webauth
 			}
 
 			// THE BUDGET, BETWEEN FRAMES AND NEVER INSIDE ONE: the engine keeps only each
-			// viewer's newest frame, so what this wait holds back is dropped there. A screencast
-			// frame waits for every view's together as well (#1346), the longer of the two; every
-			// other kind is charged to it and waits for its view's alone. A frame carried nowhere
-			// waits for nothing. A view's end ends the wait.
-			if dropped {
-				continue
-			}
-
+			// viewer's newest frame, focus and pages, so what this wait holds back is dropped there.
+			// Those wait for every view's budget together as well (#1346), the longer of the two; a
+			// control kind, and a frame carried nowhere, wait for the view's own alone. A view's end
+			// ends the wait.
 			now := time.Now()
 
-			wait, shared := budget.after(5+n, now), s.views.edge.after(5+n, now)
-			if first[0] == kindScreencast {
-				wait = max(wait, shared)
+			wait := budget.after(5+n, now)
+			if !dropped && kind.latest {
+				wait = max(wait, s.views.edge.after(5+n, now))
 			}
 
 			if wait > 0 {

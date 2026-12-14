@@ -889,17 +889,17 @@ func TestAnEdgeServingViewsNeedsEveryViewsBudgetTogether(t *testing.T) {
 	}
 }
 
-// TWO VIEWS SHARE ONE BUDGET THROUGH THE RELAY, AND NOTHING THE ENGINE KEEPS IS LOST (#1346): once
-// one view's screencast frame spent every view's budget, the other view's own, opened under it, is
-// still carried whole and only then waited for; a small message after it waits for its view's own
-// budget alone; and a kind no viewer reads, or one past what a viewer reads of it, is carried
-// nowhere, the frames after it carried whole.
+// TWO VIEWS SHARE ONE BUDGET THROUGH THE RELAY, AND NOTHING THE ENGINE KEEPS IS LOST (#1346): one
+// view's pages message spends every view's budget; the other view's screencast frame, within its
+// own budget's burst and the shared one's alone, is carried whole and only then waits, which a
+// budget of its own would not have made it; a control kind waits for nothing shared; a kind no
+// viewer reads is carried nowhere; and a known kind past what a viewer reads of it ends the view.
 func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 	t.Parallel()
 
 	vr := newViewRig(t, false)
 	vr.srv.views.budget = 1 << 30
-	vr.srv.views.edge = &sharedPace{p: pace{rate: 1, cap: 200 * time.Millisecond}}
+	vr.srv.views.edge = &sharedPace{p: pace{rate: 1000, cap: time.Hour}}
 
 	waited := make(chan time.Duration, 16)
 	vr.srv.views.waiting = func(d time.Duration) {
@@ -917,18 +917,20 @@ func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 	toldOfSession(t, first, false)
 	firstEngine := vr.engineEnd(t)
 
-	big := frame('f', strings.Repeat("j", 200))
+	// A PAGES MESSAGE, not a frame, spends the shared budget's burst and more: a thousand bytes a
+	// second, so the debt outlasts the second view's opening.
+	pages := frame('t', `[`+strings.Repeat(`{"id":"x","title":"t"},`, 200)+`{"id":"y"}]`)
 
-	go func() { _, _ = firstEngine.Write(big) }() //nolint:errcheck // what the viewer reads is the test's
+	go func() { _, _ = firstEngine.Write(pages) }() //nolint:errcheck // what the viewer reads is the test's
 
-	if got, err := readWithin(first, len(big), 5*time.Second); err != nil || !bytes.Equal(got, big) {
-		t.Fatalf("the first view's frame: %q (%v)", got, err)
+	if got, err := readWithin(first, len(pages), 5*time.Second); err != nil || !bytes.Equal(got, pages) {
+		t.Fatalf("the first view's pages: %q (%v)", got, err)
 	}
 
 	select {
 	case <-waited:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the first view never waited for every view's spent budget")
+		t.Fatal("the first view's pages message never waited for every view's spent budget")
 	}
 
 	vr.views.mu.Lock()
@@ -943,19 +945,11 @@ func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 	toldOfSession(t, second, false)
 	secondEngine := vr.engineEnd(t)
 
-	// ITS ONE FRAME, as a static page's joiner is sent, carried whole; then the kinds no viewer reads,
-	// then a small message.
-	only := frame('f', strings.Repeat("d", 50))
-	unknown, oversized := frame('z', "ignored"), frame('c', strings.Repeat("x", 65<<10))
-	small := frame('c', `{"focused":true}`)
+	// A TINY FRAME, within the shared budget's burst by itself: it waits only for the first view's
+	// spending.
+	only := frame('f', "d")
 
-	go func() {
-		for _, b := range [][]byte{only, unknown, oversized, small} {
-			if _, err := secondEngine.Write(b); err != nil {
-				return
-			}
-		}
-	}()
+	go func() { _, _ = secondEngine.Write(only) }() //nolint:errcheck // what the viewer reads is the test's
 
 	if got, err := readWithin(second, len(only), 5*time.Second); err != nil || !bytes.Equal(got, only) {
 		t.Fatalf("a view opened under a spent budget read %q (%v), want its one frame", got, err)
@@ -963,14 +957,67 @@ func TestTwoViewsShareOneBudgetThroughTheRelay(t *testing.T) {
 
 	select {
 	case d := <-waited:
-		if d <= 0 || d > 200*time.Millisecond {
-			t.Errorf("the second view waited %s after its frame, want a wait within the cap", d)
+		if d <= 0 {
+			t.Errorf("the second view waited %s after its frame", d)
 		}
 	case <-time.After(5 * time.Second):
-		t.Error("the second view's frame waited for nothing, though every view's budget was spent")
+		t.Fatal("the second view's frame waited for nothing, though another view had spent every view's budget")
 	}
 
-	if got, err := readWithin(second, len(small), 5*time.Second); err != nil || !bytes.Equal(got, small) {
-		t.Errorf("after kinds no viewer reads, the second view read %q (%v), want its small message", got, err)
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	third, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the third view: %v", err)
+	}
+
+	toldOfSession(t, third, false)
+	thirdEngine := vr.engineEnd(t)
+
+	// A CONTROL KIND, then a kind no viewer reads, then a control kind: the first and last carried,
+	// neither waiting for the spent shared budget, the unknown carried nowhere.
+	held, unknown, ended := frame('i', `{"held":true}`), frame('z', "ignored"), frame('e', "")
+
+	go func() {
+		for _, b := range [][]byte{held, unknown, ended} {
+			if _, err := thirdEngine.Write(b); err != nil {
+				return
+			}
+		}
+	}()
+
+	for _, want := range [][]byte{held, ended} {
+		if got, err := readWithin(third, len(want), 5*time.Second); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("the third view read %q (%v), want %q", got, err, want)
+		}
+	}
+
+	select {
+	case d := <-waited:
+		t.Errorf("a control kind waited %s for every view's budget", d)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	vr.views.mu.Lock()
+	vr.views.engine = nil
+	vr.views.mu.Unlock()
+
+	fourth, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open the fourth view: %v", err)
+	}
+
+	toldOfSession(t, fourth, false)
+	fourthEngine := vr.engineEnd(t)
+
+	// A FOCUS PAST WHAT A VIEWER READS OF ONE ends the view as a relay lost.
+	oversized := frame('c', strings.Repeat("x", 4097))
+
+	go func() { _, _ = fourthEngine.Write(oversized) }() //nolint:errcheck // what the viewer reads is the test's
+
+	if _, err := readWithin(fourth, 1, 5*time.Second); websocket.CloseCode(err) != websocket.CloseRelayLost {
+		t.Errorf("a focus past a viewer's bound ended the view with %v, want relay lost", err)
 	}
 }

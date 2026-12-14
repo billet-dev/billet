@@ -303,9 +303,15 @@ func newViewRigIn(t *testing.T, base context.Context, input bool) *viewRig {
 		t.Fatalf("New: %v", err)
 	}
 
-	// THE BUDGET A VIEW IS PACED TO IS THE ONE THE EDGE WAS GIVEN, not the default.
+	// THE BUDGET A VIEW IS PACED TO IS THE ONE THE EDGE WAS GIVEN, not the default, and every view's
+	// together too, each wait at most a view's.
 	if srv.views.budget != 3<<20 {
 		t.Fatalf("the views are paced to %d bytes a second, want the %d the edge was given", srv.views.budget, 3<<20)
+	}
+
+	if srv.views.edge == nil || srv.views.edge.p.rate != 300<<20 || srv.views.edge.p.cap != viewPauseCap {
+		t.Fatalf("every view together is paced to %+v, want %d bytes a second within %s", srv.views.edge, 300<<20,
+			viewPauseCap)
 	}
 
 	r.srv, r.h = srv, srv.Handler()
