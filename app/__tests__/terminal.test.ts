@@ -16,7 +16,10 @@ import {
   closeAuthorisationEnded,
   closeMoved,
   closeNormal,
+  closeRelayLost,
   closeUnsupported,
+  endingWords,
+  subjectOf,
   TerminalSession,
   type Ending,
   type SocketLike,
@@ -322,5 +325,52 @@ describe("a terminal's fit", () => {
     expect(fits).toBe(0);
     expect(fitWhenShown({ clientWidth: 984, clientHeight: 459 }, fit)).toBe(true);
     expect(fits).toBe(1);
+  });
+});
+
+describe("a workspace's terminal session (ADR-040)", () => {
+  const ws = "/api/v1/workspaces/0123456789abcdef0123456789abcdef/attach";
+
+  it("opens at a workspace's attach by its id's characters alone", () => {
+    expect(attachURL({ protocol: "https:", host: "billet.example.com" }, ws)).toBe(`wss://billet.example.com${ws}`);
+    for (const path of [
+      `/api/v1/workspaces/${"0".repeat(31)}/attach`,
+      `/api/v1/workspaces/${"A".repeat(32)}/attach`,
+      `/api/v1/workspaces/${"0".repeat(32)}/attach/x`,
+      `/api/v1/workspaces/${"0".repeat(32)}/terminal`,
+    ]) {
+      expect(attachURL({ protocol: "https:", host: "h" }, path)).toBeUndefined();
+    }
+  });
+
+  it("is worded for the workspace, a job's for its VM", () => {
+    expect(subjectOf(ws)).toBe("workspace");
+    expect(subjectOf(`wss://billet.example.com${ws}`)).toBe("workspace");
+    expect(subjectOf("/api/v1/jobs/0123456789abcdef0123456789abcdef/attach")).toBe("job");
+    expect(endingWords(closeMoved, undefined, true, "workspace")).toBe(
+      "The workspace stopped, or moved to another host; open the terminal again once it runs.",
+    );
+    expect(endingWords(closeRelayLost, undefined, true, "workspace")).toBe(
+      "The relay to the workspace was lost; open the terminal again.",
+    );
+    expect(endingWords(closeMoved, undefined, true)).toBe("The job's VM is no longer running.");
+    expect(endingWords(closeAuthorisationEnded, undefined, true, "workspace")).toContain(
+      "the workspace is no longer shared with you",
+    );
+    expect(endingWords(closeAuthorisationEnded, undefined, true)).not.toContain("shared");
+
+    // AND A SESSION AT A WORKSPACE'S URL ENDS IN ITS WORDS, never a job's.
+    const endings: Ending[] = [];
+    let socket: FakeSocket | undefined;
+    new TerminalSession(
+      `wss://billet.example.com${ws}`,
+      { opened: () => {}, data: () => {}, ended: (e) => endings.push(e) },
+      (url, protocol) => (socket = new FakeSocket(url, protocol)),
+    );
+    socket!.open();
+    socket!.end(closeMoved);
+    expect(endings).toEqual([
+      { code: closeMoved, words: "The workspace stopped, or moved to another host; open the terminal again once it runs." },
+    ]);
   });
 });

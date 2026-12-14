@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/edge"
 	"github.com/billet-dev/billet/internal/github"
+	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
@@ -52,12 +53,30 @@ type edgeWorkspaces struct {
 	// agentTask asks a running workspace's guest for its owner's task for its agent (#1623), its
 	// owner already proved; nil is a control plane that serves no node wire.
 	agentTask func(ctx context.Context, ws workspace.Workspace, task api.Task) (string, error)
+	// terminal is the edge's attach, whose decision a terminal's preflight asks: set once the edge's
+	// attach is built and before anything is served.
+	terminal *edgeAttach
 }
 
 var (
-	_ api.AgentStateReader = (*edgeWorkspaces)(nil)
-	_ api.ProofKeeper      = (*edgeWorkspaces)(nil)
+	_ api.AgentStateReader   = (*edgeWorkspaces)(nil)
+	_ api.ProofKeeper        = (*edgeWorkspaces)(nil)
+	_ api.WorkspaceTerminals = (*edgeWorkspaces)(nil)
 )
+
+// refuseTerminalUnbuilt answers a preflight asked of an edge whose attach was never built.
+var refuseTerminalUnbuilt = &api.Refusal{Status: http.StatusNotImplemented, Code: api.CodeNotOffered,
+	Message: "this deployment offers no terminal in a workspace"}
+
+// Check is a workspace terminal's preflight: the edge's attach's own decision before it opens a
+// stream.
+func (e *edgeWorkspaces) Check(ctx context.Context, g *webauth.Grant, id string) *api.Refusal {
+	if e.terminal == nil {
+		return refuseTerminalUnbuilt
+	}
+
+	return e.terminal.Check(ctx, g, id)
+}
 
 // AgentState is what ws's coding agent is doing, as its guest reports it, or why that is
 // unknown: never an error, so a show is never held by a guest.
