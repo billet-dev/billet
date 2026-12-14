@@ -280,6 +280,37 @@ function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { a
             },
             () => void readAfter(),
           ),
+        // A SHARE MADE OR CHANGED, OR REVOKED (ADR-051), its owner's; the page read again after.
+        onShare: (share) =>
+          run(
+            "Sharing…",
+            () =>
+              ask(
+                api.PUT("/api/v1/workspaces/{id}/shares", {
+                  ...path,
+                  body: {
+                    role: share.role,
+                    ...(share.writers ? { writers: true } : { login: share.login }),
+                    ...(share.acknowledge ? { acknowledge_owner_access: true } : {}),
+                  },
+                }),
+              ),
+            () => void readAfter(),
+          ),
+        onUnshare: (share) =>
+          run(
+            "Stopping the share…",
+            () =>
+              ask(
+                api.DELETE("/api/v1/workspaces/{id}/shares", {
+                  params: {
+                    path: { id: ws.value.id },
+                    query: share.writers ? { writers: "true" } : { github_id: String(share.githubID) },
+                  },
+                }),
+              ),
+            () => void readAfter(),
+          ),
         onDiscardTask: (task) =>
           run(
             "Discarding the task…",

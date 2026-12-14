@@ -1,0 +1,104 @@
+// A workspace's sharing, its owner's alone (ADR-051, #1322): who it is shared with and as what, a share
+// made or changed with a person by their GitHub login or with everyone who may write its repository, and
+// a share revoked. Whether one is allowed is the API's to decide; what a collaborator reaches is said
+// before the owner asks for one, and asked for only once the owner says they understand it.
+import { useState } from "react";
+
+import type { components } from "../api/schema";
+import { Body, Button, Choice, ConfirmButton, Heading, Input, Row } from "../ui/kit";
+import { shareNotice } from "../workspaces/sharenotice";
+
+type Share = components["schemas"]["apiwire.WorkspaceShare"];
+
+// The roles a share gives, in the API's words.
+export const shareRoles = ["viewer", "collaborator"] as const;
+
+// What a share asks: a person by login, or everyone who may write the repository, as a role.
+export type ShareAsk = { login?: string; writers?: boolean; role: string; acknowledge: boolean };
+
+// What a revocation names: a person by GitHub's id (which a login renamed and taken cannot confuse), or
+// the writers' share.
+export type UnshareAsk = { githubID?: number; writers?: boolean };
+
+function whoOf(s: Share, repository: string): string {
+  return s.grantee === "writers" ? `Everyone who may write ${repository}` : (s.login ?? `GitHub user ${s.github_id}`);
+}
+
+export function SharingView({
+  shares,
+  repository,
+  busy,
+  onShare,
+  onUnshare,
+}: {
+  shares: Share[];
+  repository: string;
+  busy: boolean;
+  onShare: (ask: ShareAsk) => void;
+  onUnshare: (ask: UnshareAsk) => void;
+}) {
+  const [login, setLogin] = useState("");
+  const [writers, setWriters] = useState(false);
+  const [role, setRole] = useState<string>("viewer");
+  const [understood, setUnderstood] = useState(false);
+  const collaborator = role === "collaborator";
+
+  return (
+    <>
+      <Heading>Sharing</Heading>
+      {shares.length === 0 ? (
+        <Body muted>Shared with nobody.</Body>
+      ) : (
+        shares.map((s) => (
+          <Row key={s.grantee === "writers" ? "writers" : `p${s.github_id}`}>
+            <Body>{`${whoOf(s, repository)}, as ${s.role}`}</Body>
+            <ConfirmButton
+              title="Stop sharing"
+              confirm="Press again to stop sharing"
+              disabled={busy}
+              onPress={() => onUnshare(s.grantee === "writers" ? { writers: true } : { githubID: s.github_id })}
+            />
+          </Row>
+        ))
+      )}
+
+      <Choice
+        label="Share with"
+        options={["a person", "everyone who may write it"]}
+        chosen={[writers ? "everyone who may write it" : "a person"]}
+        onChoose={(o) => setWriters(o !== "a person")}
+      />
+      {writers ? null : <Input label="GitHub login" value={login} onChange={setLogin} />}
+      <Choice
+        label="As"
+        options={shareRoles}
+        chosen={[role]}
+        onChoose={(r) => {
+          setRole(r);
+          setUnderstood(false);
+        }}
+      />
+      {collaborator ? (
+        <>
+          <Body>{shareNotice}</Body>
+          <Button title="I understand" pressed={understood} disabled={busy} onPress={() => setUnderstood(!understood)} />
+        </>
+      ) : (
+        <Body muted>A viewer sees the workspace and its previews, and nothing more.</Body>
+      )}
+      <Button
+        title="Share"
+        kind="primary"
+        disabled={busy || (!writers && login.trim() === "") || (collaborator && !understood)}
+        onPress={() => {
+          onShare(
+            writers
+              ? { writers: true, role, acknowledge: collaborator && understood }
+              : { login: login.trim(), role, acknowledge: collaborator && understood },
+          );
+          setUnderstood(false);
+        }}
+      />
+    </>
+  );
+}
