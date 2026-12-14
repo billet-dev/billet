@@ -706,8 +706,8 @@ func sayBridgeExit(env cli.Env, fc config.FirecrackerConfig, report firecracker.
 			fmt.Fprintf(env.Stdout, "bridges  WARNING: no drop keeps guests on %s from leaving by a device that is "+
 				"not Ethernet; the node writes it at its start, each launch and each sweep\n", bridge)
 		case !read:
-			fmt.Fprintf(env.Stdout, "bridges  WARNING: how guests on %s are routed could not be told; they never "+
-				"leave by a device that is not Ethernet\n", bridge)
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: how guests on %s are routed could not be told (%v); they "+
+				"never leave by a device that is not Ethernet\n", bridge, report.NetworksErr)
 		case !route.Routed && route.Blocked != "":
 			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table, since %s; "+
 				"they never leave by a device that is not Ethernet\n", bridge, route.Blocked)

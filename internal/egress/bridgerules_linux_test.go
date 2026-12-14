@@ -114,6 +114,33 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 			blocked: "priority 100", unreachable: true,
 		},
 		"the lookup and nothing after it": {msgs: []nlMessage{localRule, billetsListed[0]}, lookup: true},
+		"a plain lookup of the VPN's table ahead": {
+			msgs: append([]nlMessage{localRule, ruleMsg(0, frActToTbl, 0, u32(fraTable, 65743), u32(fraPriority, 50))},
+				billetsListed...),
+			blocked: "priority 50", lookup: true, unreachable: true,
+		},
+		"the VPN's table looked up at priority 0, no local lookup": {
+			msgs:    append([]nlMessage{ruleMsg(0, frActToTbl, 0, u32(fraTable, 65743))}, billetsListed...),
+			blocked: "local table", lookup: true, unreachable: true,
+		},
+		"a lookup of local at priority 0 on an input device": {
+			msgs: append([]nlMessage{ruleMsg(rtTableLocal, frActToTbl, 0, u32(fraTable, rtTableLocal), iif("eno2np1"))},
+				billetsListed...),
+			blocked: "local table", lookup: true, unreachable: true,
+		},
+		"a lookup of local at priority 5": {
+			msgs: append([]nlMessage{ruleMsg(rtTableLocal, frActToTbl, 0, u32(fraTable, rtTableLocal), u32(fraPriority, 5))},
+				billetsListed...),
+			blocked: "local table", lookup: true, unreachable: true,
+		},
+		"a lookup on the bridge to one destination": {
+			msgs:    []nlMessage{localRule, withDst(lookupOn(bridge, 100, billetProt), "203.0.113.0", 24), billetsListed[1]},
+			blocked: "priority 100", unreachable: true,
+		},
+		"a lookup on the bridge out of one device": {
+			msgs:    []nlMessage{localRule, lookupOn(bridge, 100, billetProt, ruleAttr{17, []byte("wg0\x00")}), billetsListed[1]},
+			blocked: "priority 100", unreachable: true,
+		},
 		"a lookup of local at priority 0 with a mark": {
 			msgs: append([]nlMessage{ruleMsg(rtTableLocal, frActToTbl, 0, u32(fraTable, rtTableLocal),
 				u32(fraFwmark, 1), u32(fraFwmask, 1))}, billetsListed...),
@@ -140,6 +167,8 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 	got, err := judgeBridgeRules([]nlMessage{localRule, lookupOn("billet0", 100, billetProt),
 		unreachableOn("billet0", 101, billetProt), lookupOn("billet9", 100, proto(3)),
 		lookupOn("billet7", 100, billetProt, u32(fraFwmark, 1)), lookupOn("billet6", 102, billetProt),
+		ruleMsg(0, frActToTbl, 0, u32(fraTable, 65743), u32(fraPriority, 100), iif("billet4"), billetProt),
+		ruleMsg(0, frActToTbl, 0, u32(fraTable, rtTableMain), u32(fraPriority, 101), iif("billet3"), billetProt),
 		fromRange(unreachableOn("billet5", 101, billetProt), netip.MustParsePrefix("172.31.5.0/24"))}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -150,8 +179,19 @@ func TestAGuestBridgeIsRoutedByMainOnlyAsItsRulesDecide(t *testing.T) {
 	}
 
 	// A NAME THAT DOES NOT READ is could-not-tell.
-	if _, err := judgeBridgeRules([]nlMessage{ruleMsg(0, frActToTbl, 0, ruleAttr{fraIifname, []byte("billet1")})},
-		nil); err == nil || !strings.Contains(err.Error(), "input device") {
-		t.Errorf("an input device without its NUL read as %v", err)
+	for _, name := range []string{"billet1", "\x00", "a\x00b\x00"} {
+		if _, err := judgeBridgeRules([]nlMessage{ruleMsg(0, frActToTbl, 0, ruleAttr{fraIifname, []byte(name)})},
+			nil); err == nil || !strings.Contains(err.Error(), "input device") {
+			t.Errorf("an input device %q read as %v", name, err)
+		}
 	}
+}
+
+// withDst is msg selecting a destination: its header's destination length and its FRA_DST.
+func withDst(msg nlMessage, dst string, bits uint8) nlMessage {
+	data := append([]byte(nil), msg.data...)
+	data[1] = bits
+	b := netip.MustParseAddr(dst).As4()
+
+	return nlMessage{kind: msg.kind, data: appendAttrs(data, []ruleAttr{{1, b[:]}})}
 }

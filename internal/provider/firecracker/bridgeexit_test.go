@@ -1,11 +1,14 @@
 package firecracker
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +42,9 @@ type fakeBridgeHost struct {
 	// rules' changes, in order.
 	asked  []map[string]netip.Prefix
 	events []string
+	// readErr fails every read of the rules; refuse refuses billet's unreachable rule's add for a bridge.
+	readErr error
+	refuse  map[string]bool
 }
 
 func (f *fakeBridgeHost) read(bridges map[string]netip.Prefix) (egress.BridgeRules, error) {
@@ -46,6 +52,11 @@ func (f *fakeBridgeHost) read(bridges map[string]netip.Prefix) (egress.BridgeRul
 	defer f.mu.Unlock()
 
 	f.asked = append(f.asked, maps.Clone(bridges))
+
+	if f.readErr != nil {
+		return egress.BridgeRules{}, f.readErr
+	}
+
 	out := egress.BridgeRules{Bridges: map[string]egress.BridgeRoute{}, Owned: map[string]egress.BridgeRoute{}}
 
 	for bridge, r := range f.billets {
@@ -74,6 +85,10 @@ func (f *fakeBridgeHost) observe(bin string, args []string) error {
 		bridge := args[slices.Index(args, "iif")+1]
 		r := f.billets[bridge]
 		on := args[1] == "add"
+
+		if on && f.refuse[bridge] && slices.Contains(args, "unreachable") {
+			return errors.New("RTNETLINK answers: Operation not permitted")
+		}
 
 		if slices.Contains(args, "unreachable") {
 			r.Unreachable = on
@@ -223,7 +238,7 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		}
 
 		if got := bridgeEvents(f); !slices.Equal(got, append(slices.Clone(addBoth), "exit table")) {
-			t.Errorf("a second keep did %q", got[len(addBoth):])
+			t.Errorf("a second keep left %q", got)
 		}
 	})
 
@@ -389,6 +404,111 @@ func TestAGuestBridgeIsRoutedByMainAndNeverByATunnel(t *testing.T) {
 		}
 	})
 
+	t.Run("billet's lookup there, its unreachable rule not", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{billets: map[string]egress.BridgeRoute{"br1": {Lookup: true}},
+			operator: map[string]bool{"br0": true}}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		if err := h.p.ensureBridgeExit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, want := bridgeEvents(f), []string{"exit table", "rule add priority 101 iif br1 unreachable protocol 177"}; !slices.Equal(got, want) {
+			t.Errorf("billet did %q, want %q", got, want)
+		}
+	})
+
+	t.Run("an unreachable rule the kernel refuses", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{refuse: map[string]bool{"br1": true}, operator: map[string]bool{"br0": true}}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		err := h.p.ensureBridgeExit(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+			t.Fatalf("a refused add answered %v, want said", err)
+		}
+
+		// ITS LOOKUP NEVER WITHOUT IT.
+		if got := bridgeEvents(f); !slices.Equal(got, []string{"exit table"}) {
+			t.Errorf("billet did %q after its unreachable rule was refused", got)
+		}
+	})
+
+	t.Run("the rules unread", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{readErr: errors.New("netlink is busy")}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		err := h.p.ensureBridgeExit(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "read this host's policy rules for guest bridges: netlink is busy") {
+			t.Fatalf("unread rules answered %v, want said", err)
+		}
+
+		if got := bridgeEvents(f); !slices.Equal(got, []string{"exit table"}) {
+			t.Errorf("billet did %q with the rules unread, want the drop alone", got)
+		}
+	})
+
+	t.Run("on a node that does not own the tables", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		// A FAKE KERNEL FOR BOTH, never the machine's own nft.
+		k := &egressKernel{}
+		lock := filepath.Join(t.TempDir(), "egress.lock")
+		owner := newTestEgressHost(t.TempDir(), slog.Default(), egress.WithRunner(k.run), egress.WithExclusionFile(lock))
+		t.Cleanup(owner.Close)
+		owner.Prepare(t.Context())
+
+		elsewhere := newTestEgressHost(t.TempDir(), slog.Default(), egress.WithRunner(k.run), egress.WithExclusionFile(lock),
+			egress.WithMainExit(uplinkExit), egress.WithBridgeRules(f.read))
+		t.Cleanup(elsewhere.Close)
+		elsewhere.Prepare(t.Context())
+
+		if err := elsewhere.Ready(); !errors.Is(err, egress.ErrExclusionHeld) {
+			t.Fatalf("the second egress host's readiness = %v, want another owning the tables", err)
+		}
+
+		h.p.egress = elsewhere
+
+		if err := h.p.ensureBridgeExit(t.Context()); err == nil || !strings.Contains(err.Error(), "does not hold it") {
+			t.Fatalf("a node not owning the tables answered %v, want said", err)
+		}
+
+		if got := bridgeEvents(f); len(got) != 0 {
+			t.Errorf("a node not owning the tables changed them: %q", got)
+		}
+	})
+
+	t.Run("a change of the host's networks keeps it", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		// THE NETWORKS AS LAST WRITTEN, so nothing else of the change is asked.
+		now, err := h.p.egress.OnLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h.p.hostRulesMu.Lock()
+		h.p.onLinkApplied = now
+		h.p.hostRulesMu.Unlock()
+
+		h.p.hostNetworksChanged(t.Context(), false)
+
+		if !slices.Equal(bridgeEvents(f), addBoth) {
+			t.Errorf("a change of the host's networks did %q", bridgeEvents(f))
+		}
+	})
+
 	t.Run("the sweep keeps it", func(t *testing.T) {
 		t.Parallel()
 
@@ -470,8 +590,51 @@ func TestBilletCheckReadsTheGuestBridgesWayOut(t *testing.T) {
 		}, &fakeBridgeHost{})
 
 		r, err := h.p.CheckBridgeExit(t.Context())
-		if err != nil || !r.Tunnel || !slices.Equal(r.Devices, []string{"wg0"}) {
+		if err != nil || !r.Tunnel || !slices.Equal(r.Devices, []string{"wg0"}) || r.Dropped || r.DropErr != nil ||
+			r.Routed != nil {
 			t.Errorf("a tunnel default read as %+v (%v)", r, err)
+		}
+	})
+
+	t.Run("a tunnel route of main's beside an uplink", func(t *testing.T) {
+		t.Parallel()
+
+		exit := egress.MainExit{Devices: []string{"eno2np1"}, Ethernet: true, Covered: true, Tunnels: []string{"wg0"}}
+		f := &fakeBridgeHost{}
+		h := bridgeHarness(t, func() (egress.MainExit, error) { return exit, nil }, f)
+
+		if err := h.p.ensureBridgeExit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		r, err := h.p.CheckBridgeExit(t.Context())
+		if err != nil || r.Tunnel || r.Exit == "" || r.Exit != exit.Fit() || !r.Dropped {
+			t.Errorf("a tunnel route beside an uplink read as %+v (%v)", r, err)
+		}
+	})
+
+	t.Run("a bridge's network unread", func(t *testing.T) {
+		t.Parallel()
+
+		f := &fakeBridgeHost{}
+		h := bridgeHarness(t, uplinkExit, f)
+
+		if err := h.p.ensureBridgeExit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		h.p.bridgeAddress = func(name string) (netip.Prefix, error) {
+			if name == "br0" {
+				return netip.Prefix{}, errors.New("no address on br0")
+			}
+
+			return netip.MustParsePrefix("172.31.1.1/24"), nil
+		}
+
+		r, err := h.p.CheckBridgeExit(t.Context())
+		if _, read := r.Routed["br0"]; err != nil || !r.Dropped || read || !r.Routed["br1"].Routed ||
+			r.NetworksErr == nil || !strings.Contains(r.NetworksErr.Error(), "no address on br0") {
+			t.Errorf("a bridge unread read as %+v (%v)", r, err)
 		}
 	})
 }
@@ -503,3 +666,55 @@ func TestABridgeGuestsWayOutIsKeptBeforeItJoinsTheBridge(t *testing.T) {
 		t.Errorf("the exit table was written at command %d and the tap joined its bridge at %d", exit, master)
 	}
 }
+
+// WHAT BECAME OF A GUEST BRIDGE'S WAY OUT IS SAID ONCE UNTIL IT CHANGES, AND ITS FIRST OUTCOME IS SAID
+// (GHSA-7m25): a sweep, a launch and a change of the host's networks each ask it, and the log carries each
+// change, never each ask.
+func TestAGuestBridgesWayOutIsSaidOnceUntilItChanges(t *testing.T) {
+	t.Parallel()
+
+	f := &fakeBridgeHost{}
+	h := bridgeHarness(t, uplinkExit, f)
+
+	var (
+		mu  sync.Mutex
+		out bytes.Buffer
+	)
+
+	h.p.log = slog.New(slog.NewTextHandler(writerFunc(func(b []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return out.Write(b)
+	}), nil))
+
+	said := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return out.String()
+	}
+
+	h.p.keepBridgeExit(t.Context())
+	h.p.keepBridgeExit(t.Context())
+
+	if n := strings.Count(said(), "never leave by a device that is not Ethernet"); n != 1 {
+		t.Errorf("two keeps that went well said so %d times:\n%s", n, said())
+	}
+
+	f.mu.Lock()
+	f.readErr = errors.New("netlink is busy")
+	f.mu.Unlock()
+
+	h.p.keepBridgeExit(t.Context())
+	h.p.keepBridgeExit(t.Context())
+
+	if n := strings.Count(said(), "netlink is busy"); n != 1 {
+		t.Errorf("two keeps that failed alike said so %d times:\n%s", n, said())
+	}
+}
+
+// writerFunc is an io.Writer of a function.
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(b []byte) (int, error) { return w(b) }

@@ -3,7 +3,10 @@ package host
 import (
 	"bytes"
 	"errors"
-	"os"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,9 +80,10 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 			notWant: "no drop",
 		},
 		"a bridge's network unread": {
-			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true,
+			report: firecracker.BridgeExitReport{Bridges: both, Dropped: true, NetworksErr: errors.New("no address on billet1"),
 				Routed: map[string]egress.BridgeRoute{"billet0": routed}},
-			want: []string{"WARNING: how guests on billet1 are routed could not be told"},
+			want: []string{"WARNING: how guests on billet1 are routed could not be told (no address on billet1)",
+				"guests on billet0 leave by the main table alone"},
 		},
 		"unread": {
 			report: firecracker.BridgeExitReport{Bridges: both}, err: errors.New("netlink is busy"),
@@ -88,7 +92,7 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 		"no trusted bridge": {
 			report: firecracker.BridgeExitReport{Bridges: []string{"billet1"}, Dropped: true,
 				Routed: map[string]egress.BridgeRoute{"billet1": routed}},
-			noTrusted: true, notWant: "own routing",
+			noTrusted: true, notWant: "own routing", want: []string{"guests on billet1 leave by the main table alone"},
 		},
 	} {
 		var out bytes.Buffer
@@ -114,28 +118,65 @@ func TestTheCheckSaysHowEachGuestBridgeLeaves(t *testing.T) {
 }
 
 // THE CHECK ASKS THE PROVIDER AND SAYS WHAT IT ANSWERED: checkFirecrackerHost calls CheckBridgeExit and
-// hands its answer, error and all, to sayBridgeExit.
+// then sayBridgeExit, each a statement of its own.
 func TestTheCheckAsksForTheGuestBridgesWayOut(t *testing.T) {
 	t.Parallel()
 
-	src, err := os.ReadFile("preflight.go")
+	calls := topCalls(t, "preflight.go", "checkFirecrackerHost")
+	asked, said := slices.Index(calls, "p.CheckBridgeExit"), slices.Index(calls, "sayBridgeExit")
+
+	if asked < 0 || said < 0 || said < asked {
+		t.Errorf("checkFirecrackerHost calls %q, want p.CheckBridgeExit and then sayBridgeExit", calls)
+	}
+}
+
+// topCalls is the selector call of every statement at the top of fn's body in file, in order, as
+// "receiver.Method": a call inside a branch, or commented out, is not one.
+func topCalls(t *testing.T, file, fn string) []string {
+	t.Helper()
+
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	body := string(src)
-	start := strings.Index(body, "func checkFirecrackerHost(")
-	end := strings.Index(body[start:], "\n}\n")
+	for _, d := range f.Decls {
+		decl, ok := d.(*ast.FuncDecl)
+		if !ok || decl.Name.Name != fn || decl.Body == nil {
+			continue
+		}
 
-	if start < 0 || end < 0 {
-		t.Fatal("checkFirecrackerHost is not in preflight.go")
+		var out []string
+
+		for _, stmt := range decl.Body.List {
+			var call *ast.CallExpr
+
+			switch st := stmt.(type) {
+			case *ast.ExprStmt:
+				call, _ = st.X.(*ast.CallExpr)
+			case *ast.AssignStmt:
+				if len(st.Rhs) == 1 {
+					call, _ = st.Rhs[0].(*ast.CallExpr)
+				}
+			}
+
+			if call == nil {
+				continue
+			}
+
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok {
+					out = append(out, x.Name+"."+sel.Sel.Name)
+				}
+			} else if id, ok := call.Fun.(*ast.Ident); ok {
+				out = append(out, id.Name)
+			}
+		}
+
+		return out
 	}
 
-	fn := body[start : start+end]
-	asked, said := strings.Index(fn, "exits, exitsErr := p.CheckBridgeExit(ctx)"),
-		strings.Index(fn, "sayBridgeExit(env, *cfg.Node.Firecracker, exits, exitsErr)")
+	t.Fatalf("%s is not in %s", fn, file)
 
-	if asked < 0 || said < 0 || said < asked {
-		t.Errorf("checkFirecrackerHost does not ask CheckBridgeExit and then say its answer (at %d and %d)", asked, said)
-	}
+	return nil
 }

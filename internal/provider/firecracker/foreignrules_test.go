@@ -40,7 +40,7 @@ func ownerOfForeignRules(t *testing.T, present func(string) (bool, error)) (*egr
 		t.Fatal(err)
 	}
 
-	host := egress.NewHost(stateDir, slog.Default(), egress.WithRunner(k.run), egress.WithExclusionFile(lock),
+	host := newTestEgressHost(stateDir, slog.Default(), egress.WithRunner(k.run), egress.WithExclusionFile(lock),
 		egress.WithLinkProbe(present), egress.WithConnectionForget(func(uint32) error { return nil }),
 		egress.WithGateway(func(string) (netip.Prefix, error) { return netip.MustParsePrefix("127.0.0.1/8"), nil }))
 	t.Cleanup(host.Close)
@@ -154,7 +154,7 @@ func TestANonOwnerPassesOverANameAnotherNodesRulesHold(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	owner := egress.NewHost(ownerDir, slog.Default(), egress.WithRunner(k.run),
+	owner := newTestEgressHost(ownerDir, slog.Default(), egress.WithRunner(k.run),
 		egress.WithExclusionFile(lock), egress.WithLinkProbe(func(string) (bool, error) { return true, nil }),
 		egress.WithGateway(func(string) (netip.Prefix, error) { return netip.MustParsePrefix("127.0.0.1/8"), nil }))
 	t.Cleanup(owner.Close)
@@ -168,7 +168,7 @@ func TestANonOwnerPassesOverANameAnotherNodesRulesHold(t *testing.T) {
 		t.Fatal("the owner took off the rule this test needs it to keep")
 	}
 
-	host := egress.NewHost(filepath.Join(dir, "node"), slog.Default(), egress.WithRunner(k.run),
+	host := newTestEgressHost(filepath.Join(dir, "node"), slog.Default(), egress.WithRunner(k.run),
 		egress.WithExclusionFile(lock), egress.WithLinkProbe(func(string) (bool, error) { return false, nil }))
 	t.Cleanup(host.Close)
 	host.Prepare(t.Context())
@@ -402,7 +402,7 @@ func TestANonOwnerPassesOverANameWhoseVethAnotherNodesRulesHold(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	owner := egress.NewHost(ownerDir, slog.Default(), egress.WithRunner(k.run),
+	owner := newTestEgressHost(ownerDir, slog.Default(), egress.WithRunner(k.run),
 		egress.WithExclusionFile(lock), egress.WithLinkProbe(func(string) (bool, error) { return true, nil }),
 		egress.WithGateway(func(string) (netip.Prefix, error) { return netip.MustParsePrefix("127.0.0.1/8"), nil }))
 	t.Cleanup(owner.Close)
@@ -412,7 +412,7 @@ func TestANonOwnerPassesOverANameWhoseVethAnotherNodesRulesHold(t *testing.T) {
 		t.Fatal("the owner does not own the tables, so this proves nothing")
 	}
 
-	host := egress.NewHost(filepath.Join(dir, "node"), slog.Default(), egress.WithRunner(k.run),
+	host := newTestEgressHost(filepath.Join(dir, "node"), slog.Default(), egress.WithRunner(k.run),
 		egress.WithExclusionFile(lock), egress.WithLinkProbe(func(string) (bool, error) { return false, nil }))
 	t.Cleanup(host.Close)
 	host.Prepare(t.Context())

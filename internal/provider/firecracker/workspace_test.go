@@ -274,6 +274,11 @@ func (w *workspaceHost) observe(t *testing.T) func(bin string, args []string) er
 			} else {
 				raw, _ := os.ReadFile(path) //nolint:errcheck // applied reads it again and reports a failure
 
+				// THE GUEST BRIDGES' EXIT TABLE (GHSA-7m25) is none of the workspaces' tables.
+				if strings.Contains(string(raw), "billet_bridge_exit") {
+					return nil
+				}
+
 				// THE OWN ADDRESSES' CHAIN ALONE (#1510) changes that chain and no other, as the kernel's
 				// tables do, and is counted apart from the host's rules written whole.
 				if !strings.Contains(string(raw), "postrouting") {
@@ -2210,12 +2215,12 @@ func TestASweepLeavesTheHostRulesToTheNodeThatOwnsTheTables(t *testing.T) {
 
 	lock := filepath.Join(t.TempDir(), "egress.lock")
 
-	owner := egress.NewHost(t.TempDir(), slog.Default(), egress.WithRunner(w.kernel.run),
+	owner := newTestEgressHost(t.TempDir(), slog.Default(), egress.WithRunner(w.kernel.run),
 		egress.WithExclusionFile(lock))
 	t.Cleanup(owner.Close)
 	owner.Prepare(t.Context())
 
-	elsewhere := egress.NewHost(t.TempDir(), slog.Default(), egress.WithRunner(w.kernel.run),
+	elsewhere := newTestEgressHost(t.TempDir(), slog.Default(), egress.WithRunner(w.kernel.run),
 		egress.WithExclusionFile(lock))
 	t.Cleanup(elsewhere.Close)
 	elsewhere.Prepare(t.Context())
@@ -2240,7 +2245,7 @@ func TestASweepLeavesTheHostRulesToTheNodeThatOwnsTheTables(t *testing.T) {
 	// whose guest's device could not be read.
 	owner.Close()
 
-	unknown := egress.NewHost(t.TempDir(), slog.Default(), egress.WithRunner(w.kernel.run),
+	unknown := newTestEgressHost(t.TempDir(), slog.Default(), egress.WithRunner(w.kernel.run),
 		egress.WithExclusionFile(lock),
 		egress.WithLinkProbe(func(string) (bool, error) { return false, errors.New("netlink: no answer") }))
 	t.Cleanup(unknown.Close)

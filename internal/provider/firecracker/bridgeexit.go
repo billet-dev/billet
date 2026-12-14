@@ -281,8 +281,10 @@ type BridgeExitReport struct {
 	Tunnel  bool
 	Devices []string
 	Exit    string
-	// Routed is each bridge's rules, judged by effect, for each whose network was read.
-	Routed map[string]egress.BridgeRoute
+	// Routed is each bridge's rules, judged by effect, for each whose network was read; NetworksErr is
+	// why any other's could not be.
+	Routed      map[string]egress.BridgeRoute
+	NetworksErr error
 	// Dropped says the drop of a non-Ethernet exit is in force for every bridge; DropErr is why that
 	// could not be told, which is never taken for not.
 	Dropped bool
@@ -317,10 +319,9 @@ func (p *Provider) CheckBridgeExit(ctx context.Context) (BridgeExitReport, error
 		report.DropErr = err
 	}
 
-	networks, err := p.bridgeNetworks(report.Bridges)
-	if err != nil {
-		return report, err
-	}
+	// EACH BRIDGE READ ON ITS OWN, one whose network cannot be read said beside the rest.
+	networks, networksErr := p.bridgeNetworks(report.Bridges)
+	report.NetworksErr = networksErr
 
 	rules, err := readRules(networks)
 	if err != nil {
