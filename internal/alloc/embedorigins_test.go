@@ -688,6 +688,42 @@ func TestAnUnchangedListIsAnsweredWhileTheWriterIsHeld(t *testing.T) {
 	}
 }
 
+// THE WRITE ITSELF REFUSES A KEY THAT NO LONGER STANDS (#1348): what the read asked first is
+// asked again inside the write's own transaction, so a key revoked once the read had let it
+// through writes and records nothing. The write alone, as it runs then.
+func TestTheWriteItselfRefusesAKeyThatNoLongerStands(t *testing.T) {
+	r := newViewRig(t)
+	ctx := t.Context()
+
+	*r.now = r.now.Add(time.Second)
+
+	if _, err := r.a.SetApplicationEmbedOriginsByKey(ctx, r.app.ID, r.key.ID, []string{"https://a.example"},
+		"application"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.a.RevokeApplicationKey(ctx, r.key.ID, ApplicationKeyRevoked, "operator ops"); err != nil {
+		t.Fatal(err)
+	}
+
+	before := countEmbedChanges(mustRead[[]ApplicationEvent](t)(r.a.ApplicationEvents(ctx, r.app.ID, 100)))
+
+	if _, err := r.a.setEmbedOrigins(ctx, r.app.ID, []string{"https://b.example"}, "application",
+		r.key.ID); !errors.Is(err, ErrApplicationNotFound) {
+		t.Errorf("the write by a revoked key answered %v, want ErrApplicationNotFound", err)
+	}
+
+	if got := mustRead[Application](t)(r.a.Application(ctx, r.app.ID)); !slices.Equal(got.EmbedOrigins,
+		[]string{"https://a.example"}) {
+		t.Errorf("the write by a revoked key wrote %q", got.EmbedOrigins)
+	}
+
+	if after := countEmbedChanges(mustRead[[]ApplicationEvent](t)(r.a.ApplicationEvents(ctx, r.app.ID,
+		100))); after != before {
+		t.Errorf("the write by a revoked key recorded %d changes, want none", after-before)
+	}
+}
+
 // THE TRANSACTION'S BOUND IS THE ONE THAT HOLDS (#1348): a key whose changes reached the bound
 // after its read let it through is refused by the write's own judgement, and nothing is written
 // or recorded.

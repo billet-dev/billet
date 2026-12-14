@@ -582,6 +582,7 @@ func TestAPagesReadIsKeptFromWhenItBegan(t *testing.T) {
 	t.Parallel()
 
 	vr := newViewRig(t, true)
+	vr.srv.viewerWait = time.Hour
 
 	const delay = 1500 * time.Millisecond
 
@@ -1114,9 +1115,9 @@ func readWithin(r io.Reader, n int, d time.Duration) ([]byte, error) {
 }
 
 // A FRAME'S HEAD IS WEIGHED WITH IT (#1348): each frame is charged its five bytes of kind and
-// length beside its payload, by its view's budget and by every view's, so at ten bytes a second
-// two frames of a two-byte payload pass the second's burst, the second waiting four tenths of a
-// second, where their payloads alone would not.
+// length beside its payload, by its view's budget and by every view's, so at a byte a second one
+// frame of a two-byte payload waits exactly six seconds past the second's burst, from the one
+// moment it is judged at: its payload alone would wait one, and a head of four bytes five.
 func TestAFramesHeadIsWeighedWithIt(t *testing.T) {
 	t.Parallel()
 
@@ -1124,7 +1125,7 @@ func TestAFramesHeadIsWeighedWithIt(t *testing.T) {
 		t.Parallel()
 
 		vr := newViewRig(t, false)
-		vr.srv.views.budget = 10
+		vr.srv.views.budget = 1
 		vr.srv.views.pauseCap = time.Hour
 
 		weighsHeads(t, vr, 'i')
@@ -1135,14 +1136,14 @@ func TestAFramesHeadIsWeighedWithIt(t *testing.T) {
 
 		vr := newViewRig(t, false)
 		vr.srv.views.budget = 1 << 30
-		vr.srv.views.edge = &sharedPace{p: pace{rate: 10, cap: time.Hour}}
+		vr.srv.views.edge = &sharedPace{p: pace{rate: 1, cap: time.Hour}}
 
 		weighsHeads(t, vr, 'c')
 	})
 }
 
-// weighsHeads sends two frames of kind with a two-byte payload through vr's view, whose budget
-// is ten bytes a second, and holds the second's wait to the heads' weight.
+// weighsHeads sends one frame of kind with a two-byte payload through vr's view, whose budget is
+// a byte a second, and holds its wait to its head's weight.
 func weighsHeads(t *testing.T, vr *viewRig, kind byte) {
 	t.Helper()
 
@@ -1164,27 +1165,19 @@ func weighsHeads(t *testing.T, vr *viewRig, kind byte) {
 
 	held := frame(kind, "{}")
 
-	go func() {
-		for range 2 {
-			if _, err := engine.Write(held); err != nil {
-				return
-			}
-		}
-	}()
+	go func() { _, _ = engine.Write(held) }() //nolint:errcheck // what the viewer reads is the test's
 
-	for range 2 {
-		if got, err := readWithin(s, len(held), 5*time.Second); err != nil || !bytes.Equal(got, held) {
-			t.Fatalf("read %q (%v), want the held frame", got, err)
-		}
+	if got, err := readWithin(s, len(held), 5*time.Second); err != nil || !bytes.Equal(got, held) {
+		t.Fatalf("read %q (%v), want the frame", got, err)
 	}
 
 	select {
 	case d := <-waited:
-		if d <= 300*time.Millisecond || d > 400*time.Millisecond {
-			t.Errorf("the second frame waited %s, want four tenths of a second less the moment between them", d)
+		if d != 6*time.Second {
+			t.Errorf("a seven-byte frame at a byte a second waited %s, want six seconds past the burst", d)
 		}
 	case <-time.After(5 * time.Second):
-		t.Error("two frames whose heads pass the burst waited for nothing: the head was not weighed")
+		t.Error("a frame past the burst waited for nothing")
 	}
 }
 
