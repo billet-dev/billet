@@ -266,6 +266,16 @@ func workspacesAPI(t *testing.T, ws api.Workspaces) *api.API {
 func send(t *testing.T, a *api.API, g *webauth.Grant, method, pattern, target, body string) (int, []byte) {
 	t.Helper()
 
+	code, answer, _ := sendHeaders(t, a, g, method, pattern, target, body)
+
+	return code, answer
+}
+
+// sendHeaders is send, answering the headers the client received too.
+func sendHeaders(t *testing.T, a *api.API, g *webauth.Grant, method, pattern, target, body string,
+) (int, []byte, http.Header) {
+	t.Helper()
+
 	req := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
 	req = req.WithContext(webauth.WithGrant(req.Context(), g))
 	rec := httptest.NewRecorder()
@@ -275,11 +285,11 @@ func send(t *testing.T, a *api.API, g *webauth.Grant, method, pattern, target, b
 		t.Errorf("%s %s answered %d with what the document does not describe: %v\n%s", method, target, rec.Code,
 			err, rec.Body)
 	}
-	if err := openapi.ValidateHeaders(schema(t), method, pattern, rec.Code, rec.Header()); err != nil {
+	if err := openapi.ValidateHeaders(schema(t), method, pattern, rec.Code, rec.Result().Header); err != nil {
 		t.Errorf("%s %s: %v", method, target, err)
 	}
 
-	return rec.Code, rec.Body.Bytes()
+	return rec.Code, rec.Body.Bytes(), rec.Result().Header
 }
 
 func backend() *fakeWorkspaces {

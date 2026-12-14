@@ -308,11 +308,11 @@ func TestAStartMidSaveIsToldWhenToAskAgain(t *testing.T) {
 		t.Errorf("the answer is not the document's: %v", err)
 	}
 	if err := openapi.ValidateHeaders(schema(t), http.MethodPost, "/api/v1/browser/sessions", rec.Code,
-		rec.Header()); err != nil {
+		rec.Result().Header); err != nil {
 		t.Errorf("the answer's headers are not the document's: %v", err)
 	}
 
-	if rec.Code != http.StatusConflict || rec.Header().Get("Retry-After") != "2" ||
+	if rec.Code != http.StatusConflict || rec.Result().Header.Get("Retry-After") != "2" ||
 		codeOf(t, rec.Body.Bytes()) != api.CodeContextNotReady {
 		t.Errorf("a start mid-save answered %d, Retry-After %q, %s", rec.Code, rec.Header().Get("Retry-After"),
 			rec.Body)

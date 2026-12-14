@@ -1,6 +1,7 @@
 package openapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -42,6 +43,8 @@ func TestARetryAfterIsDescribedOnlyWhereARouteNamesIt(t *testing.T) {
 		"a fraction":                 {http.StatusTooManyRequests, header("1.5"), false},
 		"a leading zero":             {http.StatusTooManyRequests, header("02"), false},
 		"twice":                      {http.StatusTooManyRequests, header("2", "3"), false},
+		"lower case, undescribed":    {http.StatusConflict, http.Header{"retry-after": {"2"}}, false},
+		"twice, in two casings":      {http.StatusTooManyRequests, http.Header{"Retry-After": {"2"}, "retry-after": {"3"}}, false},
 	} {
 		err := ValidateHeaders(doc, "POST", "/x", c.status, c.header)
 		if (err == nil) != c.ok {
@@ -49,9 +52,18 @@ func TestARetryAfterIsDescribedOnlyWhereARouteNamesIt(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(string(doc), `"Retry-After"`) || strings.Count(string(doc), `"Retry-After"`) != 1 {
+	if strings.Count(string(doc), `"Retry-After"`) != 1 {
 		t.Errorf("the document names Retry-After %d times, want once:\n%s", strings.Count(string(doc), `"Retry-After"`),
 			doc)
+	}
+	// WHAT A CLIENT GENERATED FROM IT IS TOLD: an integer of at least one.
+	var d map[string]any
+	if err := json.Unmarshal(doc, &d); err != nil {
+		t.Fatalf("the document is not JSON: %v", err)
+	}
+	schema, ok := dig(d, "paths", "/x", "post", "responses", "429", "headers", "Retry-After", "schema").(map[string]any)
+	if !ok || schema["type"] != "integer" || schema["minimum"] != float64(1) {
+		t.Errorf("the header's schema is %v, want an integer from 1", schema)
 	}
 
 	// A RETRY-AFTER ON A STATUS THE ROUTE DOES NOT REFUSE WITH IS A ROUTE WRITTEN WRONG: one it never answers,

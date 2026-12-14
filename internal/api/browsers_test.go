@@ -256,42 +256,44 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		body  string
 		code  int
 		reply string
+		retry string
 	}{
 		"a context held": {api.ErrContextLocked, `{"context_id": "c1", "persist": true}`, http.StatusConflict,
-			api.CodeContextLocked},
+			api.CodeContextLocked, ""},
 		"a context saving": {&api.ContextNotReady{RetryAfter: 1500 * time.Millisecond},
-			`{"context_id": "c1", "persist": true}`, http.StatusConflict, api.CodeContextNotReady},
-		"a context not there": {api.ErrNoContext, `{"context_id": "c1"}`, http.StatusNotFound, api.CodeNotFound},
+			`{"context_id": "c1", "persist": true}`, http.StatusConflict, api.CodeContextNotReady, "2"},
+		"a context not there": {api.ErrNoContext, `{"context_id": "c1"}`, http.StatusNotFound, api.CodeNotFound, ""},
 		"no contexts kept": {api.ErrContextsNotOffered, `{"context_id": "c1"}`, http.StatusNotImplemented,
-			api.CodeNotOffered},
-		"a stray member":  {nil, `{"profile": "x"}`, http.StatusBadRequest, api.CodeBadRequest},
-		"negative bounds": {nil, `{"lifetime_s": -1}`, http.StatusBadRequest, api.CodeBadRequest},
+			api.CodeNotOffered, ""},
+		"a stray member":  {nil, `{"profile": "x"}`, http.StatusBadRequest, api.CodeBadRequest, ""},
+		"negative bounds": {nil, `{"lifetime_s": -1}`, http.StatusBadRequest, api.CodeBadRequest, ""},
 		"the rate": {&application.Exceeded{Which: application.QuotaSessionsPerMinute, Limit: 2,
-			RetryAfter: 1500 * time.Millisecond}, `{}`, http.StatusTooManyRequests, api.CodeQuotaExceeded},
+			RetryAfter: 1500 * time.Millisecond}, `{}`, http.StatusTooManyRequests, api.CodeQuotaExceeded, "2"},
 		"not one offered": {errors.Join(api.ErrBrowserRefused, errors.New("x")), `{}`, http.StatusBadRequest,
-			api.CodeBadRequest},
-		"a null body":     {nil, `null`, http.StatusBadRequest, api.CodeBadRequest},
-		"a null identity": {nil, `{"identity": null}`, http.StatusBadRequest, api.CodeBadRequest},
+			api.CodeBadRequest, ""},
+		"a null body":     {nil, `null`, http.StatusBadRequest, api.CodeBadRequest, ""},
+		"a null identity": {nil, `{"identity": null}`, http.StatusBadRequest, api.CodeBadRequest, ""},
 		"its application gone": {api.ErrNoApplication, `{}`, http.StatusUnauthorized,
-			api.CodeUnauthenticated},
-		"no room":            {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable},
-		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict},
+			api.CodeUnauthenticated, ""},
+		"no room":            {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
+		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict, ""},
 		"a list no node enforces": {api.ErrAllowedHostsNotEnforced, `{"allowed_hosts": ["a.example"]}`,
-			http.StatusNotImplemented, api.CodeNotOffered},
+			http.StatusNotImplemented, api.CodeNotOffered, ""},
 		"two lists naming nothing in common": {api.ErrAllowedHostsConflict, `{"context_id": "c1"}`,
-			http.StatusConflict, api.CodeAllowedHostsConflict},
+			http.StatusConflict, api.CodeAllowedHostsConflict, ""},
 		"a list billet did not write": {api.ErrAllowedHostsUnreadable, `{}`, http.StatusServiceUnavailable,
-			api.CodeAllowedHostsUnreadable},
-		"a null list": {nil, `{"allowed_hosts": null}`, http.StatusBadRequest, api.CodeBadRequest},
+			api.CodeAllowedHostsUnreadable, ""},
+		"a null list": {nil, `{"allowed_hosts": null}`, http.StatusBadRequest, api.CodeBadRequest, ""},
 	} {
 		b := twoApplications()
 		b.err = tc.err
 		a := browsersAPI(t, b)
 
-		code, body := send(t, a, g, http.MethodPost, "/api/v1/browser/sessions", "/api/v1/browser/sessions",
-			tc.body)
-		if code != tc.code || codeOf(t, body) != tc.reply {
-			t.Errorf("%s: answered %d %s, want %d %s", name, code, body, tc.code, tc.reply)
+		code, body, header := sendHeaders(t, a, g, http.MethodPost, "/api/v1/browser/sessions",
+			"/api/v1/browser/sessions", tc.body)
+		if code != tc.code || codeOf(t, body) != tc.reply || header.Get("Retry-After") != tc.retry {
+			t.Errorf("%s: answered %d %s, Retry-After %q; want %d %s, %q", name, code, body,
+				header.Get("Retry-After"), tc.code, tc.reply, tc.retry)
 		}
 	}
 }

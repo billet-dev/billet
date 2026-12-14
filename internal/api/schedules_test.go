@@ -246,7 +246,8 @@ func TestAScheduleIsItsOwners(t *testing.T) {
 }
 
 // A RUN ASKED NOW PAST ITS OWNER'S RATE ANSWERS 429 WITH A RETRY-AFTER THE DOCUMENT DESCRIBES (#1244), in
-// whole seconds rounded up; one past a count says no time, since none frees it.
+// whole seconds rounded up. Only the bound on runs asked now refuses the call; a run past the owner's other
+// quotas is recorded refused and answered 202.
 func TestARunAskedPastItsRateSaysWhenToAskAgain(t *testing.T) {
 	t.Parallel()
 
@@ -261,8 +262,8 @@ func TestARunAskedPastItsRateSaysWhenToAskAgain(t *testing.T) {
 	}{
 		{&schedule.Exceeded{Which: schedule.QuotaRunsNow, Limit: schedule.RunsNowPerMinute,
 			RetryAfter: 1500 * time.Millisecond}, "2"},
-		{&schedule.Exceeded{Which: schedule.QuotaRunsPerDay, Limit: 4, RetryAfter: time.Hour}, "3600"},
-		{&schedule.Exceeded{Which: schedule.QuotaConcurrentRuns, Limit: 2}, ""},
+		{&schedule.Exceeded{Which: schedule.QuotaRunsNow, Limit: schedule.RunsNowPerMinute,
+			RetryAfter: 59 * time.Second}, "59"},
 	} {
 		f.mu.Lock()
 		f.runRefused = c.refused
@@ -278,12 +279,11 @@ func TestARunAskedPastItsRateSaysWhenToAskAgain(t *testing.T) {
 			t.Errorf("%s: the answer is not the document's: %v", c.refused.Which, err)
 		}
 		if err := openapi.ValidateHeaders(schema(t), http.MethodPost, "/api/v1/schedules/{id}/run", rec.Code,
-			rec.Header()); err != nil {
+			rec.Result().Header); err != nil {
 			t.Errorf("%s: the answer's headers are not the document's: %v", c.refused.Which, err)
 		}
-		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != c.retry {
-			t.Errorf("%s answered %d, Retry-After %q; want 429 and %q", c.refused.Which, rec.Code,
-				rec.Header().Get("Retry-After"), c.retry)
+		if got := rec.Result().Header.Get("Retry-After"); rec.Code != http.StatusTooManyRequests || got != c.retry {
+			t.Errorf("%s answered %d, Retry-After %q; want 429 and %q", c.refused.Which, rec.Code, got, c.retry)
 		}
 	}
 }

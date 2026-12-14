@@ -49,7 +49,13 @@ func Validate(document []byte, method, pattern string, status int, answer []byte
 // seconds, at least one. A header the document describes need not be sent, since a refusal sends it only
 // where it can tell when to ask again.
 func ValidateHeaders(document []byte, method, pattern string, status int, header http.Header) error {
-	values := header.Values(RetryAfterHeader)
+	// EVERY CASING OF THE NAME, since a handler can write the map under a key Set would not.
+	var values []string
+	for name, v := range header {
+		if strings.EqualFold(name, RetryAfterHeader) {
+			values = append(values, v...)
+		}
+	}
 	if len(values) == 0 {
 		return nil
 	}
