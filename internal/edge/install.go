@@ -8,10 +8,12 @@ import (
 )
 
 // INSTALLING THE APP (#519): a browser adds the app to a home screen from its web manifest and icons,
-// which it fetches without the page's session (a manifest without credentials unless asked, an icon at
-// install time), so exactly these files are served to anyone, from the app's export, byte for byte. They
-// hold billet's name and colours and nothing of a deployment or a person, the same in every deployment,
-// and every other name under the prefix is a 404.
+// which it may fetch without the page's session (an icon at install time), so exactly these files are
+// served to anyone, from the app's export, byte for byte. The page asks the manifest with its
+// credentials (crossorigin="use-credentials"), since an identity-aware proxy in front of the edge, such
+// as Cloudflare Access, answers a request without its cookie with its own sign-in before the edge sees
+// it. They hold billet's name and colours and nothing of a deployment or a person, the same in every
+// deployment, and every other name under the prefix is a 404.
 const appInstall = "/install/"
 
 // installFiles is every file the install prefix serves, by its name, with its type.
@@ -24,16 +26,17 @@ var installFiles = map[string]string{
 
 // installFile serves one of installFiles to anyone.
 func (s *Server) installFile(w http.ResponseWriter, r *http.Request) {
-	if headOnly(w, r) {
-		return
-	}
-
+	// AN UNKNOWN NAME IS 404 WHATEVER THE METHOD, before anything else is said of it.
 	name := r.PathValue("name")
 
 	kind, ok := installFiles[name]
 	if !ok {
 		http.NotFound(w, r)
 
+		return
+	}
+
+	if headOnly(w, r) {
 		return
 	}
 
@@ -45,7 +48,7 @@ func (s *Server) installFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// THE EDGE'S OWN BASELINE POLICY, which every response it writes carries, is kept.
 	w.Header().Set("Content-Type", kind)
-	w.Header().Set("Content-Security-Policy", "default-src 'none'")
 	api.WriteBody(w, body)
 }

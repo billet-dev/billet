@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Draws the app's install icons (#519): a lowercase b in the theme's accent on its dark background,
 written to app/public/install/ as icon-192.png, icon-512.png and apple-touch-icon.png (180). No
-dependency but the standard library, and the same bytes every run, so the committed icons can be
-made again and checked: python3 app/scripts/install-icons.py. The glyph sits inside the middle 60%,
+dependency but the standard library: the same pixels every run, and the same bytes for the same zlib,
+whose compression of identical pixels another version may encode differently, so the committed icons
+can be made again: python3 app/scripts/install-icons.py. The glyph sits inside the middle 60%,
 the safe zone a maskable icon keeps, so a launcher's mask never cuts it."""
 
 import os

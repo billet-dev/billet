@@ -151,8 +151,9 @@ func TestTheEmbeddedAppReads(t *testing.T) {
 	}
 
 	refs := regexp.MustCompile(`(?:src|href)="([^"]*)"`).FindAllStringSubmatch(string(page), -1)
-	if len(refs) < 2 {
-		t.Fatalf("the page loads %d files, want its bundle and its stylesheet:\n%s", len(refs), page)
+	if !regexp.MustCompile(`<script src="/_expo/[^"]+\.js"`).Match(page) ||
+		!regexp.MustCompile(`<link rel="stylesheet" href="/assets/[^"]+\.css"`).Match(page) {
+		t.Fatalf("the page loads no bundle or no stylesheet:\n%s", page)
 	}
 
 	for _, ref := range refs {

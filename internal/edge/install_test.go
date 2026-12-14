@@ -6,10 +6,12 @@ import (
 	"image/png"
 	"io/fs"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // WHAT INSTALLS THE APP IS SERVED TO ANYONE, EXACTLY THOSE FILES (#519): its manifest and icons, byte for
@@ -20,16 +22,34 @@ func TestTheInstallFilesAreServedToAnyoneAndNothingElse(t *testing.T) {
 
 	r := newRig(t, nil)
 
-	for name, kind := range installFiles {
+	// THE FOUR APPROVED FILES, pinned here and never read from the route's own map, so a fifth added to
+	// both the export and the map fails.
+	approved := map[string]string{
+		"manifest.webmanifest": "application/manifest+json",
+		"icon-192.png":         "image/png",
+		"icon-512.png":         "image/png",
+		"apple-touch-icon.png": "image/png",
+	}
+	if len(installFiles) != len(approved) {
+		t.Errorf("the route serves %d names, %d approved", len(installFiles), len(approved))
+	}
+
+	for name, kind := range approved {
 		want, err := fs.ReadFile(appFS(t), "install/"+name)
 		if err != nil {
 			t.Fatalf("the export holds no %s: %v", name, err)
 		}
 
 		rec := r.do(http.MethodGet, appInstall+name, nil)
-		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) || rec.Header().Get("Content-Type") != kind {
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) || rec.Header().Get("Content-Type") != kind ||
+			rec.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" {
 			t.Errorf("%s signed out: %d %s", name, rec.Code, rec.Header())
 		}
+	}
+
+	// HEAD OF AN UNKNOWN NAME IS 404 TOO, never a method's refusal that says the path exists.
+	if rec := r.do(http.MethodHead, appInstall+"missing.png", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("HEAD of an unknown name: %d, want 404", rec.Code)
 	}
 
 	for _, p := range []string{
@@ -72,21 +92,36 @@ func TestTheManifestInstallsTheApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m struct {
-		Name     string `json:"name"`
-		StartURL string `json:"start_url"`
-		Scope    string `json:"scope"`
-		Display  string `json:"display"`
-		Icons    []struct {
-			Src   string `json:"src"`
-			Sizes string `json:"sizes"`
-			Type  string `json:"type"`
+		Name       string `json:"name"`
+		ID         string `json:"id"`
+		StartURL   string `json:"start_url"`
+		Scope      string `json:"scope"`
+		Display    string `json:"display"`
+		ThemeColor string `json:"theme_color"`
+		Icons      []struct {
+			Src     string `json:"src"`
+			Sizes   string `json:"sizes"`
+			Type    string `json:"type"`
+			Purpose string `json:"purpose"`
 		} `json:"icons"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatalf("the manifest is not JSON: %v", err)
 	}
-	if m.StartURL != "/" || m.Scope != "/" || m.Display != "standalone" || m.Name != "billet" || len(m.Icons) < 2 {
+	if m.ID != "/" || m.StartURL != "/" || m.Scope != "/" || m.Display != "standalone" || m.Name != "billet" {
 		t.Errorf("the manifest does not install the app at its root standing alone: %s", raw)
+	}
+
+	// A 192 AND A 512, distinct, each any and maskable, as Chromium's and Firefox's install criteria want.
+	sizes := map[string]bool{}
+	for _, icon := range m.Icons {
+		sizes[icon.Sizes] = true
+		if icon.Purpose != "any maskable" {
+			t.Errorf("icon %s is for %q, want any maskable", icon.Src, icon.Purpose)
+		}
+	}
+	if !sizes["192x192"] || !sizes["512x512"] {
+		t.Errorf("the manifest's icons are %v, want a 192 and a 512", sizes)
 	}
 
 	for _, icon := range m.Icons {
@@ -109,17 +144,51 @@ func TestTheManifestInstallsTheApp(t *testing.T) {
 		}
 	}
 
+	// THE TOUCH ICON IS iOS'S 180, on its own.
+	touch, err := fs.ReadFile(appFS(t), "install/apple-touch-icon.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img, err := png.Decode(bytes.NewReader(touch)); err != nil || img.Bounds().Dx() != 180 || img.Bounds().Dy() != 180 {
+		t.Errorf("the touch icon is not a 180 PNG: %v", err)
+	}
+
 	page, err := fs.ReadFile(appFS(t), "index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, link := range []string{`<link rel="manifest" href="/install/manifest.webmanifest">`,
-		`<link rel="apple-touch-icon" href="/install/apple-touch-icon.png">`} {
+	for _, link := range []string{
+		`<link rel="manifest" href="/install/manifest.webmanifest" crossorigin="use-credentials">`,
+		`<link rel="apple-touch-icon" href="/install/apple-touch-icon.png">`,
+		`<meta name="theme-color" content="` + m.ThemeColor + `">`,
+	} {
 		if !bytes.Contains(page, []byte(link)) {
-			t.Errorf("the page does not link %s", link)
+			t.Errorf("the page does not say %s", link)
 		}
 	}
-	if !strings.Contains(appPolicy, "manifest-src 'self'") {
-		t.Errorf("the app's policy does not admit its manifest: %s", appPolicy)
+
+	// THE POLICY ADMITS ITS OWN MANIFEST AND NOTHING ELSE'S.
+	if got := regexp.MustCompile(`manifest-src ([^;]*)`).FindStringSubmatch(appPolicy); len(got) != 2 || got[1] != "'self'" {
+		t.Errorf("the app's policy's manifest-src is %v, want exactly 'self'", got)
+	}
+}
+
+// A FILE THE EXPORT HOLDS UNDER THE PREFIX THAT IS NOT APPROVED IS NEVER SERVED: the allowlist decides,
+// whatever the export holds.
+func TestAnUnapprovedInstallFileIsNotServed(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	r.srv.app.files = fstest.MapFS{
+		"install/extra.png":    {Data: []byte("not approved")},
+		"install/icon-192.png": {Data: []byte("approved")},
+	}
+
+	if rec := r.do(http.MethodGet, appInstall+"extra.png", nil); rec.Code != http.StatusNotFound ||
+		bytes.Contains(rec.Body.Bytes(), []byte("not approved")) {
+		t.Errorf("an unapproved file the export holds: %d %q, want 404", rec.Code, rec.Body.String())
+	}
+	if rec := r.do(http.MethodGet, appInstall+"icon-192.png", nil); rec.Code != http.StatusOK {
+		t.Errorf("an approved file: %d, want 200", rec.Code)
 	}
 }
