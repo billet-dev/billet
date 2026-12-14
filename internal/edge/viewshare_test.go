@@ -202,11 +202,28 @@ func TestAShareOutlivesItsLastViewUntilItRefills(t *testing.T) {
 	if !gone("closed-before-a-release") {
 		t.Error("a refilled share with no view open outlived another view's release")
 	}
+
+	// ITS OWN APPLICATION REOPENING sweeps it before counting the view open, so the reopened view starts fresh.
+	s.views.mu.Lock()
+	s.views.shares["reopened"] = &appShare{p: pace{at: time.Now().Add(-time.Minute)}, last: time.Now()}
+	s.views.mu.Unlock()
+	reopened, ok := s.takeView("reopened")
+	if !ok {
+		t.Fatal("a reopened application's view was refused")
+	}
+	defer reopened()
+	s.views.mu.Lock()
+	last := s.views.shares["reopened"].last
+	s.views.mu.Unlock()
+	if !last.IsZero() {
+		t.Error("a refilled share was kept for its own application's reopened view")
+	}
 }
 
 // A VIEW'S FRAMES WAIT FOR ITS APPLICATION'S SHARE THROUGH THE RELAY, at the rate the edge was built with and
-// for the bytes the relay carried: with the edge's 300 MiB a second divided among 300 applications sending,
-// a 512 KiB frame after its share's burst is spent waits about half a second.
+// for the bytes the relay carried: with the edge's 300 MiB a second divided among 300 applications sending, a
+// fresh share's 1.5 MiB frame takes its second's burst and waits half a second more (at the 256 MiB default
+// it would wait three quarters).
 func TestAViewsFramesWaitForItsApplicationsShare(t *testing.T) {
 	t.Parallel()
 
@@ -235,10 +252,9 @@ func TestAViewsFramesWaitForItsApplicationsShare(t *testing.T) {
 		vr.srv.views.byApp[other] = 1
 		vr.srv.views.shares[other] = &appShare{last: time.Now().Add(time.Hour)}
 	}
-	vr.srv.views.shares[appID].p.at = time.Now()
 	vr.srv.views.mu.Unlock()
 
-	big := frame('f', string(bytes.Repeat([]byte("x"), 512<<10)))
+	big := frame('f', string(bytes.Repeat([]byte("x"), 3<<19)))
 	go func() { _, _ = engine.Write(big) }() //nolint:errcheck // what the viewer reads is the test's
 
 	if got, err := readWithin(view, len(big), 5*time.Second); err != nil || !bytes.Equal(got, big) {
@@ -247,8 +263,9 @@ func TestAViewsFramesWaitForItsApplicationsShare(t *testing.T) {
 
 	select {
 	case d := <-waited:
-		if d < 300*time.Millisecond || d > 600*time.Millisecond {
-			t.Errorf("a 512 KiB frame at a three-hundredth of 300 MiB a second waited %s, want about 500ms", d)
+		if d < 400*time.Millisecond || d > 600*time.Millisecond {
+			t.Errorf("a fresh share's 1.5 MiB frame at a three-hundredth of 300 MiB a second waited %s, want "+
+				"about 500ms", d)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a frame past its application's share waited for nothing")

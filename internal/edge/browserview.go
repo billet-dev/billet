@@ -202,7 +202,7 @@ type appShare struct {
 
 // share is application's wait after a frame of n bytes against its share of the edge's budget: the edge's
 // rate divided among the applications sending now (this one, and each with a view open whose views were
-// carried something within the last second), as pace.after. What the application owes is carried across a
+// carried a frame, focus or page list within the last second), as pace.after. What the application owes is carried across a
 // change of rate in bytes, never in time, so a share that grows or shrinks prices its debt at the new rate;
 // a share refilled is a fresh one at any rate. Its time never goes back: two views of one application read
 // the clock before the lock, and the later reading may charge first.
