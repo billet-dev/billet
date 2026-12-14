@@ -213,11 +213,7 @@ func Exercise(ctx context.Context, n Need, marker string) (func() error, error) 
 		return nil, writeMarker(n.Path, marker)
 
 	case NoLinks:
-		if err := regularfile.ProbeDirBeneathRoot(n.Path); err != nil {
-			return nil, fmt.Errorf("open %s beneath the root, following no link: %w", n.Path, err)
-		}
-
-		return NothingHeld, nil
+		return nil, probeNoLinks(n.Path)
 
 	case Lock:
 		if n.Take == nil {
@@ -302,6 +298,16 @@ func writeMarker(dir, marker string) error {
 
 	if marker == "" {
 		return root.Remove(name)
+	}
+
+	return nil
+}
+
+// probeNoLinks opens the directory path beneath the root following no link, as the command does, and
+// closes it.
+func probeNoLinks(path string) error {
+	if err := regularfile.ProbeDirBeneathRoot(path); err != nil {
+		return fmt.Errorf("open %s beneath the root, following no link: %w", path, err)
 	}
 
 	return nil
