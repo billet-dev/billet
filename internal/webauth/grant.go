@@ -228,7 +228,6 @@ func (s Scope) Unresolved(repo string) bool {
 	return (s.owners[owner] && !ownerBound) || (s.repositories[strings.ToLower(repo)] && !repoBound)
 }
 
-<<<<<<< HEAD
 // UnresolvedNames is every owner the scope sees whole and every single repository it sees by name alone,
 // GitHub having given no id for it, sorted (#1996): whose jobs the scope can neither admit nor refuse, so
 // lists and figures leave them out until GitHub answers.
@@ -256,8 +255,6 @@ func (s Scope) UnresolvedNames() []string {
 	return out
 }
 
-=======
->>>>>>> origin/main
 // Empty says the scope sees nothing.
 func (s Scope) Empty() bool { return len(s.owners) == 0 && len(s.repositories) == 0 }
 

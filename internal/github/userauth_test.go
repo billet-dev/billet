@@ -524,7 +524,6 @@ func TestARepositoryListedWithoutItsIDsIsCouldNotTell(t *testing.T) {
 		"no owner":          `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5}]}`,
 		"an owner of no id": `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5,"owner":{}}]}`,
 		"a negative owner":  `{"total_count":1,"repositories":[{"full_name":"acme/a","id":5,"owner":{"id":-7}}]}`,
-<<<<<<< HEAD
 		// RENAMED WHILE IT WAS LISTED: one repository under two names (#1996).
 		"one id under two names": `{"total_count":2,"repositories":[{"full_name":"acme/a","id":5,"owner":{"id":7}},` +
 			`{"full_name":"acme/b","id":5,"owner":{"id":7}}]}`,
@@ -535,13 +534,6 @@ func TestARepositoryListedWithoutItsIDsIsCouldNotTell(t *testing.T) {
 		if got, err := g.auth().VisibleRepositories(t.Context(), UserToken{Access: "ghu_person"}); !errors.Is(err,
 			errNoAnswer) || got != nil {
 			t.Errorf("%s: %v, %v; want could-not-tell and nothing read", name, got, err)
-=======
-	} {
-		g := newSignInGitHub(t)
-		g.listJSON = body
-		if got, err := g.auth().VisibleRepositories(t.Context(), UserToken{Access: "ghu_person"}); err == nil {
-			t.Errorf("%s: %v; want could-not-tell", name, got)
->>>>>>> origin/main
 		}
 	}
 
