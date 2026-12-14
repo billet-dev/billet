@@ -352,6 +352,12 @@ func edgeBrowserOptions(opts *edge.Options, cfg *config.Config, a *alloc.Allocat
 
 	opts.Browsers = cdp
 	opts.Views = cdp
+
+	// A SESSION'S EGRESS PROBE, where the operator says the edge sees its peers (#1565).
+	if cfg.Server.Browsers.EgressProbe {
+		opts.EgressProbes = edgeEgressProbes{a: a}
+	}
+
 	opts.ViewBandwidth = int64(cfg.Server.Browsers.EffectiveViewBandwidth())
 	opts.EdgeViewBandwidth = int64(cfg.Server.Browsers.EffectiveEdgeViewBandwidth())
 

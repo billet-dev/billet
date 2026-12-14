@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"sync"
@@ -125,8 +126,25 @@ func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, erro
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Trust: provider.TrustTrusted,
 		Workload: provider.WorkloadBrowser, Egress: policy,
 		Workspace: &provider.WorkspaceSpec{WorkspaceID: b.Session},
-		Browser:   &provider.BrowserSpec{SessionID: b.Session},
+		Browser:   &provider.BrowserSpec{SessionID: b.Session, EgressProbe: egressProbeOf(b)},
 	}, nil
+}
+
+// egressProbeOf is where b's start measures its session's egress (#1565): an https URL with
+// nothing of a credential in it, and a probe, or nothing, which leaves the address unknown and
+// never refuses the start.
+func egressProbeOf(b *nodeapi.BrowserStart) *provider.EgressProbe {
+	p := b.EgressProbe
+	if p == nil || p.Probe == nil || p.Probe.Reveal() == "" {
+		return nil
+	}
+
+	u, err := url.Parse(p.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil
+	}
+
+	return &provider.EgressProbe{URL: u.String(), Probe: provider.NewProbeSecret(p.Probe.Reveal())}
 }
 
 // browserPolicy is a session's egress from what its start says: a network that is every

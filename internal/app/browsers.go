@@ -26,6 +26,11 @@ func newBrowserController(cfg *config.Config, a *alloc.Allocator, plane *nodepla
 	// before the harness's own steering, which may replace them.
 	opts := []browserctl.Option{browserctl.WithDeny(workspaceDeny(cfg))}
 
+	// EACH SESSION'S EGRESS MEASURED where the operator says the edge sees its peers (#1565).
+	if url := egressProbeURL(cfg); url != "" {
+		opts = append(opts, browserctl.WithEgressProbe(url))
+	}
+
 	if contextsKept(cfg) {
 		profiles, err := newBrowserProfiles(cfg, a, plane, deployment, nil)
 		if err != nil {
@@ -39,6 +44,19 @@ func newBrowserController(cfg *config.Config, a *alloc.Allocator, plane *nodepla
 
 	return browserctl.New(a, plane, block, slog.Default(), opts...)
 }
+
+// egressProbeURL is the edge's probe a session's start carries (#1565): empty where
+// server.browsers.egress_probe is off.
+func egressProbeURL(cfg *config.Config) string {
+	if cfg.Server == nil || cfg.Server.Browsers == nil || !cfg.Server.Browsers.EgressProbe || cfg.Server.Edge == nil {
+		return ""
+	}
+
+	return cfg.Server.Edge.Origin() + egressProbePath
+}
+
+// egressProbePath is the edge's probe route (edge's POST /browser/egress-probe).
+const egressProbePath = "/browser/egress-probe"
 
 // workspaceDeny is server.workspaces.network.egress.deny, none where it is not configured.
 func workspaceDeny(cfg *config.Config) []string {

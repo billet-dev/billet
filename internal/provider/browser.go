@@ -2,8 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"time"
 )
 
 // WorkloadBrowser is an application's browser session (#1022): a restore of a browser
@@ -19,7 +22,70 @@ type BrowserSpec struct {
 	// SessionID names the session; the instance is still named for its compute lease
 	// (InstanceName).
 	SessionID string
+	// EgressProbe, when set, measures the session's egress address as it starts (#1565): the
+	// backend dials it along the path the session's traffic leaves by, before the session's
+	// guest exists, within EgressProbeWithin, and a probe that fails or is slow is logged and
+	// holds nothing. A backend that cannot measure ignores it, leaving the address unknown.
+	EgressProbe *EgressProbe
 }
+
+// EgressProbeWithin bounds a session's egress probe: it never holds a start longer.
+const EgressProbeWithin = 3 * time.Second
+
+// EgressProbe is where a session's start measures its egress (#1565): the edge's probe URL, https,
+// verified by the system's roots, and the session's probe, which is held by pointer and renders
+// redacted, as the wire's credential does.
+type EgressProbe struct {
+	URL   string
+	Probe *ProbeSecret
+}
+
+// ProbeSecret is a session's egress probe: a bearer credential whose only power is to record that
+// session's address once. EVERY RENDERING IS REDACTED (String, GoString, Format, LogValue, on value
+// receivers), and it is held by pointer, since a verb fmt refuses prints a named string as it is.
+type ProbeSecret string
+
+// NewProbeSecret is probe as a backend holds it, nil for none.
+func NewProbeSecret(probe string) *ProbeSecret {
+	if probe == "" {
+		return nil
+	}
+
+	s := ProbeSecret(probe)
+
+	return &s
+}
+
+// Reveal is the probe, for the one request that presents it.
+func (s ProbeSecret) Reveal() string { return string(s) }
+
+func (s ProbeSecret) redacted() string {
+	if s == "" {
+		return ""
+	}
+
+	return "[redacted]"
+}
+
+// String covers %v and %s.
+func (s ProbeSecret) String() string { return s.redacted() }
+
+// GoString covers %#v.
+func (s ProbeSecret) GoString() string { return s.redacted() }
+
+// Format catches every other verb fmt consults a method for.
+func (s ProbeSecret) Format(f fmt.State, _ rune) {
+	if _, err := io.WriteString(f, s.redacted()); err != nil {
+		return
+	}
+}
+
+// LogValue is the slog-safe rendering.
+func (s ProbeSecret) LogValue() slog.Value { return slog.StringValue(s.redacted()) }
+
+// MarshalJSON is redacted too: a probe never travels as a backend's JSON, and slog's JSON handler
+// encodes a struct holding one with encoding/json.
+func (s ProbeSecret) MarshalJSON() ([]byte, error) { return json.Marshal(s.redacted()) }
 
 // BrowserHost is a backend that runs browser sessions. Its absence, or a BrowserReady
 // that answers an error, refuses every browser launch; an optional capability carries
