@@ -56,6 +56,9 @@ type edgeWorkspaces struct {
 	// terminal is the edge's attach, whose decision a terminal's preflight asks: set once the edge's
 	// attach is built and before anything is served.
 	terminal *edgeAttach
+	// access is the workspaces App's client the edge proves through, nil where none is configured: what
+	// GitHub last said of an installation's allowance is read from it (#2099).
+	access *WorkspaceAccess
 }
 
 var (
@@ -106,8 +109,11 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []worksp
 
 	// WHAT THIS DEPLOYMENT ACCEPTS BOUNDS WHAT A GOLDEN'S AGENTS ADD (#1446).
 	opts := []workspacectl.Option{workspacectl.WithAcceptedComponents(cfg.Images.Accepted())}
+
+	var access *WorkspaceAccess
 	if anyWorkspacesApp(cfg) {
-		opts = append(opts, workspacectl.WithWriteAccess(NewWorkspaceAccess(cfg)))
+		access = NewWorkspaceAccess(cfg)
+		opts = append(opts, workspacectl.WithWriteAccess(access))
 	}
 
 	req, err := workspacectl.NewRequests(a, block, append(opts, steering...)...)
@@ -115,7 +121,7 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []worksp
 		return nil, err
 	}
 
-	return &edgeWorkspaces{a: a, req: req, now: time.Now}, nil
+	return &edgeWorkspaces{a: a, req: req, now: time.Now, access: access}, nil
 }
 
 var _ api.Workspaces = (*edgeWorkspaces)(nil)

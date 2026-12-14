@@ -255,6 +255,10 @@ type Options struct {
 	// Attach opens a terminal in a person's own running workspace over the edge
 	// (ADR-040); nil serves no attach, which the API answers as a route it has not.
 	Attach AttachSource
+	// PeopleSignedOut, when set, is told the GitHub ids of the people whose sessions' grants this process
+	// ended (a sign-out, a revocation, a link lost), so what the control plane keeps of them in memory
+	// goes with them (#2099).
+	PeopleSignedOut func(people []int64)
 	// JobAttach opens a terminal in a running job's VM for the person who triggered its
 	// run (#533, ADR-038), by the lease; nil serves none.
 	JobAttach AttachSource
