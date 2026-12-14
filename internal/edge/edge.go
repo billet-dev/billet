@@ -471,6 +471,8 @@ var edgeRoutes = []route{
 	// THE APP'S FILES, where Expo's export writes them: its bundles and its images.
 	{"GET " + appBundles + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
 	{"GET " + appAssets + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
+	// AND WHAT INSTALLS IT, to anyone: its manifest and icons alone (#519).
+	{"GET " + appInstall + "{name}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.installFile) }},
 	{"GET /healthz", always, func(*Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
