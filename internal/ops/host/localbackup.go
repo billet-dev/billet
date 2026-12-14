@@ -80,6 +80,18 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		return err
 	}
 
+	// ONE FILE NAMED AS TWO APPS' KEYS would be archived as the runner key while the backup says the other is
+	// not carried (#2015): refused before anything is archived.
+	shared, unread := config.SharedKeyFiles(cfg.KeyPaths())
+	if len(unread) > 0 && len(cfg.KeyPaths()) > 1 {
+		fmt.Fprintf(env.Stdout, "Could not tell whether %s name another App's key file on this host; the "+
+			"backup carries the runner key alone, so it goes on.\n", strings.Join(unread, ", "))
+	}
+	if len(shared) > 0 {
+		return fmt.Errorf("two App keys are one file, and every App holds its own key: %s",
+			strings.Join(shared, "; "))
+	}
+
 	if cfg.Server == nil {
 		return fmt.Errorf("%s declares no control plane, and a backup is of one: the ledger, the "+
 			"deployment identity and the node-wire authority all live in server.state_dir. Run "+

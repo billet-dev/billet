@@ -201,3 +201,77 @@ func TestCommentsMismatchesNameTheCommentsApp(t *testing.T) {
 		t.Errorf("members: read is refused of a workspaces App: %v", got)
 	}
 }
+
+// ONBOARDING HOLDS THE INSTALLATION TO WHAT EVERY VERIFICATION DOES (#2015): a suspended one is refused, and one
+// answered without its permissions is could-not-tell, never read as every grant missing; the key is saved either way.
+func TestOnboardingRefusesAnInstallationNoVerificationWould(t *testing.T) {
+	for name, tc := range map[string]struct {
+		raw        string
+		want       string
+		unverified bool
+	}{
+		"suspended": {raw: `{"id":%d,"account":{"login":"acme","type":"Organization"},` +
+			`"permissions":{"metadata":"read","pull_requests":"write"},"suspended_at":"2026-12-14T00:00:00Z"}`,
+			want: "SUSPENDED"},
+		"no permissions": {raw: `{"id":%d,"account":{"login":"acme","type":"Organization"}}`,
+			want: "without its permissions", unverified: true},
+		"null permissions": {raw: `{"id":%d,"account":{"login":"acme","type":"Organization"},"permissions":null}`,
+			want: "without its permissions", unverified: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeGitHub(t)
+			fake.role = RoleComments
+			fake.permissions = CommentsPermissions()
+			fake.installationRaw = tc.raw
+
+			srv := httptest.NewServer(fake.handler())
+			defer srv.Close()
+
+			b := &browser{t: t, fake: fake, client: srv.Client()}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+
+			saved := false
+			_, err := Onboard(ctx, OnboardOptions{
+				Role: RoleComments, Target: OrganizationTarget("acme"), OpenBrowser: b.open,
+				Log: func(string, ...any) {}, Client: srv.Client(), InstallPoll: 20 * time.Millisecond,
+				apiBase: srv.URL, OnAppCreated: func(*App) error { saved = true; return nil },
+			})
+			b.pending.Wait()
+
+			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, ErrAppUnverifiable) != tc.unverified {
+				t.Errorf("onboarding = %v; want %q, could-not-tell %v", err, tc.want, tc.unverified)
+			}
+			if !saved {
+				t.Error("the key was not saved before the refusal")
+			}
+		})
+	}
+}
+
+// THE RUNNER APP'S VERIFICATION READS AN ANSWER WITHOUT PERMISSIONS AS COULD-NOT-TELL TOO (#2015).
+func TestVerifyAppReadsNoPermissionsAsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{`{"id": 42}`, `{"id": 42, "permissions": null}`} {
+		srv, _ := verifyFake(t, http.StatusOK, body)
+		if _, err := VerifyAppAt(t.Context(), srv.Client(), srv.URL, 7, testAppKey(), OrganizationTarget("acme"), 42,
+			ActionsNone); !errors.Is(err, ErrAppUnverifiable) {
+			t.Errorf("%s: %v, want could-not-tell", body, err)
+		}
+	}
+}
+
+// A PROVED INSTALLATION MISMATCH IS NEVER HIDDEN BY AN ANSWER WITHOUT PERMISSIONS (#2015): the id is compared
+// first, so the check still fails on it.
+func TestAnInstallationMismatchIsSaidWithoutPermissions(t *testing.T) {
+	t.Parallel()
+
+	srv, _ := verifyFake(t, http.StatusOK, `{"id": 43, "permissions": null}`)
+	_, err := VerifyAppAt(t.Context(), srv.Client(), srv.URL, 7, testAppKey(), OrganizationTarget("acme"), 42,
+		ActionsNone)
+	if err == nil || errors.Is(err, ErrAppUnverifiable) || !strings.Contains(err.Error(), "installation_id 42") {
+		t.Errorf("a mismatched installation without permissions: %v; want the mismatch, not could-not-tell", err)
+	}
+}

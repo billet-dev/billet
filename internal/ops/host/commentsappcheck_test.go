@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/billet-dev/billet/internal/config"
 )
 
 // withCommentsApp adds a comments App (id 999) to the fixture's github block, its key written unless
@@ -107,5 +109,30 @@ func TestTheCheckProvesEachTargetsCommentsApp(t *testing.T) {
 				t.Errorf("the runner App's verdict is %s, want verified:\n%s", report.github, out)
 			}
 		})
+	}
+}
+
+// A COMMENTS APP'S KEY THAT IS THE RUNNER APP'S FILE THROUGH A LINK FAILS THE CHECK (#2015), naming both fields.
+func TestTheCheckFailsTwoAppsSharingAKeyFileThroughALink(t *testing.T) {
+	t.Setenv("BILLET_MAINTENANCE", "1")
+
+	cfgPath := withCommentsApp(t, checkConfigFixture(t), true)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, _ := cfg.GitHubTarget(config.DefaultTargetName)
+	comments, _ := cfg.CommentsAppOf(config.DefaultTargetName)
+	if err := os.Symlink(runner.PrivateKeyPath, comments.PrivateKeyPath); err != nil {
+		t.Fatal(err)
+	}
+
+	var checkErr error
+	out := capture(t, func() {
+		_, checkErr = runCheck(t.Context(), processEnv(), checkOptions{configPath: cfgPath})
+	})
+	if checkErr == nil || !strings.Contains(checkErr.Error(), "github.private_key_path and github.comments_app.private_key_path are one file") ||
+		!strings.Contains(out, "key files   FAILED") {
+		t.Errorf("a key shared through a link: %v\n%s", checkErr, out)
 	}
 }
