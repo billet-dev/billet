@@ -33,6 +33,7 @@ import {
   stateWord,
   type Workspace,
 } from "../workspaces/words";
+import { SharingView, type ShareAsk, type UnshareAsk } from "./sharing";
 
 export interface WorkspaceActions {
   onSuspend: () => void;
@@ -43,6 +44,8 @@ export interface WorkspaceActions {
   onGiveTask: (prompt: string, mode: string, interrupt: boolean) => void;
   onConfirmTask: (task: string, interrupt: boolean) => void;
   onDiscardTask: (task: string) => void;
+  onShare: (ask: ShareAsk) => void;
+  onUnshare: (ask: UnshareAsk) => void;
 }
 
 function when(rfc3339: string): string {
@@ -234,6 +237,16 @@ export function WorkspaceView({
           <Heading>Terminal</Heading>
           {terminal}
         </View>
+      ) : null}
+
+      {owner && !ended ? (
+        <SharingView
+          shares={ws.shares ?? []}
+          repository={ws.repository}
+          busy={busy !== ""}
+          onShare={actions.onShare}
+          onUnshare={actions.onUnshare}
+        />
       ) : null}
 
       {refusal ? <Refused refusal={refusal} /> : null}

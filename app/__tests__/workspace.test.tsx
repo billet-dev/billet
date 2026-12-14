@@ -15,6 +15,8 @@ function actions(): WorkspaceActions & { [k: string]: jest.Mock } {
     onGiveTask: jest.fn(),
     onConfirmTask: jest.fn(),
     onDiscardTask: jest.fn(),
+    onShare: jest.fn(),
+    onUnshare: jest.fn(),
   };
 }
 
