@@ -268,7 +268,8 @@ func TestReapRemovesEveryMetadataKeyOfTheGenerationsItRemoves(t *testing.T) {
 		t.Fatalf("reap: %v", err)
 	}
 
-	for _, key := range []string{VerifiedKey, RunnerVersionKey, KernelKey, GuestContractKey, ArchKey} {
+	for _, key := range []string{VerifiedKey, RunnerVersionKey, KernelKey, GuestContractKey, ComponentsKey,
+		ChromeKey, ArchKey} {
 		want := key + ".g20260814072427"
 
 		if !f.ranWith("image-meta", "remove", want) {
