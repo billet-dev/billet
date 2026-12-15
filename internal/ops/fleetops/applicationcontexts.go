@@ -16,7 +16,8 @@ import (
 )
 
 const applicationContextsUsage = "usage: billet applications contexts runs <application> <context id or external id> " +
-	"[--limit N] [--json] | billet applications contexts strict <application> [--json]"
+	"[--limit N] [--json] | billet applications contexts strict <application> [--json] | " +
+	"billet applications contexts relogins <application> [--days N] [--json]"
 
 // contextRunsShown is how many runs `contexts runs` prints when --limit names none.
 const contextRunsShown = 50
@@ -32,9 +33,11 @@ func cmdApplicationsContexts(ctx context.Context, env cli.Env, args []string) er
 		return cmdApplicationsContextRuns(ctx, env, args[1:])
 	case "strict":
 		return cmdApplicationsContextsStrict(ctx, env, args[1:])
+	case "relogins":
+		return cmdApplicationsContextsRelogins(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown applications contexts command %q; try runs or strict", args[0])
+	return fmt.Errorf("unknown applications contexts command %q; try runs, strict or relogins", args[0])
 }
 
 // strictContextJSON is one strict context as --json prints it.
@@ -418,4 +421,141 @@ func parseNames(fs *flag.FlagSet, args []string, want int) ([]string, error) {
 	}
 
 	return names, nil
+}
+
+// reloginDays is the window `contexts relogins` reads when --days names none.
+const reloginDays = 7
+
+// reloginCountJSON is one class's runs as --json prints them.
+type reloginCountJSON struct {
+	Class     string   `json:"class"`
+	Answered  int      `json:"answered"`
+	SignedOut int      `json:"signed_out"`
+	Rate      *float64 `json:"rate,omitempty"`
+	Unknown   int      `json:"unknown"`
+}
+
+// reloginJSON is one changed-address re-login as --json prints it.
+type reloginJSON struct {
+	ContextID   string    `json:"context_id"`
+	ExternalID  string    `json:"external_id"`
+	SessionID   string    `json:"session_id"`
+	At          time.Time `json:"at"`
+	FromAddress string    `json:"from_address"`
+	ToAddress   string    `json:"to_address"`
+}
+
+// reloginsJSON is what --json prints.
+type reloginsJSON struct {
+	Since    time.Time          `json:"since"`
+	Until    time.Time          `json:"until"`
+	Classes  []reloginCountJSON `json:"classes"`
+	Relogins []reloginJSON      `json:"relogins"`
+	More     bool               `json:"more,omitempty"`
+}
+
+// reloginClassWords is a class as the report prints it.
+var reloginClassWords = map[browser.ReloginClass]string{
+	browser.ReloginSameAddress:    "at the same address as its context's previous answer",
+	browser.ReloginChangedAddress: "at another address than its context's previous answer",
+	browser.ReloginNotComparable:  "not comparable (either address not measured, or no answer before it)",
+}
+
+// cmdApplicationsContextsRelogins prints an application's re-login report (#1565): its contexts'
+// keep-alive runs answered in the window, by whether each context's address had changed since its
+// previous answer, and the changed-address re-logins. A correlation, never a cause.
+func cmdApplicationsContextsRelogins(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet applications contexts relogins", env.Stdout)
+	cfgPath := cli.AddConfigFlag(fs)
+	most := int(alloc.MaxReloginWindow / (24 * time.Hour))
+	days := fs.Int("days", reloginDays, fmt.Sprintf("the days before now the report covers, 1 to %d", most))
+	asJSON := fs.Bool("json", false, "print the report as JSON")
+
+	names, err := parseNames(fs, args, 1)
+
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return err
+	case err != nil:
+		return fmt.Errorf("%w; %s", err, applicationContextsUsage)
+	case len(names) != 1:
+		return errors.New(applicationContextsUsage)
+	case *days < 1 || *days > most:
+		return fmt.Errorf("--days is 1 to %d, the days a run's address is kept", most)
+	}
+
+	_, a, closeDB, err := openApplications(ctx, env, *cfgPath, forReading)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	ap, err := applicationNamed(ctx, a, names[0])
+	if err != nil {
+		return err
+	}
+
+	report, err := a.ReloginReport(ctx, ap.ID, time.Duration(*days)*24*time.Hour)
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		out := reloginsJSON{Since: report.Since, Until: report.Until, More: report.More,
+			Classes: make([]reloginCountJSON, 0, len(report.Counts)), Relogins: make([]reloginJSON, 0,
+				len(report.Relogins))}
+
+		for _, c := range report.Counts {
+			count := reloginCountJSON{Class: string(c.Class), Answered: c.Answered, SignedOut: c.SignedOut,
+				Unknown: c.Unknown}
+			if rate, ok := c.Rate(); ok {
+				count.Rate = &rate
+			}
+
+			out.Classes = append(out.Classes, count)
+		}
+
+		for _, r := range report.Relogins {
+			out.Relogins = append(out.Relogins, reloginJSON{ContextID: r.ContextID, ExternalID: r.ExternalID,
+				SessionID: r.SessionID, At: r.At, FromAddress: r.From, ToAddress: r.To})
+		}
+
+		enc := json.NewEncoder(env.Stdout)
+		enc.SetIndent("", "  ")
+
+		return enc.Encode(out)
+	}
+
+	fmt.Fprintf(env.Stdout, "Application %s's keep-alive runs answered %s to %s, by their context's address "+
+		"(a correlation, never a cause):\n", strconv.Quote(ap.Name), report.Since.UTC().Format(time.RFC3339),
+		report.Until.UTC().Format(time.RFC3339))
+
+	for _, c := range report.Counts {
+		rate := "no answer to rate"
+		if r, ok := c.Rate(); ok {
+			rate = fmt.Sprintf("%.1f%% signed out", 100*r)
+		}
+
+		fmt.Fprintf(env.Stdout, "  %s: %d answered, %d signed out, %s; %d unknown\n", reloginClassWords[c.Class],
+			c.Answered, c.SignedOut, rate, c.Unknown)
+	}
+
+	if len(report.Relogins) == 0 {
+		fmt.Fprintln(env.Stdout, "No run was signed out at another address than its context's last.")
+
+		return nil
+	}
+
+	fmt.Fprintln(env.Stdout, "Signed out at another address, newest first:")
+
+	for _, r := range report.Relogins {
+		fmt.Fprintf(env.Stdout, "  context %s (%s), session %s, %s: %s, then %s\n", strconv.Quote(r.ExternalID),
+			r.ContextID, r.SessionID, r.At.UTC().Format(time.RFC3339), r.From, r.To)
+	}
+
+	if report.More {
+		fmt.Fprintf(env.Stdout, "Older ones are not shown: the report lists the newest %d.\n", alloc.MaxRelogins)
+	}
+
+	return nil
 }

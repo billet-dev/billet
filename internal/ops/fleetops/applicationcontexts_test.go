@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -281,5 +282,120 @@ func TestAnOperatorReadsAnApplicationsStrictContexts(t *testing.T) {
 	if runs, _ := apps(t, cfg, "", "contexts", "runs", "backend", "user-1"); !strings.Contains(runs,
 		"It is strict, pinned to 9.9.9.9") {
 		t.Errorf("a strict context's runs printed %q", runs)
+	}
+}
+
+// keepAliveRunsOf writes application app's context "user-2" and two keep-alive runs of it at
+// stateDir, answered and measured as the ledger holds them: one signed in at 1.1.1.1 ten days ago,
+// one signed out at 2.2.2.2 two days ago.
+func keepAliveRunsOf(t *testing.T, stateDir, app string) string {
+	t.Helper()
+
+	const (
+		contextID = "c0ffee00c0ffee00c0ffee00c0ffee02"
+		stamp     = "2006-01-02T15:04:05.000000000Z07:00"
+	)
+
+	db, err := state.Open(t.Context(), stateDir)
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UTC()
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO browser_contexts (id, application_id, external_id, chosen,
+			created_at) VALUES (?, ?, ?, ?, ?)`, contextID, app, "user-2", "{}", now.Add(-20*24*time.Hour).Format(stamp)); err != nil {
+			return err
+		}
+
+		for i, run := range []struct {
+			ago          time.Duration
+			answer, addr string
+		}{{10 * 24 * time.Hour, "signed_in", "1.1.1.1"}, {2 * 24 * time.Hour, "signed_out", "2.2.2.2"}} {
+			session := fmt.Sprintf("5e55000300000000000000000000000%d", i)
+			at := now.Add(-run.ago).Format(stamp)
+
+			for _, stmt := range []struct {
+				q    string
+				args []any
+			}{
+				{`INSERT INTO browser_keepalive_runs (id, context_id, application_id, slot, session_id, answer,
+					created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, []any{"k" + session, contextID, app, at, session, run.answer, at}},
+				{`INSERT INTO browser_sessions (id, application_id, context_id, golden_id, state, asked, idle_timeout_s,
+					deadline, start_by, last_activity_at, created_at, keep_alive_run) VALUES
+					(?, ?, ?, 'g', 'released', '{}', 300, ?, ?, ?, ?, ?)`, []any{session, app, contextID, at, at, at, at,
+					"k" + session}},
+				{`INSERT INTO browser_session_egress (session_id, probe, address, created_at, measured_at) VALUES
+					(?, ?, ?, ?, ?)`, []any{session, "p" + session, run.addr, at, at}},
+			} {
+				if _, err := tx.ExecContext(t.Context(), stmt.q, stmt.args...); err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("write the keep-alive runs: %v", err)
+	}
+
+	return contextID
+}
+
+// AN OPERATOR READS AN APPLICATION'S RE-LOGIN REPORT (#1565): each class's runs and rate, saying it
+// is a correlation, the changed-address sign-out with both addresses, as text or JSON; and a window
+// outside 1 to 30 days is refused in words.
+func TestAnOperatorReadsAnApplicationsReloginReport(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := writeJobsConfig(t, stateDir)
+	apps(t, cfg, "", "create", "--name", "backend", "--owner", "acme")
+
+	var appID string
+
+	withLedger(t, cfg, func(a *alloc.Allocator) {
+		ap, err := a.ApplicationNamed(t.Context(), "backend")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		appID = ap.ID
+	})
+
+	contextID := keepAliveRunsOf(t, stateDir, appID)
+
+	out, _ := apps(t, cfg, "", "contexts", "relogins", "backend")
+	for _, want := range []string{"a correlation, never a cause",
+		"at another address than its context's previous answer: 1 answered, 1 signed out, 100.0% signed out",
+		"at the same address as its context's previous answer: 0 answered, 0 signed out, no answer to rate",
+		`context "user-2" (` + contextID + `), session 5e550003000000000000000000000001`, "1.1.1.1, then 2.2.2.2"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("contexts relogins printed %q; want it to say %q", out, want)
+		}
+	}
+
+	// ONE DAY: the signed-out run two days ago is outside it.
+	if out, _ := apps(t, cfg, "", "contexts", "relogins", "--days", "1", "backend"); !strings.Contains(out,
+		"No run was signed out at another address") {
+		t.Errorf("a one-day report printed %q", out)
+	}
+
+	shown, _ := apps(t, cfg, "", "contexts", "relogins", "--json", "backend")
+
+	var got reloginsJSON
+	if err := json.Unmarshal([]byte(shown), &got); err != nil || len(got.Classes) != 3 ||
+		got.Classes[1].Class != "changed_address" || got.Classes[1].Rate == nil || *got.Classes[1].Rate != 1 ||
+		got.Classes[0].Rate != nil || len(got.Relogins) != 1 || got.Relogins[0].FromAddress != "1.1.1.1" ||
+		got.Relogins[0].ToAddress != "2.2.2.2" {
+		t.Errorf("contexts relogins --json printed %s (%v)", shown, err)
+	}
+
+	for _, days := range []string{"0", "31"} {
+		if err := appsErr(t, cfg, "", "contexts", "relogins", "--days", days, "backend"); err == nil ||
+			!strings.Contains(err.Error(), "--days is 1 to 30") {
+			t.Errorf("--days %s answered %v", days, err)
+		}
 	}
 }

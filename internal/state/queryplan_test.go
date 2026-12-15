@@ -324,3 +324,30 @@ func TestAContextsRunsSeekTheirIndex(t *testing.T) {
 
 	t.Error("no query was generated for ListBrowserContextRuns")
 }
+
+// AN APPLICATION'S KEEP-ALIVE RUNS ARE READ THROUGH THEIR OWN INDEX IN THEIR ORDER (#1565): the
+// re-login report's pages seek browser_keepalive_runs_application_started_idx by the application and
+// the keyset, never walk every application's runs or sort them.
+func TestAnApplicationsKeepAliveRunsSeekTheirIndex(t *testing.T) {
+	db := open(t)
+
+	for _, q := range loadGeneratedQueries(t) {
+		if q.Name != "ListApplicationKeepAliveAnswers" {
+			continue
+		}
+
+		plan := strings.Join(explain(t, db, q), "\n")
+		// THE KEYSET IS THE SEEK'S RANGE, never a filter over the application's every run.
+		if !strings.Contains(plan,
+			"INDEX browser_keepalive_runs_application_started_idx (application_id=? AND (created_at,id)>(?,?))") ||
+			strings.Contains(plan, "SCAN k") || strings.Contains(plan, "browser_keepalive_runs_started_idx") ||
+			strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("ListApplicationKeepAliveAnswers is planned %q; want a seek of "+
+				"browser_keepalive_runs_application_started_idx in its order", plan)
+		}
+
+		return
+	}
+
+	t.Error("no query was generated for ListApplicationKeepAliveAnswers")
+}
