@@ -2,8 +2,8 @@ import { useState } from "react";
 
 import { api, ask, signOut } from "../api/browser";
 import { noSignOutToken } from "../api/signout";
-import { browserPush, pushApi } from "../push/browserpush";
-import { turnOffHere, turnOn } from "../push/push";
+import { browserPush, pushApi, pushMemory } from "../push/browserpush";
+import { isThisBrowser, turnOffHere, turnOn, within } from "../push/push";
 import { AccountView } from "../screens/account";
 import { NotificationsView, turnedOnWords, type Devices } from "../screens/notifications";
 import { Loading, Refused, Screen } from "../ui/kit";
@@ -65,14 +65,19 @@ export default function Account() {
               retry={() => void reloadDevices()}
               onTurnOn={() =>
                 act(async () => {
-                  const r = await turnOn(browserPush, pushApi);
+                  const r = await turnOn(browserPush, pushApi, pushMemory, session.value.github_id ?? 0);
 
                   return r === "on" ? "" : turnedOnWords[r];
                 })
               }
               onRemove={(id) =>
                 act(async () => {
+                  // THIS BROWSER'S OWN DEVICE turned off here is ended here too, so it is not sent to again.
+                  const here = isThisBrowser(pushMemory, id);
                   await ask(api.DELETE("/api/v1/push/subscriptions/{id}", { params: { path: { id } } }));
+                  if (here) {
+                    await turnOffHere(browserPush, pushMemory);
+                  }
 
                   return "";
                 })
@@ -80,8 +85,10 @@ export default function Account() {
             />
           }
           onSignOut={() => {
-            // THIS BROWSER'S SUBSCRIPTION ENDS BEFORE ITS SESSION DOES, so the next person here inherits none.
-            void turnOffHere(browserPush).finally(() => {
+            // THIS BROWSER'S SUBSCRIPTION ENDS BEFORE ITS SESSION DOES, and what it showed is closed, so the next
+            // person here inherits none; waited for a little at most, since the session's end drops its devices
+            // whatever the browser did.
+            void within(turnOffHere(browserPush, pushMemory), 2000).finally(() => {
               if (!signOut()) {
                 setNotice(noSignOutToken);
               }

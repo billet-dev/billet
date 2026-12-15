@@ -1,8 +1,35 @@
-import { bodyOf, keepForThisPerson, keyBytes, turnOffHere, turnOn, type PushBrowser, type PushReg, type PushSub } from "../src/push/push";
+import {
+  bodyOf,
+  forgetOthers,
+  isThisBrowser,
+  keyBytes,
+  turnOffHere,
+  turnOn,
+  within,
+  type PushBrowser,
+  type PushMemory,
+  type PushReg,
+  type PushSub,
+  type Turned,
+} from "../src/push/push";
 
-// A browser holding sub (or none), its permission as given, recording what it was asked.
+// A subscription to endpoint made with key, recording its own end.
+function aSub(endpoint: string, ended: string[] = [], key: number[] = [1, 2, 3, 255]): PushSub {
+  return {
+    options: { applicationServerKey: new Uint8Array(key).buffer },
+    toJSON: () => ({ endpoint, expirationTime: null, keys: { p256dh: "cG9pbnQ", auth: "c2VjcmV0" } }),
+    unsubscribe: async () => {
+      ended.push(endpoint);
+
+      return true;
+    },
+  };
+}
+
+// A browser holding sub (or none), recording what it was asked and what it closed.
 function aBrowser(over: Partial<PushBrowser> = {}, sub: PushSub | null = null) {
   const asked: string[] = [];
+  const closed: string[] = [];
   let held = sub;
   const reg: PushReg = {
     pushManager: {
@@ -14,10 +41,10 @@ function aBrowser(over: Partial<PushBrowser> = {}, sub: PushSub | null = null) {
         return held;
       },
     },
+    getNotifications: async () => [{ close: () => void closed.push("shown") }],
   };
   const b: PushBrowser = {
     supported: true,
-    permission: () => "granted",
     requestPermission: async () => {
       asked.push("permission");
 
@@ -32,87 +59,124 @@ function aBrowser(over: Partial<PushBrowser> = {}, sub: PushSub | null = null) {
     ...over,
   };
 
-  return { b, asked };
+  return { b, asked, closed };
 }
 
-function aSub(endpoint: string, unsubscribed: string[] = []): PushSub {
-  return {
-    toJSON: () => ({ endpoint, expirationTime: null, keys: { p256dh: "cG9pbnQ", auth: "c2VjcmV0" } }),
-    unsubscribe: async () => {
-      unsubscribed.push(endpoint);
+function aMemory(start: Turned | null = null) {
+  let held = start;
+  const mem: PushMemory = { get: () => held, set: (t) => void (held = t), clear: () => void (held = null) };
 
-      return true;
-    },
-  };
+  return { mem, held: () => held };
 }
 
 function anApi() {
   const sent: unknown[] = [];
 
-  return { api: { key: async () => "AQID_w", subscribe: async (body: unknown) => void sent.push(body) }, sent };
+  return { api: { key: async () => "AQID_w", subscribe: async (body: unknown) => (sent.push(body), { id: "dev-1" }) }, sent };
 }
 
 describe("web push from the app", () => {
-  it("turns this browser on: leave asked, the worker registered, subscribed with the deployment's key, and given to the control plane", async () => {
+  it("turns this browser on for its person: leave asked, the worker registered, subscribed with the deployment's key, given to the control plane and remembered", async () => {
     const { b, asked } = aBrowser();
     const { api, sent } = anApi();
+    const m = aMemory();
 
-    expect(await turnOn(b, api)).toBe("on");
-    // THE KEY'S BYTES, base64url read with its - and _.
+    expect(await turnOn(b, api, m.mem, 42)).toBe("on");
     expect(asked).toEqual(["permission", "register", "subscribe 1,2,3,255 true"]);
     expect(sent).toEqual([{ endpoint: "https://push.example.com/new", keys: { p256dh: "cG9pbnQ", auth: "c2VjcmV0" }, expirationTime: null }]);
+    expect(m.held()).toEqual({ owner: 42, device: "dev-1" });
   });
 
-  it("keeps the subscription this browser holds rather than making another", async () => {
-    const { b, asked } = aBrowser({}, aSub("https://push.example.com/held"));
+  it("keeps a subscription made with the deployment's key, and replaces one made with another", async () => {
+    const ended: string[] = [];
+    const same = aBrowser({}, aSub("https://push.example.com/held", ended));
     const { api, sent } = anApi();
 
-    expect(await turnOn(b, api)).toBe("on");
-    expect(asked).toEqual(["permission", "register"]);
-    expect(sent).toHaveLength(1);
+    expect(await turnOn(same.b, api, aMemory().mem, 42)).toBe("on");
+    expect(same.asked).toEqual(["permission", "register"]);
+    expect(sent[0]).toMatchObject({ endpoint: "https://push.example.com/held" });
+
+    const other = aBrowser({}, aSub("https://push.example.com/stale", ended, [1, 2, 3, 254]));
+    expect(await turnOn(other.b, api, aMemory().mem, 42)).toBe("on");
+    expect(ended).toEqual(["https://push.example.com/stale"]);
+    expect(other.asked).toEqual(["permission", "register", "subscribe 1,2,3,255 true"]);
+    expect(sent[1]).toMatchObject({ endpoint: "https://push.example.com/new" });
   });
 
-  it("says a browser that cannot, or was not allowed to, and subscribes nothing", async () => {
+  it("says a browser that cannot, or was not allowed to, and subscribes and remembers nothing", async () => {
     const { api, sent } = anApi();
+    const m = aMemory();
 
-    expect(await turnOn(aBrowser({ supported: false }).b, api)).toBe("unsupported");
+    expect(await turnOn(aBrowser({ supported: false }).b, api, m.mem, 42)).toBe("unsupported");
     for (const answer of ["denied", "default"] as const) {
       const { b, asked } = aBrowser({ requestPermission: async () => answer });
-      expect(await turnOn(b, api)).toBe("refused");
+      expect(await turnOn(b, api, m.mem, 42)).toBe("refused");
       expect(asked).toEqual([]);
     }
     expect(sent).toEqual([]);
+    expect(m.held()).toBeNull();
   });
 
-  it("gives the subscription this browser holds to the person signed in now, and asks nothing", async () => {
-    const { b, asked } = aBrowser({}, aSub("https://push.example.com/held"));
-    const { api, sent } = anApi();
+  it("leaves a browser its person turned on alone, and gives nothing to the control plane", async () => {
+    const ended: string[] = [];
+    const { b, closed } = aBrowser({}, aSub("https://push.example.com/held", ended));
+    const m = aMemory({ owner: 42, device: "dev-1" });
 
-    expect(await keepForThisPerson(b, api)).toBe(true);
-    expect(asked).toEqual([]);
-    expect(sent).toHaveLength(1);
+    expect(await forgetOthers(b, m.mem, 42)).toBe(false);
+    expect(ended).toEqual([]);
+    expect(closed).toEqual([]);
+    expect(m.held()).toEqual({ owner: 42, device: "dev-1" });
   });
 
-  it("gives nothing where notifications were never turned on here, and says a failure rather than throwing", async () => {
-    const { api, sent } = anApi();
+  it("ends a subscription another person turned on, or nobody it knows of did, and closes what it showed", async () => {
+    for (const start of [{ owner: 7, device: "dev-7" }, null]) {
+      const ended: string[] = [];
+      const { b, closed } = aBrowser({}, aSub("https://push.example.com/held", ended));
+      const m = aMemory(start);
 
-    expect(await keepForThisPerson(aBrowser({ permission: () => "default" }, aSub("https://x/held")).b, api)).toBe(false);
-    expect(await keepForThisPerson(aBrowser({ supported: false }, aSub("https://x/held")).b, api)).toBe(false);
-    expect(await keepForThisPerson(aBrowser({ registered: async () => undefined }).b, api)).toBe(false);
-    expect(await keepForThisPerson(aBrowser().b, api)).toBe(false);
-    expect(sent).toEqual([]);
-
-    const failing = { key: api.key, subscribe: async () => Promise.reject(new Error("503")) };
-    expect(await keepForThisPerson(aBrowser({}, aSub("https://x/held")).b, failing)).toBe(false);
+      expect(await forgetOthers(b, m.mem, 42)).toBe(true);
+      expect(ended).toEqual(["https://push.example.com/held"]);
+      expect(closed).toEqual(["shown"]);
+      expect(m.held()).toBeNull();
+    }
   });
 
-  it("ends this browser's subscription at sign-out, and a failure keeps no sign-out", async () => {
-    const unsubscribed: string[] = [];
-    await turnOffHere(aBrowser({}, aSub("https://push.example.com/held", unsubscribed)).b);
-    expect(unsubscribed).toEqual(["https://push.example.com/held"]);
+  it("forgets quietly where there is nothing to end, and says a failure rather than throwing", async () => {
+    expect(await forgetOthers(aBrowser().b, aMemory().mem, 42)).toBe(false);
+    expect(await forgetOthers(aBrowser({ registered: async () => undefined }).b, aMemory().mem, 42)).toBe(false);
+    expect(await forgetOthers(aBrowser({ supported: false }, aSub("https://x/held")).b, aMemory().mem, 42)).toBe(false);
+    expect(await forgetOthers(aBrowser({ registered: async () => Promise.reject(new Error("gone")) }).b, aMemory().mem, 42)).toBe(false);
+  });
 
-    await expect(turnOffHere(aBrowser({ registered: async () => Promise.reject(new Error("gone")) }).b)).resolves.toBeUndefined();
-    await expect(turnOffHere(aBrowser({ supported: false }).b)).resolves.toBeUndefined();
+  it("ends this browser's subscription, closes what it showed and forgets who turned it on, and a failure keeps no sign-out", async () => {
+    const ended: string[] = [];
+    const { b, closed } = aBrowser({}, aSub("https://push.example.com/held", ended));
+    const m = aMemory({ owner: 42, device: "dev-1" });
+
+    await turnOffHere(b, m.mem);
+    expect(ended).toEqual(["https://push.example.com/held"]);
+    expect(closed).toEqual(["shown"]);
+    expect(m.held()).toBeNull();
+
+    await expect(turnOffHere(aBrowser({ registered: async () => Promise.reject(new Error("gone")) }).b, aMemory().mem)).resolves.toBeUndefined();
+    await expect(turnOffHere(aBrowser({ supported: false }).b, aMemory().mem)).resolves.toBeUndefined();
+  });
+
+  it("knows this browser's own device, and bounds a wait", async () => {
+    const m = aMemory({ owner: 42, device: "dev-1" });
+    expect(isThisBrowser(m.mem, "dev-1")).toBe(true);
+    expect(isThisBrowser(m.mem, "dev-2")).toBe(false);
+    expect(isThisBrowser(aMemory().mem, "dev-1")).toBe(false);
+
+    jest.useFakeTimers();
+    try {
+      const never = within(new Promise<string>(() => {}), 2000);
+      jest.advanceTimersByTime(2000);
+      await expect(never).resolves.toBeUndefined();
+      await expect(within(Promise.resolve("done"), 2000)).resolves.toBe("done");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("reads a key's base64url and refuses a subscription with no keys", () => {

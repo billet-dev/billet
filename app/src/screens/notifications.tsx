@@ -80,7 +80,9 @@ export function NotificationsView({
                 </Row>
               ))
             : null}
-          {supported ? (
+          {/* ASKED ONLY ONCE THE CONTROL PLANE SAID IT TAKES DEVICES, so no browser is asked its leave for
+              nothing. */}
+          {devices.state !== "ok" ? null : supported ? (
             <Button title="Turn on for this browser" kind="primary" disabled={busy} onPress={onTurnOn} />
           ) : (
             <Body muted>{turnedOnWords.unsupported}</Body>

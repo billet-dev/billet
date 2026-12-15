@@ -63,5 +63,10 @@ describe("the account's notifications", () => {
     await view({ state: "refused", refusal: new Refusal(503, "unavailable", "The control plane could not tell; try again.") });
     expect(screen.getByText(/could not tell/)).toBeTruthy();
     expect(screen.queryByText("No device is turned on.")).toBeNull();
+    // NO BROWSER IS ASKED ITS LEAVE BEFORE THE CONTROL PLANE SAID IT TAKES DEVICES.
+    expect(screen.queryByRole("button", { name: "Turn on for this browser" })).toBeNull();
+
+    await view({ state: "loading" });
+    expect(screen.queryByRole("button", { name: "Turn on for this browser" })).toBeNull();
   });
 });

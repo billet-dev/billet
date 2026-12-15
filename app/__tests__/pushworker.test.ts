@@ -33,9 +33,13 @@ function aWorker(session: () => Promise<unknown>) {
     return session();
   });
 
+  // fire dispatches an event, which must hand its work to waitUntil, as a browser keeps a worker alive for it.
   async function fire(name: string, extra: Record<string, unknown>) {
-    let waited: Promise<unknown> = Promise.resolve();
+    let waited: Promise<unknown> | undefined;
     handlers[name]!({ waitUntil: (p) => void (waited = p), ...extra });
+    if (waited === undefined) {
+      throw new Error(`the ${name} handler handed nothing to waitUntil`);
+    }
     await waited;
   }
 
@@ -83,6 +87,7 @@ describe("the push worker", () => {
       push({ workspace: "ws-1", name: "x", event: "finished", owner: 42 }),
       push({ workspace: ws, name: "x", event: "started", owner: 42 }),
       push({ workspace: ws, name: "x", event: "toString", owner: 42 }),
+      push({ workspace: ws, name: "x", event: ["finished"], owner: 42 }),
       push({ workspace: ws, name: "x", event: "finished", owner: 1.5 }),
       push({ workspace: ws, name: "x", event: "finished", owner: 0 }),
       push({ workspace: ws, name: "x".repeat(201), event: "finished", owner: 42 }),
@@ -106,5 +111,46 @@ describe("the push worker", () => {
 
     expect(w.opened).toEqual([`/workspaces/${ws}`]);
     expect(closed).toHaveLength(3);
+  });
+});
+
+// THE SCRIPT LISTENS AS A BROWSER LOADS IT: in a worker's own global it registers both handlers, and anywhere
+// else it registers nothing.
+describe("the push worker's script", () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+
+  afterEach(() => {
+    delete g.ServiceWorkerGlobalScope;
+    delete g.self;
+  });
+
+  it("listens for pushes and clicks in a service worker's global", () => {
+    class ServiceWorkerGlobalScope {
+      listened: string[] = [];
+      addEventListener(name: string) {
+        this.listened.push(name);
+      }
+      fetch() {
+        return Promise.reject(new Error("not asked"));
+      }
+    }
+    const scope = new ServiceWorkerGlobalScope();
+    g.ServiceWorkerGlobalScope = ServiceWorkerGlobalScope;
+    g.self = scope;
+
+    jest.isolateModules(() => {
+      jest.requireActual("../public/install/push-worker.js");
+    });
+    expect(scope.listened).toEqual(["push", "notificationclick"]);
+  });
+
+  it("listens to nothing outside one", () => {
+    const listened: string[] = [];
+    g.self = { addEventListener: (name: string) => void listened.push(name) };
+
+    jest.isolateModules(() => {
+      jest.requireActual("../public/install/push-worker.js");
+    });
+    expect(listened).toEqual([]);
   });
 });

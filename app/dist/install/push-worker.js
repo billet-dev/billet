@@ -24,7 +24,7 @@ function pushOf(data) {
     !/^[0-9a-f]{32}$/.test(p.workspace) ||
     typeof p.name !== "string" ||
     p.name.length > 200 ||
-    !Object.prototype.hasOwnProperty.call(pushWords, p.event) ||
+    (p.event !== "finished" && p.event !== "waiting") ||
     typeof p.owner !== "number" ||
     !Number.isSafeInteger(p.owner) ||
     p.owner <= 0
