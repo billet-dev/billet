@@ -2034,11 +2034,13 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 		// cgroup's kill would end with every container; it is restarted by its main process,
 		// and the sweep ends every shim of the golden's that is not a kept container's.
 		if stack == nil || p != containerdService {
+			before := b.mainPIDs(ctx, []string{name})
+
 			if err := b.killUnit(ctx, p); err != nil {
 				return warm{}, checked("kill", name, err)
 			}
 
-			b.noticed(ctx, []string{name})
+			b.noticed(ctx, []string{name}, before)
 		}
 
 		if err := b.run(ctx, "systemctl", "restart", name); err != nil {
@@ -3143,11 +3145,13 @@ func (b *Barrier) restartTogether(ctx context.Context, paths []string, lap *time
 func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 	name := filepath.Base(p)
 
+	before := b.mainPIDs(ctx, []string{name})
+
 	if err := b.killUnit(ctx, p); err != nil {
 		return checked("kill", name, err)
 	}
 
-	b.noticed(ctx, []string{name})
+	b.noticed(ctx, []string{name}, before)
 
 	if err := b.run(ctx, "systemctl", "restart", name); err != nil {
 		return checked("restart", name, fmt.Errorf("restart %s: %w", name, err))
@@ -3161,14 +3165,17 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 }
 
 // restartRun kills each unit of run whole and restarts them in one call, then proves each active.
-// Every cgroup is read before any is killed, then each killed with nothing between, so no unit lies
-// dead while the others' cgroups are asked for: one whose Restart= brought it back first would be
+// Every cgroup, and every main process, is read before any is killed, then each killed with nothing
+// between, so no unit lies dead while the others' cgroups are asked for: one whose Restart= brought it back first would be
 // restarted by its main process alone. A UNIT SYSTEMD NAMES NO CGROUP JOINS THE BATCH (#939): the bus's
 // restart just before ends the bus services a fork holds (polkit, udisks2, ModemManager, hostnamed and
 // timedated exit once their bus name goes, measured on systemd 255.4-1ubuntu8.19, 2026-12-14), so it has
 // nothing left to kill. Its cgroup is asked again just before the kills and before any of them, so one
 // activated since is killed by the cgroup it has then, no unit lies dead while a cgroup is asked for, and
-// one holding a process in a cgroup systemd does not name refuses; a run split at each such unit
+// one holding a process in a cgroup systemd does not name refuses. Once the kills are done, the
+// restart waits, bounded, for systemd to see each killed unit's main process end (noticed): a unit
+// its own Restart= started again meanwhile is restarted again by the call, whole where its KillMode
+// is the cgroup's, which a batched unit's is; a run split at each such unit
 // restarts as small batches, each call costing as much as one unit's. The call is given as long as its units one after another were, the serial loop's tolerance, since
 // jobs started at once share the guest; the barrier's own deadline bounds it whole.
 func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) error {
@@ -3222,10 +3229,20 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 	}
 
 	names := make([]string, 0, len(run))
+	killed := make([]string, 0, len(run))
 
 	for i, p := range run {
 		names = append(names, filepath.Base(p))
 
+		if groups[i] != "" {
+			killed = append(killed, filepath.Base(p))
+		}
+	}
+
+	// EACH MAIN PROCESS AS SYSTEMD HAS IT, read before any kill, so no read falls between two.
+	before := b.mainPIDs(ctx, killed)
+
+	for i, p := range run {
 		if groups[i] == "" {
 			continue
 		}
@@ -3237,7 +3254,7 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 
 	b.part("restart", "batch-kill", lap)
 
-	b.noticed(ctx, names)
+	b.noticed(ctx, killed, before)
 
 	b.part("restart", "batch-notice", lap)
 
@@ -3260,26 +3277,39 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 }
 
 // noticed waits, within noticeBound, until systemd says it has seen the main process of each of
-// names end (its MainPID 0) once their cgroups were killed. A restart asked before then meets the
-// unit's own Restart= taking the death for a crash, and waits out its RestartSec: containerd's 5 s.
-// Measured on systemd 255.4-1ubuntu8.19 with containerd, 2026-12-15: killed and restarted at once,
-// 4 restarts in 240 waited the holdoff (5,096 to 5,129 ms); waiting for systemd to see it down first,
-// none in 240; and 15 of 277 forks on a node took it. It decides nothing: past its bound, or where
+// names end, now their cgroups are killed: its MainPID no longer the one read before the kill (0, or a
+// new one where the unit's own Restart= started it again at once). A restart asked before then meets
+// that Restart= taking the death for a crash, and waits out its RestartSec: containerd's 5 s. Measured
+// on systemd 255.4-1ubuntu8.19 with containerd, 2026-12-15: killed and restarted at once, 4 restarts
+// in 240 waited the holdoff (5,096 to 5,129 ms); waiting first for systemd to see it, none; and 15 of
+// 277 forks on a node took it. A unit read with no main process (0), or whose main processes could
+// not be read before the kill, is not waited for. It decides nothing: past its bound, or where
 // systemd cannot be asked, the restart goes on as it did before.
-func (b *Barrier) noticed(ctx context.Context, names []string) {
-	if len(names) == 0 {
+func (b *Barrier) noticed(ctx context.Context, names, before []string) {
+	if len(before) != len(names) {
 		return
 	}
 
-	args := append([]string{"show", "--property=MainPID", "--value"}, names...)
+	var waiting, was []string
 
-	for range noticeBound / noticePoll {
-		shown, err := b.output(ctx, noticeBound, "systemctl", args...)
-		if err == nil && allEnded(shown, len(names)) {
+	for i, name := range names {
+		if before[i] != "0" {
+			waiting, was = append(waiting, name), append(was, before[i])
+		}
+	}
+
+	if len(waiting) == 0 {
+		return
+	}
+
+	begun := b.now()
+
+	for waited := time.Duration(0); ; waited += noticePoll {
+		if now := b.mainPIDs(ctx, waiting); len(now) == len(was) && allChanged(now, was) {
 			return
 		}
 
-		if ctx.Err() != nil {
+		if waited >= noticeBound || b.since(begun) >= noticeBound || ctx.Err() != nil {
 			return
 		}
 
@@ -3287,16 +3317,32 @@ func (b *Barrier) noticed(ctx context.Context, names []string) {
 	}
 }
 
-// allEnded says whether shown, systemctl's `show --property=MainPID --value` of want units (one
-// value each, a blank line between units), names no main process for any of them.
-func allEnded(shown string, want int) bool {
-	values := strings.Fields(shown)
-	if len(values) != want {
-		return false
+// mainPIDs is each of names' main process as systemd has it, 0 for none, from one `systemctl show
+// --property=MainPID --value`, which prints one value a unit with a blank line between and 0 for a
+// unit it does not know; nil where it cannot be read whole.
+func (b *Barrier) mainPIDs(ctx context.Context, names []string) []string {
+	if len(names) == 0 {
+		return nil
 	}
 
-	for _, v := range values {
-		if v != "0" {
+	shown, err := b.output(ctx, noticeBound, "systemctl",
+		append([]string{"show", "--property=MainPID", "--value"}, names...)...)
+	if err != nil {
+		return nil
+	}
+
+	values := strings.Fields(shown)
+	if len(values) != len(names) {
+		return nil
+	}
+
+	return values
+}
+
+// allChanged says whether every value of now differs from the one at its place in was.
+func allChanged(now, was []string) bool {
+	for i := range now {
+		if now[i] == was[i] {
 			return false
 		}
 	}
@@ -3305,8 +3351,8 @@ func allEnded(shown string, want int) bool {
 }
 
 // noticeBound is how long a killed unit's restart waits for systemd to see its main process end,
-// and noticePoll how often it asks: systemd sees it within milliseconds, so the bound is only a
-// cap on what a unit whose systemd never says so costs.
+// counted both on the clock and in polls, and noticePoll how often it asks: systemd sees it within
+// milliseconds, so the bound only caps what a unit it never says so of costs.
 const (
 	noticeBound = time.Second
 	noticePoll  = 5 * time.Millisecond
