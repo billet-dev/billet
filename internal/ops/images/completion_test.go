@@ -41,6 +41,9 @@ func TestACompletionInstallsOnlyWhatTheDeploymentAccepts(t *testing.T) {
 
 const reportSecret = "s3cr3t"
 
+// testChromeDigest is a digest of Chrome's directory as a guest reports one.
+const testChromeDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 func completionReport(lines ...string) string {
 	return strings.Join(append([]string{"jit=" + reportSecret, "prepared=0", "unmounted=0", "fsck=0"},
 		lines...), "\n")
@@ -57,8 +60,22 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 	if err != nil {
 		t.Fatalf("a clean report was refused: %v", err)
 	}
-	if got["google-chrome"] != "155.0.8059.84" || got["codeql"] != "2.26.4" || len(got) != 2 {
-		t.Fatalf("installed = %v", got)
+	if got.Installed["google-chrome"] != "155.0.8059.84" || got.Installed["codeql"] != "2.26.4" ||
+		len(got.Installed) != 2 || got.Chrome != "" {
+		t.Fatalf("installed = %+v", got)
+	}
+
+	// THE GUEST'S DIGEST OF CHROME, kept once Chrome installed, and only then (#1109).
+	got, err = checkCompletionReport(completionReport("installed=google-chrome 1", "installed=codeql 1",
+		"chrome="+testChromeDigest), reportSecret, plan)
+	if err != nil || got.Chrome != testChromeDigest {
+		t.Fatalf("a report with Chrome's digest answered %+v, %v, want the digest kept", got, err)
+	}
+
+	got, err = checkCompletionReport(completionReport("installed=codeql 1", "chrome="+testChromeDigest),
+		reportSecret, completionPlan{LeftOut: plan.LeftOut, Install: []imagesource.Component{{Name: "codeql"}}})
+	if err != nil || got.Chrome != "" || got.Installed["codeql"] != "1" {
+		t.Fatalf("a report that installed no Chrome answered %+v, %v, want its digest dropped", got, err)
 	}
 
 	for name, tc := range map[string]struct {
@@ -101,8 +118,15 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 			"note=hello"), "a field the contract does not name"},
 		"a line that is not a field": {completionReport("installed=google-chrome 1",
 			"installed=codeql 1", "hello"), "not key=value"},
-		"too long": {completionReport(slices.Repeat([]string{"failed=codeql"}, maxReportLines+1)...),
+		"too long": {completionReport(slices.Repeat([]string{"failed=codeql"}, maxReportLines+2)...),
 			"lines, past the"},
+		// WHAT THE GUEST SAID OF CHROME (#1109): one digest of its shape, or a refusal quoting none.
+		"two digests": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome="+testChromeDigest, "chrome="+testChromeDigest), "more than one digest"},
+		"a digest that is not one": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome=hello"), "a digest of Chrome's directory that is not one"},
+		"a digest in upper case": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome="+strings.ToUpper(testChromeDigest)), "a digest of Chrome's directory that is not one"},
 		"a line past its bound": {completionReport("installed=google-chrome 1",
 			"failed=codeql"+strings.Repeat(" ", maxReportLineBytes), "installed=codeql 1"),
 			"past the 256 one may be"},
@@ -127,16 +151,40 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 	for name, tc := range map[string]struct {
 		env        []string
+		components []string
 		wantPosted []string
 		wantRan    []string
 		notRan     []string
+		// chrome is the one chrome= line the report must carry, none where empty.
+		chrome string
 	}{
 		"everything succeeds": {
+			env: []string{"DIGEST=" + testChromeDigest},
 			wantPosted: []string{"jit=" + reportSecret, "prepared=0", "unmounted=0", "fsck=0",
 				"installed=google-chrome 155.0.8059.84", "failed=codeql", "why=codeql installer"},
 			wantRan: []string{"mount /dev/vdz", "resize2fs /dev/vdz", "mount --bind /proc",
 				"mount --bind /run", "chroot", "/opt/billet/complete/run google-chrome codeql",
-				"umount -R", "e2fsck -f -y /dev/vdz"},
+				"/usr/libexec/billet/billet guest browser digest", "umount -R", "e2fsck -f -y /dev/vdz"},
+			chrome: testChromeDigest,
+		},
+		// AN IMAGE WHOSE BILLET HAS NO DIGEST (#1109) reports none, and its completion goes on.
+		"the image's billet cannot digest": {
+			env:        []string{"DIGEST=" + testChromeDigest, "DIGEST_STATUS=2"},
+			wantPosted: []string{"prepared=0", "unmounted=0", "fsck=0", "installed=google-chrome 155.0.8059.84"},
+		},
+		"the digest printed is not one": {
+			env:        []string{"DIGEST=" + testChromeDigest + " rm -rf"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"the digest printed is two lines": {
+			env:        []string{"DIGEST=" + testChromeDigest + "\n" + testChromeDigest},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"Chrome is not asked for": {
+			env:        []string{"DIGEST=" + testChromeDigest},
+			components: []string{"codeql"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+			notRan:     []string{"guest browser digest"},
 		},
 		"the image does not mount": {
 			env:        []string{"FAIL=mount"},
@@ -163,11 +211,19 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 			stub(t, bin, "umount", `echo "umount $*" >>"$LOG"; exit "${UMOUNT_STATUS:-0}"`)
 			stub(t, bin, "resize2fs", `echo "resize2fs $*" >>"$LOG"`)
 			stub(t, bin, "e2fsck", `echo "e2fsck $*" >>"$LOG"; exit "${FSCK_STATUS:-0}"`)
+			// THE COMPLETER'S OWN REPORT NAMES A DIGEST, which no report may carry from it.
 			stub(t, bin, "chroot", `echo "chroot $*" >>"$LOG"
-printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\n' >"$BILLET_COMPLETION_REPORT"`)
+case "$*" in *"guest browser digest"*) printf "$DIGEST\n"; exit "${DIGEST_STATUS:-0}" ;; esac
+printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\nchrome=`+
+				strings.Repeat("e", 64)+`\n' >"$BILLET_COMPLETION_REPORT"`)
 			stub(t, bin, "curl", `cat >"$POSTED"`)
 
-			script := completionScript("127.0.0.1:7719", []string{"google-chrome", "codeql"},
+			components := tc.components
+			if components == nil {
+				components = []string{"google-chrome", "codeql"}
+			}
+
+			script := completionScript("127.0.0.1:7719", components,
 				"/dev/vdz", filepath.Join(dir, "mnt"), filepath.Join(dir, "report"))
 
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
@@ -192,6 +248,19 @@ printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql install
 			}
 			if strings.Contains(string(body), "noise") {
 				t.Errorf("the report carried a line the contract does not name:\n%s", body)
+			}
+
+			var chrome []string
+
+			for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
+				if v, ok := strings.CutPrefix(line, "chrome="); ok {
+					chrome = append(chrome, v)
+				}
+			}
+
+			if want := []string{tc.chrome}; (tc.chrome == "" && len(chrome) > 0) ||
+				(tc.chrome != "" && !slices.Equal(chrome, want)) {
+				t.Errorf("the report says %q of Chrome, want %q:\n%s", chrome, tc.chrome, body)
 			}
 			for _, want := range tc.wantRan {
 				if !strings.Contains(string(ran), want) {

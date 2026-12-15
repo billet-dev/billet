@@ -509,3 +509,130 @@ func componentsClient(t *testing.T, run runner) *Client {
 
 	return c
 }
+
+const testChromeDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// WHAT A COMPLETION SAID OF CHROME IS RECORDED BESIDE ITS COMPONENTS, NEVER IN THEM (#1109): an
+// older billet reads the components record strictly, and a generation whose completion said
+// nothing records nothing.
+func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testing.T) {
+	raw, device := stageRaw(t, "content")
+	f := &importFake{device: device}
+
+	gen, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+		"2.336.0", "", "7", &GenerationComponents{
+			LeftOut:   []string{"google-chrome"},
+			Installed: map[string]string{"google-chrome": "155.0.8059.84"},
+			Chrome:    testChromeDigest,
+		}, importAt)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	if !f.ranWith("image-meta", "set", ChromeKey+"."+gen, testChromeDigest) {
+		t.Fatalf("the digest was not recorded; billet ran %v", f.calls)
+	}
+
+	want := `{"left_out":["google-chrome"],"installed":{"google-chrome":"155.0.8059.84"}}`
+	if !f.ranWith("image-meta", "set", ComponentsKey+"."+gen, want) {
+		t.Fatalf("the components were not recorded as %s, the digest kept out of them; billet ran %v", want, f.calls)
+	}
+
+	raw, device = stageRaw(t, "content")
+	f = &importFake{device: device}
+
+	if _, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+		"2.336.0", "", "7", &GenerationComponents{LeftOut: []string{"google-chrome"}}, importAt); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	for _, call := range f.calls {
+		if strings.Contains(strings.Join(call, " "), ChromeKey) {
+			t.Fatalf("a completion that said nothing of Chrome recorded a digest: %v", call)
+		}
+	}
+}
+
+// A GENERATION WHOSE DIGEST CANNOT BE RECORDED IS WITHDRAWN, with every field written before it.
+func TestAGenerationWhoseChromeDigestCannotBeRecordedIsWithdrawn(t *testing.T) {
+	const generation = "g20260815041709"
+
+	raw, device := stageRaw(t, "content")
+	f := &importFake{device: device, failMetaSetKey: ChromeKey + "." + generation}
+
+	_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7",
+		&GenerationComponents{LeftOut: []string{"google-chrome"}, Chrome: testChromeDigest}, importAt)
+	if err == nil || !strings.Contains(err.Error(), "its Chrome digest could not be recorded") {
+		t.Fatalf("got %v, want the import refused for its digest", err)
+	}
+	if !f.ranWith("snap", "rm", "ubuntu-2404-x64@"+generation) {
+		t.Fatalf("the generation was not withdrawn; billet ran %v", f.calls)
+	}
+	for _, key := range []string{ArchKey, KernelKey, RunnerVersionKey, GuestContractKey, ComponentsKey, ChromeKey} {
+		if !f.ranWith("image-meta", "remove", key+"."+generation) {
+			t.Errorf("the withdrawn generation kept %s; billet ran %v", key, f.calls)
+		}
+	}
+}
+
+func TestAChromeDigestThatIsNotOneIsRefusedBeforeTheCluster(t *testing.T) {
+	for name, digest := range map[string]string{
+		"short":      testChromeDigest[:63],
+		"upper case": strings.ToUpper(testChromeDigest),
+		"with text":  testChromeDigest[:60] + " rm ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, device := stageRaw(t, "content")
+			f := &importFake{device: device}
+
+			_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64",
+				raw, "x86_64", "2.336.0", "", "7",
+				&GenerationComponents{LeftOut: []string{"google-chrome"}, Chrome: digest}, importAt)
+			if err == nil || !strings.Contains(err.Error(), "is not a digest of Chrome's directory") {
+				t.Fatalf("got %v, want the digest refused", err)
+			}
+			if len(f.calls) != 0 {
+				t.Fatalf("a refused digest still reached the cluster: %v", f.calls)
+			}
+		})
+	}
+}
+
+// A DIGEST IS READ BACK THREE WAYS: found, absent where rbd says no such key, and an error for
+// anything else, never an absence.
+func TestAChromeDigestIsReadBackThreeWays(t *testing.T) {
+	for name, tc := range map[string]struct {
+		out   string
+		err   error
+		want  string
+		found bool
+		fails bool
+	}{
+		"found":        {out: testChromeDigest + "\n", want: testChromeDigest, found: true},
+		"absent":       {err: errors.New("rbd: failed to get metadata: (2) No such file or directory")},
+		"unreadable":   {err: errors.New("rbd: (110) Connection timed out"), fails: true},
+		"not a digest": {out: "hello\n", fails: true},
+		"two lines":    {out: testChromeDigest + "\n" + testChromeDigest + "\n", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := componentsClient(t, func(_ context.Context, _ string, args []string) ([]byte, error) {
+				if !slices.Contains(args, ChromeKey+".g20260815041709") {
+					t.Errorf("read %v, want the generation's digest", args)
+				}
+
+				return []byte(tc.out), tc.err
+			})
+
+			got, found, err := c.Chrome(t.Context(), "ubuntu-2404-x64", "g20260815041709")
+			if got != tc.want || found != tc.found || (err != nil) != tc.fails {
+				t.Fatalf("got %q found=%v err=%v, want %q found=%v failing=%v", got, found, err, tc.want,
+					tc.found, tc.fails)
+			}
+
+			if err != nil && strings.Contains(err.Error(), "hello") {
+				t.Fatalf("the error quotes what the record held: %v", err)
+			}
+		})
+	}
+}

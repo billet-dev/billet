@@ -472,7 +472,8 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			return err
 		}
 
-		components = &ceph.GenerationComponents{LeftOut: plan.LeftOut, Installed: installed}
+		components = &ceph.GenerationComponents{LeftOut: plan.LeftOut, Installed: installed.Installed,
+			Chrome: installed.Chrome}
 	}
 
 	// THE KERNEL DIRECTORY IS HELD FROM BEFORE THE INSTALL THROUGH THE PUBLISH, and
