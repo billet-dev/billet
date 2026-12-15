@@ -2138,8 +2138,11 @@ func (f *fallbackWait) start(cmd *exec.Cmd, after func()) <-chan struct{} {
 	go func() {
 		err := cmd.Wait()
 
-		// REAPED ONLY ON A STATUS: a wait that failed proved nothing.
-		reaped := cmd.ProcessState != nil
+		// REAPED ON A STATUS, or on ECHILD from the wait on the process's own handle: the kernel's
+		// word that it is no longer this process's child to reap, so it exited and was reaped
+		// already, its status lost (#1093), which no wait asked again would change. Any other
+		// failure proved nothing.
+		reaped := cmd.ProcessState != nil || errors.Is(err, syscall.ECHILD)
 
 		f.mu.Lock()
 		f.err, f.reaped = err, reaped
@@ -2236,22 +2239,10 @@ func reapProcess(cmd *exec.Cmd, exited <-chan struct{}, lost *atomic.Bool, fb *f
 		return false, nil
 	}
 
-	// A WATCH LOST WHILE THIS WAITED handed the process to the wait on its handle, which
-	// has reaped it: that wait answers, never a second one.
-	if done := fb.started(); done != nil {
-		return joinFallback(cmd, done, fb)
-	}
-
-	err := cmd.Wait()
-	if cmd.ProcessState == nil {
-		return false, err
-	}
-
-	if after != nil {
-		after()
-	}
-
-	return true, err
+	// THE ONE WAIT ON ITS HANDLE, begun now or by a watch lost while this waited, answers, and
+	// answers again a stop asked again: exec's Wait answers only once, so a second would read a
+	// wait that failed as one never reaped, and keep the launch until the engine restarts (#1093).
+	return joinFallback(cmd, fb.start(cmd, after), fb)
 }
 
 // joinFallback kills cmd through its handle unless its wait has answered, and joins that
@@ -2290,11 +2281,12 @@ func reapDisplay(b *browser) bool {
 		b.xvfbWait.signalGroup(b.xvfb, b.xvfbLost, syscall.SIGTERM)
 
 		if within(b.xvfbExited, xvfbExitBound) {
-			// REAPED ONLY ON A STATUS, as everywhere: a wait that failed leaves the
-			// display unproved, and the launch kept.
-			_ = b.xvfb.Wait() //nolint:errcheck // judged by the status it leaves
+			// THE ONE WAIT ON ITS HANDLE, as Chrome's: its answer stands for a stop asked again.
+			<-b.xvfbWait.start(b.xvfb, nil)
 
-			return b.xvfb.ProcessState != nil
+			reaped, _ := b.xvfbWait.result() //nolint:errcheck // only whether it was reaped is asked
+
+			return reaped
 		}
 	}
 
