@@ -229,12 +229,13 @@ func (e *edgeAttach) hold(ws workspace.Workspace, owner, opening bool) (allowanc
 // the compute it runs on read. The one decision the preflight answers (Check). What it took of the
 // allowance is held for its caller to give back on every answer but a refusal, which gives it back itself.
 func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string, opening bool,
-) (_ api.Access, _ workspace.Compute, _ allowanceHeld, refused *api.Refusal) {
+) (api.Access, workspace.Compute, allowanceHeld, *api.Refusal) {
 	guarded := e.guard != nil && e.installationOf != nil
 
 	var (
-		ws    workspace.Workspace
-		owner bool
+		ws      workspace.Workspace
+		owner   bool
+		refused *api.Refusal
 	)
 	if guarded {
 		// WHO THE PERSON IS TO THE WORKSPACE BY THE LEDGER ALONE, before GitHub is asked anything (#2102).

@@ -66,30 +66,39 @@ func newOwnerProofs(now func() time.Time) *ownerProofs {
 	return &ownerProofs{now: now, yes: map[ownerKey]time.Time{}, inflight: map[ownerKey]*ownerFlight{}}
 }
 
+// proofTurn is how a proof is answered: by a yes kept, by joining a recheck's proof under way, or by
+// asking GitHub at generation and asked, a recheck's registered for others to join (lead).
+type proofTurn struct {
+	kept       bool
+	join       *ownerFlight
+	generation uint64
+	asked      time.Time
+	lead       *ownerFlight
+}
+
 // take decides, in one step, how a proof of k is answered: a recheck (reuse) by a yes kept from within
 // within, or by joining a recheck's proof under way of the current generation asked within within;
-// anything else asks GitHub at the generation and time take returns, a recheck's registered for others to
-// join (lead).
-func (p *ownerProofs) take(k ownerKey, reuse bool, within time.Duration,
-) (kept bool, join *ownerFlight, generation uint64, asked time.Time, lead *ownerFlight) {
+// anything else asks GitHub.
+func (p *ownerProofs) take(k ownerKey, reuse bool, within time.Duration) proofTurn {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	now := p.now()
+	turn := proofTurn{generation: p.generation, asked: now}
 	if reuse {
 		if at, ok := p.yes[k]; ok && now.Sub(at) < within {
-			return true, nil, 0, time.Time{}, nil
+			return proofTurn{kept: true}
 		}
 
 		if f := p.inflight[k]; f != nil && f.generation == p.generation && now.Sub(f.asked) < within {
-			return false, f, 0, time.Time{}, nil
+			return proofTurn{join: f}
 		}
 
-		lead = &ownerFlight{done: make(chan struct{}), generation: p.generation, asked: now}
-		p.inflight[k] = lead
+		turn.lead = &ownerFlight{done: make(chan struct{}), generation: p.generation, asked: now}
+		p.inflight[k] = turn.lead
 	}
 
-	return false, nil, p.generation, now, lead
+	return turn
 }
 
 // joinOutcome is what a recheck that joined a proof under way learnt of it.
@@ -207,16 +216,16 @@ func (p *ownerProofs) prove(ctx context.Context, ws workspace.Workspace, reuse b
 	}
 
 	for {
-		kept, join, generation, asked, lead := p.take(k, reuse, within)
+		turn := p.take(k, reuse, within)
 
 		switch {
-		case kept:
+		case turn.kept:
 			return nil
-		case join == nil:
-			return p.lead(ctx, k, lead, generation, asked, ask)
+		case turn.join == nil:
+			return p.lead(ctx, k, turn.lead, turn.generation, turn.asked, ask)
 		}
 
-		switch p.joined(ctx, join) {
+		switch p.joined(ctx, turn.join) {
 		case joinedYes:
 			return nil
 		case joinedEnded:

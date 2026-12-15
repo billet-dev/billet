@@ -479,6 +479,8 @@ func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newOwnerProofs(time.Now)
 		gate := make(chan struct{})
+		got := &answers{}
+		defer got.allYes(t)
 		var asks atomic.Int32
 		ask := func(context.Context) *api.Refusal {
 			if asks.Add(1) == 1 {
@@ -486,16 +488,20 @@ func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
 				panic("the proof failed")
 			}
 
-			return nil
+			return proofYes
 		}
 
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			defer func() { _ = recover() }()
-			_ = p.prove(t.Context(), ws, true, time.Minute, ask)
+			defer func() {
+				if recover() == nil {
+					t.Error("the proof that panicked answered")
+				}
+			}()
+			got.of(p.prove(t.Context(), ws, true, time.Minute, ask))
 		})
 		synctest.Wait()
-		var joined *api.Refusal = refuseAttachUnproved
+		joined := refuseAttachUnproved
 		wg.Go(func() { joined = p.prove(t.Context(), ws, true, time.Minute, ask) })
 		synctest.Wait()
 		close(gate)
@@ -511,19 +517,21 @@ func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newOwnerProofs(time.Now)
 		gate := make(chan struct{})
+		got := &answers{}
+		defer got.allYes(t)
 		var asks atomic.Int32
 		ask := func(context.Context) *api.Refusal {
 			if asks.Add(1) == 1 {
 				<-gate
 			}
 
-			return nil
+			return proofYes
 		}
 
 		var wg sync.WaitGroup
-		wg.Go(func() { _ = p.prove(t.Context(), ws, true, time.Minute, ask) })
+		wg.Go(func() { got.of(p.prove(t.Context(), ws, true, time.Minute, ask)) })
 		synctest.Wait()
-		wg.Go(func() { _ = p.prove(t.Context(), ws, true, time.Minute, ask) })
+		wg.Go(func() { got.of(p.prove(t.Context(), ws, true, time.Minute, ask)) })
 		synctest.Wait()
 		p.forget([]int64{1001})
 		close(gate)
@@ -547,17 +555,19 @@ func TestARecheckJoinsOnlyAProofItCouldReuse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newOwnerProofs(time.Now)
 		gate := make(chan struct{})
+		got := &answers{}
+		defer got.allYes(t)
 		var asks atomic.Int32
 		ask := func(context.Context) *api.Refusal {
 			asks.Add(1)
 			<-gate
 
-			return nil
+			return proofYes
 		}
 
 		var wg sync.WaitGroup
 		for range 4 {
-			wg.Go(func() { _ = p.prove(t.Context(), ws, true, time.Minute, ask) })
+			wg.Go(func() { got.of(p.prove(t.Context(), ws, true, time.Minute, ask)) })
 		}
 		synctest.Wait()
 		close(gate)
@@ -570,17 +580,19 @@ func TestARecheckJoinsOnlyAProofItCouldReuse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newOwnerProofs(time.Now)
 		gate := make(chan struct{})
+		got := &answers{}
+		defer got.allYes(t)
 		var asks atomic.Int32
 		ask := func(context.Context) *api.Refusal {
 			if asks.Add(1) == 1 {
 				<-gate
 			}
 
-			return nil
+			return proofYes
 		}
 
 		var wg sync.WaitGroup
-		wg.Go(func() { _ = p.prove(t.Context(), ws, true, 15*time.Second, ask) })
+		wg.Go(func() { got.of(p.prove(t.Context(), ws, true, 15*time.Second, ask)) })
 		synctest.Wait()
 		time.Sleep(16 * time.Second)
 		late := refuseAttachUnproved
@@ -597,16 +609,18 @@ func TestARecheckJoinsOnlyAProofItCouldReuse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newOwnerProofs(time.Now)
 		gate := make(chan struct{})
+		got := &answers{}
+		defer got.allYes(t)
 		var asks atomic.Int32
 		ask := func(context.Context) *api.Refusal {
 			asks.Add(1)
 			<-gate
 
-			return nil
+			return proofYes
 		}
 
 		var wg sync.WaitGroup
-		wg.Go(func() { _ = p.prove(t.Context(), ws, true, time.Minute, ask) })
+		wg.Go(func() { got.of(p.prove(t.Context(), ws, true, time.Minute, ask)) })
 		synctest.Wait()
 		ctx, cancel := context.WithCancel(t.Context())
 		var ended *api.Refusal
@@ -636,12 +650,18 @@ func TestAPanicInAdmissionGivesItsHoldBack(t *testing.T) {
 		a, _, _ := guardedAttach(t, 100, nil, nil)
 		a.prover = panickingProver{}
 		func() {
-			defer func() { _ = recover() }()
+			defer func() {
+				if recover() == nil {
+					t.Error("admission past a panicking proof did not panic")
+				}
+			}()
+			var refused *api.Refusal
 			if opening {
-				_, _ = a.Open(t.Context(), theOwner(t), previewWS)
+				_, refused = a.Open(t.Context(), theOwner(t), previewWS)
 			} else {
-				_ = a.Check(t.Context(), theOwner(t), previewWS)
+				refused = a.Check(t.Context(), theOwner(t), previewWS)
 			}
+			t.Errorf("admission answered %v past a panicking proof", refused)
 		}()
 		settled(t, "a panic in admission", a.guard)
 	}
@@ -652,4 +672,85 @@ type panickingProver struct{}
 
 func (panickingProver) ProveOwner(context.Context, workspace.Workspace, string) error {
 	panic("the proof failed")
+}
+
+// proofYes is GitHub's yes, as a proof's ask answers it.
+var proofYes *api.Refusal
+
+// answers is what the proofs a test ran answered.
+type answers struct {
+	mu  sync.Mutex
+	got []*api.Refusal
+}
+
+func (a *answers) of(refused *api.Refusal) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.got = append(a.got, refused)
+}
+
+// allYes fails unless every proof recorded answered yes.
+func (a *answers) allYes(t *testing.T) {
+	t.Helper()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	for i, refused := range a.got {
+		if refused != nil {
+			t.Errorf("proof %d answered %v, want a yes", i, refused)
+		}
+	}
+}
+
+// A RECHECK WHOSE OWN END RACES ITS PROOF'S LANDING TAKES NOTHING (#2102): its proof landed with a yes, and
+// its context ended, both before it looks; whichever select sees first, it answers ended, every time.
+func TestAnEndedRecheckTakesNothingFromALandedProof(t *testing.T) {
+	t.Parallel()
+
+	p := newOwnerProofs(time.Now)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for range 64 {
+		f := &ownerFlight{done: make(chan struct{}), generation: p.generation, yes: true}
+		close(f.done)
+		if got := p.joined(ctx, f); got != joinedEnded {
+			t.Fatalf("an ended recheck whose proof landed yes learnt %d, want it ended (%d)", got, joinedEnded)
+		}
+	}
+}
+
+// statedAccount is a runner App's client that GitHub last stated b to.
+type statedAccount struct{ b github.RESTBudget }
+
+func (a statedAccount) RESTBudget() (github.RESTBudget, bool) { return a.b, true }
+
+func (statedAccount) ObserveREST(github.RESTObserver) {}
+
+// AN INSTALLATION A RUNNER APP AND THE WORKSPACES APP SHARE IS SERVED ONCE, BY THE ONE MERGE RULE (#2102):
+// the lowest remaining of the hour until its latest reset, whichever client stated which.
+func TestAnInstallationBothAppsShareIsServedMerged(t *testing.T) {
+	gh := githubForWorkspaces(t, "write")
+	access := NewWorkspaceAccess(workspacesConfig(writeTestKey(t)))
+	access.allowances = github.NewAllowances()
+	if err := access.ProveOwner(t.Context(), "acme/web",
+		alloc.ProvedOwner{User: 583231, Organisation: 9919, Repository: 7777}); err != nil {
+		t.Fatalf("ProveOwner: %v", err)
+	}
+	left := float64(5000 - gh.installationReads.Load())
+	reset := githubReset.Add(time.Second)
+	runner := []restAccount{{installation: "888",
+		account: statedAccount{github.RESTBudget{Limit: 5000, Remaining: 4999, Reset: reset}}}}
+
+	snap, err := githubSnapshot(runner, access.allowances, func() *allowanceGuard { return nil })(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining, resets := snap[familyGitHubRESTRemaining], snap[familyGitHubRESTReset]
+	if len(remaining) != 1 || remaining[0].Value != left || len(resets) != 1 || resets[0].Value != float64(reset.Unix()) {
+		t.Errorf("installation 888 is served as %v left until %v, want one series, %v until %d", remaining, resets,
+			left, reset.Unix())
+	}
 }

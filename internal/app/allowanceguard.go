@@ -148,9 +148,7 @@ func windows(left, every time.Duration) int64 {
 // what GitHub last said is left covers it beside what opens under way and open terminals hold. An allowance
 // GitHub never stated, or one whose hour has passed, is not known short and admits. done gives back what
 // was taken to ask, and keep, for an open that succeeded, leaves term's claim until its release.
-func (g *allowanceGuard) admit(installation, cost int64, term *openTerminal) (done func(keep bool), release func(),
-	ok bool,
-) {
+func (g *allowanceGuard) admit(installation, cost int64, term *openTerminal) (func(keep bool), func(), bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -171,7 +169,7 @@ func (g *allowanceGuard) admit(installation, cost int64, term *openTerminal) (do
 	}
 
 	var once sync.Once
-	release = func() {
+	release := func() {
 		once.Do(func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
@@ -184,7 +182,7 @@ func (g *allowanceGuard) admit(installation, cost int64, term *openTerminal) (do
 	}
 
 	var asked sync.Once
-	done = func(keep bool) {
+	done := func(keep bool) {
 		asked.Do(func() {
 			g.mu.Lock()
 			g.asking[installation] -= cost

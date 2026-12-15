@@ -114,16 +114,14 @@ func (t allowanceTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // sets that client's transport in place, which every copy of w and its proof's token source share, so it
 // is asked once, where w is made.
 func (w WorkspaceTokens) CountedBy(allowances *Allowances) WorkspaceTokens {
-	if w.workspaceTokensState == nil || allowances == nil {
+	// ONLY BILLET'S OWN BOUNDED TRANSPORT IS WRAPPED, which every workspaces client is made with: a client
+	// without one would reach the process-wide default, which nothing here may.
+	if w.workspaceTokensState == nil || allowances == nil || w.client.Transport == nil {
 		return w
 	}
 
-	next := w.client.Transport
-	if next == nil {
-		next = http.DefaultTransport
-	}
-	w.client.Transport = allowanceTransport{next: next, account: allowances.account(w.base, w.installationID),
-		now: time.Now}
+	w.client.Transport = allowanceTransport{next: w.client.Transport,
+		account: allowances.account(w.base, w.installationID), now: time.Now}
 
 	return w
 }
