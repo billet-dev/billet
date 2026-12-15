@@ -72,6 +72,9 @@ func (p *Provider) tryFlockFor(ctx context.Context, path string, said *bool) (*o
 	burst := time.NewTimer(p.gateBurstFor())
 	defer burst.Stop()
 
+	poll := time.NewTicker(lifecycleLockPoll)
+	defer poll.Stop()
+
 	for {
 		lock, err := tryFlockUnder(p.cfg.ChrootBase, path, unix.LOCK_EX)
 		if err == nil {
@@ -99,7 +102,7 @@ func (p *Provider) tryFlockFor(ctx context.Context, path string, said *bool) (*o
 			return nil, fmt.Errorf("firecracker: wait for the lock %s: %w", path, ctx.Err())
 		case <-burst.C:
 			return nil, errLockHeld
-		case <-time.After(lifecycleLockPoll):
+		case <-poll.C:
 		}
 	}
 }

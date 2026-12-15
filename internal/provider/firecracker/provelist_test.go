@@ -42,7 +42,7 @@ func TestAListIsNotHeldBehindAForkProvingItself(t *testing.T) {
 	h.hold.whileProving = func(string) {
 		listed, listErr = listedWithin(h)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 		defer cancel()
 
 		if unlock, err := h.p.lockLease(ctx, theInstance); err == nil {
