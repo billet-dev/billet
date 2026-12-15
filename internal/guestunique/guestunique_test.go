@@ -687,14 +687,14 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 			"systemctl is-active --quiet " + unit}
 	}
 	// EVERY UNIT KILLED BEFORE ANY STARTS AGAIN (#1063): every cgroup read, the main processes read
-	// before the kills and once more as systemd notices them.
+	// before the kills and once more as systemd notices them, then every one's failed state reset.
 	quiesce := func(units ...string) []string {
 		var ran []string
 		for _, unit := range units {
 			ran = append(ran, show(unit))
 		}
 
-		return append(ran, mainPIDs(units...), mainPIDs(units...))
+		return append(ran, mainPIDs(units...), mainPIDs(units...), "systemctl reset-failed "+strings.Join(units, " "))
 	}
 	restarted := func(units ...string) []string {
 		ran := []string{"systemctl restart " + strings.Join(units, " ")}
@@ -731,14 +731,16 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 		[]string{keygen("ecdsa"), keygen("ed25519"), generate("ecdsa"), generate("ed25519"), keygen("ecdsa"), keygen("ed25519")},
 		again("dbus.service"),
 		[]string{"systemctl daemon-reexec", busctl},
-		quiesce("cron.service", "rsyslog.service", "systemd-journald.service", "systemd-networkd.service",
-			"systemd-timesyncd.service"),
+		// SNAPD ENDED FIRST, by end's own order; then the order of the units restarted together read, before
+		// any is killed.
 		[]string{"systemctl stop --no-block snapd.service", show("snapd.service"), "systemctl stop snapd.service",
 			"systemctl reset-failed snapd.service"},
 		// CRON AFTER JOURNALD, as its After= says, the rest as found; cron, whose KillMode leaves its
 		// children, restarted alone at its place between the two runs restarted together.
 		[]string{"systemctl show --property=Id --property=After --property=KillMode --property=SendSIGKILL --property=FinalKillSignal --property=Requisite cron.service rsyslog.service " +
 			"systemd-journald.service systemd-networkd.service systemd-timesyncd.service"},
+		quiesce("cron.service", "rsyslog.service", "systemd-journald.service", "systemd-networkd.service",
+			"systemd-timesyncd.service"),
 		restarted("rsyslog.service", "systemd-journald.service"),
 		// CRON, RESTARTED ALONE, ASKED AT ITS PLACE whether anything started it since its kill: nothing did.
 		[]string{mainPIDs("cron.service")},
@@ -3036,12 +3038,12 @@ func TestABarrierTimesTheBarriersParts(t *testing.T) {
 		t.Errorf("identity's parts were %v, want %v", identity, want)
 	}
 
-	// THE BUS AND SYSTEMD'S RE-EXEC BY THEIR OWN NAMES, then every other unit killed (#1063) by its reads,
-	// its kills and systemd's notice, an ended unit by its own, then the units restarted together by their
-	// restart and their proofs, one restarted alone by its name, then what came.
-	if want := []string{"dbus.service", "systemd-reexec", "quiesce-read", "quiesce-kill", "quiesce-notice",
-		"snapd.service", "batch-order", "batch-restart", "batch-prove", "cron.service", "batch-restart", "batch-prove",
-		"what-came", "own-files"}; !slices.Equal(restart, want) {
+	// THE BUS AND SYSTEMD'S RE-EXEC BY THEIR OWN NAMES, an ended unit by its own, the order read, then every
+	// other unit killed (#1063) by its reads, its kills, systemd's notice and the reset, then the units
+	// restarted together by their restart and their proofs, one restarted alone by its name, then what came.
+	if want := []string{"dbus.service", "systemd-reexec", "snapd.service", "batch-order", "quiesce-read",
+		"quiesce-kill", "quiesce-notice", "quiesce-reset", "batch-restart", "batch-prove", "cron.service",
+		"batch-restart", "batch-prove", "what-came", "own-files"}; !slices.Equal(restart, want) {
 		t.Errorf("restart's parts were %v, want %v", restart, want)
 	}
 
@@ -3509,9 +3511,9 @@ func TestARunIsNamedInItsOwnOrder(t *testing.T) {
 	}
 }
 
-// A UNIT SYSTEMD GAVE NO CGROUP IS ASKED AGAIN BEFORE ANY OF ITS BATCH IS KILLED (#939): it may start at
-// any moment, so its cgroup is the last read before the kills, which follow one another with nothing
-// between; one it has by then is killed with the rest, and the batch is restarted in one call.
+// A UNIT SYSTEMD GAVE NO CGROUP IS ASKED AGAIN BEFORE ANY UNIT IS KILLED (#939, #1063): it may start at
+// any moment, so its cgroup is the last read before the quiesce's kills, which follow one another with
+// nothing between; one it has by then is killed with the rest, and its run is restarted in one call.
 func TestAUnitWithNoCgroupIsReadAgainBeforeAnyKill(t *testing.T) {
 	t.Parallel()
 
@@ -3632,8 +3634,8 @@ func TestARunIsGivenAsLongAsItsUnitsAlone(t *testing.T) {
 	}
 }
 
-// A WRONG CGROUP IN A RUN'S READS REFUSES BEFORE ANY OF IT IS KILLED (#939), whatever else the run
-// held: an empty cgroup beside it, which restarts the run one unit at a time, never discards it.
+// A WRONG CGROUP IN THE QUIESCE'S READS REFUSES BEFORE ANY UNIT IS KILLED (#939, #1063), whatever else
+// they held: an empty cgroup beside it never discards it.
 func TestAWrongCgroupInARunRefusesBeforeItsKills(t *testing.T) {
 	t.Parallel()
 
@@ -3670,7 +3672,7 @@ func TestAWrongCgroupInARunRefusesBeforeItsKills(t *testing.T) {
 	}
 }
 
-// A BATCHED UNIT WHOSE KILL FAILS REFUSES BEFORE ITS RUN IS RESTARTED (#939).
+// A UNIT WHOSE KILL IN THE QUIESCE FAILS REFUSES BEFORE ANY UNIT STARTS AGAIN (#939, #1063).
 func TestABatchedUnitsKillFailingRefuses(t *testing.T) {
 	t.Parallel()
 
@@ -3730,6 +3732,25 @@ func TestAUnitRequiringAnotherActiveIsRestartedAloneAfterIt(t *testing.T) {
 		return restartsLine(line, "systemd-journald.service") && restartsLine(line, "rsyslog.service")
 	}) {
 		t.Error("journald was restarted together with rsyslog, which it requires active")
+	}
+
+	// NEITHER KILLED IN THE QUIESCE (#1063): killed together, neither could start first; each is killed at
+	// its place, while what it requires runs.
+	quiesce := slices.IndexFunc(g.ran, func(line string) bool {
+		return strings.HasPrefix(line, "systemctl reset-failed ") && strings.Contains(line, "cron.service")
+	})
+	if quiesce < 0 {
+		t.Fatalf("no quiesce: the barrier ran %v", g.ran)
+	}
+
+	for _, unit := range []string{"systemd-journald.service", "rsyslog.service"} {
+		if strings.Contains(g.ran[quiesce], unit) {
+			t.Errorf("%s, of a Requisite=, was quiesced: %q", unit, g.ran[quiesce])
+		}
+
+		if !slices.Contains(g.ran[quiesce:], "systemctl show --property=ControlGroup --value "+unit) {
+			t.Errorf("%s, of a Requisite=, was not killed at its place: the barrier ran %v", unit, g.ran)
+		}
 	}
 }
 
@@ -3853,8 +3874,8 @@ func batchedCron(t *testing.T, again string, populated bool) (*aGuest, *int, *[]
 }
 
 // A UNIT THE BUS ENDED JOINS ITS BATCH (#939): systemd names it no cgroup once the bus's restart has ended
-// it, so it has nothing to kill; asked again before the kills, it is restarted with the rest of its run in
-// one call. Measured on v0.74's image (2026-12-14): five such units cut every restore's run into four
+// it, so the quiesce has nothing of it to kill; asked again before the kills, it is restarted with the
+// rest of its run in one call. Measured on v0.74's image (2026-12-14): five such units cut every restore's run into four
 // batches, which bought nothing over one unit at a time.
 func TestAUnitTheBusEndedJoinsItsBatch(t *testing.T) {
 	t.Parallel()
@@ -3910,8 +3931,9 @@ func TestAUnitTheBusEndedJoinsItsBatch(t *testing.T) {
 		}
 	}
 
-	if want := []string{"dbus.service", "systemd-reexec", "quiesce-read", "quiesce-kill", "quiesce-notice",
-		"snapd.service", "batch-order", "batch-restart", "batch-prove", "what-came", "own-files"}; !slices.Equal(restart, want) {
+	if want := []string{"dbus.service", "systemd-reexec", "snapd.service", "batch-order", "quiesce-read",
+		"quiesce-kill", "quiesce-notice", "quiesce-reset", "batch-restart", "batch-prove", "what-came",
+		"own-files"}; !slices.Equal(restart, want) {
 		t.Errorf("restart's parts were %v, want %v", restart, want)
 	}
 }
@@ -4277,6 +4299,43 @@ func TestAKilledUnitsWaitEndsOnTheBarriersClock(t *testing.T) {
 	if asked := asksBefore(t, g.ran, "cron.service"); asked != 3 {
 		t.Errorf("cron was asked its main process %d times before its restart, want three: before its kill, "+
 			"once after it, when the clock said its bound had passed, and once at its place", asked)
+	}
+}
+
+// A UNIT RESTARTED ALONE THAT HAD NO CGROUP AT THE QUIESCE AND RUNS AT ITS PLACE IS KILLED THERE (#1063):
+// the quiesce killed nothing of it and named it no main process, so one systemd names now started since.
+func TestAUnitWithNoCgroupAtTheQuiesceThatRunsAtItsPlaceIsKilledThere(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.pids = map[string]string{"cron.service": "777"}
+
+	if err := os.WriteFile(g.b.path(cgroupRoot+"/system.slice/cron.service/cgroup.events"), []byte("populated 0\n"),
+		0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reads := 0
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value cron.service" {
+			// NONE FOR THE QUIESCE'S READ AND ITS SECOND ASK, ITS OWN ONCE SYSTEMD STARTED IT AGAIN.
+			if reads++; reads <= 2 {
+				return "\n", nil
+			}
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	raw, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/cron.service/cgroup.kill"))
+	if err != nil || string(raw) != "1" {
+		t.Errorf("cron, with no cgroup at the quiesce and running at its place, was not killed there (%q, %v)", raw, err)
 	}
 }
 

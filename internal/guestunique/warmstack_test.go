@@ -432,6 +432,15 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 		t.Errorf("dockerd was not killed before the rest started again (asked %t)", asked)
 	}
 
+	// AND ASKED TO STOP BEFORE ITS KILL, so its own Restart= does not bring it back while containerd is
+	// still the golden's: it starts again only after containerd.
+	stop := slices.Index(g.ran, "systemctl stop --no-block docker.service")
+	rest := slices.Index(g.ran, "systemctl restart rsyslog.service systemd-journald.service")
+
+	if stop < 0 || rest < 0 || stop > rest {
+		t.Errorf("dockerd asked to stop at %d, the rest restarted at %d: the barrier ran %v", stop, rest, g.ran)
+	}
+
 	// THE UNITS RESTARTED TOGETHER FIRST, then the engine's, whose rank is after theirs (#939).
 	// EVERY UNIT OF THE REST BEFORE THE ENGINE'S: the bus, the run before cron, cron alone, the run after.
 	if want := []string{"systemctl restart dbus.service", "systemctl restart rsyslog.service systemd-journald.service",
@@ -474,6 +483,56 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 
 	if !slices.Contains(g.restarts, dbID) || slices.Contains(g.restarts, cacheID) {
 		t.Errorf("dockerd restarted %q, want the db's container alone", g.restarts)
+	}
+}
+
+// A DOCKERD STARTED AGAIN SINCE THE QUIESCE IS KILLED AGAIN AT ITS PLACE (#1063): one its socket brought
+// back would be stopped by its restart by its main process alone, its children left beside the new one;
+// one systemd names no main process for since its stop is restarted without a second kill.
+func TestADockerdStartedSinceTheQuiesceIsKilledAgainAtItsPlace(t *testing.T) {
+	t.Parallel()
+
+	show := "systemctl show --property=ControlGroup --value docker.service"
+
+	for name, c := range map[string]struct {
+		since string
+		reads int
+	}{
+		"stopped since":       {reads: 1},
+		"started again since": {since: "999", reads: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newWarmGuest(t)
+			g.b.CarryStack(stackAt, g.probe)
+			g.pids = map[string]string{"docker.service": "410"}
+			g.restartedAs = map[string]string{"docker.service": "0"}
+
+			if c.since != "" {
+				g.restartedAs["docker.service"] = c.since
+			}
+
+			if why := g.b.Unfit(t.Context()); why != "" {
+				t.Fatalf("Unfit = %q, want an application's golden fit", why)
+			}
+
+			if why := g.prove(t); why != "" {
+				t.Fatalf("Prove = %q, want the fork passed", why)
+			}
+
+			reads := 0
+
+			for _, line := range g.ran {
+				if line == show {
+					reads++
+				}
+			}
+
+			if reads != c.reads {
+				t.Errorf("dockerd's cgroup was read %d times, want %d: the barrier ran %v", reads, c.reads, g.ran)
+			}
+		})
 	}
 }
 
