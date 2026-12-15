@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -103,15 +104,15 @@ var (
 	ErrAllowedHostsUnreadable = errors.New("api: a list of allowed hosts is not one billet wrote")
 )
 
-// CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503.
-const CodeAllowedHostsUnreadable = "allowed_hosts_unreadable"
-
-// CodeAllowedHostsConflict is a session refused for ErrAllowedHostsConflict, answered 409.
-const CodeAllowedHostsConflict = "allowed_hosts_conflict"
-
-// CodeContextNotReady is a session asked of a context whose save is in flight (#1023),
-// answered 409 with a Retry-After.
-const CodeContextNotReady = "context_not_ready"
+// CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503;
+// CodeAllowedHostsConflict a session refused for ErrAllowedHostsConflict, answered 409; and
+// CodeContextNotReady a session asked of a context whose save is in flight (#1023), answered 409
+// with a Retry-After.
+const (
+	CodeAllowedHostsUnreadable = apiwire.CodeAllowedHostsUnreadable
+	CodeAllowedHostsConflict   = apiwire.CodeAllowedHostsConflict
+	CodeContextNotReady        = apiwire.CodeContextNotReady
+)
 
 // browserSessionsListed bounds a list of one application's sessions.
 const browserSessionsListed = 200

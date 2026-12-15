@@ -13,6 +13,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/jobrecord"
 	"github.com/billet-dev/billet/internal/webauth"
 )
@@ -172,7 +173,7 @@ func TestAJobsTerminalAnswersTheAuthoritysNoesInBilletsWords(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		code int
-		word string
+		word apiwire.ErrorCode
 	}{
 		{fmt.Errorf("%w: %w", api.ErrTerminalNotOffered, secret), http.StatusNotImplemented, api.CodeNotOffered},
 		{fmt.Errorf("%w: %w", api.ErrTerminalNotRunning, secret), http.StatusConflict, api.CodeConflict},

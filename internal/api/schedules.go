@@ -886,7 +886,7 @@ func writeScheduleQuota(w http.ResponseWriter, e *schedule.Exceeded) {
 	}
 
 	WriteJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: ErrorBody{Code: CodeQuotaExceeded,
-		Message: e.Error(), Quota: e.Which}})
+		Message: e.Error(), Quota: apiwire.QuotaName(e.Which)}})
 }
 
 func (a *API) listSchedules(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {

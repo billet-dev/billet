@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/webauth"
 )
@@ -125,7 +126,7 @@ func TestALiveViewMintIsRefusedAsItShouldBe(t *testing.T) {
 		err    error
 		body   string
 		code   int
-		reply  string
+		reply  apiwire.ErrorCode
 		minted bool
 	}{
 		"no live-view scope": {keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions), nil, `{"mode": "view"}`,

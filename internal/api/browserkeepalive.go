@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/webauth"
 )
@@ -51,7 +52,7 @@ var (
 )
 
 // CodeKeepAliveSession is the code of a request of a keep-alive's session, answered 409.
-const CodeKeepAliveSession = "keep_alive_session"
+const CodeKeepAliveSession = apiwire.CodeKeepAliveSession
 
 // RefuseKeepAliveSession is a keep-alive's session's refusal of CDP, a live view or a
 // release: billet's own, which it releases when its probe has answered.

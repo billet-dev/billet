@@ -220,7 +220,7 @@ describe("a workspace's screen", () => {
     permission_mode: "auto",
     asked_by: "Claude Desktop",
     asked_at: "2026-12-06T10:00:00Z",
-    state: "waiting",
+    state: "waiting" as const,
   };
 
   it("shows its owner an MCP client's task in the client's words, and asks it only on their confirm", async () => {
@@ -236,6 +236,18 @@ describe("a workspace's screen", () => {
     expect(a.onDiscardTask).not.toHaveBeenCalled();
     await fireEvent.press(button("Press again to discard")!);
     expect(a.onDiscardTask).toHaveBeenCalledWith(waitingTask.id);
+  });
+
+  it("asks its owner to confirm only a task that waits, and offers no action for any other", async () => {
+    for (const state of ["delivering", "delivered"] as const) {
+      await view(aWorkspace({ waiting_task: { ...waitingTask, state } }));
+
+      expect(screen.queryByText("A task waiting for you")).toBeNull();
+      expect(screen.getByText("A task an MCP client asked")).toBeTruthy();
+      expect(screen.queryByText(/Nothing is asked of the agent until you confirm it here/)).toBeNull();
+      expect(button("Confirm the task")).toBeFalsy();
+      expect(button("Discard the task")).toBeFalsy();
+    }
   });
 
   it("shows a collaborator nothing of a task an MCP client asked", async () => {
