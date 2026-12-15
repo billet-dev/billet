@@ -2037,6 +2037,8 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 			if err := b.killUnit(ctx, p); err != nil {
 				return warm{}, checked("kill", name, err)
 			}
+
+			b.noticed(ctx, []string{name})
 		}
 
 		if err := b.run(ctx, "systemctl", "restart", name); err != nil {
@@ -3145,6 +3147,8 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 		return checked("kill", name, err)
 	}
 
+	b.noticed(ctx, []string{name})
+
 	if err := b.run(ctx, "systemctl", "restart", name); err != nil {
 		return checked("restart", name, fmt.Errorf("restart %s: %w", name, err))
 	}
@@ -3233,6 +3237,10 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 
 	b.part("restart", "batch-kill", lap)
 
+	b.noticed(ctx, names)
+
+	b.part("restart", "batch-notice", lap)
+
 	bound := time.Duration(len(names)) * commandBound
 	if _, err := b.output(ctx, bound, "systemctl", append([]string{"restart"}, names...)...); err != nil {
 		return checked("restart", "", fmt.Errorf("restart %s: %w", strings.Join(names, " "), err))
@@ -3250,6 +3258,59 @@ func (b *Barrier) restartBatch(ctx context.Context, run, groups []string, lap *t
 
 	return nil
 }
+
+// noticed waits, within noticeBound, until systemd says it has seen the main process of each of
+// names end (its MainPID 0) once their cgroups were killed. A restart asked before then meets the
+// unit's own Restart= taking the death for a crash, and waits out its RestartSec: containerd's 5 s.
+// Measured on systemd 255.4-1ubuntu8.19 with containerd, 2026-12-15: killed and restarted at once,
+// 4 restarts in 240 waited the holdoff (5,096 to 5,129 ms); waiting for systemd to see it down first,
+// none in 240; and 15 of 277 forks on a node took it. It decides nothing: past its bound, or where
+// systemd cannot be asked, the restart goes on as it did before.
+func (b *Barrier) noticed(ctx context.Context, names []string) {
+	if len(names) == 0 {
+		return
+	}
+
+	args := append([]string{"show", "--property=MainPID", "--value"}, names...)
+
+	for range noticeBound / noticePoll {
+		shown, err := b.output(ctx, noticeBound, "systemctl", args...)
+		if err == nil && allEnded(shown, len(names)) {
+			return
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		b.sleep(noticePoll)
+	}
+}
+
+// allEnded says whether shown, systemctl's `show --property=MainPID --value` of want units (one
+// value each, a blank line between units), names no main process for any of them.
+func allEnded(shown string, want int) bool {
+	values := strings.Fields(shown)
+	if len(values) != want {
+		return false
+	}
+
+	for _, v := range values {
+		if v != "0" {
+			return false
+		}
+	}
+
+	return true
+}
+
+// noticeBound is how long a killed unit's restart waits for systemd to see its main process end,
+// and noticePoll how often it asks: systemd sees it within milliseconds, so the bound is only a
+// cap on what a unit whose systemd never says so costs.
+const (
+	noticeBound = time.Second
+	noticePoll  = 5 * time.Millisecond
+)
 
 // rank orders the restarts by a unit's path: the bus, then systemd, then the rest, then,
 // under a warm stack, containerd and dockerd, which start again on everything else of the

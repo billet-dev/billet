@@ -64,6 +64,10 @@ type aGuest struct {
 	// killed is every pid the barrier killed, and kill a test's own kill, if it has one.
 	killed []int
 	kill   func(pid int, same func() bool) error
+	// unnoticed is how many more times systemd says each unit still has its main process once
+	// asked, and never a unit it says so of until the barrier's bound.
+	unnoticed map[string]int
+	never     map[string]bool
 }
 
 // stat is a process's /proc stat with the start given, its name holding the ')' and
@@ -439,6 +443,27 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		return "port 22\n" + shown.String(), nil
 	case line == "systemctl show --property=TriggeredBy --value snapd.service":
 		return "snapd.socket\n", nil
+	case name == "systemctl" && len(args) > 3 && args[0] == "show" && args[1] == "--property=MainPID" &&
+		args[2] == "--value":
+		// EACH UNIT'S MAIN PROCESS AS SYSTEMD HAS SEEN IT, 0 once it saw it end: one value a unit, a
+		// blank line between units, as systemd 255 prints them.
+		g.mu.Lock()
+		defer g.mu.Unlock()
+
+		values := make([]string, 0, len(args)-3)
+		for _, unit := range args[3:] {
+			switch {
+			case g.never[unit]:
+				values = append(values, "4242")
+			case g.unnoticed[unit] > 0:
+				g.unnoticed[unit]--
+				values = append(values, "4242")
+			default:
+				values = append(values, "0")
+			}
+		}
+
+		return strings.Join(values, "\n\n") + "\n", nil
 	case name == "systemctl" && args[0] == "show" && args[1] == "--property=InactiveExitTimestampMonotonic":
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -4030,5 +4055,70 @@ func TestTwoUnitsWithNoCgroupAreAskedAgainBeforeAnyKill(t *testing.T) {
 	if want := "systemctl restart rsyslog.service systemd-journald.service cron.service systemd-networkd.service " +
 		"systemd-timesyncd.service"; !slices.Contains(g.ran, want) {
 		t.Errorf("no %q: the barrier ran %v", want, g.ran)
+	}
+}
+
+// A KILLED UNIT IS RESTARTED ONLY ONCE SYSTEMD SAYS IT SAW ITS MAIN PROCESS END (#939): a restart asked
+// before then waits out the unit's own RestartSec (containerd's 5 s). Cron, restarted alone, and
+// networkd, in its batch, and the bus, first and alone, each go on being said to hold their main
+// process for a while.
+func TestAKilledUnitIsRestartedOnlyOnceSystemdSawItEnd(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.unnoticed = map[string]int{"cron.service": 3, "systemd-networkd.service": 2, "dbus.service": 1}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	for unit, want := range map[string]int{"cron.service": 4, "systemd-networkd.service": 3, "dbus.service": 2} {
+		restarted := slices.IndexFunc(g.ran, func(line string) bool {
+			return strings.HasPrefix(line, "systemctl restart ") && slices.Contains(strings.Fields(line)[2:], unit)
+		})
+		if restarted < 0 {
+			t.Fatalf("%s was never restarted: the barrier ran %v", unit, g.ran)
+		}
+
+		asked := 0
+		for _, line := range g.ran[:restarted] {
+			if strings.HasPrefix(line, "systemctl show --property=MainPID --value ") &&
+				slices.Contains(strings.Fields(line)[4:], unit) {
+				asked++
+			}
+		}
+
+		if asked != want {
+			t.Errorf("%s was restarted after systemd was asked of its main process %d times, want %d: once it "+
+				"said it saw it end", unit, asked, want)
+		}
+	}
+}
+
+// A UNIT WHOSE END SYSTEMD NEVER SAYS IT SAW IS RESTARTED ALL THE SAME, past the bound (#939): the wait
+// decides nothing, and costs no more than noticeBound.
+func TestAKilledUnitSystemdNeverSaysEndedIsRestartedPastTheBound(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.never = map[string]bool{"cron.service": true}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	asked := 0
+	for _, line := range g.ran {
+		if line == "systemctl show --property=MainPID --value cron.service" {
+			asked++
+		}
+	}
+
+	if want := int(noticeBound / noticePoll); asked != want {
+		t.Errorf("systemd was asked of cron's main process %d times, want %d: its bound", asked, want)
+	}
+
+	if !slices.Contains(g.ran, "systemctl restart cron.service") {
+		t.Error("cron was not restarted once its bound passed")
 	}
 }
