@@ -1652,11 +1652,13 @@ func (p *Provider) keepWorkspace(ctx context.Context, name string) bool {
 
 	cancelLock()
 
+	// NOT TOLD NOT A WORKSPACE for a lock it could not take: whether it is one was not
+	// refused above, and one counted as none would leave the host's rules around it unput.
 	if err != nil {
 		p.log.Warn("could not take a running workspace's lock, so its guest's DHCP is not checked; this is tried "+
 			"again at the next recovery", "runner", name, "error", err)
 
-		return false
+		return true
 	}
 	defer unlock()
 

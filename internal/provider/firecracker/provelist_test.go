@@ -312,3 +312,75 @@ func TestARestoreTakesItsShareBackWhileAListWaitsOnAnotherProcess(t *testing.T) 
 		<-restored
 	}
 }
+
+// A LIST WAITING ON ANOTHER PROCESS STILL KEEPS THIS PROCESS'S NEW LEASES OUT, a burst at a time (#1051):
+// one that gave the gate back after each try let every launch here slip in, and needed both processes
+// idle at once to list at all.
+func TestAListWaitingOnAnotherProcessKeepsNewLeasesOut(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	hostLock := filepath.Join(h.p.cfg.ChrootBase, ".billet-lifecycle.lock")
+	listWaits := make(chan struct{})
+
+	var once sync.Once
+
+	h.p.lifecycleWaits = func(path string, how int) {
+		if path == hostLock && how == unix.LOCK_EX {
+			once.Do(func() { close(listWaits) })
+		}
+	}
+
+	if err := os.MkdirAll(h.p.cfg.ChrootBase, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := os.OpenFile(hostLock, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer other.Close()
+
+	if err := unix.Flock(int(other.Fd()), unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+
+	listed := make(chan error, 1)
+
+	go func() {
+		_, err := h.p.List(t.Context())
+		listed <- err
+	}()
+
+	select {
+	case <-listWaits:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the List never waited on the other process's share")
+	}
+
+	// WITHIN THE BURST the List holds the whole gate, so a new lease here waits.
+	ctx, cancel := context.WithTimeout(t.Context(), lifecycleGateBurst/4)
+	unlock, err := h.p.lockLease(ctx, "billet-0123456789abcdef0123456789abcdee")
+
+	cancel()
+
+	if err == nil {
+		unlock()
+		t.Error("a new lease was taken while a List waited on another process")
+	}
+
+	if err := unix.Flock(int(other.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Errorf("the List once the other process let go: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Error("the List never answered once the other process let go")
+	}
+}

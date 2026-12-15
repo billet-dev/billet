@@ -31,11 +31,13 @@ const (
 // every deployment and every older billet sharing the host, which take it
 // exclusively for each launch and teardown.
 //
-// THE WHOLE GATE IS NEVER HELD WHILE IT WAITS ON ANOTHER PROCESS (#1051): the flock is
-// tried once under the gate, and one another process holds gives the gate back before
-// it is tried again. A billet whose lease lock takes the host share before its stripe
-// can hold that share while it waits on the stripe of a restore here, and that restore,
-// taking its own share back, waits on this gate: held across the wait, nothing moved.
+// THE WHOLE GATE IS HELD ACROSS ANOTHER PROCESS'S HOLD FOR A BURST AT MOST (#1051): the
+// flock is tried under the gate for up to lifecycleGateBurst, which keeps this process's
+// new launches out as a waiting List always has, and one another process still holds
+// then gives the gate back before it is tried again. A billet whose lease lock takes the
+// host share before its stripe can hold that share while it waits on the stripe of a
+// restore here, and that restore, taking its own share back, waits on this gate: held
+// across the whole wait, nothing moved.
 func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
 	path := filepath.Join(p.cfg.ChrootBase, ".billet-lifecycle.lock")
 	said := false
@@ -45,7 +47,7 @@ func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
 			return nil, fmt.Errorf("firecracker: wait for the lifecycle lock: %w", err)
 		}
 
-		lock, err := tryFlockUnder(p.cfg.ChrootBase, path, unix.LOCK_EX)
+		lock, err := p.tryFlockFor(ctx, path, &said)
 		if err == nil {
 			return func() {
 				_ = lock.Close()
@@ -59,12 +61,6 @@ func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
 			return nil, err
 		}
 
-		if !said && p.lifecycleWaits != nil {
-			p.lifecycleWaits(path, unix.LOCK_EX)
-		}
-
-		said = true
-
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("firecracker: wait for the lock %s: %w", path, ctx.Err())
@@ -72,6 +68,41 @@ func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
 		}
 	}
 }
+
+// tryFlockFor tries the host's flock exclusively every lifecycleLockPoll for up to
+// lifecycleGateBurst, answering errLockHeld if another holder kept it that long, and
+// saying to lifecycleWaits, once a List, that it found it held.
+func (p *Provider) tryFlockFor(ctx context.Context, path string, said *bool) (*os.File, error) {
+	burst := time.NewTimer(lifecycleGateBurst)
+	defer burst.Stop()
+
+	for {
+		lock, err := tryFlockUnder(p.cfg.ChrootBase, path, unix.LOCK_EX)
+		if !errors.Is(err, errLockHeld) {
+			return lock, err
+		}
+
+		if !*said && p.lifecycleWaits != nil {
+			p.lifecycleWaits(path, unix.LOCK_EX)
+		}
+
+		*said = true
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("firecracker: wait for the lock %s: %w", path, ctx.Err())
+		case <-burst.C:
+			return nil, errLockHeld
+		case <-time.After(lifecycleLockPoll):
+		}
+	}
+}
+
+// lifecycleGateBurst is how long a List holds the whole gate while another process
+// holds the host's flock before it gives the gate back: long enough that this process's
+// launches do not slip in between its tries, short enough that a restore here waiting on
+// the gate to take its share back waits no longer than this for each try.
+const lifecycleGateBurst = time.Second
 
 // errLockHeld is a flock another holder has.
 var errLockHeld = errors.New("the lock is held")
@@ -248,8 +279,8 @@ func (l *leaseLock) withoutHost(ctx context.Context, wait func() error) error {
 	asked := time.Now()
 	takeErr := l.takeHost(retake)
 
-	// SAID WHEN IT WAS SLOW, since a restore that waited here waited behind a List and
-	// whatever that List waited for.
+	// SAID WHEN IT WAS SLOW, since a restore that waited here waited behind a List and the
+	// lifecycle operations in flight that List waited for.
 	if waited := time.Since(asked); waited > hostShareSlow {
 		l.p.log.Warn("waited to take a lease's host-wide lifecycle share back after its wait on a guest",
 			"waited", waited.Round(time.Millisecond), "error", takeErr)
