@@ -92,13 +92,13 @@ type KeepAliveResponse struct {
 	// context's browser golden's engine does not probe; an operator retires that golden and
 	// the context moves to the newest on its next persisting session) or invalid_selector
 	// (the browser refused a selector).
-	Paused string `json:"paused,omitempty"`
+	Paused browser.RunReason `json:"paused,omitempty"`
 	// SignIn is what its newest definite probe found, signed_in or signed_out, and
 	// ProbedAt when; NeedsSignIn is a sign-out no probe has since proved signed in, which
 	// context.needs_sign_in told once for its version.
-	SignIn      string `json:"sign_in,omitempty"`
-	ProbedAt    string `json:"probed_at,omitempty"`
-	NeedsSignIn bool   `json:"needs_sign_in"`
+	SignIn      browser.SignIn `json:"sign_in,omitempty"`
+	ProbedAt    string         `json:"probed_at,omitempty"`
+	NeedsSignIn bool           `json:"needs_sign_in"`
 	// LastRun is its newest run.
 	LastRun *KeepAliveRunResponse `json:"last_run,omitempty"`
 }
@@ -111,9 +111,9 @@ type KeepAliveRunResponse struct {
 	// Answer is signed_in, signed_out or unknown once its probe answered or its session
 	// ended; Reason is why an unknown, or why its slot was skipped (locked, empty, quota,
 	// no_capacity, awaiting_sign_in).
-	Answer  string `json:"answer,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-	EndedAt string `json:"ended_at,omitempty"`
+	Answer  browser.SignIn    `json:"answer,omitempty"`
+	Reason  browser.RunReason `json:"reason,omitempty"`
+	EndedAt string            `json:"ended_at,omitempty"`
 }
 
 // keepAliveRoutes are the routes of a context's keep-alive.
@@ -234,16 +234,16 @@ func keepAliveResponse(v KeepAliveView) KeepAliveResponse {
 
 	out := KeepAliveResponse{ContextID: k.ContextID, EverySeconds: int64(k.Every / time.Second),
 		Probe:     KeepAliveProbeBody{URL: k.Probe.URL, SignedIn: k.Probe.SignedIn, SignedOut: k.Probe.SignedOut},
-		NextRunAt: timeStamp(k.NextAt), Paused: string(k.Paused), ProbedAt: timeStamp(k.ProbedAt),
+		NextRunAt: timeStamp(k.NextAt), Paused: k.Paused, ProbedAt: timeStamp(k.ProbedAt),
 		NeedsSignIn: !k.NeedsSignInAt.IsZero()}
 
 	if k.SignIn == browser.SignInSignedIn || k.SignIn == browser.SignInSignedOut {
-		out.SignIn = string(k.SignIn)
+		out.SignIn = k.SignIn
 	}
 
 	if r := v.Last; r != nil {
-		out.LastRun = &KeepAliveRunResponse{Slot: timeStamp(r.Slot), SessionID: r.SessionID, Answer: string(r.Answer),
-			Reason: string(r.Reason), EndedAt: timeStamp(r.EndedAt)}
+		out.LastRun = &KeepAliveRunResponse{Slot: timeStamp(r.Slot), SessionID: r.SessionID, Answer: r.Answer,
+			Reason: r.Reason, EndedAt: timeStamp(r.EndedAt)}
 	}
 
 	return out

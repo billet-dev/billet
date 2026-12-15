@@ -150,8 +150,8 @@ type StartBrowserSessionRequest struct {
 type BrowserSessionResponse struct {
 	ID string `json:"id"`
 	// State is starting, running, releasing, released or failed.
-	State       string `json:"state"`
-	Interactive bool   `json:"interactive"`
+	State       browser.State `json:"state"`
+	Interactive bool          `json:"interactive"`
 	// CDPURL is the session's CDP endpoint, a WebSocket reached with one of the
 	// application's keys as a bearer token, while it runs; for a session of a context, a key
 	// that carries browser:contexts.
@@ -170,7 +170,7 @@ type BrowserSessionResponse struct {
 	// version is kept where this control plane cannot read it), site_not_offered (its start
 	// was not yet recorded when its site left server.browsers.sites) or keep_alive (a
 	// keep-alive's session whose probe answered, or could not).
-	ReleaseReason string `json:"release_reason,omitempty"`
+	ReleaseReason browser.ReleaseReason `json:"release_reason,omitempty"`
 	// ContextID is the context it starts from, Persist whether it saves to it at its
 	// release, and FromVersion the context's version it starts from, chosen when it was
 	// recorded, empty for a fresh profile: its start restores it, and a start that cannot ends
@@ -531,10 +531,10 @@ func browserRefusal(err error) *Refusal {
 func (a *API) browserResponse(v BrowserSessionView) BrowserSessionResponse {
 	s := v.Session
 
-	out := BrowserSessionResponse{ID: s.ID, State: string(s.State), Interactive: s.Interactive,
+	out := BrowserSessionResponse{ID: s.ID, State: s.State, Interactive: s.Interactive,
 		CreatedAt: timeStamp(s.CreatedAt), StartedAt: timeStamp(s.StartedAt), EndedAt: timeStamp(s.EndedAt),
 		ExpiresAt: timeStamp(s.Deadline), IdleTimeoutSeconds: int64(s.IdleTimeout / time.Second),
-		ReleaseReason: string(s.Reason), Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
+		ReleaseReason: s.Reason, Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
 		ContextID: s.ContextID, Persist: s.Persist, FromVersion: s.FromVersion, SaveLost: s.SaveLost(),
 		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != "",
 		AllowedHosts: s.AllowedHosts, AllowedHostsUnreadable: s.AllowedHostsUnreadable, RecordsHosts: v.RecordsHosts}

@@ -125,7 +125,7 @@ type BrowserContextResponse struct {
 	// Status is empty (no version saved yet), ready, saving (a persisting session's save
 	// is in flight), failed (its newest save failed; any READY version is kept) or
 	// locked (a persisting session holds it).
-	Status string `json:"status"`
+	Status browser.Status `json:"status"`
 	// Identity is the identity its sessions run with; GuestReport is the guest's own
 	// fields its READY version's session reported: the guest's word.
 	Identity    map[string]any `json:"identity,omitempty"`
@@ -378,7 +378,7 @@ func writeContextNotReady(w http.ResponseWriter, e *ContextNotReady) {
 func contextResponse(v BrowserContextView) BrowserContextResponse {
 	c := v.Context
 
-	out := BrowserContextResponse{ID: c.ID, ExternalID: c.ExternalID, Status: string(v.Status),
+	out := BrowserContextResponse{ID: c.ID, ExternalID: c.ExternalID, Status: v.Status,
 		Identity: v.Identity, GuestReport: v.GuestReport, Chrome: c.PinnedChrome, EgressPool: c.EgressPool,
 		Stealth: c.Stealth, CreatedAt: timeStamp(c.CreatedAt), AllowedHosts: c.AllowedHosts,
 		AllowedHostsUnreadable: c.AllowedHostsUnreadable, LastEgress: contextEgressResponse(v.Egress)}

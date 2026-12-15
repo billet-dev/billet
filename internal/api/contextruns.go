@@ -26,37 +26,37 @@ type BrowserContextRunResponse struct {
 	// SessionID is the session the run was.
 	SessionID string `json:"session_id"`
 	// State is the session's state.
-	State string `json:"state"`
+	State browser.State `json:"state"`
 	// KeepAlive is whether the context's keep-alive started it.
 	KeepAlive bool `json:"keep_alive"`
 	// ReleaseReason is why its release was asked, once it was.
-	ReleaseReason string `json:"release_reason,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	StartedAt     string `json:"started_at,omitempty"`
-	EndedAt       string `json:"ended_at,omitempty"`
+	ReleaseReason browser.ReleaseReason `json:"release_reason,omitempty"`
+	CreatedAt     string                `json:"created_at"`
+	StartedAt     string                `json:"started_at,omitempty"`
+	EndedAt       string                `json:"ended_at,omitempty"`
 	// Egress is what is known of the address it left from: measured (EgressAddress and
 	// EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight,
 	// failed, refused or too late), not_probed (none was made: the deployment measures none, its
 	// node was too old to, its start was not asked yet, or its probe could not be made), not_kept
 	// (it ended longer ago than an address is kept: it may have been measured, and nothing of it is
 	// kept) or unreadable (the ledger holds an address billet did not write).
-	Egress           string `json:"egress"`
-	EgressAddress    string `json:"egress_address,omitempty"`
-	EgressMeasuredAt string `json:"egress_measured_at,omitempty"`
+	Egress           browser.EgressState `json:"egress"`
+	EgressAddress    string              `json:"egress_address,omitempty"`
+	EgressMeasuredAt string              `json:"egress_measured_at,omitempty"`
 	// SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in,
 	// signed_out or unknown, SignInReason saying why an answer was unknown), pending while it
 	// has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's
 	// run older than its answer is kept, or unreadable (the ledger holds an answer billet did not
 	// write).
-	SignIn       string `json:"sign_in"`
-	SignInReason string `json:"sign_in_reason,omitempty"`
+	SignIn       browser.RunSignIn `json:"sign_in"`
+	SignInReason browser.RunReason `json:"sign_in_reason,omitempty"`
 	// EgressPreference is what became of its context's last address where it was placed:
 	// at_last_address (on a host last measured at it, a prediction its own egress may contradict),
 	// last_address_unavailable (standing hosts were last measured at it, and none could take it),
 	// no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or
 	// unreadable; absent for a run that had none to prefer.
 	// Placement prefers the last address and never refuses for it.
-	EgressPreference string `json:"egress_preference,omitempty"`
+	EgressPreference browser.EgressPreference `json:"egress_preference,omitempty"`
 }
 
 // BrowserContextRunList is a page of a context's runs, newest first.
@@ -74,9 +74,9 @@ type BrowserContextEgressResponse struct {
 	// State is what is known of its address, a run's Egress words: measured with Address and
 	// MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is
 	// unknown.
-	State      string `json:"state"`
-	Address    string `json:"address,omitempty"`
-	MeasuredAt string `json:"measured_at,omitempty"`
+	State      browser.EgressState `json:"state"`
+	Address    string              `json:"address,omitempty"`
+	MeasuredAt string              `json:"measured_at,omitempty"`
 }
 
 // contextRunRoutes are the routes of a context's runs.
@@ -161,10 +161,10 @@ func (a *API) listBrowserContextRuns(w http.ResponseWriter, r *http.Request, g *
 
 // contextRunResponse is run as the API answers it.
 func contextRunResponse(run *browser.ContextRun) BrowserContextRunResponse {
-	out := BrowserContextRunResponse{SessionID: run.SessionID, State: string(run.State), KeepAlive: run.KeepAlive,
-		ReleaseReason: string(run.Reason), CreatedAt: timeStamp(run.CreatedAt), StartedAt: timeStamp(run.StartedAt),
-		EndedAt: timeStamp(run.EndedAt), Egress: string(run.Egress), SignIn: string(run.SignIn),
-		SignInReason: string(run.SignInReason), EgressPreference: string(run.Preference)}
+	out := BrowserContextRunResponse{SessionID: run.SessionID, State: run.State, KeepAlive: run.KeepAlive,
+		ReleaseReason: run.Reason, CreatedAt: timeStamp(run.CreatedAt), StartedAt: timeStamp(run.StartedAt),
+		EndedAt: timeStamp(run.EndedAt), Egress: run.Egress, SignIn: run.SignIn, SignInReason: run.SignInReason,
+		EgressPreference: run.Preference}
 
 	if run.Egress == browser.EgressMeasured {
 		out.EgressAddress, out.EgressMeasuredAt = run.Address, timeStamp(run.MeasuredAt)
@@ -179,7 +179,7 @@ func contextEgressResponse(e *browser.ContextEgress) *BrowserContextEgressRespon
 		return nil
 	}
 
-	out := &BrowserContextEgressResponse{SessionID: e.Session, State: string(e.Egress)}
+	out := &BrowserContextEgressResponse{SessionID: e.Session, State: e.Egress}
 	if e.Egress == browser.EgressMeasured {
 		out.Address, out.MeasuredAt = e.Address, timeStamp(e.MeasuredAt)
 	}

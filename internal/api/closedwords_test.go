@@ -71,6 +71,8 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"apiwire.GoldenRequest.state":           words(workspace.GoldenRequestStates()),
 		"apiwire.RepositoryGoldenRequest.state": words(workspace.GoldenRequestStates()),
 		"api.ErrorBody.quota":                   words(append(application.QuotaNames(), schedule.RefusedQuotaNames()...)),
+		"api.AuditRecordResponse.kind":          words(append(slices.Clone(application.Events), application.AuditEvents...)),
+		"api.AuditRecordResponse.actor":         words(application.ActorClasses()),
 	} {
 		if got := enums[member]; !slices.Equal(got, source) {
 			t.Errorf("the API names %s as %v; its source's set is %v", member, got, source)
@@ -78,7 +80,16 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 	}
 
 	// AND EVERY CLOSED MEMBER IS ONE: no answer's member the issue named is a plain string any longer.
-	for _, member := range []string{"api.ErrorBody.code", "apiwire.SetupState.state", "apiwire.SetupState.reason"} {
+	for _, member := range []string{"api.ErrorBody.code", "apiwire.SetupState.state", "apiwire.SetupState.reason",
+		// Each answered by its source's own type (#2111), whose constants the document reads.
+		"api.BrowserSessionResponse.state", "api.BrowserSessionResponse.release_reason",
+		"api.BrowserContextRunResponse.state", "api.BrowserContextRunResponse.release_reason",
+		"api.BrowserContextRunResponse.egress", "api.BrowserContextRunResponse.sign_in",
+		"api.BrowserContextRunResponse.sign_in_reason", "api.BrowserContextRunResponse.egress_preference",
+		"api.BrowserContextEgressResponse.state", "api.KeepAliveResponse.paused", "api.KeepAliveResponse.sign_in",
+		"api.KeepAliveRunResponse.answer", "api.KeepAliveRunResponse.reason", "api.AuditRecordResponse.method",
+		"api.BrowserContextResponse.status",
+	} {
 		if len(enums[member]) == 0 {
 			t.Errorf("the API names no values for %s", member)
 		}
@@ -127,5 +138,31 @@ func TestAnAnswerThatCouldNotBeEncodedIsA500(t *testing.T) {
 	}
 	if operations == 0 {
 		t.Error("the document holds no operation")
+	}
+}
+
+// A KEY'S USE IS COUNTED BY THE METHODS HTTP DEFINES (#2111): the document's literals are net/http's own, and
+// OTHER for any other.
+func TestAKeysUseIsCountedByHTTPsMethods(t *testing.T) {
+	t.Parallel()
+
+	want := words([]string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodOptions}, "OTHER")
+	if got := documentEnums(t)["api.AuditRecordResponse.method"]; !slices.Equal(got, want) {
+		t.Errorf("the API names a key's use's method as %v, want %v", got, want)
+	}
+}
+
+// AN EVENT'S WORDS ARE OPEN BY DESIGN (#2111): a stored event is answered as it was told, a newer billet's
+// type and data included, so the document names none of them as a closed set a reader could rely on.
+func TestAnEventsWordsAreOpen(t *testing.T) {
+	t.Parallel()
+
+	enums := documentEnums(t)
+	for _, member := range []string{"api.EventResponse.type", "api.EventData.mode", "api.EventData.state",
+		"api.EventData.release_reason"} {
+		if values := enums[member]; len(values) > 0 {
+			t.Errorf("the API names %s as the closed set %v, though a newer billet's word is answered", member, values)
+		}
 	}
 }

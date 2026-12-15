@@ -28,13 +28,13 @@ const (
 )
 
 // RunSignIn is what is known of a run's sign-in: what its keep-alive probe found (SignIn's
-// words), or why nothing is.
+// words, each a literal of its own, which the API's document reads), or why nothing is.
 type RunSignIn string
 
 const (
-	RunSignedIn  RunSignIn = RunSignIn(SignInSignedIn)
-	RunSignedOut RunSignIn = RunSignIn(SignInSignedOut)
-	RunUnknown   RunSignIn = RunSignIn(SignInUnknown)
+	RunSignedIn  RunSignIn = "signed_in"
+	RunSignedOut RunSignIn = "signed_out"
+	RunUnknown   RunSignIn = "unknown"
 	// RunSignInNotProbed is a run no keep-alive started, whose sign-in no probe read: a
 	// person's or an application's own persisting session.
 	RunSignInNotProbed RunSignIn = "not_probed"
