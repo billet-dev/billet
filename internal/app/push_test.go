@@ -993,3 +993,31 @@ func TestADevicesServiceIsWordedByItsHost(t *testing.T) {
 		}
 	}
 }
+
+// THE DEFAULT SERVICES ADMIT WHERE BROWSERS WERE MEASURED SUBSCRIBING, AND NO NEIGHBOUR (ADR-063): Chrome's FCM,
+// open-source Chromium's jmt17.google.com and Firefox's autopush, each by its exact host; never a host below
+// jmt17.google.com, another of google.com's, or one that only ends in its name.
+func TestTheDefaultServicesAdmitWhereBrowsersSubscribe(t *testing.T) {
+	t.Parallel()
+
+	services := webpush.Services(config.DefaultPushServices)
+	for _, endpoint := range []string{
+		"https://fcm.googleapis.com/fcm/send/abc",
+		"https://jmt17.google.com/fcm/send/abc",
+		"https://updates.push.services.mozilla.com/wpush/v2/abc",
+	} {
+		if err := services.Check(endpoint); err != nil {
+			t.Errorf("the defaults refuse %s: %v", endpoint, err)
+		}
+	}
+	for _, endpoint := range []string{
+		"https://a.jmt17.google.com/fcm/send/abc",
+		"https://jmt18.google.com/fcm/send/abc",
+		"https://jmt17.google.com.example.com/fcm/send/abc",
+		"http://jmt17.google.com/fcm/send/abc",
+	} {
+		if err := services.Check(endpoint); err == nil {
+			t.Errorf("the defaults admit %s", endpoint)
+		}
+	}
+}
