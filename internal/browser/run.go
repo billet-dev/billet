@@ -93,18 +93,21 @@ const (
 	// PreferenceNone is a session that had no last address to prefer: no context, a context with
 	// no READY version, or one whose saver's address is not known.
 	PreferenceNone EgressPreference = ""
-	// PreferenceAtLastAddress is a session placed on a host whose most recently measured address
-	// is its context's last address.
+	// PreferenceAtLastAddress is a session placed on a host last measured at its context's last
+	// address: a prediction made at its placement, which its own measurement may contradict.
 	PreferenceAtLastAddress EgressPreference = "at_last_address"
-	// PreferenceLastAddressUnavailable is a session placed elsewhere: a host is known at the
-	// address, and none of them could take it (no room, or not one that may run it).
+	// PreferenceLastAddressUnavailable is a session placed elsewhere: a standing host was last
+	// measured at the address, and none of them could take it (no room, or not one that may run
+	// it).
 	PreferenceLastAddressUnavailable EgressPreference = "last_address_unavailable"
-	// PreferenceNoHostAtLastAddress is a session placed elsewhere: no host's most recently
-	// measured address is the context's last address.
+	// PreferenceNoHostAtLastAddress is a session placed elsewhere: no standing host was last
+	// measured at the context's last address.
 	PreferenceNoHostAtLastAddress EgressPreference = "no_host_at_last_address"
+	// PreferenceUnreadable is a word the ledger holds that billet did not write.
+	PreferenceUnreadable EgressPreference = "unreadable"
 )
 
-// Valid reports whether p is one of the closed vocabulary.
+// Valid reports whether p is one billet writes.
 func (p EgressPreference) Valid() bool {
 	return p == PreferenceNone || p == PreferenceAtLastAddress || p == PreferenceLastAddressUnavailable ||
 		p == PreferenceNoHostAtLastAddress

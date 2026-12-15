@@ -197,11 +197,15 @@ func (q *Queries) ListBrowserContextRuns(ctx context.Context, arg ListBrowserCon
 }
 
 const listNodesAtEgress = `-- name: ListNodesAtEgress :many
-SELECT node FROM node_egress WHERE address = $1 ORDER BY node
+SELECT e.node
+  FROM node_egress e
+  JOIN nodes n ON n.name = e.node
+ WHERE e.address = $1 AND n.decommissioned_at = ''
+ ORDER BY e.node
 `
 
-// The hosts whose most recently measured address is @address: where a context whose last address
-// it is would leave from it now.
+// The hosts that stand whose most recently measured address is @address: where a context whose last
+// address it is would leave from it, as far as billet last measured. A decommissioned host is none.
 func (q *Queries) ListNodesAtEgress(ctx context.Context, address string) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listNodesAtEgress, address)
 	if err != nil {

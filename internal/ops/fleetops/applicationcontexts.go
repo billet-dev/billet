@@ -250,11 +250,13 @@ func egressWords(state browser.EgressState, addr string) string {
 func preferenceWords(p browser.EgressPreference) string {
 	switch p {
 	case browser.PreferenceAtLastAddress:
-		return " (placed at its last address)"
+		return " (placed on a host last measured at its last address)"
 	case browser.PreferenceLastAddressUnavailable:
-		return " (its last address had no room)"
+		return " (no host at its last address could take it)"
 	case browser.PreferenceNoHostAtLastAddress:
-		return " (no host is at its last address)"
+		return " (no host was last measured at its last address)"
+	case browser.PreferenceUnreadable:
+		return " (its placement's record is not one billet wrote)"
 	}
 
 	return ""

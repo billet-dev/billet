@@ -84,6 +84,10 @@ ON CONFLICT (node) DO UPDATE
  WHERE node_egress.measured_at <= excluded.measured_at;
 
 -- name: ListNodesAtEgress :many
--- The hosts whose most recently measured address is @address: where a context whose last address
--- it is would leave from it now.
-SELECT node FROM node_egress WHERE address = @address ORDER BY node;
+-- The hosts that stand whose most recently measured address is @address: where a context whose last
+-- address it is would leave from it, as far as billet last measured. A decommissioned host is none.
+SELECT e.node
+  FROM node_egress e
+  JOIN nodes n ON n.name = e.node
+ WHERE e.address = @address AND n.decommissioned_at = ''
+ ORDER BY e.node;

@@ -39,7 +39,9 @@ type placer struct {
 	// deploymentFree applies the deployment-wide ceiling to the same real cost.
 	deploymentVCPU   int
 	deploymentMemory config.ByteSize
-	// rank is a host's position in the current tier's provider preference.
+	// rank is a host's position in the current tier's provider preference, or, for a workspace
+	// compute, whether it is the host a browser context's session prefers (#1565): every
+	// workspace host is rank 0 but those, when there are some.
 	rank map[string]int
 	// policy decides between hosts that preference cannot separate.
 	policy config.PlacementPolicy

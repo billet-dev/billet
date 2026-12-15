@@ -128,7 +128,7 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 // unless it is saver, the context's READY version's writer, whose address is never forgotten.
 func contextRunFrom(r *ledgerdb.ListBrowserContextRunsRow, kept time.Time, saver string) browser.ContextRun {
 	run := browser.ContextRun{SessionID: r.ID, State: browser.State(r.State), KeepAlive: r.KeepAliveRun != "",
-		Preference: browser.EgressPreference(r.EgressPreference),
+		Preference: preferenceRead(r.EgressPreference),
 		Reason:     browser.ReleaseReason(r.ReleaseReason), CreatedAt: parseStamp(r.CreatedAt),
 		StartedAt: parseStamp(r.StartedAt), EndedAt: endedStamp(r.EndedAt)}
 
@@ -292,6 +292,16 @@ func lastAddressHostsTx(ctx context.Context, q state.ReadOps, contextID string) 
 	}
 
 	return out, true, nil
+}
+
+// preferenceRead is a recorded preference as a run shows it, unreadable for a word billet did not
+// write.
+func preferenceRead(word string) browser.EgressPreference {
+	if p := browser.EgressPreference(word); p.Valid() {
+		return p
+	}
+
+	return browser.PreferenceUnreadable
 }
 
 // preferenceOf is what became of a last address whose hosts are at, a session placed on node; has
