@@ -19,7 +19,8 @@ func TestTheSubjectIndexesDropOnlyOverlongSubjects(t *testing.T) {
 	t.Parallel()
 
 	// THE FIXTURE IS WRITTEN JUST BEFORE THAT MIGRATION, never after: rewindNewest takes
-	// back the newest (160, browser_session_context_runs), and this test takes back the rest (159,
+	// back the newest (161, node_egress), and this test takes back the rest (160,
+	// browser_session_context_runs, 159,
 	// web_push, 158, job_guest_memory, 157, browser_session_egress, 156, pull_request_comments, 155,
 	// job_scope_ids, 154 through 150, then 149, pool_join_token_release, 148,
 	// schedule_credentials, 147, job_repository_ids,
@@ -54,9 +55,9 @@ func TestTheSubjectIndexesDropOnlyOverlongSubjects(t *testing.T) {
 	// workspace_secret_sources, 98, applications, 97, workspace_token_refusal, 96,
 	// workspace_destroy_proofs, 95, workspace_secrets, 94, workspace_suspends, and 93
 	// itself), and must be taught any migration after those.
-	if newestMigration != edgeGitHubLinksVersion+67 {
+	if newestMigration != edgeGitHubLinksVersion+68 {
 		t.Fatalf("the newest migration is %d, not %d which this test rewinds across; teach it the migrations "+
-			"after", newestMigration, edgeGitHubLinksVersion+67)
+			"after", newestMigration, edgeGitHubLinksVersion+68)
 	}
 
 	dir := seededDir(t)
@@ -67,7 +68,7 @@ func TestTheSubjectIndexesDropOnlyOverlongSubjects(t *testing.T) {
 	rewindNewest(t, db)
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range slices.Concat(undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks) {
+		for _, stmt := range slices.Concat(undoBrowserSessionContextRuns, undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks) {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
 			}

@@ -47,7 +47,8 @@ func newRunsContexts() *runsContexts {
 			{SessionID: wsID(41), State: browser.StateReleased, KeepAlive: true, Reason: browser.ReleaseKeepAlive,
 				CreatedAt: now.Add(time.Minute), EndedAt: now.Add(90 * time.Second), Egress: browser.EgressMeasured,
 				Address: "203.0.113.9", MeasuredAt: now.Add(time.Minute),
-				SignIn: browser.RunUnknown, SignInReason: browser.RunNotLoaded},
+				SignIn: browser.RunUnknown, SignInReason: browser.RunNotLoaded,
+				Preference: browser.PreferenceLastAddressUnavailable},
 			{SessionID: wsID(40), State: browser.StateReleased, Reason: browser.ReleaseExplicit, CreatedAt: now,
 				EndedAt: now.Add(30 * time.Second), Egress: browser.EgressNotKept, SignIn: browser.RunSignInNotKept},
 		},
@@ -127,7 +128,8 @@ func TestAContextsRunsAreItsApplicationsPagedBySealedCursors(t *testing.T) {
 
 	if kept.SessionID != wsID(41) || kept.Egress != "measured" || kept.EgressAddress != "203.0.113.9" ||
 		kept.EgressMeasuredAt == "" || kept.SignIn != "unknown" || kept.SignInReason != "not_loaded" ||
-		!kept.KeepAlive || kept.ReleaseReason != "keep_alive" || kept.EndedAt == "" {
+		!kept.KeepAlive || kept.ReleaseReason != "keep_alive" || kept.EndedAt == "" ||
+		kept.EgressPreference != "last_address_unavailable" || newest.EgressPreference != "" {
 		t.Errorf("the keep-alive's run reads %+v", kept)
 	}
 

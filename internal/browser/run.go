@@ -70,6 +70,8 @@ type ContextRun struct {
 	// probe's or billet's own word.
 	SignIn       RunSignIn
 	SignInReason RunReason
+	// Preference is what became of its context's last address where it was placed.
+	Preference EgressPreference
 }
 
 // ContextEgress is a context's last address (#1565): the address measured of the session that
@@ -81,4 +83,35 @@ type ContextEgress struct {
 	Egress     EgressState
 	Address    string
 	MeasuredAt time.Time
+}
+
+// EgressPreference is what became of a context's last address where its session was placed
+// (#1565): billet prefers a host whose sessions leave from it now, and never refuses for it.
+type EgressPreference string
+
+const (
+	// PreferenceNone is a session that had no last address to prefer: no context, a context with
+	// no READY version, or one whose saver's address is not known.
+	PreferenceNone EgressPreference = ""
+	// PreferenceAtLastAddress is a session placed on a host last measured at its context's last
+	// address: a prediction made at its placement, which its own measurement may contradict.
+	PreferenceAtLastAddress EgressPreference = "at_last_address"
+	// PreferenceLastAddressUnavailable is a session placed elsewhere: a standing host was last
+	// measured at the address, and none of them could take it (no room, or not one that may run
+	// it).
+	PreferenceLastAddressUnavailable EgressPreference = "last_address_unavailable"
+	// PreferenceNoHostAtLastAddress is a session placed elsewhere: no standing host was last
+	// measured at the context's last address.
+	PreferenceNoHostAtLastAddress EgressPreference = "no_host_at_last_address"
+	// PreferenceNotRecorded is a session placed before billet recorded a preference (migration
+	// 161): whether it had a last address to prefer is not known.
+	PreferenceNotRecorded EgressPreference = "not_recorded"
+	// PreferenceUnreadable is a word the ledger holds that billet did not write.
+	PreferenceUnreadable EgressPreference = "unreadable"
+)
+
+// Valid reports whether p is one billet writes.
+func (p EgressPreference) Valid() bool {
+	return p == PreferenceNone || p == PreferenceAtLastAddress || p == PreferenceLastAddressUnavailable ||
+		p == PreferenceNoHostAtLastAddress || p == PreferenceNotRecorded
 }
