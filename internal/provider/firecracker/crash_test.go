@@ -92,7 +92,7 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 			// ITS DECLARATION A METHOD OF *Provider, AND NOTHING BETWEEN THAT DEFERS OR MOVES IT.
 			fnName := ""
 
-			for _, up := range stack {
+			for i, up := range stack {
 				switch up := up.(type) {
 				case *ast.FuncDecl:
 					fnName = up.Name.Name
@@ -105,10 +105,14 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 					t.Errorf("%s: %s is hooked inside a %T, which runs it elsewhere than its step",
 						fset.Position(call.Pos()), step.Name, up)
 				case *ast.IfStmt:
-					guards[step.Name] = append(guards[step.Name], render(t, fset, up.Cond))
+					// ONLY ITS BODY IS GUARDED BY ITS CONDITION, never its else.
+					if i+1 < len(stack) && stack[i+1] == up.Body {
+						guards[step.Name] = append(guards[step.Name], render(t, fset, up.Cond))
+					}
 				case *ast.CaseClause:
-					for _, c := range up.List {
-						guards[step.Name] = append(guards[step.Name], render(t, fset, c))
+					// ONE CASE GUARDS ONLY AS ITS ONE EXPRESSION: an alternative beside it enters it too.
+					if len(up.List) == 1 {
+						guards[step.Name] = append(guards[step.Name], render(t, fset, up.List[0]))
 					}
 				}
 			}
