@@ -194,7 +194,7 @@ The per-sample series a node reports with each job records the wall time of its 
 | `kernel_dir` | `/var/lib/billet/kernels` | where `billet images pull` installs the kernels images name |
 | `binary_path`, `jailer_path` | `/usr/local/bin/firecracker`, `/usr/local/bin/jailer` | the Firecracker and jailer binaries |
 | `chroot_base` | `/srv/jailer` | where each microVM's jail lives, the jailer's own default. The node records it under `node.state_dir`, and a node whose base moved refuses to start while the old one still holds a microVM of its deployment or cannot be read, since it finds, lists and destroys only under the base it names ([#1085](https://github.com/billet-dev/billet/issues/1085)) |
-| `jail_uid_min`, `jail_uid_count` | `900000`, `1024` | the unprivileged uids microVMs run as, one each, so at most `jail_uid_count` guests at once; keep the range clear of the host's accounts and of the subordinate uids in `/etc/subuid` |
+| `jail_uid_min`, `jail_uid_count` | `900000`, `1024` | the unprivileged uids microVMs run as, one each, so at most `jail_uid_count` guests at once, and none is given a uid that owns or is the group of a network device on the host, such as a tap a teardown could not delete, until that device is gone ([#522](https://github.com/billet-dev/billet/issues/522)); keep the range clear of the host's accounts and of the subordinate uids in `/etc/subuid` |
 | `image_verify_port` | `7719` | the short-lived listener `billet images verify` uses |
 | `cpu_placement` | absent | see below |
 | `root_pool` | absent, which keeps RBD clones | a dm-thin pool on a drive of its own for the node's root disks (`metadata`, `data`, `fill_limit_percent`, `direct_loops`); see below |

@@ -362,12 +362,14 @@ func sysTapOwner(tap string) (int, bool, error) {
 	return sysTapOwnerIn(sysNetDir, tap)
 }
 
-// sysDeviceOwners is every uid that owns a network device in /sys/class/net (#522): a
-// tun or tap device's owner file, -1 for one with none, and no file for any other kind
-// of device. A device gone between the listing and its read is none, and so is an entry
-// that is no device's directory (bonding's bonding_masters, a file, answers ENOTDIR) or a
-// device the kernel is unregistering (kernfs answers ENODEV); a read that failed any
-// other way is could-not-tell.
+// sysDeviceOwners is every id that may open a network device in /sys/class/net
+// (#522): a tun or tap device's owner and group files, -1 for one not set, and no file
+// for any other kind of device. The kernel lets a process attach to a tap whose owner is
+// its euid or whose group it is in, and a VMM runs with its uid as its gid, so both
+// count. A device gone between the listing and its read is none, and so is an entry
+// that is no device's directory (bonding's bonding_masters, a file, answers ENOTDIR) or
+// a device the kernel is unregistering (ENODEV, read from kernfs's source and not
+// measured); a read that failed any other way is could-not-tell.
 func sysDeviceOwners() (map[int]bool, error) { return sysDeviceOwnersIn(sysNetDir) }
 
 // sysDeviceOwnersIn is sysDeviceOwners against a device directory of the caller's
@@ -381,22 +383,26 @@ func sysDeviceOwnersIn(root string) (map[int]bool, error) {
 	owners := map[int]bool{}
 
 	for _, e := range entries {
-		raw, err := os.ReadFile(filepath.Join(root, e.Name(), "owner"))
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENODEV) {
-			continue
-		}
+		for _, file := range []string{"owner", "group"} {
+			raw, err := os.ReadFile(filepath.Join(root, e.Name(), file))
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENODEV) {
+				continue
+			}
 
-		if err != nil {
-			return nil, fmt.Errorf("firecracker: read the owner of network device %s: %w", bounded(e.Name()), err)
-		}
+			if err != nil {
+				return nil, fmt.Errorf("firecracker: read the %s of network device %s: %w", file,
+					bounded(e.Name()), err)
+			}
 
-		uid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err != nil {
-			return nil, fmt.Errorf("firecracker: network device %s has an owner billet cannot read", bounded(e.Name()))
-		}
+			id, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				return nil, fmt.Errorf("firecracker: network device %s has a %s billet cannot read",
+					bounded(e.Name()), file)
+			}
 
-		if uid >= 0 {
-			owners[uid] = true
+			if id >= 0 {
+				owners[id] = true
+			}
 		}
 	}
 

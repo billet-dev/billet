@@ -119,45 +119,62 @@ func (p *Provider) claimUID(j jail) (int, error) {
 	// NO UID THAT OWNS A NETWORK DEVICE ON THE HOST, whatever its name or its claim
 	// (#522): a VMM given it could open the device, and a tap a teardown could not delete
 	// stays on its bridge. Whose the device is, and whether its claim was kept, given back
-	// or removed by a person, decides nothing: the kernel says who owns it. Could-not-tell
-	// refuses the launch rather than hand one out.
+	// or removed by a person, decides nothing: the kernel says who owns it (a VMM runs
+	// with its uid as its gid, so a device's group counts too). Could-not-tell refuses the
+	// launch rather than hand one out.
 	owners, err := p.deviceOwners()
 	if err != nil {
 		return 0, fmt.Errorf("firecracker: could not tell which uids own a network device on this host, so no "+
 			"uid is handed out: %w", err)
 	}
 
-	var skipped []int
+	var stray []int
 
 	for uid := p.cfg.JailUIDMin; uid < p.cfg.JailUIDMin+p.cfg.JailUIDCount; uid++ {
-		if owners[uid] {
-			skipped = append(skipped, uid)
+		claim := filepath.Join(dir, strconv.Itoa(uid))
 
-			continue
-		}
-
-		taken, err := p.take(filepath.Join(dir, strconv.Itoa(uid)), j.id)
+		taken, err := p.take(claim, j.id)
 		if err != nil {
 			return 0, fmt.Errorf("firecracker: claim uid %d: %w", uid, err)
 		}
 
-		if taken {
-			p.sayUIDsKept(skipped)
+		if !taken {
+			continue
+		}
+
+		if !owners[uid] {
+			p.sayUIDsKept(stray)
 
 			return uid, nil
 		}
+
+		// A DEVICE A UID NO LIVE MICROVM HOLDS STILL OWNS: every running guest's own tap is
+		// owned by its uid, which take refused above, so only what nothing claims is said
+		// and counted. The claim just taken is given back; the uid stays out by the device.
+		if err := p.releaseClaim(claim, j.id); err != nil {
+			return 0, fmt.Errorf("firecracker: give back uid %d, which owns a network device: %w", uid, err)
+		}
+
+		stray = append(stray, uid)
 	}
 
-	p.sayUIDsKept(skipped)
+	p.sayUIDsKept(stray)
 
-	return 0, fmt.Errorf("firecracker: every uid in %d-%d is claimed by a microVM or owns a network device "+
-		"(%d of them), so this host cannot start another; delete what owns them or widen "+
-		"node.firecracker.jail_uid_count", p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1, len(skipped))
+	if len(stray) > 0 {
+		return 0, fmt.Errorf("firecracker: every uid in %d-%d is claimed by a microVM, but for %d that own a "+
+			"network device no microVM holds (%v), so this host cannot start another; delete those devices "+
+			"or widen node.firecracker.jail_uid_count",
+			p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1, len(stray), stray)
+	}
+
+	return 0, fmt.Errorf("firecracker: every uid in %d-%d is claimed by a running microVM, so this "+
+		"host cannot start another; widen node.firecracker.jail_uid_count",
+		p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1)
 }
 
-// sayUIDsKept says which uids a claim passed over for owning a network device (#522),
-// which a person frees by deleting the device: a tap a teardown could not delete, or
-// one something else made.
+// sayUIDsKept says which uids no microVM holds were passed over for owning a network
+// device (#522), which a person frees by deleting the device: a tap a teardown could not
+// delete, or one something else made.
 func (p *Provider) sayUIDsKept(uids []int) {
 	if len(uids) == 0 {
 		return
