@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -181,5 +182,31 @@ func TestNamesAreReadOnEitherSideOfTheFlagsAndAfterADoubleDash(t *testing.T) {
 		case c.err == "" && (err != nil || !slices.Equal(names, c.names) || *limit != c.limit):
 			t.Errorf("%q read %q with --limit %d, %v; want %q and %d", c.args, names, *limit, err, c.names, c.limit)
 		}
+	}
+}
+
+// EVERY PREFERENCE IS SAID IN ITS OWN WORDS (#1565), and none to prefer says nothing.
+func TestEveryPreferenceIsSaidInItsOwnWords(t *testing.T) {
+	t.Parallel()
+
+	seen := map[string]bool{}
+
+	for p, want := range map[browser.EgressPreference]string{
+		browser.PreferenceAtLastAddress:          "last measured at its last address",
+		browser.PreferenceLastAddressUnavailable: "no host at its last address could take it",
+		browser.PreferenceNoHostAtLastAddress:    "no host was last measured at its last address",
+		browser.PreferenceNotRecorded:            "placed before billet recorded",
+		browser.PreferenceUnreadable:             "not one billet wrote",
+	} {
+		got := preferenceWords(p)
+		if !strings.Contains(got, want) || seen[got] {
+			t.Errorf("%q is said %q; want it to say %q, in words of its own", p, got, want)
+		}
+
+		seen[got] = true
+	}
+
+	if got := preferenceWords(browser.PreferenceNone); got != "" {
+		t.Errorf("none to prefer is said %q, want nothing", got)
 	}
 }

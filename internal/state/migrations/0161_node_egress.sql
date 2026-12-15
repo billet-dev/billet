@@ -15,7 +15,8 @@
 -- row is never read.
 --
 -- browser_sessions gains egress_preference: what became of its context's last address at its
--- placement, a closed word (empty for a session that had none to prefer), recorded once.
+-- placement, a closed word (empty for a session that had none to prefer), recorded once; a session
+-- placed before this migration says not_recorded, never that it had none to prefer.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
@@ -31,4 +32,8 @@ CREATE TABLE node_egress (
 
 -- +billet:statement
 ALTER TABLE browser_sessions ADD COLUMN egress_preference TEXT NOT NULL DEFAULT ''
+-- +billet:end
+
+-- +billet:statement
+UPDATE browser_sessions SET egress_preference = 'not_recorded'
 -- +billet:end

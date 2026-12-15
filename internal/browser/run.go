@@ -103,6 +103,9 @@ const (
 	// PreferenceNoHostAtLastAddress is a session placed elsewhere: no standing host was last
 	// measured at the context's last address.
 	PreferenceNoHostAtLastAddress EgressPreference = "no_host_at_last_address"
+	// PreferenceNotRecorded is a session placed before billet recorded a preference (migration
+	// 161): whether it had a last address to prefer is not known.
+	PreferenceNotRecorded EgressPreference = "not_recorded"
 	// PreferenceUnreadable is a word the ledger holds that billet did not write.
 	PreferenceUnreadable EgressPreference = "unreadable"
 )
@@ -110,5 +113,5 @@ const (
 // Valid reports whether p is one billet writes.
 func (p EgressPreference) Valid() bool {
 	return p == PreferenceNone || p == PreferenceAtLastAddress || p == PreferenceLastAddressUnavailable ||
-		p == PreferenceNoHostAtLastAddress
+		p == PreferenceNoHostAtLastAddress || p == PreferenceNotRecorded
 }

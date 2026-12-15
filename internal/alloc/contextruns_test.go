@@ -556,20 +556,18 @@ func TestAContextsSessionIsPlacedAtItsLastAddressWhereItCanBe(t *testing.T) {
 	registerBrowserHostAt(t, f.a, KeepAliveWireVersion, 8)
 
 	// A DECOMMISSIONED HOST AT IT IS NONE: no host at its last address, never one that could not take it.
-	if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE nodes SET decommissioned_at = $1 WHERE name = 'small'`, ts(f.clock.Now()))
-
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	// AS AN OPERATOR DOES, past a host still talking (Force): it is drained and taken out of placement.
+	if _, err := f.a.Decommission(ctx, DecommissionRequest{Node: "small", Actor: "ops", Force: true}); err != nil {
+		t.Fatalf("Decommission: %v", err)
 	}
 
 	atEgress(t, f.a, map[string]string{"small": last.String()})
 
-	retired, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
-	if err != nil || preferenceOfRun(t, f.a, f.app.ID, c.ID, retired.ID) != browser.PreferenceNoHostAtLastAddress {
-		t.Errorf("with its address's host decommissioned the session answered %v, preferring %q", err,
-			preferenceOfRun(t, f.a, f.app.ID, c.ID, retired.ID))
+	retired, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil || cmp.Node != wsHost ||
+		preferenceOfRun(t, f.a, f.app.ID, c.ID, retired.ID) != browser.PreferenceNoHostAtLastAddress {
+		t.Errorf("with its address's host decommissioned the session was placed on %q, %v, preferring %q", cmp.Node,
+			err, preferenceOfRun(t, f.a, f.app.ID, c.ID, retired.ID))
 	}
 
 	endedSession(t, f.a, retired)
@@ -719,7 +717,8 @@ func TestAnUnreadablePreferenceIsSaidSo(t *testing.T) {
 	t.Parallel()
 
 	for word, want := range map[string]browser.EgressPreference{"": browser.PreferenceNone,
-		"at_last_address": browser.PreferenceAtLastAddress, "somewhere": browser.PreferenceUnreadable} {
+		"at_last_address": browser.PreferenceAtLastAddress, "not_recorded": browser.PreferenceNotRecorded,
+		"somewhere": browser.PreferenceUnreadable, "unreadable": browser.PreferenceUnreadable} {
 		if got := contextRunFrom(&ledgerdb.ListBrowserContextRunsRow{ID: "s", EgressPreference: word}, time.Now(),
 			"").Preference; got != want {
 			t.Errorf("the recorded preference %q reads %q, want %q", word, got, want)

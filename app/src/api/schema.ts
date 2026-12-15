@@ -1200,7 +1200,7 @@ export interface components {
             egress: string;
             egress_address?: string;
             egress_measured_at?: string;
-            /** @description EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it. */
+            /** @description EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it. */
             egress_preference?: string;
             ended_at?: string;
             /** @description KeepAlive is whether the context's keep-alive started it. */

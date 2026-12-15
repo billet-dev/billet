@@ -16,3 +16,7 @@ CREATE TABLE node_egress (
 -- +billet:statement
 ALTER TABLE browser_sessions ADD COLUMN egress_preference text NOT NULL DEFAULT '';
 -- +billet:end
+
+-- +billet:statement
+UPDATE browser_sessions SET egress_preference = 'not_recorded';
+-- +billet:end

@@ -255,6 +255,8 @@ func preferenceWords(p browser.EgressPreference) string {
 		return " (no host at its last address could take it)"
 	case browser.PreferenceNoHostAtLastAddress:
 		return " (no host was last measured at its last address)"
+	case browser.PreferenceNotRecorded:
+		return " (placed before billet recorded its last address's use)"
 	case browser.PreferenceUnreadable:
 		return " (its placement's record is not one billet wrote)"
 	}
