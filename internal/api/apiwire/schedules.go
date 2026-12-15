@@ -20,17 +20,17 @@ type ScheduleRule struct {
 // duration, empty for an hour); the run's workspace is then ended by End (destroy,
 // keep_hours or keep), KeepHours for keep_hours.
 type ScheduleRequest struct {
-	Name           string         `json:"name"`
-	Repository     string         `json:"repository"`
-	Ref            string         `json:"ref,omitempty"`
-	Golden         string         `json:"golden,omitempty"`
-	Prompt         string         `json:"prompt"`
-	Agent          ScheduleAgent  `json:"agent,omitempty"`
-	PermissionMode PermissionMode `json:"permission_mode,omitempty"`
-	TimeLimit      string         `json:"time_limit,omitempty"`
-	End            EndPolicy      `json:"end,omitempty"`
-	KeepHours      int            `json:"keep_hours,omitempty"`
-	Rule           ScheduleRule   `json:"rule"`
+	Name           string        `json:"name"`
+	Repository     string        `json:"repository"`
+	Ref            string        `json:"ref,omitempty"`
+	Golden         string        `json:"golden,omitempty"`
+	Prompt         string        `json:"prompt"`
+	Agent          ScheduleAgent `json:"agent,omitempty"`
+	PermissionMode SettableMode  `json:"permission_mode,omitempty"`
+	TimeLimit      string        `json:"time_limit,omitempty"`
+	End            EndPolicy     `json:"end,omitempty"`
+	KeepHours      int           `json:"keep_hours,omitempty"`
+	Rule           ScheduleRule  `json:"rule"`
 	// MaxSuspended is how many of its runs' workspaces may be suspended at once before it fires
 	// nothing more (#1429), within the caller's workspace cap; absent, 2.
 	MaxSuspended int `json:"max_suspended,omitempty"`
@@ -39,16 +39,16 @@ type ScheduleRequest struct {
 // ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent
 // keeps it. Paused pauses or resumes it.
 type ScheduleEdit struct {
-	Ref            *string         `json:"ref,omitempty"`
-	Golden         *string         `json:"golden,omitempty"`
-	Prompt         *string         `json:"prompt,omitempty"`
-	PermissionMode *PermissionMode `json:"permission_mode,omitempty"`
-	TimeLimit      *string         `json:"time_limit,omitempty"`
-	End            *EndPolicy      `json:"end,omitempty"`
-	KeepHours      *int            `json:"keep_hours,omitempty"`
-	Rule           *ScheduleRule   `json:"rule,omitempty"`
-	Paused         *bool           `json:"paused,omitempty"`
-	MaxSuspended   *int            `json:"max_suspended,omitempty"`
+	Ref            *string       `json:"ref,omitempty"`
+	Golden         *string       `json:"golden,omitempty"`
+	Prompt         *string       `json:"prompt,omitempty"`
+	PermissionMode *SettableMode `json:"permission_mode,omitempty"`
+	TimeLimit      *string       `json:"time_limit,omitempty"`
+	End            *EndPolicy    `json:"end,omitempty"`
+	KeepHours      *int          `json:"keep_hours,omitempty"`
+	Rule           *ScheduleRule `json:"rule,omitempty"`
+	Paused         *bool         `json:"paused,omitempty"`
+	MaxSuspended   *int          `json:"max_suspended,omitempty"`
 }
 
 // ScheduleResponse is one of the caller's schedules.
@@ -147,7 +147,7 @@ type RunResponse struct {
 	StartedAt    string `json:"started_at,omitempty"`
 	EndedAt      string `json:"ended_at,omitempty"`
 	// AgentState is what the agent's hooks last recorded, as its guest reported it.
-	AgentState AgentActivity `json:"agent_state,omitempty"`
+	AgentState RunAgentState `json:"agent_state,omitempty"`
 	// AgentRestarts is how many times its guest's supervisor started its agent again after a
 	// crash, each told to go on with its task (#1464), and AgentOwnerStarts how many times its
 	// owner started it again (#1462): the guest's word, and none omitted.

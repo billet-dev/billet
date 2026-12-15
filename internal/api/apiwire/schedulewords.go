@@ -73,6 +73,17 @@ const (
 	PermissionBypass      PermissionMode = "bypassPermissions"
 )
 
+// SettableMode is a permission mode a schedule may be saved in: every PermissionMode but default, which no
+// schedule is saved in any more and only an older schedule's answer names.
+type SettableMode string
+
+// The permission modes a schedule may be saved in.
+const (
+	SettableAcceptEdits SettableMode = "acceptEdits"
+	SettableAuto        SettableMode = "auto"
+	SettableBypass      SettableMode = "bypassPermissions"
+)
+
 // EndPolicy is what becomes of a run's workspace once the run ends.
 type EndPolicy string
 
@@ -137,6 +148,18 @@ const (
 	ReasonGoldenStale        RunReason = "golden_stale"
 	ReasonModeUnsaved        RunReason = "mode_unsaved"
 	ReasonScheduleUnreadable RunReason = "schedule_unreadable"
+)
+
+// RunAgentState is what a run's agent's hooks last recorded doing, as its guest reported it: the guest's
+// own words, of which the controller records only these, and keeps the last through a read that recorded
+// nothing.
+type RunAgentState string
+
+// What a run's agent last recorded doing.
+const (
+	RunAgentWorking  RunAgentState = "working"
+	RunAgentWaiting  RunAgentState = "waiting"
+	RunAgentFinished RunAgentState = "finished"
 )
 
 // BranchPushed is what GitHub said of a run's branch.

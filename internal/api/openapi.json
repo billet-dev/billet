@@ -4659,11 +4659,9 @@
           "agent_state": {
             "description": "AgentState is what the agent's hooks last recorded, as its guest reported it.",
             "enum": [
-              "none",
               "working",
               "waiting",
-              "finished",
-              "unknown"
+              "finished"
             ],
             "type": "string"
           },
@@ -4964,7 +4962,6 @@
             "anyOf": [
               {
                 "enum": [
-                  "default",
                   "acceptEdits",
                   "auto",
                   "bypassPermissions"
@@ -5070,7 +5067,6 @@
           },
           "permission_mode": {
             "enum": [
-              "default",
               "acceptEdits",
               "auto",
               "bypassPermissions"

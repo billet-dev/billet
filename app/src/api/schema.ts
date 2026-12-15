@@ -2447,7 +2447,7 @@ export interface components {
              * @description AgentState is what the agent's hooks last recorded, as its guest reported it.
              * @enum {string}
              */
-            agent_state?: "none" | "working" | "waiting" | "finished" | "unknown";
+            agent_state?: "working" | "waiting" | "finished";
             /** @description Branch is the branch its checkout was on, its guest's claim; BranchPushed what GitHub said of it (pushed, not_pushed or unknown); PRNumber and PRURL the pull request whose head GitHub said it is. */
             branch?: string;
             /** @enum {string} */
@@ -2525,7 +2525,7 @@ export interface components {
             keep_hours?: number | null;
             max_suspended?: number | null;
             paused?: boolean | null;
-            permission_mode?: ("default" | "acceptEdits" | "auto" | "bypassPermissions") | null;
+            permission_mode?: ("acceptEdits" | "auto" | "bypassPermissions") | null;
             prompt?: string | null;
             ref?: string | null;
             rule?: components["schemas"]["apiwire.ScheduleRule"] | null;
@@ -2551,7 +2551,7 @@ export interface components {
             max_suspended?: number;
             name: string;
             /** @enum {string} */
-            permission_mode?: "default" | "acceptEdits" | "auto" | "bypassPermissions";
+            permission_mode?: "acceptEdits" | "auto" | "bypassPermissions";
             prompt: string;
             ref?: string;
             repository: string;

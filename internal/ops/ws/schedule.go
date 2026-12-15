@@ -552,7 +552,7 @@ func scheduleNew(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	req := apiwire.ScheduleRequest{Name: *name, Repository: *repository, Ref: *f.ref, Golden: *f.golden,
-		Prompt: prompt, PermissionMode: apiwire.PermissionMode(*f.mode), TimeLimit: *f.timeLimit, Rule: rule}
+		Prompt: prompt, PermissionMode: apiwire.SettableMode(*f.mode), TimeLimit: *f.timeLimit, Rule: rule}
 
 	// A CAP GIVEN IS 1 OR MORE, as an edit's is; absent, the control plane's default.
 	if given(fs)["max-suspended"] {
@@ -633,7 +633,7 @@ func scheduleEdit(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if set["permission-mode"] {
-		mode := apiwire.PermissionMode(fs.Lookup("permission-mode").Value.String())
+		mode := apiwire.SettableMode(fs.Lookup("permission-mode").Value.String())
 		edit.PermissionMode = &mode
 	}
 

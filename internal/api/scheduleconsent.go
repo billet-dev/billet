@@ -106,7 +106,7 @@ func Unattended(mode string) bool {
 // checkout is opened at, or its golden.
 func changesWhatRuns(s ScheduleState, edit ScheduleEdit) bool {
 	return edit.Prompt != nil && *edit.Prompt != s.Prompt ||
-		edit.PermissionMode != nil && string(*edit.PermissionMode) != string(s.PermissionMode) ||
+		edit.PermissionMode != nil && string(*edit.PermissionMode) != s.PermissionMode ||
 		edit.Ref != nil && *edit.Ref != s.Ref || edit.Golden != nil && *edit.Golden != s.Golden
 }
 

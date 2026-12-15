@@ -11,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/guestagentstate"
 	"github.com/billet-dev/billet/internal/schedule"
 	"github.com/billet-dev/billet/internal/workspace"
 )
@@ -100,14 +101,18 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"apiwire.ScheduleResponse.agent":           words(schedule.Agents()),
 		"apiwire.ScheduleRequest.agent":            words(schedule.Agents()),
 		"apiwire.ScheduleResponse.permission_mode": words(schedule.PermissionModes()),
-		"apiwire.ScheduleRequest.permission_mode":  words(schedule.PermissionModes()),
-		"apiwire.ScheduleEdit.permission_mode":     words(schedule.PermissionModes()),
-		"apiwire.ScheduleResponse.end":             words(schedule.EndPolicies()),
-		"apiwire.ScheduleRequest.end":              words(schedule.EndPolicies()),
-		"apiwire.ScheduleEdit.end":                 words(schedule.EndPolicies()),
-		"apiwire.ScheduleRule.unit":                words(schedule.Units()),
-		"apiwire.ScheduleRule.position":            words(schedule.Positions()),
-		"apiwire.ScheduleRule.day":                 words(schedule.DayKinds()),
+		// A request saves only what Settable admits; default is an older schedule's alone.
+		"apiwire.ScheduleRequest.permission_mode": words(settable()),
+		"apiwire.ScheduleEdit.permission_mode":    words(settable()),
+		// What the controller records of the guest's words.
+		"apiwire.RunResponse.agent_state": words([]guestagentstate.State{guestagentstate.StateWorking,
+			guestagentstate.StateWaiting, guestagentstate.StateFinished}),
+		"apiwire.ScheduleResponse.end":  words(schedule.EndPolicies()),
+		"apiwire.ScheduleRequest.end":   words(schedule.EndPolicies()),
+		"apiwire.ScheduleEdit.end":      words(schedule.EndPolicies()),
+		"apiwire.ScheduleRule.unit":     words(schedule.Units()),
+		"apiwire.ScheduleRule.position": words(schedule.Positions()),
+		"apiwire.ScheduleRule.day":      words(schedule.DayKinds()),
 		"apiwire.ScheduleRule.days": words(slices.DeleteFunc(schedule.DayKinds(), func(k schedule.DayKind) bool {
 			return k == schedule.KindDay || k == schedule.KindWeekday
 		})),
@@ -126,7 +131,7 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.BrowserContextRunResponse.sign_in_reason", "api.BrowserContextRunResponse.egress_preference",
 		"api.BrowserContextEgressResponse.state", "api.KeepAliveResponse.paused", "api.KeepAliveResponse.sign_in",
 		"api.KeepAliveRunResponse.answer", "api.KeepAliveRunResponse.reason", "api.AuditRecordResponse.method",
-		"api.BrowserContextResponse.status", "apiwire.RunResponse.agent_state", "apiwire.RunResponse.suspension_detail", "api.StartLiveViewRequest.mode", "api.MintedLiveViewResponse.mode",
+		"api.BrowserContextResponse.status", "apiwire.RunResponse.suspension_detail", "api.StartLiveViewRequest.mode", "api.MintedLiveViewResponse.mode",
 		"api.RevokedLiveViewResponse.mode",
 	} {
 		if len(enums[member]) == 0 {
@@ -204,4 +209,9 @@ func TestAnEventsWordsAreOpen(t *testing.T) {
 			t.Errorf("the API names %s as the closed set %v, though a newer billet's word is answered", member, values)
 		}
 	}
+}
+
+// settable is every permission mode a schedule may be saved in.
+func settable() []schedule.PermissionMode {
+	return slices.DeleteFunc(schedule.PermissionModes(), func(m schedule.PermissionMode) bool { return !m.Settable() })
 }

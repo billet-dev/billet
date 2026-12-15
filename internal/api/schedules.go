@@ -589,7 +589,7 @@ func runResponse(r *schedule.Run) RunResponse {
 		State: apiwire.RunState(r.State), Outcome: apiwire.RunOutcome(r.Outcome), Reason: apiwire.RunReason(r.Reason),
 		WorkspaceID: r.WorkspaceID, WorkspaceName: r.WorkspaceName, Renamed: r.Renamed, Conversation: r.Conversation,
 		StartedAt: stampOrNone(r.StartedAt), EndedAt: stampOrNone(r.EndedAt),
-		AgentState: apiwire.AgentActivity(r.AgentState), AgentRestarts: r.AgentRestarts,
+		AgentState: apiwire.RunAgentState(r.AgentState), AgentRestarts: r.AgentRestarts,
 		AgentOwnerStarts: r.AgentOwnerStarts, Branch: r.Branch, BranchPushed: apiwire.BranchPushed(r.BranchPushed),
 		PRNumber: r.PRNumber, PRURL: r.PRURL, PRBy: apiwire.PRBy(r.PRBy), Publish: apiwire.Publish(r.Publish),
 		PublishDetail: apiwire.PublishDetail(r.PublishDetail), Removal: apiwire.Removal(r.Removal),
