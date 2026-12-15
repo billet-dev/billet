@@ -2001,3 +2001,55 @@ func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
 		t.Errorf("a MicroVM's engine starts Chrome with %v, want its relay alone", got)
 	}
 }
+
+// A PROCESS REAPED BEFORE ITS OWN HANDLE'S WAIT IS ANSWERED REAPED, WITH NO STATUS, AND THE SAME
+// AGAIN (#1093): the wait on its handle finds it no longer a child (ECHILD), the kernel's word
+// that it exited and was reaped, so its launch is not held until the engine restarts; the answer
+// carries the wait's error, which no clean close is read from; and a reap asked again answers what
+// the one wait found, never exec's refusal of a second Wait, with what follows a reap done once.
+func TestAProcessReapedBeforeItsWaitIsAnsweredReapedOnce(t *testing.T) {
+	t.Parallel()
+
+	// A LEADER THAT EXITS AT ONCE, ITS GROUP KEPT BY A CHILD, so the group the reap signals is still
+	// this test's own: the reap's kill ends the child.
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sleep 60 & exit 0")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }) //nolint:errcheck // a group the reap ended already
+
+	// REAPED HERE, by its pid, outside its handle.
+	for {
+		var ws unix.WaitStatus
+
+		if _, err := unix.Wait4(cmd.Process.Pid, &ws, 0, nil); !errors.Is(err, unix.EINTR) {
+			if err != nil {
+				t.Fatalf("reap the process by its pid: %v", err)
+			}
+
+			break
+		}
+	}
+
+	exited := make(chan struct{})
+	close(exited)
+
+	var (
+		fb    fallbackWait
+		after atomic.Int32
+	)
+
+	for i := range 2 {
+		ok, err := reapProcess(cmd, exited, nil, &fb, func() { after.Add(1) })
+		if !ok || !errors.Is(err, syscall.ECHILD) {
+			t.Fatalf("reap %d of a process reaped elsewhere answered %t, %v; want reaped, with ECHILD", i, ok, err)
+		}
+	}
+
+	if n := after.Load(); n != 1 {
+		t.Errorf("what follows a reap was done %d times, want once", n)
+	}
+}
