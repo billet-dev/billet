@@ -78,26 +78,29 @@ func TestACaptureThatCanNeverBeMadeFailsItsGolden(t *testing.T) {
 }
 
 // A CAPTURE WHOSE GUEST IS STILL UNFIT AT ITS HOLD FAILS ITS GOLDEN, ONLY ON THE WORD OF A PROCESS
-// THAT SAYS IT (#2157): its first unfit answer is asked again, since a guest's barrier answers unfit
-// where it could not tell, and only one still unfit past the grace fails the golden with the hold's
-// closed reason, a word the plane does not know read as the guest's own; an answer that is not
-// unfit in between begins the grace again; a process below the wire that says it is asked again, as
-// before, and its golden keeps building.
+// THAT SAYS IT (#2157): asked again every half minute, it builds on until it is still unfit two
+// minutes after it first was, measured from its first unfit answer, never its last, and an error
+// between begins nothing again; it then fails with the hold's closed reason, a word the plane does
+// not know or one its node decides read as the guest's own. A capture that published beside it is
+// never failed, and a process below the wire that says it is asked again as before.
 func TestACaptureWhoseGuestIsStillUnfitFailsItsGolden(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
-		speaks      int
-		reason      string
-		interrupted bool
-		fails       string
+		speaks    int
+		reason    string
+		errorAt60 bool
+		captures  bool
+		fails     string
 	}{
 		"at the wire that says it":  {speaks: nodeapi.VersionCaptureUnfit, reason: nodeapi.UnfitWarm, fails: "refused at its hold: warm"},
 		"a reason it does not know": {speaks: nodeapi.VersionCaptureUnfit, reason: "<script>", fails: "refused at its hold: guest"},
 		"a reason its node decides": {speaks: nodeapi.VersionCaptureUnfit, reason: nodeapi.UnfitEgressUnrestored,
 			fails: "refused at its hold: guest"},
-		"unfit, then not, then unfit": {speaks: nodeapi.VersionCaptureUnfit, reason: nodeapi.UnfitWarm, interrupted: true},
-		"below it":                    {speaks: nodeapi.VersionCaptureUnfit - 1, reason: nodeapi.UnfitWarm},
+		"an error between": {speaks: nodeapi.VersionCaptureUnfit, reason: nodeapi.UnfitWarm, errorAt60: true,
+			fails: "refused at its hold: warm"},
+		"a capture that published beside it": {speaks: nodeapi.VersionCaptureUnfit, reason: nodeapi.UnfitWarm, captures: true},
+		"below it":                           {speaks: nodeapi.VersionCaptureUnfit - 1, reason: nodeapi.UnfitWarm},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -140,29 +143,32 @@ func TestACaptureWhoseGuestIsStillUnfitFailsItsGolden(t *testing.T) {
 
 			wire.mu.Lock()
 			wire.wires = map[string]int{ctlNode: c.speaks}
+			wire.captures = c.captures
 			wire.mu.Unlock()
 			unfit(c.reason)
 
-			// WITHIN THE GRACE NOTHING FAILS, however often it is asked.
-			passes(t, ctl, 3)
+			// EVERY HALF MINUTE TO 119 S AFTER ITS FIRST UNFIT ANSWER, nothing fails.
+			passes(t, ctl, 1)
 
-			if back := state(); back.State != workspace.GoldenBuilding {
-				t.Fatalf("the golden is %s (%q) within the grace, want it still building", back.State, back.Detail)
+			for _, step := range []time.Duration{30 * time.Second, 30 * time.Second, 30 * time.Second, 29 * time.Second} {
+				clock.advance(step)
+
+				if c.errorAt60 && step == 30*time.Second && wire.count(nodeapi.CommandGoldenCapture) == 2 {
+					unfit("")
+					passes(t, ctl, 1)
+					unfit(c.reason)
+				}
+
+				passes(t, ctl, 1)
+
+				if back := state(); back.State == workspace.GoldenFailed {
+					t.Fatalf("the golden failed (%q) within the grace", back.Detail)
+				}
 			}
 
-			// PAST THE GRACE FROM ITS FIRST UNFIT ANSWER, BUT NOT FROM ITS LAST RUN'S BEGINNING where an
-			// answer that is not unfit came between.
-			if c.interrupted {
-				clock.advance(90 * time.Second)
-				unfit("")
-				passes(t, ctl, 1)
-				unfit(c.reason)
-				passes(t, ctl, 1)
-				clock.advance(time.Minute)
-			} else {
-				clock.advance(3 * time.Minute)
-			}
+			asked := wire.count(nodeapi.CommandGoldenCapture)
 
+			clock.advance(2 * time.Second)
 			passes(t, ctl, 1)
 
 			back := state()
@@ -170,12 +176,14 @@ func TestACaptureWhoseGuestIsStillUnfitFailsItsGolden(t *testing.T) {
 			switch {
 			case c.fails != "" && (back.State != workspace.GoldenFailed || !strings.Contains(back.Detail, c.fails) ||
 				strings.Contains(back.Detail, "<script>")):
-				t.Errorf("the golden is %s (%q), want it failed saying %q", back.State, back.Detail, c.fails)
-			case c.fails == "" && back.State != workspace.GoldenBuilding:
+				t.Errorf("the golden is %s (%q) 121 s after its first unfit answer, want it failed saying %q",
+					back.State, back.Detail, c.fails)
+			case c.captures && back.State == workspace.GoldenFailed:
+				t.Errorf("a golden whose capture published is failed (%q)", back.Detail)
+			case c.fails == "" && !c.captures && back.State != workspace.GoldenBuilding:
 				t.Errorf("the golden is %s (%q), want it still building", back.State, back.Detail)
-			case c.fails == "" && wire.count(nodeapi.CommandGoldenCapture) < 4:
-				t.Errorf("a golden still building was asked to capture %d times, want it asked again",
-					wire.count(nodeapi.CommandGoldenCapture))
+			case c.fails == "" && !c.captures && wire.count(nodeapi.CommandGoldenCapture) <= asked:
+				t.Errorf("a golden still building was not asked to capture again (%d times)", asked)
 			}
 		})
 	}

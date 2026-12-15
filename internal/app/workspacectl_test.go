@@ -365,10 +365,13 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 				Workspace: &nodeapi.WorkspaceResult{CaptureUnwound: true}}, incarnation, nil
 		}
 
-		if w.unfit != "" {
+		// AN UNFIT CAPTURE THAT ALSO CAPTURES says both, as no node does.
+		if w.unfit != "" && !w.captures {
 			return nodeapi.CommandResult{Error: "the guest never reached its hold: it cannot be a golden",
 				Workspace: &nodeapi.WorkspaceResult{CaptureUnfit: w.unfit}}, incarnation, nil
 		}
+
+		res.Workspace.CaptureUnfit = w.unfit
 
 		if w.captures {
 			res.Workspace.Evidence = &nodeapi.SnapshotEvidence{

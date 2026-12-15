@@ -206,9 +206,9 @@ type Controller struct {
 	// builds is every application build's tokens this process minted, by builder compute
 	// (buildtoken.go). Only the pass reads or writes them.
 	builds map[string]*buildTokens
-	// unfitCaptures is when this process first saw each golden's capture answered unfit at its
-	// hold (#2157), by golden: failed only once it is still unfit captureUnfitGrace later. Only
-	// the pass reads or writes them.
+	// unfitCaptures is when this process first saw each golden build's capture answered unfit at
+	// its hold (#2157), by builder compute, forgotten once the build is not building: its golden
+	// fails only once it is still unfit captureUnfitGrace later. Only the pass reads or writes them.
 	unfitCaptures map[string]time.Time
 	// suspendPaces is every suspend whose node did not answer, by workspace: asked again only at
 	// its pace, never every pass. Only the pass reads or writes them.

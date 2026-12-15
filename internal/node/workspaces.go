@@ -846,7 +846,8 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	// than ask again for ever.
 	out.CaptureUnwound = errors.Is(err, provider.ErrCaptureUnwound)
 
-	// NOR ONE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157): final, by its closed reason.
+	// NOR ONE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157), by its closed reason: the plane fails
+	// its golden once it is still unfit past its grace.
 	out.CaptureUnfit = captureUnfit(err)
 
 	// PUBLISHED AND NOT YET DURABLE IS STILL PUBLISHED: a restore can already find

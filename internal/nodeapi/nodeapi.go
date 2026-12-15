@@ -1591,8 +1591,8 @@ const (
 
 	// VersionCaptureUnfit is the version from which golden_capture's answer says the build's guest
 	// answered unfit at its hold (WorkspaceResult.CaptureUnfit, #2157), by the hold's closed reason
-	// in golden_held's words: it can never be captured, so the plane fails the golden rather than
-	// asking again on every pass.
+	// in golden_held's words, so the plane fails a golden still unfit past its grace rather than
+	// asking again on every pass for ever.
 	//
 	// REPORTED, NEVER REFUSED: a node below it says nothing, and the plane asks again as before; a
 	// node strips it for a plane below it, whose strict decoder would refuse the answer.

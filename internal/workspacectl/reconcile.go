@@ -52,8 +52,15 @@ func (c *Controller) goldens(ctx context.Context) error {
 		}
 	}
 
-	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten.
+	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten, and so is
+	// when its guest first answered unfit (#2157).
 	c.settleBuildTokens(building)
+
+	for id := range c.unfitCaptures {
+		if !building[id] {
+			delete(c.unfitCaptures, id)
+		}
+	}
 
 	return errors.Join(errs...)
 }
@@ -144,29 +151,33 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	}
 
 	// A CAPTURE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157), only from a process whose pairing
-	// carries the word: the golden fails with the hold's closed reason, its builder stopped on
-	// proof as any failed golden's is. BUT ONLY ONCE IT IS STILL UNFIT captureUnfitGrace AFTER IT
-	// WAS FIRST: a guest's barrier answers unfit where it could not tell (its judgement past its
-	// bound, a read that failed, a unit starting), which a later asking can answer otherwise, and
-	// could-not-tell never fails a golden for good.
-	if res.Workspace != nil && res.Workspace.CaptureUnfit != "" && target.Wire >= nodeapi.VersionCaptureUnfit {
+	// carries the word and with nothing published: the golden fails with the hold's closed reason,
+	// its builder stopped on proof as any failed golden's is. BUT ONLY ONCE IT IS STILL UNFIT
+	// captureUnfitGrace AFTER IT FIRST WAS: a guest's barrier answers unfit where it could not tell
+	// (its judgement past its bound, a read that failed, a unit starting), which a later asking can
+	// answer held, and could-not-tell never fails a golden for good. An answer between that is no
+	// hold's (an error, no answer) proves nothing either way and begins nothing again; a held guest
+	// is captured, and its golden leaves building.
+	if res.Workspace != nil && res.Workspace.CaptureUnfit != "" && res.Workspace.Evidence == nil &&
+		target.Wire >= nodeapi.VersionCaptureUnfit {
 		reason := res.Workspace.CaptureUnfit
 		if !nodeapi.ValidUnfit(reason) || nodeapi.NodeUnfit(reason) {
 			reason = nodeapi.UnfitGuest
 		}
 
-		first, seen := c.unfitCaptures[g.ID]
+		first, seen := c.unfitCaptures[b.ID]
 		if !seen {
 			first = c.now()
-			c.unfitCaptures[g.ID] = first
+			c.unfitCaptures[b.ID] = first
+			c.log.Info("a golden's guest answered unfit at its hold; its capture is asked again until it is "+
+				"still unfit past the grace", "golden", g.ID, "builder", b.ID, "node", b.Node, "reason", reason,
+				"grace", captureUnfitGrace)
 		}
 
 		if c.since(first) < captureUnfitGrace {
-			return fmt.Errorf("capture of %s on %s: its guest answered unfit at its hold (%s); asked again "+
-				"until it is still unfit %s after it first was", b.ID, b.Node, reason, captureUnfitGrace)
+			return nil
 		}
 
-		delete(c.unfitCaptures, g.ID)
 		c.log.Warn("a golden's guest is still unfit at its hold; the build fails", "golden", g.ID,
 			"builder", b.ID, "node", b.Node, "reason", reason, "error", res.Error)
 
@@ -174,9 +185,6 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 			"its guest refused at its hold: "+reason+", and still did "+captureUnfitGrace.String()+
 				" later, so it can never be captured; build it again")
 	}
-
-	// ANY OTHER ANSWER ENDS A RUN OF UNFIT ONES.
-	delete(c.unfitCaptures, g.ID)
 
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore
 	// can already find it, so the record is written either way.

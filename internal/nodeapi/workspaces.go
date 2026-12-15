@@ -1331,7 +1331,7 @@ type WorkspaceResult struct {
 	CaptureUnwound bool `json:"capture_unwound,omitempty"`
 	// CaptureUnfit, from VersionCaptureUnfit, says a capture was refused because the build's guest
 	// answered unfit at its hold (#2157), by golden_held's closed reasons (UnfitGuest for one of the
-	// hold's own): it can never be captured, and the plane fails the golden.
+	// hold's own): the plane fails the golden once it is still unfit past its grace.
 	CaptureUnfit string `json:"capture_unfit,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
