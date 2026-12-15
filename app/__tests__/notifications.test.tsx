@@ -72,11 +72,15 @@ describe("the account's notifications", () => {
 });
 
 describe("what the account shows of the devices", () => {
-  const ok = (owner: number) => ({ state: "ok" as const, value: { owner, devices: { state: "ok" as const, devices: [] } } });
+  const row = { id: "d1", service: "google", created_at: "2026-12-14T12:00:00Z", this_session: true };
+  const ok = (owner: number) => ({ state: "ok" as const, value: { owner, devices: { state: "ok" as const, devices: [row] } } });
   const signedIn = (person: number) => ({ state: "ok" as const, person });
 
   it("shows a list only where its person is the session's, and nothing while either read is pending or stale", () => {
-    expect(devicesShown(signedIn(42), ok(42), false, 0)).toEqual({ shown: { state: "ok", devices: [] }, readAgain: false });
+    expect(devicesShown(signedIn(42), ok(42), false, 0)).toEqual({ shown: { state: "ok", devices: [row] }, readAgain: false });
+    // AN ID PAST WHAT A NUMBER HOLDS EXACTLY NEVER MATCHES.
+    const big = 2 ** 53;
+    expect(devicesShown(signedIn(big), ok(big), false, 0).readAgain).toBe(true);
     expect(devicesShown(signedIn(42), ok(42), true, 0)).toEqual({ shown: { state: "loading" }, readAgain: false });
     expect(devicesShown({ state: "loading", person: 0 }, ok(42), false, 0)).toEqual({ shown: { state: "loading" }, readAgain: false });
     expect(devicesShown(signedIn(42), { state: "loading" }, false, 0)).toEqual({ shown: { state: "loading" }, readAgain: false });

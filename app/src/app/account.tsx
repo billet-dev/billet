@@ -57,6 +57,8 @@ export default function Account() {
     [reload, reloadDevices],
   );
   const readAgain = useCallback(() => readBoth(true), [readBoth]);
+  // ONLY WHILE THIS SCREEN IS THE ONE SHOWN: a screen the navigator keeps behind another reads nothing, so it never
+  // sends the page in front to sign in again.
   const first = useRef(true);
   useFocusEffect(
     useCallback(() => {
@@ -65,29 +67,27 @@ export default function Account() {
       } else {
         readAgain();
       }
+      if (typeof document === "undefined") {
+        return undefined;
+      }
+      const shown = () => {
+        if (document.visibilityState === "visible") {
+          readAgain();
+        } else {
+          setStale(true);
+        }
+      };
+      // AND WHEN THE WINDOW IS COME BACK TO, which a window left visible beside another says by its focus alone.
+      const focused = () => readAgain();
+      document.addEventListener("visibilitychange", shown);
+      window.addEventListener("focus", focused);
+
+      return () => {
+        document.removeEventListener("visibilitychange", shown);
+        window.removeEventListener("focus", focused);
+      };
     }, [readAgain]),
   );
-  useEffect(() => {
-    if (typeof document === "undefined") {
-      return;
-    }
-    const shown = () => {
-      if (document.visibilityState === "visible") {
-        readAgain();
-      } else {
-        setStale(true);
-      }
-    };
-    // AND WHEN THE WINDOW IS COME BACK TO, which a window left visible beside another says by its focus alone.
-    const focused = () => readAgain();
-    document.addEventListener("visibilitychange", shown);
-    window.addEventListener("focus", focused);
-
-    return () => {
-      document.removeEventListener("visibilitychange", shown);
-      window.removeEventListener("focus", focused);
-    };
-  }, [readAgain]);
 
   const person = session.state === "ok" ? (session.value.github_id ?? 0) : 0;
   const decided = devicesShown(

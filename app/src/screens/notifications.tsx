@@ -44,7 +44,9 @@ export function devicesShown(
     return { shown: { state: "refused", refusal: listed.refusal }, readAgain: false };
   }
   const d = listed.value.devices;
-  if (d.state !== "ok" || (listed.value.owner > 0 && listed.value.owner === session.person)) {
+  // AN ID A NUMBER HOLDS EXACTLY, positive, or none: two GitHub ids past JavaScript's safe range could read as one.
+  const owner = listed.value.owner;
+  if (d.state !== "ok" || (Number.isSafeInteger(owner) && owner > 0 && owner === session.person)) {
     return { shown: d, readAgain: false };
   }
   if (retried < mismatchRetries) {
