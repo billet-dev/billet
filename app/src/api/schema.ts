@@ -2443,29 +2443,44 @@ export interface components {
              * @description AgentRestarts is how many times its guest's supervisor started its agent again after a crash, each told to go on with its task (#1464), and AgentOwnerStarts how many times its owner started it again (#1462): the guest's word, and none omitted.
              */
             agent_restarts?: number;
-            /** @description AgentState is what the agent's hooks last recorded, as its guest reported it. */
-            agent_state?: string;
+            /**
+             * @description AgentState is what the agent's hooks last recorded, as its guest reported it.
+             * @enum {string}
+             */
+            agent_state?: "none" | "working" | "waiting" | "finished" | "unknown";
             /** @description Branch is the branch its checkout was on, its guest's claim; BranchPushed what GitHub said of it (pushed, not_pushed or unknown); PRNumber and PRURL the pull request whose head GitHub said it is. */
             branch?: string;
-            branch_pushed?: string;
+            /** @enum {string} */
+            branch_pushed?: "pushed" | "not_pushed" | "unknown";
             /** @description Conversation is the agent's conversation; SessionTitle what its Remote Control session is called in the owner's claude.ai/code list, which SessionURL opens. */
             conversation?: string;
             created_at: string;
             ended_at?: string;
             id: string;
             manual?: boolean;
-            outcome?: string;
-            /** @description PRBy is who opened that pull request (billet, only from GitHub's own answer to billet's open, or found, one GitHub already had open); Publish what billet's publish of a finished run's branch came to (opened, found, refused or unread, #1321), and PublishDetail why it refused, from a closed set. */
-            pr_by?: string;
+            /** @enum {string} */
+            outcome?: "finished" | "timed_out" | "failed" | "refused" | "skipped" | "missed" | "ended_early";
+            /**
+             * @description PRBy is who opened that pull request (billet, only from GitHub's own answer to billet's open, or found, one GitHub already had open); Publish what billet's publish of a finished run's branch came to (opened, found, refused or unread, #1321), and PublishDetail why it refused, from a closed set.
+             * @enum {string}
+             */
+            pr_by?: "billet" | "found";
             /** Format: int64 */
             pr_number?: number;
             pr_url?: string;
-            publish?: string;
-            publish_detail?: string;
-            reason?: string;
-            /** @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due. */
-            removal?: string;
-            removal_detail?: string;
+            /** @enum {string} */
+            publish?: "opened" | "found" | "refused" | "unread";
+            /** @enum {string} */
+            publish_detail?: "base_branch" | "branch_differs" | "no_commits" | "rejected" | "remote_refused" | "layout" | "auth" | "golden_too_old" | "node_too_old" | "no_write_access" | "not_the_runs" | "commits_unlisted";
+            /** @enum {string} */
+            reason?: "overlap" | "quota_concurrent_runs" | "quota_runs_per_day" | "no_home" | "suspended_held" | "no_write_access" | "github_unanswered" | "no_capacity" | "no_golden" | "workspace_cap" | "start_window_passed" | "start_timeout" | "workspace_failed" | "agent_not_started" | "agent_exited" | "schedule_deleted" | "schedule_paused" | "golden_network" | "golden_too_old" | "node_too_old" | "golden_stale" | "mode_unsaved" | "schedule_unreadable";
+            /**
+             * @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due.
+             * @enum {string}
+             */
+            removal?: "requested" | "removed" | "refused" | "unread" | "kept";
+            /** @enum {string} */
+            removal_detail?: "unsaved" | "unread" | "not_running" | "unsaved_agent_restarted" | "unread_agent_restarted" | "unsaved_agent_stopped" | "unread_agent_stopped";
             remove_after?: string;
             renamed?: boolean;
             schedule_id: string;
@@ -2474,12 +2489,21 @@ export interface components {
             /** @description Slot is the run's slot, RFC 3339 in UTC; Manual a run its owner asked now. */
             slot: string;
             started_at?: string;
-            /** @description State is firing, starting, running, ending or ended; Outcome and Reason how it ended, each from a closed set. */
-            state: string;
-            /** @description Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it. */
-            suspension?: string;
-            /** @description SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init. */
-            suspension_detail?: string;
+            /**
+             * @description State is firing, starting, running, ending or ended; Outcome and Reason how it ended, each from a closed set.
+             * @enum {string}
+             */
+            state: "firing" | "starting" | "running" | "ending" | "ended";
+            /**
+             * @description Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it.
+             * @enum {string}
+             */
+            suspension?: "due" | "requested" | "done" | "refused";
+            /**
+             * @description SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init.
+             * @enum {string}
+             */
+            suspension_detail?: "no_sealing_key";
             /** @description WorkspaceID and WorkspaceName are the run's workspace, Renamed its name suffixed past one taken. */
             workspace_id?: string;
             workspace_name?: string;
@@ -2496,12 +2520,12 @@ export interface components {
         };
         /** @description ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent keeps it. Paused pauses or resumes it. */
         "apiwire.ScheduleEdit": {
-            end?: string | null;
+            end?: ("destroy" | "keep_hours" | "keep") | null;
             golden?: string | null;
             keep_hours?: number | null;
             max_suspended?: number | null;
             paused?: boolean | null;
-            permission_mode?: string | null;
+            permission_mode?: ("default" | "acceptEdits" | "auto" | "bypassPermissions") | null;
             prompt?: string | null;
             ref?: string | null;
             rule?: components["schemas"]["apiwire.ScheduleRule"] | null;
@@ -2513,8 +2537,10 @@ export interface components {
         };
         /** @description ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours. */
         "apiwire.ScheduleRequest": {
-            agent?: string;
-            end?: string;
+            /** @enum {string} */
+            agent?: "claude-code";
+            /** @enum {string} */
+            end?: "destroy" | "keep_hours" | "keep";
             golden?: string;
             /** Format: int64 */
             keep_hours?: number;
@@ -2524,7 +2550,8 @@ export interface components {
              */
             max_suspended?: number;
             name: string;
-            permission_mode?: string;
+            /** @enum {string} */
+            permission_mode?: "default" | "acceptEdits" | "auto" | "bypassPermissions";
             prompt: string;
             ref?: string;
             repository: string;
@@ -2533,7 +2560,8 @@ export interface components {
         };
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
-            agent: string;
+            /** @enum {string} */
+            agent: "claude-code";
             changed_by: components["schemas"]["apiwire.ScheduleAttribution"];
             /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
@@ -2541,7 +2569,8 @@ export interface components {
             deleted?: boolean;
             /** @description Description is the rule as the editor's row reads. */
             description: string;
-            end: string;
+            /** @enum {string} */
+            end: "destroy" | "keep_hours" | "keep";
             golden?: string;
             /** @description GoldenNote is said beside a schedule whose next run's golden is recorded too old for a scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said only on a recorded revision, never on could-not-tell. */
             golden_note?: string;
@@ -2560,7 +2589,8 @@ export interface components {
             next_run_at?: string;
             next_run_in?: string;
             paused: boolean;
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "default" | "acceptEdits" | "auto" | "bypassPermissions";
             /** @description PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner saves it in another. */
             permission_note?: string;
             prompt: string;
@@ -2577,12 +2607,15 @@ export interface components {
         /** @description ScheduleRule is when a schedule runs (#1321), as the editor offers it: every Interval (1 to 12) Units (day, week or month); for a day rule of interval 1 or a week rule, on Days (monday to sunday); for a month rule, on the Position (first, second, third, fourth or last) Day (monday to sunday, day or weekday); at At, a half hour as HH:MM in the deployment's timezone. */
         "apiwire.ScheduleRule": {
             at: string;
-            day?: string;
-            days?: string[] | null;
+            /** @enum {string} */
+            day?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday" | "day" | "weekday";
+            days?: ("monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday")[] | null;
             /** Format: int64 */
             interval: number;
-            position?: string;
-            unit: string;
+            /** @enum {string} */
+            position?: "first" | "second" | "third" | "fourth" | "last";
+            /** @enum {string} */
+            unit: "day" | "week" | "month";
         };
         /** @description SetupState is what became of a workspace's repository's setup, as its guest reports it (#1588): State is not_asked, none_declared (its repository declares none, which leaves setup to the person or the agent), running, ran or failed; a failure's Reason is declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed, start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at (warm_up, start). Commit is the commit the setup read its declaration at, and Seconds how long it took or has taken. A setup that failed leaves the workspace running. Only a read the guest answered says any of them, and its warm-up's output is in its guest's journal. */
         "apiwire.SetupState": {

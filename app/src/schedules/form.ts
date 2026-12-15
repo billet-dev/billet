@@ -11,6 +11,14 @@ export type ScheduleEdit = components["schemas"]["apiwire.ScheduleEdit"];
 export type ScheduleRule = components["schemas"]["apiwire.ScheduleRule"];
 export type Run = components["schemas"]["apiwire.RunResponse"];
 
+// The API's closed words a form's fields are sent as: what a person chose, which the API judges and refuses
+// in its own words when it names none of them.
+type Unit = ScheduleRule["unit"];
+type Position = NonNullable<ScheduleRule["position"]>;
+type MonthDay = NonNullable<ScheduleRule["day"]>;
+type Mode = NonNullable<ScheduleRequest["permission_mode"]>;
+type End = NonNullable<ScheduleRequest["end"]>;
+
 export const units = ["day", "week", "month"] as const;
 export const weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
 export const positions = ["first", "second", "third", "fourth", "last"] as const;
@@ -81,13 +89,13 @@ export function formOf(s: Schedule): ScheduleForm {
 // ruleOf is the rule a form names: days for a day rule of one or a week rule, a position and a
 // day for a month rule, and nothing of the others, as the API's rule has them.
 export function ruleOf(f: ScheduleForm): ScheduleRule {
-  const rule: ScheduleRule = { interval: Number(f.interval), unit: f.unit, at: f.at };
+  const rule: ScheduleRule = { interval: Number(f.interval), unit: f.unit as Unit, at: f.at };
   if (f.unit === "week" || (f.unit === "day" && Number(f.interval) === 1)) {
     rule.days = weekdays.filter((d) => f.days.includes(d));
   }
   if (f.unit === "month") {
-    rule.position = f.position;
-    rule.day = f.day;
+    rule.position = f.position as Position;
+    rule.day = f.day as MonthDay;
   }
 
   return rule;
@@ -98,9 +106,9 @@ export function requestOf(f: ScheduleForm): ScheduleRequest {
     name: f.name.trim(),
     repository: f.repository.trim(),
     prompt: f.prompt,
-    permission_mode: f.permissionMode,
+    permission_mode: f.permissionMode as Mode,
     time_limit: f.timeLimit.trim(),
-    end: f.end,
+    end: f.end as End,
     rule: ruleOf(f),
   };
   if (f.ref.trim() !== "") {
