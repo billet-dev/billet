@@ -901,7 +901,8 @@ func hostCounter(t *testing.T, chain string) int64 {
 func internalRangesCounter(t *testing.T) int64 {
 	t.Helper()
 
-	return hostCounterOf(t, "forward", func(expr string) bool { return strings.Contains(expr, "169.254.0.0") })
+	// BY THE SET IT REFUSES (#2094), which holds the internal ranges.
+	return hostCounterOf(t, "forward", func(expr string) bool { return strings.Contains(expr, "@refused") })
 }
 
 // hostCounterOf is the packet count of the first rule in one of the host's chains whose

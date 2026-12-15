@@ -418,6 +418,13 @@ func HostScript(r HostRules) (string, error) {
 
 	line("add table %s", hostTable)
 
+	// WHAT EVERY WORKSPACE IS REFUSED, IN A SET OF ITS OWN (#2094), so what is in force can be read back by
+	// its content, not only counted: one rule refuses it whatever it holds. Written whole every time, in
+	// the transaction that writes the rule.
+	line("add set %s %s { type ipv4_addr; flags interval; }", hostTable, hostRefusedSet)
+	line("flush set %s %s", hostTable, hostRefusedSet)
+	line("add element %s %s { %s }", hostTable, hostRefusedSet, strings.Join(refusedSet, ", "))
+
 	chain(hostTable, "forward", "type filter hook forward priority filter; policy accept;")
 
 	// NO WAY OUT BUT AN ETHERNET DEVICE while guests are routed by main, or one's own chain may still be
@@ -438,8 +445,8 @@ func HostScript(r HostRules) (string, error) {
 	line("add rule %s forward iifname %s oifname %s counter drop", hostTable, links, links)
 	line("add rule %s forward oifname %s ct state new counter drop", hostTable, links)
 	line("add rule %s forward iifname %s ip daddr { %s } counter drop", hostTable, links, guestSet)
-	line("add rule %s forward iifname %s meta mark != %#x ip daddr { %s } counter drop", hostTable, links,
-		storageMark, strings.Join(refusedSet, ", "))
+	line("add rule %s forward iifname %s meta mark != %#x ip daddr @%s counter drop", hostTable, links,
+		storageMark, hostRefusedSet)
 	chain(hostTable, "input", "type filter hook input priority filter; policy accept;")
 	line("add rule %s input iifname %s ct status dnat ct original proto-dst 53 accept", hostTable, links)
 
@@ -500,6 +507,17 @@ func OwnScript(own []netip.Prefix) (string, error) {
 
 // HostTables are the tables HostScript makes, written family name, for listing them.
 func HostTables() []string { return []string{hostTable, hostNATTable} }
+
+// HostRefusedSet is the family, the table and the name of the set HostScript refuses every workspace
+// (#2094), for reading what is in force by its content.
+func HostRefusedSet() (family, table, name string) {
+	family, table, _ = strings.Cut(hostTable, " ")
+
+	return family, table, hostRefusedSet
+}
+
+// hostRefusedSet is the host's set of what every workspace is refused.
+const hostRefusedSet = "refused"
 
 // OwnTables is the table OwnScript writes into, for proving it alone (#1510).
 func OwnTables() []string { return []string{hostTable} }

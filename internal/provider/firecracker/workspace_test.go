@@ -43,6 +43,9 @@ type workspaceHost struct {
 	// empty when they are applied, as a flush someone else ran would: listed with
 	// nothing in it, absent from the listing.
 	shortHost, shortInside string
+	// refusedListing answers a listing of the host's refused set (#2094): "" lists what the host's rules
+	// last applied wrote into it, and "-" answers nothing, as a set not there.
+	refusedListing string
 	// shortHostLater is shortHost from the host rules' second application on, and
 	// hostApplied how many there have been.
 	shortHostLater string
@@ -338,6 +341,17 @@ func (w *workspaceHost) answer(bin string, args []string) []byte {
 		}
 
 		return []byte(w.rules)
+	}
+
+	if bin == nftBinary && !inside && len(args) == 6 && args[1] == "list" && args[2] == "set" {
+		switch w.refusedListing {
+		case "-":
+			return nil
+		case "":
+			return refusedSetListing(w.hostScript)
+		default:
+			return []byte(w.refusedListing)
+		}
 	}
 
 	if bin != nftBinary || len(args) != 5 || args[1] != "list" {
@@ -3105,15 +3119,15 @@ func TestTheHostRulesRefuseTheHostsNetworks(t *testing.T) {
 	script := w.hostScript
 	w.mu.Unlock()
 
-	if !strings.Contains(script, "meta mark != 0xb1e80000 ip daddr { 10.0.0.0/8, 45.12.7.128/26, 100.64.0.0/10, "+
-		"169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 203.0.114.0/24 } counter drop") {
+	if refusedElements(script) != "10.0.0.0/8, 45.12.7.128/26, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, "+
+		"192.168.0.0/16, 203.0.114.0/24" || !strings.Contains(script, "meta mark != 0xb1e80000 ip daddr @refused counter drop") {
 		t.Errorf("the host's rules do not refuse its networks beside the internal ranges:\n%s", script)
 	}
 }
 
 // NETWORKS THAT CANNOT BE READ NEVER WRITE THE HOST'S RULES FROM A GUESS (#1320): rules in force
-// stay as they are, rules that are gone come back without the host's networks, and either way the
-// caller is refused.
+// stay as they are, rules that are gone come back refusing the networks the last proved write refused,
+// never narrower (#2094), and either way the caller is refused.
 func TestTheHostRulesWithTheHostsNetworksUnread(t *testing.T) {
 	t.Parallel()
 
@@ -3159,7 +3173,7 @@ func TestTheHostRulesWithTheHostsNetworksUnread(t *testing.T) {
 		t.Errorf("host rules in force were written again from networks that could not be read")
 	}
 
-	// GONE: back, without the host's networks.
+	// GONE: back, refusing the networks the last proved write did.
 	w.mu.Lock()
 	w.host = workspacenet.RuleCounts{}
 	w.mu.Unlock()
@@ -3176,9 +3190,9 @@ func TestTheHostRulesWithTheHostsNetworksUnread(t *testing.T) {
 		t.Fatalf("host rules that were gone were not put back (applied %d, then %d)", applied, after)
 	}
 
-	if strings.Contains(script, "203.0.114.0/24") || !strings.Contains(script, "ip daddr { 10.0.0.0/8, 100.64.0.0/10, "+
-		"169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop") {
-		t.Errorf("host rules put back with the networks unread hold:\n%s", script)
+	if got := refusedElements(script); got != "10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, "+
+		"192.168.0.0/16, 203.0.114.0/24" {
+		t.Errorf("host rules put back with the networks unread refuse %q:\n%s", got, script)
 	}
 }
 
@@ -3288,5 +3302,146 @@ func TestTheOwnAddressesAreWrittenWithTheHostsNetworksUnread(t *testing.T) {
 
 	if short != flushed {
 		t.Errorf("the host's rules were written %d more times past an own chain that did not hold", short-flushed)
+	}
+}
+
+// refusedSetListing is nft's JSON listing of the host's refused set as script fills it, an address alone
+// for a /32 and a prefix otherwise, as nft 1.0.9 lists one; nothing where script writes none.
+func refusedSetListing(script string) []byte {
+	_, rest, ok := strings.Cut(script, "add element inet billet_workspace refused { ")
+	if !ok {
+		return nil
+	}
+
+	elements, _, _ := strings.Cut(rest, " }")
+
+	var elem []string
+
+	for _, raw := range strings.Split(elements, ", ") {
+		p := netip.MustParsePrefix(raw)
+		if p.Bits() == 32 {
+			elem = append(elem, fmt.Sprintf("%q", p.Addr()))
+
+			continue
+		}
+
+		elem = append(elem, fmt.Sprintf(`{"prefix": {"addr": %q, "len": %d}}`, p.Addr(), p.Bits()))
+	}
+
+	return []byte(`{"nftables": [{"set": {"family": "inet", "name": "refused", "table": "billet_workspace", ` +
+		`"type": "ipv4_addr", "flags": ["interval"], "elem": [` + strings.Join(elem, ", ") + `]}}]}`)
+}
+
+// refusedElements is the elements a host script writes into its refused set.
+func refusedElements(script string) string {
+	_, rest, ok := strings.Cut(script, "add element inet billet_workspace refused { ")
+	if !ok {
+		return ""
+	}
+
+	elements, _, _ := strings.Cut(rest, " }")
+
+	return elements
+}
+
+// RULES KEPT WHILE THE HOST'S NETWORKS CANNOT BE READ ARE NEVER NARROWER THAN THE LAST PROVED WRITE (#2094):
+// their refused set is read by its content, not counted, against the networks that write refused, kept
+// across a restart; one that does not cover them is written again refusing them and what it holds; a
+// record that cannot be read writes what the set holds; and rules a billet from before the record wrote,
+// with nothing recorded and no set to read, are kept as counted.
+func TestHostRulesKeptOnUnreadNetworksAreNeverNarrowerThanTheLastProvedWrite(t *testing.T) {
+	t.Parallel()
+
+	// THE INTERNAL RANGES ALONE, AND ANOTHER NETWORK: a set in force of the same count that does not hold
+	// the network the last proved write refused.
+	stale := `{"nftables": [{"set": {"elem": [{"prefix": {"addr": "10.0.0.0", "len": 8}}, ` +
+		`{"prefix": {"addr": "100.64.0.0", "len": 10}}, {"prefix": {"addr": "169.254.0.0", "len": 16}}, ` +
+		`{"prefix": {"addr": "172.16.0.0", "len": 12}}, {"prefix": {"addr": "192.168.0.0", "len": 16}}, ` +
+		`{"prefix": {"addr": "198.51.100.0", "len": 24}}]}}]}`
+
+	for name, c := range map[string]struct {
+		inForce  string
+		restart  bool
+		record   string
+		rewrites bool
+		refuses  []string
+	}{
+		"covering, kept":                      {},
+		"narrower, written again":             {inForce: stale, rewrites: true, refuses: []string{"203.0.114.0/24", "198.51.100.0/24"}},
+		"narrower after a restart":            {inForce: stale, restart: true, rewrites: true, refuses: []string{"203.0.114.0/24", "198.51.100.0/24"}},
+		"its record unreadable":               {inForce: stale, restart: true, record: "not billet's\n", rewrites: true, refuses: []string{"198.51.100.0/24"}},
+		"an older billet's, nothing recorded": {inForce: "-", restart: true, record: "-"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu     sync.Mutex
+				failed bool
+			)
+
+			h, w, _ := workspaceHarness(t, egress.WithLinkRoutes(func() ([]netip.Prefix, error) {
+				mu.Lock()
+				defer mu.Unlock()
+
+				if failed {
+					return nil, errors.New("netlink is busy")
+				}
+
+				return []netip.Prefix{netip.MustParsePrefix("203.0.114.0/24")}, nil
+			}))
+			want := publishWorkspaceGolden(t, h)
+
+			if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+
+			mu.Lock()
+			failed = true
+			mu.Unlock()
+
+			// A RESTART: nothing this process wrote, its record what the last left, or none, or unreadable.
+			if c.restart {
+				h.p.hostRulesMu.Lock()
+				h.p.onLinkProved, h.p.onLinkProvedKnown, h.p.hostScriptApplied = nil, false, ""
+				h.p.hostRulesMu.Unlock()
+			}
+
+			switch c.record {
+			case "":
+			case "-":
+				if err := os.Remove(h.p.hostNetworksRecord()); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(h.p.hostNetworksRecord(), []byte(c.record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			w.mu.Lock()
+			w.refusedListing = c.inForce
+			applied := w.hostApplied
+			w.mu.Unlock()
+
+			if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(),
+				"which networks this host is on") {
+				t.Errorf("the host's rules with its networks unread answered %v, want refused", err)
+			}
+
+			w.mu.Lock()
+			script, after := w.hostScript, w.hostApplied
+			w.mu.Unlock()
+
+			if rewrote := after != applied; rewrote != c.rewrites {
+				t.Fatalf("the host's rules were written again %v, want %v", rewrote, c.rewrites)
+			}
+
+			for _, n := range c.refuses {
+				if !strings.Contains(refusedElements(script), n) {
+					t.Errorf("the host's rules written again do not refuse %s: %q", n, refusedElements(script))
+				}
+			}
+		})
 	}
 }

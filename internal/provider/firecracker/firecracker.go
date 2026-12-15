@@ -476,6 +476,11 @@ type Provider struct {
 	hostScriptApplied string
 	// hostScriptByMain says whether hostScriptApplied was written for guests routed by main.
 	hostScriptByMain bool
+	// onLinkProved is the host's networks the last proved write refused, this process's or recorded by
+	// an earlier one, once onLinkProvedKnown, under hostRulesMu: what rules kept while those networks
+	// cannot be read must cover (#2094).
+	onLinkProved      []netip.Prefix
+	onLinkProvedKnown bool
 
 	// bridgeExitMu holds ensureBridgeExit to one at a time (GHSA-7m25); bridgeExitSaid is the last
 	// thing keepBridgeExit said of it under the same lock, once bridgeExitSaidOnce, so it is said once
