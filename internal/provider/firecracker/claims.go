@@ -128,7 +128,7 @@ func (p *Provider) claimUID(j jail) (int, error) {
 			"uid is handed out: %w", err)
 	}
 
-	var stray []int
+	var stray []strayUID
 
 	for uid := p.cfg.JailUIDMin; uid < p.cfg.JailUIDMin+p.cfg.JailUIDCount; uid++ {
 		claim := filepath.Join(dir, strconv.Itoa(uid))
@@ -142,29 +142,30 @@ func (p *Provider) claimUID(j jail) (int, error) {
 			continue
 		}
 
-		if !owners[uid] {
+		if len(owners[uid]) == 0 {
 			p.sayUIDsKept(stray)
 
 			return uid, nil
 		}
 
-		// A DEVICE A UID NO LIVE MICROVM HOLDS STILL OWNS: every running guest's own tap is
-		// owned by its uid, which take refused above, so only what nothing claims is said
-		// and counted. The claim just taken is given back; the uid stays out by the device.
+		// A DEVICE A UID NO CLAIM HOLDS STILL OWNS: every running guest's own tap is owned by
+		// its uid, which take refused above, so only what nothing claims is said and counted.
+		// The claim just taken is given back; the uid stays out by the device.
 		if err := p.releaseClaim(claim, j.id); err != nil {
 			return 0, fmt.Errorf("firecracker: give back uid %d, which owns a network device: %w", uid, err)
 		}
 
-		stray = append(stray, uid)
+		stray = append(stray, strayUID{uid: uid, devices: owners[uid]})
 	}
 
 	p.sayUIDsKept(stray)
 
 	if len(stray) > 0 {
-		return 0, fmt.Errorf("firecracker: every uid in %d-%d is claimed by a microVM, but for %d that own a "+
-			"network device no microVM holds (%v), so this host cannot start another; delete those devices "+
-			"or widen node.firecracker.jail_uid_count",
-			p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1, len(stray), stray)
+		return 0, fmt.Errorf("firecracker: no uid in %d-%d is free: %d are claimed under %s and %d no claim "+
+			"there holds are a network device's owner or group (%s), so this host cannot start another; "+
+			"remove those devices once their alias shows they are nobody's, or widen "+
+			"node.firecracker.jail_uid_count", p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1,
+			p.cfg.JailUIDCount-len(stray), p.cfg.ChrootBase, len(stray), strays(stray))
 	}
 
 	return 0, fmt.Errorf("firecracker: every uid in %d-%d is claimed by a running microVM, so this "+
@@ -172,16 +173,47 @@ func (p *Provider) claimUID(j jail) (int, error) {
 		p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1)
 }
 
-// sayUIDsKept says which uids no microVM holds were passed over for owning a network
-// device (#522), which a person frees by deleting the device: a tap a teardown could not
-// delete, or one something else made.
-func (p *Provider) sayUIDsKept(uids []int) {
+// strayUID is a jail uid no claim holds that is a network device's owner or group, and
+// those devices.
+type strayUID struct {
+	uid     int
+	devices []string
+}
+
+// maxStraysSaid bounds the uids a log line or a refusal names; the rest are counted.
+const maxStraysSaid = 8
+
+// strays names the first maxStraysSaid uids with their devices, and counts the rest.
+func strays(all []strayUID) string {
+	said := make([]string, 0, min(len(all), maxStraysSaid))
+
+	for _, s := range all[:min(len(all), maxStraysSaid)] {
+		names := make([]string, 0, len(s.devices))
+		for _, d := range s.devices {
+			names = append(names, bounded(d))
+		}
+
+		said = append(said, fmt.Sprintf("%d: %s", s.uid, strings.Join(names, ", ")))
+	}
+
+	if len(all) > maxStraysSaid {
+		said = append(said, fmt.Sprintf("and %d more", len(all)-maxStraysSaid))
+	}
+
+	return strings.Join(said, "; ")
+}
+
+// sayUIDsKept says which uids no claim holds were passed over for being a network
+// device's owner or group (#522), which a person frees by removing the device once its
+// alias shows it is nobody's: a tap a teardown could not delete, one something else made,
+// or another deployment's under another chroot base on an overlapping range.
+func (p *Provider) sayUIDsKept(uids []strayUID) {
 	if len(uids) == 0 {
 		return
 	}
 
-	p.log.Warn("jail uids own a network device on this host, so no microVM is given them until it is deleted",
-		"uids", uids)
+	p.log.Warn("jail uids no claim holds are a network device's owner or group, so no microVM is given them "+
+		"until the device is gone", "uids", strays(uids))
 }
 
 // take claims one name for a jail, reporting whether it got it.

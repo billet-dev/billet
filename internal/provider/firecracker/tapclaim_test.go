@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -534,11 +535,19 @@ func TestAStuckTapsUIDIsHandedToNoLaunchUntilItsDeviceGoes(t *testing.T) {
 	h.refuse = nil
 	h.mu.Unlock()
 
+	// THE NEXT MICROVM'S JAIL THERE, so what holds its claim is a live jail's.
 	next := h.p.jailFor("billet-0123456789abcdef0123456789abcdee")
+	if err := os.MkdirAll(next.dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	uid, err := h.p.claimUID(next)
 	if err != nil {
 		t.Fatalf("the next launch's uid: %v", err)
+	}
+
+	if claimExists(t, filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(ours))) {
+		t.Errorf("the claim taken on uid %d, which owns the stuck tap, was not given back", ours)
 	}
 
 	tap, err := h.p.claimTap(t.Context(), next)
@@ -595,9 +604,8 @@ func TestAUIDIsHandedToNoLaunchWhileItsDevicesCannotBeRead(t *testing.T) {
 	}
 }
 
-// THE HOST'S DEVICES' OWNERS, AS SYSFS LISTS THEM (#522): a tap's owner file, -1 for
-// none, no file for a device of another kind; an owner billet cannot read is
-// could-not-tell.
+// THE HOST'S DEVICES' OWNERS, AS SYSFS LISTS THEM (#522): a tap's owner and group files, -1 for none,
+// neither file for a device of another kind; one billet cannot read is could-not-tell.
 func TestTheHostsDeviceOwnersAreReadFromSysfs(t *testing.T) {
 	t.Parallel()
 
@@ -631,13 +639,19 @@ func TestTheHostsDeviceOwnersAreReadFromSysfs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// AND ONE WHOSE OWNER AND GROUP ARE THE SAME ID is named once.
+	if err := os.WriteFile(filepath.Join(root, "mine0", "group"), []byte("1000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	owners, err := sysDeviceOwnersIn(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(owners) != 3 || !owners[900003] || !owners[1000] || !owners[900007] {
-		t.Errorf("the host's device owners read as %v, want 900003, 1000 and the group 900007", owners)
+	want := map[int][]string{900003: {"bt-3"}, 1000: {"mine0"}, 900007: {"tap-none"}}
+	if !reflect.DeepEqual(owners, want) {
+		t.Errorf("the host's device owners read as %v, want %v", owners, want)
 	}
 
 	// AN OWNER THAT IS NOT A NUMBER, and one that fails to read some other way (here a
@@ -697,12 +711,13 @@ func TestOnlyAUIDNoMicroVMHoldsIsSaidToOwnAStrayDevice(t *testing.T) {
 	h.p.cfg.JailUIDCount = 3
 
 	_, err := h.p.claimUID(h.p.jailFor("billet-0123456789abcdef0123456789abcded"))
-	if err == nil || !strings.Contains(err.Error(), "but for 1 that own") || !strings.Contains(err.Error(), "[900002]") {
-		t.Errorf("a full range's refusal = %v, want it to count uid 900002 alone", err)
+	if err == nil || !strings.Contains(err.Error(), "2 are claimed") ||
+		!strings.Contains(err.Error(), `1 no claim there holds are a network device's owner or group (900002: "leftover0")`) {
+		t.Errorf("a full range's refusal = %v, want it to count uid 900002 alone, with its device", err)
 	}
 
-	if got := logged.String(); !strings.Contains(got, "uids=[900002]") {
-		t.Errorf("the log did not name uid 900002 alone: %s", got)
+	if got := logged.String(); !strings.Contains(got, `uids="900002: \"leftover0\""`) {
+		t.Errorf("the log did not name uid 900002 and its device alone: %s", got)
 	}
 
 	if claimExists(t, filepath.Join(h.p.claimsDir("uids"), "900002")) {
@@ -719,5 +734,26 @@ func TestOnlyAUIDNoMicroVMHoldsIsSaidToOwnAStrayDevice(t *testing.T) {
 	if _, err := h.p.claimUID(h.p.jailFor("billet-0123456789abcdef0123456789abcdec")); err == nil ||
 		!strings.Contains(err.Error(), "claimed by a running microVM") || strings.Contains(err.Error(), "delete") {
 		t.Errorf("a range full of running microVMs was refused as %v", err)
+	}
+}
+
+// A REFUSAL NAMES AT MOST maxStraysSaid UIDS (#522), each with its devices quoted, and
+// counts the rest, so a range full of stray devices does not fill every launch's error.
+func TestStraysAreNamedBoundedAndCounted(t *testing.T) {
+	t.Parallel()
+
+	all := make([]strayUID, 0, maxStraysSaid+2)
+	for i := range maxStraysSaid + 2 {
+		all = append(all, strayUID{uid: 900000 + i, devices: []string{"bt-" + strconv.Itoa(i), "x\ny"}})
+	}
+
+	got := strays(all)
+
+	if !strings.HasPrefix(got, `900000: "bt-0", "x\ny"; 900001: "bt-1"`) {
+		t.Errorf("strays began %q, want each uid with its devices quoted", got)
+	}
+
+	if strings.Contains(got, "900008") || !strings.HasSuffix(got, "; and 2 more") {
+		t.Errorf("strays = %q, want the first %d named and 2 counted", got, maxStraysSaid)
 	}
 }

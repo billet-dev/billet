@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -362,25 +363,28 @@ func sysTapOwner(tap string) (int, bool, error) {
 	return sysTapOwnerIn(sysNetDir, tap)
 }
 
-// sysDeviceOwners is every id that may open a network device in /sys/class/net
-// (#522): a tun or tap device's owner and group files, -1 for one not set, and no file
-// for any other kind of device. The kernel lets a process attach to a tap whose owner is
-// its euid or whose group it is in, and a VMM runs with its uid as its gid, so both
-// count. A device gone between the listing and its read is none, and so is an entry
-// that is no device's directory (bonding's bonding_masters, a file, answers ENOTDIR) or
-// a device the kernel is unregistering (ENODEV, read from kernfs's source and not
-// measured); a read that failed any other way is could-not-tell.
-func sysDeviceOwners() (map[int]bool, error) { return sysDeviceOwnersIn(sysNetDir) }
+// sysDeviceOwners is every id named as a network device's owner or group in
+// /sys/class/net, with the devices it names (#522): a tun or tap device's owner and group
+// files, each -1 when not set, and neither file for a bridge, a veth or loopback
+// (measured on kernel 7.0, 2026-12-15). The kernel refuses to attach a process whose euid
+// is not a set owner, or that is not in a set group; a VMM's gid is its uid, so a jail uid
+// named as either is passed over (more than needed where both are set). A tap with
+// neither set is open to any process holding /dev/net/tun, which no per-uid rule mends.
+// A device gone between the listing and its read is none, and so is an entry that is no
+// device's directory (bonding's bonding_masters, a file, answers ENOTDIR) or a device the
+// kernel is unregistering (ENODEV, read from kernfs's source and not measured); a read
+// that failed any other way is could-not-tell.
+func sysDeviceOwners() (map[int][]string, error) { return sysDeviceOwnersIn(sysNetDir) }
 
 // sysDeviceOwnersIn is sysDeviceOwners against a device directory of the caller's
 // choosing.
-func sysDeviceOwnersIn(root string) (map[int]bool, error) {
+func sysDeviceOwnersIn(root string) (map[int][]string, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, fmt.Errorf("firecracker: list the host's network devices: %w", err)
 	}
 
-	owners := map[int]bool{}
+	owners := map[int][]string{}
 
 	for _, e := range entries {
 		for _, file := range []string{"owner", "group"} {
@@ -400,8 +404,8 @@ func sysDeviceOwnersIn(root string) (map[int]bool, error) {
 					bounded(e.Name()), file)
 			}
 
-			if id >= 0 {
-				owners[id] = true
+			if id >= 0 && !slices.Contains(owners[id], e.Name()) {
+				owners[id] = append(owners[id], e.Name())
 			}
 		}
 	}

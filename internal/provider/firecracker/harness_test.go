@@ -1692,8 +1692,9 @@ func (f *fakeHold) events() []string {
 	return append([]string(nil), f.asked...)
 }
 
-// deviceOwners is every uid that owns a device on the fake host, or deviceOwnersErr.
-func (h *harness) deviceOwners() (map[int]bool, error) {
+// deviceOwners is every uid that owns a device on the fake host, with the devices it
+// owns, or deviceOwnersErr.
+func (h *harness) deviceOwners() (map[int][]string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -1701,11 +1702,11 @@ func (h *harness) deviceOwners() (map[int]bool, error) {
 		return nil, h.deviceOwnersErr
 	}
 
-	owners := map[int]bool{}
+	owners := map[int][]string{}
 
-	for _, owner := range h.devices {
+	for name, owner := range h.devices {
 		if owner >= 0 {
-			owners[owner] = true
+			owners[owner] = append(owners[owner], name)
 		}
 	}
 
