@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
@@ -363,8 +364,10 @@ func sysTapOwner(tap string) (int, bool, error) {
 
 // sysDeviceOwners is every uid that owns a network device in /sys/class/net (#522): a
 // tun or tap device's owner file, -1 for one with none, and no file for any other kind
-// of device. A device gone between the listing and its read is none; a read that failed
-// any other way is could-not-tell.
+// of device. A device gone between the listing and its read is none, and so is an entry
+// that is no device's directory (bonding's bonding_masters, a file, answers ENOTDIR) or a
+// device the kernel is unregistering (kernfs answers ENODEV); a read that failed any
+// other way is could-not-tell.
 func sysDeviceOwners() (map[int]bool, error) { return sysDeviceOwnersIn(sysNetDir) }
 
 // sysDeviceOwnersIn is sysDeviceOwners against a device directory of the caller's
@@ -379,7 +382,7 @@ func sysDeviceOwnersIn(root string) (map[int]bool, error) {
 
 	for _, e := range entries {
 		raw, err := os.ReadFile(filepath.Join(root, e.Name(), "owner"))
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENODEV) {
 			continue
 		}
 

@@ -596,6 +596,11 @@ func TestTheHostsDeviceOwnersAreReadFromSysfs(t *testing.T) {
 
 	root := t.TempDir()
 
+	// bonding_masters is a file beside the devices where the bonding module is loaded.
+	if err := os.WriteFile(filepath.Join(root, "bonding_masters"), []byte("bond0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	for name, owner := range map[string]string{"bt-3": "900003\n", "mine0": "1000\n", "tap-none": "-1\n", "eth0": ""} {
 		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
 			t.Fatal(err)
