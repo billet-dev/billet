@@ -95,14 +95,15 @@ const attachWhyWait = 5 * time.Second
 // credentials reach.
 func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*edge.Attachment, *api.Refusal) {
 	access, compute, held, refused := e.admit(ctx, g, id, true)
-	if refused != nil {
-		return nil, refused
-	}
 
 	// WHAT THE OPEN TOOK OF THE ALLOWANCE TO ASK IS GIVEN BACK once it is answered, whatever it is answered;
 	// its terminal's claim on the rechecks stays only for a terminal handed over (#2102).
 	opened := false
 	defer func() { held.done(opened) }()
+
+	if refused != nil {
+		return nil, refused
+	}
 
 	ws := access.Workspace
 
@@ -265,30 +266,31 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string, ope
 		return api.Access{}, workspace.Compute{}, allowanceHeld{}, refused
 	}
 
+	// PAST THE API'S DECISION, every answer carries the access it followed and hands its hold to the caller,
+	// which gives it back once it has answered: a preflight asks again whether the person still sees the
+	// workspace before it says why, and may ask GitHub then.
+	handed = true
+
 	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
 	// workspace, as the API says every other refusal.
 	if e.plane == nil {
-		return access, workspace.Compute{}, allowanceHeld{}, refuseAttachNoWire
+		return access, workspace.Compute{}, held, refuseAttachNoWire
 	}
 
 	if guarded && owner {
 		if held, refused = e.hold(access.Workspace, true, opening); refused != nil {
-			return access, workspace.Compute{}, allowanceHeld{}, refused
+			return access, workspace.Compute{}, held, refused
 		}
 	}
 
-	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
-	// again whether the person still sees the workspace before it says why.
 	if refused := e.prove(ctx, access.Workspace, !access.Owner(), false); refused != nil {
-		return access, workspace.Compute{}, allowanceHeld{}, refused
+		return access, workspace.Compute{}, held, refused
 	}
 
 	compute, err := e.computes.WorkspaceCompute(ctx, access.Workspace.CurrentCompute)
 	if err != nil {
-		return access, workspace.Compute{}, allowanceHeld{}, refuseAttachUnread
+		return access, workspace.Compute{}, held, refuseAttachUnread
 	}
-
-	handed = true
 
 	return access, compute, held, nil
 }

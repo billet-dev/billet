@@ -30,13 +30,14 @@ const (
 )
 
 // attachCost is what an open or a preflight asks of GitHub: the owner's proof, and a collaborator's own, at
-// most twice (their write, then their sight, to word a refusal).
+// most twice (their write, then their sight, to word a refusal) at the API's decision and twice again at the
+// last check, should a refusal meanwhile have forgotten the first.
 func attachCost(owner bool) int64 {
 	if owner {
 		return ownerProofReads
 	}
 
-	return ownerProofReads + 2*granteeProofReads
+	return ownerProofReads + 4*granteeProofReads
 }
 
 // openTerminal is one open terminal's claim on its installation's allowance: its owner's proof, which every
@@ -69,9 +70,10 @@ func newAllowanceGuard(now func() time.Time, recheck time.Duration,
 
 // demand is what installation's open terminals' rechecks ask of GitHub for the next left of the hour, as
 // #2099 asks them: an owner's proof once a half interval for every owner, however many terminals share it
-// (the shortest interval among them, rechecks under way at once asking one), and a collaborator's own proof
-// at every one of their rechecks, and once more for the recheck that ends it, which asks their sight after
-// their write to word its refusal. Every count is rounded up, so the guard errs toward the rechecks.
+// (the shortest interval among them, rechecks under way at once asking one), and once more for a proof
+// already under way, whose reads are not all spent; and a collaborator's own proof at every one of their
+// rechecks, once more for one under way, and once more for the recheck that ends it, which asks their sight
+// after their write to word its refusal. Every count is rounded up, so the guard errs toward the rechecks.
 func (g *allowanceGuard) demand(installation int64, left time.Duration, extra *openTerminal) int64 {
 	owners := map[ownerKey]time.Duration{}
 	var reads int64
@@ -82,7 +84,7 @@ func (g *allowanceGuard) demand(installation int64, left time.Duration, extra *o
 			owners[t.owner] = half
 		}
 		if t.shared {
-			reads += granteeProofReads * (windows(left, every) + 1)
+			reads += granteeProofReads * (windows(left, every) + 2)
 		}
 	}
 	for t := range g.open[installation] {
@@ -92,7 +94,7 @@ func (g *allowanceGuard) demand(installation int64, left time.Duration, extra *o
 		count(extra)
 	}
 	for _, half := range owners {
-		reads += ownerProofReads * windows(left, half)
+		reads += ownerProofReads * (windows(left, half) + 1)
 	}
 
 	return reads

@@ -54,14 +54,22 @@ func (b RESTBudget) sameHour(old RESTBudget) bool {
 	return d <= resetJitter && d >= -resetJitter
 }
 
-// after is b recorded after old: within one hour, its reset is the later of the two, so what holds back
-// until the reset never ends at the earlier statement of it.
-func (b RESTBudget) after(old RESTBudget) RESTBudget {
-	if b.sameHour(old) && old.Reset.After(b.Reset) {
-		b.Reset = old.Reset
+// Merged is what old and b together state, b read after old: the later hour's, and within one hour the
+// lowest remaining until the latest reset either stated, so what holds back until the reset never ends at
+// an earlier statement of it.
+func (b RESTBudget) Merged(old RESTBudget) RESTBudget {
+	switch {
+	case b.Supersedes(old):
+		if b.sameHour(old) && old.Reset.After(b.Reset) {
+			b.Reset = old.Reset
+		}
+
+		return b
+	case b.sameHour(old) && b.Reset.After(old.Reset):
+		old.Reset = b.Reset
 	}
 
-	return b
+	return old
 }
 
 // resetJitter is how far apart two statements of one hour's reset may be.
@@ -107,15 +115,10 @@ func (r *restAccount) answered(operation string, status int, header http.Header,
 	r.mu.Lock()
 	observer := r.observer
 	if budget, ok := budgetOf(header, now); ok && status != http.StatusUnauthorized {
-		switch {
-		case !r.stated:
-			r.budget, r.stated = budget, true
-		case budget.Supersedes(r.budget):
-			r.budget = budget.after(r.budget)
-		case budget.sameHour(r.budget) && budget.Reset.After(r.budget.Reset):
-			// ONE HOUR'S LATEST RESET is kept whatever its statement left.
-			r.budget.Reset = budget.Reset
+		if r.stated {
+			budget = budget.Merged(r.budget)
 		}
+		r.budget, r.stated = budget, true
 	}
 	r.mu.Unlock()
 

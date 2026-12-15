@@ -106,17 +106,19 @@ func githubSnapshot(accounts []restAccount, allowances *billetgithub.Allowances,
 				continue
 			}
 
-			if seen, ok := newest[a.installation]; !ok || b.Supersedes(seen) {
-				newest[a.installation] = b
+			if seen, ok := newest[a.installation]; ok {
+				b = b.Merged(seen)
 			}
+			newest[a.installation] = b
 		}
 
 		// AND EVERY WORKSPACES APP INSTALLATION'S, as the process's one record of it holds it (#2102).
 		allowances.Each(func(installation int64, b billetgithub.RESTBudget) {
 			id := strconv.FormatInt(installation, 10)
-			if seen, ok := newest[id]; !ok || b.Supersedes(seen) {
-				newest[id] = b
+			if seen, ok := newest[id]; ok {
+				b = b.Merged(seen)
 			}
+			newest[id] = b
 		})
 
 		snap := metrics.Snapshot{}

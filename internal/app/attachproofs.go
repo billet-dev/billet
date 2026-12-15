@@ -54,10 +54,11 @@ type ownerProofs struct {
 	inflight map[ownerKey]*ownerFlight
 }
 
-// ownerFlight is one recheck's proof under way: done closes once yes says GitHub's answer.
+// ownerFlight is one recheck's proof under way, asked at asked: done closes once yes says GitHub's answer.
 type ownerFlight struct {
 	done       chan struct{}
 	generation uint64
+	asked      time.Time
 	yes        bool
 }
 
@@ -65,50 +66,59 @@ func newOwnerProofs(now func() time.Time) *ownerProofs {
 	return &ownerProofs{now: now, yes: map[ownerKey]time.Time{}, inflight: map[ownerKey]*ownerFlight{}}
 }
 
-// reusable says a yes for k within within is kept, or else names the recheck's proof under way it may join.
-func (p *ownerProofs) reusable(k ownerKey, within time.Duration) (bool, *ownerFlight) {
+// take decides, in one step, how a proof of k is answered: a recheck (reuse) by a yes kept from within
+// within, or by joining a recheck's proof under way of the current generation asked within within;
+// anything else asks GitHub at the generation and time take returns, a recheck's registered for others to
+// join (lead).
+func (p *ownerProofs) take(k ownerKey, reuse bool, within time.Duration,
+) (kept bool, join *ownerFlight, generation uint64, asked time.Time, lead *ownerFlight) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if at, ok := p.yes[k]; ok && p.now().Sub(at) < within {
-		return true, nil
+	now := p.now()
+	if reuse {
+		if at, ok := p.yes[k]; ok && now.Sub(at) < within {
+			return true, nil, 0, time.Time{}, nil
+		}
+
+		if f := p.inflight[k]; f != nil && f.generation == p.generation && now.Sub(f.asked) < within {
+			return false, f, 0, time.Time{}, nil
+		}
+
+		lead = &ownerFlight{done: make(chan struct{}), generation: p.generation, asked: now}
+		p.inflight[k] = lead
 	}
 
-	if f := p.inflight[k]; f != nil && f.generation == p.generation {
-		return false, f
-	}
-
-	return false, nil
+	return false, nil, p.generation, now, lead
 }
 
-// joined says the proof f, waited for, said yes under the generation that is still current; anything else
-// leaves its joiner to ask for itself.
-func (p *ownerProofs) joined(ctx context.Context, f *ownerFlight) bool {
+// joinOutcome is what a recheck that joined a proof under way learnt of it.
+type joinOutcome int
+
+const (
+	// joinedNo is any answer but a yes still current: the recheck asks for itself.
+	joinedNo joinOutcome = iota
+	joinedYes
+	// joinedEnded is the recheck's own context ending while it waited: it records nothing.
+	joinedEnded
+)
+
+// joined waits for f and says what it answered.
+func (p *ownerProofs) joined(ctx context.Context, f *ownerFlight) joinOutcome {
 	select {
 	case <-f.done:
 	case <-ctx.Done():
-		return false
+		return joinedEnded
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return f.yes && f.generation == p.generation
-}
-
-// fly registers a recheck's proof of k under way, unless one of the current generation already is.
-func (p *ownerProofs) fly(k ownerKey, generation uint64) *ownerFlight {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if cur := p.inflight[k]; cur != nil && cur.generation == generation {
-		return nil
+	if f.yes && f.generation == p.generation {
+		return joinedYes
 	}
 
-	f := &ownerFlight{done: make(chan struct{}), generation: generation}
-	p.inflight[k] = f
-
-	return f
+	return joinedNo
 }
 
 // land ends f with GitHub's answer, waking every recheck that joined it.
@@ -125,14 +135,6 @@ func (p *ownerProofs) land(k ownerKey, f *ownerFlight, yes bool) {
 	p.mu.Unlock()
 
 	close(f.done)
-}
-
-// begin is the generation and the time a proof begins at.
-func (p *ownerProofs) begin() (uint64, time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	return p.generation, p.now()
 }
 
 // answered keeps GitHub's answer for k to a proof asked at asked under generation: a yes only when no no and
@@ -200,20 +202,32 @@ func (p *ownerProofs) prove(ctx context.Context, ws workspace.Workspace, reuse b
 		return refused
 	}
 
-	var f *ownerFlight
-	if reuse {
-		kept, under := p.reusable(k, within)
-		if kept || under != nil && p.joined(ctx, under) {
+	for {
+		kept, join, generation, asked, lead := p.take(k, reuse, within)
+
+		switch {
+		case kept:
 			return nil
+		case join == nil:
+			return p.lead(ctx, k, lead, generation, asked, ask)
+		}
+
+		switch p.joined(ctx, join) {
+		case joinedYes:
+			return nil
+		case joinedEnded:
+			// ITS RECHECK ENDED WHILE IT WAITED: no answer, and nothing recorded that would move the generation
+			// under the proof it waited on.
+			return refuseAttachUnproved
 		}
 	}
+}
 
-	generation, asked := p.begin()
-	if reuse {
-		f = p.fly(k, generation)
-	}
-
-	// LANDED ON EVERY PATH, a panic's included, so no recheck that joined it waits on it for nothing.
+// lead asks GitHub for the proof of k, at generation and asked, and keeps its answer; f, a recheck's, is
+// landed on every path, a panic's included, so no recheck that joined it waits on it for nothing.
+func (p *ownerProofs) lead(ctx context.Context, k ownerKey, f *ownerFlight, generation uint64, asked time.Time,
+	ask func(context.Context) *api.Refusal,
+) *api.Refusal {
 	yes := false
 	defer func() { p.land(k, f, yes) }()
 

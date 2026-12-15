@@ -36,6 +36,7 @@ func (c *countedFake) server(t *testing.T) *httptest.Server {
 			h.Set("X-Ratelimit-Remaining", "1")
 			h.Set("X-Ratelimit-Used", "4999")
 			h.Set("X-Ratelimit-Reset", strconv.FormatInt(c.reset.Unix(), 10))
+			h.Set("X-Ratelimit-Resource", "core")
 		} else {
 			c.mu.Lock()
 			c.remaining--
