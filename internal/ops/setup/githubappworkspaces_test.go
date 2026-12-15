@@ -552,8 +552,13 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 				t.Errorf("the block written is %+v (%v), want App 4242 and no path", block, ok)
 			}
 
-			// THE RECOVERY IT PRINTED RUNS AGAINST THE CONFIG IT LEFT, and publishes the key it saved.
+			// THE RECOVERY IT PRINTED RUNS AGAINST THE CONFIG IT LEFT, and publishes the key it saved; and its
+			// last word says the key is not published yet.
 			if tc.err != nil {
+				if !strings.Contains(out.String(), "key              NOT published to the identity store yet") {
+					t.Errorf("a failed publication is not said at the end:\n%s", out.String())
+				}
+
 				ks.err = nil
 
 				var again bytes.Buffer

@@ -298,6 +298,9 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// this answers no error, which would read as "run it again" and mint a second App.
 	published := false
 
+	// pending is the command that publishes a key whose publication failed, said again at the end.
+	pending := ""
+
 	if stored {
 		param := k.keyParam(planned.Server.IdentitySSM(), target.Name)
 
@@ -312,10 +315,16 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 			return nil
 		case err != nil:
-			fmt.Fprintf(env.Stderr, "\nThe %s %d was created and its key saved to %s, but publishing it to %s "+
-				"failed:\n  %v\n\nThe key is NOT lost. Do not run this command again. Fix the problem above and "+
-				"publish it:\n  %s\n", k.noun, result.App.ID, o.keyPath, param, err,
-				storeKeyCommand(k, plan.path, target.Name, o.keyPath))
+			pending = storeKeyCommand(k, plan.path, target.Name, o.keyPath)
+
+			// ON STDERR BESIDE THE DIAGNOSTIC, AND ON STDOUT IF THAT FAILS: a recovery no stream took is
+			// one nobody runs.
+			say := fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but publishing it to %s failed:\n"+
+				"  %v\n\nThe key is NOT lost. Do not run this command again. Fix the problem above and publish it:\n"+
+				"  %s\n", k.noun, result.App.ID, o.keyPath, param, err, pending)
+			if _, werr := io.WriteString(env.Stderr, say); werr != nil {
+				fmt.Fprint(env.Stdout, say)
+			}
 		default:
 			published = true
 
@@ -350,8 +359,15 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 			"key read from the store: until then it may be the only copy.\n", o.keyPath)
 	}
 
-	fmt.Fprintf(env.Stdout, "  config           %s (updated)\n\nThen run: billet check --config %s\n", plan.path,
-		plan.path)
+	fmt.Fprintf(env.Stdout, "  config           %s (updated)\n", plan.path)
+
+	// A KEY NOT YET PUBLISHED IS SAID LAST, where a reader looks: until it is, this App's every
+	// request is refused, and `billet check` reports it missing without failing.
+	if pending != "" {
+		fmt.Fprintf(env.Stdout, "  key              NOT published to the identity store yet; run:\n    %s\n", pending)
+	}
+
+	fmt.Fprintf(env.Stdout, "\nThen run: billet check --config %s\n", plan.path)
 
 	return nil
 }
