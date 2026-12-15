@@ -12,9 +12,9 @@ import (
 const listJobRunWindowPage = `-- name: ListJobRunWindowPage :many
 WITH page AS (
     SELECT lease_id FROM job_series
-     WHERE lease_id > CAST($1 AS TEXT)
+     WHERE lease_id > CAST($2 AS TEXT)
      ORDER BY lease_id
-     LIMIT CAST($2 AS BIGINT)
+     LIMIT CAST($3 AS BIGINT)
 ),
 due AS (
     SELECT p.lease_id, h.started_at, h.result_at
@@ -24,14 +24,15 @@ due AS (
      WHERE h.started_at IS NOT NULL AND h.result_at != ''
        AND (w.lease_id IS NULL OR w.started_at != h.started_at
             OR w.result_at != h.result_at
-            OR w.revision != CAST($3 AS BIGINT))
+            OR w.revision != CAST($4 AS BIGINT))
 )
 SELECT p.lease_id,
        CAST(CASE WHEN d.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS due,
        COALESCE(d.started_at, '') AS started_at,
        COALESCE(d.result_at, '') AS result_at,
        CAST(COALESCE(s.codec, 0) AS BIGINT) AS codec,
-       COALESCE(s.series, '') AS series
+       CAST(CASE WHEN length(s.series) > CAST($1 AS BIGINT) THEN 1 ELSE 0 END AS BIGINT) AS oversized,
+       CAST(CASE WHEN length(s.series) > CAST($1 AS BIGINT) THEN '' ELSE COALESCE(s.series, '') END AS TEXT) AS series
   FROM page p
   LEFT JOIN due d ON d.lease_id = p.lease_id
   LEFT JOIN job_series s ON s.lease_id = p.lease_id AND d.lease_id IS NOT NULL
@@ -39,6 +40,7 @@ SELECT p.lease_id,
 `
 
 type ListJobRunWindowPageParams struct {
+	MaxEncoded int64
 	AfterLease string
 	MaxRows    int64
 	Revision   int64
@@ -50,6 +52,7 @@ type ListJobRunWindowPageRow struct {
 	StartedAt string
 	ResultAt  string
 	Codec     int64
+	Oversized int64
 	Series    string
 }
 
@@ -60,12 +63,21 @@ type ListJobRunWindowPageRow struct {
 // one is, its window and its series' bytes, which the sweep derives the row
 // from.
 //
+// A SERIES LONGER THAN @max_encoded IS NOT READ: its text comes back empty and
+// oversized says why, so a damaged row cannot make the sweep allocate more than
+// a page of series is bounded to; a reader reads it as it always did.
+//
 // THE PAGE IS OF SERIES, NOT OF SERIES WITHOUT A ROW, so a pass over a ledger
 // whose every series has one reads a bounded range of keys a transaction rather
 // than walk every key in one; and a series not due is not joined, so none of
 // its bytes is read.
 func (q *Queries) ListJobRunWindowPage(ctx context.Context, arg ListJobRunWindowPageParams) ([]ListJobRunWindowPageRow, error) {
-	rows, err := q.db.QueryContext(ctx, listJobRunWindowPage, arg.AfterLease, arg.MaxRows, arg.Revision)
+	rows, err := q.db.QueryContext(ctx, listJobRunWindowPage,
+		arg.MaxEncoded,
+		arg.AfterLease,
+		arg.MaxRows,
+		arg.Revision,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +91,7 @@ func (q *Queries) ListJobRunWindowPage(ctx context.Context, arg ListJobRunWindow
 			&i.StartedAt,
 			&i.ResultAt,
 			&i.Codec,
+			&i.Oversized,
 			&i.Series,
 		); err != nil {
 			return nil, err

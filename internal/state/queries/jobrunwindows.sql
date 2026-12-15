@@ -71,6 +71,10 @@ ON CONFLICT (lease_id) DO UPDATE
 -- one is, its window and its series' bytes, which the sweep derives the row
 -- from.
 --
+-- A SERIES LONGER THAN @max_encoded IS NOT READ: its text comes back empty and
+-- oversized says why, so a damaged row cannot make the sweep allocate more than
+-- a page of series is bounded to; a reader reads it as it always did.
+--
 -- THE PAGE IS OF SERIES, NOT OF SERIES WITHOUT A ROW, so a pass over a ledger
 -- whose every series has one reads a bounded range of keys a transaction rather
 -- than walk every key in one; and a series not due is not joined, so none of
@@ -96,7 +100,8 @@ SELECT p.lease_id,
        COALESCE(d.started_at, '') AS started_at,
        COALESCE(d.result_at, '') AS result_at,
        CAST(COALESCE(s.codec, 0) AS BIGINT) AS codec,
-       COALESCE(s.series, '') AS series
+       CAST(CASE WHEN length(s.series) > CAST(@max_encoded AS BIGINT) THEN 1 ELSE 0 END AS BIGINT) AS oversized,
+       CAST(CASE WHEN length(s.series) > CAST(@max_encoded AS BIGINT) THEN '' ELSE COALESCE(s.series, '') END AS TEXT) AS series
   FROM page p
   LEFT JOIN due d ON d.lease_id = p.lease_id
   LEFT JOIN job_series s ON s.lease_id = p.lease_id AND d.lease_id IS NOT NULL

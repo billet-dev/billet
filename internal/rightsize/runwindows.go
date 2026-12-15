@@ -43,6 +43,9 @@ func DeriveRunWindows(ctx context.Context, store RunWindowStore, after string, p
 		}
 
 		page, err := store.RunWindowsDue(ctx, after, RunWindowPage)
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
 			return after, tally, err
 		}

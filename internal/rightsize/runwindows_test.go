@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -242,5 +243,51 @@ func TestAShortLastPageEndsThePass(t *testing.T) {
 	if err != nil || next != "" || tally.Kept != RunWindowPage+3 || store.reads != 2 {
 		t.Fatalf("a pass over a page and a short one = %q, %+v, %v in %d reads; want the end after two reads",
 			next, tally, err, store.reads)
+	}
+}
+
+// A PASS STOPPED AS A CAUGHT-UP LAST PAGE COMES BACK IS STOPPED, never done: with nothing due on it, nothing
+// else would notice, and the cursor would go back to the first series as though the pass had ended.
+func TestAPassStoppedOnACaughtUpLastPageIsStopped(t *testing.T) {
+	t.Parallel()
+
+	store := &windowStore{series: due(t, 3), kept: map[string]alloc.LeaseRunWindow{}}
+	for _, p := range store.series {
+		store.kept[p.LeaseID] = alloc.LeaseRunWindow{LeaseID: p.LeaseID}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopping := &stopAfter{windowStore: store, pages: 1, cancel: cancel}
+
+	next, _, err := DeriveRunWindows(ctx, stopping, "", 0)
+	if !errors.Is(err, context.Canceled) || next != "" || store.writes != 0 {
+		t.Errorf("a pass stopped on its last page = %q, %v after %d writes; want it stopped where it began",
+			next, err, store.writes)
+	}
+}
+
+// THE RUN'S OWN COVERAGE IS A CHECK OF ITS OWN (Codex, 2026-12-15): a counter that resets can leave the
+// window's covered time short while the whole intervals inside it are covered, so the inner coverage does
+// not imply the outer. A disk counter that falls at 11 ms and would overflow at 1 s leaves 9 ms of a 999 ms
+// run covered and 988 ms of its inner intervals.
+func TestARunsOwnCoverageIsCheckedApart(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	tl := usage.Timeline{First: at, Points: []usage.Point{
+		{OffsetMillis: 0, DiskRead: 0},
+		{OffsetMillis: 10, DiskRead: math.MaxInt64},
+		{OffsetMillis: 11, DiskRead: 0},
+		{OffsetMillis: 12, DiskRead: 0},
+		{OffsetMillis: 1000, DiskRead: math.MaxInt64},
+	}}
+	rw := tl.RunWindowOf(at.Add(time.Millisecond), at.Add(1000*time.Millisecond))
+	limit := time.Duration(rightsizeCoverage * float64(rw.Span))
+	if rw.Span != 999*time.Millisecond || rw.Covered >= limit || rw.InnerCovered < limit {
+		t.Fatalf("the fixture's window reads %+v; want its own coverage short and its inner intervals' not", rw)
+	}
+	if cores, measured := runCores(alloc.JobRunWindow{Readable: true, Span: rw.Span, Covered: rw.Covered,
+		Inner: rw.Inner, InnerSpan: rw.InnerSpan, InnerCovered: rw.InnerCovered,
+		InnerCPUMicros: rw.InnerCPUMicros}); measured {
+		t.Errorf("a run whose own coverage is %v of %v was measured at %v cores", rw.Covered, rw.Span, cores)
 	}
 }

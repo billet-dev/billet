@@ -446,7 +446,7 @@ func TestAPageReadsNoSeriesThatIsNotDue(t *testing.T) {
 
 	if err := a.db.View(t.Context(), func(q querier) error {
 		rows, err := state.ReadQueries(q).ListJobRunWindowPage(t.Context(), ledgerdb.ListJobRunWindowPageParams{
-			MaxRows: 10, Revision: RunWindowRevision})
+			MaxRows: 10, Revision: RunWindowRevision, MaxEncoded: maxEncodedSeries})
 		if err != nil {
 			return err
 		}
@@ -464,5 +464,135 @@ func TestAPageReadsNoSeriesThatIsNotDue(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("read a page: %v", err)
+	}
+}
+
+// A ROW FOR A START ITS HISTORY NO LONGER HOLDS IS NO ROW, as one for another result is: the detail page reads
+// the series, the sweep finds the lease due, a late write for the old start keeps nothing, and the write for
+// the new start replaces it.
+func TestARunWindowForAnotherStartIsDerivedAgain(t *testing.T) {
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	writeDetailRows(t, a, []detailRow{{lease: leaseNamed(1), started: base, series: true}})
+	end := base.Add(time.Hour)
+	finishJobs(t, a, end, leaseNamed(1))
+	old := LeaseRunWindow{LeaseID: leaseNamed(1), StartedAt: ts(base), ResultAt: ts(end), Window: aRunWindow()}
+	if n, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{old}); err != nil || n != 1 {
+		t.Fatalf("RecordJobRunWindows = %d, %v", n, err)
+	}
+	moved := base.Add(time.Second)
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE job_history SET started_at = $1 WHERE lease_id = $2`, ts(moved),
+			leaseNamed(1))
+		return err
+	}); err != nil {
+		t.Fatalf("move the start: %v", err)
+	}
+
+	visited := false
+	if err := a.JobDetails(t.Context(), base.Add(-time.Hour), base.Add(time.Hour), func(d *JobDetail) error {
+		visited = true
+		window, err := d.RunWindow()
+		if err != nil {
+			return err
+		}
+		series, err := d.Series()
+		if window != nil || series == nil {
+			t.Errorf("a row for the old start read %+v and series %v, want the series", window, series != nil)
+		}
+
+		return err
+	}); err != nil || !visited {
+		t.Fatalf("JobDetails: %v (visited %t)", err, visited)
+	}
+	page, err := a.RunWindowsDue(t.Context(), "", 10)
+	if err != nil || len(page.Due) != 1 || page.Due[0].StartedAt != ts(moved) {
+		t.Fatalf("RunWindowsDue = %+v, %v; want the lease due for its new start", page.Due, err)
+	}
+	fresh := LeaseRunWindow{LeaseID: leaseNamed(1), StartedAt: ts(moved), ResultAt: ts(end), Window: aRunWindow()}
+	if n, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{fresh}); err != nil || n != 1 {
+		t.Errorf("the write for the new start = %d, %v; want it to replace the old", n, err)
+	}
+	// A LATE WRITE FOR THE OLD START, a pass that read the lease before it moved, keeps nothing over the new.
+	if n, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{old}); err != nil || n != 0 {
+		t.Errorf("a late write for the old start = %d, %v; want nothing kept", n, err)
+	}
+	if got, ok := keptRunWindow(t, a, leaseNamed(1)); !ok || got != fresh {
+		t.Errorf("kept %+v (%t), want %+v", got, ok, fresh)
+	}
+}
+
+// A BATCH NAMING A LEASE TWICE IS REFUSED before it takes the writer slot, as both engines would not answer it
+// alike; and a row whose inner intervals cover under a microsecond is refused, its CPU a division by zero.
+func TestARunWindowBatchIsRefusedWhatNoEngineAnswersAlike(t *testing.T) {
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	writeDetailRows(t, a, []detailRow{{lease: leaseNamed(1), started: base, series: true}})
+	end := base.Add(time.Hour)
+	finishJobs(t, a, end, leaseNamed(1))
+	row := LeaseRunWindow{LeaseID: leaseNamed(1), StartedAt: ts(base), ResultAt: ts(end), Window: aRunWindow()}
+
+	if _, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{row, row}); err == nil ||
+		!strings.Contains(err.Error(), "twice") {
+		t.Errorf("a batch naming a lease twice answered %v", err)
+	}
+	if _, ok := keptRunWindow(t, a, leaseNamed(1)); ok {
+		t.Error("a refused batch kept a row")
+	}
+
+	tiny := row
+	tiny.Window = JobRunWindow{Readable: true, Span: 900, Covered: 900, Inner: true, InnerSpan: 900,
+		InnerCovered: 900, InnerCPUMicros: 1}
+	if _, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{tiny}); err == nil {
+		t.Error("a row whose inner intervals cover 900 ns was kept")
+	}
+}
+
+// A SERIES LONGER THAN ANY A NODE SENDS IS NOT READ BY THE SWEEP: its text never comes back, and it is said
+// unreadable, so a damaged row cannot make a page allocate past its bound.
+func TestAnOversizedSeriesIsNotRead(t *testing.T) {
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	writeDetailRows(t, a, []detailRow{
+		{lease: leaseNamed(1), started: base, series: true},
+		{lease: leaseNamed(2), started: base, series: true},
+	})
+	finishJobs(t, a, base.Add(time.Hour), leaseNamed(1), leaseNamed(2))
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE job_series SET series = $1 WHERE lease_id = $2`,
+			strings.Repeat("A", maxEncodedSeries+4), leaseNamed(2))
+		return err
+	}); err != nil {
+		t.Fatalf("damage a series: %v", err)
+	}
+
+	if err := a.db.View(t.Context(), func(q querier) error {
+		rows, err := state.ReadQueries(q).ListJobRunWindowPage(t.Context(), ledgerdb.ListJobRunWindowPageParams{
+			MaxRows: 10, Revision: RunWindowRevision, MaxEncoded: maxEncodedSeries})
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			big := r.LeaseID == leaseNamed(2)
+			if (r.Oversized == 1) != big || (big && r.Series != "") || (!big && r.Series == "") {
+				t.Errorf("lease %s: oversized %d, %d bytes of series", r.LeaseID, r.Oversized, len(r.Series))
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("read a page: %v", err)
+	}
+	page, err := a.RunWindowsDue(t.Context(), "", 10)
+	if err != nil || len(page.Due) != 2 {
+		t.Fatalf("RunWindowsDue = %+v, %v", page.Due, err)
+	}
+	for _, p := range page.Due {
+		if big := p.LeaseID == leaseNamed(2); p.Unreadable != big || (big && p.Data != nil) {
+			t.Errorf("lease %s read unreadable %t with %d bytes", p.LeaseID, p.Unreadable, len(p.Data))
+		}
+	}
+	if maxEncodedSeries < MaxUsageSeriesBytes*4/3 {
+		t.Errorf("the bound %d is under the base64 of the largest series a node sends", maxEncodedSeries)
 	}
 }

@@ -39,6 +39,9 @@ func (w JobRunWindow) Validate() error {
 		return fmt.Errorf("alloc: a run window with nothing inside it carries inner figures")
 	case w.Span < 0 || w.Covered < 0 || w.InnerSpan < 0 || w.InnerCovered < 0 || w.InnerCPUMicros < 0:
 		return fmt.Errorf("alloc: a run window has a negative figure")
+	// THE CPU IS OVER THE INNER COVERED TIME IN MICROSECONDS, so a covered time under one would divide by zero.
+	case w.InnerCovered > 0 && w.InnerCovered < time.Microsecond:
+		return fmt.Errorf("alloc: a run window's inner intervals cover less than a microsecond")
 	}
 
 	return nil
@@ -62,6 +65,10 @@ const (
 
 // MaxRunWindowBatch is the most rows one write takes, one short transaction.
 const MaxRunWindowBatch = 256
+
+// maxEncodedSeries is the longest series text the sweep reads: the base64 of the largest series a node may
+// send (MaxUsageSeriesBytes). One longer is damaged, and is skipped rather than read.
+const maxEncodedSeries = (MaxUsageSeriesBytes + 2) / 3 * 4
 
 // RunWindowRevision is the revision of the derivation every row this binary writes is of, and the only one it
 // reads (#2104). A change to how a series is decoded or a window integrated (internal/usage's codecs and
@@ -144,6 +151,16 @@ func (a *Allocator) RecordJobRunWindows(ctx context.Context, rows []LeaseRunWind
 			MaxRunWindowBatch)
 	}
 
+	// ONE ROW A LEASE A BATCH: PostgreSQL refuses a statement whose ON CONFLICT DO UPDATE meets a row the same
+	// statement inserted, where SQLite would take the first, so a batch naming a lease twice is no batch.
+	seen := make(map[string]bool, len(rows))
+	for i := range rows {
+		if seen[rows[i].LeaseID] {
+			return 0, fmt.Errorf("alloc: a batch of run windows names lease %s twice", rows[i].LeaseID)
+		}
+		seen[rows[i].LeaseID] = true
+	}
+
 	packed, count, err := packRunWindows(rows)
 	if err != nil {
 		return 0, err
@@ -169,7 +186,7 @@ func (a *Allocator) RecordJobRunWindows(ctx context.Context, rows []LeaseRunWind
 // PendingRunWindow is a kept series whose run window is due: its job has a start and a result and no row
 // for that window. StartedAt and ResultAt are as the history holds them, From and To as a reader parses
 // them, zero where it cannot; Data is the series' bytes, and Unreadable says the ledger's copy of them is
-// not base64, which a reader refuses rather than reads.
+// not base64 or is longer than any series a node sends, which the sweep skips rather than reads.
 type PendingRunWindow struct {
 	LeaseID             string
 	StartedAt, ResultAt string
@@ -197,7 +214,7 @@ func (a *Allocator) RunWindowsDue(ctx context.Context, after string, limit int) 
 		var err error
 		rows, err = state.ReadQueries(q).ListJobRunWindowPage(ctx,
 			ledgerdb.ListJobRunWindowPageParams{AfterLease: after, MaxRows: int64(limit),
-				Revision: RunWindowRevision})
+				Revision: RunWindowRevision, MaxEncoded: maxEncodedSeries})
 		if err != nil {
 			return fmt.Errorf("alloc: list series whose run window is due: %w", err)
 		}
@@ -220,7 +237,7 @@ func (a *Allocator) RunWindowsDue(ctx context.Context, after string, limit int) 
 		p := PendingRunWindow{LeaseID: r.LeaseID, StartedAt: r.StartedAt, ResultAt: r.ResultAt,
 			From: parseStamp(r.StartedAt), To: parseStamp(r.ResultAt), Codec: int(r.Codec)}
 		data, err := base64.StdEncoding.DecodeString(r.Series)
-		if err != nil {
+		if err != nil || r.Oversized == 1 {
 			p.Unreadable = true
 		} else {
 			p.Data = data
