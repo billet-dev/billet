@@ -27,14 +27,15 @@ func (s *windowStore) RunWindowsDue(_ context.Context, after string, limit int,
 		last string
 		seen int
 	)
-	for _, p := range s.series {
+	for i := range s.series {
+		p := &s.series[i]
 		if p.LeaseID <= after || seen == limit {
 			continue
 		}
 		seen++
 		last = p.LeaseID
 		if _, ok := s.kept[p.LeaseID]; !ok {
-			out = append(out, p)
+			out = append(out, *p)
 		}
 	}
 
@@ -224,7 +225,8 @@ func (s *stopAfter) RunWindowsDue(ctx context.Context, after string, limit int) 
 	error,
 ) {
 	page, last, err := s.windowStore.RunWindowsDue(ctx, after, limit)
-	if s.pages--; s.pages == 0 {
+	s.pages--
+	if s.pages == 0 {
 		s.cancel()
 	}
 
