@@ -114,10 +114,15 @@ jobs:
           sha_win_x64=$(sha_for win-x64)
           # BILLET_SHA_EXTRACT_END
 
-          case "$version" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "github named the release '$version', which is not a version" >&2; exit 1 ;;
-          esac
+          # THREE NUMBERS AND NOTHING ELSE: the version names a branch and a URL, and a
+          # tag such as 2.340.0#1 would make the issue's compare URL another ref's.
+          # Run by TestAVersionIsThreeNumbers.
+          # BILLET_VERSION_CHECK_BEGIN
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "github named the release '$version', which is not a version" >&2
+            exit 1
+          fi
+          # BILLET_VERSION_CHECK_END
 
           for pair in "linux-x64:$sha" "linux-arm64:$sha_linux_arm64" "osx-arm64:$sha_osx_arm64" "win-x64:$sha_win_x64"; do
             platform=${pair%%:*}
@@ -177,29 +182,43 @@ jobs:
         # origin and a `gh` that records what it is asked.
         run: |
           set -euo pipefail
-          # A FAILURE INSIDE $(...) FAILS THE ASSIGNMENT, and so the run: without
-          # this, bash runs a command substitution without -e, and a failed read of
-          # the issues or the branch would read as none.
-          shopt -s inherit_errexit
 
           title_of() { printf 'Runner: actions/runner %s is out; open its PR from runner-release/%s' "$1" "$1"; }
 
-          # THE OPEN ISSUE WITH THIS EXACT TITLE, every page of the repository's open
-          # issues read (never search, whose index lags, and never a first page
-          # alone), pull requests left out; empty when there is none, and a failed
-          # read fails the run.
-          issue_titled() {
+          # EVERY OPEN ISSUE THIS WORKFLOW OPENS, as "<number> <version>" lines in
+          # number order: every page of the repository's open issues read (never
+          # search, whose index lags, and never a first page alone), pull requests
+          # left out, only a title exactly of title_of's shape. A failed read fails
+          # the run: the pipeline's status is the function's.
+          release_issues() {
             gh api --paginate "repos/$REPOSITORY/issues?state=open&per_page=100" |
-              jq -rs --arg t "$1" '[add // [] | .[] | select(.pull_request == null and .title == $t) | .number][0] // empty'
+              jq -rs '[add // [] | .[] | select(.pull_request == null) | . as $i
+                | ($i.title | capture("^Runner: actions/runner (?<v>[0-9]+[.][0-9]+[.][0-9]+) is out; open its PR from runner-release/(?<w>[0-9]+[.][0-9]+[.][0-9]+)$"))
+                | select(.v == .w) | "\($i.number) \(.v)"] | sort_by(split(" ")[0] | tonumber) | .[]'
           }
+          issues=$(release_issues)
 
-          # A RELEASE THE PIN HAS TAKEN UP HAS NOTHING LEFT TO ASK, whichever release
-          # is out now: its issue is closed on every run, so one merged the day before
-          # the next release still closes.
-          done=$(issue_titled "$(title_of "$CURRENT")")
-          if [ -n "$done" ]; then
-            gh issue close "$done" --repo "$REPOSITORY" --comment "The pin is now \`$CURRENT\`."
-          fi
+          # ONE ISSUE STANDS, AND ONLY FOR THE NEWEST RELEASE WHILE THE PIN IS BEHIND
+          # IT. Every other release's issue is closed on every run: one the pin took
+          # up, one the pin went past (two merged between polls, or a poll that
+          # failed), and one a newer release supersedes. Of two for the same
+          # release, the lowest number stands and the rest are closed as its
+          # duplicates.
+          keep=""
+          while read -r number version; do
+            [ -n "$number" ] || continue
+            if [ "$version" = "$VERSION" ] && [ "$VERSION" != "$CURRENT" ]; then
+              if [ -z "$keep" ]; then
+                keep=$number
+                continue
+              fi
+              gh issue close "$number" --repo "$REPOSITORY" --comment "A duplicate of #$keep."
+            elif [ "$version" = "$CURRENT" ]; then
+              gh issue close "$number" --repo "$REPOSITORY" --comment "The pin is now \`$CURRENT\`."
+            else
+              gh issue close "$number" --repo "$REPOSITORY" --comment "The pin is now \`$CURRENT\`, and the newest release is \`$VERSION\`."
+            fi
+          done <<<"$issues"
 
           if [ "$VERSION" = "$CURRENT" ]; then
             exit 0
@@ -236,7 +255,7 @@ jobs:
           # for runner-release/<v>. A git that could not ask fails the run.
           branch_presence() {
             local refs
-            refs=$(git ls-remote origin "refs/heads/$branch")
+            refs=$(git ls-remote origin "refs/heads/$branch") || return
             printf '%s\n' "$refs" | awk -v r="refs/heads/$branch" \
               '$2 == r { found = 1 } END { print (found ? "present" : "absent") }'
           }
@@ -267,7 +286,7 @@ jobs:
           else
             git checkout -b "$branch"
             git add internal/runnerrelease/pinned.txt
-            git commit --file - <<COMMIT
+            git commit --signoff --file - <<COMMIT
           Runner: take up actions/runner $VERSION
 
           Published $PUBLISHED; the pin was $CURRENT.
@@ -326,11 +345,9 @@ jobs:
           # ONE ISSUE A RELEASE, its body kept current. This runs daily and a release
           # stands for weeks; a second issue every morning would train everybody to
           # ignore them.
-          title=$(title_of "$VERSION")
-          number=$(issue_titled "$title")
-          if [ -n "$number" ]; then
-            gh issue edit "$number" --repo "$REPOSITORY" --body "$body"
-            echo "issue #$number for $VERSION is open; its body is current (branch $branch_state)"
+          if [ -n "$keep" ]; then
+            gh issue edit "$keep" --repo "$REPOSITORY" --body "$body"
+            echo "issue #$keep for $VERSION is open; its body is current (branch $branch_state)"
           else
-            gh issue create --repo "$REPOSITORY" --title "$title" --body "$body"
+            gh issue create --repo "$REPOSITORY" --title "$(title_of "$VERSION")" --body "$body"
           fi

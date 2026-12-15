@@ -31,8 +31,11 @@ type workflowFile struct {
 		Permissions map[string]string `yaml:"permissions"`
 		Steps       []struct {
 			Name string            `yaml:"name"`
+			ID   string            `yaml:"id"`
+			If   string            `yaml:"if"`
 			Uses string            `yaml:"uses"`
 			With map[string]string `yaml:"with"`
+			Env  map[string]string `yaml:"env"`
 			Run  string            `yaml:"run"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
@@ -75,8 +78,8 @@ func TestTheReleaseBumpWorkflowHoldsOnlyWhatItWrites(t *testing.T) {
 	t.Parallel()
 
 	w := readWorkflow(t)
-	if len(w.Permissions) != 0 {
-		t.Errorf("the workflow grants %v to every job; it grants nothing", w.Permissions)
+	if w.Permissions == nil || len(w.Permissions) != 0 {
+		t.Errorf("the workflow grants %v to every job; it says `permissions: {}`", w.Permissions)
 	}
 	want := map[string]string{"contents": "write", "issues": "write"}
 	if got := w.Jobs["check"].Permissions; !reflect.DeepEqual(got, want) {
@@ -96,6 +99,66 @@ func TestTheReleaseBumpWorkflowHoldsOnlyWhatItWrites(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "gh pr ") || strings.Contains(string(raw), "pull-requests") {
 		t.Error("the workflow touches pull requests")
+	}
+}
+
+// THE STEP RUNS ON EVERY RUN, GIVEN WHAT THE READ STEP SAID: it closes a taken-up release's issue, which a
+// condition on the versions would skip, and each value it reads is one the read step writes.
+func TestTheBumpStepIsWiredToTheReadStep(t *testing.T) {
+	t.Parallel()
+
+	steps := readWorkflow(t).Jobs["check"].Steps
+	read, bump := -1, -1
+	for i, step := range steps {
+		switch {
+		case step.ID == "read":
+			read = i
+		case step.Name == bumpStep:
+			bump = i
+		}
+	}
+	if read < 0 || bump < read {
+		t.Fatalf("the read step is at %d and the bump at %d; want the read first", read, bump)
+	}
+	if cond := steps[bump].If; cond != "" {
+		t.Errorf("the bump step runs only if %q; it runs on every run", cond)
+	}
+	want := map[string]string{
+		"GH_TOKEN": "${{ github.token }}", "REPOSITORY": "${{ github.repository }}",
+		"VERSION": "${{ steps.read.outputs.version }}", "SHA": "${{ steps.read.outputs.sha }}",
+		"SHA_LINUX_ARM64": "${{ steps.read.outputs.sha_linux_arm64 }}",
+		"SHA_OSX_ARM64":   "${{ steps.read.outputs.sha_osx_arm64 }}",
+		"SHA_WIN_X64":     "${{ steps.read.outputs.sha_win_x64 }}",
+		"CURRENT":         "${{ steps.read.outputs.current }}", "PUBLISHED": "${{ steps.read.outputs.published }}",
+		"DEADLINE": "${{ steps.read.outputs.deadline }}",
+	}
+	if !reflect.DeepEqual(steps[bump].Env, want) {
+		t.Errorf("the bump step is given\n%v\nwant\n%v", steps[bump].Env, want)
+	}
+	for name, value := range want {
+		output, ok := strings.CutPrefix(value, "${{ steps.read.outputs.")
+		if !ok {
+			continue
+		}
+		output = strings.TrimSuffix(output, " }}")
+		if !strings.Contains(steps[read].Run, `echo "`+output+`=$`) {
+			t.Errorf("%s reads the read step's %s, which it does not write", name, output)
+		}
+	}
+}
+
+// A VERSION IS THREE NUMBERS AND NOTHING ELSE, since it names a branch and a URL.
+func TestAVersionIsThreeNumbers(t *testing.T) {
+	t.Parallel()
+
+	block := dedent(workflowBlock(t, "BILLET_VERSION_CHECK"))
+	for version, ok := range map[string]bool{"2.339.0": true, "10.0.12": true, "2.340.0#1": false, "2.340": false,
+		"v2.340.0": false, "2.340.0-rc1": false, "": false, "2.340.0\n": false} {
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", "set -euo pipefail\nversion=$1\n"+block, "check", version)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"}
+		if err := cmd.Run(); (err == nil) != ok {
+			t.Errorf("the version %q was taken %t, want %t", version, err == nil, ok)
+		}
 	}
 }
 
@@ -212,13 +275,26 @@ type ghCall []string
 
 // The fake gh: every call's arguments in a file of their own, numbered, and the open issues' pages for
 // `gh api`, or its failure.
+//
+// It answers only the repository's open issues, and every page only to --paginate: without it gh answers the
+// first page, so a step that did not page would be seen to miss what the second holds.
 const fakeGH = `#!/usr/bin/env bash
 set -eu
 n=$(find "$FAKE_GH_CALLS" -type f | wc -l)
 printf '%s\0' "$@" > "$FAKE_GH_CALLS/$(printf '%04d' "$n")"
 if [ "$1" = api ]; then
   [ "$FAKE_GH_API_FAILS" = 0 ] || { echo "gh: HTTP 502" >&2; exit 1; }
-  cat "$FAKE_GH_PAGES"
+  paginate=0
+  path=
+  for a in "${@:2}"; do
+    case "$a" in
+      --paginate) paginate=1 ;;
+      -*) echo "gh: the fake does not know $a" >&2; exit 2 ;;
+      *) path=$a ;;
+    esac
+  done
+  [ "$path" = "repos/acme/billet/issues?state=open&per_page=100" ] || { echo "gh: no such fixture $path" >&2; exit 2; }
+  if [ "$paginate" = 1 ]; then cat "$FAKE_GH_PAGES"; else head -n 1 "$FAKE_GH_PAGES"; fi
 fi
 `
 
@@ -393,6 +469,13 @@ func TestANewReleasePushesItsBranchAndOpensItsIssue(t *testing.T) {
 		"Runner: take up actions/runner 9.999.0" {
 		t.Errorf("the pushed commit is %q", subject)
 	}
+	// SIGNED OFF AS ITS AUTHOR, the bot: the DCO check exempts by who opened the pull request, and a maintainer
+	// opens this one.
+	author := f.git(t, f.root, "--git-dir", f.origin, "log", "-1", "--format=%an <%ae>", pushed)
+	if trailers := f.git(t, f.root, "--git-dir", f.origin, "log", "-1", "--format=%(trailers:key=Signed-off-by,valueonly)", pushed); trailers != author ||
+		author != "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" {
+		t.Errorf("the commit by %q is signed off by %q", author, trailers)
+	}
 	if main := f.git(t, f.root, "--git-dir", f.origin, "show", "refs/heads/main:internal/runnerrelease/pinned.txt"); main != "9.998.0 old" {
 		t.Errorf("main now pins %q; only the branch moves", main)
 	}
@@ -482,10 +565,14 @@ func TestABranchEndingTheSameIsNotTheBranch(t *testing.T) {
 	}
 }
 
-// A RELEASE THE PIN HAS TAKEN UP HAS ITS ISSUE CLOSED, on every run: when it is the newest, nothing else is
-// done; when a newer one is out, that one's branch and issue follow.
-func TestAReleaseThePinHasTakenUpHasItsIssueClosed(t *testing.T) {
+// ONE ISSUE STANDS, AND ONLY FOR THE NEWEST RELEASE WHILE THE PIN IS BEHIND IT: the pin's own release's
+// issue is closed whether the newest is that release or a newer one; one the pin went past, two merged
+// between polls, is closed too; and of two for the newest, the lowest number stands and the other is closed
+// as its duplicate. Only a title exactly of the workflow's shape is the workflow's.
+func TestOneIssueStandsForTheNewestRelease(t *testing.T) {
 	t.Parallel()
+
+	const titleSkipped = "Runner: actions/runner 9.997.0 is out; open its PR from runner-release/9.997.0"
 
 	f := newBumpFixture(t)
 	f.pages = []string{"[" + openIssue(4, titleOld, false) + "]"}
@@ -500,12 +587,38 @@ func TestAReleaseThePinHasTakenUpHasItsIssueClosed(t *testing.T) {
 		t.Error("a release the pin holds had a branch pushed")
 	}
 
+	f.pages = []string{
+		"[" + openIssue(9, titleNew, false) + "," + openIssue(2, titleSkipped, false) + "]",
+		"[" + openIssue(4, titleOld, false) + "," + openIssue(7, titleNew, false) + "," +
+			openIssue(8, titleNew+" ", false) + "," + openIssue(5, "Runner: actions/runner 9.998.0 is out", false) + "," +
+			openIssue(6, "Runner: actions/runner 9.998.0 is out; open its PR from runner-release/9.997.0", false) + "]",
+	}
 	calls, out, err = f.run(t, stepEnv("9.999.0")...)
 	if err != nil {
 		t.Fatalf("the step failed (%v):\n%s", err, out)
 	}
-	if got := issueCalls(calls); !reflect.DeepEqual(got, []string{"close 4", "create --repo"}) {
-		t.Errorf("gh was asked %v, want the old issue closed and the new one created", got)
+	if got, want := issueCalls(calls), []string{"close 2", "close 4", "close 9", "edit 7"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("gh was asked %v, want %v", got, want)
+	}
+	for _, c := range calls {
+		if c[0] != "issue" || c[1] != "close" {
+			continue
+		}
+		comment := flag(c, "--comment")
+		switch c[2] {
+		case "2":
+			if !strings.Contains(comment, "the newest release is `9.999.0`") {
+				t.Errorf("the skipped release's issue was closed saying %q", comment)
+			}
+		case "4":
+			if comment != "The pin is now `9.998.0`." {
+				t.Errorf("the taken-up release's issue was closed saying %q", comment)
+			}
+		case "9":
+			if comment != "A duplicate of #7." {
+				t.Errorf("the duplicate was closed saying %q", comment)
+			}
+		}
 	}
 }
 
