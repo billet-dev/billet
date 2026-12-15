@@ -4861,15 +4861,16 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 		local = h.openForkNets()
 
 		// NEVER NARROWER THAN ITS RULES IN FORCE (#2129): one whose host's networks cannot be read is written
-		// refusing every network its found chain refuses, beside what it would be refused without them.
+		// refusing every network its found chain refuses, beside what it would be refused without them. ONE
+		// WHOSE CHAIN CANNOT BE READ, OR DROPS EVERYTHING as a close leaves it, IS NOT SERVED until a sweep reads
+		// the host's networks: it stays as its rules left it, never written refusing less.
 		if local.routesErr != nil {
-			if kept, err := h.foundRefusal(ctx, attachment); err == nil {
-				local.kept = kept
-			} else {
-				h.log.Warn("could not read what a running open fork's rules refuse, so it is taken back refusing "+
-					"the internal ranges and this node's addresses alone until a sweep reads the host's networks",
-					"guest", attachment.Key, "error", err)
+			kept, err := h.foundRefusal(ctx, attachment)
+			if err != nil {
+				return fail("read what the found rules refuse for", err)
 			}
+
+			local.kept = kept
 		}
 	}
 

@@ -392,3 +392,38 @@ func TestWhatAFoundChainRefusesIsReadFromItsRefusalAlone(t *testing.T) {
 		t.Errorf("rules going elsewhere were read as a refusal: %v (%v)", none, err)
 	}
 }
+
+// AN OPEN FORK WHOSE FOUND CHAIN DROPS EVERYTHING, OR CANNOT BE READ, IS NOT TAKEN BACK ON UNREAD NETWORKS
+// (#2129): a close of this node's refuses everything, which no list of networks says, so writing its rules
+// from what can be read would refuse it less; it stays as its rules left it until a sweep reads them.
+func TestAnOpenForkWhoseFoundChainIsClosedOrUnreadIsNotTakenBackOnUnreadNetworks(t *testing.T) {
+	t.Parallel()
+
+	for name, chain := range map[string]string{
+		"closed": `{"nftables": [{"rule": {"chain": "job_` + guestKey + `", "expr": [{"drop": null}]}}]}`,
+		"unread": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			f.routedGuests = `{"nftables":[{"map":{"elem":[["bw-7",{"jump":{"target":"job_` + guestKey + `"}}]]}}]}`
+			f.jobs = `{"nftables":[{"map":{"elem":[[3001,{"jump":{"target":"dns_` + guestKey + `"}}]]}}]}`
+			f.jobChain = chain
+
+			h := aHost(t, f)
+			h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
+			h.rules = provedRules
+			keepFile(t, h, aWorkspace(), Observe())
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			for _, script := range f.allScripts() {
+				if strings.Contains(script, "add chain inet billet_egress_routed refuse_"+guestKey) {
+					t.Errorf("an open fork whose found chain is %s was written refusing what could be read:\n%s",
+						name, script)
+				}
+			}
+		})
+	}
+}

@@ -154,6 +154,12 @@ func refusedBy(listing []byte, target string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 
 	for _, entry := range doc.Nftables {
+		// A CHAIN THIS NODE CLOSED REFUSES EVERYTHING, which no list of networks says: could-not-tell, never
+		// a chain that refuses nothing.
+		if entry.Rule != nil && dropsAll(entry.Rule.Expr) {
+			return nil, errClosedChain
+		}
+
 		if entry.Rule == nil || !goesTo(entry.Rule.Expr, target) {
 			continue
 		}
@@ -204,6 +210,28 @@ func refusedBy(listing []byte, target string) ([]netip.Prefix, error) {
 	}
 
 	return out, nil
+}
+
+// errClosedChain is a found chain a close of this node's left, a drop of everything.
+var errClosedChain = errors.New("egress: the found chain drops everything, as a close leaves it")
+
+// dropsAll says whether a rule drops whatever reaches it: a drop with nothing but a counter before it.
+func dropsAll(exprs []map[string]json.RawMessage) bool {
+	drop := false
+
+	for _, expr := range exprs {
+		for key := range expr {
+			switch key {
+			case "drop":
+				drop = true
+			case "counter":
+			default:
+				return false
+			}
+		}
+	}
+
+	return drop
 }
 
 // goesTo says whether a rule's expressions end it at target, by a goto or a jump.
