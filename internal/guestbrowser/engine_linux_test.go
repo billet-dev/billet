@@ -2010,12 +2010,16 @@ func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
 func TestAProcessReapedBeforeItsWaitIsAnsweredReapedOnce(t *testing.T) {
 	t.Parallel()
 
-	cmd := exec.CommandContext(t.Context(), "true")
+	// A LEADER THAT EXITS AT ONCE, ITS GROUP KEPT BY A CHILD, so the group the reap signals is still
+	// this test's own: the reap's kill ends the child.
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sleep 60 & exit 0")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }) //nolint:errcheck // a group the reap ended already
 
 	// REAPED HERE, by its pid, outside its handle.
 	for {
