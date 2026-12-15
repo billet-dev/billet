@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
 )
 
@@ -47,7 +48,8 @@ func contextWithRuns(t *testing.T, stateDir, app string) string {
 				[]any{"5e550001000000000000000000000001", app, contextID, at(time.Hour), at(time.Minute), at(0), at(0),
 					at(time.Minute)}},
 			{`INSERT INTO browser_sessions (id, application_id, context_id, golden_id, state, asked, idle_timeout_s,
-				deadline, start_by, last_activity_at, created_at) VALUES (?, ?, ?, 'g', 'running', '{}', 300, ?, ?, ?, ?)`,
+				deadline, start_by, last_activity_at, created_at, egress_preference) VALUES (?, ?, ?, 'g', 'running', '{}',
+				300, ?, ?, ?, ?, 'at_last_address')`,
 				[]any{"5e550002000000000000000000000002", app, contextID, at(2 * time.Hour), at(31 * time.Minute),
 					at(30 * time.Minute), at(30 * time.Minute)}},
 			{`INSERT INTO browser_session_egress (session_id, probe, address, created_at, measured_at) VALUES
@@ -100,7 +102,8 @@ func TestAnOperatorReadsAContextsRuns(t *testing.T) {
 	out, _ := apps(t, cfg, "", "contexts", "runs", "backend", "user-1")
 	for _, want := range []string{`Context "user-1" (` + contextID + `) of application "backend": last address ` +
 		"9.9.9.9, its saving session 5e550001000000000000000000000001's", "session 5e550002000000000000000000000002, " +
-		"created", "running: address unknown (probed, nothing recorded); sign-in not probed",
+		"created", "running: address unknown (probed, nothing recorded) (placed on a host last measured at its last " +
+		"address); sign-in not probed",
 		"session 5e550001000000000000000000000001", "released: address 9.9.9.9"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("contexts runs printed %q; want it to say %q", out, want)
@@ -120,7 +123,8 @@ func TestAnOperatorReadsAContextsRuns(t *testing.T) {
 		got.Runs[0].Egress != "unmeasured" || got.Runs[0].Address != "" || got.Runs[0].EndedAt != nil ||
 		got.Runs[1].Egress != "measured" || got.Runs[1].Address != "9.9.9.9" || got.Runs[1].MeasuredAt == nil ||
 		got.Runs[1].EndedAt == nil || got.Runs[1].SignIn != "not_probed" ||
-		got.Runs[0].Session != "5e550002000000000000000000000002" {
+		got.Runs[0].Session != "5e550002000000000000000000000002" || got.Runs[0].Preference != "at_last_address" ||
+		got.Runs[1].Preference != "" {
 		t.Errorf("contexts runs --json by its id printed %s (%v)", shown, err)
 	}
 
@@ -178,5 +182,31 @@ func TestNamesAreReadOnEitherSideOfTheFlagsAndAfterADoubleDash(t *testing.T) {
 		case c.err == "" && (err != nil || !slices.Equal(names, c.names) || *limit != c.limit):
 			t.Errorf("%q read %q with --limit %d, %v; want %q and %d", c.args, names, *limit, err, c.names, c.limit)
 		}
+	}
+}
+
+// EVERY PREFERENCE IS SAID IN ITS OWN WORDS (#1565), and none to prefer says nothing.
+func TestEveryPreferenceIsSaidInItsOwnWords(t *testing.T) {
+	t.Parallel()
+
+	seen := map[string]bool{}
+
+	for p, want := range map[browser.EgressPreference]string{
+		browser.PreferenceAtLastAddress:          "last measured at its last address",
+		browser.PreferenceLastAddressUnavailable: "no host at its last address could take it",
+		browser.PreferenceNoHostAtLastAddress:    "no host was last measured at its last address",
+		browser.PreferenceNotRecorded:            "placed before billet recorded",
+		browser.PreferenceUnreadable:             "not one billet wrote",
+	} {
+		got := preferenceWords(p)
+		if !strings.Contains(got, want) || seen[got] {
+			t.Errorf("%q is said %q; want it to say %q, in words of its own", p, got, want)
+		}
+
+		seen[got] = true
+	}
+
+	if got := preferenceWords(browser.PreferenceNone); got != "" {
+		t.Errorf("none to prefer is said %q, want nothing", got)
 	}
 }

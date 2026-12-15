@@ -389,9 +389,28 @@ func (a *Allocator) placeWorkspaceCompute(
 	ctx context.Context, tx querier, vcpu int, memory config.ByteSize,
 	keep func(n nodeRow, caps workspaceCaps) bool,
 ) (string, string, placementCost, bool, error) {
+	return a.placeWorkspaceComputePreferring(ctx, tx, vcpu, memory, keep, nil)
+}
+
+// placeWorkspaceComputePreferring is placeWorkspaceCompute, a host prefer names chosen before any
+// other with room, by the placer's own rule within each (#1565). A PREFERENCE CHOOSES A HOST AND
+// DECIDES NOTHING ELSE: what keep admits, a host's room, its floors and the deployment's ceiling
+// are the same, so a session placed with one is placed wherever it would be without it, or there.
+func (a *Allocator) placeWorkspaceComputePreferring(
+	ctx context.Context, tx querier, vcpu int, memory config.ByteSize,
+	keep func(n nodeRow, caps workspaceCaps) bool, prefer func(node string) bool,
+) (string, string, placementCost, bool, error) {
 	wp, err := a.workspacePlacer(ctx, tx, vcpu, memory, keep)
 	if err != nil {
 		return "", "", placementCost{}, false, err
+	}
+
+	if prefer != nil {
+		for _, n := range wp.p.order {
+			if !prefer(n.name) {
+				wp.p.rank[n.name] = 1
+			}
+		}
 	}
 
 	target, cost, ok := wp.p.next(wp.shape)

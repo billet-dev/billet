@@ -153,6 +153,14 @@ func (a *Allocator) RecordSessionEgress(ctx context.Context, probe string, seen 
 			return ErrEgressProbeUnknown
 		}
 
+		// AND ITS HOST'S, its most recent measurement (#1565), where a context's next session prefers
+		// to be placed.
+		if err := state.WriteQueries(tx).RecordNodeEgress(ctx, ledgerdb.RecordNodeEgressParams{
+			Address: seen.String(), At: ts(now), Probe: probe,
+		}); err != nil {
+			return fmt.Errorf("alloc: record a host's egress address: %w", err)
+		}
+
 		return nil
 	})
 }

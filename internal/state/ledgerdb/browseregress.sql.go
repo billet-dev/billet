@@ -105,6 +105,7 @@ func (q *Queries) InsertBrowserSessionEgressProbe(ctx context.Context, arg Inser
 
 const listBrowserContextRuns = `-- name: ListBrowserContextRuns :many
 SELECT s.id, s.state, s.keep_alive_run, s.release_reason, s.created_at, s.started_at, s.ended_at,
+       s.egress_preference,
        CAST(CASE WHEN e.session_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS probed,
        CAST(COALESCE(e.address, '') AS TEXT) AS egress_address,
        CAST(COALESCE(e.measured_at, '') AS TEXT) AS egress_measured_at,
@@ -137,6 +138,7 @@ type ListBrowserContextRunsRow struct {
 	CreatedAt        string
 	StartedAt        string
 	EndedAt          string
+	EgressPreference string
 	Probed           int64
 	EgressAddress    string
 	EgressMeasuredAt string
@@ -173,6 +175,7 @@ func (q *Queries) ListBrowserContextRuns(ctx context.Context, arg ListBrowserCon
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.EndedAt,
+			&i.EgressPreference,
 			&i.Probed,
 			&i.EgressAddress,
 			&i.EgressMeasuredAt,
@@ -183,6 +186,39 @@ func (q *Queries) ListBrowserContextRuns(ctx context.Context, arg ListBrowserCon
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNodesAtEgress = `-- name: ListNodesAtEgress :many
+SELECT e.node
+  FROM node_egress e
+  JOIN nodes n ON n.name = e.node
+ WHERE e.address = $1 AND n.decommissioned_at = ''
+ ORDER BY e.node
+`
+
+// The hosts that stand whose most recently measured address is @address: where a context whose last
+// address it is would leave from it, as far as billet last measured. A decommissioned host is none.
+func (q *Queries) ListNodesAtEgress(ctx context.Context, address string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNodesAtEgress, address)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var node string
+		if err := rows.Scan(&node); err != nil {
+			return nil, err
+		}
+		items = append(items, node)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -255,4 +291,29 @@ func (q *Queries) RecordBrowserSessionEgress(ctx context.Context, arg RecordBrow
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const recordNodeEgress = `-- name: RecordNodeEgress :exec
+INSERT INTO node_egress (node, address, measured_at, session_id)
+SELECT c.node, CAST($1 AS TEXT), CAST($2 AS TEXT), s.id
+  FROM browser_session_egress e
+  JOIN browser_sessions s ON s.id = e.session_id
+  JOIN workspace_computes c ON c.id = s.compute_id
+ WHERE e.probe = $3 AND c.node <> ''
+ON CONFLICT (node) DO UPDATE
+   SET address = excluded.address, measured_at = excluded.measured_at, session_id = excluded.session_id
+ WHERE node_egress.measured_at <= excluded.measured_at
+`
+
+type RecordNodeEgressParams struct {
+	Address string
+	At      string
+	Probe   string
+}
+
+// The host the session holding @probe was placed on leaves from @address, measured at @at: its
+// most recent measurement, replacing an earlier one alone (migration 161).
+func (q *Queries) RecordNodeEgress(ctx context.Context, arg RecordNodeEgressParams) error {
+	_, err := q.db.ExecContext(ctx, recordNodeEgress, arg.Address, arg.At, arg.Probe)
+	return err
 }

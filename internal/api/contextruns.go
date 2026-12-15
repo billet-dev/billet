@@ -50,6 +50,13 @@ type BrowserContextRunResponse struct {
 	// write).
 	SignIn       string `json:"sign_in"`
 	SignInReason string `json:"sign_in_reason,omitempty"`
+	// EgressPreference is what became of its context's last address where it was placed:
+	// at_last_address (on a host last measured at it, a prediction its own egress may contradict),
+	// last_address_unavailable (standing hosts were last measured at it, and none could take it),
+	// no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or
+	// unreadable; absent for a run that had none to prefer.
+	// Placement prefers the last address and never refuses for it.
+	EgressPreference string `json:"egress_preference,omitempty"`
 }
 
 // BrowserContextRunList is a page of a context's runs, newest first.
@@ -157,7 +164,7 @@ func contextRunResponse(run *browser.ContextRun) BrowserContextRunResponse {
 	out := BrowserContextRunResponse{SessionID: run.SessionID, State: string(run.State), KeepAlive: run.KeepAlive,
 		ReleaseReason: string(run.Reason), CreatedAt: timeStamp(run.CreatedAt), StartedAt: timeStamp(run.StartedAt),
 		EndedAt: timeStamp(run.EndedAt), Egress: string(run.Egress), SignIn: string(run.SignIn),
-		SignInReason: string(run.SignInReason)}
+		SignInReason: string(run.SignInReason), EgressPreference: string(run.Preference)}
 
 	if run.Egress == browser.EgressMeasured {
 		out.EgressAddress, out.EgressMeasuredAt = run.Address, timeStamp(run.MeasuredAt)
