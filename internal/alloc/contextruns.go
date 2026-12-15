@@ -332,11 +332,11 @@ var ErrEgressUnavailable = errors.New("alloc: no host is known at the strict con
 // EgressUnavailable is a strict context's session refused at its creation (#1565): no standing host
 // was last measured at its pin, so it would run nowhere its pin is. DELETE .../egress clears the pin,
 // and the next session pins anew.
-type EgressUnavailable struct{ Pin string }
+type EgressUnavailable struct{ ContextID, Pin string }
 
 func (e *EgressUnavailable) Error() string {
-	return fmt.Sprintf("alloc: the strict context is pinned to %s, and no host is known there now; clear its pin "+
-		"(DELETE /api/v1/browser/contexts/{id}/egress) to let its next session pin anew", e.Pin)
+	return fmt.Sprintf("alloc: strict context %s is pinned to %s, and no host is known there now; clear its pin "+
+		"(DELETE /api/v1/browser/contexts/%s/egress) to let its next session pin anew", e.ContextID, e.Pin, e.ContextID)
 }
 
 func (e *EgressUnavailable) Unwrap() error { return ErrEgressUnavailable }

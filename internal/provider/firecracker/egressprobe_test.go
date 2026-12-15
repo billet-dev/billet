@@ -60,11 +60,10 @@ func newProbeOrigin(t *testing.T, status int) *probeOrigin {
 }
 
 // probeTo is a probe of the origin under the name its certificate holds, and what reaches it: a
-// resolver answering the origin's address for that name, a dial recording what it was asked, and
-// the origin's certificate as the roots.
+// resolver answering the origin's address for that name, and the origin's certificate as the
+// roots. The dial is the namespace's a test hands probeEgress.
 func (o *probeOrigin) probeTo(t *testing.T) (*provider.EgressProbe,
-	func(context.Context, string, string) ([]netip.Addr, error),
-	func(context.Context, netip.AddrPort) (net.Conn, error), *x509.CertPool, *[]netip.AddrPort,
+	func(context.Context, string, string) ([]netip.Addr, error), *x509.CertPool,
 ) {
 	t.Helper()
 
@@ -89,22 +88,10 @@ func (o *probeOrigin) probeTo(t *testing.T) (*provider.EgressProbe,
 		return []netip.Addr{at.Addr()}, nil
 	}
 
-	var dialled []netip.AddrPort
-
-	var mu sync.Mutex
-
-	dial := func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-		mu.Lock()
-		dialled = append(dialled, to)
-		mu.Unlock()
-
-		return (&net.Dialer{}).DialContext(ctx, "tcp4", to.String())
-	}
-
 	roots := x509.NewCertPool()
 	roots.AddCert(o.srv.Certificate())
 
-	return probe, resolve, dial, roots, &dialled
+	return probe, resolve, roots
 }
 
 // admitAll admits every address: the tests' origin is on loopback, which probeAdmits refuses.
@@ -171,7 +158,7 @@ func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T)
 	t.Parallel()
 
 	o := newProbeOrigin(t, http.StatusNoContent)
-	probe, resolve, _, roots, _ := o.probeTo(t)
+	probe, resolve, roots := o.probeTo(t)
 
 	p := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots,
 		probeAdmit: admitAll}
@@ -278,7 +265,7 @@ func TestAStrictSessionsProbeRefusesItsLaunch(t *testing.T) {
 		http.StatusNotFound:  provider.EgressUnmeasured,
 	} {
 		o := newProbeOrigin(t, status)
-		probe, resolve, _, roots, _ := o.probeTo(t)
+		probe, resolve, roots := o.probeTo(t)
 
 		p := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots,
 			probeAdmit: admitAll}

@@ -146,9 +146,9 @@ func (a *Allocator) RecordSessionEgress(ctx context.Context, probe string, seen 
 		return a.recordedAgain(ctx, probe, seen, madeAfter)
 	}
 
-	var mismatch bool
+	var held pinHold
 
-	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		n, err := state.WriteQueries(tx).RecordBrowserSessionEgress(ctx, ledgerdb.RecordBrowserSessionEgressParams{
 			Address: seen.String(), At: ts(now), Probe: probe, MadeAfter: madeAfter,
 		})
@@ -157,7 +157,7 @@ func (a *Allocator) RecordSessionEgress(ctx context.Context, probe string, seen 
 		case err != nil:
 			return fmt.Errorf("alloc: record a session's egress address: %w", err)
 		case n == 0:
-			return ErrEgressProbeUnknown
+			return errRecordedMeanwhile
 		}
 
 		// AND ITS HOST'S, its most recent measurement (#1565), where a context's next session prefers
@@ -170,19 +170,31 @@ func (a *Allocator) RecordSessionEgress(ctx context.Context, probe string, seen 
 
 		// A STRICT CONTEXT'S SESSION IS HELD TO ITS PIN (#1565), its first one pinning it, in this
 		// transaction and only where it is still empty: two first sessions pin one.
-		mismatch, err = a.strictMismatchTx(ctx, state.WriteQueries(tx), probe, madeAfter, seen.String(), ts(now))
+		held, err = a.holdToPinTx(ctx, state.WriteQueries(tx), probe, madeAfter, seen, ts(now))
 
 		return err
-	}); err != nil {
+	})
+
+	// PRESENTED TWICE AT ONCE: the other presentation recorded it, and this one is answered as one
+	// presented again.
+	if errors.Is(err, errRecordedMeanwhile) {
+		return a.recordedAgain(ctx, probe, seen, madeAfter)
+	}
+
+	if err != nil {
 		return err
 	}
 
-	if mismatch {
+	if held == pinMismatched {
 		return ErrEgressMismatch
 	}
 
 	return nil
 }
+
+// errRecordedMeanwhile is a probe whose address another presentation recorded between the read and
+// the write.
+var errRecordedMeanwhile = errors.New("alloc: the probe's address was recorded meanwhile")
 
 // BrowserSessionEgress is what was measured of session's egress: zero while unknown.
 func (a *Allocator) BrowserSessionEgress(ctx context.Context, session string) (SessionEgress, error) {
@@ -214,106 +226,91 @@ func (a *Allocator) BrowserSessionEgress(ctx context.Context, session string) (S
 }
 
 // recordedAgain answers a probe presented again whose address is recorded already: a strict context's
-// start asked again (#1565), matching when it was seen from the address recorded and that is its
-// context's pin, a mismatch when its context's pin is another; anything else, as before, a probe that
-// records nothing.
+// start asked again (#1565), held to its context's pin as its first presentation was, its recorded
+// address pinning a context its application cleared meanwhile, and nothing to match once its context
+// is loose; any other, as before, a probe that records nothing. In a write, since it may pin.
 func (a *Allocator) recordedAgain(ctx context.Context, probe string, seen netip.Addr, madeAfter string) error {
-	var answer error = ErrEgressProbeUnknown
+	var held pinHold
 
-	err := a.db.View(ctx, func(tx querier) error {
-		q := state.ReadQueries(tx)
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
 
-		rows, err := q.ReadBrowserSessionEgressByProbe(ctx, ledgerdb.ReadBrowserSessionEgressByProbeParams{
-			Probe: probe, MadeAfter: madeAfter,
-		})
-		if err != nil || len(rows) != 1 || rows[0].Address == "" {
-			return err
-		}
+		held, err = a.holdToPinTx(ctx, state.WriteQueries(tx), probe, madeAfter, seen, ts(a.now()))
 
-		pin, strict, err := strictPinOfSessionTx(ctx, q, rows[0].SessionID)
-
-		switch {
-		case err != nil:
-			return err
-		case !strict || pin == "":
-		case pin == rows[0].Address && seen.String() == pin:
-			answer = nil
-		default:
-			answer = ErrEgressMismatch
-		}
-
-		return nil
+		return err
 	})
-	if err != nil {
-		return fmt.Errorf("alloc: read a session's egress probe: %w", err)
-	}
-
-	return answer
-}
-
-// strictPinOfSessionTx is session's context's pin, and whether the session is held to it: placed
-// strict, and its context strict still.
-func strictPinOfSessionTx(ctx context.Context, q state.ReadOps, session string) (string, bool, error) {
-	s, err := q.ReadBrowserSession(ctx, session)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-
-	if err != nil {
-		return "", false, fmt.Errorf("alloc: read session %s: %w", session, err)
-	}
-
-	if s.StrictEgress != 1 || s.ContextID == "" {
-		return "", false, nil
-	}
-
-	c, err := q.ReadBrowserContext(ctx, s.ContextID)
 
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", false, nil
+	case errors.Is(err, errNotRecorded):
+		return ErrEgressProbeUnknown
 	case err != nil:
-		return "", false, fmt.Errorf("alloc: read browser context %s: %w", s.ContextID, err)
-	case c.StrictEgress != 1:
-		return "", false, nil
+		return fmt.Errorf("alloc: judge a session's egress probe again: %w", err)
 	}
 
-	return c.EgressPin, true, nil
+	switch held {
+	case pinMatched:
+		return nil
+	case pinMismatched:
+		return ErrEgressMismatch
+	default:
+		return ErrEgressProbeUnknown
+	}
 }
 
-// strictMismatchTx holds the session whose probe it is to its strict context's pin, the address just
-// recorded at at: the first one pins it, where it is still empty; true for one seen elsewhere.
-func (a *Allocator) strictMismatchTx(ctx context.Context, q state.WriteOps, probe, madeAfter, address, at string,
-) (bool, error) {
+// pinHold is what holding a session to its strict context's pin found.
+type pinHold int
+
+const (
+	// pinNotHeld is a session placed loose, held to nothing.
+	pinNotHeld pinHold = iota
+	// pinMatched is a strict session seen at its pin, or whose context is loose or gone now.
+	pinMatched
+	// pinMismatched is a strict session whose address recorded, or seen now, is not its pin.
+	pinMismatched
+)
+
+// errNotRecorded is a probe of no session's, or whose address is not recorded.
+var errNotRecorded = errors.New("alloc: the probe's address is not recorded")
+
+// holdToPinTx holds the session whose probe it is, its address recorded, to its strict context's pin,
+// seen from seen now: the session's recorded address pins its context where the pin is still empty,
+// audited as the controller's, written first and read after, so the write is the decision and a second
+// first session finds the pin the first one wrote; mismatched unless the address recorded and seen are
+// both the pin. A session placed loose is held to nothing, and a strict one whose context is loose or
+// gone now matches, having nothing to match. errNotRecorded for a probe whose address is not recorded.
+func (a *Allocator) holdToPinTx(ctx context.Context, q state.WriteOps, probe, madeAfter string, seen netip.Addr,
+	at string,
+) (pinHold, error) {
 	rows, err := q.ReadBrowserSessionEgressByProbe(ctx, ledgerdb.ReadBrowserSessionEgressByProbeParams{
 		Probe: probe, MadeAfter: madeAfter,
 	})
-	if err != nil || len(rows) != 1 {
-		return false, err
+
+	switch {
+	case err != nil:
+		return pinNotHeld, fmt.Errorf("alloc: read a session's egress probe: %w", err)
+	case len(rows) != 1 || rows[0].Address == "":
+		return pinNotHeld, errNotRecorded
 	}
+
+	address := rows[0].Address
 
 	s, err := q.ReadBrowserSession(ctx, rows[0].SessionID)
+
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return false, nil
+		// ITS SESSION GONE: nothing is held to anything.
+		return pinNotHeld, nil
 	case err != nil:
-		return false, fmt.Errorf("alloc: read session %s: %w", rows[0].SessionID, err)
+		return pinNotHeld, fmt.Errorf("alloc: read session %s: %w", rows[0].SessionID, err)
 	case s.StrictEgress != 1 || s.ContextID == "":
-		return false, nil
+		return pinNotHeld, nil
 	}
 
-	// THE PIN IS WRITTEN FIRST, only where its context is strict and holds none, and read after: the
-	// write is the decision, so a second first session finds the pin the first one wrote.
 	pinned, err := q.PinBrowserContextEgress(ctx, ledgerdb.PinBrowserContextEgressParams{
 		ID: s.ContextID, EgressPin: address, EgressPinnedAt: at,
 	})
 	if err != nil {
-		return false, fmt.Errorf("alloc: pin browser context %s: %w", s.ContextID, err)
-	}
-
-	pin, strict, err := strictPinOfSessionTx(ctx, q, s.ID)
-	if err != nil || !strict {
-		return false, err
+		return pinNotHeld, fmt.Errorf("alloc: pin browser context %s: %w", s.ContextID, err)
 	}
 
 	if pinned == 1 {
@@ -321,9 +318,22 @@ func (a *Allocator) strictMismatchTx(ctx context.Context, q state.WriteOps, prob
 			kind:    application.EventContextEgressChanged,
 			subject: application.Subject(application.SubjectContext, s.ContextID), actor: application.ActorController,
 			detail: "strict true pin none -> strict true pin " + address}); err != nil {
-			return false, err
+			return pinNotHeld, err
 		}
 	}
 
-	return pin != address, nil
+	c, err := q.ReadBrowserContext(ctx, s.ContextID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return pinMatched, nil
+	case err != nil:
+		return pinNotHeld, fmt.Errorf("alloc: read browser context %s: %w", s.ContextID, err)
+	case c.StrictEgress != 1 || c.DeletedAt != "":
+		return pinMatched, nil
+	case c.EgressPin != address || seen.String() != address:
+		return pinMismatched, nil
+	}
+
+	return pinMatched, nil
 }

@@ -104,7 +104,7 @@ func startRefusal(err error) error {
 	// A STRICT CONTEXT'S SESSION NO HOST AT ITS PIN COULD RUN (#1565), naming its pin, before every other
 	// reading: no retry elsewhere mends it.
 	if unavailable, ok := errors.AsType[*alloc.EgressUnavailable](err); ok {
-		return &api.EgressUnavailable{Pin: unavailable.Pin}
+		return &api.EgressUnavailable{ContextID: unavailable.ContextID, Pin: unavailable.Pin}
 	}
 
 	switch {

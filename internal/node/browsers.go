@@ -258,9 +258,14 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	}
 
 	if strictUnprobed(cmd.Browser) {
-		out.EgressRefused = provider.EgressUnmeasured
+		err := refuse(&provider.EgressRefusal{Reason: provider.EgressUnmeasured})
 
-		return refuse(&provider.EgressRefusal{Reason: provider.EgressUnmeasured})
+		// SAID ONLY BESIDE NOTHING STARTED: a start asked again may find what the first one started.
+		if out.NothingStarted {
+			out.EgressRefused = provider.EgressUnmeasured
+		}
+
+		return err
 	}
 
 	// A PROFILE THE START RESTORES IS HERE, VERIFIED, BEFORE ANYTHING IS ASKED (#1023),

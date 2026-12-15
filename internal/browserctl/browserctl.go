@@ -1203,8 +1203,15 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 	}
 
 	record := c.recordsNow(ctx, s, cmp)
+	probe := c.egressProbeOf(ctx, s, cmp)
 
-	body := c.launchBody(s, g, profile, record, c.egressProbeOf(ctx, s, cmp))
+	// A STRICT SESSION'S START IS ASKED AGAIN ONLY WITH ITS PROBE (#1565), which its node presents
+	// again: one not made now is asked again on a later pass.
+	if s.Strict && probe == nil {
+		return fmt.Errorf("strict session %s's egress probe could not be made now; its start is asked again", s.ID)
+	}
+
+	body := c.launchBody(s, g, profile, record, probe)
 	body.Compute, body.Provider = cmp.ID, cmp.Provider
 
 	// THE PROCESS THAT RUNS THE HOST NOW IS ASKED, whichever took the start: a node

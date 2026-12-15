@@ -33,15 +33,15 @@ const GoldenTooOldDetail = "golden_too_old: its golden is too old for a schedule
 // NodeTooOldDetail is what the control plane records as a workspace compute's detail when a
 // scheduled run's start was placed on a host older than the wire that carries one (#1321), placed
 // before an upgrade of the control plane, and ended rather than sent: upgrade the host.
+const NodeTooOldDetail = "node_too_old: its host is older than the control plane, which carries no scheduled " +
+	"run there: upgrade the host"
+
 // EgressMismatchDetail and EgressUnmeasuredDetail are a strict context's session refused at its start
 // (#1565): the refused compute's detail, closed, which its session's end reads as its reason.
 const (
 	EgressMismatchDetail   = "egress_mismatch: its measured address is not its strict context's pin"
 	EgressUnmeasuredDetail = "egress_unmeasured: its strict context's session's address could not be measured"
 )
-
-const NodeTooOldDetail = "node_too_old: its host is older than the control plane, which carries no scheduled " +
-	"run there: upgrade the host"
 
 // ModeUnsavedDetail is what the control plane records as a workspace compute's detail when a
 // scheduled run's start, made before #1321's PR 3, asks its agent in the default mode, which no

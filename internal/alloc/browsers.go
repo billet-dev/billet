@@ -229,7 +229,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			minWire = max(minWire, StrictEgressWireVersion)
 
 			if strict.pin != "" && len(strict.at) == 0 {
-				return &EgressUnavailable{Pin: strict.pin}
+				return &EgressUnavailable{ContextID: req.ContextID, Pin: strict.pin}
 			}
 		}
 

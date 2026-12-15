@@ -91,13 +91,14 @@ func TestAStrictSessionWithNoHostAtItsPinNamesItAndItsClearing(t *testing.T) {
 	t.Parallel()
 
 	b := twoApplications()
-	b.err = &api.EgressUnavailable{Pin: "8.8.8.8"}
+	b.err = &api.EgressUnavailable{ContextID: wsID(30), Pin: "8.8.8.8"}
 
-	code, body := send(t, browsersAPI(t, b), keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions),
+	code, body := send(t, browsersAPI(t, b), keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions,
+		webauth.ScopeBrowserContexts),
 		http.MethodPost, "/api/v1/browser/sessions", "/api/v1/browser/sessions", `{"context_id": "c1"}`)
 	if code != http.StatusConflict || codeOf(t, body) != api.CodeEgressUnavailable ||
 		!strings.Contains(string(body), "8.8.8.8") ||
-		!strings.Contains(string(body), "DELETE /api/v1/browser/contexts/{id}/egress") {
+		!strings.Contains(string(body), "DELETE /api/v1/browser/contexts/"+wsID(30)+"/egress") {
 		t.Errorf("answered %d %s; want 409 egress_unavailable naming the pin and its clearing", code, body)
 	}
 }

@@ -1,6 +1,7 @@
 package browserctl
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/browser"
@@ -112,5 +113,47 @@ func TestAStrictStartRefusedForItsEgressEndsItsSessionSayingWhy(t *testing.T) {
 		if got.State != browser.StateFailed || string(got.Reason) != reason {
 			t.Errorf("refused %s, the session is %s for %q; want failed for it", reason, got.State, got.Reason)
 		}
+
+		if strings.Contains(got.Detail, "something else entirely") {
+			t.Errorf("refused %s, the session's detail quotes its node: %q", reason, got.Detail)
+		}
+	}
+}
+
+// A STRICT SESSION WHOSE PROBE CANNOT BE MADE NOW IS ASKED AGAIN, NEVER RELEASED (#1565): with its host
+// not reached its start is not asked and the session waits, and once it is reached the start is asked
+// with its probe.
+func TestAStrictSessionWhoseProbeCannotBeMadeNowIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	h := strictContextHarness(t)
+	h.c.egressProbe = probeURL
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.wire.mu.Lock()
+	h.wire.offline = true
+	h.wire.mu.Unlock()
+
+	_ = h.passed(t) //nolint:errcheck // a host not reached is the pass's own error; the session says what it was
+
+	if got, err := h.a.BrowserSession(t.Context(), s.ID); err != nil || got.State.Terminal() ||
+		got.Request == browser.RequestRelease {
+		t.Fatalf("with its host not reached the strict session is %s (release asked: %t), %v; want it waiting",
+			got.State, got.Request == browser.RequestRelease, err)
+	}
+
+	h.wire.mu.Lock()
+	h.wire.offline = false
+	h.wire.mu.Unlock()
+
+	h.pass(t)
+
+	if launch, _, asked := h.wire.lastOf(nodeapi.CommandBrowserLaunch); !asked || launch.Browser.EgressProbe == nil ||
+		!launch.Browser.StrictEgress {
+		t.Errorf("once its host was reached the strict start carried %+v (asked %t)", launch.Browser, asked)
 	}
 }

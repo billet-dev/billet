@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
@@ -43,9 +44,10 @@ func egressChanges(t *testing.T, a *Allocator, app, id string) []AuditRecord {
 
 	var out []AuditRecord
 
-	for _, r := range recordsOf(auditOf(t, a, app), application.EventContextEgressChanged) {
-		if r.Subject == application.Subject(application.SubjectContext, id) {
-			out = append(out, r)
+	records := recordsOf(auditOf(t, a, app), application.EventContextEgressChanged)
+	for i := range records {
+		if records[i].Subject == application.Subject(application.SubjectContext, id) {
+			out = append(out, records[i])
 		}
 	}
 
@@ -71,6 +73,13 @@ func TestAStrictContextsFirstMeasuredSessionPinsIt(t *testing.T) {
 	}
 
 	second, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	// A THIRD, placed before any was measured: a mismatch moves its host's measured address away from
+	// the pin, so one placed after it would be refused for want of a host there.
+	third, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
 	if err != nil {
 		t.Fatalf("CreateBrowserSession: %v", err)
 	}
@@ -114,11 +123,6 @@ func TestAStrictContextsFirstMeasuredSessionPinsIt(t *testing.T) {
 	}
 
 	// ONE AT THE PIN MATCHES.
-	third, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
-	if err != nil {
-		t.Fatalf("CreateBrowserSession: %v", err)
-	}
-
 	if err := f.a.RecordSessionEgress(ctx, probeOf(t, f.a, third.ID), pin); err != nil {
 		t.Errorf("a session seen at its pin answered %v", err)
 	}
@@ -290,7 +294,8 @@ func TestAStrictContextsSessionIsPlacedOnlyAtItsPin(t *testing.T) {
 
 	unavailable, ok := errors.AsType[*EgressUnavailable](err)
 	if !ok || unavailable.Pin != pin.String() || !errors.Is(err, ErrEgressUnavailable) ||
-		!strings.Contains(err.Error(), "DELETE /api/v1/browser/contexts/{id}/egress") {
+		unavailable.ContextID != c.ID ||
+		!strings.Contains(err.Error(), "DELETE /api/v1/browser/contexts/"+c.ID+"/egress") {
 		t.Fatalf("with no host at its pin the session answered %v; want EgressUnavailable naming %s and its clearing",
 			err, pin)
 	}
@@ -346,6 +351,9 @@ func TestAnApplicationMakesItsContextStrictAndClearsItsPin(t *testing.T) {
 		t.Fatalf("SetContextStrict again: %v", err)
 	}
 
+	// EACH CHANGE A MOMENT APART, so the audit's order of time is the order they were made in.
+	f.clock.advance(time.Second)
+
 	if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
 		t.Fatalf("ClearContextEgressPin: %v", err)
 	}
@@ -355,13 +363,16 @@ func TestAnApplicationMakesItsContextStrictAndClearsItsPin(t *testing.T) {
 			got.EgressPinnedAt)
 	}
 
+	f.clock.advance(time.Second)
+
 	if _, err := f.a.SetContextStrict(ctx, f.app.ID, c.ID, false, "application"); err != nil {
 		t.Fatalf("SetContextStrict(false): %v", err)
 	}
 
 	var details []string
-	for _, r := range egressChanges(t, f.a, f.app.ID, c.ID) {
-		details = append(details, r.Detail)
+	changes := egressChanges(t, f.a, f.app.ID, c.ID)
+	for i := range changes {
+		details = append(details, changes[i].Detail)
 	}
 
 	want := []string{"strict false pin none -> strict true pin 8.8.8.8",
@@ -371,7 +382,13 @@ func TestAnApplicationMakesItsContextStrictAndClearsItsPin(t *testing.T) {
 	}
 
 	// ANOTHER APPLICATION'S IS NONE.
-	other := newApp(t, f.a)
+	other, err := f.a.CreateApplication(ctx, NewApplication{Name: "another",
+		Owner:  ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
+		Quotas: appQuotas, Ceilings: appCeilings, By: "operator ops"})
+	if err != nil {
+		t.Fatalf("CreateApplication: %v", err)
+	}
+
 	if _, err := f.a.SetContextStrict(ctx, other.ID, c.ID, true, "application"); !errors.Is(err,
 		ErrBrowserContextNotFound) {
 		t.Errorf("another application's SetContextStrict answered %v", err)
@@ -427,5 +444,87 @@ func TestAStrictSessionRefusedForItsEgressSaysWhy(t *testing.T) {
 
 	if !browser.ReleaseEgressMismatch.Valid() || !browser.ReleaseEgressUnmeasured.Valid() {
 		t.Error("the egress refusals are not among the closed reasons")
+	}
+}
+
+// A STRICT SESSION'S PROBE PRESENTED AGAIN IS JUDGED AS ITS FIRST PRESENTATION WAS (#1565): once its
+// application clears the pin, its recorded address pins the context anew, audited as the controller's,
+// and matches; once its context is loose it has nothing to match; and a session placed before its
+// context was made strict is held to nothing and pins nothing.
+func TestAStrictProbePresentedAgainIsJudgedAsItsFirstWas(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	pin, other := netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9")
+	c := f.newStrictContext(t, "again")
+
+	s, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	probe := probeOf(t, f.a, s.ID)
+
+	if err := f.a.RecordSessionEgress(ctx, probe, pin); err != nil {
+		t.Fatalf("RecordSessionEgress: %v", err)
+	}
+
+	// CLEARED: presented again, its recorded address pins the context anew. A moment apart each, so the
+	// audit's order of time is the order they were made in.
+	f.clock.advance(time.Second)
+
+	if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
+		t.Fatalf("ClearContextEgressPin: %v", err)
+	}
+
+	f.clock.advance(time.Second)
+
+	if err := f.a.RecordSessionEgress(ctx, probe, pin); err != nil {
+		t.Errorf("a strict probe presented again after its pin was cleared answered %v; want it matched", err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context.EgressPin; got != pin.String() {
+		t.Errorf("presented again after its pin was cleared, the context is pinned to %q; want %s", got, pin)
+	}
+
+	if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 3 ||
+		changes[2].Actor != application.ActorController {
+		t.Errorf("the pin again was audited %+v; want the first pin, the clearing and the controller's pin again",
+			changes)
+	}
+
+	// SEEN ELSEWHERE THE SECOND TIME: a mismatch, whatever was recorded first.
+	if err := f.a.RecordSessionEgress(ctx, probe, other); !errors.Is(err, ErrEgressMismatch) {
+		t.Errorf("a strict probe presented again from elsewhere answered %v; want ErrEgressMismatch", err)
+	}
+
+	// LOOSE: nothing to match.
+	if _, err := f.a.SetContextStrict(ctx, f.app.ID, c.ID, false, "application"); err != nil {
+		t.Fatalf("SetContextStrict(false): %v", err)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, probe, other); err != nil {
+		t.Errorf("a strict session's probe presented again once its context is loose answered %v", err)
+	}
+
+	// PLACED LOOSE, THEN ITS CONTEXT MADE STRICT: held to nothing, pinning nothing.
+	loose := newContext(t, f.a, f.app, "made-strict-later")
+
+	early, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, loose.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	if _, err := f.a.SetContextStrict(ctx, f.app.ID, loose.ID, true, "application"); err != nil {
+		t.Fatalf("SetContextStrict: %v", err)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, probeOf(t, f.a, early.ID), other); err != nil || early.Strict {
+		t.Errorf("a session placed before its context was strict answered %v (strict %t)", err, early.Strict)
+	}
+
+	if got := contextOf(t, f.a, loose.ID).Context.EgressPin; got != "" {
+		t.Errorf("a session placed loose pinned its context to %q", got)
 	}
 }
