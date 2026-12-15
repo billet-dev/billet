@@ -1,5 +1,7 @@
 // Who the session is for, what it sees and when it ends, and its sign-out: what the edge's
 // origin showed a signed-in browser before the app (#1580), now the app's account screen.
+import type { ReactNode } from "react";
+
 import type { components } from "../api/schema";
 import { Body, Button, Field, Heading, PageLink, Screen, Title } from "../ui/kit";
 
@@ -15,10 +17,12 @@ export function AccountView({
   session,
   onSignOut,
   notice = "",
+  notifications,
 }: {
   session: Session;
   onSignOut: () => void;
   notice?: string;
+  notifications?: ReactNode;
 }) {
   const owners = session.scope.owners ?? [];
   const repositories = session.scope.repositories ?? [];
@@ -57,6 +61,7 @@ export function AccountView({
           {r}
         </Field>
       ))}
+      {notifications}
       <Heading>The API</Heading>
       <Body>
         <PageLink href="/api/v1/openapi.json">Its OpenAPI document</PageLink>

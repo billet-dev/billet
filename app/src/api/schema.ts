@@ -1817,9 +1817,11 @@ export interface components {
             p99_lease: string;
             p99_ms: number | null;
         };
-        /** @description PushDeviceList is a person's subscribed devices, newest first. */
+        /** @description PushDeviceList is a person's subscribed devices, newest first, and GitHub's id for the person whose they are, which a page holds to its own session's before it shows them: two reads of one browser can be two people's. */
         "api.PushDeviceList": {
             devices: components["schemas"]["api.PushDeviceResponse"][] | null;
+            /** Format: int64 */
+            github_id: number;
         };
         /** @description PushDeviceResponse is one of a person's subscribed devices: its id, its push service (google, mozilla, apple, microsoft or other, read from its endpoint), when it was subscribed, and whether the session asking made it. */
         "api.PushDeviceResponse": {
