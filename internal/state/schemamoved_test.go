@@ -13,7 +13,17 @@ import (
 )
 
 // newestMigration is the version rewindNewest takes back off a ledger.
-const newestMigration = 158
+const newestMigration = 159
+
+// undoWebPush is what migration 159 added, taken back with its record.
+var undoWebPush = []string{
+	`DROP TABLE push_notified`,
+	`DROP INDEX push_subscriptions_endpoint`,
+	`DROP INDEX push_subscriptions_session`,
+	`DROP TABLE push_subscriptions`,
+	`DROP TABLE push_vapid_keys`,
+	`DELETE FROM schema_migrations WHERE version = 159`,
+}
 
 // undoJobGuestMemory is what migration 158 added, taken back with its record.
 var undoJobGuestMemory = []string{
@@ -655,7 +665,7 @@ func rewindNewest(t *testing.T, db *DB) {
 	}
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range undoJobGuestMemory {
+		for _, stmt := range undoWebPush {
 			if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 				return fmt.Errorf("%s: %w", stmt, err)
 			}
@@ -682,7 +692,7 @@ func ledgerAt78(t *testing.T) string {
 	rewindNewest(t, db)
 
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
-		for _, stmt := range append(slices.Concat(undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks, undoEdgeTokens, undoWorkspaceNetwork, undoSealing, undoNodeMemoryGuard, undoWorkspaceOwnerIDs, undoEdgeSessions, undoWorkspaces, undoStrandedRecoveries, undoJobStranded, undoJobDestinationOpenings, undoNodeCacheStores, undoJobHistoryNode, undoPoolClearance),
+		for _, stmt := range append(slices.Concat(undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork, undoWorkspaceHomeUnsettled, undoWorkspaceComputeHomes, undoNodeUpgradeClaims, undoEFSHomeProbes, undoWorkspaceConversation, undoKeptAssignments, undoWorkspaceForks, undoWorkspaceClone, undoBrowserLiveViews, undoEFSHomes, undoWorkspaceRemovalGuard, undoBrowserContexts, undoBrowserSessions, undoWorkspaceSecretsRefusal, undoWorkspaceSecretSources, undoApplications, undoWorkspaceTokenRefusal, undoWorkspaceDestroyProofs, undoWorkspaceSecrets, undoWorkspaceSuspends, undoEdgeGitHubLinks, undoEdgeTokens, undoWorkspaceNetwork, undoSealing, undoNodeMemoryGuard, undoWorkspaceOwnerIDs, undoEdgeSessions, undoWorkspaces, undoStrandedRecoveries, undoJobStranded, undoJobDestinationOpenings, undoNodeCacheStores, undoJobHistoryNode, undoPoolClearance),
 			`ALTER TABLE pool_orders DROP COLUMN release_contradicted`,
 			`ALTER TABLE pool_orders DROP COLUMN release_reason`,
 			`ALTER TABLE pool_orders DROP COLUMN release_requested_at`,

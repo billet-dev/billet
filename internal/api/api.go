@@ -402,7 +402,7 @@ func baseRoutes() []Route {
 // Routes is every route of the API.
 func Routes() []Route {
 	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), keepAliveRoutes(), eventRoutes(),
-		auditRoutes())
+		auditRoutes(), pushRoutes())
 }
 
 // API serves the routes.
@@ -427,7 +427,9 @@ type API struct {
 	// where the edge takes no application's key.
 	events Events
 	audit  Audit
-	now    func() time.Time
+	// push is web push's keys and subscriptions (#519), nil where push is off.
+	push Push
+	now  func() time.Time
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
@@ -645,6 +647,10 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
 	handle("GET /api/v1/workspace-hosts", person(on(a.workspaceHosts)))
+	handle("GET /api/v1/push/key", person(on(a.pushKey)))
+	handle("GET /api/v1/push/subscriptions", person(on(a.listPushDevices)))
+	handle("POST /api/v1/push/subscriptions", person(on(a.subscribePush)))
+	handle("DELETE /api/v1/push/subscriptions/{id}", person(on(a.removePush)))
 	handle("POST /api/v1/golden-requests", person(on(a.requestGolden)))
 	handle("GET /api/v1/golden-requests", person(on(a.listGoldenRequests)))
 	handle("GET /api/v1/golden-requests/{id}", person(on(a.getGoldenRequest)))

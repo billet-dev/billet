@@ -26,8 +26,11 @@ import (
 // resumed only once the repository's workspaces App proves them able to write, and
 // every refusal worded here in billet's words, never GitHub's.
 type edgeWorkspaces struct {
-	a   *alloc.Allocator
-	req *workspacectl.Requests
+	a *alloc.Allocator
+	// push is web push's service (#519), nil where it is off, whose notifier serveEdge runs once the
+	// agent reader it reads through exists.
+	push *pushService
+	req  *workspacectl.Requests
 	// checkout reads what a workspace's checkout holds; nil is could-not-tell.
 	checkout func(ctx context.Context, ws workspace.Workspace) (api.Checkout, error)
 	// proofs is GitHub's recent word on the people workspaces are shared with (#1322),
