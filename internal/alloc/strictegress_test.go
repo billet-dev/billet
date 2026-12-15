@@ -522,8 +522,8 @@ func TestAStrictProbePresentedAgainIsJudgedAsItsFirstWas(t *testing.T) {
 
 	endedSession(t, f.a, s)
 
-	if err := f.a.RecordSessionEgress(ctx, probe, pin); errors.Is(err, ErrEgressMismatch) {
-		t.Errorf("an ended session's probe presented again answered %v", err)
+	if err := f.a.RecordSessionEgress(ctx, probe, pin); !errors.Is(err, ErrEgressMismatch) {
+		t.Errorf("an ended session's probe presented again answered %v; want ErrEgressMismatch", err)
 	}
 
 	if got := contextOf(t, f.a, c.ID).Context.EgressPin; got != "" {
@@ -662,5 +662,48 @@ func TestAProbePresentedAgainIsAnsweredFromARead(t *testing.T) {
 
 	if waited {
 		<-answered
+	}
+}
+
+// ONLY A START PINS A STRICT CONTEXT (#1565): a session whose release was asked, and one that ended,
+// before its probe was first presented, is refused at its address, pinning nothing and auditing
+// nothing.
+func TestOnlyAStartPinsAStrictContext(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	seen := netip.MustParseAddr("8.8.8.8")
+
+	for _, ended := range []bool{false, true} {
+		c := f.newStrictContext(t, map[bool]string{false: "releasing", true: "ended"}[ended])
+
+		s, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+		if err != nil {
+			t.Fatalf("CreateBrowserSession: %v", err)
+		}
+
+		probe := probeOf(t, f.a, s.ID)
+
+		if err := f.a.RequestBrowserRelease(ctx, s.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("RequestBrowserRelease: %v", err)
+		}
+
+		if ended {
+			endedSession(t, f.a, s)
+		}
+
+		if err := f.a.RecordSessionEgress(ctx, probe, seen); !errors.Is(err, ErrEgressMismatch) {
+			t.Errorf("ended %t: a session no longer starting answered %v at its first presentation; want "+
+				"ErrEgressMismatch", ended, err)
+		}
+
+		if got := contextOf(t, f.a, c.ID).Context.EgressPin; got != "" {
+			t.Errorf("ended %t: a session no longer starting pinned its context to %q", ended, got)
+		}
+
+		if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 0 {
+			t.Errorf("ended %t: a session no longer starting was audited pinning: %+v", ended, changes)
+		}
 	}
 }

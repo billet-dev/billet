@@ -326,9 +326,9 @@ func judgeAgain(ctx context.Context, q state.ReadOps, probe, madeAfter string, s
 		return pinMatched, false, nil
 	case seen.String() != address:
 		return pinMismatched, false, nil
-	case c.EgressPin == "" && browser.State(s.State).Terminal():
-		// AN ENDED SESSION PINS NOTHING: only a start asked again does.
-		return pinNotHeld, false, nil
+	case c.EgressPin == "" && !mayPin(&s):
+		// ONLY A START ASKED AGAIN PINS, and anything else is refused as holdToPinTx refuses it.
+		return pinMismatched, false, nil
 	case c.EgressPin == "":
 		return pinMatched, true, nil
 	case c.EgressPin != address:
@@ -387,9 +387,9 @@ func (a *Allocator) holdToPinTx(ctx context.Context, q state.WriteOps, probe, ma
 		return pinNotHeld, nil
 	}
 
-	// ONLY FROM THE ADDRESS SEEN NOW, AND BY A SESSION NOT ENDED: a session presented again from
-	// elsewhere, or one ended, pins nothing, never undoing its application's clearing.
-	if seen.String() == address && !browser.State(s.State).Terminal() {
+	// ONLY FROM THE ADDRESS SEEN NOW, AND BY A START: a session presented again from elsewhere, or one
+	// no longer starting, pins nothing, never undoing its application's clearing, and is refused.
+	if seen.String() == address && mayPin(&s) {
 		if err := a.pinFirstTx(ctx, q, s.ApplicationID, s.ContextID, address, at); err != nil {
 			return pinNotHeld, err
 		}
@@ -429,4 +429,10 @@ func (a *Allocator) pinFirstTx(ctx context.Context, q state.WriteOps, applicatio
 	return a.auditTx(ctx, q, audit{applicationID: applicationID, kind: application.EventContextEgressChanged,
 		subject: application.Subject(application.SubjectContext, contextID), actor: application.ActorController,
 		detail: "strict true pin none -> strict true pin " + address})
+}
+
+// mayPin says session s may pin its strict context: only while it starts, its release not asked, since
+// only a start (first, or asked again after a lost answer) is held to a pin.
+func mayPin(s *ledgerdb.BrowserSession) bool {
+	return browser.State(s.State) == browser.StateStarting && browser.Request(s.Request) != browser.RequestRelease
 }
