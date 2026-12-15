@@ -329,19 +329,11 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			"destroys the only copy. If that value is a key this deployment no longer uses, remove it deliberately",
 			errKeyNameTaken, name)
 	case err != nil:
-		// A PUT REFUSED OR UNANSWERED SAYS NOTHING OF WHAT THE PARAMETER HOLDS: read it. Absent, the key
-		// is simply not published yet; this very key, it was; anything else, or no whole answer, is not
-		// known to be this App's.
-		held, getErr := getSecondKey(ctx, ssm, name)
-
-		// ONLY THIS VERY KEY READ BACK CONFIRMS IT: a "not found" may be stale, and says nothing of a
-		// value a moment old.
-		if getErr == nil && held.Name == name && held.Type == "SecureString" && held.Version > 0 &&
-			held.Value == string(pem) {
-			return nil
-		}
-
-		return fmt.Errorf("%w: publishing to %s failed (%s), and what it holds could not be told this key",
+		// A PUT REFUSED OR UNANSWERED CONFIRMS NOTHING, whatever a read says after it: a read may be stale
+		// either way, showing a key deleted a moment ago or missing one put a moment ago. A put whose
+		// answer was lost and that landed is confirmed by the next publication asked, which finds this
+		// very key and reads it back.
+		return fmt.Errorf("%w: publishing to %s failed (%s), so whether it holds this key is not known",
 			errKeyUnconfirmed, name, err.Error())
 	case version <= 0:
 		return fmt.Errorf("%w: the store answered %s's publication with no version", errKeyUnconfirmed, name)

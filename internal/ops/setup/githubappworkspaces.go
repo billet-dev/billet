@@ -280,11 +280,17 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 				fmt.Fprintf(env.Stderr, " and its key saved to %s", o.keyPath)
 			}
 
-			// UNDER A STORE THE KEY IS PUBLISHED BEFORE THE LIVE CONFIG NAMES THE APP: through a copy alone.
-			if keyWritten && stored {
+			// UNDER A STORE THE KEY IS PUBLISHED BEFORE THE LIVE CONFIG NAMES THE APP: through a copy alone,
+			// whether or not the key reached its path; one kept elsewhere is where the error above says.
+			if stored {
+				from := o.keyPath
+				if !keyWritten {
+					from = "<the file the error above says holds the key>"
+				}
+
 				fmt.Fprintf(env.Stderr, ".\nFix the problem above and install it on %s; its %s block, with the "+
 					"installation's id, goes under %s.\n%s", target.Path(), k.block, target.Where(),
-					storedRecovery(k, absConfig, target.Name, o.keyPath, created.ID))
+					storedRecovery(k, absConfig, target.Name, from, created.ID))
 			} else {
 				fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
 					"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
@@ -601,6 +607,8 @@ func storedRecovery(k secondApp, cfgPath, target, keyPath string, appID int64) s
 		"  1. copy %s to %s, a file that does not exist yet (never the key's own file), and add the %s block "+
 		"below (or with its installation id) to the copy;\n"+
 		"  2. publish the key against the copy:\n       %s\n"+
-		"  3. only once that publishes, add the same block to %s, then remove the copy.\n",
+		"  3. only once that publishes, and only if %s still names the same identity store (server.identity) as "+
+		"the copy, add the same block to it, then remove the copy; if it names another, start again at 1 from "+
+		"it.\n",
 		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath), cfgPath)
 }

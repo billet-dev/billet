@@ -508,7 +508,10 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "plain", nil, false, "not this key as a SecureString"},
 		{"a refused put over another's value", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "denied", nil, false,
-			"what it holds could not be told this key"},
+			"so whether it holds this key is not known"},
+		{"a refused put over a stale read of this key", "--workspaces", "/billet/prod/github-workspaces-app-key",
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "denysame", nil, false,
+			"so whether it holds this key is not known"},
 		{"a put that cannot be read back", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "noreadback", nil, false,
 			"reading it back did not show this key"},
@@ -519,7 +522,7 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "noversion", nil, false,
 			"answered /billet/prod/github-workspaces-app-key's publication with no version"},
 		{"the store failing", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
-			github.RoleComments, "", errors.New("AccessDenied"), false, "only once that publishes, add the same block to"},
+			github.RoleComments, "", errors.New("AccessDenied"), false, "still names the same identity store (server.identity) as the copy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -546,6 +549,12 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 				ks.getErr = errors.New("AccessDeniedException")
 			case "denied":
 				ks.held[tc.param] = string(testKey(t))
+				ks.deny = errors.New("AccessDeniedException")
+			}
+
+			if tc.held == "denysame" {
+				// A READ STILL SHOWING THIS KEY, DELETED A MOMENT AGO, BESIDE A PUT THE STORE REFUSES.
+				flow.onCreate = func(pem string) { ks.held[tc.param] = pem }
 				ks.deny = errors.New("AccessDeniedException")
 			}
 
