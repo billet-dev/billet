@@ -515,6 +515,21 @@ func TestAStrictProbePresentedAgainIsJudgedAsItsFirstWas(t *testing.T) {
 		t.Errorf("a strict probe presented again from elsewhere answered %v; want ErrEgressMismatch", err)
 	}
 
+	// ENDED, ITS PIN CLEARED: presented again from where it was seen, it pins nothing.
+	if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
+		t.Fatalf("ClearContextEgressPin: %v", err)
+	}
+
+	endedSession(t, f.a, s)
+
+	if err := f.a.RecordSessionEgress(ctx, probe, pin); errors.Is(err, ErrEgressMismatch) {
+		t.Errorf("an ended session's probe presented again answered %v", err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context.EgressPin; got != "" {
+		t.Errorf("an ended session's probe pinned its context to %q", got)
+	}
+
 	// LOOSE: nothing to match.
 	if _, err := f.a.SetContextStrict(ctx, f.app.ID, c.ID, false, "application"); err != nil {
 		t.Fatalf("SetContextStrict(false): %v", err)
@@ -546,7 +561,8 @@ func TestAStrictProbePresentedAgainIsJudgedAsItsFirstWas(t *testing.T) {
 }
 
 // AN ANONYMOUS PROBE NEVER TAKES THE WRITER UNLESS A PIN IS TO BE WRITTEN (#1565): a probe nobody made,
-// and a loose session's presented again, are answered from a read while another holds the writer.
+// a loose session's presented again, a strict one's at its pin, and a strict one's from elsewhere
+// after its pin was cleared, are each answered from a read while another holds the writer.
 func TestAProbePresentedAgainIsAnsweredFromARead(t *testing.T) {
 	t.Parallel()
 
@@ -560,11 +576,38 @@ func TestAProbePresentedAgainIsAnsweredFromARead(t *testing.T) {
 	}
 
 	probe := probeOf(t, f.a, s.ID)
-	seen := netip.MustParseAddr("9.9.9.9")
+	seen, pin := netip.MustParseAddr("9.9.9.9"), netip.MustParseAddr("8.8.8.8")
 
 	if err := f.a.RecordSessionEgress(ctx, probe, seen); err != nil {
 		t.Fatalf("RecordSessionEgress: %v", err)
 	}
+
+	// TWO STRICT SESSIONS SEEN AT THE PIN: one presented again with its pin standing, the other once
+	// its context's pin is cleared.
+	strictProbe := func(external string) string {
+		c := f.newStrictContext(t, external)
+
+		strict, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+		if err != nil {
+			t.Fatalf("CreateBrowserSession: %v", err)
+		}
+
+		p := probeOf(t, f.a, strict.ID)
+
+		if err := f.a.RecordSessionEgress(ctx, p, pin); err != nil {
+			t.Fatalf("RecordSessionEgress: %v", err)
+		}
+
+		if external == "cleared" {
+			if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
+				t.Fatalf("ClearContextEgressPin: %v", err)
+			}
+		}
+
+		return p
+	}
+
+	standing, cleared := strictProbe("standing"), strictProbe("cleared")
 
 	held, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
@@ -578,13 +621,18 @@ func TestAProbePresentedAgainIsAnsweredFromARead(t *testing.T) {
 		})
 	}()
 
-	<-held
+	select {
+	case <-held:
+	case err := <-done:
+		t.Fatalf("hold the writer: %v", err)
+	}
 
-	answered := make(chan [2]error, 1)
+	answered := make(chan [4]error, 1)
 
 	go func() {
-		answered <- [2]error{f.a.RecordSessionEgress(ctx, strings.Repeat("A", 43), seen),
-			f.a.RecordSessionEgress(ctx, probe, seen)}
+		answered <- [4]error{f.a.RecordSessionEgress(ctx, strings.Repeat("A", 43), seen),
+			f.a.RecordSessionEgress(ctx, probe, seen), f.a.RecordSessionEgress(ctx, standing, pin),
+			f.a.RecordSessionEgress(ctx, cleared, seen)}
 	}()
 
 	waited := false
@@ -594,6 +642,11 @@ func TestAProbePresentedAgainIsAnsweredFromARead(t *testing.T) {
 		if !errors.Is(got[0], ErrEgressProbeUnknown) || !errors.Is(got[1], ErrEgressProbeUnknown) {
 			t.Errorf("an unknown probe answered %v and a loose one presented again %v; want ErrEgressProbeUnknown",
 				got[0], got[1])
+		}
+
+		if got[2] != nil || !errors.Is(got[3], ErrEgressMismatch) {
+			t.Errorf("a strict probe at its standing pin answered %v and one from elsewhere after its pin was "+
+				"cleared %v; want nil and ErrEgressMismatch", got[2], got[3])
 		}
 	case <-time.After(10 * time.Second):
 		waited = true

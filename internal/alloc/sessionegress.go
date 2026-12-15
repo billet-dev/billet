@@ -326,6 +326,9 @@ func judgeAgain(ctx context.Context, q state.ReadOps, probe, madeAfter string, s
 		return pinMatched, false, nil
 	case seen.String() != address:
 		return pinMismatched, false, nil
+	case c.EgressPin == "" && browser.State(s.State).Terminal():
+		// AN ENDED SESSION PINS NOTHING: only a start asked again does.
+		return pinNotHeld, false, nil
 	case c.EgressPin == "":
 		return pinMatched, true, nil
 	case c.EgressPin != address:
@@ -384,9 +387,9 @@ func (a *Allocator) holdToPinTx(ctx context.Context, q state.WriteOps, probe, ma
 		return pinNotHeld, nil
 	}
 
-	// ONLY FROM THE ADDRESS SEEN NOW: a session presented again from elsewhere pins nothing, never
-	// undoing its application's clearing with where it was seen before.
-	if seen.String() == address {
+	// ONLY FROM THE ADDRESS SEEN NOW, AND BY A SESSION NOT ENDED: a session presented again from
+	// elsewhere, or one ended, pins nothing, never undoing its application's clearing.
+	if seen.String() == address && !browser.State(s.State).Terminal() {
 		if err := a.pinFirstTx(ctx, q, s.ApplicationID, s.ContextID, address, at); err != nil {
 			return pinNotHeld, err
 		}
