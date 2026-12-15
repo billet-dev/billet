@@ -1151,10 +1151,10 @@ export interface components {
             key_id?: string;
             key_prefix?: string;
             /**
-             * @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).
+             * @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, context_egress_changed (its strictness or its pin, #1565), live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).
              * @enum {string}
              */
-            kind: "application_created" | "application_removed" | "quotas_changed" | "key_created" | "key_revoked" | "embed_origins" | "webhook_set" | "webhook_secret_rotated" | "webhook_removed" | "webhook_tested" | "allowed_hosts" | "record_hosts" | "key_used" | "session_started" | "session_ended" | "session_release_asked" | "context_created" | "context_read" | "context_written" | "context_deleted" | "live_view_minted" | "live_view_revoked" | "live_view_opened";
+            kind: "application_created" | "application_removed" | "quotas_changed" | "key_created" | "key_revoked" | "embed_origins" | "webhook_set" | "webhook_secret_rotated" | "webhook_removed" | "webhook_tested" | "allowed_hosts" | "record_hosts" | "key_used" | "session_started" | "session_ended" | "session_release_asked" | "context_created" | "context_read" | "context_written" | "context_deleted" | "context_egress_changed" | "live_view_minted" | "live_view_revoked" | "live_view_opened";
             /**
              * @description Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.
              * @enum {string}
