@@ -1167,8 +1167,6 @@
               "sessions_per_minute",
               "embed_origin_changes",
               "schedules",
-              "concurrent_runs",
-              "runs_per_day",
               "runs_now"
             ],
             "type": "string"
@@ -5150,7 +5148,7 @@
       },
       "apiwire.WaitingTask": {
         "additionalProperties": false,
-        "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
+        "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A workspace shows a task only while it is waiting or delivering; once it ends (delivered, discarded, refused or unknown) the member is absent, and a discard's answer is the one place an ended state is seen. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
         "properties": {
           "asked_at": {
             "type": "string"
@@ -8021,7 +8019,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8099,7 +8097,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8211,7 +8209,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8335,7 +8333,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8429,7 +8427,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8540,7 +8538,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8653,7 +8651,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8754,7 +8752,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8857,7 +8855,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8958,7 +8956,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9069,7 +9067,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9190,7 +9188,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9293,7 +9291,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9387,7 +9385,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9526,7 +9524,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9629,7 +9627,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9752,7 +9750,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9865,7 +9863,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9970,7 +9968,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10063,7 +10061,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -10131,7 +10129,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10237,7 +10235,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10345,7 +10343,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10441,7 +10439,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10605,7 +10603,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -10712,7 +10710,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -10819,7 +10817,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -10926,7 +10924,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11033,7 +11031,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11159,7 +11157,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11284,7 +11282,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11372,7 +11370,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11470,7 +11468,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11598,7 +11596,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11716,7 +11714,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11824,7 +11822,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11950,7 +11948,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12028,7 +12026,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12111,7 +12109,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12212,7 +12210,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12315,7 +12313,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12427,7 +12425,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -12506,7 +12504,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12602,7 +12600,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12710,7 +12708,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12806,7 +12804,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12922,7 +12920,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13039,7 +13037,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13137,7 +13135,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13243,7 +13241,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13352,7 +13350,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13468,7 +13466,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13586,7 +13584,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13692,7 +13690,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13820,7 +13818,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13948,7 +13946,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14026,7 +14024,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -14152,7 +14150,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14265,7 +14263,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14361,7 +14359,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14488,7 +14486,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14594,7 +14592,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14722,7 +14720,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14850,7 +14848,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14978,7 +14976,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15106,7 +15104,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15224,7 +15222,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15359,7 +15357,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15485,7 +15483,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15613,7 +15611,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15749,7 +15747,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15875,7 +15873,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15993,7 +15991,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {

@@ -78,10 +78,11 @@ export class Refusal extends Error {
     this.code = code;
   }
 
-  // couldNotTell says nothing was decided: the control plane could not tell, or could not be
-  // reached, so trying again may answer.
+  // couldNotTell says nothing is known to have been decided: the control plane could not tell, could
+  // not be reached, or could not encode an answer it had (500 internal, after what was asked may have
+  // been done), so what is shown is read again and trying again may answer.
   get couldNotTell(): boolean {
-    return this.status === 0 || this.status === 503;
+    return this.status === 0 || this.status === 503 || (this.status === 500 && this.code === "internal");
   }
 }
 

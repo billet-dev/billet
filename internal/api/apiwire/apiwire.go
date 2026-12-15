@@ -63,7 +63,8 @@ const (
 )
 
 // QuotaName is the quota a refusal answered 429 quota_exceeded names (#1328): an application's (#1025) or
-// an owner's schedules' (#1321), a closed set whose values are their packages' own.
+// an owner's schedules' (#1321), a closed set whose values are their packages' own. A scheduled run its
+// owner's concurrent or daily quota refuses is not a refusal but a run ended for that reason.
 type QuotaName string
 
 // The quotas by name.
@@ -73,8 +74,6 @@ const (
 	QuotaSessionsPerMinute  QuotaName = "sessions_per_minute"
 	QuotaEmbedOriginChanges QuotaName = "embed_origin_changes"
 	QuotaSchedules          QuotaName = "schedules"
-	QuotaConcurrentRuns     QuotaName = "concurrent_runs"
-	QuotaRunsPerDay         QuotaName = "runs_per_day"
 	QuotaRunsNow            QuotaName = "runs_now"
 )
 
@@ -443,7 +442,9 @@ type GiveTaskResponse struct {
 
 // WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623):
 // its words, the name the client gave itself (its own claim, never verified), when it asked, and
-// whether it waits for its owner or is being delivered. A task its owner confirms on a creating
+// whether it waits for its owner or is being delivered. A workspace shows a task only while it is
+// waiting or delivering; once it ends (delivered, discarded, refused or unknown) the member is absent,
+// and a discard's answer is the one place an ended state is seen. A task its owner confirms on a creating
 // workspace rides its first launch and is continued after a crash; one confirmed on a running
 // workspace is its agent's next turn, and is not.
 type WaitingTask struct {

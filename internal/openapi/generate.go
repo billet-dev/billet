@@ -232,6 +232,7 @@ var refusalWords = map[int]string{
 	403: "the request is not allowed",
 	404: "nothing the caller may see is there",
 	409: "what was asked conflicts with where the thing it names is, or with what the control plane holds",
+	500: "the answer could not be encoded (code internal); what was asked may have been done",
 	501: "this control plane does not offer what was asked",
 	503: "who the caller is, what they may see, or what they asked for could not be read just now",
 }

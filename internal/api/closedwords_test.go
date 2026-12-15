@@ -70,7 +70,7 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"apiwire.WaitingTask.state":             words(workspace.TaskRequestStates()),
 		"apiwire.GoldenRequest.state":           words(workspace.GoldenRequestStates()),
 		"apiwire.RepositoryGoldenRequest.state": words(workspace.GoldenRequestStates()),
-		"api.ErrorBody.quota":                   words(append(application.QuotaNames(), schedule.QuotaNames()...)),
+		"api.ErrorBody.quota":                   words(append(application.QuotaNames(), schedule.RefusedQuotaNames()...)),
 	} {
 		if got := enums[member]; !slices.Equal(got, source) {
 			t.Errorf("the API names %s as %v; its source's set is %v", member, got, source)

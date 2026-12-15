@@ -1386,7 +1386,7 @@ export interface components {
              * @description Quota names the quota that refused a request answered 429 quota_exceeded, an application's or an owner's schedules'. Absent otherwise.
              * @enum {string}
              */
-            quota?: "contexts" | "concurrent_sessions" | "sessions_per_minute" | "embed_origin_changes" | "schedules" | "concurrent_runs" | "runs_per_day" | "runs_now";
+            quota?: "contexts" | "concurrent_sessions" | "sessions_per_minute" | "embed_origin_changes" | "schedules" | "runs_now";
         };
         /** @description ErrorResponse is every refusal's body, the edge's and the API's alike. */
         "api.ErrorResponse": {
@@ -2594,7 +2594,7 @@ export interface components {
             /** @description EndHolders ends the processes holding the workspace's home rather than have the suspension refused for them (#514 (d)). */
             end_holders?: boolean;
         };
-        /** @description WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not. */
+        /** @description WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A workspace shows a task only while it is waiting or delivering; once it ends (delivered, discarded, refused or unknown) the member is absent, and a discard's answer is the one place an ended state is seen. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not. */
         "apiwire.WaitingTask": {
             asked_at: string;
             asked_by: string;
@@ -3522,6 +3522,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -3595,6 +3596,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -3682,6 +3684,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -3764,6 +3767,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -3840,6 +3844,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -3934,6 +3939,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4018,6 +4024,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4111,6 +4118,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4195,6 +4203,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4283,6 +4292,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4367,6 +4377,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4456,6 +4467,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4540,6 +4552,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4616,6 +4629,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4723,6 +4737,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4807,6 +4822,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4904,6 +4920,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4997,6 +5014,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5075,6 +5093,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5156,6 +5175,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5220,6 +5240,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5314,6 +5335,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5398,6 +5420,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5491,6 +5514,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5583,6 +5607,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5662,6 +5687,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5741,6 +5767,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5820,6 +5847,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5899,6 +5927,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5989,6 +6018,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6072,6 +6102,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6147,6 +6178,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6230,6 +6262,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6327,6 +6360,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6428,6 +6462,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6520,6 +6555,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6603,6 +6639,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6676,6 +6713,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6749,6 +6787,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6835,6 +6874,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6919,6 +6959,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7006,6 +7047,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7073,6 +7115,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7158,6 +7201,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7242,6 +7286,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7335,6 +7380,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7432,6 +7478,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7526,6 +7573,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7610,6 +7658,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7695,6 +7744,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7788,6 +7838,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7891,6 +7942,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7983,6 +8035,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8084,6 +8137,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8189,6 +8243,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8294,6 +8349,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8367,6 +8423,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8457,6 +8514,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8543,6 +8601,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8629,6 +8688,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8721,6 +8781,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8825,6 +8886,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8930,6 +8992,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9035,6 +9098,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9140,6 +9204,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9245,6 +9310,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9346,6 +9412,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9451,6 +9518,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9551,6 +9619,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9656,6 +9725,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9762,6 +9832,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9864,6 +9935,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -9965,6 +10037,7 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
             500: {
                 headers: {
                     [name: string]: unknown;
