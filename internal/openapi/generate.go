@@ -717,6 +717,10 @@ func (g *generator) object(t reflect.Type, withheld [][]string) map[string]any {
 	if required != nil {
 		out["required"] = required
 	}
+	// ALTERNATIVE MEMBERS (#1334): a body that sets exactly one group of them says so.
+	if alt, ok := reflect.Zero(t).Interface().(interface{ OpenAPIOneOf() [][]string }); ok {
+		out["oneOf"] = g.oneOf(t, props, alt.OpenAPIOneOf())
+	}
 	if d := g.docs[name(t)].doc; d != "" {
 		out["description"] = d
 	}
@@ -802,4 +806,54 @@ func pathNames(pattern, named string) []string {
 	}
 
 	return names
+}
+
+// oneOf is the schema of a body that sets exactly one of groups, each a list of its members: a group is set
+// when each of its members is, a boolean true and a string not empty, as encoding/json's omitempty leaves one
+// unset. A member the body does not have, or one of another kind, is a problem the document is not written
+// with.
+func (g *generator) oneOf(t reflect.Type, props map[string]any, groups [][]string) []any {
+	if len(groups) < 2 {
+		g.problems = append(g.problems, fmt.Errorf("%s names %d alternatives, not two or more", name(t), len(groups)))
+
+		return nil
+	}
+
+	out := make([]any, 0, len(groups))
+	seen := map[string]bool{}
+	for _, group := range groups {
+		// THE SAME ALTERNATIVE TWICE, in whatever order, would match every body it matches twice.
+		key := strings.Join(slices.Sorted(slices.Values(group)), "\x00")
+		if seen[key] {
+			g.problems = append(g.problems, fmt.Errorf("%s names the alternative %v twice", name(t), group))
+
+			continue
+		}
+		seen[key] = true
+		// A GROUP NAMES ONE MEMBER OR MORE, each once: JSON Schema's required is an array of unique names.
+		if len(group) == 0 || len(slices.Compact(slices.Sorted(slices.Values(group)))) != len(group) {
+			g.problems = append(g.problems, fmt.Errorf("%s names an alternative %v that is empty or names a member "+
+				"twice", name(t), group))
+
+			continue
+		}
+		set := map[string]any{}
+		for _, m := range group {
+			p, ok := props[m].(map[string]any)
+			switch {
+			case !ok:
+				g.problems = append(g.problems, fmt.Errorf("%s's alternative names %q, which it has not", name(t), m))
+			case p["type"] == "boolean":
+				set[m] = map[string]any{"const": true}
+			case p["type"] == "string":
+				set[m] = map[string]any{"minLength": 1}
+			default:
+				g.problems = append(g.problems, fmt.Errorf("%s's alternative %q is neither a boolean nor a string",
+					name(t), m))
+			}
+		}
+		out = append(out, map[string]any{"required": slices.Sorted(slices.Values(group)), "properties": set})
+	}
+
+	return out
 }

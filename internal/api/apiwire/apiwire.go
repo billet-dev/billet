@@ -442,10 +442,10 @@ type WorkspaceShare struct {
 	Login    string `json:"login,omitempty"`
 	GitHubID int64  `json:"github_id,omitempty"`
 	// Role is viewer or collaborator.
-	Role      string `json:"role"`
-	GrantedBy string `json:"granted_by"`
-	GrantedAt string `json:"granted_at"`
-	UpdatedAt string `json:"updated_at"`
+	Role      ShareRole `json:"role"`
+	GrantedBy string    `json:"granted_by"`
+	GrantedAt string    `json:"granted_at"`
+	UpdatedAt string    `json:"updated_at"`
 }
 
 // ShareRequest is a share asked by a workspace's owner: whom it names, exactly one of a
@@ -458,12 +458,26 @@ type ShareRequest struct {
 	Writers bool `json:"writers,omitempty"`
 	// Role is viewer (the workspace and its previews) or collaborator (a terminal
 	// too, which drives its agent on the owner's sign-in).
-	Role string `json:"role"`
+	Role ShareRole `json:"role"`
 	// AcknowledgeOwnerAccess, true, is the owner's acknowledgement of what a collaborator
 	// reaches (workspace.ShareNotice), which a collaborator share requires; a viewer's
 	// needs none.
 	AcknowledgeOwnerAccess bool `json:"acknowledge_owner_access,omitempty"`
 }
+
+// OpenAPIOneOf is the members a share names its one grantee by, exactly one of them set: the person's login,
+// or the writers (#1334).
+func (ShareRequest) OpenAPIOneOf() [][]string { return [][]string{{"login"}, {"writers"}} }
+
+// ShareRole is what a share lets its grantee do (#1334): the closed set workspace.Roles names, which a test
+// holds these to.
+type ShareRole string
+
+// The roles a share gives.
+const (
+	ShareRoleViewer       ShareRole = "viewer"
+	ShareRoleCollaborator ShareRole = "collaborator"
+)
 
 // ShareResponse is a share made, changed or revoked.
 type ShareResponse struct {
