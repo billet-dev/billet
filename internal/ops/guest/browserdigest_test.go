@@ -22,7 +22,7 @@ func TestTheDigestCommandTakesOnlyTheVersionItIsAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "chrome"), []byte("ELF"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "chrome"), []byte("ELF"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
