@@ -52,7 +52,8 @@ type Contexts interface {
 	Runs(ctx context.Context, applicationID, id string, after alloc.ContextRunPlace, limit int) (
 		[]browser.ContextRun, *alloc.ContextRunPlace, error)
 	// Relogins is an application's re-login report over the window before now (#1565):
-	// ErrReloginTooManyRuns where one of its contexts started more runs than one report reads.
+	// ErrReloginTooManyRuns where its keep-alives ran more often in the 30 days kept than one
+	// report reads.
 	Relogins(ctx context.Context, applicationID string, window time.Duration) (browser.ReloginReport, error)
 }
 

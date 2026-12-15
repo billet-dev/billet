@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -294,5 +295,24 @@ func TestAReloginReportOfARemovedApplicationIsTheAPIsWord(t *testing.T) {
 
 	if _, err := e.Relogins(t.Context(), app.ID, 7*24*time.Hour); !errors.Is(err, api.ErrNoApplication) {
 		t.Errorf("a removed application's report answered %v; want api.ErrNoApplication", err)
+	}
+}
+
+// tooManyRunsLedger is a ledger whose re-login report read past its bound.
+type tooManyRunsLedger struct{ contextLedger }
+
+func (tooManyRunsLedger) ReloginReport(context.Context, string, time.Duration) (browser.ReloginReport, error) {
+	return browser.ReloginReport{}, fmt.Errorf("alloc: report: %w", alloc.ErrReloginTooManyRuns)
+}
+
+// A RE-LOGIN REPORT READ PAST ITS BOUND IS THE API'S COULD-NOT-TELL OF ITS OWN (#1565), never a bare
+// ledger error.
+func TestAReloginReportPastItsBoundIsTheAPIsWord(t *testing.T) {
+	t.Parallel()
+
+	e := &edgeContexts{a: tooManyRunsLedger{}}
+
+	if _, err := e.Relogins(t.Context(), "app", time.Hour); !errors.Is(err, api.ErrReloginTooManyRuns) {
+		t.Errorf("a report past its bound answered %v; want api.ErrReloginTooManyRuns", err)
 	}
 }

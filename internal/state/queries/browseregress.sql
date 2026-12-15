@@ -103,7 +103,8 @@ SELECT session_id, probe, address, created_at, measured_at
 -- An application's keep-alive runs that started a session, after the place (@after_at, @after_id) in
 -- their order of (created_at, id), oldest first, each with its standing context's external id, its
 -- answer and its session's measured egress (#1565): what its re-login report reads, bounded by its
--- keep-alives' cadence, never by its sessions. Served by browser_keepalive_runs_started_idx.
+-- own keep-alives' cadence, never by its sessions or another application's runs. Served by
+-- browser_keepalive_runs_application_started_idx (migration 164) in its order.
 SELECT k.id, k.context_id, k.session_id, k.answer, k.reason, k.created_at, c.external_id,
        CAST(CASE WHEN e.session_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS probed,
        CAST(COALESCE(e.address, '') AS TEXT) AS egress_address,

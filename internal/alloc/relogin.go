@@ -43,6 +43,12 @@ var ErrReloginTooManyRuns = errors.New("alloc: the application's keep-alives ran
 // context's previous answered run, which may lie before the window, as long as it is kept.
 func (a *Allocator) ReloginReport(ctx context.Context, applicationID string, window time.Duration,
 ) (browser.ReloginReport, error) {
+	return a.reloginReport(ctx, applicationID, window, reloginPage, maxReloginRunsRead)
+}
+
+// reloginReport is ReloginReport reading page runs at a time and at most most.
+func (a *Allocator) reloginReport(ctx context.Context, applicationID string, window time.Duration, page, most int,
+) (browser.ReloginReport, error) {
 	if window <= 0 || window > MaxReloginWindow {
 		return browser.ReloginReport{}, fmt.Errorf("%w: %s", ErrReloginWindow, window)
 	}
@@ -75,7 +81,7 @@ func (a *Allocator) ReloginReport(ctx context.Context, applicationID string, win
 
 			rows, err = state.ReadQueries(q).ListApplicationKeepAliveAnswers(ctx,
 				ledgerdb.ListApplicationKeepAliveAnswersParams{ApplicationID: applicationID, AfterAt: afterAt,
-					AfterID: afterID, MaxRows: reloginPage})
+					AfterID: afterID, MaxRows: int64(page)})
 
 			return err
 		}); err != nil {
@@ -83,16 +89,19 @@ func (a *Allocator) ReloginReport(ctx context.Context, applicationID string, win
 				applicationID, err)
 		}
 
+		// PAST THE BOUND ONLY BY A RUN READ: exactly as many as it reads is answered.
+		if read+len(rows) > most {
+			return browser.ReloginReport{}, fmt.Errorf("%w: more than %d", ErrReloginTooManyRuns, most)
+		}
+
 		for i := range rows {
 			classify.add(reloginRunFrom(&rows[i]))
 		}
 
-		if len(rows) < reloginPage {
-			return classify.report(), nil
-		}
+		read += len(rows)
 
-		if read += len(rows); read >= maxReloginRunsRead {
-			return browser.ReloginReport{}, fmt.Errorf("%w: %d read", ErrReloginTooManyRuns, read)
+		if len(rows) < page {
+			return classify.report(), nil
 		}
 
 		afterAt, afterID = rows[len(rows)-1].CreatedAt, rows[len(rows)-1].ID

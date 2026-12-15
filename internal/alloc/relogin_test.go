@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,6 +126,8 @@ func TestAnApplicationsReloginReportIsReadFromItsLedger(t *testing.T) {
 	busy := newContext(t, f.a, f.app, "busy")
 	old := newContext(t, f.a, f.app, "old")
 	c := newContext(t, f.a, f.app, "user-1")
+	gap := newContext(t, f.a, f.app, "gap")
+	gone := newContext(t, f.a, f.app, "gone")
 
 	another, err := f.a.CreateApplication(ctx, NewApplication{Name: "another",
 		Owner:  ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
@@ -156,6 +159,11 @@ func TestAnApplicationsReloginReportIsReadFromItsLedger(t *testing.T) {
 			{`INSERT INTO browser_session_egress (session_id, probe, address, created_at, measured_at)
 				VALUES ($1, $2, $3, $4, $4)`, []any{session, "p" + session, addr, stamp}},
 		} {
+			// "-" IS A RUN NO PROBE WAS MADE FOR: no egress row at all.
+			if addr == "-" && strings.Contains(stmt.q, "browser_session_egress") {
+				continue
+			}
+
 			if _, err := tx.ExecContext(ctx, stmt.q, stmt.args...); err != nil {
 				return err
 			}
@@ -185,6 +193,16 @@ func TestAnApplicationsReloginReportIsReadFromItsLedger(t *testing.T) {
 			{f.app.ID, f.app.ID, old.ID, 3 * day, "signed_out", "2.2.2.2"},
 			{f.app.ID, f.app.ID, c.ID, 10 * day, "signed_in", "1.1.1.1"},
 			{f.app.ID, f.app.ID, c.ID, 2 * day, "signed_out", "2.2.2.2"},
+			// AN ADDRESS UNKNOWN IN BETWEEN, through the ledger: no egress row, then one with no
+			// address, each leaving the next not comparable rather than compared with 1.1.1.1.
+			{f.app.ID, f.app.ID, gap.ID, 6 * day, "signed_in", "1.1.1.1"},
+			{f.app.ID, f.app.ID, gap.ID, 5 * day, "signed_in", "-"},
+			{f.app.ID, f.app.ID, gap.ID, 4 * day, "signed_out", "2.2.2.2"},
+			{f.app.ID, f.app.ID, gap.ID, 3 * day, "signed_in", ""},
+			{f.app.ID, f.app.ID, gap.ID, 1 * day, "signed_out", "3.3.3.3"},
+			// A DELETED CONTEXT'S: never read.
+			{f.app.ID, f.app.ID, gone.ID, 6 * day, "signed_in", "1.1.1.1"},
+			{f.app.ID, f.app.ID, gone.ID, 2 * day, "signed_out", "2.2.2.2"},
 			// ANOTHER APPLICATION'S SESSION ON THIS CONTEXT'S KEEP-ALIVE, and another's keep-alive.
 			{f.app.ID, another.ID, c.ID, 1 * day, "signed_out", "3.3.3.3"},
 			{another.ID, another.ID, theirs.ID, 1 * day, "signed_out", "4.4.4.4"},
@@ -199,15 +217,21 @@ func TestAnApplicationsReloginReportIsReadFromItsLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := f.a.DeleteBrowserContext(ctx, gone.ID, "application"); err != nil {
+		t.Fatalf("DeleteBrowserContext: %v", err)
+	}
+
 	got, err := f.a.ReloginReport(ctx, f.app.ID, 7*day)
 	if err != nil {
 		t.Fatalf("ReloginReport: %v", err)
 	}
 
+	// THE GAP CONTEXT'S FIVE: its first not comparable, the next four too, each after one whose
+	// address is unknown or being unknown itself.
 	want := []browser.ReloginCount{
 		{Class: browser.ReloginSameAddress, Answered: reloginPage},
 		{Class: browser.ReloginChangedAddress, Answered: 2, SignedOut: 2},
-		{Class: browser.ReloginNotComparable, Answered: 2, SignedOut: 1},
+		{Class: browser.ReloginNotComparable, Answered: 7, SignedOut: 3},
 	}
 
 	if fmt.Sprint(got.Counts) != fmt.Sprint(want) {
@@ -232,5 +256,78 @@ func TestAnApplicationsReloginReportIsReadFromItsLedger(t *testing.T) {
 	if _, err := f.a.ReloginReport(ctx, "00000000000000000000000000000000", 7*day); !errors.Is(err,
 		ErrApplicationNotFound) {
 		t.Errorf("no application's report answered %v; want ErrApplicationNotFound", err)
+	}
+}
+
+// A REPORT READS AT MOST ITS BOUND, AND EXACTLY ITS BOUND IS ANSWERED (#1565): one run more is
+// could-not-tell, never a report read short; and runs created at the same instant are each read
+// once across a page's edge, ordered by their id.
+func TestAReloginReportReadsToItsBoundAndAcrossTies(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+	now := f.clock.Now()
+	c := newContext(t, f.a, f.app, "tied")
+
+	runs := 0
+
+	add := func(at time.Time, addr string) {
+		t.Helper()
+
+		runs++
+		session, run := fmt.Sprintf("5e55%028d", runs), fmt.Sprintf("4e55%028d", runs)
+		stamp := ts(at)
+
+		if err := f.a.db.Tx(ctx, func(tx *sql.Tx) error {
+			for _, stmt := range []struct {
+				q    string
+				args []any
+			}{
+				{`INSERT INTO browser_keepalive_runs (id, context_id, application_id, slot, session_id, answer, created_at)
+					VALUES ($1, $2, $3, $4, $5, 'signed_in', $6)`, []any{run, c.ID, f.app.ID, session, session, stamp}},
+				{`INSERT INTO browser_sessions (id, application_id, context_id, golden_id, state, asked, idle_timeout_s,
+					deadline, start_by, last_activity_at, created_at, keep_alive_run) VALUES ($1, $2, $3, 'g', 'released',
+					'{}', 300, $4, $4, $4, $4, $5)`, []any{session, f.app.ID, c.ID, stamp, run}},
+				{`INSERT INTO browser_session_egress (session_id, probe, address, created_at, measured_at)
+					VALUES ($1, $2, $3, $4, $4)`, []any{session, "p" + session, addr, stamp}},
+			} {
+				if _, err := tx.ExecContext(ctx, stmt.q, stmt.args...); err != nil {
+					return err
+				}
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// FIVE AT ONE INSTANT, read two at a time: each once, in their ids' order, so the four after the
+	// first are at the same address as the one before.
+	tied := now.Add(-24 * time.Hour)
+	for range 5 {
+		add(tied, "1.1.1.1")
+	}
+
+	got, err := f.a.reloginReport(ctx, f.app.ID, 7*24*time.Hour, 2, 10)
+	if err != nil {
+		t.Fatalf("reloginReport: %v", err)
+	}
+
+	if got.Counts[0].Answered != 4 || got.Counts[2].Answered != 1 {
+		t.Errorf("five tied runs read two at a time were counted %+v; want four at the same address, one not "+
+			"comparable", got.Counts)
+	}
+
+	// EXACTLY THE BOUND IS ANSWERED; ONE MORE IS COULD-NOT-TELL.
+	if _, err := f.a.reloginReport(ctx, f.app.ID, 7*24*time.Hour, 2, 5); err != nil {
+		t.Errorf("exactly the bound's runs answered %v", err)
+	}
+
+	add(now.Add(-time.Hour), "1.1.1.1")
+
+	if _, err := f.a.reloginReport(ctx, f.app.ID, 7*24*time.Hour, 2, 5); !errors.Is(err, ErrReloginTooManyRuns) {
+		t.Errorf("one run past the bound answered %v; want ErrReloginTooManyRuns", err)
 	}
 }

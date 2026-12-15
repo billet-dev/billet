@@ -142,7 +142,8 @@ type ListApplicationKeepAliveAnswersRow struct {
 // An application's keep-alive runs that started a session, after the place (@after_at, @after_id) in
 // their order of (created_at, id), oldest first, each with its standing context's external id, its
 // answer and its session's measured egress (#1565): what its re-login report reads, bounded by its
-// keep-alives' cadence, never by its sessions. Served by browser_keepalive_runs_started_idx.
+// own keep-alives' cadence, never by its sessions or another application's runs. Served by
+// browser_keepalive_runs_application_started_idx (migration 164) in its order.
 func (q *Queries) ListApplicationKeepAliveAnswers(ctx context.Context, arg ListApplicationKeepAliveAnswersParams) ([]ListApplicationKeepAliveAnswersRow, error) {
 	rows, err := q.db.QueryContext(ctx, listApplicationKeepAliveAnswers,
 		arg.ApplicationID,
