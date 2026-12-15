@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { api, ask, signOut } from "../api/browser";
+import { Refusal } from "../api/client";
 import { noSignOutToken } from "../api/signout";
 import { browserPush, pushApi } from "../push/browserpush";
 import { turnOffHere, turnOn } from "../push/push";
@@ -9,26 +10,32 @@ import { NotificationsView, turnedOnWords, type Devices } from "../screens/notif
 import { Loading, Refused, Screen } from "../ui/kit";
 import { useLoad } from "../ui/load";
 
+// devicesOf is what the control plane said of the person's devices, push turned off being its 501, a refusal
+// said rather than thrown, so the session beside it still shows.
+async function devicesOf(): Promise<Devices> {
+  try {
+    const list = await ask(api.GET("/api/v1/push/subscriptions"));
+
+    return { state: "ok", devices: list.devices ?? [] };
+  } catch (err) {
+    if (err instanceof Refusal) {
+      return err.status === 501 ? { state: "off" } : { state: "refused", refusal: err };
+    }
+    throw err;
+  }
+}
+
 export default function Account() {
-  const [session, reload] = useLoad(() => ask(api.GET("/api/v1/session")));
-  const [devices, reloadDevices] = useLoad(() => ask(api.GET("/api/v1/push/subscriptions")));
+  // THE SESSION AND ITS DEVICES ARE READ AND SHOWN AS ONE PAIR, read again together, so one person's devices are
+  // never shown under another person's name however a retry or another tab falls.
+  const [account, reload] = useLoad(async () => {
+    const [session, devices] = await Promise.all([ask(api.GET("/api/v1/session")), devicesOf()]);
+
+    return { session, devices };
+  });
   const [notice, setNotice] = useState("");
   const [pushNotice, setPushNotice] = useState("");
   const [busy, setBusy] = useState(false);
-
-  // WHAT THE CONTROL PLANE SAID OF THE DEVICES, push turned off being its 501.
-  let shown: Devices;
-  switch (devices.state) {
-    case "loading":
-      shown = { state: "loading" };
-      break;
-    case "refused":
-      shown = devices.refusal.status === 501 ? { state: "off" } : { state: "refused", refusal: devices.refusal };
-      break;
-    case "ok":
-      shown = { state: "ok", devices: devices.value.devices ?? [] };
-      break;
-  }
 
   // act runs one change to the devices and reads them and the session again, saying what failed, so what is
   // shown is the person's signed in now.
@@ -40,31 +47,30 @@ export default function Account() {
       .finally(() => {
         setBusy(false);
         void reload();
-        void reloadDevices();
       });
   };
 
-  switch (session.state) {
+  switch (account.state) {
     case "loading":
       return <Loading />;
     case "refused":
       return (
         <Screen>
-          <Refused refusal={session.refusal} retry={reload} />
+          <Refused refusal={account.refusal} retry={reload} />
         </Screen>
       );
     case "ok":
       return (
         <AccountView
-          session={session.value}
+          session={account.value.session}
           notice={notice}
           notifications={
             <NotificationsView
-              devices={shown}
+              devices={account.value.devices}
               supported={browserPush.supported}
               busy={busy}
               notice={pushNotice}
-              retry={() => void reloadDevices()}
+              retry={() => void reload()}
               onTurnOn={() =>
                 act(async () => {
                   const r = await turnOn(browserPush, pushApi);
@@ -86,11 +92,13 @@ export default function Account() {
           onSignOut={() => {
             // THE SIGN-OUT FIRST, never waiting on the browser: the session's end drops its devices, and what this
             // browser showed names nothing of the person's. Ending the subscription and closing what it showed is
-            // begun beside it, as far as the page lives to do.
-            void turnOffHere(browserPush);
+            // begun once the sign-out is posted, as far as the page lives to do; a sign-out not posted ends nothing.
             if (!signOut()) {
               setNotice(noSignOutToken);
+
+              return;
             }
+            void turnOffHere(browserPush);
           }}
         />
       );

@@ -65,6 +65,8 @@ async function onPush(scope, fetchFn, data) {
   await scope.registration.showNotification(pushWords[p.event], {
     body: "Open it in billet",
     tag: "workspace:" + p.workspace,
+    // EACH EVENT ALERTS, though it replaces the one before for the same workspace.
+    renotify: true,
     icon: "/install/icon-192.png",
     data: { workspace: p.workspace },
   });

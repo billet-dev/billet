@@ -98,9 +98,9 @@ A subscription's endpoint is a URL the browser chose, so without a list the cont
 - The edge serves one service worker script from the embedded app, `/install/push-worker.js`, beside the app's manifest and served to anyone as the manifest is, since it holds nothing of a deployment or a person. Its scope is `/install/`, which holds no page, so it controls none of the app's pages.
 - The app's policy is unchanged: its `script-src 'self'` admits a same-origin worker, measured in Chromium 159 on 2026-12-15, so the `worker-src 'self'` the draft planned is not needed.
 - The worker runs under a policy of its own, `default-src 'none'; connect-src 'self'; img-src 'self'`, since a worker under the edge's baseline policy was refused its fetch of the session (measured the same day).
-- It shows a push's notification and opens its workspace's page.
+- It shows a push's notification, one a workspace replacing the last and alerting again, and opens its workspace's page.
 - It caches nothing, so no authenticated page outlives a sign-out on the device.
-- The app's account screen turns a browser on, lists the person's devices and turns each off; turning one off removes the control plane's row, and a browser holding a subscription with no row is sent nothing, its next Turn on keeping it. A sign-out is posted at once, never waiting on the browser, since the session's end drops its devices; ending the browser's subscription and closing its notifications is begun beside it, as far as the page lives to do.
+- The app's account screen turns a browser on, lists the person's devices and turns each off; turning one off removes the control plane's row, and a browser holding a subscription with no row is sent nothing, its next Turn on keeping it. A sign-out is posted at once, never waiting on the browser, since the session's end drops its devices; once it is posted, ending the browser's subscription and closing its notifications is begun, as far as the page lives to do, and a sign-out not posted ends nothing. The account screen reads the session and its devices as one pair, so one person's devices are never shown under another's name.
 
 **The routes are a signed-in person's session alone.** A token, an application's key and an issuer's subject without a linked GitHub account are refused:
 

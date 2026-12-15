@@ -12,15 +12,19 @@ function aWorker(session: () => Promise<unknown>) {
   const shown: { title: string; options: Record<string, unknown> }[] = [];
   const opened: string[] = [];
   const asked: unknown[] = [];
+  const looked: string[] = [];
   const scope = {
     addEventListener: (name: string, h: Handler) => {
       handlers[name] = h;
     },
     registration: {
       showNotification: async (title: string, options: Record<string, unknown>) => void shown.push({ title, options }),
+      // A SUBSCRIPTION THAT WOULD SAY ITS END, so a worker that ended one on a push it drops is caught.
       pushManager: {
         getSubscription: async () => {
-          throw new Error("the worker reads no subscription");
+          looked.push("subscription");
+
+          return { unsubscribe: async () => void looked.push("unsubscribed") };
         },
       },
     },
@@ -43,7 +47,7 @@ function aWorker(session: () => Promise<unknown>) {
     await waited;
   }
 
-  return { fire, shown, opened, asked };
+  return { fire, shown, opened, asked, looked };
 }
 
 const signedInAs = (id: unknown) => async () => ({ ok: true, json: async () => ({ github_id: id }) });
@@ -56,7 +60,7 @@ describe("the push worker", () => {
     await w.fire("push", push({ workspace: ws, event: "waiting", owner: 42 }));
 
     // NOT EVEN THE WORKSPACE'S NAME, so one left on a shared browser tells the next person nothing.
-    const options = { body: "Open it in billet", tag: `workspace:${ws}`, icon: "/install/icon-192.png", data: { workspace: ws } };
+    const options = { body: "Open it in billet", tag: `workspace:${ws}`, renotify: true, icon: "/install/icon-192.png", data: { workspace: ws } };
     expect(w.shown).toEqual([
       { title: "A workspace's agent finished", options },
       { title: "A workspace's agent is waiting for you", options },
@@ -93,6 +97,8 @@ describe("the push worker", () => {
       const w = aWorker(session);
       await w.fire("push", push({ workspace: ws, event: "finished", owner: 42 }));
       expect(w.shown).toEqual([]);
+      // NEVER THE SUBSCRIPTION, which may already be the next person's.
+      expect(w.looked).toEqual([]);
     }
   });
 
