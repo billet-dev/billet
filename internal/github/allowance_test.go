@@ -199,4 +199,19 @@ func TestARestBudgetsResetWithinAMinuteIsTheSameHour(t *testing.T) {
 	if (RESTBudget{Remaining: 1, Reset: at.Add(-time.Hour)}).Supersedes(old) {
 		t.Error("an hour that ended superseded the current one")
 	}
+
+	// A MERGE IS AS NEW AS THE NEWER READ, whichever statement it keeps, and keeps the hour's latest reset.
+	read := at.Add(-30 * time.Minute)
+	newer := RESTBudget{Remaining: 4997, Reset: at, Read: read.Add(time.Second)}
+	older := RESTBudget{Remaining: 4997, Reset: at, Read: read}
+	for _, m := range []RESTBudget{newer.Merged(older), older.Merged(newer)} {
+		if !m.Read.Equal(read.Add(time.Second)) {
+			t.Errorf("a merge of two reads is as new as %v, want the newer %v", m.Read, read.Add(time.Second))
+		}
+	}
+	lower := RESTBudget{Remaining: 4000, Reset: at.Add(-time.Second), Read: read}
+	if m := lower.Merged(old); m.Remaining != 4000 || !m.Reset.Equal(at) {
+		t.Errorf("a lower statement an earlier second merged as %d until %v, want 4000 until %v", m.Remaining,
+			m.Reset, at)
+	}
 }

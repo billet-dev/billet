@@ -70,15 +70,18 @@ func newAllowanceGuard(now func() time.Time, recheck time.Duration,
 
 // demand is what installation's open terminals' rechecks ask of GitHub for the next left of the hour, as
 // #2099 asks them: an owner's proof once a half interval for every owner, however many terminals share it
-// (the shortest interval among them, rechecks under way at once asking one), and once more for a proof
-// already under way, whose reads are not all spent; and a collaborator's own proof at every one of their
-// rechecks, once more for one under way, and once more for the recheck that ends it, which asks their sight
-// after their write to word its refusal. Every count is rounded up, so the guard errs toward the rechecks.
+// (the shortest interval among them, rechecks under way at once asking one), once more for a proof
+// already under way, whose reads are not all spent, and once more for each of its terminals, whose
+// recheck asks again when a proof it joined answered no, and ends it; and a collaborator's own proof at
+// every one of their rechecks, once more for one under way, and once more for the recheck that ends it,
+// which asks their sight after their write to word its refusal. Every count is rounded up, so the guard
+// errs toward the rechecks.
 func (g *allowanceGuard) demand(installation int64, left time.Duration, extra *openTerminal) int64 {
 	owners := map[ownerKey]time.Duration{}
 	var reads int64
 
 	count := func(t *openTerminal) {
+		reads += ownerProofReads
 		every := edge.AttachRecheckEvery(g.recheck, t.shared)
 		if half := every / 2; owners[t.owner] == 0 || half < owners[t.owner] {
 			owners[t.owner] = half

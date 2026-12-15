@@ -58,6 +58,13 @@ func (b RESTBudget) sameHour(old RESTBudget) bool {
 // lowest remaining until the latest reset either stated, so what holds back until the reset never ends at
 // an earlier statement of it.
 func (b RESTBudget) Merged(old RESTBudget) RESTBudget {
+	// AS NEW AS THE NEWER OF THE TWO READS, whichever statement is kept.
+	if old.Read.After(b.Read) {
+		b.Read = old.Read
+	} else {
+		old.Read = b.Read
+	}
+
 	switch {
 	case b.Supersedes(old):
 		if b.sameHour(old) && old.Reset.After(b.Reset) {

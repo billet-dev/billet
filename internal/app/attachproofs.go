@@ -114,7 +114,11 @@ func (p *ownerProofs) joined(ctx context.Context, f *ownerFlight) joinOutcome {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if f.yes && f.generation == p.generation {
+	// AN ENDED RECHECK TAKES NOTHING, though its proof landed meanwhile: it neither answers yes nor asks again.
+	switch {
+	case ctx.Err() != nil:
+		return joinedEnded
+	case f.yes && f.generation == p.generation:
 		return joinedYes
 	}
 

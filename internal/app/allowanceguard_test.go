@@ -77,19 +77,19 @@ func TestAnOpenIsHeldBackWhileTheRechecksNeedWhatIsLeft(t *testing.T) {
 	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 	reset := now.Add(10 * time.Minute)
 
-	// 15 for the rechecks (four half intervals and one under way), 3 for the open: 18 admits, 17 does not.
-	if _, _, ok := guardAt(now, 18, reset).admit(42, attachCost(true), &openTerminal{owner: owner(1)}); !ok {
+	// 18 for the rechecks (four half intervals, one under way, the terminal's last), 3 for the open: 21 admits.
+	if _, _, ok := guardAt(now, 21, reset).admit(42, attachCost(true), &openTerminal{owner: owner(1)}); !ok {
 		t.Error("an open the allowance covers was held back")
 	}
-	if _, _, ok := guardAt(now, 17, reset).admit(42, attachCost(true), &openTerminal{owner: owner(1)}); ok {
+	if _, _, ok := guardAt(now, 20, reset).admit(42, attachCost(true), &openTerminal{owner: owner(1)}); ok {
 		t.Error("an open the allowance does not cover was admitted")
 	}
 
-	// A COLLABORATOR'S OPEN ASKS THEIR OWN PROOFS TOO: 15 and 12 for the rechecks, 3 and 12 for the open.
-	if _, _, ok := guardAt(now, 41, reset).admit(42, attachCost(false), &openTerminal{owner: owner(1), shared: true}); ok {
+	// A COLLABORATOR'S OPEN ASKS THEIR OWN PROOFS TOO: 18 and 12 for the rechecks, 3 and 12 for the open.
+	if _, _, ok := guardAt(now, 44, reset).admit(42, attachCost(false), &openTerminal{owner: owner(1), shared: true}); ok {
 		t.Error("a collaborator's open was admitted with less left than its own proofs need")
 	}
-	if _, _, ok := guardAt(now, 42, reset).admit(42, attachCost(false), &openTerminal{owner: owner(1), shared: true}); !ok {
+	if _, _, ok := guardAt(now, 45, reset).admit(42, attachCost(false), &openTerminal{owner: owner(1), shared: true}); !ok {
 		t.Error("a collaborator's open the allowance covers was held back")
 	}
 
@@ -104,22 +104,22 @@ func TestAnOpenIsHeldBackWhileTheRechecksNeedWhatIsLeft(t *testing.T) {
 	}
 
 	// A PREFLIGHT ASKS ITS PROOF ALONE, and an open terminal of the same owner costs no more proofs.
-	g := guardAt(now, 18, reset)
+	g := guardAt(now, 21, reset)
 	done, _, ok := g.admit(42, attachCost(true), &openTerminal{owner: owner(1)})
 	if !ok {
 		t.Fatal("the first open was held back")
 	}
 	done(true)
-	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(1)}); got != 15 {
-		t.Errorf("a second terminal of the same owner asks %d reads with the first, want the first's 12", got)
+	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(1)}); got != 21 {
+		t.Errorf("a second terminal of the same owner asks %d reads with the first, want the first's 15 and 3 for each terminal's last", got)
 	}
-	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(2)}); got != 30 {
-		t.Errorf("a terminal of another owner asks %d reads with the first, want 30", got)
+	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(2)}); got != 36 {
+		t.Errorf("a terminal of another owner asks %d reads with the first, want 36", got)
 	}
 	// A COLLABORATOR'S TERMINAL asks its own proof at every recheck, at most five minutes apart, and once
 	// more for the recheck that ends it, which asks their sight after their write.
-	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(1), shared: true}); got != 15+12 {
-		t.Errorf("a collaborator's terminal on the same owner asks %d reads with the first, want 27", got)
+	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(1), shared: true}); got != 15+3+3+12 {
+		t.Errorf("a collaborator's terminal on the same owner asks %d reads with the first, want 33", got)
 	}
 
 	// AN INSTALLATION WHOSE ALLOWANCE GITHUB NEVER STATED, OR WHOSE HOUR PASSED, IS NOT KNOWN SHORT.
@@ -139,8 +139,8 @@ func TestAnOpensClaimIsTakenAtOnceAndGivenBack(t *testing.T) {
 
 	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 	reset := now.Add(10 * time.Minute)
-	// One open of owner 1 needs 18 (15 + 3); a second at once, of owner 2, needs 36 with the first's.
-	g := guardAt(now, 35, reset)
+	// One open of owner 1 needs 21 (18 + 3); a second at once, of owner 2, needs 42 with the first's.
+	g := guardAt(now, 41, reset)
 
 	var (
 		wg       sync.WaitGroup
@@ -171,11 +171,11 @@ func TestAnOpensClaimIsTakenAtOnceAndGivenBack(t *testing.T) {
 		t.Fatal("an open after a failed one was held back")
 	}
 	done(true)
-	if held := g.held()[42]; held != 15 {
-		t.Errorf("a terminal handed over holds %d reads, want its rechecks' 15", held)
+	if held := g.held()[42]; held != 18 {
+		t.Errorf("a terminal handed over holds %d reads, want its rechecks' 18", held)
 	}
-	// ONCE ANSWERED, an open holds only its rechecks: a second owner's open needs 3 and 30 of the 35 left,
-	// and a third owner's 3 and 45.
+	// ONCE ANSWERED, an open holds only its rechecks: a second owner's open needs 3 and 36 of the 41 left,
+	// and a third owner's 3 and 54.
 	done, release2, ok := g.admit(42, attachCost(true), &openTerminal{owner: owner(10)})
 	if !ok {
 		t.Fatal("a second owner's open the allowance covers was held back")
@@ -187,8 +187,8 @@ func TestAnOpensClaimIsTakenAtOnceAndGivenBack(t *testing.T) {
 
 	release()
 	release()
-	if held := g.held()[42]; held != 15 {
-		t.Errorf("after one of two terminals ended the rest hold %d reads, want 15", held)
+	if held := g.held()[42]; held != 18 {
+		t.Errorf("after one of two terminals ended the rest hold %d reads, want 18", held)
 	}
 	release2()
 	if held := g.held(); len(held) != 0 {
@@ -237,7 +237,7 @@ func settled(t *testing.T, what string, g *allowanceGuard) {
 func TestAnOpenTheAllowanceWouldNotCoverAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 
-	a, _, asked := guardedAttach(t, 17, nil, nil)
+	a, _, asked := guardedAttach(t, 20, nil, nil)
 	if _, refused := a.Open(t.Context(), theOwner(t), previewWS); refused != refuseAttachUnproved || len(asked.owners) != 0 {
 		t.Errorf("an owner's open the allowance does not cover answered %v after %d proofs, want %v and none",
 			refused, len(asked.owners), refuseAttachUnproved)
@@ -285,13 +285,13 @@ func TestAnOpenTheAllowanceWouldNotCoverAsksGitHubNothing(t *testing.T) {
 		t.Errorf("a stranger's open answered %v after %d proofs, want the workspace unknown", refused, len(asked.owners))
 	}
 
-	open, _, _ := guardedAttach(t, 18, nil, nil)
+	open, _, _ := guardedAttach(t, 21, nil, nil)
 	att, refused := open.Open(t.Context(), theOwner(t), previewWS)
 	if refused != nil {
 		t.Fatalf("an open the allowance covers was refused: %v", refused)
 	}
-	if held := open.guard.held()[42]; held != 15 {
-		t.Errorf("an open terminal holds %d reads, want its rechecks' 15", held)
+	if held := open.guard.held()[42]; held != 18 {
+		t.Errorf("an open terminal holds %d reads, want its rechecks' 18", held)
 	}
 	open.guard.mu.Lock()
 	asking := len(open.guard.asking)
@@ -343,7 +343,7 @@ func TestTheWorkspacesAllowanceAndWhatTerminalsHoldAreServed(t *testing.T) {
 		return 0, false
 	}
 	left := float64(5000 - gh.installationReads.Load())
-	wantHeld := float64(ownerProofReads * (windows(githubReset.Sub(now), 150*time.Second) + 1))
+	wantHeld := float64(ownerProofReads * (windows(githubReset.Sub(now), 150*time.Second) + 2))
 	for family, want := range map[string]float64{
 		familyGitHubRESTRemaining:     left,
 		familyGitHubRESTLimit:         5000,
@@ -413,10 +413,13 @@ func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
 		first *api.Refusal
 		reuse bool
 		asks  int32
+		// always is GitHub answering every proof as the first.
+		always bool
 	}{
 		"a yes":          {first: nil, reuse: true, asks: 1},
 		"a no":           {first: refuseAttachUnproved, reuse: true, asks: 2},
 		"opens, joining": {first: nil, reuse: false, asks: 4},
+		"every no":       {first: refuseAttachUnproved, reuse: true, asks: 4, always: true},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			p := newOwnerProofs(time.Now)
@@ -426,6 +429,9 @@ func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
 				if asks.Add(1) == 1 {
 					<-gate
 
+					return tc.first
+				}
+				if tc.always {
 					return tc.first
 				}
 
@@ -450,9 +456,21 @@ func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
 				t.Errorf("%s: the proof that asked answered %v, want %v", name, answers[0], tc.first)
 			}
 			for i, a := range answers[1:] {
-				if a != nil {
+				if tc.always && a != tc.first || !tc.always && a != nil {
 					t.Errorf("%s: joiner %d answered %v", name, i+1, a)
 				}
+			}
+
+			// WHAT FOUR TERMINALS OF ONE OWNER ASKED IS WITHIN WHAT THE GUARD HOLDS FOR THEM, with less than
+			// half an interval left.
+			g := guardAt(time.Now(), 0, time.Now())
+			terms := map[*openTerminal]struct{}{}
+			for range 4 {
+				terms[&openTerminal{owner: owner(1)}] = struct{}{}
+			}
+			g.open[42] = terms
+			if spent, held := int64(asks.Load())*ownerProofReads, g.demand(42, 100*time.Second, nil); spent > held {
+				t.Errorf("%s: four rechecks asked %d reads, and the guard holds %d for them", name, spent, held)
 			}
 		})
 	}
@@ -594,8 +612,8 @@ func TestARecheckJoinsOnlyAProofItCouldReuse(t *testing.T) {
 		var ended *api.Refusal
 		wg.Go(func() { ended = p.prove(ctx, ws, true, time.Minute, ask) })
 		synctest.Wait()
+		// ENDED AS ITS PROOF LANDS: whichever it sees first, it takes nothing.
 		cancel()
-		synctest.Wait()
 		close(gate)
 		wg.Wait()
 
@@ -607,4 +625,31 @@ func TestARecheckJoinsOnlyAProofItCouldReuse(t *testing.T) {
 			t.Errorf("the yes a recheck that ended waited on was not kept: %v after %d asks", refused, asks.Load())
 		}
 	})
+}
+
+// A PANIC PAST THE API'S DECISION GIVES BACK WHAT ADMISSION TOOK (#2102): the owner's proof panics in an open
+// and a preflight, and once each is recovered the guard holds nothing.
+func TestAPanicInAdmissionGivesItsHoldBack(t *testing.T) {
+	t.Parallel()
+
+	for _, opening := range []bool{true, false} {
+		a, _, _ := guardedAttach(t, 100, nil, nil)
+		a.prover = panickingProver{}
+		func() {
+			defer func() { _ = recover() }()
+			if opening {
+				_, _ = a.Open(t.Context(), theOwner(t), previewWS)
+			} else {
+				_ = a.Check(t.Context(), theOwner(t), previewWS)
+			}
+		}()
+		settled(t, "a panic in admission", a.guard)
+	}
+}
+
+// panickingProver panics at every proof.
+type panickingProver struct{}
+
+func (panickingProver) ProveOwner(context.Context, workspace.Workspace, string) error {
+	panic("the proof failed")
 }

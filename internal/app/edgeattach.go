@@ -268,31 +268,37 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string, ope
 
 	// PAST THE API'S DECISION, every answer carries the access it followed and hands its hold to the caller,
 	// which gives it back once it has answered: a preflight asks again whether the person still sees the
-	// workspace before it says why, and may ask GitHub then.
-	handed = true
+	// workspace before it says why, and may ask GitHub then. Handed only as it is returned, so a panic on the
+	// way gives it back here.
+	answer := func(compute workspace.Compute, refused *api.Refusal,
+	) (api.Access, workspace.Compute, allowanceHeld, *api.Refusal) {
+		handed = true
+
+		return access, compute, held, refused
+	}
 
 	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
 	// workspace, as the API says every other refusal.
 	if e.plane == nil {
-		return access, workspace.Compute{}, held, refuseAttachNoWire
+		return answer(workspace.Compute{}, refuseAttachNoWire)
 	}
 
 	if guarded && owner {
 		if held, refused = e.hold(access.Workspace, true, opening); refused != nil {
-			return access, workspace.Compute{}, held, refused
+			return answer(workspace.Compute{}, refused)
 		}
 	}
 
 	if refused := e.prove(ctx, access.Workspace, !access.Owner(), false); refused != nil {
-		return access, workspace.Compute{}, held, refused
+		return answer(workspace.Compute{}, refused)
 	}
 
 	compute, err := e.computes.WorkspaceCompute(ctx, access.Workspace.CurrentCompute)
 	if err != nil {
-		return access, workspace.Compute{}, held, refuseAttachUnread
+		return answer(workspace.Compute{}, refuseAttachUnread)
 	}
 
-	return access, compute, held, nil
+	return answer(compute, nil)
 }
 
 // Check is the preflight a browser asks before it opens a terminal (GET
