@@ -1123,6 +1123,33 @@
         "description": "ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote.",
         "properties": {
           "code": {
+            "enum": [
+              "bad_request",
+              "unauthenticated",
+              "sign_in_again",
+              "forbidden",
+              "not_found",
+              "too_many_sessions",
+              "unavailable",
+              "access_untold",
+              "method_not_allowed",
+              "too_many_requests",
+              "internal",
+              "quota_exceeded",
+              "allowed_hosts_unreadable",
+              "allowed_hosts_conflict",
+              "context_not_ready",
+              "context_exists",
+              "context_locked",
+              "keep_alive_session",
+              "conflict",
+              "not_offered",
+              "unsaved_work",
+              "checkout_unread",
+              "host_full",
+              "host_no_golden",
+              "host_unavailable"
+            ],
             "type": "string"
           },
           "context_id": {
@@ -1134,6 +1161,16 @@
           },
           "quota": {
             "description": "Quota names the quota that refused a request answered 429 quota_exceeded: contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent otherwise.",
+            "enum": [
+              "contexts",
+              "concurrent_sessions",
+              "sessions_per_minute",
+              "embed_origin_changes",
+              "schedules",
+              "concurrent_runs",
+              "runs_per_day",
+              "runs_now"
+            ],
             "type": "string"
           }
         },
@@ -4103,6 +4140,14 @@
           },
           "state": {
             "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4196,6 +4241,14 @@
           },
           "state": {
             "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4264,6 +4317,11 @@
           },
           "state": {
             "description": "State is room, full or no_golden.",
+            "enum": [
+              "room",
+              "full",
+              "no_golden"
+            ],
             "type": "string"
           }
         },
@@ -4376,6 +4434,14 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4901,6 +4967,17 @@
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "declaration_refused",
+              "checkout_unread",
+              "stack_failed",
+              "stack_unhealthy",
+              "warm_up_failed",
+              "start_failed",
+              "timed_out",
+              "not_started",
+              "stopped"
+            ],
             "type": "string"
           },
           "reported_by": {
@@ -4913,6 +4990,13 @@
             "type": "number"
           },
           "state": {
+            "enum": [
+              "not_asked",
+              "none_declared",
+              "running",
+              "ran",
+              "failed"
+            ],
             "type": "string"
           },
           "step": {
@@ -5084,6 +5168,14 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "waiting",
+              "delivering",
+              "delivered",
+              "discarded",
+              "refused",
+              "unknown"
+            ],
             "type": "string"
           }
         },
@@ -5190,6 +5282,12 @@
             "type": "string"
           },
           "clone": {
+            "enum": [
+              "",
+              "pending",
+              "cloned",
+              "refused"
+            ],
             "type": "string"
           },
           "clone_refusal": {
@@ -5358,6 +5456,18 @@
           },
           "state": {
             "description": "State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed.",
+            "enum": [
+              "creating",
+              "running",
+              "suspending",
+              "suspended",
+              "resuming",
+              "destroying",
+              "destroyed",
+              "failed",
+              "needs_recovery",
+              "store_lost"
+            ],
             "type": "string"
           },
           "storage": {

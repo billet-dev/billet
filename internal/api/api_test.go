@@ -18,6 +18,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apischema"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/guestreport"
 	"github.com/billet-dev/billet/internal/jobrecord"
 	"github.com/billet-dev/billet/internal/openapi"
@@ -514,7 +515,7 @@ func get(t *testing.T, a *api.API, g *webauth.Grant, pattern, target string) (in
 	return rec.Code, body
 }
 
-func codeOf(t *testing.T, body []byte) string {
+func codeOf(t *testing.T, body []byte) apiwire.ErrorCode {
 	t.Helper()
 
 	var e api.ErrorResponse
@@ -1000,7 +1001,7 @@ func TestAJobIsAnsweredOnlyToWhoMaySeeIt(t *testing.T) {
 		jobs   *fakeJobs
 		lease  string
 		status int
-		code   string
+		code   apiwire.ErrorCode
 	}{
 		"another repository's": {jobs, lease(1), http.StatusNotFound, api.CodeNotFound},
 		"one never assigned":   {&fakeJobs{}, lease(2), http.StatusNotFound, api.CodeNotFound},

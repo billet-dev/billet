@@ -34,7 +34,7 @@ func describeSetup(s apiwire.SetupState) string {
 
 		words += "; the workspace runs on, and the warm-up's output is in its guest's journal"
 	default:
-		words = "said " + strconv.Quote(s.State)
+		words = "said " + strconv.Quote(string(s.State))
 	}
 
 	if s.Commit != "" {
@@ -49,7 +49,7 @@ func describeSetup(s apiwire.SetupState) string {
 	return words + ", as its guest reports it"
 }
 
-func setupReasonWords(reason string) string {
+func setupReasonWords(reason apiwire.SetupReason) string {
 	switch reason {
 	case "declaration_refused":
 		return "its .billet/golden.yaml is one billet refuses"
@@ -70,6 +70,6 @@ func setupReasonWords(reason string) string {
 	case "stopped":
 		return "its guest stopped it before it ended"
 	default:
-		return "for a reason it said as " + strconv.Quote(reason)
+		return "for a reason it said as " + strconv.Quote(string(reason))
 	}
 }

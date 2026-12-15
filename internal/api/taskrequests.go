@@ -70,7 +70,7 @@ var (
 // waitingTaskOf is t as a workspace's answer shows it.
 func waitingTaskOf(t workspace.TaskRequest) *WaitingTask {
 	return &WaitingTask{ID: t.ID, Prompt: t.Prompt, PermissionMode: t.PermissionMode, AskedBy: t.AskedByClient,
-		AskedAt: t.AskedAt.UTC().Format(time.RFC3339), State: string(t.State)}
+		AskedAt: t.AskedAt.UTC().Format(time.RFC3339), State: apiwire.TaskState(t.State)}
 }
 
 // waitingTaskFor is ws's open task for its owner's show, nil for none or a backend that records

@@ -39,6 +39,11 @@ var taskRequestStates = map[TaskRequestState]bool{TaskWaiting: true, TaskDeliver
 // Valid says s is one of the closed set.
 func (s TaskRequestState) Valid() bool { return taskRequestStates[s] }
 
+// TaskRequestStates is every state a task request may be in, in its set's order of declaration.
+func TaskRequestStates() []TaskRequestState {
+	return []TaskRequestState{TaskWaiting, TaskDelivering, TaskDelivered, TaskDiscarded, TaskRefused, TaskUnknown}
+}
+
 // Open says a request in s is its workspace's one open request: waiting or being delivered.
 func (s TaskRequestState) Open() bool { return s == TaskWaiting || s == TaskDelivering }
 

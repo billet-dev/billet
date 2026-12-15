@@ -48,7 +48,7 @@ func parseSetup(stream io.Reader) api.SetupState {
 	}
 
 	return api.SetupState{Read: apiwire.SetupRead, ReportedBy: apiwire.AgentReportedByGuest,
-		State: string(rec.State), Reason: string(rec.Reason), Step: rec.Step, Commit: rec.Commit,
+		State: apiwire.SetupStatus(rec.State), Reason: apiwire.SetupReason(rec.Reason), Step: rec.Step, Commit: rec.Commit,
 		Seconds: rec.Seconds}
 }
 

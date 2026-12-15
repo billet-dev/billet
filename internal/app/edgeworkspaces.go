@@ -222,7 +222,7 @@ func (e *edgeWorkspaces) Remove(ctx context.Context, id, by string, guarded bool
 // own words, which name only what the request did; and anything else stays an
 // error the API answers as could-not-tell.
 func workspaceRefusal(err error, repository string) error {
-	refuse := func(status int, code, words string) error {
+	refuse := func(status int, code apiwire.ErrorCode, words string) error {
 		return &api.Refusal{Status: status, Code: code, Message: words}
 	}
 

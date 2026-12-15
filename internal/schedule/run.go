@@ -391,6 +391,11 @@ const (
 	QuotaRunsNow = "runs_now"
 )
 
+// QuotaNames is every quota a refusal may name.
+func QuotaNames() []string {
+	return []string{QuotaSchedules, QuotaConcurrentRuns, QuotaRunsPerDay, QuotaRunsNow}
+}
+
 // RunsNowPerMinute is how many runs an owner may ask now in a minute, recorded ones of every
 // outcome (#1423).
 const RunsNowPerMinute = 6

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
@@ -215,7 +216,7 @@ func (a *API) fleetRead(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	body, err := json.Marshal(f)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "internal", "the fleet could not be encoded")
+		WriteError(w, http.StatusInternalServerError, apiwire.CodeInternal, "the fleet could not be encoded")
 
 		return
 	}

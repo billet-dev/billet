@@ -220,7 +220,7 @@ describe("a workspace's screen", () => {
     permission_mode: "auto",
     asked_by: "Claude Desktop",
     asked_at: "2026-12-06T10:00:00Z",
-    state: "waiting",
+    state: "waiting" as const,
   };
 
   it("shows its owner an MCP client's task in the client's words, and asks it only on their confirm", async () => {

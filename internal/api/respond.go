@@ -3,7 +3,13 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/billet-dev/billet/internal/api/apiwire"
 )
+
+// ErrorCode is the one word a refusal's program reads, apiwire's closed set: the edge names it here, since it
+// reads none of apiwire.
+type ErrorCode = apiwire.ErrorCode
 
 // ErrorResponse is every refusal's body, the edge's and the API's alike.
 type ErrorResponse struct {
@@ -14,36 +20,33 @@ type ErrorResponse struct {
 // Message is billet's own words for a person, and never quotes what a request,
 // GitHub or a guest wrote.
 type ErrorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    apiwire.ErrorCode `json:"code"`
+	Message string            `json:"message"`
 	// Quota names the quota that refused a request answered 429 quota_exceeded:
 	// contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent
 	// otherwise.
-	Quota string `json:"quota,omitempty"`
+	Quota apiwire.QuotaName `json:"quota,omitempty"`
 	// ContextID names the context that has the external id a request answered 409
 	// context_exists asked for. Absent otherwise.
 	ContextID string `json:"context_id,omitempty"`
 }
 
-// The codes a refusal carries.
+// The codes a refusal carries, apiwire's (one closed set, ErrorCode).
 const (
-	CodeBadRequest      = "bad_request"
-	CodeUnauthenticated = "unauthenticated"
-	CodeSignInAgain     = "sign_in_again"
-	CodeForbidden       = "forbidden"
-	CodeNotFound        = "not_found"
-	CodeTooManySessions = "too_many_sessions"
-	CodeUnavailable     = "unavailable"
-	// CodeAccessUntold is a 503 that says whether the caller may see what they asked could not be
-	// told (an organisation's ownership GitHub did not answer), so a client shows them nothing it
-	// showed before, unlike a read that failed.
-	CodeAccessUntold     = "access_untold"
-	CodeMethodNotAllowed = "method_not_allowed"
-	CodeTooManyRequests  = "too_many_requests"
+	CodeBadRequest       = apiwire.CodeBadRequest
+	CodeUnauthenticated  = apiwire.CodeUnauthenticated
+	CodeSignInAgain      = apiwire.CodeSignInAgain
+	CodeForbidden        = apiwire.CodeForbidden
+	CodeNotFound         = apiwire.CodeNotFound
+	CodeTooManySessions  = apiwire.CodeTooManySessions
+	CodeUnavailable      = apiwire.CodeUnavailable
+	CodeAccessUntold     = apiwire.CodeAccessUntold
+	CodeMethodNotAllowed = apiwire.CodeMethodNotAllowed
+	CodeTooManyRequests  = apiwire.CodeTooManyRequests
 )
 
 // WriteError writes one refusal.
-func WriteError(w http.ResponseWriter, status int, code, message string) {
+func WriteError(w http.ResponseWriter, status int, code apiwire.ErrorCode, message string) {
 	WriteJSON(w, status, ErrorResponse{Error: ErrorBody{Code: code, Message: message}})
 }
 
