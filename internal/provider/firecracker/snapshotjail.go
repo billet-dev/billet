@@ -444,24 +444,23 @@ func (p *Provider) restoreInto(
 	// ONLY ONCE IT RUNS WITH ITS OWN METADATA: a fork released before that would read
 	// an empty document, and one never released runs nothing, which the unwind ends.
 	//
-	// A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEVER ANSWERED IS RELEASED (#1057): its
-	// hold no longer listens, so its guest went on, and may have registered its runner and
-	// started its job, which an unwind would kill. It proved itself unique, so it reaches its
-	// network as one released, and its job's own end ends it. A workspace's or a browser's is
-	// unwound: what its start asks of its guest next would find a wedged one all the same.
+	// A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEITHER ANSWERED NOR REFUSED IS TAKEN AS
+	// RELEASED (#1057): its guest read the release and nothing on its hold answers any more, so it
+	// may have gone on to register its runner and start its job, which an unwind would kill. It
+	// proved itself unique, so it reaches its network as one released. If it did go on, its job's
+	// end ends it; if its hold ended without releasing it, it runs nothing, as a cold guest whose
+	// agent exits does, and the listener's watch of an offline member retires it. A workspace's or
+	// a browser's is unwound: what its start asks of its guest next would find a held one at once.
 	unconfirmed := false
 
 	if err := p.releaseHold(ctx, spec.Name); err != nil {
-		if !spec.Forked || spec.Workload != provider.WorkloadJob || !errors.Is(err, errReleaseUnconfirmed) {
+		if !spec.Forked || !errors.Is(err, errReleaseUnconfirmed) {
 			return nil, err
 		}
 
-		if err := p.recordReleaseUnconfirmed(j, res); err != nil {
-			return nil, errors.Join(err, errReleaseBegun)
-		}
-
-		p.log.Warn("a runner's fork never answered its release and listens no more, so it is taken as released: "+
-			"it may be running its job", "instance", spec.Name, "error", err)
+		p.log.Warn("a runner's fork never answered its release and its hold listens no more, so it is taken as "+
+			"released: it may be running its job, and if it is not, the listener retires its runner as offline",
+			"instance", spec.Name, "error", err)
 
 		unconfirmed = true
 	}
@@ -476,19 +475,6 @@ func (p *Provider) restoreInto(
 		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts), "release_confirmed", !unconfirmed)
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
-}
-
-// recordReleaseUnconfirmed records a runner's fork's release as written and never answered
-// (#1057), read again under the lease's lock the start holds, before it is recorded released.
-func (p *Provider) recordReleaseUnconfirmed(j jail, res resources) error {
-	recorded, err := claimedResources(j, res)
-	if err != nil {
-		return err
-	}
-
-	recorded.ReleaseUnconfirmed = true
-
-	return p.writeResources(j, recorded)
 }
 
 // guestSteps is a fork's barrier steps as its guest said them, "name=ms" each, or "-" for none.

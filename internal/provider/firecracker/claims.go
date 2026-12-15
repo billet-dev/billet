@@ -704,10 +704,6 @@ type resources struct {
 	// at, recorded once the release was answered: a VMM that runs proves only that its
 	// load was resumed, and a node that died between the two leaves its guest held.
 	Released bool `json:"released,omitempty"`
-	// ReleaseUnconfirmed is a runner's fork released though its guest never answered the
-	// release written whole to it, and then listened no more (#1057): its hold is gone, so
-	// it may run its job, and it was let reach its network as one released.
-	ReleaseUnconfirmed bool `json:"release_unconfirmed,omitempty"`
 	// Unique is what a restored fork proved before it was released (#938), nil for a
 	// guest that booted, and for a fork that never proved it, which is never released.
 	Unique *uniqueRecord `json:"unique,omitempty"`

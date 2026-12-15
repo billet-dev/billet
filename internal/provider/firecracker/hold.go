@@ -109,10 +109,11 @@ func (p *Provider) proveUnique(ctx context.Context, instance string) (guesthold.
 // its own metadata is in place and it proved itself unique, so its agent reads the
 // fork's registration and nothing of the golden's.
 //
-// ONLY A "released" IS A RELEASE. A fork that lost its answer is asked again, and a
-// released guest goes on answering "released" for a while (guesthold), so the release
-// is always heard; a guest with nothing listening proves nothing and is asked again
-// until the bound, then unwound, since a fork never released runs nothing.
+// ONLY A "released" CONFIRMS A RELEASE. A fork that lost its answer is asked again, and
+// a released guest goes on answering "released" for a while (guesthold), so the release
+// is usually heard; a guest with nothing listening proves nothing and is asked again
+// until the bound. Once "release" was written whole, that is errReleaseUnconfirmed: a
+// runner's fork is then taken as released (#1057), and any other fork is unwound.
 //
 // ON A CONTEXT OF ITS OWN, bounded by releaseBound, once "release" was written whole:
 // the caller's ending then says nothing about whether the fork was released, and

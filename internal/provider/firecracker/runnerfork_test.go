@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -506,9 +507,8 @@ func TestOnlyAForkNeverReleasedMayStartCold(t *testing.T) {
 
 // A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEVER ANSWERED RUNS (#1057): its guest read the
 // release and listens no more, so it may have registered its runner and started its job, which an
-// unwind would kill. It is recorded released, the release unconfirmed, and left running for its job's
-// own end; a fork that is not a runner's in the same case is still unwound
-// (TestAForkWhoseReleaseIsNeverReceivedIsUnwound).
+// unwind would kill. It is recorded released and left running; a fork that is not a runner's in the same
+// case is still unwound (TestAForkWhoseReleaseIsNeverReceivedIsUnwound).
 func TestARunnersForkWhoseReleaseIsNeverAnsweredRuns(t *testing.T) {
 	t.Parallel()
 
@@ -545,14 +545,88 @@ func TestARunnersForkWhoseReleaseIsNeverAnsweredRuns(t *testing.T) {
 		t.Fatalf("the fork's record: %v", err)
 	}
 
-	if !res.Released || !res.ReleaseUnconfirmed || !res.Unique.proved() {
-		t.Errorf("the fork's record says released %v, unconfirmed %v, proved %v, want all three",
-			res.Released, res.ReleaseUnconfirmed, res.Unique.proved())
+	if !res.Released || !res.Unique.proved() {
+		t.Errorf("the fork's record says released %v, proved %v, want both", res.Released, res.Unique.proved())
 	}
 
 	found, ok, err := h.p.Find(t.Context(), theInstance)
 	if err != nil || !ok || !found.Running {
 		t.Errorf("Find after the restore = %+v, %v, %v, want the fork running", found, ok, err)
+	}
+}
+
+// A RUNNER'S FORK WHOSE RELEASE WAS NEVER WRITTEN IS NOT TAKEN AS RELEASED (#1057): a hold that
+// listens no more once the fork proved itself was never told, so the fork runs nothing, is unwound,
+// and is said never released, so its job starts cold.
+func TestARunnersForkWhoseReleaseWasNeverWrittenIsUnwound(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	h.p.guestService = echoService(t)
+	h.p.releaseBound = 2 * time.Second
+
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(string) {
+		h.hold.mu.Lock()
+		h.hold.silent = true
+		h.hold.mu.Unlock()
+	}
+	h.hold.mu.Unlock()
+
+	h.mu.Lock()
+	h.onJailer = func(id string) { h.serveVMM(t, id) }
+	h.mu.Unlock()
+
+	_, err := h.p.Restore(t.Context(), aRunnerForkSpec(t, h.p.guestService), "gold-1", want)
+	if err == nil {
+		t.Fatal("Restore of a runner's fork whose release was never written succeeded")
+	}
+
+	if errors.Is(err, errReleaseBegun) || errors.Is(err, errReleaseUnconfirmed) {
+		t.Errorf("Restore = %v, which says a release that was never written began", err)
+	}
+
+	if !errors.Is(err, provider.ErrNeverReleased) {
+		t.Errorf("Restore = %v, want it said never released", err)
+	}
+
+	if _, err := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a fork whose release was never written left its jail: %v", err)
+	}
+}
+
+// A RELEASE WRITTEN WHOLE IS BEGUN, AND UNCONFIRMED UNLESS ITS GUEST REFUSED (#1057): a refusal is
+// final whenever it is read, and one never written began nothing.
+func TestAReleaseIsBegunOnlyOnceWrittenAndUnconfirmedOnlyUnrefused(t *testing.T) {
+	t.Parallel()
+
+	timeout := errors.New("no answer within the bound")
+	refused := fmt.Errorf("the guest said: %w", guesthold.ErrNotUnique)
+
+	for _, tc := range []struct {
+		name               string
+		written            bool
+		err                error
+		begun, unconfirmed bool
+	}{
+		{name: "never written", err: timeout},
+		{name: "written, then refused", written: true, err: refused, begun: true},
+		{name: "written, then unanswered", written: true, err: timeout, begun: true, unconfirmed: true},
+	} {
+		var written atomic.Bool
+		written.Store(tc.written)
+
+		got := releaseBegun(&written, tc.err)
+
+		if !errors.Is(got, tc.err) {
+			t.Errorf("%s: %v lost its cause", tc.name, got)
+		}
+
+		if errors.Is(got, errReleaseBegun) != tc.begun || errors.Is(got, errReleaseUnconfirmed) != tc.unconfirmed {
+			t.Errorf("%s: %v: begun %v, unconfirmed %v, want %v, %v", tc.name, got,
+				errors.Is(got, errReleaseBegun), errors.Is(got, errReleaseUnconfirmed), tc.begun, tc.unconfirmed)
+		}
 	}
 }
 
