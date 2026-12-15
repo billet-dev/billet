@@ -36,6 +36,12 @@ on:
 
 permissions: {}
 
+# ONE RUN AT A TIME, whatever triggered it and on whatever ref: two runs that both found
+# no issue for a release would both open one.
+concurrency:
+  group: runner-release
+  cancel-in-progress: false
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -44,7 +50,13 @@ jobs:
       contents: write
       issues: write
     steps:
+      # MAIN, WHATEVER REF STARTED THE RUN: a run dispatched on the bump's own branch
+      # would read the new pin as the current one and close the issue for a bump that
+      # has not merged, and one dispatched on a feature branch would carry its commits
+      # into the bump.
       - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
 
       - name: Read the newest release and the current pin
         id: read
@@ -124,6 +136,19 @@ jobs:
 
           current=$(awk 'NR==1{print $1}' internal/runnerrelease/pinned.txt)
 
+          # THE DEADLINE FROM A DATE THAT IS ONE, or no run: GNU date reads "" as
+          # today and a failed inner date as 1970, either a plausible wrong deadline.
+          # Run by TestTheDeadlineIsThirtyDaysFromAPublicationThatIsOne.
+          # BILLET_DEADLINE_BEGIN
+          published=$(printf '%s' "$body" | jq -r '.published_at // ""')
+          case "$published" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) echo "github gave $version no publication time ('$published')" >&2; exit 1 ;;
+          esac
+          published_epoch=$(date -u -d "$published" +%s)
+          deadline=$(date -u -d "@$((published_epoch + 30 * 86400))" +%Y-%m-%d)
+          # BILLET_DEADLINE_END
+
           {
             echo "version=$version"
             echo "sha=$sha"
@@ -131,11 +156,11 @@ jobs:
             echo "sha_osx_arm64=$sha_osx_arm64"
             echo "sha_win_x64=$sha_win_x64"
             echo "current=$current"
-            echo "published=$(printf '%s' "$body" | jq -r '.published_at')"
+            echo "published=$published"
+            echo "deadline=$deadline"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Push the branch and open its issue
-        if: steps.read.outputs.version != steps.read.outputs.current
+      - name: Push the bump's branch and keep its issue
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.read.outputs.version }}
@@ -145,9 +170,40 @@ jobs:
           SHA_WIN_X64: ${{ steps.read.outputs.sha_win_x64 }}
           CURRENT: ${{ steps.read.outputs.current }}
           PUBLISHED: ${{ steps.read.outputs.published }}
+          DEADLINE: ${{ steps.read.outputs.deadline }}
           REPOSITORY: ${{ github.repository }}
+        # THE WHOLE STEP IS RUN BY internal/runnerrelease's tests (issue_test.go),
+        # decoded from this file as GitHub decodes it, against a real repository as
+        # origin and a `gh` that records what it is asked.
         run: |
           set -euo pipefail
+          # A FAILURE INSIDE $(...) FAILS THE ASSIGNMENT, and so the run: without
+          # this, bash runs a command substitution without -e, and a failed read of
+          # the issues or the branch would read as none.
+          shopt -s inherit_errexit
+
+          title_of() { printf 'Runner: actions/runner %s is out; open its PR from runner-release/%s' "$1" "$1"; }
+
+          # THE OPEN ISSUE WITH THIS EXACT TITLE, every page of the repository's open
+          # issues read (never search, whose index lags, and never a first page
+          # alone), pull requests left out; empty when there is none, and a failed
+          # read fails the run.
+          issue_titled() {
+            gh api --paginate "repos/$REPOSITORY/issues?state=open&per_page=100" |
+              jq -rs --arg t "$1" '[add // [] | .[] | select(.pull_request == null and .title == $t) | .number][0] // empty'
+          }
+
+          # A RELEASE THE PIN HAS TAKEN UP HAS NOTHING LEFT TO ASK, whichever release
+          # is out now: its issue is closed on every run, so one merged the day before
+          # the next release still closes.
+          done=$(issue_titled "$(title_of "$CURRENT")")
+          if [ -n "$done" ]; then
+            gh issue close "$done" --repo "$REPOSITORY" --comment "The pin is now \`$CURRENT\`."
+          fi
+
+          if [ "$VERSION" = "$CURRENT" ]; then
+            exit 0
+          fi
 
           branch="runner-release/$VERSION"
 
@@ -175,32 +231,40 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # THE BRANCH IS PUSHED ONCE AND NEVER OVERWRITTEN. A run that finds it
-          # already there reuses it when its pinned.txt is what this run renders,
-          # and otherwise leaves it as it is and says so in the issue: a force push
-          # would discard whatever a person did on it, and failing the run every
-          # morning (as a rejected push did until 2026-12-15) says nothing useful.
-          # branch_state is pushed, reused or differs.
-          #
-          # BETWEEN MARKERS, run by TestTheReleaseBumpWorkflowPushesTheBranchOnce
-          # against a real repository as origin in each of the three states. It needs
-          # VERSION and PUBLISHED, CURRENT, a checkout of main with the rendered
-          # pinned.txt in its work tree, and git's identity.
-          # BILLET_BRANCH_BEGIN
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+          # WHETHER THE BRANCH IS THERE, present or absent, by its exact name:
+          # ls-remote matches a ref's tail, so archive/runner-release/<v> would answer
+          # for runner-release/<v>. A git that could not ask fails the run.
+          branch_presence() {
+            local refs
+            refs=$(git ls-remote origin "refs/heads/$branch")
+            printf '%s\n' "$refs" | awk -v r="refs/heads/$branch" \
+              '$2 == r { found = 1 } END { print (found ? "present" : "absent") }'
+          }
+
+          # WHAT A BRANCH ALREADY THERE HOLDS: reused when its pinned.txt is what this
+          # run renders, differs when it is not; a comparison git could not make
+          # fails the run rather than telling a person their branch differs.
+          judge_branch() {
             git fetch --no-tags --depth=1 origin "refs/heads/$branch"
-            if git diff --quiet FETCH_HEAD -- internal/runnerrelease/pinned.txt; then
-              branch_state=reused
-            else
-              branch_state=differs
-            fi
+            local status=0
+            git diff --quiet FETCH_HEAD -- internal/runnerrelease/pinned.txt || status=$?
+            case "$status" in
+              0) branch_state=reused ;;
+              1) branch_state=differs ;;
+              *) echo "could not compare $branch with the bump (git diff said $status)" >&2; exit "$status" ;;
+            esac
+          }
+
+          # THE BRANCH IS PUSHED ONLY WHERE NONE EXISTS, and the remote holds it to
+          # that: the lease with no expected value refuses the push if the branch
+          # appeared after the check, where a plain push would fast-forward a branch
+          # somebody made from main. A branch already there is never overwritten
+          # (a refused push is read again as one already there), and failing the run
+          # every morning, as a rejected push did until 2026-12-15, says nothing.
+          presence=$(branch_presence)
+          if [ "$presence" = present ]; then
+            judge_branch
           else
-            status=$?
-            # 2 IS "NO SUCH REF"; anything else is a git that could not ask.
-            if [ "$status" -ne 2 ]; then
-              echo "could not read whether $branch exists (git ls-remote said $status)" >&2
-              exit "$status"
-            fi
             git checkout -b "$branch"
             git add internal/runnerrelease/pinned.txt
             git commit --file - <<COMMIT
@@ -216,20 +280,18 @@ jobs:
           Pushed by the daily poll rather than applied automatically, so a bad runner
           release does not reach a fleet without somebody agreeing to it.
           COMMIT
-            git push origin "$branch"
-            branch_state=pushed
+            if git push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"; then
+              branch_state=pushed
+            else
+              presence=$(branch_presence)
+              if [ "$presence" != present ]; then
+                echo "could not push $branch, and it is not there" >&2
+                exit 1
+              fi
+              judge_branch
+            fi
           fi
-          # BILLET_BRANCH_END
 
-          # THE DEADLINE IS THE RELEASE'S DATE PLUS runnerrelease.Grace, thirty days,
-          # whatever day this run is: the clock starts at the release, not at merge.
-          #
-          # BETWEEN MARKERS, run by TestTheReleaseBumpIssueSaysWhatAPersonNeeds with
-          # fixture values. It needs VERSION, CURRENT, PUBLISHED, REPOSITORY, the four
-          # SHA variables, branch and branch_state, and sets title and body.
-          # BILLET_ISSUE_RENDER_BEGIN
-          deadline=$(date -u -d "@$(($(date -u -d "$PUBLISHED" +%s) + 30 * 86400))" +%Y-%m-%d)
-          title="Runner: actions/runner $VERSION is out; open its PR from $branch"
           compare="https://github.com/$REPOSITORY/compare/main...$branch?expand=1"
           case "$branch_state" in
             differs)
@@ -242,7 +304,7 @@ jobs:
           body=$(cat <<BODY
           \`actions/runner\` **$VERSION** was published on $PUBLISHED. The pin is \`$CURRENT\`.
 
-          **GitHub stops sending jobs to a runner of \`$CURRENT\` on $deadline**, thirty days after the release, whenever the bump is merged. billet's runners cannot update themselves: a JIT configuration carries \`DisableUpdate = True\`, so the runner baked into an image is the runner forever.
+          **This release's thirty days end on $DEADLINE**: GitHub stops sending jobs to a runner of \`$CURRENT\` then, or sooner if another release came out between the two (\`billet runner check\` says which), however long the bump takes to merge. billet's runners cannot update themselves: a JIT configuration carries \`DisableUpdate = True\`, so the runner baked into an image is the runner forever.
 
           $branch_note Open its pull request: $compare
 
@@ -257,36 +319,18 @@ jobs:
           | osx-arm64 | \`$SHA_OSX_ARM64\` |
           | win-x64 | \`$SHA_WIN_X64\` |
 
-          Nothing is verified by pushing the branch. The guest-image workflow builds the image and proves it boots under Firecracker on a hosted runner, and \`billet images verify\` proves it against a real cluster.
+          Nothing is verified by pushing the branch. The guest-image workflow checks the image's contents, and \`billet images pull --verify\` on a node boots it before any node uses it.
           BODY
           )
-          # BILLET_ISSUE_RENDER_END
 
           # ONE ISSUE A RELEASE, its body kept current. This runs daily and a release
           # stands for weeks; a second issue every morning would train everybody to
-          # ignore them. Matched by its exact title among the open issues, never by
-          # search, whose index lags.
-          number=$(gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title |
-            jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+          # ignore them.
+          title=$(title_of "$VERSION")
+          number=$(issue_titled "$title")
           if [ -n "$number" ]; then
             gh issue edit "$number" --repo "$REPOSITORY" --body "$body"
             echo "issue #$number for $VERSION is open; its body is current (branch $branch_state)"
           else
             gh issue create --repo "$REPOSITORY" --title "$title" --body "$body"
-          fi
-
-      - name: Close the issue of a release the pin has taken up
-        if: steps.read.outputs.version == steps.read.outputs.current
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.read.outputs.version }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-
-          title="Runner: actions/runner $VERSION is out; open its PR from runner-release/$VERSION"
-          number=$(gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title |
-            jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
-          if [ -n "$number" ]; then
-            gh issue close "$number" --repo "$REPOSITORY" --comment "The pin is now \`$VERSION\`."
           fi
