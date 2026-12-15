@@ -1031,8 +1031,9 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 	switch {
 	case resumeErr != nil:
 		undo = append(undo, resumeErr)
-	case !ended:
-		// ITS VMM PROVED RUNNING, before its guest is asked to let go; never one proved ended.
+	case !ended && len(undo) == 0:
+		// ITS STORAGE UNDONE AND ITS VMM PROVED RUNNING, before its guest is asked to let go; never
+		// one proved ended, or one whose storage was left.
 		crashAt(crashUndoResumed)
 	}
 

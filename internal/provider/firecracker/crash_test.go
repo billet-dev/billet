@@ -1,8 +1,10 @@
 package firecracker
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"os"
 	"slices"
@@ -34,6 +36,9 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 	in := map[string]string{}
 	inFunc := map[string][]string{}
 
+	// THE CONDITIONS EACH HOOK IS GUARDED BY, as the source writes them.
+	guards := map[string][]string{}
+
 	var inSuspend []string
 
 	for _, e := range entries {
@@ -47,14 +52,20 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 			t.Fatalf("parse %s: %v", name, err)
 		}
 
-		var fnName string
+		var stack []ast.Node
 
 		ast.Inspect(file, func(n ast.Node) bool {
-			if fn, ok := n.(*ast.FuncDecl); ok {
-				fnName = fn.Name.Name
+			if n == nil {
+				stack = stack[:len(stack)-1]
+
+				return true
 			}
 
+			stack = append(stack, n)
+
 			if fn, ok := n.(*ast.FuncDecl); ok && fn.Name.Name == "crashAt" && fn.Recv == nil {
+				stack = stack[:len(stack)-1]
+
 				if name == "crash_off.go" && len(fn.Body.List) != 0 {
 					t.Errorf("crash_off.go's crashAt does something: a build without the tag could crash")
 				}
@@ -76,6 +87,30 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 				t.Errorf("%s: a crash hook names %T, not one of the closed list", fset.Position(call.Pos()), call.Args[0])
 
 				return true
+			}
+
+			// ITS DECLARATION A METHOD OF *Provider, AND NOTHING BETWEEN THAT DEFERS OR MOVES IT.
+			fnName := ""
+
+			for _, up := range stack {
+				switch up := up.(type) {
+				case *ast.FuncDecl:
+					fnName = up.Name.Name
+
+					if !isProviderMethod(up) {
+						t.Errorf("%s: %s is hooked in %s, not a method of *Provider", fset.Position(call.Pos()),
+							step.Name, fnName)
+					}
+				case *ast.FuncLit, *ast.DeferStmt, *ast.GoStmt:
+					t.Errorf("%s: %s is hooked inside a %T, which runs it elsewhere than its step",
+						fset.Position(call.Pos()), step.Name, up)
+				case *ast.IfStmt:
+					guards[step.Name] = append(guards[step.Name], render(t, fset, up.Cond))
+				case *ast.CaseClause:
+					for _, c := range up.List {
+						guards[step.Name] = append(guards[step.Name], render(t, fset, c))
+					}
+				}
 			}
 
 			hooked[step.Name]++
@@ -101,7 +136,7 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 		"crashResumeClaimed": crashResumeClaimed, "crashResumeRoot": crashResumeRoot,
 		"crashResumePlaced": crashResumePlaced, "crashResumeLoading": crashResumeLoading,
 		"crashResumeLoaded": crashResumeLoaded, "crashResumeWaking": crashResumeWaking,
-		"crashResumeWoken": crashResumeWoken,
+		"crashResumeClaimWoken": crashResumeClaimWoken, "crashResumeWoken": crashResumeWoken,
 	}
 
 	if len(steps) != len(crashSteps) {
@@ -140,7 +175,19 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 		"crashResumeClaimed": "ResumeWorkspace", "crashResumeRoot": "resumeRoot",
 		"crashResumePlaced": "placeResume", "crashResumeLoading": "startAndResume",
 		"crashResumeLoaded": "startAndResume", "crashResumeWaking": "wakeResumed",
-		"crashResumeWoken": "wakeResumed",
+		"crashResumeClaimWoken": "wakeResumed", "crashResumeWoken": "wakeResumed",
+	}
+
+	// THE GUARDED STEPS FIRE ONLY ON THEIR BOUNDARY: an undo whose storage is proved undone, an
+	// undo's VMM proved running with nothing left, and a wake only as it is first recorded asked.
+	for name, want := range map[string]string{
+		"crashUndoInvalidated": "len(undo) == 0",
+		"crashUndoResumed":     "!ended && len(undo) == 0",
+		"crashResumeWaking":    "!res.ResumedFrom.Waking",
+	} {
+		if !slices.Contains(guards[name], want) {
+			t.Errorf("%s is guarded by %q, want %q among them", name, guards[name], want)
+		}
 	}
 
 	for name := range steps {
@@ -164,6 +211,10 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 	// EACH STEP A SELECTOR OF ITS OWN: two steps one string would leave the later unreachable.
 	selectors := map[crashStep]bool{}
 	for _, step := range crashSteps {
+		if step == "" {
+			t.Error("crashSteps names an empty step, which an unset selector would match")
+		}
+
 		if selectors[step] {
 			t.Errorf("crashSteps names %q twice", step)
 		}
@@ -199,4 +250,32 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 			t.Errorf("%s begins %q, want %q", file, first, want)
 		}
 	}
+}
+
+// isProviderMethod reports whether fn is a method of *Provider.
+func isProviderMethod(fn *ast.FuncDecl) bool {
+	if fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return false
+	}
+
+	star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+
+	id, ok := star.X.(*ast.Ident)
+
+	return ok && id.Name == "Provider"
+}
+
+// render is expr as the source writes it.
+func render(t *testing.T, fset *token.FileSet, expr ast.Expr) string {
+	t.Helper()
+
+	var b bytes.Buffer
+	if err := printer.Fprint(&b, fset, expr); err != nil {
+		t.Fatal(err)
+	}
+
+	return b.String()
 }

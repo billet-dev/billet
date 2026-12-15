@@ -12,7 +12,7 @@ import (
 // with the billetcrash tag that only the real crash matrix makes (#514): nothing deferred
 // runs, and nothing but what is already durable survives.
 func crashAt(step crashStep) {
-	if os.Getenv("BILLET_CRASH_AT") == string(step) {
+	if at := os.Getenv("BILLET_CRASH_AT"); at != "" && at == string(step) {
 		// A KILL OF ITSELF THAT FAILED leaves the step uncrashed, which the matrix's run sees.
 		_ = unix.Kill(unix.Getpid(), unix.SIGKILL) //nolint:errcheck // nothing is left to answer it to
 	}

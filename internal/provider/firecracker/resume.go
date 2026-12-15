@@ -521,6 +521,8 @@ func (p *Provider) wakeResumed(ctx context.Context, name string, src *resumeSour
 			return nil, err
 		}
 
+		crashAt(crashResumeClaimWoken)
+
 		res.ResumedFrom.Woken = true
 		res.Released, res.CheckoutMarked = true, true
 

@@ -28,18 +28,20 @@ const (
 
 // The steps of a resume, in order: its generation claimed, its root renamed to its VMM's and
 // mapped, its scratch holding the opened state and memory, its claim moved to loading, its state
-// loaded and its VMM running, its wake first recorded asked, and its guest recorded woken.
+// loaded and its VMM running, its wake first recorded asked, its claim moved to woken, and its
+// guest recorded woken in its jail.
 //
 // THE MATRIX RESTARTS A KILLED NODE WITH BILLET_CRASH_AT UNSET: a resume asked again by the
 // same instance writes its claim again, so a step left armed would kill it there again.
 const (
-	crashResumeClaimed crashStep = "resume-claimed"
-	crashResumeRoot    crashStep = "resume-root"
-	crashResumePlaced  crashStep = "resume-placed"
-	crashResumeLoading crashStep = "resume-loading"
-	crashResumeLoaded  crashStep = "resume-loaded"
-	crashResumeWaking  crashStep = "resume-waking"
-	crashResumeWoken   crashStep = "resume-woken"
+	crashResumeClaimed    crashStep = "resume-claimed"
+	crashResumeRoot       crashStep = "resume-root"
+	crashResumePlaced     crashStep = "resume-placed"
+	crashResumeLoading    crashStep = "resume-loading"
+	crashResumeLoaded     crashStep = "resume-loaded"
+	crashResumeWaking     crashStep = "resume-waking"
+	crashResumeClaimWoken crashStep = "resume-claim-woken"
+	crashResumeWoken      crashStep = "resume-woken"
 )
 
 // crashSteps is the closed list: a suspension's steps in the order it passes them, then its
@@ -49,5 +51,5 @@ var crashSteps = []crashStep{
 	crashSuspendSealed, crashSuspendRecorded, crashSuspendComplete, crashSuspendRenamed,
 	crashUndoInvalidated, crashUndoResumed,
 	crashResumeClaimed, crashResumeRoot, crashResumePlaced, crashResumeLoading, crashResumeLoaded,
-	crashResumeWaking, crashResumeWoken,
+	crashResumeWaking, crashResumeClaimWoken, crashResumeWoken,
 }
