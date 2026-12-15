@@ -520,28 +520,50 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		return err
 	}
 
-	// NETWORKS THAT CANNOT BE READ REFUSE THE HOST'S RULES, never write them from a guess: rules
-	// proved in force stay as they are, and rules that are gone come back without the host's
-	// networks, which refuse every other guest, the internal ranges and the host itself, and
-	// are written whole again once the networks read. Either way the caller is refused. RULES IN
-	// FORCE AS THE LAST WRITE LEFT THEM STAY TOO (#2088): a change of routing changes what a write
-	// would hold, so rules written for the routing before, the host's networks among them, are no
-	// rules gone.
+	// NETWORKS THAT CANNOT BE READ REFUSE THE HOST'S RULES, never write them from a guess, and never
+	// narrower than the last proved write (#2094): rules in force stay as they are only where every rule
+	// is there and their refused set, read by its content, covers every network that write refused,
+	// recorded under the chroot base across restarts. Otherwise they are written refusing those networks
+	// and whatever the set in force holds, whichever could be read, and are written whole again once the
+	// networks read. Either way the caller is refused. RULES IN FORCE AS THE LAST WRITE LEFT THEM STAY TOO
+	// (#2088): a change of routing changes what a write would hold, so rules written for the routing
+	// before, the host's networks among them, are no rules gone.
 	if onLinkErr != nil {
-		if p.hostRulesHold(ctx, script) == nil ||
+		floor, floorErr := p.provedNetworks()
+		covered, held, heldErr := p.refusedInForce(ctx, floor)
+
+		whole := p.hostRulesHold(ctx, script) == nil ||
 			(p.hostScriptApplied != "" && p.hostScriptByMain == routeMain &&
 				(!tunnels || strings.Contains(p.hostScriptApplied, tunnelsRefused)) &&
-				p.hostRulesHold(ctx, p.hostScriptApplied) == nil) {
+				p.hostRulesHold(ctx, p.hostScriptApplied) == nil)
+
+		// WHOLE RULES ARE KEPT WHERE NOTHING SAYS THEY ARE NARROWER: their set covering the record, which a
+		// record that cannot be read names nothing of, so a set read is judged by nothing; or no set to read
+		// (rules a billet from before the record wrote, its networks in no set of this one's) and no record
+		// naming a network, kept as counted, as that billet kept them. A set that cannot be read and a record
+		// that names networks write those networks, which the rules in force may not refuse.
+		keep := (heldErr == nil && covered) || (heldErr != nil && len(floor) == 0)
+
+		if whole && keep {
 			return onLinkErr
 		}
 
-		if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), script, nil); err != nil {
+		wider, err := workspacenet.HostScript(workspacenet.HostRules{
+			Pool: p.pool, StorageMark: egress.StorageMark, GuestMarkBase: egress.GuestMarkBase,
+			GuestMarkMask: egress.GuestMarkMask, GuestNets: guests, OnLink: slices.Concat(floor, held), Own: own,
+			Tunnels: tunnels,
+		})
+		if err != nil {
 			return errors.Join(onLinkErr, err)
 		}
 
-		p.hostScriptApplied, p.hostScriptByMain = script, routeMain
+		if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), wider, nil); err != nil {
+			return errors.Join(onLinkErr, err)
+		}
 
-		return onLinkErr
+		p.hostScriptApplied, p.hostScriptByMain = wider, routeMain
+
+		return errors.Join(onLinkErr, floorErr, heldErr)
 	}
 
 	if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), script, nil); err != nil {
@@ -554,8 +576,15 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		return err
 	}
 
-	// WHAT WAS WRITTEN AND PROVED, which a change of the host's networks is held to (#1467).
+	// WHAT WAS WRITTEN AND PROVED, which a change of the host's networks is held to (#1467), and what
+	// rules kept while they cannot be read must still refuse (#2094); a record that cannot be written
+	// leaves this process's own.
 	p.onLinkApplied = slices.Clone(onLink)
+
+	if err := p.recordProvedNetworks(onLink); err != nil {
+		p.log.Warn("could not record the host's networks its rules around workspaces refuse; rules kept while "+
+			"they cannot be read are held to this process's own until it can", "error", err)
+	}
 
 	if p.egress != nil {
 		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, once no guest's own rules
