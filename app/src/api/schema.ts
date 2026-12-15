@@ -1020,7 +1020,8 @@ export interface components {
             lease: string;
             rule: string;
             settled_at: string;
-            state: string;
+            /** @enum {string} */
+            state: "pending" | "delivered" | "failed";
         };
         /** @description AlertRule is one rule. */
         "api.AlertRule": {
@@ -1369,8 +1370,11 @@ export interface components {
             repositories?: string[] | null;
             /** @description Repository names a repository secret's repository, owner/name. */
             repository?: string;
-            /** @description Scope is owner (the caller's own) or repository. */
-            scope: string;
+            /**
+             * @description Scope is owner (the caller's own) or repository.
+             * @enum {string}
+             */
+            scope: "owner" | "repository";
         };
         /** @description EmbedOriginsRequest replaces the application's embed origins whole. */
         "api.EmbedOriginsRequest": {
@@ -1503,8 +1507,11 @@ export interface components {
             name: string;
             provider: string;
             site: string;
-            /** @description State is serving (in contact and taking work), draining (in contact, cordoned by an operator, finishing what it holds) or offline (not in contact, so what it holds is what the ledger last charged it, not what it is running). */
-            state: string;
+            /**
+             * @description State is serving (in contact and taking work), draining (in contact, cordoned by an operator, finishing what it holds) or offline (not in contact, so what it holds is what the ledger last charged it, not what it is running).
+             * @enum {string}
+             */
+            state: "serving" | "draining" | "offline";
             /** Format: int64 */
             vcpu: number;
         };
@@ -1518,11 +1525,13 @@ export interface components {
             /** @description Live is whether the host is in contact; an offline host's word is its last. */
             live: boolean;
             node: string;
-            reason: string;
+            /** @enum {string} */
+            reason: "" | "timeout" | "error";
             reported_at: string;
             /** @description Since is when it entered that state, and ReportedAt when the report arrived, RFC 3339. */
             since: string;
-            state: string;
+            /** @enum {string} */
+            state: "closed" | "open" | "probation";
             store: string;
         };
         /** @description FleetTier is one tier's queue as its listener last published it: work GitHub assigned that could not be bought room for. */
@@ -1689,8 +1698,11 @@ export interface components {
             /** @description RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order. */
             run_ms: number | null;
             started_at: string;
-            /** @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished). */
-            state: string;
+            /**
+             * @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished).
+             * @enum {string}
+             */
+            state: "waiting" | "running" | "finished" | "ended";
             tier: string;
             /** @description Usage is what the host measured, null when no report was recorded. */
             usage: components["schemas"]["api.UsageSummary"] | null;
@@ -1935,7 +1947,8 @@ export interface components {
         "api.RightsizeJob": {
             /** @description BusyP90 is CPU over the charged vCPUs at p90, and DemandP90 that CPU in whole cores. */
             busy_p90: number | null;
-            confidence: string;
+            /** @enum {string} */
+            confidence: "" | "low" | "medium" | "high";
             demand_p90: number | null;
             /** @description GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, over GuestRuns runs, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory, over HostRuns runs. */
             guest_p95: number | null;
@@ -1946,8 +1959,11 @@ export interface components {
             host_runs: number;
             job: string;
             memory_bytes: number | null;
-            /** @description MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither. */
-            memory_source: string;
+            /**
+             * @description MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither.
+             * @enum {string}
+             */
+            memory_source: "" | "guest" | "host";
             /** Format: int64 */
             not_measured: number;
             /** @description OOMKills is over the OOMMeasured runs whose host counts them, null where none did; and PressureP90 the share of the lease's life some task stalled for CPU at p90. */
@@ -1960,8 +1976,11 @@ export interface components {
             other_tiers: number;
             pressure_p90: number | null;
             reason: string;
-            /** @description Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for. */
-            recommendation: string;
+            /**
+             * @description Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for.
+             * @enum {string}
+             */
+            recommendation: "smaller" | "larger" | "keep" | "none";
             recommended_tier: string;
             repository: string;
             /**
@@ -2023,15 +2042,25 @@ export interface components {
             repositories?: components["schemas"]["api.SecretReach"][] | null;
             /** @description Repository is a repository secret's owner/name, as GitHub spelled it when it was declared. */
             repository?: string;
-            /** @description Scope is owner or repository. */
-            scope: string;
-            source: string;
+            /**
+             * @description Scope is owner or repository.
+             * @enum {string}
+             */
+            scope: "owner" | "repository";
+            /** @enum {string} */
+            source: "billet" | "reference";
             stale_reason?: string;
-            /** @description Target is env or file, and Name the variable or the path. */
-            target: string;
+            /**
+             * @description Target is env or file, and Name the variable or the path.
+             * @enum {string}
+             */
+            target: "env" | "file";
             value_at?: string;
-            /** @description ValueState is unset, current or stale. */
-            value_state: string;
+            /**
+             * @description ValueState is unset, current or stale.
+             * @enum {string}
+             */
+            value_state: "unset" | "current" | "stale";
             /** Format: int64 */
             version: number;
         };
@@ -2054,8 +2083,11 @@ export interface components {
         };
         /** @description SecretValueBody is a declaration's next value. Value is required: an empty value is "", and a body without one, or with null, writes nothing. */
         "api.SecretValueBody": {
-            /** @description Encoding is text (the default) or base64, standard and padded with no line breaks, for a file whose bytes are not text. */
-            encoding?: string;
+            /**
+             * @description Encoding is text (the default) or base64, standard and padded with no line breaks, for a file whose bytes are not text.
+             * @enum {string}
+             */
+            encoding?: "text" | "base64";
             value: string;
         };
         /** @description SessionResponse is who a request is for and what they may see. */
@@ -2071,8 +2103,11 @@ export interface components {
             github_login?: string;
             /** @description Issuer is "github", or the issuer's identifier. */
             issuer: string;
-            /** @description Kind is how they were authenticated: github or oidc. */
-            kind: string;
+            /**
+             * @description Kind is how they were authenticated: github or oidc.
+             * @enum {string}
+             */
+            kind: "github" | "oidc";
             /** @description Linked says an issuer's subject counts as GitHubLogin through a link. */
             linked: boolean;
             /** @description Scope is what they may see now, which a recheck can narrow. */
@@ -2130,13 +2165,17 @@ export interface components {
             /** Format: int64 */
             jobs: number;
             result: string;
-            state: string;
+            /** @enum {string} */
+            state: "waiting" | "running" | "finished" | "ended";
         };
         /** @description StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends, empty where it was not read (this window partial, the one before unreadable or not in time): it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared. The state is the deployment's, as Partial is: whether it recorded any job before the window before began, or held more than one read takes in either window, says nothing of any one repository. */
         "api.StatsBefore": {
             since: string;
-            /** @description State is compared, partial, unrecorded, unreadable or not_in_time. */
-            state: string;
+            /**
+             * @description State is compared, partial, unrecorded, unreadable or not_in_time.
+             * @enum {string}
+             */
+            state: "compared" | "partial" | "unrecorded" | "unreadable" | "not_in_time";
             tiers: components["schemas"]["api.TierStats"][] | null;
             until: string;
         };

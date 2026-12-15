@@ -91,6 +91,11 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "pending",
+              "delivered",
+              "failed"
+            ],
             "type": "string"
           }
         },
@@ -1115,6 +1120,10 @@
           },
           "scope": {
             "description": "Scope is owner (the caller's own) or repository.",
+            "enum": [
+              "owner",
+              "repository"
+            ],
             "type": "string"
           }
         },
@@ -1516,6 +1525,11 @@
           },
           "state": {
             "description": "State is serving (in contact and taking work), draining (in contact, cordoned by an operator, finishing what it holds) or offline (not in contact, so what it holds is what the ledger last charged it, not what it is running).",
+            "enum": [
+              "serving",
+              "draining",
+              "offline"
+            ],
             "type": "string"
           },
           "vcpu": {
@@ -1555,6 +1569,11 @@
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "",
+              "timeout",
+              "error"
+            ],
             "type": "string"
           },
           "reported_at": {
@@ -1565,6 +1584,11 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "closed",
+              "open",
+              "probation"
+            ],
             "type": "string"
           },
           "store": {
@@ -2141,6 +2165,12 @@
           },
           "state": {
             "description": "State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished).",
+            "enum": [
+              "waiting",
+              "running",
+              "finished",
+              "ended"
+            ],
             "type": "string"
           },
           "tier": {
@@ -2997,6 +3027,12 @@
             "description": "BusyP90 is CPU over the charged vCPUs at p90, and DemandP90 that CPU in whole cores."
           },
           "confidence": {
+            "enum": [
+              "",
+              "low",
+              "medium",
+              "high"
+            ],
             "type": "string"
           },
           "demand_p90": {
@@ -3054,6 +3090,11 @@
           },
           "memory_source": {
             "description": "MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither.",
+            "enum": [
+              "",
+              "guest",
+              "host"
+            ],
             "type": "string"
           },
           "not_measured": {
@@ -3099,6 +3140,12 @@
           },
           "recommendation": {
             "description": "Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for.",
+            "enum": [
+              "smaller",
+              "larger",
+              "keep",
+              "none"
+            ],
             "type": "string"
           },
           "recommended_tier": {
@@ -3353,9 +3400,17 @@
           },
           "scope": {
             "description": "Scope is owner or repository.",
+            "enum": [
+              "owner",
+              "repository"
+            ],
             "type": "string"
           },
           "source": {
+            "enum": [
+              "billet",
+              "reference"
+            ],
             "type": "string"
           },
           "stale_reason": {
@@ -3363,6 +3418,10 @@
           },
           "target": {
             "description": "Target is env or file, and Name the variable or the path.",
+            "enum": [
+              "env",
+              "file"
+            ],
             "type": "string"
           },
           "value_at": {
@@ -3370,6 +3429,11 @@
           },
           "value_state": {
             "description": "ValueState is unset, current or stale.",
+            "enum": [
+              "unset",
+              "current",
+              "stale"
+            ],
             "type": "string"
           },
           "version": {
@@ -3465,6 +3529,10 @@
         "properties": {
           "encoding": {
             "description": "Encoding is text (the default) or base64, standard and padded with no line breaks, for a file whose bytes are not text.",
+            "enum": [
+              "text",
+              "base64"
+            ],
             "type": "string"
           },
           "value": {
@@ -3505,6 +3573,10 @@
           },
           "kind": {
             "description": "Kind is how they were authenticated: github or oidc.",
+            "enum": [
+              "github",
+              "oidc"
+            ],
             "type": "string"
           },
           "linked": {
@@ -3638,6 +3710,12 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "waiting",
+              "running",
+              "finished",
+              "ended"
+            ],
             "type": "string"
           }
         },
@@ -3657,6 +3735,13 @@
           },
           "state": {
             "description": "State is compared, partial, unrecorded, unreadable or not_in_time.",
+            "enum": [
+              "compared",
+              "partial",
+              "unrecorded",
+              "unreadable",
+              "not_in_time"
+            ],
             "type": "string"
           },
           "tiers": {
