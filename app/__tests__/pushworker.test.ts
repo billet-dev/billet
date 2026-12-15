@@ -69,6 +69,17 @@ describe("the push worker", () => {
     expect(w.asked[0]).toEqual(["/api/v1/session", { credentials: "same-origin", cache: "no-store" }]);
   });
 
+  it("asks who is signed in at every push: a push queued for one person, arriving once another signed in, is not shown", async () => {
+    let id = 42;
+    const w = aWorker(async () => ({ ok: true, json: async () => ({ github_id: id }) }));
+    await w.fire("push", push({ workspace: ws, event: "finished", owner: 42 }));
+    id = 7;
+    await w.fire("push", push({ workspace: ws, event: "waiting", owner: 42 }));
+
+    expect(w.asked).toHaveLength(2);
+    expect(w.shown).toHaveLength(1);
+  });
+
   it("drops a push for another person, or when it cannot tell who is signed in, and never ends the subscription", async () => {
     for (const session of [
       signedInAs(7),

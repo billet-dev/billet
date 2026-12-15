@@ -108,9 +108,9 @@ export async function turnOn(b: PushBrowser, api: PushApi): Promise<TurnedOn> {
   return "on";
 }
 
-// turnOffHere ends this browser's subscription and closes what it showed, each whatever became of the other, as a
-// sign-out does before it leaves and turning off this browser's own device does: the control plane drops the
-// session's devices when the session ends, and the browser keeps no subscription for the next person.
+// turnOffHere ends this browser's subscription and closes what it showed, each whatever became of the other, begun
+// beside a sign-out: the control plane drops the session's devices when the session ends whatever the browser did,
+// and this keeps the browser from holding a subscription, or showing anything, for the next person.
 export async function turnOffHere(b: PushBrowser): Promise<void> {
   try {
     if (!b.supported) {
@@ -127,9 +127,4 @@ export async function turnOffHere(b: PushBrowser): Promise<void> {
   } catch {
     // NOTHING HERE KEEPS A SIGN-OUT: its session's end drops the device whatever the browser did.
   }
-}
-
-// within is p, or undefined once ms have passed, whichever is first: a wait that never ends keeps nothing.
-export function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
-  return Promise.race([p, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms))]);
 }

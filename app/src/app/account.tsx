@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api, ask, signOut } from "../api/browser";
 import { noSignOutToken } from "../api/signout";
 import { browserPush, pushApi } from "../push/browserpush";
-import { turnOffHere, turnOn, within } from "../push/push";
+import { turnOffHere, turnOn } from "../push/push";
 import { AccountView } from "../screens/account";
 import { NotificationsView, turnedOnWords, type Devices } from "../screens/notifications";
 import { Loading, Refused, Screen } from "../ui/kit";
@@ -30,7 +30,8 @@ export default function Account() {
       break;
   }
 
-  // act runs one change to the devices and reads them again, saying what failed.
+  // act runs one change to the devices and reads them and the session again, saying what failed, so what is
+  // shown is the person's signed in now.
   const act = (change: () => Promise<string>) => {
     setBusy(true);
     setPushNotice("");
@@ -38,6 +39,7 @@ export default function Account() {
       .then(setPushNotice, (err: unknown) => setPushNotice(err instanceof Error ? err.message : String(err)))
       .finally(() => {
         setBusy(false);
+        void reload();
         void reloadDevices();
       });
   };
@@ -70,17 +72,11 @@ export default function Account() {
                   return r === "on" ? "" : turnedOnWords[r];
                 })
               }
-              onRemove={(id, thisSession) =>
+              onRemove={(id) =>
                 act(async () => {
-                  // A DEVICE THIS SESSION MADE IS THIS BROWSER: turned off here, it is ended here too, whatever became
-                  // of the control plane's answer, since a removal whose answer was lost was still asked.
-                  try {
-                    await ask(api.DELETE("/api/v1/push/subscriptions/{id}", { params: { path: { id } } }));
-                  } finally {
-                    if (thisSession) {
-                      await turnOffHere(browserPush);
-                    }
-                  }
+                  // THE CONTROL PLANE'S ROW ALONE: a browser holding a subscription with no row is sent nothing, and
+                  // its next Turn on keeps it.
+                  await ask(api.DELETE("/api/v1/push/subscriptions/{id}", { params: { path: { id } } }));
 
                   return "";
                 })
@@ -88,14 +84,13 @@ export default function Account() {
             />
           }
           onSignOut={() => {
-            // THIS BROWSER'S SUBSCRIPTION ENDS BEFORE ITS SESSION DOES, and what it showed is closed, so the next
-            // person here inherits none; waited for a little at most, since the session's end drops its devices
-            // whatever the browser did.
-            void within(turnOffHere(browserPush), 2000).finally(() => {
-              if (!signOut()) {
-                setNotice(noSignOutToken);
-              }
-            });
+            // THE SIGN-OUT FIRST, never waiting on the browser: the session's end drops its devices, and what this
+            // browser showed names nothing of the person's. Ending the subscription and closing what it showed is
+            // begun beside it, as far as the page lives to do.
+            void turnOffHere(browserPush);
+            if (!signOut()) {
+              setNotice(noSignOutToken);
+            }
           }}
         />
       );

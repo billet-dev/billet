@@ -1,4 +1,4 @@
-import { bodyOf, keyBytes, turnOffHere, turnOn, within, type PushBrowser, type PushReg, type PushSub } from "../src/push/push";
+import { bodyOf, keyBytes, turnOffHere, turnOn, type PushBrowser, type PushReg, type PushSub } from "../src/push/push";
 
 // A subscription to endpoint made with key, recording its own end.
 function aSub(endpoint: string, ended: string[] = [], key: number[] = [1, 2, 3, 255]): PushSub {
@@ -129,20 +129,10 @@ describe("web push from the app", () => {
     expect(done).toBe(true);
   });
 
-  it("keeps no sign-out over a failure, and bounds a wait", async () => {
+  it("throws nothing whatever the browser does", async () => {
     await expect(turnOffHere(aBrowser({ registered: async () => Promise.reject(new Error("gone")) }).b)).resolves.toBeUndefined();
     await expect(turnOffHere(aBrowser({ registered: async () => undefined }).b)).resolves.toBeUndefined();
     await expect(turnOffHere(aBrowser({ supported: false }).b)).resolves.toBeUndefined();
-
-    jest.useFakeTimers();
-    try {
-      const never = within(new Promise<string>(() => {}), 2000);
-      jest.advanceTimersByTime(2000);
-      await expect(never).resolves.toBeUndefined();
-      await expect(within(Promise.resolve("done"), 2000)).resolves.toBe("done");
-    } finally {
-      jest.useRealTimers();
-    }
   });
 
   it("reads a key's base64url and refuses a subscription with no keys", () => {

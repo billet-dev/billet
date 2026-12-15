@@ -100,7 +100,7 @@ A subscription's endpoint is a URL the browser chose, so without a list the cont
 - The worker runs under a policy of its own, `default-src 'none'; connect-src 'self'; img-src 'self'`, since a worker under the edge's baseline policy was refused its fetch of the session (measured the same day).
 - It shows a push's notification and opens its workspace's page.
 - It caches nothing, so no authenticated page outlives a sign-out on the device.
-- The app's account screen turns a browser on, lists the person's devices and turns each off. Turning off a device this session made (which is this browser) ends its subscription here too, whatever the control plane answered. A sign-out ends this browser's subscription and closes its notifications before the session ends, waiting two seconds at most.
+- The app's account screen turns a browser on, lists the person's devices and turns each off; turning one off removes the control plane's row, and a browser holding a subscription with no row is sent nothing, its next Turn on keeping it. A sign-out is posted at once, never waiting on the browser, since the session's end drops its devices; ending the browser's subscription and closing its notifications is begun beside it, as far as the page lives to do.
 
 **The routes are a signed-in person's session alone.** A token, an application's key and an issuer's subject without a linked GitHub account are refused:
 
