@@ -91,7 +91,7 @@ type allowanceTransport struct {
 
 // RoundTrip records the answer's statement, if it makes one of the core bucket: never to a request signed
 // with the App's JWT, which draws on the App's own allowance whatever its answer says, a 401's never
-// (restAccount.answered), and an answer of another resource is another bucket.
+// (restAccount.answered), and an answer naming another resource, or none, is not the installation's.
 func (t allowanceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	bearer, _ := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 	byApp := isJWT(bearer)
@@ -101,7 +101,8 @@ func (t allowanceTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return resp, err
 	}
 
-	if r := resp.Header.Get("X-Ratelimit-Resource"); r == "" || r == "core" {
+	// EVERY STATEMENT OF THE BUCKET NAMED core (measured 2026-12-15), so one that names none is no one's.
+	if resp.Header.Get("X-Ratelimit-Resource") == "core" {
 		t.account.answered("", resp.StatusCode, resp.Header, t.now())
 	}
 
@@ -109,7 +110,9 @@ func (t allowanceTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 // CountedBy is w recording every answer of its installation's into allowances: every request it makes
-// through its one client, the proof's reads, a scoped token's reads, its revocation and the mint alike.
+// through its one client, the proof's reads, a scoped token's reads, its revocation and the mint alike. It
+// sets that client's transport in place, which every copy of w and its proof's token source share, so it
+// is asked once, where w is made.
 func (w WorkspaceTokens) CountedBy(allowances *Allowances) WorkspaceTokens {
 	if w.workspaceTokensState == nil || allowances == nil {
 		return w

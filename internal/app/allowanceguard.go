@@ -3,8 +3,10 @@ package app
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/edge"
 	"github.com/billet-dev/billet/internal/github"
 )
@@ -67,8 +69,9 @@ func newAllowanceGuard(now func() time.Time, recheck time.Duration,
 
 // demand is what installation's open terminals' rechecks ask of GitHub for the next left of the hour, as
 // #2099 asks them: an owner's proof once a half interval for every owner, however many terminals share it
-// (the shortest interval among them), and a collaborator's own proof at every one of their rechecks. Every
-// count is rounded up, so the guard errs toward the rechecks.
+// (the shortest interval among them, rechecks under way at once asking one), and a collaborator's own proof
+// at every one of their rechecks, and once more for the recheck that ends it, which asks their sight after
+// their write to word its refusal. Every count is rounded up, so the guard errs toward the rechecks.
 func (g *allowanceGuard) demand(installation int64, left time.Duration, extra *openTerminal) int64 {
 	owners := map[ownerKey]time.Duration{}
 	var reads int64
@@ -79,7 +82,7 @@ func (g *allowanceGuard) demand(installation int64, left time.Duration, extra *o
 			owners[t.owner] = half
 		}
 		if t.shared {
-			reads += granteeProofReads * windows(left, every)
+			reads += granteeProofReads * (windows(left, every) + 1)
 		}
 	}
 	for t := range g.open[installation] {
@@ -93,6 +96,38 @@ func (g *allowanceGuard) demand(installation int64, left time.Duration, extra *o
 	}
 
 	return reads
+}
+
+// guardRef is where a served edge's guard is published for a scrape to read: none until it is, and a nil
+// ref holds none.
+type guardRef struct {
+	p atomic.Pointer[allowanceGuard]
+}
+
+func (r *guardRef) load() *allowanceGuard {
+	if r == nil {
+		return nil
+	}
+
+	return r.p.Load()
+}
+
+func (r *guardRef) store(g *allowanceGuard) {
+	if r != nil {
+		r.p.Store(g)
+	}
+}
+
+// guardedBy is e holding a terminal's open and its preflight to the allowance allowances records of the
+// workspaces App installation cfg names for its repository, against the rechecks of the terminals open on
+// it at e's own interval.
+func (e *edgeAttach) guardedBy(cfg *config.Config, allowances *github.Allowances) *edgeAttach {
+	e.guard = newAllowanceGuard(time.Now, e.recheck, func(installation int64) (github.RESTBudget, bool) {
+		return allowances.Of(GitHubAPIBase, installation)
+	})
+	e.installationOf = func(repository string) (int64, bool) { return workspacesInstallation(cfg, repository) }
+
+	return e
 }
 
 // windows is how many times something asked every every is asked in left, rounded up, and once at least.

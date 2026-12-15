@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"strconv"
-	"sync/atomic"
 
 	billetgithub "github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/metrics"
@@ -46,10 +45,6 @@ var githubFamilies = []metrics.Family{
 			"would not cover them and its own proof."},
 }
 
-// workspacesGuard is the edge's guard of the workspaces installations' allowances, once one is served: a
-// scrape reads what it holds.
-var workspacesGuard atomic.Pointer[allowanceGuard]
-
 // restAccount is one target's App client and the installation it counts
 // against.
 type restAccount struct {
@@ -61,10 +56,10 @@ type restAccount struct {
 // GitHub stated in its last answer, read from the targets' clients at every
 // scrape, and the requests themselves, counted as they are answered.
 func (cp *ControlPlane) GitHubMetrics() MetricsSource {
-	return githubSource(cp.targets)
+	return githubSource(cp.targets, cp.workspacesGuard.load)
 }
 
-func githubSource(targets []server.Target) MetricsSource {
+func githubSource(targets []server.Target, guard func() *allowanceGuard) MetricsSource {
 	var accounts []restAccount
 
 	for i := range targets {
@@ -79,7 +74,7 @@ func githubSource(targets []server.Target) MetricsSource {
 	return MetricsSource{
 		name:     "github",
 		families: githubFamilies,
-		read:     githubSnapshot(accounts, workspacesAllowances, workspacesGuard.Load),
+		read:     githubSnapshot(accounts, workspacesAllowances, guard),
 		attach: func(reg *metrics.Registry) error {
 			requests, err := reg.GitHubRESTRequests()
 			if err != nil {

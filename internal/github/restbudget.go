@@ -40,11 +40,28 @@ type RESTBudget struct {
 // installation), so a reset within resetJitter of the last is the same hour,
 // and only its remaining decides.
 func (b RESTBudget) Supersedes(old RESTBudget) bool {
-	if d := b.Reset.Sub(old.Reset); d > resetJitter || d < -resetJitter {
-		return d > 0
+	if !b.sameHour(old) {
+		return b.Reset.After(old.Reset)
 	}
 
 	return b.Remaining <= old.Remaining
+}
+
+// sameHour says b and old state one hour: their resets lie within resetJitter of each other.
+func (b RESTBudget) sameHour(old RESTBudget) bool {
+	d := b.Reset.Sub(old.Reset)
+
+	return d <= resetJitter && d >= -resetJitter
+}
+
+// after is b recorded after old: within one hour, its reset is the later of the two, so what holds back
+// until the reset never ends at the earlier statement of it.
+func (b RESTBudget) after(old RESTBudget) RESTBudget {
+	if b.sameHour(old) && old.Reset.After(b.Reset) {
+		b.Reset = old.Reset
+	}
+
+	return b
 }
 
 // resetJitter is how far apart two statements of one hour's reset may be.
@@ -90,8 +107,14 @@ func (r *restAccount) answered(operation string, status int, header http.Header,
 	r.mu.Lock()
 	observer := r.observer
 	if budget, ok := budgetOf(header, now); ok && status != http.StatusUnauthorized {
-		if !r.stated || budget.Supersedes(r.budget) {
+		switch {
+		case !r.stated:
 			r.budget, r.stated = budget, true
+		case budget.Supersedes(r.budget):
+			r.budget = budget.after(r.budget)
+		case budget.sameHour(r.budget) && budget.Reset.After(r.budget.Reset):
+			// ONE HOUR'S LATEST RESET is kept whatever its statement left.
+			r.budget.Reset = budget.Reset
 		}
 	}
 	r.mu.Unlock()

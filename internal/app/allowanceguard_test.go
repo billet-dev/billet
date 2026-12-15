@@ -1,9 +1,14 @@
 package app
 
 import (
+	"context"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -80,6 +85,24 @@ func TestAnOpenIsHeldBackWhileTheRechecksNeedWhatIsLeft(t *testing.T) {
 		t.Error("an open the allowance does not cover was admitted")
 	}
 
+	// A COLLABORATOR'S OPEN ASKS THEIR OWN PROOFS TOO: 12 and 9 for the rechecks, 3 and 6 for the open.
+	if _, _, ok := guardAt(now, 29, reset).admit(42, attachCost(false), &openTerminal{owner: owner(1), shared: true}); ok {
+		t.Error("a collaborator's open was admitted with less left than its own proofs need")
+	}
+	if _, _, ok := guardAt(now, 30, reset).admit(42, attachCost(false), &openTerminal{owner: owner(1), shared: true}); !ok {
+		t.Error("a collaborator's open the allowance covers was held back")
+	}
+
+	// EVERY WINDOW BEGUN IS COUNTED WHOLE, and one at least.
+	for _, tc := range []struct {
+		left, every time.Duration
+		want        int64
+	}{{301 * time.Second, 150 * time.Second, 3}, {300 * time.Second, 150 * time.Second, 2}, {0, time.Minute, 1}} {
+		if got := windows(tc.left, tc.every); got != tc.want {
+			t.Errorf("windows(%v, %v) = %d, want %d", tc.left, tc.every, got, tc.want)
+		}
+	}
+
 	// A PREFLIGHT ASKS ITS PROOF ALONE, and an open terminal of the same owner costs no more proofs.
 	g := guardAt(now, 15, reset)
 	done, _, ok := g.admit(42, attachCost(true), &openTerminal{owner: owner(1)})
@@ -93,9 +116,10 @@ func TestAnOpenIsHeldBackWhileTheRechecksNeedWhatIsLeft(t *testing.T) {
 	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(2)}); got != 24 {
 		t.Errorf("a terminal of another owner asks %d reads with the first, want 24", got)
 	}
-	// A COLLABORATOR'S TERMINAL asks its own proof at every recheck, at most five minutes apart.
-	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(1), shared: true}); got != 12+6 {
-		t.Errorf("a collaborator's terminal on the same owner asks %d reads with the first, want 18", got)
+	// A COLLABORATOR'S TERMINAL asks its own proof at every recheck, at most five minutes apart, and once
+	// more for the recheck that ends it, which asks their sight after their write.
+	if got := g.demand(42, 10*time.Minute, &openTerminal{owner: owner(1), shared: true}); got != 12+9 {
+		t.Errorf("a collaborator's terminal on the same owner asks %d reads with the first, want 21", got)
 	}
 
 	// AN INSTALLATION WHOSE ALLOWANCE GITHUB NEVER STATED, OR WHOSE HOUR PASSED, IS NOT KNOWN SHORT.
@@ -192,10 +216,24 @@ func guardedAttach(t *testing.T, remaining int64, shares []workspace.Share, writ
 	return a, proofs, asked
 }
 
-// AN OPEN THE ALLOWANCE WOULD NOT COVER ASKS GITHUB NOTHING, AND SAYS WHAT GITHUB NOT ANSWERING SAYS (#2102):
-// the owner is told GitHub could not be asked, a collaborator what they are told when GitHub could not be
-// asked whether they may see it, before their own proof is spent; someone the workspace is not shared with is
-// told it does not exist, as before; and a terminal handed over holds its rechecks' claim until it ends.
+// settled fails unless g holds nothing: nothing taken to ask, and no terminal's claim.
+func settled(t *testing.T, what string, g *allowanceGuard) {
+	t.Helper()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if len(g.asking) != 0 || len(g.open) != 0 {
+		t.Errorf("after %s the guard still holds %v to ask and %v terminals", what, g.asking, g.open)
+	}
+}
+
+// AN OPEN THE ALLOWANCE WOULD NOT COVER ASKS GITHUB NOTHING, AND SAYS NOTHING A REFUSAL WOULD NOT (#2102):
+// the owner is told GitHub could not be asked; a collaborator, before their own proof is spent, what a person
+// past their budget of proofs is told, that the workspace does not exist, since a writers share names anyone;
+// someone the workspace is not shared with is told it does not exist, as before; an owner's refusal that
+// costs GitHub nothing (no node wire) is said as it was; and a terminal handed over holds its rechecks'
+// claim until it ends.
 func TestAnOpenTheAllowanceWouldNotCoverAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 
@@ -207,13 +245,39 @@ func TestAnOpenTheAllowanceWouldNotCoverAsksGitHubNothing(t *testing.T) {
 	if refused := a.Check(t.Context(), theOwner(t), previewWS); refused != nil {
 		t.Errorf("a preflight the allowance covers (its proof alone) was refused: %v", refused)
 	}
+	settled(t, "a preflight", a.guard)
+
+	// A REFUSAL PAST THE GUARD GIVES BACK WHAT IT TOOK: a viewer is held to the allowance and then refused.
+	v, _, _ := guardedAttach(t, 100, hubotShare(workspace.RoleViewer), nil)
+	if _, refused := v.Open(t.Context(), hubotGrant(t), previewWS); refused == nil {
+		t.Error("a viewer's open was not refused")
+	}
+	settled(t, "a viewer's refused open", v.guard)
 
 	c, proofs, asked := guardedAttach(t, 14, hubotShare(workspace.RoleCollaborator), map[int64]bool{2002: true})
-	if _, refused := c.Open(t.Context(), hubotGrant(t), previewWS); refused != api.RefuseGranteeUnproved ||
+	if _, refused := c.Open(t.Context(), hubotGrant(t), previewWS); refused != api.RefuseUnasked ||
 		len(*proofs) != 0 || len(asked.owners) != 0 {
 		t.Errorf("a collaborator's open the allowance does not cover answered %v after %v and %d owner proofs",
 			refused, *proofs, len(asked.owners))
 	}
+
+	// A WRITERS SHARE NAMES EVERYONE, so a held-back open through it says what a stranger hears.
+	writers := []workspace.Share{{WorkspaceID: previewWS, Kind: workspace.GranteeWriters, Role: workspace.RoleCollaborator,
+		GrantID: "w1"}}
+	w, _, _ := guardedAttach(t, 0, writers, nil)
+	if _, refused := w.Open(t.Context(), strangerGrant(t), previewWS); refused != api.RefuseUnasked {
+		t.Errorf("a held-back open through a writers share answered %v, want %v", refused, api.RefuseUnasked)
+	}
+	if refused := w.Check(t.Context(), strangerGrant(t), previewWS); refused != api.RefuseUnasked {
+		t.Errorf("a held-back preflight through a writers share answered %v, want %v", refused, api.RefuseUnasked)
+	}
+
+	nowire, _, _ := guardedAttach(t, 0, nil, nil)
+	nowire.plane = nil
+	if _, refused := nowire.Open(t.Context(), theOwner(t), previewWS); refused != refuseAttachNoWire {
+		t.Errorf("an owner's open with no node wire and no allowance answered %v, want %v", refused, refuseAttachNoWire)
+	}
+	settled(t, "an owner's open with no node wire", nowire.guard)
 
 	stranger, _, asked := guardedAttach(t, 0, nil, nil)
 	if _, refused := stranger.Open(t.Context(), strangerGrant(t), previewWS); refused == nil ||
@@ -228,6 +292,12 @@ func TestAnOpenTheAllowanceWouldNotCoverAsksGitHubNothing(t *testing.T) {
 	}
 	if held := open.guard.held()[42]; held != 12 {
 		t.Errorf("an open terminal holds %d reads, want its rechecks' 12", held)
+	}
+	open.guard.mu.Lock()
+	asking := len(open.guard.asking)
+	open.guard.mu.Unlock()
+	if asking != 0 {
+		t.Errorf("an open terminal still holds what its open took to ask")
 	}
 	att.Abort()
 	att.End()
@@ -290,4 +360,127 @@ func TestTheWorkspacesAllowanceAndWhatTerminalsHoldAreServed(t *testing.T) {
 	if err != nil || len(empty) != 0 {
 		t.Errorf("with no allowance stated the snapshot is %v, %v", empty, err)
 	}
+}
+
+// THE EDGE'S ATTACH IS GUARDED BY THE CONFIGURED INSTALLATION'S ALLOWANCE (#2102): ServeEdge builds it
+// guardedBy the process's record, and an attach so guarded holds back an open on a repository the
+// configuration's workspaces App serves, by that App's installation, and asks nothing of one it does not.
+func TestTheEdgesAttachIsGuardedByTheConfiguredInstallation(t *testing.T) {
+	t.Parallel()
+
+	src, err := os.ReadFile("edge.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "recheck: e.Recheck()}).guardedBy(cfg, workspacesAllowances)") ||
+		!strings.Contains(string(src), "&ServingEdge{addr: ln.Addr(), guard: attach.guard}") ||
+		!strings.Contains(string(src), "cp.workspacesGuard.store(served.guard)") {
+		t.Error("ServeEdge does not build its attach guarded by the process's record, or serves no guard's metric")
+	}
+
+	cfg := workspacesConfig(writeTestKey(t))
+	if NewWorkspaceAccess(cfg).allowances != workspacesAllowances {
+		t.Error("a workspaces access counts into a record of its own, not the process's")
+	}
+	installation, ok := workspacesInstallation(cfg, "acme/web")
+	if !ok || installation != 888 {
+		t.Fatalf("acme/web is served by installation %d (%t), want 888", installation, ok)
+	}
+
+	a, _ := anAttach(attachProver{}, &attachStreams{})
+	a.recheck = 7 * time.Minute
+	a.guardedBy(cfg, github.NewAllowances())
+	if a.guard.recheck != 7*time.Minute {
+		t.Errorf("the guard counts rechecks every %v, and the attach rechecks every %v", a.guard.recheck, a.recheck)
+	}
+	if got, ok := a.installationOf("acme/web"); !ok || got != 888 {
+		t.Errorf("the guarded attach names installation %d (%t) for acme/web, want 888", got, ok)
+	}
+	if _, ok := a.installationOf("elsewhere/web"); ok {
+		t.Error("the guarded attach names an installation for a repository no workspaces App serves")
+	}
+}
+
+// RECHECKS OF ONE OWNER AT ONCE ASK ONE PROOF (#2102), as the guard counts them: each joins the proof under
+// way and takes its yes; a no, or a yes under a generation a no or a sign-out moved past, answers its own
+// caller alone, and each joiner then asks for itself. An open never joins.
+func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
+	t.Parallel()
+
+	ws := workspace.Workspace{ID: "w", Repository: "acme/web", RepositoryID: 7, OrganisationID: 8, OwnerID: 1001}
+
+	for name, tc := range map[string]struct {
+		first *api.Refusal
+		reuse bool
+		asks  int32
+	}{
+		"a yes":          {first: nil, reuse: true, asks: 1},
+		"a no":           {first: refuseAttachUnproved, reuse: true, asks: 4},
+		"opens, joining": {first: nil, reuse: false, asks: 4},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			p := newOwnerProofs(time.Now)
+			gate := make(chan struct{})
+			var asks atomic.Int32
+			ask := func(context.Context) *api.Refusal {
+				if asks.Add(1) == 1 {
+					<-gate
+
+					return tc.first
+				}
+
+				return nil
+			}
+
+			var wg sync.WaitGroup
+			answers := make([]*api.Refusal, 4)
+			wg.Go(func() { answers[0] = p.prove(t.Context(), ws, tc.reuse, time.Minute, ask) })
+			synctest.Wait()
+			for i := 1; i < 4; i++ {
+				wg.Go(func() { answers[i] = p.prove(t.Context(), ws, tc.reuse, time.Minute, ask) })
+			}
+			synctest.Wait()
+			close(gate)
+			wg.Wait()
+
+			if got := asks.Load(); got != tc.asks {
+				t.Errorf("%s: four proofs at once asked GitHub %d times, want %d", name, got, tc.asks)
+			}
+			if answers[0] != tc.first {
+				t.Errorf("%s: the proof that asked answered %v, want %v", name, answers[0], tc.first)
+			}
+			for i, a := range answers[1:] {
+				if a != nil {
+					t.Errorf("%s: joiner %d answered %v", name, i+1, a)
+				}
+			}
+		})
+	}
+
+	// A JOINER WHOSE PROOF ANSWERED YES ACROSS A SIGN-OUT asks for itself.
+	synctest.Test(t, func(t *testing.T) {
+		p := newOwnerProofs(time.Now)
+		gate := make(chan struct{})
+		var asks atomic.Int32
+		ask := func(context.Context) *api.Refusal {
+			if asks.Add(1) == 1 {
+				<-gate
+			}
+
+			return nil
+		}
+
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = p.prove(t.Context(), ws, true, time.Minute, ask) })
+		synctest.Wait()
+		wg.Go(func() { _ = p.prove(t.Context(), ws, true, time.Minute, ask) })
+		synctest.Wait()
+		p.forget([]int64{1001})
+		close(gate)
+		wg.Wait()
+
+		if got := asks.Load(); got != 2 {
+			t.Errorf("a joiner across a sign-out asked GitHub %d times in all, want 2", got)
+		}
+	})
 }

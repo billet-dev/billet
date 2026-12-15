@@ -38,7 +38,7 @@ type edgeAttach struct {
 	recheck time.Duration
 	// guard holds an open or a preflight back while its workspaces App installation's allowance would not
 	// cover it and its open terminals' rechecks (#2102), and installationOf names the installation serving a
-	// repository; either nil holds nothing back.
+	// repository; either nil holds nothing back. The edge's metrics read guard once it is served.
 	guard          *allowanceGuard
 	installationOf func(repository string) (int64, bool)
 }
@@ -193,22 +193,12 @@ func (h allowanceHeld) release() {
 	}
 }
 
-// hold asks the guard for what an open (opening) or a preflight of workspace id would take of its
-// installation's allowance (#2102), before GitHub is asked anything: by the ledger alone, its owner and a
-// person it is shared with are asked about, and anyone else is answered as the API answers them. A hold the
-// allowance would not cover is answered as GitHub not answering is, in the words the person would hear then,
-// so it says nothing a refusal of GitHub's would not.
-func (e *edgeAttach) hold(ctx context.Context, g *webauth.Grant, id string, opening bool,
-) (allowanceHeld, *api.Refusal) {
-	if e.guard == nil || e.installationOf == nil {
-		return allowanceHeld{}, nil
-	}
-
-	ws, owner, refused := e.ops.AttachRelation(ctx, g, id)
-	if refused != nil {
-		return allowanceHeld{}, refused
-	}
-
+// hold asks the guard for what an open (opening) or a preflight of ws would take of its installation's
+// allowance (#2102), before GitHub is asked anything. The owner, whose relation the ledger proved, is told
+// GitHub could not be asked; anyone else is told what a person past their own budget of proofs is (#1322),
+// that the workspace does not exist, since a writers share names everyone before GitHub proves them, so a
+// refusal here says nothing about a workspace its caller could not already see.
+func (e *edgeAttach) hold(ws workspace.Workspace, owner, opening bool) (allowanceHeld, *api.Refusal) {
 	// A REPOSITORY NO WORKSPACES APP SERVES asks GitHub nothing: its proof refuses it as it always has.
 	installation, ok := e.installationOf(ws.Repository)
 	if !ok {
@@ -227,7 +217,7 @@ func (e *edgeAttach) hold(ctx context.Context, g *webauth.Grant, id string, open
 	case !admitted && owner:
 		return allowanceHeld{}, refuseAttachUnproved
 	case !admitted:
-		return allowanceHeld{}, api.RefuseGranteeUnproved
+		return allowanceHeld{}, api.RefuseUnasked
 	}
 
 	return allowanceHeld{doneFn: done, releaseFn: release}, nil
@@ -238,42 +228,67 @@ func (e *edgeAttach) hold(ctx context.Context, g *webauth.Grant, id string, open
 // the compute it runs on read. The one decision the preflight answers (Check). What it took of the
 // allowance is held for its caller to give back on every answer but a refusal, which gives it back itself.
 func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string, opening bool,
-) (api.Access, workspace.Compute, allowanceHeld, *api.Refusal) {
-	// ASKED BEFORE THE API'S DECISION, which spends a collaborator's own proof (#2102).
-	held, refused := e.hold(ctx, g, id, opening)
-	if refused != nil {
-		return api.Access{}, workspace.Compute{}, allowanceHeld{}, refused
+) (_ api.Access, _ workspace.Compute, _ allowanceHeld, refused *api.Refusal) {
+	guarded := e.guard != nil && e.installationOf != nil
+
+	var (
+		ws    workspace.Workspace
+		owner bool
+	)
+	if guarded {
+		// WHO THE PERSON IS TO THE WORKSPACE BY THE LEDGER ALONE, before GitHub is asked anything (#2102).
+		if ws, owner, refused = e.ops.AttachRelation(ctx, g, id); refused != nil {
+			return api.Access{}, workspace.Compute{}, allowanceHeld{}, refused
+		}
+	}
+
+	var held allowanceHeld
+	// WHAT IT TOOK IS GIVEN BACK on every path that does not hand it to its caller, a panic's included.
+	handed := false
+	defer func() {
+		if !handed {
+			held.done(false)
+		}
+	}()
+
+	// A COLLABORATOR'S HOLD IS TAKEN BEFORE THE API'S DECISION, which spends their own proof; the owner's
+	// after it, which asks GitHub nothing of an owner, so what refuses them for free (a workspace not
+	// running, no node wire) is said as it always was.
+	if guarded && !owner {
+		if held, refused = e.hold(ws, false, opening); refused != nil {
+			return api.Access{}, workspace.Compute{}, allowanceHeld{}, refused
+		}
 	}
 
 	access, refused := e.ops.Attachable(ctx, g, id)
 	if refused != nil {
-		held.done(false)
-
 		return api.Access{}, workspace.Compute{}, allowanceHeld{}, refused
 	}
 
 	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
 	// workspace, as the API says every other refusal.
 	if e.plane == nil {
-		held.done(false)
-
 		return access, workspace.Compute{}, allowanceHeld{}, refuseAttachNoWire
+	}
+
+	if guarded && owner {
+		if held, refused = e.hold(access.Workspace, true, opening); refused != nil {
+			return access, workspace.Compute{}, allowanceHeld{}, refused
+		}
 	}
 
 	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
 	// again whether the person still sees the workspace before it says why.
 	if refused := e.prove(ctx, access.Workspace, !access.Owner(), false); refused != nil {
-		held.done(false)
-
 		return access, workspace.Compute{}, allowanceHeld{}, refused
 	}
 
 	compute, err := e.computes.WorkspaceCompute(ctx, access.Workspace.CurrentCompute)
 	if err != nil {
-		held.done(false)
-
 		return access, workspace.Compute{}, allowanceHeld{}, refuseAttachUnread
 	}
+
+	handed = true
 
 	return access, compute, held, nil
 }
@@ -285,7 +300,8 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string, ope
 // or a workspace moved meanwhile is never answered yes.
 func (e *edgeAttach) Check(ctx context.Context, g *webauth.Grant, id string) *api.Refusal {
 	access, _, held, refused := e.admit(ctx, g, id, false)
-	held.done(false)
+	// HELD UNTIL THE PREFLIGHT ANSWERS: its last check may ask GitHub again.
+	defer held.done(false)
 
 	switch {
 	case refused != nil && access.Workspace.ID == "":

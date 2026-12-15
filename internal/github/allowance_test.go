@@ -18,7 +18,7 @@ type countedFake struct {
 	mu        sync.Mutex
 	remaining int64
 	reset     time.Time
-	// resource, when set, is the resource every statement names.
+	// resource, when set, is the resource every statement names, none naming none.
 	resource string
 }
 
@@ -30,12 +30,12 @@ func (c *countedFake) server(t *testing.T) *httptest.Server {
 		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if isJWT(bearer) {
 			// THE APP'S OWN ALLOWANCE, which GitHub did not state on 2026-12-15 and which is not the
-			// installation's if it ever does.
+			// installation's if it ever does: of the same hour and lower, so taking it would show.
 			h := w.Header()
-			h.Set("X-Ratelimit-Limit", "1")
+			h.Set("X-Ratelimit-Limit", "5000")
 			h.Set("X-Ratelimit-Remaining", "1")
-			h.Set("X-Ratelimit-Used", "0")
-			h.Set("X-Ratelimit-Reset", strconv.FormatInt(c.reset.Add(-time.Minute*10).Unix(), 10))
+			h.Set("X-Ratelimit-Used", "4999")
+			h.Set("X-Ratelimit-Reset", strconv.FormatInt(c.reset.Unix(), 10))
 		} else {
 			c.mu.Lock()
 			c.remaining--
@@ -47,11 +47,13 @@ func (c *countedFake) server(t *testing.T) *httptest.Server {
 			h.Set("X-Ratelimit-Remaining", strconv.FormatInt(left, 10))
 			h.Set("X-Ratelimit-Used", strconv.FormatInt(5000-left, 10))
 			h.Set("X-Ratelimit-Reset", strconv.FormatInt(c.reset.Unix(), 10))
-			resource := "core"
-			if c.resource != "" {
-				resource = c.resource
+			switch c.resource {
+			case "":
+				h.Set("X-Ratelimit-Resource", "core")
+			case "none":
+			default:
+				h.Set("X-Ratelimit-Resource", c.resource)
 			}
-			h.Set("X-Ratelimit-Resource", resource)
 		}
 		inner.ServeHTTP(w, r)
 	}))
@@ -114,22 +116,24 @@ func TestEveryAnswerOfTheInstallationIsCountedIntoOneRecord(t *testing.T) {
 	}
 }
 
-// WHAT IS NOT THE INSTALLATION'S BUCKET IS NOT RECORDED: an answer naming another resource.
+// WHAT IS NOT THE INSTALLATION'S BUCKET IS NOT RECORDED: an answer naming another resource, or none.
 func TestAnotherResourcesAnswerIsNotRecorded(t *testing.T) {
 	t.Parallel()
 
-	fake := newCountedFake(t)
-	fake.resource = "search"
-	srv := fake.server(t)
-	allowances := NewAllowances()
+	for _, resource := range []string{"search", "none"} {
+		fake := newCountedFake(t)
+		fake.resource = resource
+		srv := fake.server(t)
+		allowances := NewAllowances()
 
-	w := NewWorkspaceTokensAt(srv.URL, OrganizationTarget("acme"), 7, 42, testAppKey()).CountedBy(allowances)
-	if _, err := w.ProveWriteAccess(t.Context(), WorkspaceRequest{Repository: "acme/widgets",
-		RepositoryID: fakeRepoID, OrgID: fakeOrgID, UserID: fakeUserID}); err != nil {
-		t.Fatalf("ProveWriteAccess: %v", err)
-	}
-	if b, ok := allowances.Of(srv.URL, 42); ok {
-		t.Errorf("another resource's statement was recorded: %+v", b)
+		w := NewWorkspaceTokensAt(srv.URL, OrganizationTarget("acme"), 7, 42, testAppKey()).CountedBy(allowances)
+		if _, err := w.ProveWriteAccess(t.Context(), WorkspaceRequest{Repository: "acme/widgets",
+			RepositoryID: fakeRepoID, OrgID: fakeOrgID, UserID: fakeUserID}); err != nil {
+			t.Fatalf("ProveWriteAccess: %v", err)
+		}
+		if b, ok := allowances.Of(srv.URL, 42); ok {
+			t.Errorf("a statement naming resource %q was recorded: %+v", resource, b)
+		}
 	}
 }
 
@@ -164,8 +168,9 @@ func TestAnAllowanceIsTakenOnlyWhereItIsLater(t *testing.T) {
 	}
 
 	acc.answered("", http.StatusOK, header(3900, reset.Add(-time.Second)), now)
-	if b, _ := a.Of("", 1); b.Remaining != 3900 {
-		t.Errorf("a lower statement of the same hour was not taken: %d", b.Remaining)
+	if b, _ := a.Of("", 1); b.Remaining != 3900 || !b.Reset.Equal(reset.Add(time.Second)) {
+		t.Errorf("a lower statement of the same hour, its reset a second earlier, left %d until %v, want 3900 "+
+			"until the later reset stated, %v", b.Remaining, b.Reset, reset.Add(time.Second))
 	}
 	acc.answered("", http.StatusOK, header(4999, reset.Add(time.Hour)), now.Add(45*time.Minute))
 	if b, _ := a.Of("", 1); b.Remaining != 4999 {
