@@ -396,9 +396,10 @@ func TestADeviceIsToldOnceWhenTheAgentFinishes(t *testing.T) {
 		req.Header.Get("TTL") != "600" {
 		t.Errorf("the push was %s %v", req.URL, req.Header)
 	}
-	// ITS OWNER BY GITHUB'S ID, which the app's service worker shows it only to.
-	if got := r.open(t, req); got["workspace"] != pushWS || got["name"] != "fix-login" || got["event"] != "finished" ||
-		got["owner"] != float64(pushOwner) || len(got) != 4 {
+	// THE WORKSPACE'S ID, THE EVENT AND ITS OWNER BY GITHUB'S ID, which the app's service worker shows it only to,
+	// and nothing else: no name, which a notification left on a shared browser would tell the next person.
+	if got := r.open(t, req); got["workspace"] != pushWS || got["event"] != "finished" ||
+		got["owner"] != float64(pushOwner) || len(got) != 3 {
 		t.Errorf("the device read %v", got)
 	}
 

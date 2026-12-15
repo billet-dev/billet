@@ -2565,7 +2565,7 @@
       },
       "api.PushDeviceList": {
         "additionalProperties": false,
-        "description": "PushDeviceList is a person's subscribed devices, newest first.",
+        "description": "PushDeviceList is a person's subscribed devices, newest first, and GitHub's id for the person whose they are, which a page holds to its own session's before it shows them: two reads of one browser can be two people's.",
         "properties": {
           "devices": {
             "items": {
@@ -2575,10 +2575,15 @@
               "array",
               "null"
             ]
+          },
+          "github_id": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
-          "devices"
+          "devices",
+          "github_id"
         ],
         "type": "object"
       },

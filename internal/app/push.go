@@ -573,7 +573,7 @@ func (p *pushService) observe(ctx context.Context, ws alloc.PushWorkspace,
 		return
 	}
 
-	payload, err := json.Marshal(pushPayload{Workspace: ws.ID, Name: ws.Name, Event: event, Owner: ws.OwnerID})
+	payload, err := json.Marshal(pushPayload{Workspace: ws.ID, Event: event, Owner: ws.OwnerID})
 	if err != nil {
 		return
 	}
@@ -582,10 +582,11 @@ func (p *pushService) observe(ctx context.Context, ws alloc.PushWorkspace,
 	}
 }
 
-// pushPayload is what a device is sent: the workspace and the event, never anything its guest wrote.
+// pushPayload is what a device is sent, only what its worker uses: the workspace's id, the event and the owner,
+// never the workspace's name nor anything its guest wrote. A name would be a change of its own design, since a
+// notification left on a shared browser must tell the next person nothing (ADR-063).
 type pushPayload struct {
 	Workspace string `json:"workspace"`
-	Name      string `json:"name"`
 	Event     string `json:"event"`
 	// Owner is GitHub's id for the person it is for: the app's service worker shows it only while the
 	// browser's own session is that person's, so a browser that switched accounts shows nobody else's.

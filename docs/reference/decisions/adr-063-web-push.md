@@ -24,8 +24,9 @@ On iOS it reaches only a web app added to the home screen (iOS 16.4 and later), 
 **What is sent: two closed events about a workspace, to its owner.**
 
 - The events are `finished` and `waiting`, the agent's hooks' own words (`guestagentstate`), each about one of the person's own workspaces.
-- The payload is the workspace's id, its name, the event word and GitHub's id for its owner, and nothing the guest wrote. It is encrypted end to end, so the push service sees ciphertext and the endpoint's host.
-- The notification's text is billet's, and clicking it opens the workspace's page.
+- The payload is only what the worker uses: the workspace's id, the event word and GitHub's id for its owner, never the workspace's name nor anything the guest wrote. It is encrypted end to end, so the push service sees ciphertext and the endpoint's host.
+- The notification's text is billet's and names nothing of the person's, not even the workspace's name: "A workspace's agent finished" or "is waiting for you". Clicking it opens the workspace's page, which says the rest to whoever may see it. A notification left on a shared browser therefore tells the next person nothing, whatever became of the browser's cleanup.
+- **The cost (settled with billet-manager, 2026-12-15).** A person with several workspaces learns which one finished or waits only by opening the notification. Showing a name again would be a change with its own design for shared browsers, not a payload's member added back.
 - Collaborators are not notified in this first step.
 
 **Who decides is a notifier on the controller, reading the guest's word, which decides nothing else.**
@@ -55,7 +56,8 @@ A guest that lies can at worst notify its own owner falsely about its own worksp
 - A device's endpoint and keys (`p256dh`, `auth`) are sealed together under the person's own data key in a new sealing domain, `push`, owned by GitHub's id for them ([ADR-043](adr-043-workspace-secrets.md)'s sealing, #1024). The seal is bound to the person and the row.
 - One device is one row: its endpoint's hash is unique per person, so a device subscribing again replaces its keys rather than taking another place. A person holds at most 10.
 - **One device is one person's at a time.** A device subscribed from another person's session drops the first person's row.
-- **What a browser shows is its own session's person's.** A sign-in does not end the session whose cookie it replaces, so a browser that switched accounts without signing out may still be sent the first person's pushes until that session ends or expires. The app's service worker shows a push only once it has asked the edge who is signed in on that browser and found the push's owner. Otherwise, or when it cannot tell, it drops the push and nothing else: it never removes the subscription, which may already be the next person's, since a push queued for the first person can arrive after the browser was registered for another. The app registers the browser's subscription for whoever is signed in, which drops the other person's row. Ending a replaced session at sign-in was tried and set aside: it made a sign-in's GET a session's end, and a cookie cleared before the sign-in left nothing to end.
+- **What a browser shows is its own session's person's.** A sign-in does not end the session whose cookie it replaces, so a browser that switched accounts without signing out may still be sent the first person's pushes until that session ends or expires. The app's service worker shows a push only once it has asked the edge who is signed in on that browser and found the push's owner. Otherwise, or when it cannot tell, it drops the push and nothing else: it never removes the subscription, which may already be the next person's, since a push queued for the first person can arrive after the browser was registered for another.
+- **A browser is turned on by its person, and only by pressing Turn on.** The app never registers a subscription on its own, so a device turned off stays off. Turn on gives this browser's subscription to whoever presses it, which takes it from anyone it was given to before. The worker's owner check keeps anyone else's pushes from being shown meanwhile, and their wording keeps a leftover one from saying anything. An earlier draft of this PR had the app remember who turned a browser on and clean up on every account change. Review found race after race between tabs and people that client-side cleanup cannot win, so it was set aside for the wording. Ending a replaced session at sign-in was tried and set aside: it made a sign-in's GET a session's end, and a cookie cleared before the sign-in left nothing to end.
 - **Sign-out (settled at approval).** A subscription records the session that made it, and is made only while that session stands for its owner, read in the write that keeps it. Every write that ends sessions drops their devices in the same write: a sign-out, a revocation, a person's or the deployment's sessions ended, an issuer's link removed or superseded. A subscription is sent to only while its session stands: not ended, not past its expiry, and still its owner's GitHub person. That is a GitHub sign-in's own id, or an issuer's link the edge still reads: a link with its login, of an issuer configured with `link_github`.
 - **The ledger's word, not the edge's memory.** A session the edge cannot restore after a restart, or one an operator's change to an issuer's assertion keeps from being used, stands for push until it ends or expires: it is the same person's own device.
 - Whether a device still stands is asked again just before each send, so one signed out during a pass is not sent to.
@@ -93,16 +95,17 @@ A subscription's endpoint is a URL the browser chose, so without a list the cont
 
 **The service worker serves pushes and nothing else.**
 
-- The edge serves one service worker script from the embedded app, scoped to the app, and the app's CSP adds `worker-src 'self'`. Any other change to the app's policy goes to the owner first.
-- It shows a push's notification and opens its workspace's page.
+- The edge serves one service worker script from the embedded app, `/install/push-worker.js`, beside the app's manifest and served to anyone as the manifest is, since it holds nothing of a deployment or a person. Its scope is `/install/`, which holds no page, so it controls none of the app's pages.
+- The app's policy is unchanged: its `script-src 'self'` admits a same-origin worker, measured in Chromium 159 on 2026-12-15, so the `worker-src 'self'` the draft planned is not needed.
+- The worker runs under a policy of its own, `default-src 'none'; connect-src 'self'; img-src 'self'`, since a worker under the edge's baseline policy was refused its fetch of the session (measured the same day).
+- It shows a push's notification, one a workspace replacing the last and alerting again, and opens its workspace's page.
 - It caches nothing, so no authenticated page outlives a sign-out on the device.
-
-This is the app's half, a change of its own.
+- The app's account screen turns a browser on, lists the person's devices and turns each off; turning one off removes the control plane's row, and a browser holding a subscription with no row is sent nothing, its next Turn on keeping it. A sign-out is posted at once, never waiting on the browser, since the session's end drops its devices; once it is posted, ending the browser's subscription and closing its notifications is begun, as far as the page lives to do, and a sign-out not posted ends nothing. The device list names GitHub's id for the person whose it is, and the account screen shows the devices only where that is its session's person, and only once both are read again whenever the screen is shown, so one person's devices are never shown under another's name.
 
 **The routes are a signed-in person's session alone.** A token, an application's key and an issuer's subject without a linked GitHub account are refused:
 
 - `GET /api/v1/push/key`;
-- `GET /api/v1/push/subscriptions`, the person's devices by their service's closed word, never their endpoints;
+- `GET /api/v1/push/subscriptions`, the person's devices by their service's closed word, never their endpoints, with GitHub's id for the person whose they are;
 - `POST /api/v1/push/subscriptions`, subscribe this device, taking the browser's serialised subscription as it is (its `expirationTime` taken and not read);
 - `DELETE /api/v1/push/subscriptions/{id}`, only while the session asking still stands for its owner, read in the write.
 
