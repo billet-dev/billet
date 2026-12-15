@@ -16,6 +16,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -180,7 +181,7 @@ func TestAnAttachIsOpenedOnlyForAProvedOwner(t *testing.T) {
 	for name, tc := range map[string]struct {
 		prover attachProver
 		status int
-		code   string
+		code   apiwire.ErrorCode
 	}{
 		"no workspaces App":     {attachProver{fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, workspacectl.ErrNoWriteProof)}, http.StatusNotImplemented, api.CodeNotOffered},
 		"GitHub refused":        {attachProver{proved(github.ErrNoWriteAccess)}, http.StatusForbidden, api.CodeForbidden},
@@ -229,7 +230,7 @@ func TestAnAttachsRefusedOpenSaysWhy(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err    error
 		status int
-		code   string
+		code   apiwire.ErrorCode
 	}{
 		"a guest serving no terminal": {nodeplane.ErrStreamNoListener, http.StatusNotImplemented, api.CodeNotOffered},
 		"a node older than the kind":  {nodeplane.ErrStreamUnknownKind, http.StatusNotImplemented, api.CodeNotOffered},

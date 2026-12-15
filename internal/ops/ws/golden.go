@@ -166,7 +166,7 @@ func cancelGoldenRequest(ctx context.Context, env cli.Env, args []string) error 
 		return err
 	}
 
-	if got.ID != id || got.State != string(workspace.GoldenRequestCancelled) {
+	if got.ID != id || got.State != apiwire.GoldenRequestCancelled {
 		return fmt.Errorf("the control plane's answer names request %q, %s, not this withdrawal; whether it was "+
 			"withdrawn is not known", got.ID, plainWord(got.State))
 	}

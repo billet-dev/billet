@@ -12,6 +12,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/browserctl"
@@ -141,8 +142,10 @@ func TestAContextsRoutesAreTheLedgersRules(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		body, code, words string
-		status            int
+		body   string
+		code   apiwire.ErrorCode
+		words  string
+		status int
 	}{
 		"its external id again": {`{"external_id": "user-1"}`, api.CodeContextExists, `"context_id":"` + made.ID + `"`,
 			http.StatusConflict},
@@ -156,7 +159,7 @@ func TestAContextsRoutesAreTheLedgersRules(t *testing.T) {
 			"the identity is not one JSON object of a browser's chosen fields", http.StatusBadRequest},
 	} {
 		code, body := e.send(t, e.app, http.MethodPost, "/api/v1/browser/contexts", tc.body)
-		if code != tc.status || !strings.Contains(body, `"code":"`+tc.code+`"`) || !strings.Contains(body, tc.words) {
+		if code != tc.status || !strings.Contains(body, `"code":"`+string(tc.code)+`"`) || !strings.Contains(body, tc.words) {
 			t.Errorf("%s: answered %d %s, want %d %s carrying %q", name, code, body, tc.status, tc.code, tc.words)
 		}
 

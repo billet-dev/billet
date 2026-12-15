@@ -391,6 +391,10 @@ const (
 	QuotaRunsNow = "runs_now"
 )
 
+// RefusedQuotaNames is every quota that refuses a request before anything is recorded, which an API's refusal
+// names: a run its concurrent or daily quota refuses is recorded ended, for its Reason, and never refused.
+func RefusedQuotaNames() []string { return []string{QuotaSchedules, QuotaRunsNow} }
+
 // RunsNowPerMinute is how many runs an owner may ask now in a minute, recorded ones of every
 // outcome (#1423).
 const RunsNowPerMinute = 6

@@ -21,6 +21,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/ops/ws"
@@ -253,7 +254,7 @@ func TestAWorkspaceIsCreatedListedAndRemovedFromTheCLIAndMCP(t *testing.T) {
 		t.Fatalf("ws new: %v\n%s", err, printed)
 	}
 	var created api.WorkspaceResponse
-	if err := json.Unmarshal([]byte(printed), &created); err != nil || created.State != string(workspace.StateRunning) {
+	if err := json.Unmarshal([]byte(printed), &created); err != nil || created.State != apiwire.WorkspaceRunning {
 		t.Fatalf("ws new printed %s", printed)
 	}
 	if got := usedVCPU(t, o.stack); got != before+workspaceVCPU {

@@ -428,7 +428,7 @@ func TestARefusalIsWordedHere(t *testing.T) {
 
 	// A CREATE REFUSED ON THE HOST IT ASKED FOR (#519) says its closed reason as its code, in
 	// billet's own words, never the host's name; one wrapped as any error says the same.
-	for reason, code := range map[alloc.HostRefusal]string{alloc.HostFull: apiwire.CodeHostFull,
+	for reason, code := range map[alloc.HostRefusal]apiwire.ErrorCode{alloc.HostFull: apiwire.CodeHostFull,
 		alloc.HostNoGolden: apiwire.CodeHostNoGolden, alloc.HostUnavailable: apiwire.CodeHostUnavailable} {
 		err := fmt.Errorf("record workspace on ubuntu-01: %w", &alloc.HostRefusedError{Reason: reason})
 		r := refusalOf(t, workspaceRefusal(err, "acme/web"))
