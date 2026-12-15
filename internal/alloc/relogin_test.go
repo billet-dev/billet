@@ -320,14 +320,17 @@ func TestAReloginReportReadsToItsBoundAndAcrossTies(t *testing.T) {
 			"comparable", got.Counts)
 	}
 
-	// EXACTLY THE BOUND IS ANSWERED; ONE MORE IS COULD-NOT-TELL.
-	if _, err := f.a.reloginReport(ctx, f.app.ID, 7*24*time.Hour, 2, 5); err != nil {
-		t.Errorf("exactly the bound's runs answered %v", err)
+	// EXACTLY THE BOUND IS ANSWERED, a bound a whole number of pages, whose last page is full; ONE
+	// MORE IS COULD-NOT-TELL.
+	add(now.Add(-2*time.Hour), "1.1.1.1")
+
+	if _, err := f.a.reloginReport(ctx, f.app.ID, 7*24*time.Hour, 2, 6); err != nil {
+		t.Errorf("exactly the bound's runs, three full pages, answered %v", err)
 	}
 
 	add(now.Add(-time.Hour), "1.1.1.1")
 
-	if _, err := f.a.reloginReport(ctx, f.app.ID, 7*24*time.Hour, 2, 5); !errors.Is(err, ErrReloginTooManyRuns) {
+	if _, err := f.a.reloginReport(ctx, f.app.ID, 7*24*time.Hour, 2, 6); !errors.Is(err, ErrReloginTooManyRuns) {
 		t.Errorf("one run past the bound answered %v; want ErrReloginTooManyRuns", err)
 	}
 }

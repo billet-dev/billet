@@ -337,7 +337,9 @@ func TestAnApplicationsKeepAliveRunsSeekTheirIndex(t *testing.T) {
 		}
 
 		plan := strings.Join(explain(t, db, q), "\n")
-		if !strings.Contains(plan, "INDEX browser_keepalive_runs_application_started_idx") ||
+		// THE KEYSET IS THE SEEK'S RANGE, never a filter over the application's every run.
+		if !strings.Contains(plan,
+			"INDEX browser_keepalive_runs_application_started_idx (application_id=? AND (created_at,id)>(?,?))") ||
 			strings.Contains(plan, "SCAN k") || strings.Contains(plan, "browser_keepalive_runs_started_idx") ||
 			strings.Contains(plan, "TEMP B-TREE") {
 			t.Errorf("ListApplicationKeepAliveAnswers is planned %q; want a seek of "+
