@@ -2962,7 +2962,7 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	// legitimately taken this uid or device name in the gap. Deleting it by name
 	// alone would then free a live claim and hand a running microVM's uid to the
 	// launch after it.
-	if err := p.releaseResources(ctx, releasable(res, keep), j.id); err != nil {
+	if err := p.releaseResources(ctx, p.releasable(res, keep), j.id); err != nil {
 		failures = append(failures, err)
 	}
 
@@ -3568,7 +3568,7 @@ func (p *Provider) unwind(
 	// let another launch take the uid a live VMM is running as — and each release
 	// checks the claim still names THIS jail, since the jail is gone by now and a
 	// concurrent launch may have legitimately reaped and re-taken it.
-	if err := p.releaseResources(ctx, releasable(res, keep), j.id); err != nil {
+	if err := p.releaseResources(ctx, p.releasable(res, keep), j.id); err != nil {
 		failures = append(failures, err)
 	}
 

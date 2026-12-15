@@ -242,9 +242,10 @@ func TestADeviceNameIsHeldUntilTheDeviceIsActuallyGone(t *testing.T) {
 			"by hand (%v)", res.Tap, err)
 	}
 
-	// AND THE UID IS STILL RELEASED, because nothing is wrong with it. Holding it
-	// back would shrink the range on every failure of an unrelated resource.
-	if _, err := os.Stat(filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(res.UID))); err == nil {
-		t.Error("the uid was held back even though only the network device failed to go")
+	// AND THE UID THAT OWNS IT IS HELD WITH IT (#522): a VMM given it would open the device still on its
+	// bridge. It is no shrink of the range for good: it comes back on the kernel's word once the device
+	// is gone (TestAStuckTapsUIDIsHandedToNoLaunchUntilItsDeviceGoes).
+	if _, err := os.Stat(filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(res.UID))); err != nil {
+		t.Errorf("the uid that owns a device still on its bridge went back to the pool (%v)", err)
 	}
 }

@@ -114,15 +114,17 @@ func TestDestroyDeletesOnlyADeviceTheKernelSaysIsBillets(t *testing.T) {
 				t.Errorf("the name bt-0 kept claimed = %v, want %v", got, tc.keepTap)
 			}
 
-			if claimExists(t, filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(ours))) {
-				t.Errorf("uid %d was kept claimed after its microVM was destroyed", ours)
+			// ITS UID KEPT WITH A NAME KEPT FOR A DEVICE IT OWNS (#522), and given back otherwise.
+			keepUID := tc.keepTap && tc.owner == ours
+			if got := claimExists(t, filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(ours))); got != keepUID {
+				t.Errorf("uid %d kept claimed after its microVM was destroyed = %v, want %v", ours, got, keepUID)
 			}
 		})
 	}
 }
 
 // BILLET'S OWN DEVICE THAT WOULD NOT GO IS FINISHED BY THE NEXT TEARDOWN. Destroy
-// keeps the name and gives the uid back, as it always has; orphan cleanup, once the
+// keeps the name and the uid that owns it (#522); orphan cleanup, once the
 // jail is gone, still proves the tap is billet's from an owner no lease holds, keeps
 // the name while the device stays, and deletes it once the kernel lets it go.
 func TestATapThatWouldNotGoIsFinishedByTheNextTeardown(t *testing.T) {
@@ -494,5 +496,64 @@ func TestATapOwnedByAUIDAnotherLeaseHoldsIsStillDeleted(t *testing.T) {
 
 	if !claimExists(t, filepath.Join(h.p.claimsDir("uids"), "900006")) {
 		t.Error("Destroy released another lease's uid")
+	}
+}
+
+// A TAP THAT WILL NOT DELETE KEEPS ITS NAME AND ITS OWNING UID UNTIL A TEARDOWN DELETES IT (#522), and no
+// launch is handed either meanwhile: a VMM given that uid would open a device still on its bridge. Once
+// the device goes, both go back to the pool, by the kernel's word alone, whatever record kept them.
+func TestAStuckTapsUIDIsHandedToNoLaunchUntilItsDeviceGoes(t *testing.T) {
+	t.Parallel()
+
+	const ours = 900000 // the uid the first launch claims: the harness range starts here
+
+	h := newHarness(t)
+	h.launch(t)
+
+	h.refuse = func(bin string, args []string) error {
+		if bin == ipBinary && slices.Contains(args, "del") {
+			return errors.New("RTNETLINK answers: Device or resource busy")
+		}
+
+		return nil
+	}
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
+		t.Fatal("Destroy succeeded although the tap would not go")
+	}
+
+	uid := filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(ours))
+	if !claimExists(t, uid) {
+		t.Fatalf("uid %d, which owns a device still on the host, went back to the pool", ours)
+	}
+
+	// THE NEXT LAUNCH, its device stuck meanwhile, is handed neither.
+	h.refuse = nil
+
+	next := h.p.jailFor("billet-0123456789abcdef0123456789abcdee")
+
+	nextUID, err := h.p.claimUID(next)
+	if err != nil {
+		t.Fatalf("the next launch's uid: %v", err)
+	}
+
+	nextTap, err := h.p.claimTap(t.Context(), next)
+	if err != nil {
+		t.Fatalf("the next launch's tap: %v", err)
+	}
+
+	if nextUID == ours || nextTap == "bt-0" {
+		t.Errorf("the next launch was handed uid %d and tap %s while the stuck tap still holds uid %d and bt-0",
+			nextUID, nextTap, ours)
+	}
+
+	// THE DEVICE GONE, by a person or a teardown: both come back at the next contention for them.
+	h.mu.Lock()
+	delete(h.devices, "bt-0")
+	delete(h.aliases, "bt-0")
+	h.mu.Unlock()
+
+	if !h.p.reapClaim(uid) {
+		t.Errorf("uid %d was not given back once no device it owns was left", ours)
 	}
 }

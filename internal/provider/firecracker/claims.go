@@ -236,6 +236,22 @@ func (p *Provider) reapClaim(claim string) bool {
 		}
 	}
 
+	// A UID THAT OWNS A TAP STILL THERE IS NOT FREE (#522), jail or no jail: a VMM given it would open a
+	// device a teardown could not delete, still on its bridge. Every such device is under a name billet
+	// keeps claimed while it is there, so the names claimed are what is asked; a device billet cannot
+	// judge keeps the uid too. Nothing but the kernel's word decides, so no record pins it for good.
+	if filepath.Dir(claim) == p.claimsDir("uids") {
+		uid, err := strconv.Atoi(filepath.Base(claim))
+		if err != nil {
+			return false
+		}
+
+		owned, err := p.uidOwnsTap(uid)
+		if err != nil || owned {
+			return false
+		}
+	}
+
 	// A DEVICE INDEX WHOSE WORKSPACE VETH IS STILL THERE IS NOT FREE, jail or no jail,
 	// under its own name or its pending one: a teardown that could not prove it its own
 	// kept the claim so the index is not handed to a launch that would collide with it,
@@ -251,6 +267,39 @@ func (p *Provider) reapClaim(claim string) bool {
 	}
 
 	return os.Remove(claim) == nil
+}
+
+// uidOwnsTap says whether a device under a tap name billet has claimed is owned by uid, and is
+// could-not-tell where a claim or a device cannot be read.
+func (p *Provider) uidOwnsTap(uid int) (bool, error) {
+	entries, err := os.ReadDir(p.claimsDir("taps"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("firecracker: list the tap names claimed: %w", err)
+	}
+
+	for _, e := range entries {
+		// A CLAIM BEING LINKED INTO PLACE is a staged file of its own name, never a tap's.
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+
+		for _, name := range tapNames(e.Name()) {
+			owner, present, err := p.tapOwner(name)
+			if err != nil {
+				return false, err
+			}
+
+			if present && owner == uid {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
 }
 
 // releaseClaim gives one name back, but only if it is still this jail's.
@@ -483,8 +532,9 @@ func (p *Provider) ownsTap(tap string, owner int, jailID string) (bool, error) {
 // by a jail uid is this jail's own, or a leftover of an earlier holder of the name,
 // whose jail is gone (the reaper frees a name only then): no live microVM is using it.
 // The uid's current holder says nothing about the device. A teardown that kept a
-// stuck tap's name gave its uid back, so another launch holding that uid is the
-// ordinary case, and treating it as foreign stranded the tap (or, as could-not-tell,
+// stuck tap's name keeps its uid too (#522), but a tap an earlier billet left, or one
+// whose uid was reaped once a device it owned had gone, can be owned by a uid another
+// launch holds, and treating it as foreign stranded the tap (or, as could-not-tell,
 // blocked recovery until a lease that recovery itself had to reach let the uid go).
 //
 // THIS JAIL'S OWN CLAIM COUNTS OUTSIDE THE RANGE, so a range changed under a running
@@ -506,10 +556,26 @@ func (p *Provider) ownedByJail(owner int, jailID string) (bool, error) {
 	}
 }
 
-// releasable is what a microVM held, less the tap name a teardown must keep claimed.
-func releasable(res, keep resources) resources {
-	if keep.Tap != "" {
-		res.Tap = ""
+// releasable is what a microVM held, less the tap name a teardown must keep claimed, and its uid
+// where the device kept is that uid's (#522): a device made `user <uid>` and still on its bridge is
+// opened by whichever microVM is given that uid next, so the uid stays claimed until no device it owns
+// is left (reapClaim), whatever becomes of the record that kept it. A device that cannot be judged
+// keeps it too; one another uid owns, or none, gives it back.
+func (p *Provider) releasable(res, keep resources) resources {
+	if keep.Tap == "" {
+		return res
+	}
+
+	res.Tap = ""
+
+	if res.UID > 0 {
+		for _, name := range tapNames(keep.Tap) {
+			if owner, present, err := p.tapOwner(name); err != nil || (present && owner == res.UID) {
+				res.UID = 0
+
+				break
+			}
+		}
 	}
 
 	return res
@@ -897,7 +963,7 @@ func (p *Provider) releaseOrphaned(ctx context.Context, res resources, jailID st
 	linkKeep, linkErr := p.removeWorkspaceLink(ctx, res.Tap, jailID)
 	keep = keepEither(keep, linkKeep)
 
-	return errors.Join(err, linkErr, p.releaseResourcesLocked(releasable(res, keep), jailID))
+	return errors.Join(err, linkErr, p.releaseResourcesLocked(p.releasable(res, keep), jailID))
 }
 
 // keepEither is what either of two teardown decisions says must stay claimed.
