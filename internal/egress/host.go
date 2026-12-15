@@ -680,6 +680,22 @@ func (h *Host) SetRoutedByMain(on bool) { h.routedByMain.Store(on) }
 // RouteRules reads this host's policy rules for a guest's route by main (#2088).
 func (h *Host) RouteRules() (RouteRules, error) { return h.rules() }
 
+// openForkNets reads the host's networks for an open guest in a namespace of its own (#2093), whose
+// launch was never held to them: where they cannot be read, its rules are written refusing the
+// internal ranges and the node's own addresses alone (binding), the host's table around every
+// workspace refuses the rest, and the next sweep that reads them writes its whole refusal.
+func (h *Host) openForkNets() hostNets {
+	local, err := h.networks()
+	if err == nil {
+		return local
+	}
+
+	h.log.Warn("could not read the host's networks for an open fork, so its own rules refuse the internal "+
+		"ranges and this node's addresses alone until a sweep reads them", "error", err)
+
+	return hostNets{own: h.own.prefixes(), routesErr: err}
+}
+
 // networksFor reads what a guest of kind needs of the host's networks: a refusal (a workspace's, or a
 // refusing bridge guest's, #1454) needs its routes too, and any other bridge guest only its
 // addresses, so a route this node cannot read stops no other bridge guest.
@@ -1667,8 +1683,9 @@ func (h *Host) verify(ctx context.Context) {
 	}
 
 	for _, a := range guests {
-		// ONLY A REFUSED GUEST NEEDS THE ROUTES, a listed workspace or a refusing bridge guest (#1454):
-		// an open routed guest's rules (a browser session an older node started) are its DNS alone.
+		// ONLY A REFUSED GUEST NEEDS THE ROUTES, one in a namespace of its own, open or listed, or a refusing
+		// bridge guest (#1454); an open one whose networks cannot be read keeps the rules it has, since
+		// only a listed guest is closed for it below.
 		netsErr := addrsErr
 		if a.refusing() && netsErr == nil && !local.byMainFor(a.Kind, a.Network, a.gateway) {
 			netsErr = routesErr
@@ -1743,6 +1760,13 @@ func (h *Host) verify(ctx context.Context) {
 				(a.installed.byMain && !local.byMainFor(a.Kind, a.Network, a.gateway) &&
 					(a.Kind == BridgePort || routedByMainDisproved(a.gateway)))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
+			}
+
+			// AN OPEN GUEST'S RULES GONE ARE PUT BACK AS THEY WERE LAST WRITTEN (#2093): its refusal, written
+			// from the host's networks, cannot be written again from what could not be read, and its DNS
+			// must not wait for it; the next sweep that reads them writes it again if they changed.
+			if !a.listed && a.installed.key != "" && held.enforcement(a.installed) == proofGone {
+				h.reinstallWith(ctx, a, a.installed, held.ownGone(a))
 			}
 		case held.enforcement(judged()) == proofGone:
 			h.reinstall(ctx, a, local, held.ownGone(a))
@@ -1821,9 +1845,11 @@ func (h *Host) unproved(ctx context.Context, a *attached, why error) {
 		h.closeLost(ctx, a)
 	case (a.closedByUs || a.closing) && a.listed:
 		h.closeLive(ctx, a, why, false)
-	case a.refusing() && !refusesEach(a.installed.own, h.own.prefixes()):
+	case a.listed && a.refusing() && !refusesEach(a.installed.own, h.own.prefixes()):
 		// A WORKSPACE WHOSE RULES DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS (#1510): its own address is
-		// known, needing nothing read, and what it was written from is not enough.
+		// known, needing nothing read, and what it was written from is not enough. Never an open fork,
+		// which is closed for nothing, and whose host's rules refuse it the node's addresses whatever its
+		// own chain holds (#2093).
 		h.closeLive(ctx, a, errors.Join(why, errOwnAddressUnrefused), false)
 	}
 }
@@ -1902,6 +1928,14 @@ func (a *attached) binding(local hostNets) binding {
 		onLink, err := local.onLinkFor(a.Kind, a.Network, a.gateway)
 
 		switch {
+		case err != nil && !a.listed && a.Kind == Routed:
+			// AN OPEN FORK'S REFUSAL FROM WHAT COULD BE READ (#2093, openForkNets): the internal ranges and
+			// the node's own addresses, never its launch refused for networks it was never held to.
+			for _, raw := range workspacenet.InternalRanges() {
+				b.refuse = append(b.refuse, netip.MustParsePrefix(raw))
+			}
+
+			b.own = slices.Clone(local.own)
 		case err != nil:
 			b.err = err
 		case a.refusing():
@@ -1929,10 +1963,11 @@ func (a *attached) binding(local hostNets) binding {
 	return b
 }
 
-// refusing says the guest's rules refuse what a workspace's do whatever its list: a listed
-// workspace's always, and a listed bridge guest's whose policy asks (#1454, Policy.Refusing).
+// refusing says the guest's rules refuse what a workspace's do whatever its list: a guest in a
+// namespace of its own always, an open one too (#2093), and a listed bridge guest's whose policy asks
+// (#1454, Policy.Refusing).
 func (a *attached) refusing() bool {
-	return a.listed && (a.Kind == Routed || a.policy.Refuses())
+	return a.Kind == Routed || (a.listed && a.policy.Refuses())
 }
 
 // ownInStorage says whether any storage network holds one of the node's own addresses.
@@ -2584,6 +2619,11 @@ func (h *Host) readTables(ctx context.Context) heldRules {
 // for again, which closes rather than opens. THE JOB'S REPORT SAYS SO FIRST: this has found
 // it ran open, whether or not the repair works.
 func (h *Host) reinstall(ctx context.Context, a *attached, local hostNets, gone bool) {
+	h.reinstallWith(ctx, a, a.binding(local), gone)
+}
+
+// reinstallWith is reinstall from the binding given.
+func (h *Host) reinstallWith(ctx context.Context, a *attached, b binding, gone bool) {
 	// RULES THIS PROCESS CLOSED ARE PUT BACK AS THEY WERE MEANT, never as rules something else
 	// removed: the guest was closed, not open, meanwhile.
 	if !a.closedByUs {
@@ -2598,10 +2638,13 @@ func (h *Host) reinstall(ctx context.Context, a *attached, local hostNets, gone 
 		a.storageOff = !h.storageHolds(ctx, a.Key, a.Kind, a.policy.Storage(), a.gateway.Masked())
 	}
 
+	// ITS STORAGE AS JUST JUDGED, whatever the binding was made with.
+	b.storageClosed = a.storageOff
+
 	// THE SWEEP'S OWN READ, never read again: a guest on the other bridge reaches the node's cache
 	// across the host, on an address that may have changed since it was launched. A listed guest
 	// whose rules cannot be written is closed until they can be (#1450).
-	if err := h.install(ctx, a, a.binding(local)); err != nil {
+	if err := h.install(ctx, a, b); err != nil {
 		if a.listed {
 			h.closeLive(ctx, a, err, gone)
 
@@ -3279,6 +3322,8 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 				}
 			}
 		}
+	} else if a.Kind == Routed {
+		local = h.openForkNets()
 	}
 
 	restoring, mark := reserved != 0, reserved
@@ -3779,6 +3824,14 @@ func (h *Host) removeRulesIn(ctx context.Context, a *attached, shared bool, carr
 
 	script := detachScript(a.Key, a.Kind, listed, d)
 
+	// AN OPEN FORK REMOVED AS A LIST IS STILL AN OPEN FORK (#2093): one this process lost, or whose
+	// record says nothing, may hold the refusal an open one's rules carry, which a list's removal names
+	// nowhere and nothing else would ever delete. Named where it is there, or could be.
+	if a.Kind == Routed && listed && h.hasChain(ctx, a, "refuse_") {
+		family, name, _ := strings.Cut(a.Kind.table(), " ")
+		script += fmt.Sprintf("delete chain %s %s refuse_%s\n", family, name, a.Key)
+	}
+
 	if !shared {
 		lines := slices.DeleteFunc(strings.Split(script, "\n"), func(line string) bool {
 			return strings.Contains(line, natTable)
@@ -4051,8 +4104,14 @@ func (h *Host) quarantine(ctx context.Context, a *attached) {
 // some other way than absence reads as listed, which is the reading that keeps a
 // guest closed.
 func (h *Host) hasDenyChain(ctx context.Context, a *attached) bool {
+	return h.hasChain(ctx, a, "deny_")
+}
+
+// hasChain says whether a's chain of prefix is in its table, or could be: only nft's word that it is
+// absent says it is not.
+func (h *Host) hasChain(ctx context.Context, a *attached, prefix string) bool {
 	family, name, _ := strings.Cut(a.Kind.table(), " ")
-	_, err := h.nft(ctx, "", "list", "chain", family, name, "deny_"+a.Key)
+	_, err := h.nft(ctx, "", "list", "chain", family, name, prefix+a.Key)
 
 	return !absent(err)
 }
@@ -4781,13 +4840,17 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 		return fail("find the gateway of", err)
 	}
 
-	// A LIST NEEDS THEM, as an attach's does; an open guest's chain never reads them.
+	// A LIST NEEDS THEM, as an attach's does; an open bridge guest's chain never reads them, and an open
+	// one in a namespace of its own reads them where it can (#2093).
 	var local hostNets
 
-	if file.Listed {
+	switch {
+	case file.Listed:
 		if local, err = h.networksFor(attachment.Kind, p.Refuses()); err != nil {
 			return fail("read the host's addresses for", err)
 		}
+	case attachment.Kind == Routed:
+		local = h.openForkNets()
 	}
 
 	// A LOST GUEST'S OWED END STAYS OWED, and a drop it had in the other table stays its own to
