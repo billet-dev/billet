@@ -1131,7 +1131,8 @@ func TestAnOpenTiersForkIsWatchedOnlyWhereTheGuardIsProved(t *testing.T) {
 				t.Errorf("the open fork's veth was given no routed guest's chain:\n%s", scripts)
 			}
 
-			if strings.Contains(scripts, "allow_"+theInstance) || strings.Contains(scripts, "denied_"+theInstance) {
+			if strings.Contains(scripts, "allow_"+theInstance) || strings.Contains(scripts, "denied_"+theInstance) ||
+				strings.Contains(scripts, "deny_"+theInstance) {
 				t.Errorf("the open fork's veth was given a list:\n%s", scripts)
 			}
 

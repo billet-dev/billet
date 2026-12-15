@@ -1765,7 +1765,7 @@ func (h *Host) verify(ctx context.Context) {
 			// AN OPEN GUEST'S RULES GONE ARE PUT BACK AS THEY WERE LAST WRITTEN (#2093): its refusal, written
 			// from the host's networks, cannot be written again from what could not be read, and its DNS
 			// must not wait for it; the next sweep that reads them writes it again if they changed.
-			if !a.listed && a.applied != "" && held.enforcement(a.installed) == proofGone {
+			if !a.listed && a.installed.key != "" && held.enforcement(a.installed) == proofGone {
 				h.reinstallWith(ctx, a, a.installed, held.ownGone(a))
 			}
 		case held.enforcement(judged()) == proofGone:
@@ -3824,6 +3824,14 @@ func (h *Host) removeRulesIn(ctx context.Context, a *attached, shared bool, carr
 
 	script := detachScript(a.Key, a.Kind, listed, d)
 
+	// AN OPEN FORK REMOVED AS A LIST IS STILL AN OPEN FORK (#2093): one this process lost, or whose
+	// record says nothing, may hold the refusal an open one's rules carry, which a list's removal names
+	// nowhere and nothing else would ever delete. Named where it is there, or could be.
+	if a.Kind == Routed && listed && h.hasChain(ctx, a, "refuse_") {
+		family, name, _ := strings.Cut(a.Kind.table(), " ")
+		script += fmt.Sprintf("delete chain %s %s refuse_%s\n", family, name, a.Key)
+	}
+
 	if !shared {
 		lines := slices.DeleteFunc(strings.Split(script, "\n"), func(line string) bool {
 			return strings.Contains(line, natTable)
@@ -4096,8 +4104,14 @@ func (h *Host) quarantine(ctx context.Context, a *attached) {
 // some other way than absence reads as listed, which is the reading that keeps a
 // guest closed.
 func (h *Host) hasDenyChain(ctx context.Context, a *attached) bool {
+	return h.hasChain(ctx, a, "deny_")
+}
+
+// hasChain says whether a's chain of prefix is in its table, or could be: only nft's word that it is
+// absent says it is not.
+func (h *Host) hasChain(ctx context.Context, a *attached, prefix string) bool {
 	family, name, _ := strings.Cut(a.Kind.table(), " ")
-	_, err := h.nft(ctx, "", "list", "chain", family, name, "deny_"+a.Key)
+	_, err := h.nft(ctx, "", "list", "chain", family, name, prefix+a.Key)
 
 	return !absent(err)
 }

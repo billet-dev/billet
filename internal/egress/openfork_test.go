@@ -36,7 +36,8 @@ func TestAnOpenForkIsRefusedTheHostsNetworksOnItsOwn(t *testing.T) {
 		t.Errorf("the open fork's DNS to its gateway is not accepted ahead of its refusal:\n%s", script)
 	}
 
-	if strings.Contains(script, "allow_"+guestKey) || strings.Contains(script, "denied_"+guestKey) {
+	if strings.Contains(script, "allow_"+guestKey) || strings.Contains(script, "denied_"+guestKey) ||
+		strings.Contains(script, "deny_"+guestKey) {
 		t.Errorf("the open fork was given a list:\n%s", script)
 	}
 }
@@ -191,6 +192,80 @@ func TestAnOpenForkWhoseRefusalAloneWasFlushedIsPutBack(t *testing.T) {
 		return strings.Contains(s, "add rule inet billet_egress_routed refuse_"+guestKey+" drop")
 	}) {
 		t.Errorf("an open fork whose refusal alone was flushed was not put back:\n%s",
+			strings.Join(f.allScripts()[before:], "\n"))
+	}
+}
+
+// AN OPEN FORK REMOVED AS A LIST TAKES ITS REFUSAL WITH IT (#2093): one this process lost is judged a
+// list from then on (lose), whose removal names no open fork's refusal, so the chain is asked for and
+// deleted where it is there.
+func TestAnOpenForkRemovedAsAListTakesItsRefusalWithIt(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	f.refuseHeld = true
+	h := vpnHost(t, f, provedRules)
+
+	if err := h.Attach(t.Context(), aWorkspace(), Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	// LOST, AS lose LEAVES IT.
+	h.mu.Lock()
+	h.live[guestKey].listed, h.live[guestKey].judged = true, true
+	h.mu.Unlock()
+
+	h.Detach(t.Context(), guestKey)
+
+	if !slices.ContainsFunc(f.allScripts(), func(s string) bool {
+		return strings.Contains(s, "delete chain inet billet_egress_routed refuse_"+guestKey)
+	}) {
+		t.Errorf("an open fork removed as a list left its refusal:\n%s", strings.Join(f.allScripts(), "\n"))
+	}
+}
+
+// AN OPEN FORK WHOSE LAST WRITE FAILED IS STILL PUT BACK WHILE ITS ROUTES CANNOT BE READ (#2093): what it
+// last wrote whole is what goes back, whatever a later write that failed left unrecorded.
+func TestAnOpenForkWhoseLastWriteFailedIsPutBackWithoutTheHostsRoutes(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := vpnHost(t, f, provedRules)
+
+	if err := h.Attach(t.Context(), aWorkspace(), Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	// ITS RULES GONE, AND THE SWEEP'S WRITE OF THEM FAILING ONCE.
+	f.mu.Lock()
+	f.tableListing = func(string) string { return `{"nftables":[]}` }
+	f.refuse = func(script string, _ []string) error {
+		if strings.Contains(script, "add chain inet billet_egress_routed job_"+guestKey) {
+			return errors.New("nft was busy")
+		}
+
+		return nil
+	}
+	f.mu.Unlock()
+
+	h.verify(t.Context())
+
+	f.mu.Lock()
+	f.refuse = nil
+	f.mu.Unlock()
+
+	h.lifecycle.Lock()
+	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
+	h.lifecycle.Unlock()
+
+	before := len(f.allScripts())
+	h.verify(t.Context())
+
+	if !slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
+		return strings.Contains(s, "add rule ip billet_egress_nat dns_"+guestKey+" udp dport 53") &&
+			strings.Contains(s, "goto refuse_"+guestKey)
+	}) {
+		t.Errorf("an open fork whose last write failed was not put back while its routes could not be read:\n%s",
 			strings.Join(f.allScripts()[before:], "\n"))
 	}
 }
