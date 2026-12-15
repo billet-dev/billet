@@ -423,10 +423,6 @@ func TestOnlyAForkNeverReleasedMayStartCold(t *testing.T) {
 			},
 			says: "cluster unavailable", want: false,
 		},
-		"a release written and never answered": {
-			arrange: func(_ *testing.T, h *harness, _ *workspaceHost) { h.hold.vanishOnRelease = true },
-			says:    "not released", event: "release unanswered " + theInstance, begun: true, want: false,
-		},
 		"a guest that says it was released before its proof": {
 			arrange: func(_ *testing.T, h *harness, _ *workspaceHost) { h.hold.releasedAtLoad = true },
 			says:    "released before it proved itself", begun: true, want: false,
@@ -505,6 +501,58 @@ func TestOnlyAForkNeverReleasedMayStartCold(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEVER ANSWERED RUNS (#1057): its guest read the
+// release and listens no more, so it may have registered its runner and started its job, which an
+// unwind would kill. It is recorded released, the release unconfirmed, and left running for its job's
+// own end; a fork that is not a runner's in the same case is still unwound
+// (TestAForkWhoseReleaseIsNeverReceivedIsUnwound).
+func TestARunnersForkWhoseReleaseIsNeverAnsweredRuns(t *testing.T) {
+	t.Parallel()
+
+	h, _, _ := workspaceHarness(t)
+	want := publishRunnerGolden(t, h)
+	h.p.guestService = echoService(t)
+	// LONG ENOUGH FOR THE WRITE, and short enough to end an answer that never comes.
+	h.p.releaseBound = 2 * time.Second
+
+	h.hold.mu.Lock()
+	h.hold.vanishOnRelease = true
+	h.hold.mu.Unlock()
+
+	h.mu.Lock()
+	h.onJailer = func(id string) { h.serveVMM(t, id) }
+	h.mu.Unlock()
+
+	inst, err := h.p.Restore(t.Context(), aRunnerForkSpec(t, h.p.guestService), "gold-1", want)
+	if err != nil {
+		t.Fatalf("Restore of a runner's fork whose release was never answered = %v, want it running", err)
+	}
+
+	if inst == nil || !inst.Running {
+		t.Errorf("Restore answered %+v, want a running instance", inst)
+	}
+
+	// THE RELEASE WAS WRITTEN WHOLE AND READ, and nothing answered it.
+	if !slices.Contains(h.hold.events(), "release unanswered "+theInstance) {
+		t.Errorf("the guest was asked %v, want the release written and read", h.hold.events())
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil {
+		t.Fatalf("the fork's record: %v", err)
+	}
+
+	if !res.Released || !res.ReleaseUnconfirmed || !res.Unique.proved() {
+		t.Errorf("the fork's record says released %v, unconfirmed %v, proved %v, want all three",
+			res.Released, res.ReleaseUnconfirmed, res.Unique.proved())
+	}
+
+	found, ok, err := h.p.Find(t.Context(), theInstance)
+	if err != nil || !ok || !found.Running {
+		t.Errorf("Find after the restore = %+v, %v, %v, want the fork running", found, ok, err)
 	}
 }
 

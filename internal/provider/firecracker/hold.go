@@ -189,13 +189,23 @@ func (p *Provider) releaseHold(ctx context.Context, instance string) error {
 // may have been released, whatever the answer, so its job is never started cold (#939).
 var errReleaseBegun = errors.New("the fork's release was written, so it may have been released")
 
-// releaseBegun marks err with errReleaseBegun once the release was written whole.
+// errReleaseUnconfirmed marks a release written whole that its guest neither answered
+// nor refused (#1057): it may have run, and nothing says it did not.
+var errReleaseUnconfirmed = errors.New("the fork's release was written whole and never answered")
+
+// releaseBegun marks err with errReleaseBegun once the release was written whole, and
+// with errReleaseUnconfirmed too unless the guest refused: a refusal is final whenever it
+// is read.
 func releaseBegun(written *atomic.Bool, err error) error {
-	if written.Load() {
+	if !written.Load() {
+		return err
+	}
+
+	if guesthold.Final(err) {
 		return errors.Join(errReleaseBegun, err)
 	}
 
-	return err
+	return errors.Join(errReleaseBegun, errReleaseUnconfirmed, err)
 }
 
 // releaseOnce is one connection of a release: on the release's own bound, and, until
