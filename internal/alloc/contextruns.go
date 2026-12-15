@@ -128,7 +128,8 @@ func (a *Allocator) ContextRuns(ctx context.Context, applicationID, contextID st
 // unless it is saver, the context's READY version's writer, whose address is never forgotten.
 func contextRunFrom(r *ledgerdb.ListBrowserContextRunsRow, kept time.Time, saver string) browser.ContextRun {
 	run := browser.ContextRun{SessionID: r.ID, State: browser.State(r.State), KeepAlive: r.KeepAliveRun != "",
-		Reason: browser.ReleaseReason(r.ReleaseReason), CreatedAt: parseStamp(r.CreatedAt),
+		Preference: browser.EgressPreference(r.EgressPreference),
+		Reason:     browser.ReleaseReason(r.ReleaseReason), CreatedAt: parseStamp(r.CreatedAt),
 		StartedAt: parseStamp(r.StartedAt), EndedAt: endedStamp(r.EndedAt)}
 
 	switch {
@@ -237,4 +238,73 @@ func (a *Allocator) ForgetSessionEgressBefore(ctx context.Context, before time.T
 	}
 
 	return forgot, ctx.Err()
+}
+
+// lastAddressHostsTx is the hosts whose most recently measured address is context contextID's
+// last address (#1565), and whether it has one: none for a session with nothing to prefer (no
+// context, no READY version, or a saver whose address is not known). An empty set is a last
+// address no host is at now.
+func lastAddressHostsTx(ctx context.Context, q state.ReadOps, contextID string) (map[string]bool, bool, error) {
+	if contextID == "" {
+		return nil, false, nil
+	}
+
+	c, err := q.ReadBrowserContext(ctx, contextID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("alloc: read browser context %s: %w", contextID, err)
+	case c.ReadyVersion == "":
+		return nil, false, nil
+	}
+
+	v, err := q.ReadBrowserContextVersion(ctx, c.ReadyVersion)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("alloc: read browser context %s's ready version: %w", contextID, err)
+	case v.ContextID != contextID:
+		return nil, false, nil
+	}
+
+	// ONE DEFINITION OF THE LAST ADDRESS, the one the context's read shows.
+	last, err := contextEgressTx(ctx, q, &browser.Version{SessionID: v.SessionID})
+	if err != nil {
+		return nil, false, err
+	}
+
+	if last.Egress != browser.EgressMeasured {
+		return nil, false, nil
+	}
+
+	nodes, err := q.ListNodesAtEgress(ctx, last.Address)
+	if err != nil {
+		return nil, false, fmt.Errorf("alloc: read the hosts at %s: %w", last.Address, err)
+	}
+
+	out := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		out[n] = true
+	}
+
+	return out, true, nil
+}
+
+// preferenceOf is what became of a last address whose hosts are at, a session placed on node; has
+// says there was one.
+func preferenceOf(at map[string]bool, has bool, node string) browser.EgressPreference {
+	switch {
+	case !has:
+		return browser.PreferenceNone
+	case at[node]:
+		return browser.PreferenceAtLastAddress
+	case len(at) == 0:
+		return browser.PreferenceNoHostAtLastAddress
+	default:
+		return browser.PreferenceLastAddressUnavailable
+	}
 }

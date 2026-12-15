@@ -70,6 +70,8 @@ type ContextRun struct {
 	// probe's or billet's own word.
 	SignIn       RunSignIn
 	SignInReason RunReason
+	// Preference is what became of its context's last address where it was placed.
+	Preference EgressPreference
 }
 
 // ContextEgress is a context's last address (#1565): the address measured of the session that
@@ -81,4 +83,29 @@ type ContextEgress struct {
 	Egress     EgressState
 	Address    string
 	MeasuredAt time.Time
+}
+
+// EgressPreference is what became of a context's last address where its session was placed
+// (#1565): billet prefers a host whose sessions leave from it now, and never refuses for it.
+type EgressPreference string
+
+const (
+	// PreferenceNone is a session that had no last address to prefer: no context, a context with
+	// no READY version, or one whose saver's address is not known.
+	PreferenceNone EgressPreference = ""
+	// PreferenceAtLastAddress is a session placed on a host whose most recently measured address
+	// is its context's last address.
+	PreferenceAtLastAddress EgressPreference = "at_last_address"
+	// PreferenceLastAddressUnavailable is a session placed elsewhere: a host is known at the
+	// address, and none of them could take it (no room, or not one that may run it).
+	PreferenceLastAddressUnavailable EgressPreference = "last_address_unavailable"
+	// PreferenceNoHostAtLastAddress is a session placed elsewhere: no host's most recently
+	// measured address is the context's last address.
+	PreferenceNoHostAtLastAddress EgressPreference = "no_host_at_last_address"
+)
+
+// Valid reports whether p is one of the closed vocabulary.
+func (p EgressPreference) Valid() bool {
+	return p == PreferenceNone || p == PreferenceAtLastAddress || p == PreferenceLastAddressUnavailable ||
+		p == PreferenceNoHostAtLastAddress
 }

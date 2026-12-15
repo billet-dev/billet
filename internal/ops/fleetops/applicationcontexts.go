@@ -64,6 +64,7 @@ type contextRunJSON struct {
 	MeasuredAt *time.Time `json:"egress_measured_at,omitempty"`
 	SignIn     string     `json:"sign_in"`
 	SignInWhy  string     `json:"sign_in_reason,omitempty"`
+	Preference string     `json:"egress_preference,omitempty"`
 }
 
 // cmdApplicationsContextRuns prints a context's runs, newest first (#1565): each session started
@@ -145,8 +146,9 @@ func cmdApplicationsContextRuns(ctx context.Context, env cli.Env, args []string)
 			by = ", its keep-alive's"
 		}
 
-		fmt.Fprintf(env.Stdout, "session %s%s, created %s, %s: address %s; sign-in %s\n", r.SessionID, by,
-			r.CreatedAt.UTC().Format(time.RFC3339), r.State, egressWords(r.Egress, r.Address), signInWords(r))
+		fmt.Fprintf(env.Stdout, "session %s%s, created %s, %s: address %s%s; sign-in %s\n", r.SessionID, by,
+			r.CreatedAt.UTC().Format(time.RFC3339), r.State, egressWords(r.Egress, r.Address),
+			preferenceWords(r.Preference), signInWords(r))
 	}
 
 	if more {
@@ -210,7 +212,8 @@ func contextRunsUpTo(ctx context.Context, a *alloc.Allocator, applicationID, con
 
 func contextRunOut(r *browser.ContextRun) contextRunJSON {
 	out := contextRunJSON{Session: r.SessionID, State: string(r.State), KeepAlive: r.KeepAlive, Reason: string(r.Reason),
-		CreatedAt: r.CreatedAt, Egress: string(r.Egress), SignIn: string(r.SignIn), SignInWhy: string(r.SignInReason)}
+		CreatedAt: r.CreatedAt, Egress: string(r.Egress), SignIn: string(r.SignIn), SignInWhy: string(r.SignInReason),
+		Preference: string(r.Preference)}
 
 	if !r.EndedAt.IsZero() {
 		ended := r.EndedAt
@@ -241,6 +244,20 @@ func egressWords(state browser.EgressState, addr string) string {
 	}
 
 	return "unknown"
+}
+
+// preferenceWords is what became of a run's context's last address where it was placed.
+func preferenceWords(p browser.EgressPreference) string {
+	switch p {
+	case browser.PreferenceAtLastAddress:
+		return " (placed at its last address)"
+	case browser.PreferenceLastAddressUnavailable:
+		return " (its last address had no room)"
+	case browser.PreferenceNoHostAtLastAddress:
+		return " (no host is at its last address)"
+	}
+
+	return ""
 }
 
 // lastEgressWords is a context's last address in the operator's words.

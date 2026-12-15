@@ -54,6 +54,7 @@ DELETE FROM browser_session_egress
 -- left join each, so a run neither was kept for is still listed. probed and run_kept say whether
 -- each joined row exists, apart from what it holds.
 SELECT s.id, s.state, s.keep_alive_run, s.release_reason, s.created_at, s.started_at, s.ended_at,
+       s.egress_preference,
        CAST(CASE WHEN e.session_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS probed,
        CAST(COALESCE(e.address, '') AS TEXT) AS egress_address,
        CAST(COALESCE(e.measured_at, '') AS TEXT) AS egress_measured_at,
@@ -68,3 +69,21 @@ SELECT s.id, s.state, s.keep_alive_run, s.release_reason, s.created_at, s.starte
    AND (s.created_at, s.id) < (CAST(@before_at AS TEXT), @before_id)
  ORDER BY s.created_at DESC, s.id DESC
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: RecordNodeEgress :exec
+-- The host the session holding @probe was placed on leaves from @address, measured at @at: its
+-- most recent measurement, replacing an earlier one alone (migration 161).
+INSERT INTO node_egress (node, address, measured_at, session_id)
+SELECT c.node, CAST(@address AS TEXT), CAST(@at AS TEXT), s.id
+  FROM browser_session_egress e
+  JOIN browser_sessions s ON s.id = e.session_id
+  JOIN workspace_computes c ON c.id = s.compute_id
+ WHERE e.probe = @probe AND c.node <> ''
+ON CONFLICT (node) DO UPDATE
+   SET address = excluded.address, measured_at = excluded.measured_at, session_id = excluded.session_id
+ WHERE node_egress.measured_at <= excluded.measured_at;
+
+-- name: ListNodesAtEgress :many
+-- The hosts whose most recently measured address is @address: where a context whose last address
+-- it is would leave from it now.
+SELECT node FROM node_egress WHERE address = @address ORDER BY node;

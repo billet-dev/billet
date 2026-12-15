@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
@@ -408,13 +410,223 @@ func TestAnUnreadableAddressFailsNothingOfItsContext(t *testing.T) {
 func TestAKeepAlivesUnreadableAnswerIsSaidSo(t *testing.T) {
 	t.Parallel()
 
-	for _, r := range []ledgerdb.ListBrowserContextRunsRow{
+	rows := []ledgerdb.ListBrowserContextRunsRow{
 		{ID: "s1", KeepAliveRun: "k1", RunKept: 1, Answer: "maybe"},
 		{ID: "s2", KeepAliveRun: "k2", RunKept: 1, Answer: "unknown", Reason: "a guest's own words"},
-	} {
-		if got := contextRunFrom(&r, time.Now(), ""); got.SignIn != browser.RunSignInUnreadable ||
+	}
+
+	for i := range rows {
+		r := &rows[i]
+		if got := contextRunFrom(r, time.Now(), ""); got.SignIn != browser.RunSignInUnreadable ||
 			got.SignInReason != "" || got.SignIn.Probed() {
 			t.Errorf("the answer %q (%q) reads %+v", r.Answer, r.Reason, got)
 		}
+	}
+}
+
+// atEgress sets each host's most recently measured address, as RecordSessionEgress leaves it.
+func atEgress(t *testing.T, a *Allocator, hosts map[string]string) {
+	t.Helper()
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(t.Context(), `DELETE FROM node_egress`); err != nil {
+			return err
+		}
+
+		for node, addr := range hosts {
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO node_egress (node, address, measured_at, session_id)
+				VALUES ($1, $2, $3, 's')`, node, addr, ts(a.now())); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// preferenceOfRun is session's run's preference among context id's runs.
+func preferenceOfRun(t *testing.T, a *Allocator, app, id, session string) browser.EgressPreference {
+	t.Helper()
+
+	runs, _ := contextRunsOf(t, a, app, id, MaxContextRuns)
+	for i := range runs {
+		if runs[i].SessionID == session {
+			return runs[i].Preference
+		}
+	}
+
+	t.Fatalf("session %s is not among context %s's runs", session, id)
+
+	return ""
+}
+
+// A CONTEXT'S SESSION IS PLACED AT ITS LAST ADDRESS WHERE A HOST THERE HAS ROOM, AND OTHERWISE AS ANY
+// OTHER, NEVER REFUSED (#1565): with two hosts free, the placer's own rule fills the smaller first,
+// yet a context whose last address is the larger's is placed there, by a key and by its keep-alive
+// alike; with the address's host gone it is placed by the rule and says its last address was
+// unavailable; with no host known at it, says so; and a session of a context with no last address
+// says nothing.
+func TestAContextsSessionIsPlacedAtItsLastAddressWhereItCanBe(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+	last := netip.MustParseAddr("8.8.8.8")
+
+	// A SMALLER HOST, WHICH THE PLACER'S OWN RULE FILLS FIRST.
+	registerBrowserHost(t, f.a, "small", KeepAliveWireVersion, 4, true)
+
+	// SHARED THROUGH ITS STORE, so either host may restore it.
+	if err := f.a.MarkGoldenShared(ctx, f.g.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	c := newContext(t, f.a, f.app, "sticky")
+	f.measuredVersion(t, c.ID, last)
+	atEgress(t, f.a, map[string]string{wsHost: last.String(), "small": "9.9.9.9"})
+
+	// NO CONTEXT, NO PREFERENCE: the rule's own choice is the smaller host.
+	free, cmp, err := f.a.CreateBrowserSession(ctx, aSessionRequest(f.app, f.g))
+	if err != nil || cmp.Node != "small" {
+		t.Fatalf("a session of no context was placed on %q, %v; want the rule's own choice, small", cmp.Node, err)
+	}
+
+	endedSession(t, f.a, free)
+
+	s, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil || cmp.Node != wsHost || preferenceOfRun(t, f.a, f.app.ID, c.ID, s.ID) !=
+		browser.PreferenceAtLastAddress {
+		t.Fatalf("the context's session was placed on %q, %v; want %s, at its last address", cmp.Node, err, wsHost)
+	}
+
+	endedSession(t, f.a, s)
+
+	// A KEEP-ALIVE'S SESSION PREFERS IT ALIKE.
+	k := f.set(t, contextOf(t, f.a, c.ID).Context)
+
+	alive, _, err := f.a.FireKeepAlive(ctx, f.fireOf(t, k, time.Hour, 10))
+	if err != nil {
+		t.Fatalf("FireKeepAlive: %v", err)
+	}
+
+	placed, err := f.a.WorkspaceCompute(ctx, alive.ComputeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if node := placed.Node; node != wsHost ||
+		preferenceOfRun(t, f.a, f.app.ID, c.ID, alive.ID) != browser.PreferenceAtLastAddress {
+		t.Errorf("the keep-alive's session was placed on %q; want %s, at its last address", node, wsHost)
+	}
+
+	endedSession(t, f.a, sessionOf(t, f.a, alive.ID))
+
+	// ITS HOST NOT ONE THAT MAY RUN IT: placed by the rule, its last address unavailable.
+	atEgress(t, f.a, map[string]string{"gone": last.String(), "small": "9.9.9.9"})
+
+	elsewhere, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil || cmp.Node != "small" || preferenceOfRun(t, f.a, f.app.ID, c.ID, elsewhere.ID) !=
+		browser.PreferenceLastAddressUnavailable {
+		t.Errorf("with its address's host gone the session was placed on %q, %v, preferring %q", cmp.Node, err,
+			preferenceOfRun(t, f.a, f.app.ID, c.ID, elsewhere.ID))
+	}
+
+	endedSession(t, f.a, elsewhere)
+
+	// NO HOST KNOWN AT IT.
+	atEgress(t, f.a, map[string]string{"small": "9.9.9.9"})
+
+	unknown, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil || preferenceOfRun(t, f.a, f.app.ID, c.ID, unknown.ID) != browser.PreferenceNoHostAtLastAddress {
+		t.Errorf("with no host at its address the session answered %v, preferring %q", err,
+			preferenceOfRun(t, f.a, f.app.ID, c.ID, unknown.ID))
+	}
+
+	endedSession(t, f.a, unknown)
+
+	// A CONTEXT WITH NO LAST ADDRESS PREFERS NOTHING.
+	bare := newContext(t, f.a, f.app, "bare")
+
+	none, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, bare.ID, false))
+	if err != nil || preferenceOfRun(t, f.a, f.app.ID, bare.ID, none.ID) != browser.PreferenceNone {
+		t.Errorf("a context with no last address answered %v, preferring %q", err,
+			preferenceOfRun(t, f.a, f.app.ID, bare.ID, none.ID))
+	}
+
+	endedSession(t, f.a, none)
+
+	// SAVED BY A SESSION NOT MEASURED: its last address is unknown, so it prefers nothing, never a host
+	// at no address.
+	f.newVersion(t, bare.ID)
+
+	unmeasured, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, bare.ID, false))
+	if err != nil || preferenceOfRun(t, f.a, f.app.ID, bare.ID, unmeasured.ID) != browser.PreferenceNone {
+		t.Errorf("a context saved unmeasured answered %v, preferring %q", err,
+			preferenceOfRun(t, f.a, f.app.ID, bare.ID, unmeasured.ID))
+	}
+}
+
+// A HOST'S ADDRESS IS ITS MOST RECENT MEASUREMENT (#1565): recorded with its session's, from the host
+// its session was placed on, a later one replacing it, never an earlier.
+func TestAHostsAddressIsItsMostRecentMeasurement(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixture(t)
+	ctx := t.Context()
+	c := newContext(t, f.a, f.app, "host")
+
+	at := func(addr string) []string {
+		t.Helper()
+
+		var nodes []string
+
+		if err := f.a.db.View(ctx, func(q querier) error {
+			var err error
+			nodes, err = state.ReadQueries(q).ListNodesAtEgress(ctx, addr)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		return nodes
+	}
+
+	first := runningContextSession(t, f.a, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	firstProbe, err := f.a.SessionEgressProbe(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.clock.advance(time.Minute)
+
+	second := runningContextSession(t, f.a, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	measure(t, f.a, second.ID, netip.MustParseAddr("9.9.9.9"))
+
+	if got := at("9.9.9.9"); !slices.Equal(got, []string{wsHost}) {
+		t.Fatalf("after a measurement the host at 9.9.9.9 is %v, want %s", got, wsHost)
+	}
+
+	// AN EARLIER MEASUREMENT RECORDED LATER never replaces it: the probe made first, answered last,
+	// at the clock it is answered at, which is no earlier; so it is put back to before.
+	f.clock.advance(-time.Second)
+
+	if err := f.a.RecordSessionEgress(ctx, firstProbe, netip.MustParseAddr("8.8.8.8")); err != nil {
+		t.Fatalf("RecordSessionEgress: %v", err)
+	}
+
+	if got, earlier := at("9.9.9.9"), at("8.8.8.8"); !slices.Equal(got, []string{wsHost}) || len(earlier) != 0 {
+		t.Errorf("an earlier measurement replaced a later one: at 9.9.9.9 %v, at 8.8.8.8 %v", got, earlier)
+	}
+
+	f.clock.advance(time.Minute)
+
+	third := runningContextSession(t, f.a, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	measure(t, f.a, third.ID, netip.MustParseAddr("8.8.4.4"))
+
+	if got, old := at("8.8.4.4"), at("9.9.9.9"); !slices.Equal(got, []string{wsHost}) || len(old) != 0 {
+		t.Errorf("a later measurement: at 8.8.4.4 %v, at 9.9.9.9 %v; want it replaced", got, old)
 	}
 }
