@@ -3290,3 +3290,59 @@ func TestTheOwnAddressesAreWrittenWithTheHostsNetworksUnread(t *testing.T) {
 		t.Errorf("the host's rules were written %d more times past an own chain that did not hold", short-flushed)
 	}
 }
+
+// A SERVED WORKSPACE WHOSE NAMESPACE'S TABLE WAS FLUSHED HAS ITS RULES PUT BACK AT THE NEXT SWEEP (#2095):
+// its DHCP lives through the flush, which takes its forward accepts and its masquerade, so whether it is
+// served says nothing of its rules. One whose rules are as written is left as it is.
+func TestAServedWorkspacesFlushedNamespaceRulesArePutBack(t *testing.T) {
+	t.Parallel()
+
+	h, w, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+
+	if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	if !h.p.workspaces.get(theInstance).serving() {
+		t.Fatal("the restored workspace is not served")
+	}
+
+	running := []*provider.Instance{{Name: theInstance, Running: true}}
+
+	w.mu.Lock()
+	applied := len(w.insideScripts)
+	w.mu.Unlock()
+
+	// AS WRITTEN: nothing put back.
+	h.p.KeepWorkspaces(t.Context(), running)
+
+	w.mu.Lock()
+	again := len(w.insideScripts)
+	w.mu.Unlock()
+
+	if again != applied {
+		t.Fatalf("a workspace whose namespace's rules were as written had them applied %d times more", again-applied)
+	}
+
+	// FLUSHED: every chain of its table listed empty.
+	w.mu.Lock()
+	for chain := range w.inside {
+		w.inside[chain] = 0
+	}
+	w.mu.Unlock()
+
+	h.p.KeepWorkspaces(t.Context(), running)
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if len(w.insideScripts) != applied+1 {
+		t.Fatalf("a served workspace whose namespace's table was flushed had its rules applied %d times, want once",
+			len(w.insideScripts)-applied)
+	}
+
+	if err := w.inside.Holds(w.insideScripts[len(w.insideScripts)-1]); err != nil {
+		t.Errorf("the namespace's rules put back do not hold: %v", err)
+	}
+}

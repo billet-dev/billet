@@ -1022,10 +1022,7 @@ func (p *Provider) attachWorkspaceEgress(ctx context.Context, spec provider.Spec
 func (p *Provider) applyNamespaceRules(ctx context.Context, j jail, res resources, n workspaceNetwork,
 	in []string,
 ) error {
-	binding := n.bindingFor(res.Tap)
-	binding.Held = (!res.Released && !resumeOpened(res)) || !res.Unique.proved()
-
-	script, err := workspacenet.NamespaceScript(binding)
+	script, err := namespaceRuleScript(res, n)
 	if err != nil {
 		return err
 	}
@@ -1034,6 +1031,20 @@ func (p *Provider) applyNamespaceRules(ctx context.Context, j jail, res resource
 		return err
 	}
 
+	return p.namespaceRulesHold(ctx, script, in)
+}
+
+// namespaceRuleScript is the namespace's rules as its record says: held until its fork is recorded
+// proved unique and released, or a resume's opened.
+func namespaceRuleScript(res resources, n workspaceNetwork) (string, error) {
+	binding := n.bindingFor(res.Tap)
+	binding.Held = (!res.Released && !resumeOpened(res)) || !res.Unique.proved()
+
+	return workspacenet.NamespaceScript(binding)
+}
+
+// namespaceRulesHold says whether the namespace in names, listed whole, holds every rule script makes.
+func (p *Provider) namespaceRulesHold(ctx context.Context, script string, in []string) error {
 	listed := workspacenet.RuleCounts{}
 
 	for _, table := range workspacenet.NamespaceTables() {
@@ -1598,7 +1609,11 @@ func (p *Provider) keepWorkspace(ctx context.Context, name string) bool {
 		return false
 	}
 
-	if p.workspaces.get(name).serving() {
+	// ONE STILL SERVED HAS ITS NAMESPACE'S RULES JUDGED ALL THE SAME (#2095): its DHCP lives through a
+	// flush of its namespace's table, which takes its forward accepts and its masquerade with it.
+	if w := p.workspaces.get(name); w.serving() {
+		p.keepNamespaceRules(ctx, name, w)
+
 		return true
 	}
 
@@ -1705,6 +1720,59 @@ func (p *Provider) keepWorkspace(ctx context.Context, name string) bool {
 	p.log.Info("serving a running workspace's DHCP again", "runner", name, "network", n.description)
 
 	return true
+}
+
+// keepNamespaceRules judges a served workspace's namespace's rules from the namespace's own listing,
+// against what its record says, and puts them back where they are not as written (#2095): a flush of the
+// namespace's table leaves its DHCP serving and its guest reaching nothing. Judged without the lease's
+// lock, as a served workspace is settled; put back under it, its record read again, so a release
+// recorded meanwhile is never written over with the held rules before it.
+func (p *Provider) keepNamespaceRules(ctx context.Context, name string, w *workspaceNet) {
+	_, res, n, err := p.workspaceJail(name)
+	if err != nil || w.ns == nil {
+		return
+	}
+
+	in := []string{"--net=" + w.ns.Path(), "--"}
+
+	script, err := namespaceRuleScript(res, n)
+	if err != nil {
+		return
+	}
+
+	if p.namespaceRulesHold(ctx, script, in) == nil {
+		return
+	}
+
+	unlock, err := p.lockLease(ctx, name)
+	if err != nil {
+		p.log.Warn("could not take a running workspace's lock, so its namespace's rules, not as written, are not "+
+			"put back; this is tried again at the next recovery", "runner", name, "error", err)
+
+		return
+	}
+	defer unlock()
+
+	// STILL THE ONE SERVED, its record as it is now.
+	if p.workspaces.get(name) != w || !w.serving() {
+		return
+	}
+
+	j, res, n, err := p.workspaceJail(name)
+	if err != nil {
+		return
+	}
+
+	if err := p.applyNamespaceRules(ctx, j, res, n, in); err != nil {
+		p.log.Warn("could not put a running workspace's namespace rules back in force; this is tried again at the "+
+			"next recovery", "runner", name, "error", err)
+
+		return
+	}
+
+	p.log.Error("a running workspace's namespace rules were not as written, so its guest may have reached nothing; "+
+		"they are put back. Something other than billet changed them: `nft flush ruleset` in its namespace, or a "+
+		"firewall service that does", "runner", name)
 }
 
 // readGoldenNetwork is a builder's network from the host's own records: the bridge its
