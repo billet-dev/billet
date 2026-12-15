@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
@@ -30,10 +29,9 @@ func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, targ
 	key, err := app.ResolveCommentsAppKey(ctx, cfg, target.Name)
 
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, app.ErrAppKeyMissing):
 		fmt.Fprintf(env.Stdout, "comments    key missing at %s: no pull request is commented on until it is "+
-			"replaced (generate a new key on the App's settings page; backups do not carry it yet, %s)\n",
-			where, config.WorkspacesAppKeyFollowUp)
+			"replaced (%s)\n", where, missingKeyRemedy(cfg, "--comments", target.Name))
 
 		return nil
 	case err != nil:

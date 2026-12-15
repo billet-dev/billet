@@ -622,8 +622,8 @@ func noteWorkspacesKeys(env cli.Env, cfg *config.Config) {
 		}
 
 		if stored {
-			fmt.Fprintf(env.Stdout, "note     target %s's workspaces App key is kept in %s, not in this backup\n",
-				t.Name, app.WorkspacesKeyLocation(cfg, t))
+			fmt.Fprintf(env.Stdout, "note     target %s's workspaces App key is expected in %s, not in this "+
+				"backup (`billet check` says whether it is there)\n", t.Name, app.WorkspacesKeyLocation(cfg, t))
 
 			continue
 		}
@@ -641,8 +641,8 @@ func noteWorkspacesKeys(env cli.Env, cfg *config.Config) {
 		}
 
 		if stored {
-			fmt.Fprintf(env.Stdout, "note     target %s's comments App key is kept in %s, not in this backup\n",
-				t.Name, app.CommentsKeyLocation(cfg, t.Name))
+			fmt.Fprintf(env.Stdout, "note     target %s's comments App key is expected in %s, not in this "+
+				"backup (`billet check` says whether it is there)\n", t.Name, app.CommentsKeyLocation(cfg, t.Name))
 
 			continue
 		}

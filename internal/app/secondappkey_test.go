@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,19 +16,29 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 )
 
-// fakeParameters is an identity store holding values by name, saying what it was asked.
+// fakeParameters is an identity store holding SecureStrings by name, saying what it was asked;
+// a name in plain holds a String instead, and gate, when set, holds each read until it closes.
 type fakeParameters struct {
 	mu     sync.Mutex
 	values map[string]string
+	plain  map[string]bool
 	err    error
 	asked  []string
+	gate   chan struct{}
 }
 
 func (f *fakeParameters) Get(_ context.Context, name string) (awsssm.Parameter, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
 	f.asked = append(f.asked, name)
+	gate := f.gate
+	f.mu.Unlock()
+
+	if gate != nil {
+		<-gate
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
 
 	if f.err != nil {
 		return awsssm.Parameter{}, f.err
@@ -37,7 +49,12 @@ func (f *fakeParameters) Get(_ context.Context, name string) (awsssm.Parameter, 
 		return awsssm.Parameter{}, awsssm.ErrNotFound
 	}
 
-	return awsssm.Parameter{Name: name, Value: v}, nil
+	typ := "SecureString"
+	if f.plain[name] {
+		typ = "String"
+	}
+
+	return awsssm.Parameter{Name: name, Value: v, Type: typ}, nil
 }
 
 func (f *fakeParameters) askedOf() []string {
@@ -111,8 +128,8 @@ func TestASecondAppsKeyHasALeafOfItsOwn(t *testing.T) {
 }
 
 // UNDER aws-ssm THE KEY IS THE STORE'S PARAMETER (#991): read by its name, an absent one
-// fs.ErrNotExist as a missing file is, any other failure could-not-tell, a value that
-// is no key refused, and a broker refused by name (#2149).
+// ErrAppKeyMissing as a missing file is, any other failure could-not-tell whatever it wraps, a
+// value that is no key or not a SecureString refused, and a broker refused by name (#2149).
 func TestASecondAppsKeyIsReadFromTheStore(t *testing.T) {
 	t.Parallel()
 
@@ -133,15 +150,32 @@ func TestASecondAppsKeyIsReadFromTheStore(t *testing.T) {
 	absent := &fakeParameters{values: map[string]string{}}
 	_, err = resolveSecondKey(t.Context(), cfg, func(*config.IdentitySSMConfig) keyParameters { return absent },
 		workspacesSecond, config.DefaultTargetName, "")
-	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "store-key --workspaces") {
-		t.Errorf("an absent parameter answered %v, want fs.ErrNotExist naming store-key --workspaces", err)
+	if !errors.Is(err, ErrAppKeyMissing) || !strings.Contains(err.Error(), "store-key --workspaces") {
+		t.Errorf("an absent parameter answered %v, want ErrAppKeyMissing naming store-key --workspaces", err)
 	}
 
-	down := &fakeParameters{err: errors.New("connection reset")}
-	_, err = resolveSecondKey(t.Context(), cfg, func(*config.IdentitySSMConfig) keyParameters { return down },
+	// A STORE'S FAILURE IS COULD-NOT-TELL, even one that wraps a missing file's error.
+	for _, cause := range []error{errors.New("connection reset"), fmt.Errorf("proxy: %w", fs.ErrNotExist)} {
+		down := &fakeParameters{err: cause}
+		_, err = resolveSecondKey(t.Context(), cfg, func(*config.IdentitySSMConfig) keyParameters { return down },
+			workspacesSecond, config.DefaultTargetName, "")
+		if err == nil || errors.Is(err, ErrAppKeyMissing) || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a store that failed with %v answered %v, want could-not-tell, never an absent key", cause, err)
+		}
+	}
+
+	plain := &fakeParameters{values: map[string]string{name: testKeyPEM(t)}, plain: map[string]bool{name: true}}
+	_, err = resolveSecondKey(t.Context(), cfg, func(*config.IdentitySSMConfig) keyParameters { return plain },
 		workspacesSecond, config.DefaultTargetName, "")
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a store that could not answer answered %v, want could-not-tell, never an absent key", err)
+	if err == nil || !strings.Contains(err.Error(), "not a SecureString") {
+		t.Errorf("a key kept as a plain String answered %v, want it refused", err)
+	}
+
+	missingFile := workspacesConfig(filepath.Join(t.TempDir(), "absent.pem"))
+	_, err = resolveSecondKey(t.Context(), missingFile, params, workspacesSecond, config.DefaultTargetName,
+		missingFile.GitHub.WorkspacesApp.PrivateKeyPath)
+	if !errors.Is(err, ErrAppKeyMissing) {
+		t.Errorf("a missing file answered %v, want ErrAppKeyMissing", err)
 	}
 
 	junk := &fakeParameters{values: map[string]string{name: "not a key"}}
@@ -181,8 +215,9 @@ func TestAStoredKeyIsKeptForItsBoundAndNoLonger(t *testing.T) {
 	store := &fakeParameters{values: map[string]string{}}
 
 	now := time.Unix(1_800_000_000, 0)
-	keys := &storedKeys{params: func(*config.IdentitySSMConfig) keyParameters { return store },
-		now: func() time.Time { return now }, kept: map[string]storedKey{}}
+	keys := newStoredKeys()
+	keys.params = func(*config.IdentitySSMConfig) keyParameters { return store }
+	keys.now = func() time.Time { return now }
 
 	resolve := func() error {
 		_, err := keys.resolve(t.Context(), cfg, workspacesSecond, config.DefaultTargetName, "")
@@ -191,7 +226,7 @@ func TestAStoredKeyIsKeptForItsBoundAndNoLonger(t *testing.T) {
 	}
 
 	// ABSENT FIRST, AND NOT KEPT: the next ask asks again.
-	if err := resolve(); !errors.Is(err, fs.ErrNotExist) {
+	if err := resolve(); !errors.Is(err, ErrAppKeyMissing) {
 		t.Fatalf("an absent key answered %v", err)
 	}
 
@@ -216,7 +251,7 @@ func TestAStoredKeyIsKeptForItsBoundAndNoLonger(t *testing.T) {
 	store.mu.Unlock()
 
 	now = now.Add(time.Second)
-	if err := resolve(); !errors.Is(err, fs.ErrNotExist) || len(store.askedOf()) != asked+1 {
+	if err := resolve(); !errors.Is(err, ErrAppKeyMissing) || len(store.askedOf()) != asked+1 {
 		t.Errorf("past its bound, the key removed: %v, the store asked %d times, want %d", err,
 			len(store.askedOf()), asked+1)
 	}
@@ -246,5 +281,50 @@ func TestWorkspaceAccessReadsItsKeyFromTheStore(t *testing.T) {
 
 	if _, ok := access.apps[config.DefaultTargetName]; !ok {
 		t.Error("no App was built from the store's key")
+	}
+}
+
+// ONE PARAMETER IS READ ONCE AT A TIME: a second ask while a read is in flight waits for it and
+// uses its answer, so no older answer can land after a newer one and be kept for another bound.
+func TestConcurrentAsksOfOneKeyReadTheStoreOnce(t *testing.T) {
+	t.Parallel()
+
+	cfg := storedWorkspacesConfig()
+	name := WorkspacesKeyPath(cfg.Server.IdentitySSM(), config.DefaultTargetName)
+	gate := make(chan struct{})
+	store := &fakeParameters{values: map[string]string{name: testKeyPEM(t)}, gate: gate}
+
+	keys := newStoredKeys()
+	keys.params = func(*config.IdentitySSMConfig) keyParameters { return store }
+
+	var wg sync.WaitGroup
+
+	errs := make(chan error, 4)
+
+	for range 4 {
+		wg.Go(func() {
+			_, err := keys.resolve(t.Context(), cfg, workspacesSecond, config.DefaultTargetName, "")
+			errs <- err
+		})
+	}
+
+	// THE FIRST READ IS IN FLIGHT BEFORE THE GATE OPENS, and the others are waiting on it.
+	deadline := time.Now().Add(10 * time.Second)
+	for len(store.askedOf()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	close(gate)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Errorf("an ask answered %v", err)
+		}
+	}
+
+	if got := store.askedOf(); len(got) != 1 {
+		t.Errorf("four concurrent asks read the store %d times, want once", len(got))
 	}
 }

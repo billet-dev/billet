@@ -90,16 +90,30 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	if cfg.Server == nil {
+		return errors.New("this config has no server section, and only a control plane's keys are published")
+	}
+
 	if cfg.Server.TokenBroker != nil {
 		return fmt.Errorf("this deployment holds no App key: server.token_broker says the broker at %s does, "+
 			"so that is where this one belongs", cfg.Server.TokenBroker.URL)
 	}
 
 	if cfg.Server.IdentityBackendKind() != config.IdentitySSM {
+		// THE FIELD OF THE APP THE KEY IS FOR, never the runner App's for a second App's key.
+		field := "github.private_key_path"
+
+		switch {
+		case *workspaces:
+			field = "the target's workspaces_app.private_key_path"
+		case *comments:
+			field = "the target's comments_app.private_key_path"
+		}
+
 		return fmt.Errorf(
-			"this deployment keeps its App key as a file (server.identity.backend is %s), so "+
-				"there is nothing to publish it to. github.private_key_path is where it goes",
-			cfg.Server.IdentityBackendKind())
+			"this deployment keeps its App keys as files (server.identity.backend is %s), so "+
+				"there is nothing to publish it to. %s is where it goes",
+			cfg.Server.IdentityBackendKind(), field)
 	}
 
 	target, err := app.TargetByName(cfg, *targetName)
@@ -130,8 +144,8 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 
 		fmt.Fprintf(env.Stdout, "Published the %s private key to AWS Parameter Store %s\n", k.noun,
 			k.keyParam(cfg.Server.IdentitySSM(), target.Name))
-		fmt.Fprintf(env.Stdout, "\nThe copy at %s is now a second copy of an unrepeatable credential.\n"+
-			"Remove it once `billet check` reports this deployment healthy.\n", *from)
+		fmt.Fprintf(env.Stdout, "\nKeep the copy at %s until `billet check` reports this App verified with its "+
+			"key read from the store: until then it may be the only copy.\n", *from)
 
 		return nil
 	}
@@ -196,23 +210,39 @@ func storeAppKeyDuringOnboarding(ctx context.Context, env cli.Env, cfgPath, targ
 		"remove it once `billet check` reports this deployment healthy.\n", keyPath)
 }
 
-// putSecondKey puts one value into the identity store ssm names, a seam so a test can see what
-// a second App's publication asks without an account.
-var putSecondKey = func(ctx context.Context, ssm *config.IdentitySSMConfig, name, value string,
-	opts awsssm.PutOptions,
-) error {
-	_, err := awsssm.New(ssm.Region, awscreds.Default()).Put(ctx, name, value, opts)
+// putSecondKey and getSecondKey put and read one value of the identity store ssm names, seams so
+// a test can see what a second App's publication asks without an account.
+var (
+	putSecondKey = func(ctx context.Context, ssm *config.IdentitySSMConfig, name, value string,
+		opts awsssm.PutOptions,
+	) error {
+		_, err := awsssm.New(ssm.Region, awscreds.Default()).Put(ctx, name, value, opts)
 
-	return err
-}
+		return err
+	}
+	getSecondKey = func(ctx context.Context, ssm *config.IdentitySSMConfig, name string) (awsssm.Parameter, error) {
+		return awsssm.New(ssm.Region, awscreds.Default()).Get(ctx, name)
+	}
+)
 
-// publishSecondKey puts target's key for k, a workspaces or comments App, into this
-// deployment's identity store (#991), and refuses to replace a value there, as
-// publishAppKey does a runner App's.
+// publishSecondKey puts target's key for k, a workspaces or comments App, into the identity
+// store cfg names (#991), and refuses to replace a value there, as publishAppKey does a runner
+// App's. A value already there that is this very key is a publication asked again, and done.
 func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, target string, pem []byte) error {
-	ssm := cfg.Server.IdentitySSM()
+	var ssm *config.IdentitySSMConfig
+	if cfg.Server != nil {
+		ssm = cfg.Server.IdentitySSM()
+	}
+
 	if ssm == nil {
 		return errors.New("this deployment does not keep its keys in an identity store")
+	}
+
+	// THE REGION NAMES THE ENDPOINT THE KEY IS SENT TO: one that is not an AWS region's shape is
+	// refused before anything is sent.
+	if !config.AWSRegionLooksRight(ssm.Region) {
+		return fmt.Errorf("server.identity.aws_ssm.region %q is not an AWS region, so no key is sent to it",
+			ssm.Region)
 	}
 
 	name := k.keyParam(ssm, target)
@@ -226,34 +256,17 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 
 	switch {
 	case errors.Is(err, awsssm.ErrAlreadyExists):
-		return fmt.Errorf("%s already holds a value, and billet will not replace it: a GitHub App private key is "+
-			"issued once and cannot be re-issued, so overwriting one destroys the only copy. If that value is a "+
-			"key this deployment no longer uses, remove it deliberately and run this again", name)
+		held, getErr := getSecondKey(ctx, ssm, name)
+		if getErr == nil && held.Value == string(pem) {
+			return nil
+		}
+
+		return fmt.Errorf("%s already holds a value that is not this key, and billet will not replace it: a GitHub "+
+			"App private key is issued once and cannot be re-issued, so overwriting one destroys the only copy. If "+
+			"that value is a key this deployment no longer uses, remove it deliberately and run this again", name)
 	case err != nil:
 		return fmt.Errorf("publish the %s key to %s: %w", k.noun, name, err)
 	}
 
 	return nil
-}
-
-// storeSecondKeyDuringOnboarding publishes a freshly issued workspaces or comments App key,
-// already written to keyPath, as storeAppKeyDuringOnboarding does a runner App's: a failure
-// leaves the file and says the command that publishes it.
-func storeSecondKeyDuringOnboarding(ctx context.Context, env cli.Env, cfg *config.Config, k secondApp,
-	target, keyPath string, pem []byte,
-) {
-	if err := publishSecondKey(ctx, cfg, k, target, pem); err != nil {
-		fmt.Fprintf(env.Stderr,
-			"\nThe %s was created and its key saved to %s, but publishing it to this deployment's identity "+
-				"store failed:\n  %v\n\nThe key is NOT lost. Fix the problem above and run:\n"+
-				"  billet github-app store-key %s --from %s --target %s\n", k.noun, keyPath, err, k.flag, keyPath,
-			target)
-
-		return
-	}
-
-	fmt.Fprintf(env.Stdout, "Published the private key to AWS Parameter Store %s\n",
-		k.keyParam(cfg.Server.IdentitySSM(), target))
-	fmt.Fprintf(env.Stdout, "The copy at %s is a second copy of an unrepeatable credential; remove it once "+
-		"`billet check` reports this deployment healthy.\n", keyPath)
 }

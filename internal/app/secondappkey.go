@@ -22,6 +22,15 @@ const (
 	commentsKeyParameter   = "github-comments-app-key"
 )
 
+// ErrAppKeyMissing is a second App's key proved absent: its file not there, or the store's
+// word that its parameter is not. Nothing else is: a key that could not be read is
+// could-not-tell, never missing.
+var ErrAppKeyMissing = errors.New("the App's key is not there")
+
+// secureString is Parameter Store's type for a value encrypted at rest, the only one an App
+// key is kept as.
+const secureString = "SecureString"
+
 // storedKeyFor is how long a second App's key read from the identity store is used before it
 // is read again: a key removed from the store refuses within this, never at once, and a
 // workspace's every proof and mint is not a request to the store.
@@ -72,9 +81,10 @@ var (
 
 // resolveSecondKey reads target's key for which: a refusal under a broker (#2149), the
 // store's parameter under aws-ssm, else the file at path through the validating reader.
-// A parameter the store says is not there is fs.ErrNotExist, as a missing file is, so
-// a caller tells an absent key from one it could not read alike; any other failure of the
-// store is could-not-tell, never an absent key.
+// A file that is not there and a parameter the store says is not there are ErrAppKeyMissing,
+// so a caller tells an absent key from one it could not read alike; any other failure of the
+// store is could-not-tell, never an absent key, and a parameter that is not a SecureString is
+// refused.
 func resolveSecondKey(ctx context.Context, cfg *config.Config, params func(*config.IdentitySSMConfig) keyParameters,
 	which secondApp, target, path string,
 ) (github.AppKey, error) {
@@ -84,22 +94,37 @@ func resolveSecondKey(ctx context.Context, cfg *config.Config, params func(*conf
 	}
 
 	if cfg.Server == nil || cfg.Server.IdentityBackendKind() != config.IdentitySSM {
-		return github.ReadPrivateKeyFile(path)
+		key, err := github.ReadPrivateKeyFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %w", ErrAppKeyMissing, err)
+		}
+
+		return key, err
 	}
 
 	ssm := cfg.Server.IdentitySSM()
+	if ssm == nil {
+		return nil, errors.New("server.identity.backend is aws-ssm and names no aws_ssm block to read keys from")
+	}
+
 	name := which.path(ssm, target)
 
 	param, err := params(ssm).Get(ctx, name)
 
 	switch {
 	case errors.Is(err, awsssm.ErrNotFound):
-		return nil, fmt.Errorf("this deployment keeps its keys in Parameter Store and there is nothing at %s for "+
-			"target %s's %s; publish its key with `billet github-app store-key %s --target %s --from <file>`, "+
-			"or generate a new key on the App's settings page: %w", name, target, which.noun, which.flag, target,
-			fs.ErrNotExist)
+		return nil, fmt.Errorf("%w: this deployment keeps its keys in Parameter Store and there is nothing at %s "+
+			"for target %s's %s; publish its key with `billet github-app store-key %s --config <billet.yaml> "+
+			"--target %s --from <file>`, or generate a new key on the App's settings page", ErrAppKeyMissing, name,
+			target, which.noun, which.flag, target)
 	case err != nil:
-		return nil, fmt.Errorf("read target %s's %s key at %s: %w", target, which.noun, name, err)
+		// NOT WRAPPED: whatever the store's failure wraps, it is could-not-tell, never a missing key.
+		cause := err.Error()
+
+		return nil, fmt.Errorf("read target %s's %s key at %s: %s", target, which.noun, name, cause)
+	case param.Type != secureString:
+		return nil, fmt.Errorf("%s is a %s, not a SecureString: an App key is kept encrypted at rest, so it is "+
+			"not used", name, param.Type)
 	}
 
 	// PARSED HERE TOO, so the store refuses exactly what the file refuses.
@@ -149,46 +174,70 @@ type storedKeys struct {
 	params func(*config.IdentitySSMConfig) keyParameters
 	now    func() time.Time
 
-	mu   sync.Mutex
-	kept map[string]storedKey
+	mu sync.Mutex
+	// reading is each parameter's lock, held across its read, so one parameter is read once at
+	// a time while another target's is read beside it.
+	reading map[string]*sync.Mutex
+	kept    map[string]storedKey
 }
 
 type storedKey struct {
-	key  github.AppKey
-	read time.Time
+	key github.AppKey
+	// asked is when the read that answered it began, which its bound is counted from.
+	asked time.Time
 }
 
 func newStoredKeys() *storedKeys {
-	return &storedKeys{params: identityParameters, now: time.Now, kept: map[string]storedKey{}}
+	return &storedKeys{params: identityParameters, now: time.Now, reading: map[string]*sync.Mutex{},
+		kept: map[string]storedKey{}}
 }
 
-// resolve is resolveSecondKey, a store's answer kept for storedKeyFor.
+// resolve is resolveSecondKey, a store's answer kept for storedKeyFor from when it was asked.
 //
-// THE STORE IS ASKED OUTSIDE THE LOCK: a slow answer holds no other target's key.
+// ONE READ OF A PARAMETER AT A TIME: two reads in flight could land in either order, and an older
+// answer kept after a newer one saw the key removed would use it for another bound.
 func (s *storedKeys) resolve(ctx context.Context, cfg *config.Config, which secondApp, target, path string,
 ) (github.AppKey, error) {
-	if cfg.Server == nil || cfg.Server.TokenBroker != nil || cfg.Server.IdentityBackendKind() != config.IdentitySSM {
+	if cfg.Server == nil || cfg.Server.TokenBroker != nil || cfg.Server.IdentityBackendKind() != config.IdentitySSM ||
+		cfg.Server.IdentitySSM() == nil {
 		return resolveSecondKey(ctx, cfg, s.params, which, target, path)
 	}
 
 	name := which.path(cfg.Server.IdentitySSM(), target)
 
 	s.mu.Lock()
+	lock, ok := s.reading[name]
+	if !ok {
+		lock = &sync.Mutex{}
+		s.reading[name] = lock
+	}
+	s.mu.Unlock()
+
+	lock.Lock()
+	defer lock.Unlock()
+
+	s.mu.Lock()
 	kept, ok := s.kept[name]
 	s.mu.Unlock()
 
-	if ok && s.now().Sub(kept.read) < storedKeyFor {
+	if ok && s.now().Sub(kept.asked) < storedKeyFor {
 		return kept.key, nil
 	}
 
+	asked := s.now()
+
 	key, err := resolveSecondKey(ctx, cfg, s.params, which, target, path)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if err != nil {
+		delete(s.kept, name)
+
 		return nil, err
 	}
 
-	s.mu.Lock()
-	s.kept[name] = storedKey{key: key, read: s.now()}
-	s.mu.Unlock()
+	s.kept[name] = storedKey{key: key, asked: asked}
 
 	return key, nil
 }

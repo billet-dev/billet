@@ -24,6 +24,8 @@ type workspacesOnboard struct {
 	during func()
 	// fail ends the flow with an error after the key was saved.
 	fail error
+	// onCreate is told the App's key as it is issued, before the flow returns.
+	onCreate func(pem string)
 }
 
 // stubWorkspacesOnboard is the manifest flow: it holds the role and the target it
@@ -59,6 +61,10 @@ func stubSecondOnboard(t *testing.T, role github.AppRole, wantOwner string, out 
 		}
 
 		app := &github.App{ID: 4242, ClientID: "Iv1.ws", PEM: string(key)}
+		if s.onCreate != nil {
+			s.onCreate(app.PEM)
+		}
+
 		if err := opts.OnAppCreated(app); err != nil {
 			return nil, err
 		}
@@ -379,14 +385,25 @@ func storeFixture(t *testing.T) string {
 	return path
 }
 
-// stubSecondKeyStore records each publication of a second App's key and answers err.
-func stubSecondKeyStore(t *testing.T, err error) *[]string {
+// keyStore is the identity store a second App's publication is stubbed into: what it held before,
+// and each name it was asked to put, with the file the key was published from, read at the put.
+type keyStore struct {
+	held map[string]string
+	err  error
+	// file is the key's file, whose bytes must be the value put, read when the put is asked.
+	file string
+	put  []string
+}
+
+// stubSecondKeyStore stubs the publication seams over a keyStore answering err to each put that
+// finds nothing held.
+func stubSecondKeyStore(t *testing.T, err error) *keyStore {
 	t.Helper()
 
-	var put []string
+	ks := &keyStore{held: map[string]string{}, err: err}
 
-	prev := putSecondKey
-	t.Cleanup(func() { putSecondKey = prev })
+	prevPut, prevGet := putSecondKey, getSecondKey
+	t.Cleanup(func() { putSecondKey, getSecondKey = prevPut, prevGet })
 
 	putSecondKey = func(_ context.Context, _ *config.IdentitySSMConfig, name, value string,
 		opts awsssm.PutOptions,
@@ -395,52 +412,117 @@ func stubSecondKeyStore(t *testing.T, err error) *[]string {
 			t.Errorf("%s was published with overwrite", name)
 		}
 
-		if !strings.Contains(value, "PRIVATE KEY") {
-			t.Errorf("%s was published something that is no key", name)
+		// THE FILE FIRST: it holds exactly what is published, already, when the put is asked.
+		if ks.file != "" {
+			raw, err := os.ReadFile(ks.file)
+			if err != nil || string(raw) != value {
+				t.Errorf("%s was published before its file held it, or something else (%v)", name, err)
+			}
 		}
 
-		put = append(put, name)
+		ks.put = append(ks.put, name)
 
-		return err
+		if _, held := ks.held[name]; held {
+			return awsssm.ErrAlreadyExists
+		}
+
+		if ks.err != nil {
+			return ks.err
+		}
+
+		ks.held[name] = value
+
+		return nil
 	}
 
-	return &put
+	getSecondKey = func(_ context.Context, _ *config.IdentitySSMConfig, name string) (awsssm.Parameter, error) {
+		v, ok := ks.held[name]
+		if !ok {
+			return awsssm.Parameter{}, awsssm.ErrNotFound
+		}
+
+		return awsssm.Parameter{Name: name, Value: v, Type: "SecureString"}, nil
+	}
+
+	return ks
 }
 
 // UNDER AN IDENTITY STORE THE KEY IS PUBLISHED, NEVER NAMED BY A PATH (#991): the file is written
-// first, the store's parameter put without overwrite, and the block written with no path, so it
-// loads; a publication that fails leaves the file and says the command that publishes it, and the
-// block is written all the same.
-func TestAWorkspacesAppUnderTheStoreIsPublished(t *testing.T) {
+// first, the store's parameter put without overwrite, and only then the block, with no path, so it
+// loads. A publication that fails, or finds another value there, leaves the file and the config as
+// they were and says the command that publishes it, with the config it reads; one that finds this
+// very key there is a publication done.
+func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		say  string
+		name, flag, param, file string
+		role                    github.AppRole
+		// held is what the store held at the parameter beforehand: "" nothing, "same" this key.
+		held    string
+		err     error
+		written bool
+		say     string
 	}{
-		{"published", nil, "Published the private key to AWS Parameter Store /billet/prod/github-workspaces-app-key"},
-		{"refused", awsssm.ErrAlreadyExists, "billet github-app store-key --workspaces --from"},
+		{"published", "--workspaces", "/billet/prod/github-workspaces-app-key", "workspaces-app-private-key.pem",
+			github.RoleWorkspaces, "", nil, true, "Published the private key to AWS Parameter Store"},
+		{"a comments App", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
+			github.RoleComments, "", nil, true, "Published the private key to AWS Parameter Store"},
+		{"this key already there", "--workspaces", "/billet/prod/github-workspaces-app-key",
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "same", nil, true, "Published the private key"},
+		{"another value there", "--workspaces", "/billet/prod/github-workspaces-app-key",
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "another", nil, false,
+			"billet github-app store-key --workspaces --config "},
+		{"the store failing", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
+			github.RoleComments, "", errors.New("AccessDenied"), false, "billet github-app store-key --comments --config "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 
-			flow := stubWorkspacesOnboard(t, "acme", &out)
-			put := stubSecondKeyStore(t, tc.err)
+			flow := stubSecondOnboard(t, tc.role, "acme", &out)
+			ks := stubSecondKeyStore(t, tc.err)
 			path := storeFixture(t)
+			ks.file = filepath.Join(filepath.Dir(path), tc.file)
 
-			if err := runCreate(t, &out, "--workspaces", "--config", path); err != nil {
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.held == "another" {
+				ks.held[tc.param] = string(testKey(t))
+			}
+
+			if tc.held == "same" {
+				// THE FLOW'S OWN KEY, put there by a run before this one.
+				flow.onCreate = func(pem string) { ks.held[tc.param] = pem }
+			}
+
+			if err := runCreate(t, &out, tc.flag, "--config", path); err != nil {
 				t.Fatalf("create under the store: %v\n%s", err, out.String())
 			}
 
-			if flow.calls != 1 || len(*put) != 1 || (*put)[0] != "/billet/prod/github-workspaces-app-key" {
-				t.Errorf("%d flows, published %v, want one, to /billet/prod/github-workspaces-app-key", flow.calls, *put)
+			if flow.calls != 1 || len(ks.put) != 1 || ks.put[0] != tc.param {
+				t.Errorf("%d flows, published %v, want one, to %s", flow.calls, ks.put, tc.param)
 			}
 
 			if !strings.Contains(out.String(), tc.say) {
 				t.Errorf("it did not say %q:\n%s", tc.say, out.String())
 			}
 
-			if _, err := os.Stat(filepath.Join(filepath.Dir(path), "workspaces-app-private-key.pem")); err != nil {
+			if _, err := os.Stat(ks.file); err != nil {
 				t.Errorf("the key's file is not kept beside the config: %v", err)
+			}
+
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !tc.written {
+				if !bytes.Equal(before, after) {
+					t.Errorf("a key that was not published got its block written:\n%s", after)
+				}
+
+				return
 			}
 
 			cfg, err := config.Load(path)
@@ -448,8 +530,13 @@ func TestAWorkspacesAppUnderTheStoreIsPublished(t *testing.T) {
 				t.Fatalf("the config written does not load: %v", err)
 			}
 
-			if w := cfg.GitHub.WorkspacesApp; w == nil || w.AppID != 4242 || w.PrivateKeyPath != "" {
-				t.Errorf("the block written is %+v, want App 4242 and no path", w)
+			block, ok := workspacesApp.of(cfg, config.DefaultTargetName)
+			if tc.flag == "--comments" {
+				block, ok = commentsApp.of(cfg, config.DefaultTargetName)
+			}
+
+			if !ok || block.AppID != 4242 || block.PrivateKeyPath != "" {
+				t.Errorf("the block written is %+v (%v), want App 4242 and no path", block, ok)
 			}
 		})
 	}
@@ -588,8 +675,8 @@ func TestStoreKeyPublishesASecondAppsKey(t *testing.T) {
 		}
 	}
 
-	if len(*put) != 0 {
-		t.Fatalf("a refused store-key published %v", *put)
+	if len(put.put) != 0 {
+		t.Fatalf("a refused store-key published %v", put.put)
 	}
 
 	if err := githubAppStoreKey(t.Context(), env, []string{"--config", path, "--from", from, "--workspaces",
@@ -597,7 +684,46 @@ func TestStoreKeyPublishesASecondAppsKey(t *testing.T) {
 		t.Fatalf("store-key --workspaces: %v\n%s", err, out.String())
 	}
 
-	if len(*put) != 1 || (*put)[0] != "/billet/prod/github-workspaces-app-key" {
-		t.Errorf("store-key --workspaces published %v, want /billet/prod/github-workspaces-app-key", *put)
+	if len(put.put) != 1 || put.put[0] != "/billet/prod/github-workspaces-app-key" {
+		t.Errorf("store-key --workspaces published %v, want /billet/prod/github-workspaces-app-key", put.put)
+	}
+
+	// UNDER THE FILE BACKEND IT NAMES THE FIELD OF THE APP THE KEY IS FOR, never the runner App's.
+	file := workspacesFixture(t, "")
+	err = githubAppStoreKey(t.Context(), env, []string{"--config", file, "--from", from, "--workspaces"})
+	if err == nil || !strings.Contains(err.Error(), "workspaces_app.private_key_path is where it goes") {
+		t.Errorf("store-key --workspaces under the file backend: %v", err)
+	}
+}
+
+// THE KEY IS PUBLISHED WHERE THE CONFIG IT IS WRITTEN INTO READS IT (#991): a prefix changed
+// between the first read and the plan's is the plan's, since that is the file the deployment runs.
+func TestASecondAppIsPublishedWhereThePlannedConfigReadsIt(t *testing.T) {
+	var out bytes.Buffer
+
+	stubWorkspacesOnboard(t, "acme", &out)
+	ks := stubSecondKeyStore(t, nil)
+	path := storeFixture(t)
+
+	prev := loadWorkspacesConfig
+	t.Cleanup(func() { loadWorkspacesConfig = prev })
+
+	loadWorkspacesConfig = func(p string) (*config.Config, error) {
+		cfg, err := config.Load(p)
+		if err == nil {
+			stale := *cfg.Server.Identity.AWSSSM
+			stale.Prefix = "/billet/stale"
+			cfg.Server.Identity.AWSSSM = &stale
+		}
+
+		return cfg, err
+	}
+
+	if err := runCreate(t, &out, "--workspaces", "--config", path); err != nil {
+		t.Fatalf("create: %v\n%s", err, out.String())
+	}
+
+	if len(ks.put) != 1 || ks.put[0] != "/billet/prod/github-workspaces-app-key" {
+		t.Errorf("published %v, want /billet/prod/github-workspaces-app-key, where the file written reads it", ks.put)
 	}
 }

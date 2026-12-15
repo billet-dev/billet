@@ -29,7 +29,7 @@ var ErrWorkspacesAppAmbiguous = errors.New("more than one target serves this rep
 // store's parameter under aws-ssm (#991), else through the validating reader the runner
 // App's file key goes through. Under a token broker there is none (#2149), which config
 // refuses at load and this refuses again for a config that never went through it. An
-// absent key is fs.ErrNotExist wherever it is kept.
+// absent key is ErrAppKeyMissing wherever it is kept.
 func ResolveWorkspacesAppKey(ctx context.Context, cfg *config.Config, target config.GitHubTarget,
 ) (github.AppKey, error) {
 	w := target.WorkspacesApp

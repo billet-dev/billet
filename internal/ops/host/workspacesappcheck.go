@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
@@ -37,10 +36,9 @@ func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, ta
 	key, err := app.ResolveWorkspacesAppKey(ctx, cfg, target)
 
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, app.ErrAppKeyMissing):
 		fmt.Fprintf(env.Stdout, "workspaces  key missing at %s: workspaces are refused until it is replaced "+
-			"(generate a new key on the App's settings page; backups do not carry it yet, %s)\n",
-			where, config.WorkspacesAppKeyFollowUp)
+			"(%s)\n", where, missingKeyRemedy(cfg, "--workspaces", target.Name))
 
 		return nil
 	case err != nil:
@@ -76,4 +74,18 @@ func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, ta
 		"write with metadata read%s\n", inst.ID, target.Path(), members)
 
 	return nil
+}
+
+// missingKeyRemedy says how a second App's missing key is put back: under an identity store, a
+// copy saved beside the config published with store-key, or a new key generated on the App's
+// page; under the file backend, a new key written to its path, since backups do not carry it yet.
+func missingKeyRemedy(cfg *config.Config, flag, target string) string {
+	if cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM {
+		return fmt.Sprintf("publish a saved copy with `billet github-app store-key %s --config <billet.yaml> "+
+			"--target %s --from <file>`, or generate a new key on the App's settings page and publish that", flag,
+			target)
+	}
+
+	return fmt.Sprintf("generate a new key on the App's settings page; backups do not carry it yet, %s",
+		config.WorkspacesAppKeyFollowUp)
 }

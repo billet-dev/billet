@@ -647,8 +647,10 @@ github:
   # request through, so the App above keeps no Contents permission. billet mints a
   # workspace a token for its one repository, for an hour, and only after GitHub
   # says the workspace's owner may write to it. `billet github-app create
-  # --workspaces --config <this file>` creates it and writes this block. File
-  # identity only, and not in backups yet (#991).
+  # --workspaces --config <this file>` creates it and writes this block. Under
+  # server.identity.backend: aws-ssm its key is the store's
+  # github-workspaces-app-key and no private_key_path is written; a file key is not
+  # in backups yet (#991), and a token broker refuses the block (#2149).
   # workspaces_app:
   #   app_id: 0
   #   installation_id: 0
@@ -658,7 +660,8 @@ github:
   # jobs ran. GitHub's grant also reads every pull request's patches, which
   # billet never does. It comments only on the repositories it is installed on.
   # `billet github-app create --comments --config <this file>` creates it and
-  # writes this block. File identity only, and not in backups yet (#991).
+  # writes this block. Its key is kept as a workspaces App's is: the store's
+  # github-comments-app-key under aws-ssm, a file not in backups yet otherwise.
   # comments_app:
   #   app_id: 0
   #   installation_id: 0

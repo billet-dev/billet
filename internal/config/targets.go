@@ -783,7 +783,7 @@ func (c *Config) validateTargetKeyPaths() []error {
 					"%s.private_key_path is written and server.identity.backend is %s, which are "+
 						"two spellings of where the App key lives. With this backend the key is a "+
 						"SecureString under %s, so remove the path; `billet github-app create` writes "+
-						"it there", t.Where(), IdentitySSM, c.Server.IdentitySSM().Prefix))
+						"it there", t.Where(), IdentitySSM, c.Server.identityPrefix()))
 			}
 		}
 	}

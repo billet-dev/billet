@@ -261,3 +261,23 @@ func TestASharingTargetsWorkspacesAppIsChecked(t *testing.T) {
 		}
 	}
 }
+
+// THE STORE'S REGION IS AN AWS REGION, since it is spelled into the host a deployment's keys are
+// sent to; and a store block that is missing is said, never dereferenced, beside a key path.
+func TestTheIdentityStoresRegionIsAnAWSRegion(t *testing.T) {
+	t.Parallel()
+
+	ws := "  workspaces_app:\n    app_id: 777\n    installation_id: 888\n"
+
+	bad := strings.Replace(keylessServerWith("  identity_dir: "+t.TempDir()+"\n  identity:\n    backend: aws-ssm\n"+
+		"    aws_ssm:\n      region: evil.example/x\n      prefix: /billet/prod\n"), "server:\n", ws+"server:\n", 1)
+	if _, err := loadServer(t, bad); err == nil || !strings.Contains(err.Error(), `region "evil.example/x" is not an AWS region`) {
+		t.Errorf("a region that is no AWS region: %v", err)
+	}
+
+	missing := strings.Replace(keylessServerWith("  identity_dir: "+t.TempDir()+"\n  identity:\n    backend: aws-ssm\n"),
+		"server:\n", ws+"    private_key_path: /etc/billet/ws.pem\nserver:\n", 1)
+	if _, err := loadServer(t, missing); err == nil || !strings.Contains(err.Error(), "server.identity.aws_ssm is required") {
+		t.Errorf("an aws-ssm backend with no aws_ssm block: %v", err)
+	}
+}

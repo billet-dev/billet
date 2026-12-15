@@ -20,8 +20,8 @@ type CommentsAppConfig struct {
 	// nothing signs with it.
 	ClientID       string `yaml:"client_id,omitempty"`
 	InstallationID int64  `yaml:"installation_id"`
-	// PrivateKeyPath is the App's private key. Under the file identity backend only, as a workspaces
-	// App's is: Parameter Store, a token broker and the backup archive do not carry it yet (#991).
+	// PrivateKeyPath is the App's private key, kept as a workspaces App's is: a file under the file
+	// identity backend, the store's parameter under aws-ssm, where this is refused (#991).
 	PrivateKeyPath string `yaml:"private_key_path"`
 }
 
@@ -171,7 +171,7 @@ func (c *Config) validateCommentsAppKeyPaths(keyPaths map[string]string) []error
 				errs = append(errs, fmt.Errorf("%s.private_key_path is written and server.identity.backend is "+
 					"%s, which are two spellings of where the key lives. With this backend the key is a "+
 					"SecureString under %s, so remove the path; `billet github-app create --comments` "+
-					"writes it there", where, IdentitySSM, c.Server.IdentitySSM().Prefix))
+					"writes it there", where, IdentitySSM, c.Server.identityPrefix()))
 			}
 
 			continue

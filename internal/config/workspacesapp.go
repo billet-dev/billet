@@ -22,9 +22,9 @@ type WorkspacesAppConfig struct {
 	// conversion hands it over; nothing signs with it.
 	ClientID       string `yaml:"client_id,omitempty"`
 	InstallationID int64  `yaml:"installation_id"`
-	// PrivateKeyPath is the App's private key. Under the file identity backend
-	// only: Parameter Store, a token broker and the backup archive do not carry it
-	// yet (#991).
+	// PrivateKeyPath is the App's private key, under the file identity backend; under
+	// aws-ssm the key is the store's parameter and this is refused (#991). A token
+	// broker carries none yet (#2149), and the backup archive no file key (#991).
 	PrivateKeyPath string `yaml:"private_key_path"`
 }
 
@@ -131,7 +131,7 @@ func (c *Config) validateWorkspacesAppKeyPaths(keyPaths map[string]string) []err
 				errs = append(errs, fmt.Errorf("%s.private_key_path is written and server.identity.backend is "+
 					"%s, which are two spellings of where the key lives. With this backend the key is a "+
 					"SecureString under %s, so remove the path; `billet github-app create --workspaces` "+
-					"writes it there", where, IdentitySSM, c.Server.IdentitySSM().Prefix))
+					"writes it there", where, IdentitySSM, c.Server.identityPrefix()))
 			}
 
 			continue
