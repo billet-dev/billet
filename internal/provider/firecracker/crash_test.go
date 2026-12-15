@@ -10,10 +10,12 @@ import (
 	"testing"
 )
 
-// EVERY CRASH HOOK NAMES A STEP OF THE CLOSED LIST, EACH STEP IS HOOKED ONCE, AND A BUILD
-// WITHOUT THE billetcrash TAG NEVER CRASHES (#514): the real crash matrix walks crashSteps, so a
-// hook outside it is a crash nothing tests and a step without one a crash nothing can cause; and
-// crash_off.go's crashAt is an empty body, so no shipped node ever kills itself at one.
+// EVERY CRASH HOOK NAMES A STEP OF THE CLOSED LIST, EACH STEP IS HOOKED ONCE IN THE FILE THAT
+// OWNS IT, AND A BUILD WITHOUT THE billetcrash TAG NEVER CRASHES (#514): the real crash matrix
+// walks crashSteps, so a hook outside it is a crash nothing tests and a step without one a crash
+// nothing can cause; a suspension's and its undo's steps are suspend.go's, in the order it passes
+// them, and a resume's are resume.go's; and crash_off.go's crashAt is an empty body, so no
+// shipped node ever kills itself at one.
 func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 	t.Parallel()
 
@@ -26,7 +28,9 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 
 	hooked := map[string]int{}
 
-	// IN suspend.go, THE ORDER A SUSPENSION PASSES THEM, which is crashSteps' order.
+	// WHICH FILE HOOKS EACH STEP, and in suspend.go the order a suspension and its undo pass them.
+	where := map[string]string{}
+
 	var inSuspend []string
 
 	for _, e := range entries {
@@ -66,6 +70,7 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 			}
 
 			hooked[step.Name]++
+			where[step.Name] = name
 
 			if name == "suspend.go" {
 				inSuspend = append(inSuspend, step.Name)
@@ -80,7 +85,12 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 		"crashSuspendSnapshots": crashSuspendSnapshots, "crashSuspendScratch": crashSuspendScratch,
 		"crashSuspendCaptured": crashSuspendCaptured, "crashSuspendSealed": crashSuspendSealed,
 		"crashSuspendRecorded": crashSuspendRecorded, "crashSuspendComplete": crashSuspendComplete,
-		"crashSuspendRenamed": crashSuspendRenamed,
+		"crashSuspendRenamed":  crashSuspendRenamed,
+		"crashUndoInvalidated": crashUndoInvalidated, "crashUndoResumed": crashUndoResumed,
+		"crashResumeClaimed": crashResumeClaimed, "crashResumeRoot": crashResumeRoot,
+		"crashResumePlaced": crashResumePlaced, "crashResumeLoading": crashResumeLoading,
+		"crashResumeLoaded": crashResumeLoaded, "crashResumeWaking": crashResumeWaking,
+		"crashResumeWoken": crashResumeWoken,
 	}
 
 	if len(steps) != len(crashSteps) {
@@ -96,6 +106,15 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 		if hooked[name] != 1 {
 			t.Errorf("%s is hooked %d times, want once", name, hooked[name])
 		}
+
+		file := "suspend.go"
+		if strings.HasPrefix(name, "crashResume") {
+			file = "resume.go"
+		}
+
+		if hooked[name] == 1 && where[name] != file {
+			t.Errorf("%s is hooked in %s, want %s", name, where[name], file)
+		}
 	}
 
 	for name := range hooked {
@@ -109,8 +128,10 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 		order = append(order, steps[name])
 	}
 
-	if !slices.Equal(order, crashSteps) {
-		t.Errorf("suspend.go passes its crash hooks in the order %v, and crashSteps is %v", order, crashSteps)
+	// A SUSPENSION'S AND ITS UNDO'S STEPS LEAD crashSteps, in suspend.go's order.
+	if len(order) > len(crashSteps) || !slices.Equal(order, crashSteps[:len(order)]) {
+		t.Errorf("suspend.go passes its crash hooks in the order %v, and crashSteps begins %v", order,
+			crashSteps[:min(len(order), len(crashSteps))])
 	}
 
 	// EACH BUILD HAS ITS ONE crashAt: the shipped build the empty one, the matrix's the one that kills.

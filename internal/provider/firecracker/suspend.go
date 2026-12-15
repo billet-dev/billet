@@ -1013,6 +1013,8 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 		undo = append(undo, fmt.Errorf("remove the checkout's snapshot: %w", err))
 	}
 
+	crashAt(crashUndoInvalidated)
+
 	// THE GUEST RUNS AGAIN BEFORE IT IS ASKED TO LET GO: a paused one answers nothing. Resumed only
 	// once it answers paused, as this jail's, and proved running after.
 	// LET GO OF ONCE ITS VMM RUNS, whatever its storage answered: a guest kept frozen for a store's
@@ -1024,6 +1026,8 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 
 	if resumeErr != nil {
 		undo = append(undo, resumeErr)
+	} else {
+		crashAt(crashUndoResumed)
 	}
 
 	// A BARRIER NEVER ASKED IS NEVER LET GO OF (#1687): its guest holds none, and a service not

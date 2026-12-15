@@ -13,6 +13,7 @@ import (
 // runs, and nothing but what is already durable survives.
 func crashAt(step crashStep) {
 	if os.Getenv("BILLET_CRASH_AT") == string(step) {
-		_ = unix.Kill(unix.Getpid(), unix.SIGKILL)
+		// A KILL OF ITSELF THAT FAILED leaves the step uncrashed, which the matrix's run sees.
+		_ = unix.Kill(unix.Getpid(), unix.SIGKILL) //nolint:errcheck // nothing is left to answer it to
 	}
 }

@@ -131,6 +131,8 @@ func (p *Provider) ResumeWorkspace(
 		return nil, err
 	}
 
+	crashAt(crashResumeClaimed)
+
 	// THE CHECKOUT AS IT WAS SUSPENDED, before anything is made: written since, it is not the
 	// one the guest's memory holds.
 	clean, err := suspensions.VolumeGenerationClean(ctx, src.rec.Volume, p.owner, want.Generation)
@@ -494,6 +496,8 @@ func (p *Provider) wakeResumed(ctx context.Context, name string, src *resumeSour
 			}
 		}
 
+		crashAt(crashResumeWaking)
+
 		// ASKED AS A RELEASED FORK IS, as its pushes are: held at its barrier, it runs nothing of
 		// its owner's until this answer.
 		held := res
@@ -522,6 +526,8 @@ func (p *Provider) wakeResumed(ctx context.Context, name string, src *resumeSour
 		if err := p.writeResources(j, res); err != nil {
 			return nil, err
 		}
+
+		crashAt(crashResumeWoken)
 	}
 
 	// A WOKEN GUEST RUNS ITS OWNER'S WORK, and is answered running whatever its cleanup answers: one
@@ -794,7 +800,14 @@ func (p *Provider) resumeRoot(ctx context.Context, j jail, res *resources, suspe
 		return "", err
 	}
 
-	return suspensions.ResumeRoot(ctx, src.rec.Generation, p.owner, src.rec.Workspace, j.id)
+	device, err := suspensions.ResumeRoot(ctx, src.rec.Generation, p.owner, src.rec.Workspace, j.id)
+	if err != nil {
+		return "", err
+	}
+
+	crashAt(crashResumeRoot)
+
+	return device, nil
 }
 
 // mapResumedCheckout claims and maps a resume's checkout, recorded before it is mapped, and
@@ -882,6 +895,8 @@ func (p *Provider) placeResume(ctx context.Context, j jail, res *resources, src 
 			return fmt.Errorf("firecracker: open generation %s's %s for %s: %w", src.rec.Generation, f.from, j.id, err)
 		}
 	}
+
+	crashAt(crashResumePlaced)
 
 	return nil
 }
@@ -982,6 +997,8 @@ func (p *Provider) startAndResume(ctx context.Context, j jail, spec provider.Spe
 		return nil, err
 	}
 
+	crashAt(crashResumeLoading)
+
 	if err := restore(ctx, api, restoreSpec{
 		ID: spec.Name,
 		Files: snapshotFiles{State: "/" + resumeMount + "/" + resumeStateFile,
@@ -1007,6 +1024,8 @@ func (p *Provider) startAndResume(ctx context.Context, j jail, spec provider.Spe
 	if err := p.writeResources(j, recorded); err != nil {
 		return nil, err
 	}
+
+	crashAt(crashResumeLoaded)
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
