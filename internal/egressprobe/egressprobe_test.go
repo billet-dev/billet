@@ -145,6 +145,15 @@ func TestAProbeTheEdgeDidNotTakeIsAnError(t *testing.T) {
 		t.Errorf("an edge answering 404: %v, want ErrRefused", err)
 	}
 
+	// A 409 IS A STRICT CONTEXT'S SESSION SEEN AWAY FROM ITS PIN (#1565), said apart from a 404.
+	mismatched := newProbeOrigin(t, http.StatusConflict)
+	mp, mresolve, mdial, mroots, _ := mismatched.probeTo(t)
+
+	if err := Present(t.Context(), mp, mresolve, admitAll, mdial, mroots); !errors.Is(err, ErrMismatch) ||
+		errors.Is(err, ErrRefused) || !errors.Is(err, ErrAnswer) {
+		t.Errorf("an edge answering 409: %v, want ErrMismatch alone", err)
+	}
+
 	// AN ADDRESS ITS CALLER DOES NOT ADMIT IS NEVER DIALLED.
 	kept, kresolve, kdial, kroots, kdialled := newProbeOrigin(t, http.StatusNoContent).probeTo(t)
 

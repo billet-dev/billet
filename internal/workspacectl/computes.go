@@ -409,6 +409,14 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 			detail = tooOld
 		}
 
+		// A STRICT SESSION REFUSED FOR ITS EGRESS (#1565) is said in billet's closed words alone.
+		switch res.Workspace.EgressRefused {
+		case "egress_mismatch":
+			detail = workspace.EgressMismatchDetail
+		case "egress_unmeasured":
+			detail = workspace.EgressUnmeasuredDetail
+		}
+
 		return nil, false, errors.Join(c.ledger.MarkComputeRefused(ctx, cmp.ID, epoch, detail, goldenAbsent),
 			forkRefusal(kind, res.Workspace))
 	default:

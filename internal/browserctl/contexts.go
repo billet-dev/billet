@@ -319,6 +319,11 @@ func launchWireOf(s browser.Session) int {
 		wire = max(wire, nodeapi.VersionBrowserHosts)
 	}
 
+	// A STRICT SESSION ONLY BY A PROCESS THAT REFUSES IT ON ITS PROBE (#1565).
+	if s.Strict {
+		wire = max(wire, nodeapi.VersionBrowserStrictEgress)
+	}
+
 	return wire
 }
 

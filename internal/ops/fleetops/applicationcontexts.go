@@ -16,7 +16,7 @@ import (
 )
 
 const applicationContextsUsage = "usage: billet applications contexts runs <application> <context id or external id> " +
-	"[--limit N] [--json]"
+	"[--limit N] [--json] | billet applications contexts strict <application> [--json]"
 
 // contextRunsShown is how many runs `contexts runs` prints when --limit names none.
 const contextRunsShown = 50
@@ -27,17 +27,102 @@ func cmdApplicationsContexts(ctx context.Context, env cli.Env, args []string) er
 		return errors.New(applicationContextsUsage)
 	}
 
-	if args[0] == "runs" {
+	switch args[0] {
+	case "runs":
 		return cmdApplicationsContextRuns(ctx, env, args[1:])
+	case "strict":
+		return cmdApplicationsContextsStrict(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown applications contexts command %q; try runs", args[0])
+	return fmt.Errorf("unknown applications contexts command %q; try runs or strict", args[0])
+}
+
+// strictContextJSON is one strict context as --json prints it.
+type strictContextJSON struct {
+	ID         string     `json:"id"`
+	ExternalID string     `json:"external_id"`
+	Pin        string     `json:"egress_pin,omitempty"`
+	PinnedAt   *time.Time `json:"egress_pinned_at,omitempty"`
+}
+
+// cmdApplicationsContextsStrict prints an application's strict contexts by their pin (#1565): what an
+// operator retiring a host or an address reads first, since a strict context's sessions are placed
+// only on a host last measured at its pin, and only its application clears it.
+func cmdApplicationsContextsStrict(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet applications contexts strict", env.Stdout)
+	cfgPath := cli.AddConfigFlag(fs)
+	asJSON := fs.Bool("json", false, "print the contexts as JSON")
+
+	names, err := parseNames(fs, args, 1)
+
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return err
+	case err != nil:
+		return fmt.Errorf("%w; %s", err, applicationContextsUsage)
+	case len(names) != 1:
+		return errors.New(applicationContextsUsage)
+	}
+
+	_, a, closeDB, err := openApplications(ctx, env, *cfgPath, forReading)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	ap, err := applicationNamed(ctx, a, names[0])
+	if err != nil {
+		return err
+	}
+
+	strict, err := a.StrictContexts(ctx, ap.ID)
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		out := make([]strictContextJSON, 0, len(strict))
+
+		for _, c := range strict {
+			j := strictContextJSON{ID: c.ID, ExternalID: c.ExternalID, Pin: c.Pin}
+			if !c.PinnedAt.IsZero() {
+				at := c.PinnedAt
+				j.PinnedAt = &at
+			}
+
+			out = append(out, j)
+		}
+
+		enc := json.NewEncoder(env.Stdout)
+		enc.SetIndent("", "  ")
+
+		return enc.Encode(out)
+	}
+
+	if len(strict) == 0 {
+		fmt.Fprintf(env.Stdout, "Application %s has no strict context.\n", strconv.Quote(ap.Name))
+
+		return nil
+	}
+
+	for _, c := range strict {
+		pin := "not pinned yet: its next measured session pins it"
+		if c.Pin != "" {
+			pin = "pinned to " + c.Pin + " since " + c.PinnedAt.UTC().Format(time.RFC3339)
+		}
+
+		fmt.Fprintf(env.Stdout, "context %s (%s): %s\n", strconv.Quote(c.ExternalID), c.ID, pin)
+	}
+
+	return nil
 }
 
 // contextRunsJSON is what --json prints: the context's last address and its runs, newest first,
 // and whether older ones were not printed.
 type contextRunsJSON struct {
 	LastEgress *lastEgressJSON  `json:"last_egress,omitempty"`
+	Strict     bool             `json:"strict_egress,omitempty"`
+	Pin        string           `json:"egress_pin,omitempty"`
 	Runs       []contextRunJSON `json:"runs"`
 	More       bool             `json:"more,omitempty"`
 }
@@ -111,7 +196,8 @@ func cmdApplicationsContextRuns(ctx context.Context, env cli.Env, args []string)
 	}
 
 	if *asJSON {
-		out := contextRunsJSON{Runs: make([]contextRunJSON, 0, len(runs)), More: more}
+		out := contextRunsJSON{Runs: make([]contextRunJSON, 0, len(runs)), More: more,
+			Strict: view.Context.Strict, Pin: view.Context.EgressPin}
 		if e := view.Egress; e != nil {
 			out.LastEgress = &lastEgressJSON{Session: e.Session, State: string(e.Egress), Address: e.Address}
 			if e.Egress == browser.EgressMeasured {
@@ -132,6 +218,15 @@ func cmdApplicationsContextRuns(ctx context.Context, env cli.Env, args []string)
 
 	fmt.Fprintf(env.Stdout, "Context %s (%s) of application %s: last address %s.\n",
 		strconv.Quote(view.Context.ExternalID), view.Context.ID, strconv.Quote(ap.Name), lastEgressWords(view.Egress))
+
+	if c := view.Context; c.Strict {
+		pin := "not pinned yet"
+		if c.EgressPin != "" {
+			pin = "pinned to " + c.EgressPin
+		}
+
+		fmt.Fprintf(env.Stdout, "It is strict, %s: its sessions leave only from its pin.\n", pin)
+	}
 
 	if len(runs) == 0 {
 		fmt.Fprintln(env.Stdout, "No session has started from it.")

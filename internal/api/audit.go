@@ -64,6 +64,7 @@ const (
 	AuditContextRead          AuditKind = "context_read"
 	AuditContextWritten       AuditKind = "context_written"
 	AuditContextDeleted       AuditKind = "context_deleted"
+	AuditContextEgressChanged AuditKind = "context_egress_changed"
 	AuditLiveViewMinted       AuditKind = "live_view_minted"
 	AuditLiveViewRevoked      AuditKind = "live_view_revoked"
 	AuditLiveViewOpened       AuditKind = "live_view_opened"
@@ -111,9 +112,10 @@ type AuditRecordResponse struct {
 	// Kind is what was done: key_used, session_started (a key's start of a session,
 	// recorded where it is asked, whether or not it then runs), session_release_asked,
 	// session_ended, context_created, context_read, context_written, context_deleted,
-	// live_view_minted, live_view_revoked, live_view_opened, or one done to the application
-	// itself (application_created, quotas_changed, key_created, key_revoked,
-	// embed_origins, webhook_set, and the rest).
+	// context_egress_changed (its strictness or its pin, #1565), live_view_minted,
+	// live_view_revoked, live_view_opened, or one done to the application itself
+	// (application_created, quotas_changed, key_created, key_revoked, embed_origins,
+	// webhook_set, and the rest).
 	Kind AuditKind `json:"kind"`
 	// Subject is what it was done to: a session, a context, a live view's token or a key by
 	// its id, or for a key's use the route by its pattern, never the path asked.
