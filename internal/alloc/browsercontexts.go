@@ -94,6 +94,9 @@ type BrowserContextRequest struct {
 	// AllowedHosts is the context's own list of the hosts its sessions may reach (#1031),
 	// within its application's when it has one; nil is none of its own.
 	AllowedHosts []string
+	// Strict is a context whose sessions leave only from its pin (#1565), which its first measured
+	// session sets.
+	Strict bool
 }
 
 // CreateBrowserContext admits a context against its application's contexts quota and
@@ -188,19 +191,20 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 		if err := q.InsertBrowserContext(ctx, ledgerdb.InsertBrowserContextParams{
 			ID: id, ApplicationID: req.ApplicationID, ExternalID: req.ExternalID, Chosen: req.Chosen,
 			EgressPool: req.EgressPool, Stealth: 0, CreatedAt: at, CreatedBy: req.KeyID,
-			AllowedHosts: strings.Join(hosts, " "),
+			AllowedHosts: strings.Join(hosts, " "), StrictEgress: boolInt(req.Strict),
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser context: %w", err)
 		}
 
 		out = browser.Context{ID: id, ApplicationID: req.ApplicationID, ExternalID: req.ExternalID,
 			Chosen: req.Chosen, EgressPool: req.EgressPool, CreatedAt: parseStamp(at), CreatedBy: req.KeyID,
-			AllowedHosts: hosts}
+			AllowedHosts: hosts, Strict: req.Strict}
 
 		// AUDITED WHERE IT IS RECORDED (#1029), by its id: its external id is the
 		// application's own words for its user, which the audit does not keep.
 		return a.auditTx(ctx, q, audit{applicationID: req.ApplicationID, kind: application.EventContextCreated,
-			keyID: req.KeyID, subject: application.Subject(application.SubjectContext, id)})
+			keyID: req.KeyID, subject: application.Subject(application.SubjectContext, id),
+			detail: strictWord(req.Strict)})
 	})
 
 	return out, err
@@ -1489,6 +1493,7 @@ func contextFrom(r *ledgerdb.BrowserContext) browser.Context {
 		PinnedGoldenID: r.PinnedGoldenID, PinnedChrome: r.PinnedChrome, EgressPool: r.EgressPool,
 		Stealth: r.Stealth == 1, ReadyVersion: r.ReadyVersion, Epoch: r.Epoch, CreatedAt: parseStamp(r.CreatedAt),
 		CreatedBy: r.CreatedBy, DeletedAt: endedStamp(r.DeletedAt), DeletedBy: r.DeletedBy,
+		Strict: r.StrictEgress == 1, EgressPin: r.EgressPin, EgressPinnedAt: endedStamp(r.EgressPinnedAt),
 	}
 
 	if hosts, err := application.StoredAllowedHosts(r.AllowedHosts); err != nil {

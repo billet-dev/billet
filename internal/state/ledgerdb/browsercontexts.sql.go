@@ -64,9 +64,9 @@ const insertBrowserContext = `-- name: InsertBrowserContext :exec
 
 INSERT INTO browser_contexts
    (id, application_id, external_id, chosen, egress_pool, stealth, epoch, created_at, created_by,
-    allowed_hosts)
+    allowed_hosts, strict_egress)
 VALUES ($1, $2, $3, $4, $5, $6, 0, $7,
-        $8, $9)
+        $8, $9, $10)
 `
 
 type InsertBrowserContextParams struct {
@@ -79,6 +79,7 @@ type InsertBrowserContextParams struct {
 	CreatedAt     string
 	CreatedBy     string
 	AllowedHosts  string
+	StrictEgress  int64
 }
 
 // Browser contexts: an application's saved browser state and its sealed versions
@@ -94,6 +95,7 @@ func (q *Queries) InsertBrowserContext(ctx context.Context, arg InsertBrowserCon
 		arg.CreatedAt,
 		arg.CreatedBy,
 		arg.AllowedHosts,
+		arg.StrictEgress,
 	)
 	return err
 }
@@ -259,6 +261,50 @@ func (q *Queries) ListDeletedBrowserContexts(ctx context.Context, maxRows int64)
 	return items, nil
 }
 
+const listStrictBrowserContexts = `-- name: ListStrictBrowserContexts :many
+SELECT id, external_id, egress_pin, egress_pinned_at
+  FROM browser_contexts
+ WHERE application_id = $1 AND strict_egress = 1 AND deleted_at = ''
+ ORDER BY egress_pin, created_at, id
+`
+
+type ListStrictBrowserContextsRow struct {
+	ID             string
+	ExternalID     string
+	EgressPin      string
+	EgressPinnedAt string
+}
+
+// An application's standing strict contexts, by their pin, oldest first: what an operator retiring
+// a host or an address reads.
+func (q *Queries) ListStrictBrowserContexts(ctx context.Context, applicationID string) ([]ListStrictBrowserContextsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStrictBrowserContexts, applicationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStrictBrowserContextsRow
+	for rows.Next() {
+		var i ListStrictBrowserContextsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ExternalID,
+			&i.EgressPin,
+			&i.EgressPinnedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markApplicationBrowserContextsDeleted = `-- name: MarkApplicationBrowserContextsDeleted :execrows
 UPDATE browser_contexts
    SET deleted_at = $1, deleted_by = $2, epoch = epoch + 1
@@ -322,10 +368,32 @@ func (q *Queries) MarkBrowserContextDeleted(ctx context.Context, arg MarkBrowser
 	return result.RowsAffected()
 }
 
+const pinBrowserContextEgress = `-- name: PinBrowserContextEgress :execrows
+UPDATE browser_contexts
+   SET egress_pin = CAST($1 AS TEXT), egress_pinned_at = CAST($2 AS TEXT)
+ WHERE id = $3 AND strict_egress = 1 AND egress_pin = '' AND deleted_at = ''
+`
+
+type PinBrowserContextEgressParams struct {
+	EgressPin      string
+	EgressPinnedAt string
+	ID             string
+}
+
+// A strict context's first pin: set only where it is still empty, in the transaction that records
+// the address, so two first sessions pin one.
+func (q *Queries) PinBrowserContextEgress(ctx context.Context, arg PinBrowserContextEgressParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pinBrowserContextEgress, arg.EgressPin, arg.EgressPinnedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const readBrowserContext = `-- name: ReadBrowserContext :one
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by, allowed_hosts
+       deleted_by, allowed_hosts, strict_egress, egress_pin, egress_pinned_at
   FROM browser_contexts WHERE id = $1
 `
 
@@ -349,6 +417,9 @@ func (q *Queries) ReadBrowserContext(ctx context.Context, id string) (BrowserCon
 		&i.DeletedAt,
 		&i.DeletedBy,
 		&i.AllowedHosts,
+		&i.StrictEgress,
+		&i.EgressPin,
+		&i.EgressPinnedAt,
 	)
 	return i, err
 }
@@ -356,7 +427,7 @@ func (q *Queries) ReadBrowserContext(ctx context.Context, id string) (BrowserCon
 const readBrowserContextByExternalID = `-- name: ReadBrowserContextByExternalID :one
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by, allowed_hosts
+       deleted_by, allowed_hosts, strict_egress, egress_pin, egress_pinned_at
   FROM browser_contexts
  WHERE application_id = $1 AND external_id = $2 AND deleted_at = ''
 `
@@ -388,6 +459,9 @@ func (q *Queries) ReadBrowserContextByExternalID(ctx context.Context, arg ReadBr
 		&i.DeletedAt,
 		&i.DeletedBy,
 		&i.AllowedHosts,
+		&i.StrictEgress,
+		&i.EgressPin,
+		&i.EgressPinnedAt,
 	)
 	return i, err
 }
@@ -578,6 +652,36 @@ func (q *Queries) SetBrowserContextReady(ctx context.Context, arg SetBrowserCont
 		arg.PinnedChrome,
 		arg.ID,
 		arg.Epoch,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setBrowserContextStrict = `-- name: SetBrowserContextStrict :execrows
+UPDATE browser_contexts
+   SET strict_egress = $1, egress_pin = $2, egress_pinned_at = $3
+ WHERE id = $4 AND application_id = $5 AND deleted_at = ''
+`
+
+type SetBrowserContextStrictParams struct {
+	StrictEgress   int64
+	EgressPin      string
+	EgressPinnedAt string
+	ID             string
+	ApplicationID  string
+}
+
+// A standing context's strictness and its pin, as its application set them (#1565, migration 163):
+// no epoch moves, since a save in flight is fenced on it and strictness is not what it saves.
+func (q *Queries) SetBrowserContextStrict(ctx context.Context, arg SetBrowserContextStrictParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setBrowserContextStrict,
+		arg.StrictEgress,
+		arg.EgressPin,
+		arg.EgressPinnedAt,
+		arg.ID,
+		arg.ApplicationID,
 	)
 	if err != nil {
 		return 0, err

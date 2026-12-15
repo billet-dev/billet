@@ -1154,6 +1154,10 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	// data. The declarations themselves are checked structurally elsewhere.
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
+			`ALTER TABLE browser_sessions DROP COLUMN strict_egress`,
+			`ALTER TABLE browser_contexts DROP COLUMN egress_pinned_at`,
+			`ALTER TABLE browser_contexts DROP COLUMN egress_pin`,
+			`ALTER TABLE browser_contexts DROP COLUMN strict_egress`,
 			`DROP TABLE job_run_windows`,
 			`ALTER TABLE browser_sessions DROP COLUMN egress_preference`,
 			`DROP TABLE node_egress`,

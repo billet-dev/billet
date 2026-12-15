@@ -60,11 +60,10 @@ func newProbeOrigin(t *testing.T, status int) *probeOrigin {
 }
 
 // probeTo is a probe of the origin under the name its certificate holds, and what reaches it: a
-// resolver answering the origin's address for that name, a dial recording what it was asked, and
-// the origin's certificate as the roots.
+// resolver answering the origin's address for that name, and the origin's certificate as the
+// roots. The dial is the namespace's a test hands probeEgress.
 func (o *probeOrigin) probeTo(t *testing.T) (*provider.EgressProbe,
-	func(context.Context, string, string) ([]netip.Addr, error),
-	func(context.Context, netip.AddrPort) (net.Conn, error), *x509.CertPool, *[]netip.AddrPort,
+	func(context.Context, string, string) ([]netip.Addr, error), *x509.CertPool,
 ) {
 	t.Helper()
 
@@ -89,22 +88,10 @@ func (o *probeOrigin) probeTo(t *testing.T) (*provider.EgressProbe,
 		return []netip.Addr{at.Addr()}, nil
 	}
 
-	var dialled []netip.AddrPort
-
-	var mu sync.Mutex
-
-	dial := func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-		mu.Lock()
-		dialled = append(dialled, to)
-		mu.Unlock()
-
-		return (&net.Dialer{}).DialContext(ctx, "tcp4", to.String())
-	}
-
 	roots := x509.NewCertPool()
 	roots.AddCert(o.srv.Certificate())
 
-	return probe, resolve, dial, roots, &dialled
+	return probe, resolve, roots
 }
 
 // admitAll admits every address: the tests' origin is on loopback, which probeAdmits refuses.
@@ -138,10 +125,11 @@ func TestTheProbeIsMadeAfterTheRouteAndBeforeTheList(t *testing.T) {
 			route, list, tap)
 	}
 
-	// AND IT IS IN THAT STEP, never an error the launch fails on.
+	// AND IT IS IN THAT STEP, its answer the step's: nil but for a strict session's refusal
+	// (TestAStrictSessionsProbeRefusesItsLaunch), which fails the launch before its list or its guest.
 	step := body[probe:list]
-	if !strings.Contains(step, "p.probeEgress(ctx, spec, w.ns)") || !strings.Contains(step, "return nil") {
-		t.Errorf("the probe's step is %q, want the probe made and nil answered", step)
+	if !strings.Contains(step, "return p.probeEgress(ctx, spec, w.ns)") {
+		t.Errorf("the probe's step is %q, want the probe made and its answer the step's", step)
 	}
 }
 
@@ -170,14 +158,16 @@ func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T)
 	t.Parallel()
 
 	o := newProbeOrigin(t, http.StatusNoContent)
-	probe, resolve, _, roots, _ := o.probeTo(t)
+	probe, resolve, roots := o.probeTo(t)
 
 	p := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots,
 		probeAdmit: admitAll}
 	spec := provider.Spec{Browser: &provider.BrowserSpec{SessionID: "s1", EgressProbe: probe}}
 
 	ns := &recordingNS{fakeNS: &fakeNS{}}
-	p.probeEgress(t.Context(), spec, ns)
+	if err := p.probeEgress(t.Context(), spec, ns); err != nil {
+		t.Fatalf("a probe that is not strict answered %v", err)
+	}
 
 	o.mu.Lock()
 	taken := len(o.bodies)
@@ -200,7 +190,10 @@ func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T)
 	began := time.Now()
 
 	go func() {
-		p.probeEgress(t.Context(), spec, ns)
+		if err := p.probeEgress(t.Context(), spec, ns); err != nil {
+			t.Errorf("a probe that is not strict, unanswered, answered %v", err)
+		}
+
 		close(done)
 	}()
 
@@ -216,7 +209,9 @@ func TestProbeEgressDialsThroughTheSessionsNamespaceWithinItsBound(t *testing.T)
 	// PROBEADMITS REFUSES LOOPBACK, which is no public address: nothing is dialled.
 	strict := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots}
 	quiet := &recordingNS{fakeNS: &fakeNS{}}
-	strict.probeEgress(t.Context(), spec, quiet)
+	if err := strict.probeEgress(t.Context(), spec, quiet); err != nil {
+		t.Errorf("a probe that is not strict, never dialled, answered %v", err)
+	}
 
 	if len(quiet.dialed) != 0 {
 		t.Errorf("a probe to a loopback edge dialled %v", quiet.dialed)
@@ -255,5 +250,69 @@ func TestAnEdgeTheHostKeepsSessionsFromIsNeverAdmitted(t *testing.T) {
 
 	if err := admitProbeAddress(public, nil); err != nil {
 		t.Errorf("a public address on a host reading no networks was refused: %v", err)
+	}
+}
+
+// A STRICT SESSION'S PROBE REFUSES ITS LAUNCH UNLESS THE EDGE RECORDED IT MATCHING ITS PIN (#1565): 204
+// passes; the edge's 409 is a mismatch; a 404, an edge the host refuses or none to present is
+// unmeasured; and a launch its caller ended answers that end, never a refusal.
+func TestAStrictSessionsProbeRefusesItsLaunch(t *testing.T) {
+	t.Parallel()
+
+	for status, want := range map[int]string{
+		http.StatusNoContent: "",
+		http.StatusConflict:  provider.EgressMismatch,
+		http.StatusNotFound:  provider.EgressUnmeasured,
+	} {
+		o := newProbeOrigin(t, status)
+		probe, resolve, roots := o.probeTo(t)
+
+		p := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots,
+			probeAdmit: admitAll}
+		spec := provider.Spec{Browser: &provider.BrowserSpec{SessionID: "s1", EgressProbe: probe, StrictEgress: true}}
+
+		err := p.probeEgress(t.Context(), spec, &recordingNS{fakeNS: &fakeNS{}})
+
+		refusal, refused := errors.AsType[*provider.EgressRefusal](err)
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("a strict probe answered %d refused its launch: %v", status, err)
+		case want != "" && (!refused || refusal.Reason != want):
+			t.Errorf("a strict probe answered %d answered %v; want refused %s", status, err, want)
+		}
+
+		// NOT STRICT, the same answer refuses nothing.
+		spec.Browser.StrictEgress = false
+		if err := p.probeEgress(t.Context(), spec, &recordingNS{fakeNS: &fakeNS{}}); err != nil {
+			t.Errorf("a probe that is not strict, answered %d, answered %v", status, err)
+		}
+
+		// AN EDGE THE HOST REFUSES IS UNMEASURED.
+		if status == http.StatusNoContent {
+			strict := &Provider{log: slog.New(slog.DiscardHandler), probeResolve: resolve, probeRoots: roots}
+			spec.Browser.StrictEgress = true
+
+			err := strict.probeEgress(t.Context(), spec, &recordingNS{fakeNS: &fakeNS{}})
+			if r, ok := errors.AsType[*provider.EgressRefusal](err); !ok || r.Reason != provider.EgressUnmeasured {
+				t.Errorf("a strict probe to an edge the host refuses answered %v; want unmeasured", err)
+			}
+
+			// ITS CALLER ENDED: that end, never a refusal.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			if err := p.probeEgress(ctx, spec, &recordingNS{fakeNS: &fakeNS{}}); !errors.Is(err, context.Canceled) {
+				t.Errorf("a strict probe whose launch was ended answered %v; want context.Canceled", err)
+			}
+		}
+	}
+
+	// NONE TO PRESENT: unmeasured.
+	p := &Provider{log: slog.New(slog.DiscardHandler)}
+	spec := provider.Spec{Browser: &provider.BrowserSpec{SessionID: "s1", StrictEgress: true}}
+
+	if r, ok := errors.AsType[*provider.EgressRefusal](p.probeEgress(t.Context(), spec,
+		&recordingNS{fakeNS: &fakeNS{}})); !ok || r.Reason != provider.EgressUnmeasured {
+		t.Error("a strict session with no probe to present was not refused unmeasured")
 	}
 }

@@ -446,6 +446,7 @@ SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key
    AND kind NOT IN ('key_used', 'session_started', 'session_ended', 'session_release_asked', 'context_created',
                     'context_read', 'context_written', 'context_deleted', 'live_view_minted', 'live_view_revoked',
                     'live_view_opened')
+   AND kind <> 'context_egress_changed'
  ORDER BY at DESC, id DESC
  LIMIT CAST($2 AS BIGINT)
 `
@@ -457,9 +458,10 @@ type ListApplicationEventsParams struct {
 
 // What was done to one application, newest first, bounded: never the audit's own records
 // of what was done with what billet runs for it, which the audit's export reads. THE KINDS
-// LEFT OUT ARE application.AuditEvents, in the very words of migration 125's partial index
-// application_events_shown_idx, which this read is served by (a test holds both to the Go
-// set): a busy key's minutes are never walked past to find them.
+// LEFT OUT ARE application.AuditEvents: those migration 125's partial index
+// application_events_shown_idx names, in its very words, which this read is served by, and each
+// kind added since by a term of its own (a test holds both to the Go set): a busy key's minutes
+// are never walked past to find them.
 func (q *Queries) ListApplicationEvents(ctx context.Context, arg ListApplicationEventsParams) ([]ApplicationEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listApplicationEvents, arg.ApplicationID, arg.MaxRows)
 	if err != nil {

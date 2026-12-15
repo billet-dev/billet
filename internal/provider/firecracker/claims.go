@@ -116,20 +116,104 @@ func (p *Provider) claimUID(j jail) (int, error) {
 		return 0, fmt.Errorf("firecracker: create the uid claims directory %s: %w", dir, err)
 	}
 
+	// NO UID THAT OWNS A NETWORK DEVICE ON THE HOST, whatever its name or its claim
+	// (#522): a VMM given it could open the device, and a tap a teardown could not delete
+	// stays on its bridge. Whose the device is, and whether its claim was kept, given back
+	// or removed by a person, decides nothing: the kernel says who owns it (a VMM runs
+	// with its uid as its gid, so a device's group counts too). Could-not-tell refuses the
+	// launch rather than hand one out.
+	owners, err := p.deviceOwners()
+	if err != nil {
+		return 0, fmt.Errorf("firecracker: could not tell which uids own a network device on this host, so no "+
+			"uid is handed out: %w", err)
+	}
+
+	var stray []strayUID
+
 	for uid := p.cfg.JailUIDMin; uid < p.cfg.JailUIDMin+p.cfg.JailUIDCount; uid++ {
-		taken, err := p.take(filepath.Join(dir, strconv.Itoa(uid)), j.id)
+		claim := filepath.Join(dir, strconv.Itoa(uid))
+
+		taken, err := p.take(claim, j.id)
 		if err != nil {
 			return 0, fmt.Errorf("firecracker: claim uid %d: %w", uid, err)
 		}
 
-		if taken {
+		if !taken {
+			continue
+		}
+
+		if len(owners[uid]) == 0 {
+			p.sayUIDsKept(stray)
+
 			return uid, nil
 		}
+
+		// A DEVICE A UID NO CLAIM HOLDS STILL OWNS: every running guest's own tap is owned by
+		// its uid, which take refused above, so only what nothing claims is said and counted.
+		// The claim just taken is given back; the uid stays out by the device.
+		if err := p.releaseClaim(claim, j.id); err != nil {
+			return 0, fmt.Errorf("firecracker: give back uid %d, which owns a network device: %w", uid, err)
+		}
+
+		stray = append(stray, strayUID{uid: uid, devices: owners[uid]})
+	}
+
+	p.sayUIDsKept(stray)
+
+	if len(stray) > 0 {
+		return 0, fmt.Errorf("firecracker: no uid in %d-%d is free: %d are claimed under %s and %d no claim "+
+			"there holds are a network device's owner or group (%s), so this host cannot start another; "+
+			"remove those devices once their alias shows they are nobody's, or widen "+
+			"node.firecracker.jail_uid_count", p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1,
+			p.cfg.JailUIDCount-len(stray), p.cfg.ChrootBase, len(stray), strays(stray))
 	}
 
 	return 0, fmt.Errorf("firecracker: every uid in %d-%d is claimed by a running microVM, so this "+
 		"host cannot start another; widen node.firecracker.jail_uid_count",
 		p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1)
+}
+
+// strayUID is a jail uid no claim holds that is a network device's owner or group, and
+// those devices.
+type strayUID struct {
+	uid     int
+	devices []string
+}
+
+// maxStraysSaid bounds the uids a log line or a refusal names; the rest are counted.
+const maxStraysSaid = 8
+
+// strays names the first maxStraysSaid uids with their devices, and counts the rest.
+func strays(all []strayUID) string {
+	said := make([]string, 0, min(len(all), maxStraysSaid))
+
+	for _, s := range all[:min(len(all), maxStraysSaid)] {
+		names := make([]string, 0, len(s.devices))
+		for _, d := range s.devices {
+			names = append(names, bounded(d))
+		}
+
+		said = append(said, fmt.Sprintf("%d: %s", s.uid, strings.Join(names, ", ")))
+	}
+
+	if len(all) > maxStraysSaid {
+		said = append(said, fmt.Sprintf("and %d more", len(all)-maxStraysSaid))
+	}
+
+	return strings.Join(said, "; ")
+}
+
+// sayUIDsKept says which uids no claim holds were passed over for being a network
+// device's owner or group (#522), which a person frees by removing the device once its
+// alias shows it is nobody's: a tap a teardown could not delete, one something else made,
+// or another deployment's under another chroot base on an overlapping range.
+func (p *Provider) sayUIDsKept(uids []strayUID) {
+	if len(uids) == 0 {
+		return
+	}
+
+	p.log.Warn("jail uids no claim holds are a network device's owner or group, so no microVM is given them "+
+		"until the device is gone", "uids", strays(uids))
 }
 
 // take claims one name for a jail, reporting whether it got it.
@@ -392,7 +476,8 @@ func (p *Provider) removeTap(ctx context.Context, res resources, jailID string) 
 //
 // ONLY THE NAME IS EVER KEPT, as before this rule: the uid goes back with the rest. A
 // kept name is not reaped while its device is there (reapClaim); the uid that owns a
-// stuck tap can be handed out again, which the alias, not the uid, now answers for.
+// stuck tap is handed to no launch while the device is there (claimUID, #522), and
+// which tap is whose is the alias's to answer, not the uid's.
 func (p *Provider) removeTapLocked(ctx context.Context, res resources, jailID string) (resources, error) {
 	if res.Tap == "" {
 		return resources{}, nil
@@ -479,13 +564,15 @@ func (p *Provider) ownsTap(tap string, owner int, jailID string) (bool, error) {
 // or a uid whose claim names this jail.
 //
 // ANY JAIL UID, WHOEVER HOLDS IT NOW. billet creates a tap only under a name it has
-// claimed, and a name has one claim, which this jail holds. So a tap under it owned
-// by a jail uid is this jail's own, or a leftover of an earlier holder of the name,
-// whose jail is gone (the reaper frees a name only then): no live microVM is using it.
-// The uid's current holder says nothing about the device. A teardown that kept a
-// stuck tap's name gave its uid back, so another launch holding that uid is the
-// ordinary case, and treating it as foreign stranded the tap (or, as could-not-tell,
-// blocked recovery until a lease that recovery itself had to reach let the uid go).
+// claimed, and a name has one claim, which this jail holds. So a tap under it owned by
+// a jail uid is this jail's own, or a leftover of an earlier holder of the name, whose
+// jail is gone (the reaper frees a name only then): no live microVM is using it. The
+// uid's current holder says nothing about the device. A teardown that kept a stuck
+// tap's name gave its uid back, and though no launch is now handed a uid that owns a
+// device (claimUID, #522), one that held it before the device was left (an earlier
+// billet's) still can, and treating it as foreign stranded the tap (or, as
+// could-not-tell, blocked recovery until a lease that recovery itself had to reach let
+// the uid go).
 //
 // THIS JAIL'S OWN CLAIM COUNTS OUTSIDE THE RANGE, so a range changed under a running
 // microVM does not strand the tap it made.
