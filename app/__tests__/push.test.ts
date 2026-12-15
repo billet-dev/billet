@@ -3,6 +3,7 @@ import {
   forgetOthers,
   isThisBrowser,
   keyBytes,
+  memoryOver,
   turnOffHere,
   turnOn,
   within,
@@ -87,20 +88,36 @@ describe("web push from the app", () => {
     expect(m.held()).toEqual({ owner: 42, device: "dev-1" });
   });
 
-  it("keeps a subscription made with the deployment's key, and replaces one made with another", async () => {
+  it("keeps a subscription its person made with the deployment's key, and replaces one made with another", async () => {
     const ended: string[] = [];
     const same = aBrowser({}, aSub("https://push.example.com/held", ended));
     const { api, sent } = anApi();
 
-    expect(await turnOn(same.b, api, aMemory().mem, 42)).toBe("on");
+    expect(await turnOn(same.b, api, aMemory({ owner: 42, device: "dev-0" }).mem, 42)).toBe("on");
     expect(same.asked).toEqual(["permission", "register"]);
     expect(sent[0]).toMatchObject({ endpoint: "https://push.example.com/held" });
 
     const other = aBrowser({}, aSub("https://push.example.com/stale", ended, [1, 2, 3, 254]));
-    expect(await turnOn(other.b, api, aMemory().mem, 42)).toBe("on");
+    expect(await turnOn(other.b, api, aMemory({ owner: 42, device: "dev-0" }).mem, 42)).toBe("on");
     expect(ended).toEqual(["https://push.example.com/stale"]);
     expect(other.asked).toEqual(["permission", "register", "subscribe 1,2,3,255 true"]);
     expect(sent[1]).toMatchObject({ endpoint: "https://push.example.com/new" });
+  });
+
+  it("ends another person's subscription, or nobody's it knows of, and closes what it showed, before its person's is made", async () => {
+    for (const start of [{ owner: 7, device: "dev-7" }, null]) {
+      const ended: string[] = [];
+      const { b, asked, closed } = aBrowser({}, aSub("https://push.example.com/theirs", ended));
+      const { api, sent } = anApi();
+      const m = aMemory(start);
+
+      expect(await turnOn(b, api, m.mem, 42)).toBe("on");
+      expect(ended).toEqual(["https://push.example.com/theirs"]);
+      expect(closed).toEqual(["shown"]);
+      expect(asked).toEqual(["permission", "register", "subscribe 1,2,3,255 true"]);
+      expect(sent).toEqual([expect.objectContaining({ endpoint: "https://push.example.com/new" })]);
+      expect(m.held()).toEqual({ owner: 42, device: "dev-1" });
+    }
   });
 
   it("says a browser that cannot, or was not allowed to, and subscribes and remembers nothing", async () => {
@@ -141,8 +158,9 @@ describe("web push from the app", () => {
     }
   });
 
-  it("forgets quietly where there is nothing to end, and says a failure rather than throwing", async () => {
-    expect(await forgetOthers(aBrowser().b, aMemory().mem, 42)).toBe(false);
+  it("answers whether its cleanup was done, and says a failure rather than throwing", async () => {
+    // NOTHING TO END is cleanup done; no registration, no support or a lookup that failed is not.
+    expect(await forgetOthers(aBrowser().b, aMemory().mem, 42)).toBe(true);
     expect(await forgetOthers(aBrowser({ registered: async () => undefined }).b, aMemory().mem, 42)).toBe(false);
     expect(await forgetOthers(aBrowser({ supported: false }, aSub("https://x/held")).b, aMemory().mem, 42)).toBe(false);
     expect(await forgetOthers(aBrowser({ registered: async () => Promise.reject(new Error("gone")) }).b, aMemory().mem, 42)).toBe(false);
@@ -182,5 +200,45 @@ describe("web push from the app", () => {
   it("reads a key's base64url and refuses a subscription with no keys", () => {
     expect(Array.from(keyBytes("-_8"))).toEqual([251, 255]);
     expect(() => bodyOf({ toJSON: () => ({ endpoint: "https://x" }), unsubscribe: async () => true })).toThrow(/no endpoint or keys/);
+  });
+});
+
+describe("web push's cleanup and memory", () => {
+  it("closes what was shown though the subscription cannot be read, and ends it though what was shown cannot be listed", async () => {
+    const lost = aBrowser();
+    const reg = await lost.b.register();
+    reg.pushManager.getSubscription = () => Promise.reject(new Error("lost"));
+    expect(await forgetOthers({ ...lost.b, registered: async () => reg }, aMemory().mem, 42)).toBe(false);
+    expect(lost.closed).toEqual(["shown"]);
+
+    const ended: string[] = [];
+    const unlisted = aBrowser({}, aSub("https://push.example.com/held", ended));
+    const reg2 = await unlisted.b.register();
+    reg2.getNotifications = () => Promise.reject(new Error("unlisted"));
+    expect(await forgetOthers({ ...unlisted.b, registered: async () => reg2 }, aMemory().mem, 42)).toBe(false);
+    expect(ended).toEqual(["https://push.example.com/held"]);
+  });
+
+  it("remembers in storage, which another tab may change, and in the page where storage refuses", () => {
+    const items = new Map<string, string>();
+    const storage = { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), removeItem: (k: string) => void items.delete(k) };
+    const mem = memoryOver(storage);
+    mem.set({ owner: 42, device: "dev-1" });
+    expect(mem.get()).toEqual({ owner: 42, device: "dev-1" });
+    // ANOTHER TAB'S WORD IS THE WORD.
+    items.delete("billet.push");
+    expect(mem.get()).toBeNull();
+    items.set("billet.push", "not JSON");
+    expect(mem.get()).toBeNull();
+
+    const refusing = memoryOver({ getItem: () => null, setItem: () => { throw new Error("full"); }, removeItem: () => {} });
+    refusing.set({ owner: 42, device: "dev-1" });
+    expect(isThisBrowser(refusing, "dev-1")).toBe(true);
+    refusing.clear();
+    expect(refusing.get()).toBeNull();
+
+    const none = memoryOver(undefined);
+    none.set({ owner: 42, device: "dev-1" });
+    expect(none.get()).toEqual({ owner: 42, device: "dev-1" });
   });
 });

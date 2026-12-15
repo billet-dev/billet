@@ -154,3 +154,35 @@ describe("the push worker's script", () => {
     expect(listened).toEqual([]);
   });
 });
+
+// THE WORK HANDED TO waitUntil COVERS THE LAST OF IT: the event stays open until the notification is shown and
+// until the window is opened, so a browser never ends the worker before either.
+describe("the push worker's events", () => {
+  it("stays open until the notification is shown, and until the window is opened", async () => {
+    let release = () => {};
+    const handlers: Record<string, Handler> = {};
+    const scope = {
+      addEventListener: (name: string, h: Handler) => void (handlers[name] = h),
+      registration: { showNotification: () => new Promise<void>((resolve) => (release = resolve)) },
+      clients: { openWindow: () => new Promise<void>((resolve) => (release = resolve)) },
+    };
+    jest.requireActual<WorkerModule>("../public/install/push-worker.js").pushWorker(scope, async () => ({
+      ok: true,
+      json: async () => ({ github_id: 42 }),
+    }));
+
+    for (const [name, extra] of [
+      ["push", push({ workspace: ws, name: "x", event: "finished", owner: 42 })],
+      ["notificationclick", { notification: { data: { workspace: ws }, close: () => {} } }],
+    ] as const) {
+      let settled = false;
+      let waited: Promise<unknown> = Promise.resolve();
+      handlers[name]!({ waitUntil: (p) => void (waited = p.then(() => void (settled = true))), ...extra });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(settled).toBe(false);
+      release();
+      await waited;
+      expect(settled).toBe(true);
+    }
+  });
+});

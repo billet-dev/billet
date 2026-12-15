@@ -56,6 +56,56 @@ export interface PushMemory {
   clear(): void;
 }
 
+// The part of a browser's storage memoryOver uses.
+export interface PushStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const memoryKey = "billet.push";
+
+// memoryOver keeps who turned this browser on in storage, or in this page where storage refuses it (or there
+// is none), so a page whose storage keeps nothing still knows which device is this browser's own; storage that
+// took the write is the one word, which another tab may change. One it cannot read is none.
+export function memoryOver(storage: PushStorage | undefined): PushMemory {
+  let page: Turned | null = null;
+
+  return {
+    get: () => {
+      try {
+        const v = JSON.parse(storage?.getItem(memoryKey) ?? "null") as Partial<Turned> | null;
+        if (v && typeof v.owner === "number" && typeof v.device === "string") {
+          return { owner: v.owner, device: v.device };
+        }
+      } catch {
+        // UNREAD IS THIS PAGE'S OWN COPY, where it has one.
+      }
+
+      return page;
+    },
+    set: (t) => {
+      try {
+        if (!storage) {
+          throw new Error("no storage");
+        }
+        storage.setItem(memoryKey, JSON.stringify(t));
+        page = null;
+      } catch {
+        page = t;
+      }
+    },
+    clear: () => {
+      page = null;
+      try {
+        storage?.removeItem(memoryKey);
+      } catch {
+        // NOTHING KEPT, NOTHING TO CLEAR.
+      }
+    },
+  };
+}
+
 // The control plane as this file asks it.
 export interface PushApi {
   key(): Promise<string>;
@@ -114,7 +164,13 @@ export async function turnOn(b: PushBrowser, api: PushApi, mem: PushMemory, owne
   const reg = await b.register();
   const key = keyBytes(await api.key());
   let sub = await reg.pushManager.getSubscription();
-  if (sub && !sameKey(sub, key)) {
+  // ANOTHER PERSON'S, OR NOBODY'S IT KNOWS OF, is ended and what it showed closed before this person's is made,
+  // whether or not the app's opening got to it first; and one made with another key is replaced.
+  const turned = mem.get();
+  if (sub && (!turned || turned.owner !== owner)) {
+    await endHere(reg, sub);
+    sub = null;
+  } else if (sub && !sameKey(sub, key)) {
     await sub.unsubscribe();
     sub = null;
   }
@@ -133,6 +189,14 @@ async function closeShown(reg: PushReg): Promise<void> {
   }
 }
 
+// endHere closes what the worker showed and ends sub (where given), each whatever became of the other: a
+// failure of one keeps nothing of the other from being done. It answers whether both were done.
+async function endHere(reg: PushReg, sub: PushSub | null | Promise<PushSub | null>): Promise<boolean> {
+  const [shown, ended] = await Promise.allSettled([closeShown(reg), Promise.resolve(sub).then((s) => s?.unsubscribe())]);
+
+  return shown.status === "fulfilled" && ended.status === "fulfilled";
+}
+
 // forgetOthers is the app opening under person: a subscription this browser holds that person did not turn on
 // here is ended, and what it showed closed. It asks nothing and gives nothing to the control plane. A failure
 // is said, never thrown: it runs as the app opens.
@@ -146,14 +210,15 @@ export async function forgetOthers(b: PushBrowser, mem: PushMemory, person: numb
       return false;
     }
     const reg = await b.registered();
-    const sub = reg ? await reg.pushManager.getSubscription() : null;
-    if (reg) {
-      await closeShown(reg);
+    if (!reg) {
+      mem.clear();
+
+      return false;
     }
-    await sub?.unsubscribe();
+    const done = await endHere(reg, reg.pushManager.getSubscription());
     mem.clear();
 
-    return !!sub;
+    return done;
   } catch {
     return false;
   }
@@ -169,11 +234,9 @@ export async function turnOffHere(b: PushBrowser, mem: PushMemory): Promise<void
       return;
     }
     const reg = await b.registered();
-    if (!reg) {
-      return;
+    if (reg) {
+      await endHere(reg, reg.pushManager.getSubscription());
     }
-    await closeShown(reg);
-    await (await reg.pushManager.getSubscription())?.unsubscribe();
   } catch {
     // NOTHING HERE KEEPS A SIGN-OUT: its session's end drops the device whatever the browser did.
   }

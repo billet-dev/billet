@@ -34,9 +34,11 @@ export default function Layout() {
   // THIS BROWSER HEARS ONLY THE PERSON WHO TURNED IT ON (#519, ADR-063): whenever the app finds another person
   // signed in here, a subscription this browser holds is ended and what it showed closed, never given to the
   // new person, who did not ask for it.
-  const person = session.state === "ok" ? (session.value.github_id ?? 0) : 0;
+  // A SESSION READ THAT SAYS NO GITHUB PERSON (an issuer's, unlinked) is another person too, never a read
+  // still pending: only that waits.
+  const person = session.state === "ok" ? (session.value.github_id ?? 0) : -1;
   useEffect(() => {
-    if (person > 0) {
+    if (person >= 0) {
       void forgetOthers(browserPush, pushMemory, person);
     }
   }, [person]);
