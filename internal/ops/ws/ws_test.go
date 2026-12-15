@@ -309,7 +309,7 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 			return
 		}
 		writeJSON(w, http.StatusOK, apiwire.WorkspaceResponse{ID: id, Name: "feature-one", State: apiwire.WorkspaceState(state),
-			Storage: readStorage, Request: readRequest, RemovalRefusal: removalRefusal, Recovery: recovery,
+			Storage: readStorage, Request: apiwire.WorkspaceRequest(readRequest), RemovalRefusal: removalRefusal, Recovery: recovery,
 			SuspendRefusal: suspendRefusal,
 			Agent:          agent, SuspendHolders: holders, SuspendEnded: ended})
 	})

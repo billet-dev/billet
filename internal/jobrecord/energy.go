@@ -63,15 +63,28 @@ func EnergyEstimateJSONOf(e cloudenergy.Estimate, ok bool) *EnergyEstimateJSON {
 		MinWattsPerVCPU: cloudenergy.MinWattsPerVCPU, MaxWattsPerVCPU: cloudenergy.MaxWattsPerVCPU}
 }
 
+// PredictionLevel is how specific the key a prediction was learned under is (internal/alloc's
+// RuntimeLevels, which a test holds this set to): the job, its name without matrix values, its tier, or
+// nothing learned.
+type PredictionLevel string
+
+// The levels a prediction is learned at.
+const (
+	PredictionByJob     PredictionLevel = "job"
+	PredictionByName    PredictionLevel = "name"
+	PredictionByTier    PredictionLevel = "tier"
+	PredictionByDefault PredictionLevel = "default"
+)
+
 // PredictionJSON is a job's prediction in its record. RuntimeSeconds and
 // ErrorSeconds are null while the job has no runtime.
 type PredictionJSON struct {
-	MedianSeconds  float64  `json:"median_seconds"`
-	P90Seconds     float64  `json:"p90_seconds"`
-	Samples        int      `json:"samples"`
-	Level          string   `json:"level"`
-	RuntimeSeconds *float64 `json:"runtime_seconds"`
-	ErrorSeconds   *float64 `json:"error_seconds"`
+	MedianSeconds  float64         `json:"median_seconds"`
+	P90Seconds     float64         `json:"p90_seconds"`
+	Samples        int             `json:"samples"`
+	Level          PredictionLevel `json:"level"`
+	RuntimeSeconds *float64        `json:"runtime_seconds"`
+	ErrorSeconds   *float64        `json:"error_seconds"`
 }
 
 // PredictionJSONOf is a job's prediction member, nil with none.
@@ -82,7 +95,7 @@ func PredictionJSONOf(rec alloc.JobRecord) *PredictionJSON {
 	}
 
 	out := &PredictionJSON{MedianSeconds: p.Median.Seconds(), P90Seconds: p.P90.Seconds(),
-		Samples: p.Samples, Level: string(p.Level)}
+		Samples: p.Samples, Level: PredictionLevel(p.Level)}
 
 	if d, ok := rec.Runtime(); ok {
 		runtime, off := d.Seconds(), (d - p.Median).Seconds()

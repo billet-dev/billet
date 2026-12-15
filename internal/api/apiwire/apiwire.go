@@ -107,11 +107,11 @@ type WorkspaceResponse struct {
 	// ever made, or the discard not performed because its store was acknowledged lost;
 	// empty for one not destroyed, or destroyed before it was recorded.
 	Storage string `json:"storage"`
-	// Request is an explicit request not yet carried out: suspend, resume, destroy
+	// Request is an explicit request not yet carried out: suspend, resume, destroy, recover
 	// or empty; RequestedBy and RequestedAt say who asked and when.
-	Request     string `json:"request"`
-	RequestedBy string `json:"requested_by"`
-	RequestedAt string `json:"requested_at"`
+	Request     WorkspaceRequest `json:"request"`
+	RequestedBy string           `json:"requested_by"`
+	RequestedAt string           `json:"requested_at"`
 	// Branch is the branch a fork was given, and ForkedFrom the workspace it was
 	// forked from.
 	Branch     string `json:"branch"`
@@ -210,7 +210,7 @@ type WorkspaceResponse struct {
 	DestroyedAt  string `json:"destroyed_at"`
 	// Role is what the asker reaches it as (#1322): owner, or viewer or collaborator for
 	// a person it is shared with.
-	Role string `json:"role"`
+	Role WorkspaceRole `json:"role"`
 	// Shares is who its owner shares it with, shown to its owner alone; a person it is
 	// shared with sees only their own Role.
 	Shares []WorkspaceShare `json:"shares,omitempty"`
@@ -428,19 +428,19 @@ type StartAgentResponse struct {
 // otherwise refused. An agent that crashes while on the task is started again on its
 // conversation as any is, and is not told to go on with it.
 type GiveTaskRequest struct {
-	Prompt         string `json:"prompt"`
-	PermissionMode string `json:"permission_mode,omitempty"`
-	Interrupt      bool   `json:"interrupt,omitempty"`
+	Prompt         string    `json:"prompt"`
+	PermissionMode AskedMode `json:"permission_mode,omitempty"`
+	Interrupt      bool      `json:"interrupt,omitempty"`
 }
 
 // GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start
 // is carried out under, which the workspace's agent shows beside what became of it
 // (agent.start_request and agent.start_outcome), and PermissionMode the mode it runs in.
 type GiveTaskResponse struct {
-	Workspace      string `json:"workspace"`
-	Request        string `json:"request"`
-	PermissionMode string `json:"permission_mode"`
-	Interrupt      bool   `json:"interrupt"`
+	Workspace      string       `json:"workspace"`
+	Request        string       `json:"request"`
+	PermissionMode SettableMode `json:"permission_mode"`
+	Interrupt      bool         `json:"interrupt"`
 }
 
 // WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623):
@@ -451,12 +451,12 @@ type GiveTaskResponse struct {
 // workspace rides its first launch and is continued after a crash; one confirmed on a running
 // workspace is its agent's next turn, and is not.
 type WaitingTask struct {
-	ID             string    `json:"id"`
-	Prompt         string    `json:"prompt"`
-	PermissionMode string    `json:"permission_mode"`
-	AskedBy        string    `json:"asked_by"`
-	AskedAt        string    `json:"asked_at"`
-	State          TaskState `json:"state"`
+	ID             string     `json:"id"`
+	Prompt         string     `json:"prompt"`
+	PermissionMode ClientMode `json:"permission_mode"`
+	AskedBy        string     `json:"asked_by"`
+	AskedAt        string     `json:"asked_at"`
+	State          TaskState  `json:"state"`
 }
 
 // ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session
@@ -470,12 +470,34 @@ type ConfirmTaskRequest struct {
 // launch, which asks it; otherwise Request is the start its running workspace's guest accepted it
 // under, which the workspace's agent shows beside what became of it.
 type ConfirmTaskResponse struct {
-	Workspace      string `json:"workspace"`
-	Task           string `json:"task"`
-	Rode           bool   `json:"rode"`
-	Request        string `json:"request"`
-	PermissionMode string `json:"permission_mode"`
+	Workspace      string     `json:"workspace"`
+	Task           string     `json:"task"`
+	Rode           bool       `json:"rode"`
+	Request        string     `json:"request"`
+	PermissionMode ClientMode `json:"permission_mode"`
 }
+
+// AskedMode is the mode a request asks an agent in: a SettableMode, or empty for auto.
+type AskedMode string
+
+// The modes a request may ask.
+const (
+	AskedDefault     AskedMode = ""
+	AskedAcceptEdits AskedMode = "acceptEdits"
+	AskedAuto        AskedMode = "auto"
+	AskedBypass      AskedMode = "bypassPermissions"
+)
+
+// ClientMode is the mode a task an MCP client asked runs in: auto or acceptEdits, never bypassPermissions,
+// which only a workspace's owner names by their own hand (internal/alloc's check, which a test holds this
+// set to).
+type ClientMode string
+
+// The modes a client's task runs in.
+const (
+	ClientAuto        ClientMode = "auto"
+	ClientAcceptEdits ClientMode = "acceptEdits"
+)
 
 // WorkspaceList is one person's workspaces: their own, or those shared with them.
 type WorkspaceList struct {
@@ -485,17 +507,17 @@ type WorkspaceList struct {
 // The grantees a share names (#1322).
 const (
 	// GranteePerson is one person, by GitHub's id and the login it resolved from.
-	GranteePerson = "person"
+	GranteePerson ShareGrantee = "person"
 	// GranteeWriters is everyone GitHub says may write the workspace's repository, each
 	// proved when they use it.
-	GranteeWriters = "writers"
+	GranteeWriters ShareGrantee = "writers"
 )
 
 // WorkspaceShare is one share of a workspace: whom it names, at what role, and who
 // granted it when.
 type WorkspaceShare struct {
 	// Grantee is person or writers.
-	Grantee string `json:"grantee"`
+	Grantee ShareGrantee `json:"grantee"`
 	// Login and GitHubID are a person's: the login as it was when the share was made,
 	// and GitHub's id for them, which decides. Empty for the writers.
 	Login    string `json:"login,omitempty"`
@@ -531,6 +553,33 @@ func (ShareRequest) OpenAPIOneOf() [][]string { return [][]string{{"login"}, {"w
 // ShareRole is what a share lets its grantee do (#1334): the closed set workspace.Roles names, which a test
 // holds these to.
 type ShareRole string
+
+// WorkspaceRequest is an explicit request a workspace has not yet carried out, empty for none
+// (internal/workspace's Requests, which a test holds this set to).
+type WorkspaceRequest string
+
+// A workspace's requests.
+const (
+	RequestNone    WorkspaceRequest = ""
+	RequestSuspend WorkspaceRequest = "suspend"
+	RequestResume  WorkspaceRequest = "resume"
+	RequestDestroy WorkspaceRequest = "destroy"
+	RequestRecover WorkspaceRequest = "recover"
+)
+
+// WorkspaceRole is what a person reaches a workspace as: its owner, or a person it is shared with in a
+// ShareRole.
+type WorkspaceRole string
+
+// What a person reaches a workspace as.
+const (
+	WorkspaceOwner        WorkspaceRole = "owner"
+	WorkspaceViewer       WorkspaceRole = "viewer"
+	WorkspaceCollaborator WorkspaceRole = "collaborator"
+)
+
+// ShareGrantee is who a share names: one person, or every person who may write its repository.
+type ShareGrantee string
 
 // The roles a share gives.
 const (
@@ -582,7 +631,7 @@ type CreateWorkspaceRequest struct {
 	Prompt string `json:"prompt,omitempty"`
 	// PermissionMode is how the agent asks for a tool's permission while it runs the task:
 	// auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
-	PermissionMode string `json:"permission_mode,omitempty"`
+	PermissionMode AskedMode `json:"permission_mode,omitempty"`
 	// Host is the host the workspace is placed on, by its node name (#519): placed there or
 	// refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any
 	// host with room.

@@ -14,19 +14,22 @@ import (
 // maxCacheRepositories bounds the repositories a cache read lists, those with the most jobs.
 const maxCacheRepositories = 20
 
+// CacheKind is a cache a job's record names, as the API words it.
+type CacheKind string
+
 // The caches a job's record names, as the API words them.
 const (
-	CacheImage   = "image"
-	CacheActions = "actions"
-	CacheSticky  = "sticky"
-	CacheGit     = "git"
-	CacheBazel   = "bazel"
-	CacheGo      = "go"
-	CacheNpm     = "npm"
+	CacheImage   CacheKind = "image"
+	CacheActions CacheKind = "actions"
+	CacheSticky  CacheKind = "sticky"
+	CacheGit     CacheKind = "git"
+	CacheBazel   CacheKind = "bazel"
+	CacheGo      CacheKind = "go"
+	CacheNpm     CacheKind = "npm"
 )
 
 // cacheKinds is every cache, in the order an answer lists them.
-var cacheKinds = []string{CacheImage, CacheActions, CacheSticky, CacheGit, CacheBazel, CacheGo, CacheNpm}
+var cacheKinds = []CacheKind{CacheImage, CacheActions, CacheSticky, CacheGit, CacheBazel, CacheGo, CacheNpm}
 
 // OutcomeCount is how many jobs one cache did one thing for, in the node's words (warm, cold,
 // unavailable, bypassed, disabled, unused; for the Actions cache served, spliced, off).
@@ -40,7 +43,7 @@ type OutcomeCount struct {
 // Cold are those it found warm or cold (none for the Actions cache, which serves calls rather
 // than restores a store).
 type CacheOutcomes struct {
-	Cache    string         `json:"cache"`
+	Cache    CacheKind      `json:"cache"`
 	Observed int            `json:"observed"`
 	Warm     int            `json:"warm"`
 	Cold     int            `json:"cold"`
@@ -49,9 +52,9 @@ type CacheOutcomes struct {
 
 // RepositoryCache is what one cache found for one repository's jobs: warm or cold.
 type RepositoryCache struct {
-	Cache string `json:"cache"`
-	Warm  int    `json:"warm"`
-	Cold  int    `json:"cold"`
+	Cache CacheKind `json:"cache"`
+	Warm  int       `json:"warm"`
+	Cold  int       `json:"cold"`
 }
 
 // RepositoryCaches is one repository's jobs and what each cache that found its store warm or
@@ -138,10 +141,10 @@ func (a *API) jobCaches(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 }
 
 // factCaches is each cache's outcome for one job, by the API's name for the cache.
-func factCaches(f *alloc.JobFact) map[string]string {
+func factCaches(f *alloc.JobFact) map[CacheKind]string {
 	c := f.Caches
 
-	return map[string]string{
+	return map[CacheKind]string{
 		CacheImage: string(c.ImageCache), CacheActions: string(c.ActionsCache), CacheSticky: string(c.Sticky),
 		CacheGit: string(c.Git), CacheBazel: string(c.Bazel), CacheGo: string(c.Go), CacheNpm: string(c.Npm),
 	}
@@ -160,9 +163,9 @@ func cachesOf(window string, read statsRead, seen []*alloc.JobFact) JobCaches {
 		Partial: read.partial, Jobs: len(seen), Caches: make([]CacheOutcomes, 0, len(cacheKinds)),
 		Repositories: []RepositoryCaches{}}
 
-	counts := map[string]map[string]int{}
+	counts := map[CacheKind]map[string]int{}
 	type warmCold struct{ warm, cold int }
-	byRepo := map[string]map[string]*warmCold{}
+	byRepo := map[string]map[CacheKind]*warmCold{}
 	jobsOf := map[string]int{}
 	for _, f := range seen {
 		// ONE REPOSITORY WHATEVER ITS CASE: GitHub's names are case-insensitive, as a grant reads
@@ -181,7 +184,7 @@ func cachesOf(window string, read statsRead, seen []*alloc.JobFact) JobCaches {
 				continue
 			}
 			if byRepo[repo] == nil {
-				byRepo[repo] = map[string]*warmCold{}
+				byRepo[repo] = map[CacheKind]*warmCold{}
 			}
 			wc := byRepo[repo][cache]
 			if wc == nil {

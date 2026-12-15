@@ -217,7 +217,7 @@ describe("a workspace's screen", () => {
   const waitingTask = {
     id: "ab".repeat(16),
     prompt: "Fix the flaky test.",
-    permission_mode: "auto",
+    permission_mode: "auto" as const,
     asked_by: "Claude Desktop",
     asked_at: "2026-12-06T10:00:00Z",
     state: "waiting" as const,
@@ -265,7 +265,7 @@ describe("a waiting task's controls", () => {
       prompt: `do ${id}`,
       asked_by: "client",
       asked_at: "2026-12-13T09:30:00Z",
-      permission_mode: "default",
+      permission_mode: "auto",
       state: "waiting",
     });
     const a = actions();
@@ -295,7 +295,7 @@ describe("a waiting task's controls", () => {
       prompt: `do ${id}`,
       asked_by: "client",
       asked_at: "2026-12-13T09:30:00Z",
-      permission_mode: "default",
+      permission_mode: "auto",
       state: "waiting",
     });
     const a = actions();

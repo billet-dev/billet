@@ -142,5 +142,5 @@ func confirmTask(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return taskEnded(env.Stdout, id, apiwire.GiveTaskResponse{Workspace: id, Request: confirmed.Request,
-		PermissionMode: confirmed.PermissionMode, Interrupt: *interrupt}, outcome, agent, *c.asJSON)
+		PermissionMode: apiwire.SettableMode(confirmed.PermissionMode), Interrupt: *interrupt}, outcome, agent, *c.asJSON)
 }

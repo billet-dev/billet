@@ -957,7 +957,7 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 	return WorkspaceResponse{StartWaiting: waiting, StartWaitingSince: stamp(waitingSince),
 		EgressClosed: closed, EgressClosedSince: stamp(closedSince), Role: workspace.BasisOwner, ID: ws.ID, Name: ws.Name, Repository: ws.Repository, Organisation: ws.Organisation,
 		Owner: ws.Owner, Golden: ws.GoldenID, State: apiwire.WorkspaceState(ws.ShownState()), Storage: ws.DestroyProof.Describe(),
-		Request:     string(ws.Request),
+		Request:     apiwire.WorkspaceRequest(ws.Request),
 		RequestedBy: ws.RequestedBy, RequestedAt: stamp(ws.RequestedAt), Branch: ws.Branch,
 		ForkedFrom: ws.ForkedFrom, Recovery: ws.Recovery, IdleWarnedAt: stamp(ws.IdleWarnedAt),
 		TokenRefusal: ws.TokenRefusal.Describe(), SecretsRefusal: ws.SecretsRefusal.Describe(ws.GoldenID),
