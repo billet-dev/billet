@@ -973,3 +973,23 @@ func TestNoSealingKeyIsSaidAsWhatToDo(t *testing.T) {
 		t.Error("another failure was said as no sealing key")
 	}
 }
+
+// A DEVICE'S SERVICE IS WORDED BY ITS ENDPOINT'S HOST (ADR-063): Chrome's FCM and the host open-source Chromium
+// builds subscribe at are both Google's (measured 2026-12-15), and a host no rule names is other.
+func TestADevicesServiceIsWordedByItsHost(t *testing.T) {
+	t.Parallel()
+
+	for endpoint, want := range map[string]string{
+		"https://fcm.googleapis.com/fcm/send/abc":                PushServiceGoogle,
+		"https://jmt17.google.com/fcm/send/abc":                  PushServiceGoogle,
+		"https://updates.push.services.mozilla.com/wpush/v2/abc": PushServiceMozilla,
+		"https://web.push.apple.com/abc":                         PushServiceApple,
+		"https://wns2-par02p.notify.windows.com/w/?token=abc":    PushServiceMicrosoft,
+		"https://jmt17.google.com.example.com/fcm/send/abc":      PushServiceOther,
+		"https://push.example.com/abc":                           PushServiceOther,
+	} {
+		if got := serviceOf(endpoint); got != want {
+			t.Errorf("serviceOf(%q) = %q, want %q", endpoint, got, want)
+		}
+	}
+}

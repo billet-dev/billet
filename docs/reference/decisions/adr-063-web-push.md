@@ -88,7 +88,7 @@ Instead, the scalar is sealed under the deployment's own data key in the `push` 
 A subscription's endpoint is a URL the browser chose, so without a list the controller would send to any host a person names. An endpoint is refused at subscription unless it is https on `server.edge.push.services`, and checked again at every send. Its host must be ASCII DNS labels, never an address. It is spelled once, in lower case with no port and an empty path as the root, and that spelling is checked, signed for, sent to and kept.
 
 - **The list's entries.** Each is an exact host, or `*.` and a domain for a service whose hosts vary by region below one domain.
-- **The default.** The major browsers' services: Google's FCM, Mozilla's autopush, Apple's web push, and Windows' notification service under `*.notify.windows.com`. The hosts are taken from each service's documentation, not measured from a browser, so the list is the operator's to change.
+- **The default.** The major browsers' services: Google's FCM, Mozilla's autopush, Apple's web push, and Windows' notification service under `*.notify.windows.com`. The hosts are taken from each service's documentation, not measured from a browser, so the list is the operator's to change. One is measured: open-source Chromium builds subscribe at `jmt17.google.com`, not `fcm.googleapis.com`, and it delivers (see the measurement below).
 - **The client.** Sending uses the client billet sends to every address someone else chose with (`alerts.NewClient`): bounded, refusing redirects, keeping no connection, and quoting nothing of the answer.
 - **The protocol.** Encryption is RFC 8291's, held byte for byte to the RFC's own example (`internal/webpush`). VAPID is RFC 8292's: an ES256 token, signed as raw r and s, for the endpoint's origin, valid twelve hours. Its subject is `server.edge.push.subject`, a `mailto:` or an `https://` URL spelled as it is sent, or the edge's public URL where that is https.
 - **What a push service holds.** A message is held for at most ten minutes and never past its session's expiry, counted as each device is sent to and less the ten seconds its send may take, which its own deadline bounds. So a device signed out hears at most what was sent before. It carries no `Topic`, which would show the workspace's id to the push service in the clear.
@@ -110,6 +110,22 @@ A subscription's endpoint is a URL the browser chose, so without a list the cont
 - `DELETE /api/v1/push/subscriptions/{id}`, only while the session asking still stands for its owner, read in the write.
 
 **Off unless asked.** `server.edge.push.enabled` is false by default. With it off, the routes answer 501 and the notifier does not run.
+
+**Measured across browsers, 2026-12-15.** The committed export was served through the edge's real handler, with its own policies (the app's for the page, the worker's for `/install/push-worker.js`), and only the session stubbed to say whose browser it is. Each browser came from Playwright 1.65.2's image, reaching the edge as `localhost` (a secure context) and the push services over the internet. The page registered the real worker and subscribed. billet's own sender (`internal/webpush`) then sent a push for owner 7 with the session saying 7, and another with it saying 8.
+
+| Browser | Worker under its policy | Subscribe | Owner's push shown | Another's dropped |
+|---|---|---|---|---|
+| Firefox 159, headed | registered, no violation | at `updates.push.services.mozilla.com` | yes | yes |
+| Chromium 159 (open-source build), headed | registered, no violation | at `jmt17.google.com` | yes | yes |
+| WebKit 27.2 (WebKitGTK), headed or headless | registered, no violation | refused: a valid 65-byte key is "not a valid P-256 public key", as bytes or base64url | not shown: the registration may not show notifications | — |
+
+- **Every browser:** the worker registers from the export under its own policy, and the page's policy and the worker's report no violation. In Firefox and Chromium each push woke the worker, which asked `/api/v1/session` from the worker (`Sec-Fetch-Dest: empty`) before deciding.
+- **Where a measurement does not apply:**
+  - Playwright's Firefox ships with its push server switched off, so it was measured with `dom.push.serverURL` set back to Mozilla's own, as a person's Firefox has it.
+  - Headless Firefox can show no notification at all (a control the page shows fails), so display was measured headed, under a virtual display, with Firefox's own alert window (`alerts.useSystemBackend` false) in a container with no desktop notification service.
+  - A fresh Chromium context is incognito, where Chromium has no Push API, and headless Chromium has no push service, so Chromium was measured headed, in a profile of its own.
+  - WebKit on Linux has no working Push API, and Safari's push service is Apple's, on Apple's platforms, so Safari is not measured here.
+- **The finding:** open-source Chromium subscribes at `jmt17.google.com`, which billet's default services did not name, so its devices were refused. The default now names it, and the device list words it as Google's service.
 
 ## Consequences
 
