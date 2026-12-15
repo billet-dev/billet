@@ -364,8 +364,9 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 	defer listener.Close()
 
 	// RELEASED WHATEVER HAPPENS NEXT: the node was told so, and the fork's own metadata
-	// is in place. A hand-off that fails leaves a node that lost its answer to unwind
-	// the fork, which is what it does for a fork it cannot tell was released.
+	// is in place. A hand-off that fails leaves a node that lost its answer with a release
+	// it cannot confirm, which it takes as given for a runner's fork and unwinds for any
+	// other (#1057).
 	if err := handOffRelease(ctx, listener); err != nil {
 		log.Warn("the release will not be answered again", "error", err)
 	}

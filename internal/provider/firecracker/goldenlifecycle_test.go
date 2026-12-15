@@ -351,8 +351,9 @@ func TestAForkWhoseAnswerIsLostIsStillReleased(t *testing.T) {
 	}
 }
 
-// A FORK WHOSE RELEASE IS NEVER RECEIVED IS UNWOUND, though "release" was written: a
-// guest that then stops listening proves nothing, and only a "released" is a release.
+// A FORK THAT IS NOT A RUNNER'S, WHOSE RELEASE IS NEVER ANSWERED, IS UNWOUND, though "release" was
+// written: a guest that then stops listening proves nothing. A runner's fork is taken as released
+// (#1057, TestARunnersForkWhoseReleaseIsNeverAnsweredRuns).
 func TestAForkWhoseReleaseIsNeverReceivedIsUnwound(t *testing.T) {
 	t.Parallel()
 
