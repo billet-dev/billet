@@ -3,6 +3,7 @@ package egress
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,7 +30,7 @@ func TestAnOpenForkIsRefusedTheHostsNetworksOnItsOwn(t *testing.T) {
 	}
 
 	dns := strings.Index(script, "th dport 53 meta mark set")
-	refused := strings.Index(script, "goto deny_"+guestKey)
+	refused := strings.Index(script, "goto refuse_"+guestKey)
 
 	if dns < 0 || refused < 0 || refused < dns || !strings.Contains(script[dns:refused], "accept") {
 		t.Errorf("the open fork's DNS to its gateway is not accepted ahead of its refusal:\n%s", script)
@@ -48,6 +49,7 @@ func TestAnOpenForkWhoseHostsNetworksCannotBeReadIsRefusedThemOnceTheyCanBe(t *t
 
 	f := newFakeNft()
 	h := vpnHost(t, f, provedRules)
+	h.own = heldOwn(t, "198.51.100.9")
 
 	h.lifecycle.Lock()
 	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
@@ -58,8 +60,10 @@ func TestAnOpenForkWhoseHostsNetworksCannotBeReadIsRefusedThemOnceTheyCanBe(t *t
 	}
 
 	first := lastScriptWith(t, f, "job_"+guestKey)
-	if !strings.Contains(first, "10.0.0.0/8") || strings.Contains(first, mainLAN.String()) {
-		t.Fatalf("with its host's networks unread, the open fork is not refused the internal ranges alone:\n%s", first)
+	if !strings.Contains(first, "10.0.0.0/8") || !strings.Contains(first, "198.51.100.9/32") ||
+		strings.Contains(first, mainLAN.String()) {
+		t.Fatalf("with its host's networks unread, the open fork is not refused the internal ranges and the "+
+			"node's own address alone:\n%s", first)
 	}
 
 	// ITS RULES IN FORCE AS WRITTEN, so the sweep rewrites them only for what it reads now.
@@ -100,7 +104,93 @@ func TestAnOpenForkTakenBackIsRefusedTheHostsNetworksOnItsOwn(t *testing.T) {
 	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
 
 	if script := lastScriptWith(t, f, "job_"+guestKey); !strings.Contains(script, mainLAN.String()) ||
-		!strings.Contains(script, "goto deny_"+guestKey) {
+		!strings.Contains(script, "goto refuse_"+guestKey) {
 		t.Errorf("an open fork taken back is not refused %s by its own chain:\n%s", mainLAN, script)
+	}
+}
+
+// AN OPEN FORK IS NEVER CLOSED FOR AN OWN ADDRESS ITS RULES DO NOT REFUSE (#2093): a listed workspace is,
+// while its tables cannot be read; an open fork, open by its tier, is not, and its host's rules refuse
+// it the node's addresses whatever its own chain holds.
+func TestAnOpenForkIsNotClosedForAnOwnAddressLearnedWhileItsTablesCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := vpnHost(t, f, provedRules)
+
+	if err := h.Attach(t.Context(), aWorkspace(), Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.own = heldOwn(t, "198.51.100.9")
+	h.verify(t.Context())
+
+	for _, script := range f.allScripts() {
+		if strings.Contains(script, "add rule inet billet_egress_routed job_"+guestKey+" drop") {
+			t.Errorf("an open fork was closed for an own address learned while its tables could not be read:\n%s",
+				script)
+		}
+	}
+}
+
+// AN OPEN FORK'S REFUSAL GOES WITH IT (#2093): its detach deletes the chain its job chain jumps to, so
+// none is left behind for every job an open tier runs.
+func TestAnOpenForksRefusalIsDeletedWithIt(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := vpnHost(t, f, provedRules)
+
+	if err := h.Attach(t.Context(), aWorkspace(), Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.Detach(t.Context(), guestKey)
+
+	if script := lastScriptWith(t, f, "delete chain inet billet_egress_routed job_"+guestKey); !strings.Contains(script,
+		"delete chain inet billet_egress_routed refuse_"+guestKey) {
+		t.Errorf("an open fork's detach left its refusal:\n%s", script)
+	}
+}
+
+// AN OPEN FORK WHOSE REFUSAL ALONE WAS FLUSHED IS PUT BACK (#2093): its refusal chain is part of what
+// proves its rules in force, so a flush of that chain, its job chain still jumping to it, is a rule gone.
+func TestAnOpenForkWhoseRefusalAloneWasFlushedIsPutBack(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := vpnHost(t, f, provedRules)
+
+	if err := h.Attach(t.Context(), aWorkspace(), Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mu.Lock()
+	whole := workspaceListing(h.live[guestKey].installed)
+	h.mu.Unlock()
+
+	flushed := `{"rule":{"chain":"refuse_` + guestKey + `"}}`
+
+	f.mu.Lock()
+	f.tableListing = func(call string) string {
+		listing := whole(call)
+		listing = strings.ReplaceAll(listing, ","+flushed, "")
+
+		return strings.ReplaceAll(listing, flushed+",", "")
+	}
+	f.mu.Unlock()
+
+	if listing := f.tableListing("list table inet billet_egress_routed"); strings.Contains(listing, flushed) {
+		t.Fatalf("the listing still holds the refusal's rules: %s", listing)
+	}
+
+	before := len(f.allScripts())
+	h.verify(t.Context())
+
+	if !slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
+		return strings.Contains(s, "add rule inet billet_egress_routed refuse_"+guestKey+" drop")
+	}) {
+		t.Errorf("an open fork whose refusal alone was flushed was not put back:\n%s",
+			strings.Join(f.allScripts()[before:], "\n"))
 	}
 }

@@ -624,15 +624,16 @@ func attachScript(b binding) string {
 }
 
 // openRefusal writes an open namespaced guest's chain (#2093): its DNS to its gateway accepted, and
-// refused at once, a reset for TCP, what the host's table refuses its veth: the node's own public
+// refused at once by a chain of its own (refuse_<key>, never a list's deny chain, which says a list),
+// a reset for TCP, what the host's table refuses its veth: the node's own public
 // addresses, the host's other addresses, its gateway's network, and the internal ranges and the host's
 // networks (b.refuse, or the internal ranges alone for a binding with none, a probe's).
 func openRefusal(b binding, rule func(chain, format string, args ...any),
 	chainIn func(in, chain string), table, markDNS string) {
-	chainIn(table, "deny")
-	rule("deny", "ip protocol tcp reject with tcp reset")
-	rule("deny", "reject")
-	rule("deny", "drop")
+	chainIn(table, "refuse")
+	rule("refuse", "ip protocol tcp reject with tcp reset")
+	rule("refuse", "reject")
+	rule("refuse", "drop")
 
 	rule("job", "%s accept", markDNS)
 
@@ -642,14 +643,14 @@ func openRefusal(b binding, rule func(chain, format string, args ...any),
 			own = append(own, p.String())
 		}
 
-		rule("job", "ip daddr { %s } goto deny_%s", strings.Join(own, ", "), b.key)
+		rule("job", "ip daddr { %s } goto refuse_%s", strings.Join(own, ", "), b.key)
 	}
 
 	if others := otherAddresses(b); len(others) > 0 {
-		rule("job", "ip daddr { %s } goto deny_%s", strings.Join(others, ", "), b.key)
+		rule("job", "ip daddr { %s } goto refuse_%s", strings.Join(others, ", "), b.key)
 	}
 
-	rule("job", "ip daddr %s goto deny_%s", b.gateway.Masked(), b.key)
+	rule("job", "ip daddr %s goto refuse_%s", b.gateway.Masked(), b.key)
 
 	refuse := b.refuse
 	if len(refuse) == 0 {
@@ -663,7 +664,7 @@ func openRefusal(b binding, rule func(chain, format string, args ...any),
 		nets = append(nets, p.String())
 	}
 
-	rule("job", "ip daddr { %s } goto deny_%s", strings.Join(nets, ", "), b.key)
+	rule("job", "ip daddr { %s } goto refuse_%s", strings.Join(nets, ", "), b.key)
 }
 
 // otherAddresses is the host's addresses but the guest's gateway, in rule spelling.
@@ -824,6 +825,12 @@ func detachScript(key string, kind Kind, listed bool, d dispatch) string {
 	// open: a flush that stopped partway can leave it beside no deny chain.
 	if kind == BridgePort && (listed || len(d.ports) > 0) {
 		fmt.Fprintf(&s, "delete chain %s fwd_%s\n", table, key)
+	}
+
+	// AN OPEN NAMESPACED GUEST'S REFUSAL GOES WITH IT (#2093), after the chain that jumps to it. One an
+	// earlier process wrote before it had one has none to delete, and its removal goes object by object.
+	if kind == Routed && !listed {
+		fmt.Fprintf(&s, "delete chain %s refuse_%s\n", table, key)
 	}
 
 	if listed {

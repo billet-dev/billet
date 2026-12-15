@@ -1135,7 +1135,7 @@ func TestAnOpenTiersForkIsWatchedOnlyWhereTheGuardIsProved(t *testing.T) {
 				t.Errorf("the open fork's veth was given a list:\n%s", scripts)
 			}
 
-			if !strings.Contains(scripts, "10.0.0.0/8") || !strings.Contains(scripts, "goto deny_"+theInstance) {
+			if !strings.Contains(scripts, "10.0.0.0/8") || !strings.Contains(scripts, "goto refuse_"+theInstance) {
 				t.Errorf("the open fork's veth was not refused the internal ranges on its own:\n%s", scripts)
 			}
 		})

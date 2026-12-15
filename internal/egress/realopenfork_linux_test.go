@@ -4,6 +4,7 @@ package egress
 
 import (
 	"net/netip"
+	"os/exec"
 	"testing"
 )
 
@@ -77,6 +78,11 @@ func TestRealEgressRefusesAnOpenForkTheHostsNetworksOnItsOwn(t *testing.T) { //n
 	refusesWhatItMust()
 
 	h.Detach(t.Context(), a.Key)
+
+	// ITS REFUSAL GONE WITH IT, no chain left for the next job.
+	if err := exec.Command("nft", "list", "chain", "inet", "billet_egress_routed", "refuse_"+a.Key).Run(); err == nil {
+		t.Error("the open fork's refusal chain is still there after its detach")
+	}
 
 	// AND THE RULES WERE THE REASON: gone, every one answers again.
 	for _, addr := range everyone {

@@ -1845,9 +1845,11 @@ func (h *Host) unproved(ctx context.Context, a *attached, why error) {
 		h.closeLost(ctx, a)
 	case (a.closedByUs || a.closing) && a.listed:
 		h.closeLive(ctx, a, why, false)
-	case a.refusing() && !refusesEach(a.installed.own, h.own.prefixes()):
+	case a.listed && a.refusing() && !refusesEach(a.installed.own, h.own.prefixes()):
 		// A WORKSPACE WHOSE RULES DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS (#1510): its own address is
-		// known, needing nothing read, and what it was written from is not enough.
+		// known, needing nothing read, and what it was written from is not enough. Never an open fork,
+		// which is closed for nothing, and whose host's rules refuse it the node's addresses whatever its
+		// own chain holds (#2093).
 		h.closeLive(ctx, a, errors.Join(why, errOwnAddressUnrefused), false)
 	}
 }

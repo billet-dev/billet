@@ -643,7 +643,7 @@ func TestAnOpenRoutedGuestsRulesArePutBackWithoutTheHostsRoutes(t *testing.T) {
 
 	// AND ITS REFUSAL WITH THEM, AS IT WAS WRITTEN (#2093), not its DNS alone.
 	if !slices.ContainsFunc(after, func(s string) bool {
-		return strings.Contains(s, "goto deny_"+guestKey) && strings.Contains(s, "10.0.0.0/8")
+		return strings.Contains(s, "goto refuse_"+guestKey) && strings.Contains(s, "10.0.0.0/8")
 	}) {
 		t.Errorf("an open routed guest's refusal was not put back while the routes could not be read:\n%s",
 			strings.Join(after, "\n"))
