@@ -225,8 +225,8 @@ type Provider struct {
 	// behind it, out. Built on first use; see gate.
 	lifecycleOnce sync.Once
 	lifecycleGate *semaphore.Weighted
-	// lifecycleWaits, set only by a test before anything locks, is told each lifecycle or
-	// lease lock found held, by its path and mode, once per wait.
+	// lifecycleWaits, set only by a test before the call it observes, is told each
+	// lifecycle or lease lock found held, by its path and mode, once per wait.
 	lifecycleWaits func(path string, how int)
 
 	// claimsGate stands in front of the claims flock inside this process, one holder at
@@ -1497,6 +1497,10 @@ func (p *Provider) start(
 		// jail the unwind had removed as an interrupted launch and clean it up beside the unwind.
 		// The jail stays, its fork never released, for a later Destroy.
 		if errors.Is(err, errHostShareLost) {
+			p.log.Error("left a restored fork, never released, running in its jail: its lease's host-wide share "+
+				"could not be taken back, and nothing of it is removed without that; a Destroy of it ends it",
+				"runner", spec.Name, "error", err)
+
 			return nil, err
 		}
 

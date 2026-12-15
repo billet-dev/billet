@@ -215,3 +215,100 @@ func TestARestoreThatCannotTakeItsShareBackUnwindsNothing(t *testing.T) {
 		t.Errorf("the Destroy after left the jail: %v", statErr)
 	}
 }
+
+// A LIST DOES NOT HOLD THE WHOLE GATE WHILE ANOTHER PROCESS HOLDS THE HOST'S FLOCK (#1051). Another
+// process whose lease lock takes the host share before its stripe holds that share while it waits on a
+// proving restore's stripe here; a List holding the whole gate across its wait for the flock kept the
+// restore from taking its own share back, and nothing moved. Played here by a descriptor of the test's
+// own, which flock tells apart from the provider's as it does another process's.
+func TestARestoreTakesItsShareBackWhileAListWaitsOnAnotherProcess(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	publish(t, h, "gold-1", 0o444)
+
+	hostLock := filepath.Join(h.p.cfg.ChrootBase, ".billet-lifecycle.lock")
+	listWaits := make(chan struct{})
+
+	var once sync.Once
+
+	h.p.lifecycleWaits = func(path string, how int) {
+		if path == hostLock && how == unix.LOCK_EX {
+			once.Do(func() { close(listWaits) })
+		}
+	}
+
+	// THE OTHER PROCESS'S SHARE, held until the restore has ended.
+	other, err := os.OpenFile(hostLock, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer other.Close()
+
+	listed := make(chan error, 1)
+
+	h.hold.mu.Lock()
+	h.hold.whileProving = func(string) {
+		if err := unix.Flock(int(other.Fd()), unix.LOCK_SH); err != nil {
+			t.Errorf("take the other process's share: %v", err)
+
+			return
+		}
+
+		go func() {
+			_, err := h.p.List(t.Context())
+			listed <- err
+		}()
+
+		select {
+		case <-listWaits:
+		case <-time.After(10 * time.Second):
+			t.Error("the List never waited on the other process's share")
+		}
+	}
+	h.hold.mu.Unlock()
+
+	h.mu.Lock()
+	h.onJailer = func(id string) { h.serveVMM(t, id) }
+	h.mu.Unlock()
+
+	restored := make(chan error, 1)
+
+	go func() {
+		_, err := h.p.Restore(t.Context(), aRestoreSpec(), "gold-1", h.theEvidence(t))
+		restored <- err
+	}()
+
+	// A FAILURE GUARD, not the condition: the retake's own bound is minutes.
+	var restoreDone bool
+
+	select {
+	case err := <-restored:
+		restoreDone = true
+
+		if err != nil {
+			t.Errorf("Restore beside a List waiting on another process: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Error("the restore could not take its share back while a List waited on another process")
+	}
+
+	if err := unix.Flock(int(other.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Errorf("the List once the other process let go: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Error("the List never answered once the other process let go")
+	}
+
+	// THE RESTORE JOINED on every way out, once the other process let go.
+	if !restoreDone {
+		<-restored
+	}
+}

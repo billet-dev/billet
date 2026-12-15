@@ -1645,7 +1645,13 @@ func (p *Provider) keepWorkspace(ctx context.Context, name string) bool {
 		return true
 	}
 
-	unlock, err := p.lockLease(ctx, name)
+	// BOUNDED AS keepNamespaceRules IS (#1051): a List may name a fork whose restore holds its lease while
+	// its guest proves itself, up to proveTimeout, and a sweep must not wait on it.
+	lockCtx, cancelLock := context.WithTimeout(ctx, namespaceLockWait)
+	unlock, err := p.lockLease(lockCtx, name)
+
+	cancelLock()
+
 	if err != nil {
 		p.log.Warn("could not take a running workspace's lock, so its guest's DHCP is not checked; this is tried "+
 			"again at the next recovery", "runner", name, "error", err)
