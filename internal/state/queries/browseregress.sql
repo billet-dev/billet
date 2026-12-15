@@ -91,3 +91,10 @@ SELECT e.node
   JOIN nodes n ON n.name = e.node
  WHERE e.address = @address AND n.decommissioned_at = ''
  ORDER BY e.node;
+
+-- name: ReadBrowserSessionEgressByProbe :many
+-- The session whose probe @probe is, with what it recorded, if the probe was made at or after
+-- @made_after: a strict start asked again presents its probe a second time.
+SELECT session_id, probe, address, created_at, measured_at
+  FROM browser_session_egress
+ WHERE probe = @probe AND created_at >= CAST(@made_after AS TEXT);

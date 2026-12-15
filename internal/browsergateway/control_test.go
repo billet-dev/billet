@@ -429,6 +429,16 @@ func TestANodeAsksItsGatewayToPresentAProbe(t *testing.T) {
 		t.Errorf("a probe the edge recorded nothing for: %v, want egressprobe.ErrRefused", err)
 	}
 
+	// A STRICT CONTEXT'S SESSION SEEN AWAY FROM ITS PIN (#1565) reaches the node as that, never refused.
+	r.refusalsMu.Lock()
+	r.probe = egressprobe.ErrMismatch
+	r.refusalsMu.Unlock()
+
+	if err := r.client.Probe(t.Context(), "https://edge.example/x", egressprobe.NewSecret("p")); !errors.Is(err,
+		egressprobe.ErrMismatch) || errors.Is(err, egressprobe.ErrRefused) {
+		t.Errorf("a probe the edge saw away from its pin: %v, want egressprobe.ErrMismatch", err)
+	}
+
 	r.refusalsMu.Lock()
 	r.probe = errors.New("unreachable")
 	r.refusalsMu.Unlock()

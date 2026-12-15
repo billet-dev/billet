@@ -101,6 +101,12 @@ func noGoldenFitsWords(err error) string {
 
 // startRefusal is a start's refusal in the API's words.
 func startRefusal(err error) error {
+	// A STRICT CONTEXT'S SESSION NO HOST AT ITS PIN COULD RUN (#1565), naming its pin, before every other
+	// reading: no retry elsewhere mends it.
+	if unavailable, ok := errors.AsType[*alloc.EgressUnavailable](err); ok {
+		return &api.EgressUnavailable{ContextID: unavailable.ContextID, Pin: unavailable.Pin}
+	}
+
 	switch {
 	case errors.Is(err, browserctl.ErrNotConfigured):
 		return api.ErrBrowsersNotOffered

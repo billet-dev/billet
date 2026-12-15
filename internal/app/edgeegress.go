@@ -27,8 +27,12 @@ func (e edgeEgressProbes) RecordEgress(ctx context.Context, probe string, seen n
 	}
 
 	err := e.a.RecordSessionEgress(ctx, probe, seen)
-	if errors.Is(err, alloc.ErrEgressProbeUnknown) || errors.Is(err, alloc.ErrEgressAddress) {
+
+	switch {
+	case errors.Is(err, alloc.ErrEgressProbeUnknown), errors.Is(err, alloc.ErrEgressAddress):
 		return edge.ErrEgressProbeRefused
+	case errors.Is(err, alloc.ErrEgressMismatch):
+		return edge.ErrEgressProbeMismatch
 	}
 
 	return err

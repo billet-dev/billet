@@ -50,7 +50,8 @@ const applicationsUsage = "usage: billet applications list [--json] | create --n
 	"webhook set <application> (--url-file PATH | --url-stdin) | webhook show <application> [--json] | " +
 	"webhook rotate-secret <application> | webhook remove <application> | webhook test <application> [--wait D] | " +
 	"audit [<application>] --since <time or span> [--until <time or span>] [--limit N] | " +
-	"contexts runs <application> <context id or external id> [--limit N] [--json]"
+	"contexts runs <application> <context id or external id> [--limit N] [--json] | " +
+	"contexts strict <application> [--json]"
 
 // Applications is the operator's registry of applications (#1025, ADR-044): the
 // programs that call the control plane's API with keys of their own. Every write

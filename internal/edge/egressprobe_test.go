@@ -124,6 +124,15 @@ func TestAnEgressProbeIsRecordedAtTheAddressItCameFrom(t *testing.T) {
 		t.Errorf("a probe the ledger refuses answered %d, want 404", got)
 	}
 
+	// A STRICT CONTEXT'S SESSION SEEN AWAY FROM ITS PIN (#1565): 409, which its node refuses its start on.
+	probes.mu.Lock()
+	probes.err = ErrEgressProbeMismatch
+	probes.mu.Unlock()
+
+	if got := presentProbe(t, h, "9.9.9.9:41000", probe); got != http.StatusConflict {
+		t.Errorf("a mismatched probe answered %d, want 409", got)
+	}
+
 	probes.mu.Lock()
 	probes.err = errors.New("the ledger is gone")
 	probes.mu.Unlock()

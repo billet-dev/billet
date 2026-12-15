@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,6 +32,8 @@ type fakeContexts struct {
 	// asked is the application each read named.
 	asked []string
 	err   error
+	// strictAsked is each strictness or pin change asked, as "id strict|clear by".
+	strictAsked []string
 }
 
 func twoApplicationsContexts() *fakeContexts {
@@ -94,6 +97,45 @@ func (f *fakeContexts) ByExternalID(_ context.Context, applicationID, externalID
 	}
 
 	return api.BrowserContextView{}, api.ErrNoContext
+}
+
+func (f *fakeContexts) SetStrict(_ context.Context, applicationID, id string, strict bool, by string,
+) (api.BrowserContextView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.err != nil {
+		return api.BrowserContextView{}, f.err
+	}
+
+	v, ok := f.contexts[id]
+	if !ok || v.Context.ApplicationID != applicationID {
+		return api.BrowserContextView{}, api.ErrNoContext
+	}
+
+	f.strictAsked = append(f.strictAsked, fmt.Sprintf("%s %t %s", id, strict, by))
+	v.Context.Strict = strict
+
+	return v, nil
+}
+
+func (f *fakeContexts) ClearPin(_ context.Context, applicationID, id, by string) (api.BrowserContextView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.err != nil {
+		return api.BrowserContextView{}, f.err
+	}
+
+	v, ok := f.contexts[id]
+	if !ok || v.Context.ApplicationID != applicationID {
+		return api.BrowserContextView{}, api.ErrNoContext
+	}
+
+	f.strictAsked = append(f.strictAsked, id+" clear "+by)
+	v.Context.EgressPin = ""
+
+	return v, nil
 }
 
 func (f *fakeContexts) Delete(_ context.Context, applicationID, id, by string) (api.BrowserContextView, error) {

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
@@ -317,4 +318,213 @@ func preferenceOf(at map[string]bool, has bool, node string) browser.EgressPrefe
 	default:
 		return browser.PreferenceLastAddressUnavailable
 	}
+}
+
+// StrictEgressWireVersion is the oldest wire whose node refuses a strict session's start on a probe
+// not answered matching (nodeapi.VersionBrowserStrictEgress, #1565, mirrored and held equal by the
+// version test): a strict session is placed on no older node.
+const StrictEgressWireVersion = 124
+
+// ErrEgressUnavailable is a strict context's session no standing host was last measured at its pin
+// for (EgressUnavailable).
+var ErrEgressUnavailable = errors.New("alloc: no host is known at the strict context's pin")
+
+// EgressUnavailable is a strict context's session refused at its creation (#1565): no standing host
+// was last measured at its pin, so it would run nowhere its pin is. DELETE .../egress clears the pin,
+// and the next session pins anew.
+type EgressUnavailable struct{ ContextID, Pin string }
+
+func (e *EgressUnavailable) Error() string {
+	return fmt.Sprintf("alloc: strict context %s is pinned to %s, and no host is known there now; clear its pin "+
+		"(DELETE /api/v1/browser/contexts/%s/egress) to let its next session pin anew", e.ContextID, e.Pin, e.ContextID)
+}
+
+func (e *EgressUnavailable) Unwrap() error { return ErrEgressUnavailable }
+
+// strictness is a context's strictness at a session's placement: its pin and the standing hosts last
+// measured at it.
+type strictness struct {
+	strict bool
+	pin    string
+	at     map[string]bool
+}
+
+// admits says whether node may run a session under s: any, for a session not strict or whose
+// context has no pin yet; else only a host last measured at its pin.
+func (s strictness) admits(node string) bool {
+	return !s.strict || s.pin == "" || s.at[node]
+}
+
+// strictOfTx is context contextID's strictness, none for no context.
+func strictOfTx(ctx context.Context, q state.ReadOps, contextID string) (strictness, error) {
+	if contextID == "" {
+		return strictness{}, nil
+	}
+
+	row, err := q.ReadBrowserContext(ctx, contextID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return strictness{}, nil
+	case err != nil:
+		return strictness{}, fmt.Errorf("alloc: read browser context %s: %w", contextID, err)
+	case row.StrictEgress != 1:
+		return strictness{}, nil
+	case row.EgressPin == "":
+		return strictness{strict: true}, nil
+	}
+
+	nodes, err := q.ListNodesAtEgress(ctx, row.EgressPin)
+	if err != nil {
+		return strictness{}, fmt.Errorf("alloc: read the hosts at %s: %w", row.EgressPin, err)
+	}
+
+	at := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		at[n] = true
+	}
+
+	return strictness{strict: true, pin: row.EgressPin, at: at}, nil
+}
+
+// SetContextStrict makes an application's context strict, or not (#1565), audited with its old pin
+// and its new, and answers it as it now stands. Made strict, its pin is its last address when that
+// was measured, else empty for its next measured session to set; made not strict, it has none.
+// ErrBrowserContextNotFound for none, another application's, or a deleted one.
+func (a *Allocator) SetContextStrict(ctx context.Context, applicationID, id string, strict bool, by string,
+) (BrowserContextView, error) {
+	return a.changeContextEgress(ctx, applicationID, id, by, func(v BrowserContextView) (bool, string) {
+		if !strict {
+			return false, ""
+		}
+
+		if v.Context.Strict {
+			return true, v.Context.EgressPin
+		}
+
+		if v.Egress != nil && v.Egress.Egress == browser.EgressMeasured {
+			return true, v.Egress.Address
+		}
+
+		return true, ""
+	})
+}
+
+// ClearContextEgressPin clears an application's strict context's pin (#1565), audited, so its next
+// measured session pins it anew: the one way a strict context moves, its application's, never
+// billet's. A context that is not strict has no pin to clear.
+func (a *Allocator) ClearContextEgressPin(ctx context.Context, applicationID, id, by string) (BrowserContextView, error) {
+	return a.changeContextEgress(ctx, applicationID, id, by, func(v BrowserContextView) (bool, string) {
+		return v.Context.Strict, ""
+	})
+}
+
+// changeContextEgress sets an application's context's strictness and pin to what to answers of it as
+// it stands, in one transaction, audited where either changed.
+func (a *Allocator) changeContextEgress(ctx context.Context, applicationID, id, by string,
+	to func(BrowserContextView) (bool, string),
+) (BrowserContextView, error) {
+	if !edgeSessionID.MatchString(applicationID) || !edgeSessionID.MatchString(id) {
+		return BrowserContextView{}, ErrBrowserContextNotFound
+	}
+
+	var out BrowserContextView
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		row, err := q.ReadBrowserContext(ctx, id)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrBrowserContextNotFound
+		case err != nil:
+			return fmt.Errorf("alloc: read browser context %s: %w", id, err)
+		}
+
+		c := contextFrom(&row)
+		if c.ApplicationID != applicationID || !c.Stands() {
+			return ErrBrowserContextNotFound
+		}
+
+		v, err := contextViewTx(ctx, q, c)
+		if err != nil {
+			return err
+		}
+
+		strict, pin := to(v)
+		if strict == c.Strict && pin == c.EgressPin {
+			out = v
+
+			return nil
+		}
+
+		pinnedAt := ""
+		if pin != "" {
+			pinnedAt = ts(a.now())
+		}
+
+		if _, err := q.SetBrowserContextStrict(ctx, ledgerdb.SetBrowserContextStrictParams{
+			StrictEgress: boolInt(strict), EgressPin: pin, EgressPinnedAt: pinnedAt, ID: id,
+			ApplicationID: applicationID,
+		}); err != nil {
+			return fmt.Errorf("alloc: set browser context %s's strictness: %w", id, err)
+		}
+
+		v.Context.Strict, v.Context.EgressPin, v.Context.EgressPinnedAt = strict, pin, parseStamp(pinnedAt)
+		out = v
+
+		// AUDITED WITH ITS OLD PIN AND ITS NEW, both billet's own record of an address.
+		return a.auditTx(ctx, q, audit{applicationID: applicationID, kind: application.EventContextEgressChanged,
+			subject: application.Subject(application.SubjectContext, id), actor: by,
+			detail: fmt.Sprintf("strict %t pin %s -> strict %t pin %s", c.Strict, pinWord(c.EgressPin), strict,
+				pinWord(pin))})
+	})
+
+	return out, err
+}
+
+// pinWord is a pin as the audit says it.
+func pinWord(pin string) string {
+	if pin == "" {
+		return "none"
+	}
+
+	return pin
+}
+
+// StrictContext is one of an application's strict contexts, by its pin.
+type StrictContext struct {
+	ID, ExternalID, Pin string
+	PinnedAt            time.Time
+}
+
+// StrictContexts is an application's standing strict contexts, by their pin.
+func (a *Allocator) StrictContexts(ctx context.Context, applicationID string) ([]StrictContext, error) {
+	var out []StrictContext
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListStrictBrowserContexts(ctx, applicationID)
+		if err != nil {
+			return fmt.Errorf("alloc: list application %s's strict contexts: %w", applicationID, err)
+		}
+
+		for _, r := range rows {
+			out = append(out, StrictContext{ID: r.ID, ExternalID: r.ExternalID, Pin: r.EgressPin,
+				PinnedAt: endedStamp(r.EgressPinnedAt)})
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// strictWord is a context's creation's audit detail: "strict" for a strict one, else nothing.
+func strictWord(strict bool) string {
+	if strict {
+		return "strict"
+	}
+
+	return ""
 }

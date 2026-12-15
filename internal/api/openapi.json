@@ -436,7 +436,7 @@
             "type": "string"
           },
           "kind": {
-            "description": "Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).",
+            "description": "Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, context_egress_changed (its strictness or its pin, #1565), live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).",
             "enum": [
               "application_created",
               "application_removed",
@@ -458,6 +458,7 @@
               "context_read",
               "context_written",
               "context_deleted",
+              "context_egress_changed",
               "live_view_minted",
               "live_view_revoked",
               "live_view_opened"
@@ -582,6 +583,12 @@
             "description": "DeletedAt is when it was deleted, answered by its deletion alone.",
             "type": "string"
           },
+          "egress_pin": {
+            "type": "string"
+          },
+          "egress_pinned_at": {
+            "type": "string"
+          },
           "egress_pool": {
             "type": "string"
           },
@@ -641,6 +648,10 @@
           },
           "stealth": {
             "type": "boolean"
+          },
+          "strict_egress": {
+            "description": "StrictEgress says its sessions leave only from EgressPin (#1565); EgressPin is empty until its first measured session sets it, EgressPinnedAt when it was.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -648,7 +659,8 @@
           "external_id",
           "id",
           "status",
-          "stealth"
+          "stealth",
+          "strict_egress"
         ],
         "type": "object"
       },
@@ -730,7 +742,9 @@
               "context_deleted",
               "context_unavailable",
               "site_not_offered",
-              "keep_alive"
+              "keep_alive",
+              "egress_mismatch",
+              "egress_unmeasured"
             ],
             "type": "string"
           },
@@ -921,7 +935,7 @@
             "type": "boolean"
           },
           "release_reason": {
-            "description": "ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not).",
+            "description": "ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites), keep_alive (a keep-alive's session whose probe answered, or could not), egress_mismatch (a strict context's session seen at its start from an address that is not its context's pin) or egress_unmeasured (a strict context's session whose address could not be measured).",
             "enum": [
               "explicit",
               "idle_timeout",
@@ -932,7 +946,9 @@
               "context_deleted",
               "context_unavailable",
               "site_not_offered",
-              "keep_alive"
+              "keep_alive",
+              "egress_mismatch",
+              "egress_unmeasured"
             ],
             "type": "string"
           },
@@ -1076,6 +1092,10 @@
           },
           "stealth": {
             "description": "Stealth is refused: it is not offered.",
+            "type": "boolean"
+          },
+          "strict_egress": {
+            "description": "StrictEgress makes the context strict (#1565): its sessions leave only from its pin, the address its first measured session left from, and one seen from another address, or not measured, is refused before its browser reaches anything. Refused 501 where this control plane measures no session's egress.",
             "type": "boolean"
           }
         },
@@ -1270,6 +1290,7 @@
               "quota_exceeded",
               "allowed_hosts_unreadable",
               "allowed_hosts_conflict",
+              "egress_unavailable",
               "context_not_ready",
               "context_exists",
               "context_locked",
@@ -3887,6 +3908,27 @@
           "group",
           "rest",
           "total"
+        ],
+        "type": "object"
+      },
+      "api.UpdateBrowserContextRequest": {
+        "additionalProperties": false,
+        "description": "UpdateBrowserContextRequest changes a context's strictness (#1565).",
+        "properties": {
+          "strict_egress": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "StrictEgress makes the context strict, its pin its last address when that was measured, else its next measured session's; or not strict, its pin cleared."
+          }
+        },
+        "required": [
+          "strict_egress"
         ],
         "type": "object"
       },
@@ -9132,6 +9174,220 @@
           }
         ],
         "summary": "One of the application's browser contexts"
+      },
+      "patch": {
+        "operationId": "updateBrowserContext",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/api.UpdateBrowserContextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.BrowserContextResponse"
+                }
+              }
+            },
+            "description": "Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ],
+        "summary": "Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address"
+      }
+    },
+    "/api/v1/browser/contexts/{id}/egress": {
+      "delete": {
+        "operationId": "clearBrowserContextEgress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.BrowserContextResponse"
+                }
+              }
+            },
+            "description": "Clear a strict browser context's pinned address, so its next measured session pins it anew"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ],
+        "summary": "Clear a strict browser context's pinned address, so its next measured session pins it anew"
       }
     },
     "/api/v1/browser/contexts/{id}/keep-alive": {
