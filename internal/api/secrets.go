@@ -189,10 +189,11 @@ const (
 // text.
 type SecretEncoding string
 
-// The encodings of a value.
+// The encodings of a value; empty is text, which a request may say.
 const (
-	SecretText   SecretEncoding = "text"
-	SecretBase64 SecretEncoding = "base64"
+	SecretEncodingDefault SecretEncoding = ""
+	SecretText            SecretEncoding = "text"
+	SecretBase64          SecretEncoding = "base64"
 )
 
 // SecretDeclaration is one declaration as the API answers it: what a workspace
@@ -889,7 +890,7 @@ func secretBytes(req SecretValueBody) ([]byte, *Refusal) {
 	}
 
 	switch req.Encoding {
-	case "", SecretText:
+	case SecretEncodingDefault, SecretText:
 		return []byte(*req.Value), nil
 	case SecretBase64:
 		// STANDARD, PADDED AND WHOLE: the strict decoder still skips line breaks, and

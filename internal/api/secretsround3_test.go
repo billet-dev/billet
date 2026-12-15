@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -127,5 +128,26 @@ func TestAnEscapedValueRouteReadsAsTheRouterDoes(t *testing.T) {
 		if got := api.BodyLimit(http.MethodPut, path); got != 0 {
 			t.Errorf("%s reads %d, want the default", path, got)
 		}
+	}
+}
+
+// A DECLARATION'S SOURCE AND VALUE ARE ANSWERED AS THE LEDGER HOLDS THEM (#2111): one an outside source supplies
+// whose last sync could not tell, read back as reference and stale, never as billet's own current value.
+func TestASecretsSourceAndValueAreAnsweredAsHeld(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSecrets()
+	a := secretsAPI(t, f)
+	g := octocat(t, nil, []string{"acme/api"})
+
+	id := seed(f, alloc.WorkspaceSecret{Scope: workspacesecret.Owner(acmeOrg, me), ScopeName: "octocat",
+		Target: "env", Name: "SYNCED", Source: alloc.SecretFromReference, ValueState: alloc.SecretStale},
+		alloc.SecretRepository{ID: apiRepo, Name: "Acme/API"})
+
+	code, resp := send(t, a, g, http.MethodGet, "/api/v1/secrets/{id}", "/api/v1/secrets/"+id, "")
+	var d api.SecretDeclaration
+	if code != http.StatusOK || json.Unmarshal(resp, &d) != nil || d.Source != api.SecretFromReference ||
+		d.ValueState != api.SecretStale {
+		t.Errorf("a stale declaration of an outside source answered %d %s, want reference and stale", code, resp)
 	}
 }

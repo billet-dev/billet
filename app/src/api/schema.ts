@@ -2087,7 +2087,7 @@ export interface components {
              * @description Encoding is text (the default) or base64, standard and padded with no line breaks, for a file whose bytes are not text.
              * @enum {string}
              */
-            encoding?: "text" | "base64";
+            encoding?: "" | "text" | "base64";
             value: string;
         };
         /** @description SessionResponse is who a request is for and what they may see. */
