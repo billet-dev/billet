@@ -105,11 +105,15 @@ func (e *edgeContexts) Delete(ctx context.Context, applicationID, id, by string)
 func (e *edgeContexts) Relogins(ctx context.Context, applicationID string, window time.Duration,
 ) (browser.ReloginReport, error) {
 	report, err := e.a.ReloginReport(ctx, applicationID, window)
-	if errors.Is(err, alloc.ErrReloginTooManyRuns) {
+
+	switch {
+	case errors.Is(err, alloc.ErrReloginTooManyRuns):
 		return browser.ReloginReport{}, fmt.Errorf("%w: %w", api.ErrReloginTooManyRuns, err)
+	case err != nil:
+		return browser.ReloginReport{}, contextRefusal(err)
 	}
 
-	return report, err
+	return report, nil
 }
 
 func (e *edgeContexts) Runs(ctx context.Context, applicationID, id string, after alloc.ContextRunPlace, limit int,

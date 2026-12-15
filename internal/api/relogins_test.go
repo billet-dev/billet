@@ -16,8 +16,8 @@ import (
 // AN APPLICATION READS ITS RE-LOGIN REPORT WITH browser:contexts (#1565): its own, over the days it
 // asks (7 when none), each class with its rate absent where nothing was answered, and its
 // changed-address re-logins; a window outside 1 to 30 days, and a key without the scope, refused
-// before anything is asked; a context with too many runs is refused in words; and a ledger that did
-// not answer is could-not-tell.
+// before anything is asked; keep-alives that ran more often than one report reads, and a ledger that
+// did not answer, are could-not-tell; and an application gone is one that does not stand.
 func TestAnApplicationReadsItsReloginReport(t *testing.T) {
 	t.Parallel()
 
@@ -79,8 +79,9 @@ func TestAnApplicationReadsItsReloginReport(t *testing.T) {
 		"not a count": {g, nil, "?days=7d", http.StatusBadRequest, api.CodeBadRequest, "1 to 30"},
 		"no scope": {keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions), nil, "", http.StatusForbidden,
 			api.CodeForbidden, "browser:contexts"},
-		"too many runs": {g, api.ErrReloginTooManyRuns, "", http.StatusBadRequest, api.CodeBadRequest,
-			"fewer days"},
+		"too many runs": {g, api.ErrReloginTooManyRuns, "", http.StatusServiceUnavailable, api.CodeUnavailable,
+			"could not tell"},
+		"its application gone": {g, api.ErrNoApplication, "", http.StatusUnauthorized, api.CodeUnauthenticated, ""},
 		"could not tell": {g, errors.New("the ledger did not answer"), "", http.StatusServiceUnavailable,
 			api.CodeUnavailable, ""},
 	} {

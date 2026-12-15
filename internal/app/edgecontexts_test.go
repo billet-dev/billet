@@ -254,3 +254,45 @@ func TestAContextsViewCarriesItsLastAddress(t *testing.T) {
 		t.Errorf("the view carries %+v, %v; want the ledger's last address", v.Egress, err)
 	}
 }
+
+// A RE-LOGIN REPORT OF AN APPLICATION REMOVED IS ONE THAT DOES NOT STAND (#1565): the API's word,
+// 401, never could-not-tell; and a standing one's is answered.
+func TestAReloginReportOfARemovedApplicationIsTheAPIsWord(t *testing.T) {
+	t.Parallel()
+
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil,
+		alloc.WithClock(func() time.Time { return ledgerNow }))
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	app, err := a.CreateApplication(t.Context(), alloc.NewApplication{Name: "app-a",
+		Owner:    alloc.ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
+		Quotas:   application.Quotas{Contexts: 1, ConcurrentSessions: 3, SessionsPerMinute: 30},
+		Ceilings: application.Quotas{Contexts: 10, ConcurrentSessions: 10, SessionsPerMinute: 60},
+		By:       "operator ops"})
+	if err != nil {
+		t.Fatalf("CreateApplication: %v", err)
+	}
+
+	e := &edgeContexts{a: a}
+
+	if report, err := e.Relogins(t.Context(), app.ID, 7*24*time.Hour); err != nil || len(report.Counts) != 3 {
+		t.Fatalf("a standing application's report answered %+v, %v", report, err)
+	}
+
+	if _, err := a.RemoveApplication(t.Context(), app.ID, "operator ops"); err != nil {
+		t.Fatalf("RemoveApplication: %v", err)
+	}
+
+	if _, err := e.Relogins(t.Context(), app.ID, 7*24*time.Hour); !errors.Is(err, api.ErrNoApplication) {
+		t.Errorf("a removed application's report answered %v; want api.ErrNoApplication", err)
+	}
+}

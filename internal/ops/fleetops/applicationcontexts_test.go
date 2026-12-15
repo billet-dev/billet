@@ -368,8 +368,8 @@ func TestAnOperatorReadsAnApplicationsReloginReport(t *testing.T) {
 
 	out, _ := apps(t, cfg, "", "contexts", "relogins", "backend")
 	for _, want := range []string{"a correlation, never a cause",
-		"at another address than its context's last measured answer: 1 answered, 1 signed out, 100.0% signed out",
-		"at the same address as its context's last measured answer: 0 answered, 0 signed out, no answer to rate",
+		"at another address than its context's previous answer: 1 answered, 1 signed out, 100.0% signed out",
+		"at the same address as its context's previous answer: 0 answered, 0 signed out, no answer to rate",
 		`context "user-2" (` + contextID + `), session 5e550003000000000000000000000001`, "1.1.1.1, then 2.2.2.2"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("contexts relogins printed %q; want it to say %q", out, want)

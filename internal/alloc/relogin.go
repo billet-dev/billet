@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/browser"
@@ -14,9 +13,8 @@ import (
 )
 
 // THE RE-LOGIN REPORT (#1565): an application's keep-alive runs answered within a window, each
-// against its context's previous answered run with a measured address, read from what parts 1
-// to 3 record of every run. It correlates an address's change with a sign-out and proves no
-// cause.
+// against its context's previous answered run, read from what parts 1 to 3 record of every run. It
+// correlates an address's change with a sign-out and proves no cause.
 
 // MaxReloginWindow is the longest window a report covers: as long as a run's address and a
 // keep-alive's answer are kept, so a run the window holds still has both.
@@ -25,21 +23,24 @@ const MaxReloginWindow = SessionEgressKept
 // MaxRelogins bounds the changed-address re-logins a report lists, newest first.
 const MaxRelogins = 50
 
-// maxReloginRunsRead bounds the runs a report reads of one context, back to its window's start
-// less what is kept, a page at a time; a context with more is said, never read short in silence.
-const maxReloginRunsRead = 50 * MaxContextRuns
+// reloginPage is how many keep-alive runs a report reads at a time, and maxReloginRunsRead how many
+// in all: a report past it is could-not-tell, never read short in silence.
+const (
+	reloginPage        = 500
+	maxReloginRunsRead = 400 * reloginPage
+)
 
 // ErrReloginWindow is a report asked of a window that is not one to MaxReloginWindow long.
 var ErrReloginWindow = errors.New("alloc: a re-login report's window is up to the time a run's address is kept")
 
-// ErrReloginTooManyRuns is a report one of whose contexts started more runs within what it reads
-// than it reads of one context.
-var ErrReloginTooManyRuns = errors.New("alloc: a context started more runs than a re-login report reads")
+// ErrReloginTooManyRuns is a report whose application's keep-alives ran more often, within what is
+// kept, than one report reads: could-not-tell.
+var ErrReloginTooManyRuns = errors.New("alloc: the application's keep-alives ran more often than a re-login report " +
+	"reads")
 
-// ReloginReport is application applicationID's report over the window ending now and window
-// long: its contexts' keep-alive runs answered in it, counted by their class against each
-// context's previous measured answered run, which may lie before the window, within what is
-// kept.
+// ReloginReport is application applicationID's report over the window ending now and window long:
+// its standing contexts' keep-alive runs answered in it, each counted by its class against its
+// context's previous answered run, which may lie before the window, as long as it is kept.
 func (a *Allocator) ReloginReport(ctx context.Context, applicationID string, window time.Duration,
 ) (browser.ReloginReport, error) {
 	if window <= 0 || window > MaxReloginWindow {
@@ -50,158 +51,167 @@ func (a *Allocator) ReloginReport(ctx context.Context, applicationID string, win
 		return browser.ReloginReport{}, ErrApplicationNotFound
 	}
 
+	app, err := a.Application(ctx, applicationID)
+	if err != nil {
+		return browser.ReloginReport{}, err
+	}
+
+	if !app.Stands() {
+		return browser.ReloginReport{}, ErrApplicationRemoved
+	}
+
 	now := a.now()
-	since := now.Add(-window)
-	floor := since.Add(-SessionEgressKept)
+	classify := newReloginClassifier(now.Add(-window), now)
 
-	var contexts []ledgerdb.ListApplicationBrowserContextsRow
+	// FROM WHAT IS KEPT, MEASURED FROM NOW: a run older is pruned when the keep-alive or the egress
+	// retention next runs, so reading it would let a prune change an answer.
+	afterAt, afterID := ts(now.Add(-SessionEgressKept)), ""
 
-	if err := a.db.View(ctx, func(q querier) error {
-		var err error
+	for read := 0; ; {
+		var rows []ledgerdb.ListApplicationKeepAliveAnswersRow
 
-		contexts, err = state.ReadQueries(q).ListApplicationBrowserContexts(ctx, applicationID)
+		if err := a.db.View(ctx, func(q querier) error {
+			var err error
 
-		return err
-	}); err != nil {
-		return browser.ReloginReport{}, fmt.Errorf("alloc: list application %s's contexts: %w", applicationID, err)
-	}
+			rows, err = state.ReadQueries(q).ListApplicationKeepAliveAnswers(ctx,
+				ledgerdb.ListApplicationKeepAliveAnswersParams{ApplicationID: applicationID, AfterAt: afterAt,
+					AfterID: afterID, MaxRows: reloginPage})
 
-	runs := make([]contextRuns, 0, len(contexts))
-
-	for _, c := range contexts {
-		read, err := a.runsSince(ctx, applicationID, c.ID, floor)
-		if err != nil {
-			return browser.ReloginReport{}, err
+			return err
+		}); err != nil {
+			return browser.ReloginReport{}, fmt.Errorf("alloc: read application %s's keep-alive runs: %w",
+				applicationID, err)
 		}
 
-		runs = append(runs, contextRuns{ID: c.ID, ExternalID: c.ExternalID, Runs: read})
-	}
-
-	return reloginReportOf(runs, since, now), nil
-}
-
-// runsSince is context contextID's runs created at or after floor, newest first.
-func (a *Allocator) runsSince(ctx context.Context, applicationID, contextID string, floor time.Time,
-) ([]browser.ContextRun, error) {
-	var (
-		out   []browser.ContextRun
-		place ContextRunPlace
-	)
-
-	for {
-		page, next, err := a.ContextRuns(ctx, applicationID, contextID, place, MaxContextRuns)
-
-		switch {
-		// GONE SINCE IT WAS LISTED: a context deleted meanwhile has nothing to report.
-		case errors.Is(err, ErrBrowserContextNotFound):
-			return nil, nil
-		case err != nil:
-			return nil, err
+		for i := range rows {
+			classify.add(reloginRunFrom(&rows[i]))
 		}
 
-		for i := range page {
-			if page[i].CreatedAt.Before(floor) {
-				return out, nil
-			}
-
-			out = append(out, page[i])
+		if len(rows) < reloginPage {
+			return classify.report(), nil
 		}
 
-		if next == nil {
-			return out, nil
+		if read += len(rows); read >= maxReloginRunsRead {
+			return browser.ReloginReport{}, fmt.Errorf("%w: %d read", ErrReloginTooManyRuns, read)
 		}
 
-		if len(out) >= maxReloginRunsRead {
-			return nil, fmt.Errorf("%w: context %s", ErrReloginTooManyRuns, contextID)
-		}
-
-		place = *next
+		afterAt, afterID = rows[len(rows)-1].CreatedAt, rows[len(rows)-1].ID
 	}
 }
 
-// contextRuns is one context's runs, newest first.
-type contextRuns struct {
-	ID, ExternalID string
-	Runs           []browser.ContextRun
+// reloginRun is one keep-alive run as a report reads it.
+type reloginRun struct {
+	ContextID, ExternalID, SessionID string
+	At                               time.Time
+	// SignIn is its answer, or a word not answered (pending, unreadable), which is not counted.
+	SignIn browser.RunSignIn
+	// Address is its measured address, empty where it was not measured.
+	Address string
 }
 
-// reloginReportOf counts each context's keep-alive runs answered in [since, until) by their class,
-// walking each context's runs oldest first: a run is compared with the last answered run before
-// it whose address was measured, which may lie before since.
-func reloginReportOf(contexts []contextRuns, since, until time.Time) browser.ReloginReport {
-	counts := map[browser.ReloginClass]*browser.ReloginCount{}
+// reloginRunFrom is row as a report reads it: an answer billet did not write, or an address, is
+// read as none, never as a word.
+func reloginRunFrom(row *ledgerdb.ListApplicationKeepAliveAnswersRow) reloginRun {
+	run := reloginRun{ContextID: row.ContextID, ExternalID: row.ExternalID, SessionID: row.SessionID,
+		At: parseStamp(row.CreatedAt), SignIn: browser.RunSignInPending}
+
+	if row.Answer != "" {
+		run.SignIn = browser.RunSignInUnreadable
+
+		if answer, reason := browser.SignIn(row.Answer), browser.RunReason(row.Reason); answer.Valid() &&
+			reason.Valid() {
+			run.SignIn = browser.RunSignIn(answer)
+		}
+	}
+
+	if row.Probed == 1 && row.EgressAddress != "" {
+		if egress, addr, _ := egressRead(row.EgressAddress, row.EgressMeasuredAt); egress == browser.EgressMeasured {
+			run.Address = addr
+		}
+	}
+
+	return run
+}
+
+// reloginClassifier counts runs, given oldest first, in [since, until) by their class: a run is
+// compared with its context's previous answered run, and comparable only where both were measured,
+// so an answered run whose address is unknown leaves the next one not comparable rather than
+// compared with an address from before it.
+type reloginClassifier struct {
+	since, until time.Time
+	// last is each context's previous answered run's address, empty where it was not measured.
+	last     map[string]string
+	counts   map[browser.ReloginClass]*browser.ReloginCount
+	relogins []browser.Relogin
+	more     bool
+}
+
+func newReloginClassifier(since, until time.Time) *reloginClassifier {
+	c := &reloginClassifier{since: since, until: until, last: map[string]string{},
+		counts: map[browser.ReloginClass]*browser.ReloginCount{}}
 	for _, class := range browser.ReloginClasses() {
-		counts[class] = &browser.ReloginCount{Class: class}
+		c.counts[class] = &browser.ReloginCount{Class: class}
 	}
 
-	var relogins []browser.Relogin
+	return c
+}
 
-	for _, c := range contexts {
-		var last string
-
-		for i := len(c.Runs) - 1; i >= 0; i-- {
-			// ONLY A KEEP-ALIVE'S RUN IS PROBED (contextRunFrom says any other not_probed), so only
-			// its answers are counted.
-			run := &c.Runs[i]
-			if !run.SignIn.Probed() {
-				continue
-			}
-
-			measured := run.Egress == browser.EgressMeasured
-
-			class := browser.ReloginNotComparable
-
-			switch {
-			case !measured || last == "":
-			case run.Address == last:
-				class = browser.ReloginSameAddress
-			default:
-				class = browser.ReloginChangedAddress
-			}
-
-			if !run.CreatedAt.Before(since) && run.CreatedAt.Before(until) {
-				count := counts[class]
-
-				switch run.SignIn {
-				case browser.RunSignedIn:
-					count.Answered++
-				case browser.RunSignedOut:
-					count.Answered++
-					count.SignedOut++
-				default:
-					count.Unknown++
-				}
-
-				if class == browser.ReloginChangedAddress && run.SignIn == browser.RunSignedOut {
-					relogins = append(relogins, browser.Relogin{ContextID: c.ID, ExternalID: c.ExternalID,
-						SessionID: run.SessionID, At: run.CreatedAt, From: last, To: run.Address})
-				}
-			}
-
-			if measured {
-				last = run.Address
-			}
-		}
+// add counts run, the next of its context's in their order.
+func (c *reloginClassifier) add(run reloginRun) {
+	if !run.SignIn.Probed() {
+		return
 	}
 
-	slices.SortFunc(relogins, func(a, b browser.Relogin) int {
-		if c := b.At.Compare(a.At); c != 0 {
-			return c
-		}
+	last := c.last[run.ContextID]
+	c.last[run.ContextID] = run.Address
 
-		return strings.Compare(b.SessionID, a.SessionID)
-	})
+	class := browser.ReloginNotComparable
 
-	out := browser.ReloginReport{Since: since, Until: until}
+	switch {
+	case run.Address == "" || last == "":
+	case run.Address == last:
+		class = browser.ReloginSameAddress
+	default:
+		class = browser.ReloginChangedAddress
+	}
+
+	if run.At.Before(c.since) || !run.At.Before(c.until) {
+		return
+	}
+
+	count := c.counts[class]
+
+	switch run.SignIn {
+	case browser.RunSignedIn:
+		count.Answered++
+	case browser.RunSignedOut:
+		count.Answered++
+		count.SignedOut++
+	default:
+		count.Unknown++
+	}
+
+	if class != browser.ReloginChangedAddress || run.SignIn != browser.RunSignedOut {
+		return
+	}
+
+	// THE NEWEST MaxRelogins, runs coming oldest first.
+	c.relogins = append(c.relogins, browser.Relogin{ContextID: run.ContextID, ExternalID: run.ExternalID,
+		SessionID: run.SessionID, At: run.At, From: last, To: run.Address})
+	if len(c.relogins) > MaxRelogins {
+		c.relogins, c.more = slices.Delete(c.relogins, 0, 1), true
+	}
+}
+
+// report is what was counted, the re-logins newest first.
+func (c *reloginClassifier) report() browser.ReloginReport {
+	out := browser.ReloginReport{Since: c.since, Until: c.until, More: c.more,
+		Relogins: slices.Clone(c.relogins)}
+	slices.Reverse(out.Relogins)
+
 	for _, class := range browser.ReloginClasses() {
-		out.Counts = append(out.Counts, *counts[class])
+		out.Counts = append(out.Counts, *c.counts[class])
 	}
-
-	if len(relogins) > MaxRelogins {
-		relogins, out.More = relogins[:MaxRelogins], true
-	}
-
-	out.Relogins = relogins
 
 	return out
 }

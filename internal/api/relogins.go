@@ -18,14 +18,16 @@ import (
 // reloginDays is the window a report covers when none is asked for, in days.
 const reloginDays = 7
 
-// ErrReloginTooManyRuns is a report one of whose contexts started more runs than one report reads.
-var ErrReloginTooManyRuns = errors.New("api: a context started more runs than a re-login report reads")
+// ErrReloginTooManyRuns is a report whose application's keep-alives ran more often, within what is
+// kept, than one report reads: could-not-tell.
+var ErrReloginTooManyRuns = errors.New("api: the application's keep-alives ran more often than a re-login report " +
+	"reads")
 
 // ReloginCountResponse is one class's keep-alive runs answered in the report's window.
 type ReloginCountResponse struct {
-	// Class is what the runs are against their context's previous answered run with a measured
-	// address: same_address, changed_address, or not_comparable (a run not measured, or one whose
-	// context had no measured answered run before it, within the time an address is kept).
+	// Class is what the runs are against their context's previous answered run (signed in, signed
+	// out or unknown): same_address, changed_address, or not_comparable (either run's address was not
+	// measured, or the context had no answered run before it within the time an address is kept).
 	Class browser.ReloginClass `json:"class"`
 	// Answered is how many were answered signed_in or signed_out, SignedOut how many signed_out,
 	// and Rate SignedOut over Answered, absent where none was answered.
@@ -69,7 +71,8 @@ func reloginRoutes() []Route {
 			Response: ReloginReportResponse{},
 			Parameters: []Parameter{{Name: "days", Description: "the days before now the report covers, 1 to " +
 				strconv.Itoa(int(alloc.MaxReloginWindow/(24*time.Hour))) + "; absent, " + strconv.Itoa(reloginDays)}},
-			Refusals: []int{http.StatusBadRequest, http.StatusNotImplemented}, ApplicationKey: true},
+			Refusals:       []int{http.StatusBadRequest, http.StatusNotImplemented, http.StatusServiceUnavailable},
+			ApplicationKey: true},
 	}
 }
 
@@ -93,9 +96,9 @@ func (a *API) browserContextRelogins(w http.ResponseWriter, r *http.Request, g *
 
 	switch {
 	case errors.Is(err, ErrReloginTooManyRuns):
-		a.writeRefusal(w, &Refusal{http.StatusBadRequest, CodeBadRequest,
-			"one of the application's contexts started more sessions in that window than one report reads; " +
-				"ask fewer days"})
+		a.writeRefusal(w, &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+			"the application's keep-alives ran more often in the last 30 days than one report reads, so it " +
+				"could not tell"})
 
 		return
 	case err != nil:

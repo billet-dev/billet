@@ -103,6 +103,85 @@ func (q *Queries) InsertBrowserSessionEgressProbe(ctx context.Context, arg Inser
 	return result.RowsAffected()
 }
 
+const listApplicationKeepAliveAnswers = `-- name: ListApplicationKeepAliveAnswers :many
+SELECT k.id, k.context_id, k.session_id, k.answer, k.reason, k.created_at, c.external_id,
+       CAST(CASE WHEN e.session_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS probed,
+       CAST(COALESCE(e.address, '') AS TEXT) AS egress_address,
+       CAST(COALESCE(e.measured_at, '') AS TEXT) AS egress_measured_at
+  FROM browser_keepalive_runs k
+  JOIN browser_sessions s ON s.id = k.session_id AND s.application_id = k.application_id
+                         AND s.context_id = k.context_id
+  JOIN browser_contexts c ON c.id = k.context_id AND c.application_id = k.application_id AND c.deleted_at = ''
+  LEFT JOIN browser_session_egress e ON e.session_id = k.session_id
+ WHERE k.session_id <> '' AND k.application_id = $1
+   AND (k.created_at, k.id) > (CAST($2 AS TEXT), $3)
+ ORDER BY k.created_at, k.id
+ LIMIT CAST($4 AS BIGINT)
+`
+
+type ListApplicationKeepAliveAnswersParams struct {
+	ApplicationID string
+	AfterAt       string
+	AfterID       string
+	MaxRows       int64
+}
+
+type ListApplicationKeepAliveAnswersRow struct {
+	ID               string
+	ContextID        string
+	SessionID        string
+	Answer           string
+	Reason           string
+	CreatedAt        string
+	ExternalID       string
+	Probed           int64
+	EgressAddress    string
+	EgressMeasuredAt string
+}
+
+// An application's keep-alive runs that started a session, after the place (@after_at, @after_id) in
+// their order of (created_at, id), oldest first, each with its standing context's external id, its
+// answer and its session's measured egress (#1565): what its re-login report reads, bounded by its
+// keep-alives' cadence, never by its sessions. Served by browser_keepalive_runs_started_idx.
+func (q *Queries) ListApplicationKeepAliveAnswers(ctx context.Context, arg ListApplicationKeepAliveAnswersParams) ([]ListApplicationKeepAliveAnswersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listApplicationKeepAliveAnswers,
+		arg.ApplicationID,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApplicationKeepAliveAnswersRow
+	for rows.Next() {
+		var i ListApplicationKeepAliveAnswersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ContextID,
+			&i.SessionID,
+			&i.Answer,
+			&i.Reason,
+			&i.CreatedAt,
+			&i.ExternalID,
+			&i.Probed,
+			&i.EgressAddress,
+			&i.EgressMeasuredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBrowserContextRuns = `-- name: ListBrowserContextRuns :many
 SELECT s.id, s.state, s.keep_alive_run, s.release_reason, s.created_at, s.started_at, s.ended_at,
        s.egress_preference,

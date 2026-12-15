@@ -1962,7 +1962,7 @@ export interface components {
              */
             answered: number;
             /**
-             * @description Class is what the runs are against their context's previous answered run with a measured address: same_address, changed_address, or not_comparable (a run not measured, or one whose context had no measured answered run before it, within the time an address is kept).
+             * @description Class is what the runs are against their context's previous answered run (signed in, signed out or unknown): same_address, changed_address, or not_comparable (either run's address was not measured, or the context had no answered run before it within the time an address is kept).
              * @enum {string}
              */
             class: "same_address" | "changed_address" | "not_comparable";

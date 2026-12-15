@@ -8,18 +8,18 @@ import "time"
 // answered signed_out. It correlates an address's change with a sign-out and proves no cause: a
 // site signs a context out for its own reasons too.
 
-// ReloginClass is what a keep-alive's answered run is, against the previous answered run of its
-// context that had a measured address.
+// ReloginClass is what a keep-alive's answered run is, against its context's previous answered run
+// (signed in, signed out or unknown): comparable only where both runs' addresses were measured.
 type ReloginClass string
 
 const (
-	// ReloginSameAddress is a run measured at the address its context's previous measured answered
-	// run was.
+	// ReloginSameAddress is a run measured at the address its context's previous answered run was
+	// measured at.
 	ReloginSameAddress ReloginClass = "same_address"
 	// ReloginChangedAddress is a run measured at another address than that run was.
 	ReloginChangedAddress ReloginClass = "changed_address"
-	// ReloginNotComparable is a run not measured, or one whose context had no measured answered run
-	// before it within what is kept.
+	// ReloginNotComparable is a run either of whose address, or its context's previous answered run's,
+	// was not measured, or one whose context had no answered run before it within what is kept.
 	ReloginNotComparable ReloginClass = "not_comparable"
 )
 
@@ -48,7 +48,7 @@ func (c ReloginCount) Rate() (float64, bool) {
 }
 
 // Relogin is one keep-alive run answered signed_out at another address than its context's previous
-// measured answered run: From is that run's address, To its own.
+// answered run: From is that run's address, To its own.
 type Relogin struct {
 	ContextID  string
 	ExternalID string

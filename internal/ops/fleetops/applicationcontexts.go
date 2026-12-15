@@ -456,14 +456,14 @@ type reloginsJSON struct {
 
 // reloginClassWords is a class as the report prints it.
 var reloginClassWords = map[browser.ReloginClass]string{
-	browser.ReloginSameAddress:    "at the same address as its context's last measured answer",
-	browser.ReloginChangedAddress: "at another address than its context's last measured answer",
-	browser.ReloginNotComparable:  "not comparable (not measured, or no measured answer before it)",
+	browser.ReloginSameAddress:    "at the same address as its context's previous answer",
+	browser.ReloginChangedAddress: "at another address than its context's previous answer",
+	browser.ReloginNotComparable:  "not comparable (either address not measured, or no answer before it)",
 }
 
 // cmdApplicationsContextsRelogins prints an application's re-login report (#1565): its contexts'
 // keep-alive runs answered in the window, by whether each context's address had changed since its
-// last measured answer, and the changed-address re-logins. A correlation, never a cause.
+// previous answer, and the changed-address re-logins. A correlation, never a cause.
 func cmdApplicationsContextsRelogins(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet applications contexts relogins", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
@@ -496,10 +496,6 @@ func cmdApplicationsContextsRelogins(ctx context.Context, env cli.Env, args []st
 	}
 
 	report, err := a.ReloginReport(ctx, ap.ID, time.Duration(*days)*24*time.Hour)
-	if errors.Is(err, alloc.ErrReloginTooManyRuns) {
-		return fmt.Errorf("%w; ask fewer --days", err)
-	}
-
 	if err != nil {
 		return err
 	}
