@@ -50,22 +50,23 @@ func (p *Provider) provedNetworks() ([]netip.Prefix, error) {
 		return nil, err
 	}
 
-	p.onLinkProved, p.onLinkProvedKnown = networks, true
+	p.onLinkProved, p.onLinkProvedKnown, p.onLinkRecorded = networks, true, true
 
 	return slices.Clone(networks), nil
 }
 
 // recordProvedNetworks keeps onLink as what the last proved write refused, and records it where it
-// changed. Under hostRulesMu.
+// changed or was not recorded: this process holds it whatever becomes of the file, and a write that
+// failed is tried again at the next proved write. Under hostRulesMu.
 func (p *Provider) recordProvedNetworks(onLink []netip.Prefix) error {
 	networks := slices.Clone(onLink)
 	slices.SortFunc(networks, netip.Prefix.Compare)
 
-	if p.onLinkProvedKnown && slices.Equal(networks, p.onLinkProved) {
+	if p.onLinkProvedKnown && p.onLinkRecorded && slices.Equal(networks, p.onLinkProved) {
 		return nil
 	}
 
-	p.onLinkProved, p.onLinkProvedKnown = networks, true
+	p.onLinkProved, p.onLinkProvedKnown, p.onLinkRecorded = networks, true, false
 
 	var s strings.Builder
 
@@ -77,7 +78,13 @@ func (p *Provider) recordProvedNetworks(onLink []netip.Prefix) error {
 
 	path := p.hostNetworksRecord()
 
-	return p.replaceFile(filepath.Dir(path), path, s.String(), "host networks record", "this node")
+	if err := p.replaceFile(filepath.Dir(path), path, s.String(), "host networks record", "this node"); err != nil {
+		return err
+	}
+
+	p.onLinkRecorded = true
+
+	return nil
 }
 
 // parseHostNetworks reads the record strictly: its header, then one IPv4 network a line.
@@ -104,9 +111,21 @@ func parseHostNetworks(raw []byte) ([]netip.Prefix, error) {
 }
 
 // refusedInForce reads the host's set of what every workspace is refused by its content, and says whether
-// it covers every one of want, and what it holds.
+// it covers every one of want, and what it holds. A SET NO RULE OF THE FORWARD CHAIN NAMES IS NOT IN FORCE:
+// an older billet's rules refuse by a set of their own, and leave this one as it was (a downgrade and an
+// upgrade again), so it is could-not-tell, never what the rules refuse.
 func (p *Provider) refusedInForce(ctx context.Context, want []netip.Prefix) (bool, []netip.Prefix, error) {
 	family, table, name := workspacenet.HostRefusedSet()
+
+	chain, err := p.run(ctx, nftBinary, []string{"-j", "list", "chain", family, table, "forward"})
+	if err != nil {
+		return false, nil, fmt.Errorf("firecracker: list the host's forward chain: %w", err)
+	}
+
+	if !strings.Contains(string(chain), `"@`+name+`"`) {
+		return false, nil, errors.New("firecracker: no rule of the host's forward chain refuses its refused set, so " +
+			"the set is not what is in force")
+	}
 
 	out, err := p.run(ctx, nftBinary, []string{"-j", "list", "set", family, table, name})
 	if err != nil {

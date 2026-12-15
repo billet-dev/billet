@@ -44,8 +44,10 @@ type workspaceHost struct {
 	// nothing in it, absent from the listing.
 	shortHost, shortInside string
 	// refusedListing answers a listing of the host's refused set (#2094): "" lists what the host's rules
-	// last applied wrote into it, and "-" answers nothing, as a set not there.
+	// last applied wrote into it, and "-" answers nothing, as a set not there; unreferenced lists the host's
+	// forward chain with no rule naming it, as an older billet's rules leave it.
 	refusedListing string
+	unreferenced   bool
 	// onInsideList is told of every listing of a namespace's table, before it is answered.
 	onInsideList func()
 	// shortHostLater is shortHost from the host rules' second application on, and
@@ -345,7 +347,18 @@ func (w *workspaceHost) answer(bin string, args []string) []byte {
 		return []byte(w.rules)
 	}
 
-	if bin == nftBinary && !inside && len(args) == 6 && args[1] == "list" && args[2] == "set" {
+	if bin == nftBinary && !inside && slices.Equal(args, []string{"-j", "list", "chain", "inet", "billet_workspace",
+		"forward"}) {
+		if w.unreferenced || !strings.Contains(w.hostScript, "ip daddr @refused") {
+			return []byte(`{"nftables": [{"rule": {"chain": "forward", "expr": [{"drop": null}]}}]}`)
+		}
+
+		return []byte(`{"nftables": [{"rule": {"chain": "forward", "expr": [{"match": {"op": "==", ` +
+			`"left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": "@refused"}}, {"drop": null}]}}]}`)
+	}
+
+	if bin == nftBinary && !inside && slices.Equal(args, []string{"-j", "list", "set", "inet", "billet_workspace",
+		"refused"}) {
 		switch w.refusedListing {
 		case "-":
 			return nil
@@ -3540,17 +3553,23 @@ func TestHostRulesKeptOnUnreadNetworksAreNeverNarrowerThanTheLastProvedWrite(t *
 		`{"prefix": {"addr": "198.51.100.0", "len": 24}}]}}]}`
 
 	for name, c := range map[string]struct {
-		inForce  string
-		restart  bool
-		record   string
-		rewrites bool
-		refuses  []string
+		inForce      string
+		unreferenced bool
+		restart      bool
+		record       string
+		rewrites     bool
+		refuses      []string
 	}{
-		"covering, kept":                      {},
-		"narrower, written again":             {inForce: stale, rewrites: true, refuses: []string{"203.0.114.0/24", "198.51.100.0/24"}},
-		"narrower after a restart":            {inForce: stale, restart: true, rewrites: true, refuses: []string{"203.0.114.0/24", "198.51.100.0/24"}},
-		"its record unreadable":               {inForce: stale, restart: true, record: "not billet's\n", rewrites: true, refuses: []string{"198.51.100.0/24"}},
-		"an older billet's, nothing recorded": {inForce: "-", restart: true, record: "-"},
+		"covering, kept":           {},
+		"narrower, written again":  {inForce: stale, rewrites: true, refuses: []string{"203.0.114.0/24", "198.51.100.0/24"}},
+		"narrower after a restart": {inForce: stale, restart: true, rewrites: true, refuses: []string{"203.0.114.0/24", "198.51.100.0/24"}},
+		// NOTHING TO JUDGE IT BY, so nothing says it is narrower.
+		"its record unreadable":                 {inForce: stale, restart: true, record: "not billet's\n"},
+		"its record and its set unreadable":     {inForce: "-", restart: true, record: "not billet's\n"},
+		"an older billet's, nothing recorded":   {inForce: "-", restart: true, record: "-"},
+		"its set unread, its record naming one": {inForce: "-", rewrites: true, refuses: []string{"203.0.114.0/24"}},
+		// AN OLDER BILLET'S RULES OVER A SET THIS ONE LEFT, after a downgrade and an upgrade again.
+		"a set no rule names": {unreferenced: true, rewrites: true, refuses: []string{"203.0.114.0/24"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -3600,7 +3619,7 @@ func TestHostRulesKeptOnUnreadNetworksAreNeverNarrowerThanTheLastProvedWrite(t *
 			}
 
 			w.mu.Lock()
-			w.refusedListing = c.inForce
+			w.refusedListing, w.unreferenced = c.inForce, c.unreferenced
 			applied := w.hostApplied
 			w.mu.Unlock()
 

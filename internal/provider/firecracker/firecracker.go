@@ -481,6 +481,8 @@ type Provider struct {
 	// cannot be read must cover (#2094).
 	onLinkProved      []netip.Prefix
 	onLinkProvedKnown bool
+	// onLinkRecorded says onLinkProved is what the record under the chroot base holds.
+	onLinkRecorded bool
 
 	// bridgeExitMu holds ensureBridgeExit to one at a time (GHSA-7m25); bridgeExitSaid is the last
 	// thing keepBridgeExit said of it under the same lock, once bridgeExitSaidOnce, so it is said once

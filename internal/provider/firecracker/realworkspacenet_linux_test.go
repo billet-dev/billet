@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -198,6 +199,12 @@ func TestRealWorkspaceNetworks(t *testing.T) { //nolint:paralleltest // it owns 
 
 	if err := n.p.ensureHostRules(t.Context()); err != nil {
 		t.Fatalf("put the host's rules back: %v", err)
+	}
+
+	// THE REFUSED SET READ BY ITS CONTENT FROM THE REAL nft (#2094), its forward rule naming it.
+	if covered, held, err := n.p.refusedInForce(t.Context(), []netip.Prefix{netip.MustParsePrefix("169.254.0.0/16")}); err != nil ||
+		!covered || !slices.Contains(held, netip.MustParsePrefix("10.0.0.0/8")) {
+		t.Errorf("the host's refused set read back covers the internal ranges %v, holding %v (%v)", covered, held, err)
 	}
 
 	if echoes(heldPrivate, "after") {

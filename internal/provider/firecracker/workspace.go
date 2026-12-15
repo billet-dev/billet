@@ -537,9 +537,14 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 				(!tunnels || strings.Contains(p.hostScriptApplied, tunnelsRefused)) &&
 				p.hostRulesHold(ctx, p.hostScriptApplied) == nil)
 
-		// NOTHING RECORDED AND NO SET TO READ is rules a billet from before the record wrote, its networks in
-		// no set: kept as counted, as that billet kept them, never rewritten without them.
-		if whole && floorErr == nil && ((heldErr == nil && covered) || (heldErr != nil && len(floor) == 0)) {
+		// WHOLE RULES ARE KEPT WHERE NOTHING SAYS THEY ARE NARROWER: their set covering the record, which a
+		// record that cannot be read names nothing of, so a set read is judged by nothing; or no set to read
+		// (rules a billet from before the record wrote, its networks in no set of this one's) and no record
+		// naming a network, kept as counted, as that billet kept them. A set that cannot be read and a record
+		// that names networks write those networks, which the rules in force may not refuse.
+		keep := (heldErr == nil && covered) || (heldErr != nil && len(floor) == 0)
+
+		if whole && keep {
 			return onLinkErr
 		}
 
