@@ -260,6 +260,39 @@ func (m PermissionMode) Known() bool { return slices.Contains(closed.modes, m) }
 // Known says a is an agent a schedule may start.
 func (a Agent) Known() bool { return slices.Contains(closed.agents, a) }
 
+// EACH CLOSED SET WHOLE (#2111), for the API's words, which a test of the API holds to these, and these to
+// every constant of their type.
+
+// RunStates are a run's states.
+func RunStates() []RunState {
+	return []RunState{RunFiring, RunStarting, RunRunning, RunEnding, RunEnded}
+}
+
+// Outcomes are a run's outcomes.
+func Outcomes() []Outcome { return slices.Clone(closed.outcomes) }
+
+// Reasons are a run's reasons.
+func Reasons() []Reason { return slices.Clone(closed.reasons) }
+
+// EndPolicies are the end policies.
+func EndPolicies() []EndPolicy { return slices.Clone(closed.policies) }
+
+// PermissionModes are the permission modes.
+func PermissionModes() []PermissionMode { return slices.Clone(closed.modes) }
+
+// Agents are the agents a schedule may start.
+func Agents() []Agent { return slices.Clone(closed.agents) }
+
+// Removals are what may become of a run's workspace's removal.
+func Removals() []Removal {
+	return []Removal{RemovalRequested, RemovalRemoved, RemovalRefused, RemovalUnread, RemovalKept}
+}
+
+// Suspensions are what may become of a run's suspend.
+func Suspensions() []Suspension {
+	return []Suspension{SuspensionDue, SuspensionRequested, SuspensionDone, SuspensionRefused}
+}
+
 // The bounds of what a schedule asks of its runs.
 const (
 	// DefaultTimeLimit is how long a run may run when its schedule names nothing.
