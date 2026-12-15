@@ -444,9 +444,9 @@ func (p *Provider) restoreInto(
 	// ONLY ONCE IT RUNS WITH ITS OWN METADATA: a fork released before that would read
 	// an empty document, and one never released runs nothing, which the unwind ends.
 	//
-	// A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEITHER ANSWERED NOR REFUSED IS TAKEN AS
-	// RELEASED (#1057): its guest read the release and nothing on its hold answers any more, so it
-	// may have gone on to register its runner and start its job, which an unwind would kill. It
+	// A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEITHER ANSWERED NOR REFUSED WITHIN ITS
+	// BOUND IS TAKEN AS RELEASED (#1057): its guest may have read the release and gone on to register
+	// its runner and start its job, which an unwind would kill. It
 	// proved itself unique, so it reaches its network as one released. If it did go on, its job's
 	// end ends it; if its hold ended without releasing it, it runs nothing, as a cold guest whose
 	// agent exits does, and the listener's watch of an offline member retires it. A workspace's or
@@ -454,11 +454,11 @@ func (p *Provider) restoreInto(
 	unconfirmed := false
 
 	if err := p.releaseHold(ctx, spec.Name); err != nil {
-		if !spec.Forked || !errors.Is(err, errReleaseUnconfirmed) {
+		if !spec.Forked || spec.Workload != provider.WorkloadJob || !errors.Is(err, errReleaseUnconfirmed) {
 			return nil, err
 		}
 
-		p.log.Warn("a runner's fork never answered its release and its hold listens no more, so it is taken as "+
+		p.log.Warn("a runner's fork neither answered nor refused the release written to it, so it is taken as "+
 			"released: it may be running its job, and if it is not, the listener retires its runner as offline",
 			"instance", spec.Name, "error", err)
 

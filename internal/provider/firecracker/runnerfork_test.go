@@ -583,6 +583,13 @@ func TestARunnersForkWhoseReleaseWasNeverWrittenIsUnwound(t *testing.T) {
 		t.Fatal("Restore of a runner's fork whose release was never written succeeded")
 	}
 
+	// THE RELEASE IS WHAT FAILED, after a proof that held: nothing between the two asks the hold.
+	if !slices.Contains(h.hold.events(), "unique "+theInstance) ||
+		!strings.Contains(err.Error(), "was not released from its hold") {
+		t.Fatalf("Restore = %v after the guest was asked %v, want its release to have failed after its proof",
+			err, h.hold.events())
+	}
+
 	if errors.Is(err, errReleaseBegun) || errors.Is(err, errReleaseUnconfirmed) {
 		t.Errorf("Restore = %v, which says a release that was never written began", err)
 	}
@@ -593,6 +600,52 @@ func TestARunnersForkWhoseReleaseWasNeverWrittenIsUnwound(t *testing.T) {
 
 	if _, err := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a fork whose release was never written left its jail: %v", err)
+	}
+}
+
+// A RELEASED FORK'S NAMESPACE IS OPENED THOUGH ITS CALLER GAVE UP ONCE THE RELEASE WAS WRITTEN
+// (#1057): the release is carried through on a context of its own, and so is the opening after it, so
+// a fork that may be running its job is not unwound for a caller that left.
+func TestAReleasedForksNamespaceIsOpenedThoughItsCallerGaveUp(t *testing.T) {
+	t.Parallel()
+
+	for name, lose := range map[string]func(*fakeHold){
+		"its answer lost, then heard": func(f *fakeHold) { f.loseReleased = true },
+		"never answered":              func(f *fakeHold) { f.vanishOnRelease = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _, _ := workspaceHarness(t)
+			want := publishRunnerGolden(t, h)
+			h.p.guestService = echoService(t)
+			h.p.releaseBound = 2 * time.Second
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			h.hold.mu.Lock()
+			lose(h.hold)
+			h.hold.beforeRelease = func(string) { cancel() }
+			h.hold.mu.Unlock()
+
+			h.mu.Lock()
+			h.onJailer = func(id string) { h.serveVMM(t, id) }
+			h.mu.Unlock()
+
+			if _, err := h.p.Restore(ctx, aRunnerForkSpec(t, h.p.guestService), "gold-1", want); err != nil {
+				t.Fatalf("Restore whose caller gave up once its release was written = %v, want it running", err)
+			}
+
+			res, err := resourcesOf(h.p.jailFor(theInstance))
+			if err != nil {
+				t.Fatalf("the fork's record: %v", err)
+			}
+
+			if !res.Released {
+				t.Error("the fork whose caller gave up after its release is not recorded released")
+			}
+		})
 	}
 }
 
