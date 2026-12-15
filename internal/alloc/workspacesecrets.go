@@ -65,6 +65,14 @@ const (
 	PolicyAll RepositoryPolicy = "all"
 )
 
+// SecretSources are every source of a value (#2111), which the API's words are held to.
+func SecretSources() []SecretSource { return []SecretSource{SecretFromBillet, SecretFromReference} }
+
+// SecretValueStates are every state of a value (#2111), which the API's words are held to.
+func SecretValueStates() []SecretValueState {
+	return []SecretValueState{SecretUnset, SecretCurrent, SecretStale}
+}
+
 // SecretValueState is whether a declaration has a value to deliver.
 type SecretValueState string
 

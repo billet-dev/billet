@@ -60,9 +60,9 @@ type JobCounts struct {
 // the list's words (waiting, running, finished, ended) and Result GitHub's, empty unless
 // finished.
 type StateCount struct {
-	State  string `json:"state"`
-	Result string `json:"result"`
-	Jobs   int64  `json:"jobs"`
+	State  JobState `json:"state"`
+	Result string   `json:"result"`
+	Jobs   int64    `json:"jobs"`
 }
 
 var (
@@ -188,15 +188,15 @@ func (a *API) countsFor(g *webauth.Grant, q statsQuery, read windowRead[[]alloc.
 		}
 
 		// A RESULT IS ONLY A FINISHED JOB'S: by the one rule, a job with a result is finished.
-		byState[[2]string{jobStateOf(c.Result, c.Concluded, c.Started), c.Result}] += c.Jobs
+		byState[[2]string{string(jobStateOf(c.Result, c.Concluded, c.Started)), c.Result}] += c.Jobs
 		out.Jobs += c.Jobs
 	}
 
 	for k, n := range byState {
-		out.States = append(out.States, StateCount{State: k[0], Result: k[1], Jobs: n})
+		out.States = append(out.States, StateCount{State: JobState(k[0]), Result: k[1], Jobs: n})
 	}
 	slices.SortFunc(out.States, func(a, b StateCount) int {
-		return cmp.Or(cmp.Compare(b.Jobs, a.Jobs), strings.Compare(a.State, b.State),
+		return cmp.Or(cmp.Compare(b.Jobs, a.Jobs), strings.Compare(string(a.State), string(b.State)),
 			strings.Compare(a.Result, b.Result))
 	})
 

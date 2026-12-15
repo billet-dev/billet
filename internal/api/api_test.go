@@ -690,7 +690,7 @@ func TestAJobSaysItsStateAndItsTimes(t *testing.T) {
 	start := now.Add(-10 * time.Minute)
 	for name, tc := range map[string]struct {
 		queued, started, resultAt, result, conclusion string
-		state                                         string
+		state                                         api.JobState
 		wait, run                                     *int64
 	}{
 		"assigned, not started":         {state: api.JobWaiting},
@@ -727,7 +727,7 @@ func TestAJobSaysItsStateAndItsTimes(t *testing.T) {
 
 			return fmt.Sprint(*v)
 		}
-		if string(j["state"]) != `"`+tc.state+`"` || string(j["wait_ms"]) != want(tc.wait) ||
+		if string(j["state"]) != `"`+string(tc.state)+`"` || string(j["wait_ms"]) != want(tc.wait) ||
 			string(j["run_ms"]) != want(tc.run) {
 			t.Errorf("%s: state %s, wait_ms %s, run_ms %s; want %q, %s, %s", name, j["state"], j["wait_ms"],
 				j["run_ms"], tc.state, want(tc.wait), want(tc.run))

@@ -14,7 +14,7 @@ func TestAPullRequestsCommentWordsAJobsStateAsTheAPIDoes(t *testing.T) {
 	for _, result := range []string{"", "succeeded"} {
 		for _, concluded := range []bool{false, true} {
 			for _, started := range []bool{false, true} {
-				if api, comment := jobStateOf(result, concluded, started),
+				if api, comment := string(jobStateOf(result, concluded, started)),
 					string(prcomment.StateOf(result, concluded, started)); api != comment {
 					t.Errorf("result %q, concluded %v, started %v: the API says %q and a comment %q", result, concluded,
 						started, api, comment)

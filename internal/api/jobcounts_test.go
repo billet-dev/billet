@@ -50,7 +50,7 @@ func countsAt(t *testing.T, a *api.API, g *webauth.Grant, target string) api.Job
 func statesOf(c api.JobCounts) string {
 	parts := make([]string, 0, len(c.States))
 	for _, s := range c.States {
-		parts = append(parts, s.State+"/"+s.Result+"="+strconv.FormatInt(s.Jobs, 10))
+		parts = append(parts, string(s.State)+"/"+s.Result+"="+strconv.FormatInt(s.Jobs, 10))
 	}
 
 	return strings.Join(parts, " ")

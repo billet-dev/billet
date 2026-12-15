@@ -78,7 +78,7 @@ type JobSummary struct {
 	// (started, with no result yet), finished (GitHub's result is recorded, in
 	// result) or ended (its lease ended, in conclusion, and GitHub's result is not
 	// recorded; a result that reaches billet later makes it finished).
-	State string `json:"state"`
+	State JobState `json:"state"`
 	// WaitMillis is the job's queue wait, from GitHub queueing it to its start, as
 	// every billet report counts it; null until both are recorded. GitHub's clock
 	// and billet's meet here, so it can be a little below zero.
@@ -218,7 +218,7 @@ func (q *listQuery) matches(row *alloc.JobSummary) bool {
 	if q.repository != "" && !strings.EqualFold(row.Repo, q.repository) {
 		return false
 	}
-	if q.state != "" && jobState(row) != q.state {
+	if q.state != "" && jobState(row) != JobState(q.state) {
 		return false
 	}
 	if q.result != "" && row.Result != q.result {
@@ -290,7 +290,7 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 		q.filter.Tier = s
 	}
 	if s, ok := given(v, "state"); ok {
-		if s != JobWaiting && s != JobRunning && s != JobFinished && s != JobEnded {
+		if js := JobState(s); js != JobWaiting && js != JobRunning && js != JobFinished && js != JobEnded {
 			return listQuery{}, errors.New("state must be waiting, running, finished or ended")
 		}
 		q.state = s
@@ -300,7 +300,7 @@ func (a *API) readListQuery(r *http.Request) (listQuery, error) {
 			return listQuery{}, errors.New("result must be lowercase letters and underscores, at most 32")
 		}
 		// A RESULT IS A FINISHED JOB'S: asked beside another state, it matches nothing, so it is refused.
-		if q.state != "" && q.state != JobFinished {
+		if q.state != "" && JobState(q.state) != JobFinished {
 			return listQuery{}, errors.New("result is only a finished job's, so state must be finished or not given")
 		}
 		q.result = s
@@ -480,24 +480,27 @@ func (a *API) decodeCursor(s, bound string) (alloc.JobCursor, error) {
 	return alloc.JobCursor{QueuedAt: c.QueuedAt, LeaseID: c.Lease}, nil
 }
 
+// JobState is where a job is, read from what the ledger recorded of it.
+type JobState string
+
 // The words a job's state is said in.
 const (
-	JobWaiting  = "waiting"
-	JobRunning  = "running"
-	JobFinished = "finished"
-	JobEnded    = "ended"
+	JobWaiting  JobState = "waiting"
+	JobRunning  JobState = "running"
+	JobFinished JobState = "finished"
+	JobEnded    JobState = "ended"
 )
 
 // jobState is where a job is, from what the ledger recorded: GitHub's result
 // first, since a job GitHub finished is finished whatever its lease did after,
 // then the lease's end, then its start.
-func jobState(r *alloc.JobSummary) string {
+func jobState(r *alloc.JobSummary) JobState {
 	return jobStateOf(r.Result, r.Conclusion != "", r.StartedAt != "")
 }
 
 // jobStateOf is the one rule a job's state is worded by, from GitHub's result, whether its
 // lease's end is recorded, and whether its start is.
-func jobStateOf(result string, concluded, started bool) string {
+func jobStateOf(result string, concluded, started bool) JobState {
 	switch {
 	case result != "":
 		return JobFinished

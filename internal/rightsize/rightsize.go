@@ -89,6 +89,28 @@ const (
 	None    = "none"
 )
 
+// The confidences a recommendation is made with, by its sample count; empty with none.
+const (
+	ConfidenceHigh   = "high"
+	ConfidenceMedium = "medium"
+	ConfidenceLow    = "low"
+)
+
+// Where the memory a recommendation rests on was read: the job's own VM, or its host; empty for neither.
+const (
+	MemoryGuest = "guest"
+	MemoryHost  = "host"
+)
+
+// Recommendations are every recommendation (#2111), which the API's words are held to.
+func Recommendations() []string { return []string{Smaller, Larger, Keep, None} }
+
+// Confidences are every confidence, the empty one of no recommendation included.
+func Confidences() []string { return []string{"", ConfidenceLow, ConfidenceMedium, ConfidenceHigh} }
+
+// MemorySources are every source of a recommendation's memory, the empty one of neither included.
+func MemorySources() []string { return []string{"", MemoryGuest, MemoryHost} }
+
 // Covers says what the figures are, in the report itself.
 //
 // THE MEMORY A RECOMMENDATION READS IS THE GUEST'S, measured on the reference
@@ -618,11 +640,11 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 
 	switch {
 	case job.Samples >= rightsizeHighSamples:
-		job.Confidence = "high"
+		job.Confidence = ConfidenceHigh
 	case job.Samples >= rightsizeMediumSamples:
-		job.Confidence = "medium"
+		job.Confidence = ConfidenceMedium
 	default:
-		job.Confidence = "low"
+		job.Confidence = ConfidenceLow
 	}
 
 	busy := *job.BusyP90
@@ -641,11 +663,11 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 		var why []string
 		if overMemory {
 			why = append(why, fmt.Sprintf("over the memory limit (%d OOM kills)", job.OOMKills))
-			job.MemorySource = "host"
+			job.MemorySource = MemoryHost
 		} else if nearMemory {
 			why = append(why, fmt.Sprintf("near the memory limit (the job's own VM reported using %.0f%% at p95)",
 				100**job.GuestP95))
-			job.MemorySource = "guest"
+			job.MemorySource = MemoryGuest
 		}
 		if cpuBound {
 			why = append(why, "CPU-bound"+cpuBoundWhy(job))
@@ -663,10 +685,10 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 		var from string
 		if hostSmall {
 			need, from = *job.HostPeakP95, fmt.Sprintf("the host's memory peak at p95 %.0f%%", 100**job.HostP95)
-			job.MemorySource = "host"
+			job.MemorySource = MemoryHost
 		} else {
 			need, from = *job.GuestNeedP95, fmt.Sprintf("memory the job's own VM reported at p95 %.0f%%", 100**job.GuestP95)
-			job.MemorySource = "guest"
+			job.MemorySource = MemoryGuest
 		}
 		job.Reason = fmt.Sprintf("idle (CPU busy at p90 %.0f%%, %s)", 100*busy, from)
 		job.Recommended = smallerTier(job, current, tiers, *job.DemandP90, need)

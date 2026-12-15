@@ -89,8 +89,9 @@ func (e *edgeRightsize) build(ctx context.Context, facts []alloc.JobFact, partia
 			OtherTiers: j.OtherTiers, OtherShapes: j.OtherShapes, NotMeasured: j.NoReport + j.NoSeries + j.Uncovered,
 			BusyP90: j.BusyP90, DemandP90: j.DemandP90, GuestP95: j.GuestP95, GuestRuns: j.GuestRuns,
 			HostP95: j.HostP95, HostRuns: j.HostRuns, OOMKills: kills, OOMMeasured: j.OOMMeasured,
-			PressureP90: j.PressureP90, Recommendation: j.Recommendation, Reason: j.Reason,
-			Confidence: j.Confidence, RecommendedTier: rec, MemorySource: j.MemorySource})
+			PressureP90: j.PressureP90, Recommendation: api.RightsizeRecommendation(j.Recommendation),
+			Reason: j.Reason, Confidence: api.RightsizeConfidence(j.Confidence), RecommendedTier: rec,
+			MemorySource: api.RightsizeMemorySource(j.MemorySource)})
 	}
 
 	return out, nil

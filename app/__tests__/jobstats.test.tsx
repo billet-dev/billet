@@ -342,7 +342,7 @@ describe("the jobs' statistics", () => {
   it("says each state of the comparison as the API decided it", () => {
     const at = { since: "2026-11-23T12:00:00Z", until: "2026-11-30T12:00:00Z", tiers: [] };
     expect(compareWords({ state: "compared", ...at }, "7d").short).toMatch(/^vs /);
-    for (const state of ["partial", "unrecorded", "unreadable"]) {
+    for (const state of ["partial", "unrecorded", "unreadable"] as const) {
       expect(compareWords({ state, ...at }, "7d").short).toBe("not compared");
     }
     expect(compareWords({ state: "not_in_time", ...at }, "7d").short).toBe("not compared yet");
