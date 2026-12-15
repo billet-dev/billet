@@ -2731,6 +2731,12 @@ func execute(
 				out.Workspace.CaptureUnwound = false
 			}
 
+			// AN UNFIT CAPTURE, ONLY ON THE WIRE THAT CARRIES IT (#2157): a plane below it would refuse
+			// the whole answer, and reads the error alone, asking again as it always did.
+			if out.Workspace != nil && negotiated < nodeapi.VersionCaptureUnfit {
+				out.Workspace.CaptureUnfit = ""
+			}
+
 			return out
 		}
 

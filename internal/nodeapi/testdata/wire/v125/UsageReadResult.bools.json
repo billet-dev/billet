@@ -1,0 +1,11 @@
+{
+  "UsageReadResult.measuring": {
+    "measuring": true,
+    "interval_ms": 1765486718,
+    "samples": 1565660793,
+    "unmeasured": [
+      "UsageReadResult.unmeasured[0]"
+    ],
+    "series": "VXNhZ2VSZWFkUmVzdWx0LnNlcmllcw=="
+  }
+}
