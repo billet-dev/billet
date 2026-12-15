@@ -74,15 +74,7 @@ func States() []State {
 }
 
 // Valid reports whether s is one of the closed vocabulary.
-func (s State) Valid() bool {
-	switch s {
-	case StateCreating, StateRunning, StateSuspending, StateSuspended, StateResuming,
-		StateDestroying, StateDestroyed, StateFailed, StateNeedsRecovery:
-		return true
-	default:
-		return false
-	}
-}
+func (s State) Valid() bool { return slices.Contains(States(), s) }
 
 // Terminal reports whether s has no successor.
 func (s State) Terminal() bool { return s == StateDestroyed || s == StateFailed }

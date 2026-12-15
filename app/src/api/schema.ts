@@ -1383,7 +1383,7 @@ export interface components {
             context_id?: string;
             message: string;
             /**
-             * @description Quota names the quota that refused a request answered 429 quota_exceeded: contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent otherwise.
+             * @description Quota names the quota that refused a request answered 429 quota_exceeded, an application's or an owner's schedules'. Absent otherwise.
              * @enum {string}
              */
             quota?: "contexts" | "concurrent_sessions" | "sessions_per_minute" | "embed_origin_changes" | "schedules" | "concurrent_runs" | "runs_per_day" | "runs_now";
@@ -3522,6 +3522,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3580,6 +3588,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3666,6 +3682,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3740,6 +3764,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3801,6 +3833,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3894,6 +3934,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3963,6 +4011,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4055,6 +4111,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4124,6 +4188,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4211,6 +4283,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4280,6 +4360,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4368,6 +4456,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4444,6 +4540,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4505,6 +4609,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4611,6 +4723,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4680,6 +4800,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4776,6 +4904,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4861,6 +4997,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4924,6 +5068,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5004,6 +5156,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5053,6 +5213,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5146,6 +5314,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -5215,6 +5391,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5307,6 +5491,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -5391,6 +5583,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5455,6 +5655,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5533,6 +5741,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5604,6 +5820,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5668,6 +5892,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5757,6 +5989,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5832,6 +6072,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5892,6 +6140,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5967,6 +6223,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6056,6 +6320,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6156,6 +6428,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6240,6 +6520,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -6315,6 +6603,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6380,6 +6676,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6438,6 +6742,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6523,6 +6835,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6592,6 +6912,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6678,6 +7006,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -6730,6 +7066,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6814,6 +7158,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6883,6 +7235,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6968,6 +7328,14 @@ export interface operations {
             };
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7064,6 +7432,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7150,6 +7526,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7219,6 +7603,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7296,6 +7688,14 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7381,6 +7781,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7483,6 +7891,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7560,6 +7976,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7653,6 +8077,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7757,6 +8189,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7854,6 +8294,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7912,6 +8360,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8001,6 +8457,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8072,6 +8536,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8157,6 +8629,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8234,6 +8714,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8330,6 +8818,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8434,6 +8930,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8524,6 +9028,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8628,6 +9140,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8725,6 +9245,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8811,6 +9339,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8915,6 +9451,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -9000,6 +9544,14 @@ export interface operations {
             };
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9097,6 +9649,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9202,6 +9762,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -9296,6 +9864,14 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -9382,6 +9958,14 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

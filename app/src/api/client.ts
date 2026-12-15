@@ -85,7 +85,9 @@ export class Refusal extends Error {
   }
 }
 
-function isErrorBody(v: unknown): v is { error: ErrorBody } {
+// isErrorBody says v is an error body: its code a string, which an older control plane may spell outside the
+// closed set this build names, so it is read as a string and never narrowed.
+function isErrorBody(v: unknown): v is { error: { code: string; message: string } } {
   if (typeof v !== "object" || v === null || !("error" in v)) {
     return false;
   }
@@ -94,8 +96,8 @@ function isErrorBody(v: unknown): v is { error: ErrorBody } {
   return (
     typeof e === "object" &&
     e !== null &&
-    typeof (e as ErrorBody).code === "string" &&
-    typeof (e as ErrorBody).message === "string"
+    typeof (e as { code: unknown }).code === "string" &&
+    typeof (e as { message: unknown }).message === "string"
   );
 }
 

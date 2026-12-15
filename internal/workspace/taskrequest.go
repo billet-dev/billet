@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -33,11 +34,8 @@ const (
 	TaskUnknown TaskRequestState = "unknown"
 )
 
-var taskRequestStates = map[TaskRequestState]bool{TaskWaiting: true, TaskDelivering: true, TaskDelivered: true,
-	TaskDiscarded: true, TaskRefused: true, TaskUnknown: true}
-
 // Valid says s is one of the closed set.
-func (s TaskRequestState) Valid() bool { return taskRequestStates[s] }
+func (s TaskRequestState) Valid() bool { return slices.Contains(TaskRequestStates(), s) }
 
 // TaskRequestStates is every state a task request may be in, in its set's order of declaration.
 func TaskRequestStates() []TaskRequestState {

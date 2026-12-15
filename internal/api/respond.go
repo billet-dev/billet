@@ -22,9 +22,8 @@ type ErrorResponse struct {
 type ErrorBody struct {
 	Code    apiwire.ErrorCode `json:"code"`
 	Message string            `json:"message"`
-	// Quota names the quota that refused a request answered 429 quota_exceeded:
-	// contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent
-	// otherwise.
+	// Quota names the quota that refused a request answered 429 quota_exceeded, an
+	// application's or an owner's schedules'. Absent otherwise.
 	Quota apiwire.QuotaName `json:"quota,omitempty"`
 	// ContextID names the context that has the external id a request answered 409
 	// context_exists asked for. Absent otherwise.
@@ -55,7 +54,7 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	body, err := json.Marshal(v)
 	if err != nil {
 		status = http.StatusInternalServerError
-		body = []byte(`{"error":{"code":"internal","message":"the answer could not be encoded"}}`)
+		body = []byte(`{"error":{"code":"` + string(apiwire.CodeInternal) + `","message":"the answer could not be encoded"}}`)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

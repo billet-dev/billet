@@ -1160,7 +1160,7 @@
             "type": "string"
           },
           "quota": {
-            "description": "Quota names the quota that refused a request answered 429 quota_exceeded: contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent otherwise.",
+            "description": "Quota names the quota that refused a request answered 429 quota_exceeded, an application's or an owner's schedules'. Absent otherwise.",
             "enum": [
               "contexts",
               "concurrent_sessions",
@@ -8013,6 +8013,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8080,6 +8090,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -8182,6 +8202,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -8297,6 +8327,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8380,6 +8420,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -8473,6 +8523,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8585,6 +8645,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8675,6 +8745,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -8769,6 +8849,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8859,6 +8949,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -8960,6 +9060,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -9072,6 +9182,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9165,6 +9285,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9248,6 +9378,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -9378,6 +9518,16 @@
               }
             }
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9470,6 +9620,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -9584,6 +9744,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9687,6 +9857,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9782,6 +9962,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9865,6 +10055,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "503": {
             "content": {
               "application/json": {
@@ -9922,6 +10122,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -10010,6 +10220,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -10117,6 +10337,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -10202,6 +10432,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -10357,6 +10597,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10445,6 +10695,16 @@
             "description": "the request is not allowed"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -10551,6 +10811,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10648,6 +10918,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10736,6 +11016,16 @@
             "description": "the request is not allowed"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -10861,6 +11151,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10976,6 +11276,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "503": {
             "content": {
               "application/json": {
@@ -11053,6 +11363,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "503": {
             "content": {
@@ -11133,6 +11453,16 @@
             "description": "nothing the caller may see is there"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11260,6 +11590,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11368,6 +11708,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11457,6 +11807,16 @@
             "description": "nothing the caller may see is there"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11582,6 +11942,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11649,6 +12019,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -11722,6 +12102,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -11813,6 +12203,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -11906,6 +12306,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -12009,6 +12419,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "503": {
             "content": {
               "application/json": {
@@ -12077,6 +12497,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -12155,6 +12585,16 @@
             "description": "the request is not allowed"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -12262,6 +12702,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -12347,6 +12797,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -12453,6 +12913,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -12561,6 +13031,16 @@
               }
             }
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -12648,6 +13128,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -12745,6 +13235,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -12835,6 +13335,16 @@
             "description": "nothing the caller may see is there"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -12941,6 +13451,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -13058,6 +13578,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13145,6 +13675,16 @@
             "description": "nothing the caller may see is there"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -13272,6 +13812,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13390,6 +13940,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13457,6 +14017,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "503": {
             "content": {
@@ -13574,6 +14144,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13677,6 +14257,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13762,6 +14352,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
           },
           "501": {
             "content": {
@@ -13880,6 +14480,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13967,6 +14577,16 @@
             "description": "nothing the caller may see is there"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -14094,6 +14714,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14203,6 +14833,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -14330,6 +14970,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14448,6 +15098,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14547,6 +15207,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -14681,6 +15351,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14788,6 +15468,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -14906,6 +15596,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -15041,6 +15741,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -15157,6 +15867,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "501": {
             "content": {
               "application/json": {
@@ -15256,6 +15976,16 @@
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
           "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {

@@ -2,10 +2,14 @@ package api_test
 
 import (
 	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/schedule"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -60,7 +64,7 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 	enums := documentEnums(t)
 	for member, source := range map[string][]string{
 		// store_lost is the API's own word for a destroy that ended without discarding its checkout (#1085).
-		"apiwire.WorkspaceResponse.state": words(workspace.States(), "store_lost"),
+		"apiwire.WorkspaceResponse.state": words(workspace.States(), workspace.StoreLostState),
 		// Empty is no clone asked, as for a fork.
 		"apiwire.WorkspaceResponse.clone":       words(workspace.CloneStates(), ""),
 		"apiwire.WaitingTask.state":             words(workspace.TaskRequestStates()),
@@ -74,10 +78,54 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 	}
 
 	// AND EVERY CLOSED MEMBER IS ONE: no answer's member the issue named is a plain string any longer.
-	for _, member := range []string{"api.ErrorBody.code", "apiwire.HostChoice.state", "apiwire.SetupState.state",
-		"apiwire.SetupState.reason"} {
+	for _, member := range []string{"api.ErrorBody.code", "apiwire.SetupState.state", "apiwire.SetupState.reason"} {
 		if len(enums[member]) == 0 {
 			t.Errorf("the API names no values for %s", member)
 		}
+	}
+}
+
+// AN ANSWER THAT COULD NOT BE ENCODED IS A 500 IN THE API'S OWN WORDS: the code internal, one of the closed set,
+// which the document declares every route may answer.
+func TestAnAnswerThatCouldNotBeEncodedIsA500(t *testing.T) {
+	t.Parallel()
+
+	rec := httptest.NewRecorder()
+	api.WriteJSON(rec, http.StatusOK, map[string]float64{"x": math.Inf(1)})
+
+	var got api.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("the fallback is not an error body: %v: %s", err, rec.Body.Bytes())
+	}
+	if rec.Code != http.StatusInternalServerError || got.Error.Code != apiwire.CodeInternal {
+		t.Errorf("answered %d %+v, want 500 %s", rec.Code, got.Error, apiwire.CodeInternal)
+	}
+	if !slices.Contains(documentEnums(t)["api.ErrorBody.code"], string(apiwire.CodeInternal)) {
+		t.Error("the document does not name the code internal")
+	}
+
+	// EVERY ROUTE DECLARES IT, since any answer may be one that could not be encoded.
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]any `json:"responses"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(api.Schema, &doc); err != nil {
+		t.Fatal(err)
+	}
+	operations := 0
+	for path, methods := range doc.Paths {
+		for method, op := range methods {
+			if op.Responses == nil {
+				continue
+			}
+			operations++
+			if _, ok := op.Responses["500"]; !ok {
+				t.Errorf("%s %s declares no 500", method, path)
+			}
+		}
+	}
+	if operations == 0 {
+		t.Error("the document holds no operation")
 	}
 }

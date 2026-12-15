@@ -172,6 +172,8 @@ export function WorkspaceView({
           <Field label="Its words, as the client wrote them">{waiting.prompt}</Field>
           {waiting.state === "delivering" ? (
             <Body muted>Being given to the agent now.</Body>
+          ) : waiting.state !== "waiting" ? (
+            <Body muted>{`The control plane says it is ${waiting.state}.`}</Body>
           ) : (
             <>
               <Body muted>

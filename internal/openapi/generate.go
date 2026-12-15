@@ -75,8 +75,9 @@ var retryAfterHeader = map[string]any{
 // edgeRefusals are what the edge answers any route with before the route sees
 // the request: two credentials (400), none or one it does not accept (401), a
 // person who sees nothing served or a mutation without its Origin and CSRF token
-// (403), and could-not-tell (503).
-var edgeRefusals = []int{400, 401, 403, 503}
+// (403), an answer that could not be encoded (500, code internal), and
+// could-not-tell (503).
+var edgeRefusals = []int{400, 401, 403, 500, 503}
 
 // refusalsOf is the edge's refusals and a route's own, each once, in order.
 func refusalsOf(own []int) []int {
