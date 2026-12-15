@@ -758,7 +758,12 @@ func (a *Allocator) sessionEndedTx(ctx context.Context, q state.WriteOps, c work
 		s.State = browser.StateFailed
 	}
 
-	if s.Detail == "" && c.Phase == workspace.PhaseRefused {
+	// A START REFUSED FOR ITS EGRESS AFTER ITS RELEASE WAS ASKED (#1565) was cut off by its release,
+	// whose reason speaks alone: its address was never held to a pin.
+	cutOff := s.Request == browser.RequestRelease &&
+		(c.Detail == workspace.EgressMismatchDetail || c.Detail == workspace.EgressUnmeasuredDetail)
+
+	if s.Detail == "" && c.Phase == workspace.PhaseRefused && !cutOff {
 		s.Detail = "its start proved nothing started: " + c.Detail
 	}
 

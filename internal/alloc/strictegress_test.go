@@ -676,7 +676,12 @@ func TestOnlyAStartPinsAStrictContext(t *testing.T) {
 	seen := netip.MustParseAddr("8.8.8.8")
 
 	for _, ended := range []bool{false, true} {
-		c := f.newStrictContext(t, map[bool]string{false: "releasing", true: "ended"}[ended])
+		external := "releasing"
+		if ended {
+			external = "ended"
+		}
+
+		c := f.newStrictContext(t, external)
 
 		s, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
 		if err != nil {
@@ -705,5 +710,73 @@ func TestOnlyAStartPinsAStrictContext(t *testing.T) {
 		if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 0 {
 			t.Errorf("ended %t: a session no longer starting was audited pinning: %+v", ended, changes)
 		}
+	}
+}
+
+// A RUNNING STRICT SESSION PINS NOTHING (#1565): its start was answered, so its probe presented again
+// once its context's pin was cleared is refused and pins nothing; and a start refused for its egress
+// after its release was asked ends saying its release's reason alone, never that its address missed.
+func TestARunningStrictSessionPinsNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	seen := netip.MustParseAddr("8.8.8.8")
+	c := f.newStrictContext(t, "running")
+
+	s, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	probe := probeOf(t, f.a, s.ID)
+
+	if err := f.a.RecordSessionEgress(ctx, probe, seen); err != nil {
+		t.Fatalf("RecordSessionEgress: %v", err)
+	}
+
+	launchedAndRunning(t, f.a, cmp.ID, cmp.Epoch)
+
+	if err := f.a.MarkBrowserStarted(ctx, s.ID, s.Epoch, BrowserStarted{Launch: "l1", Product: chrome158,
+		Identity: pinnedIdentity}); err != nil {
+		t.Fatalf("MarkBrowserStarted: %v", err)
+	}
+
+	if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
+		t.Fatalf("ClearContextEgressPin: %v", err)
+	}
+
+	before := len(egressChanges(t, f.a, f.app.ID, c.ID))
+
+	if err := f.a.RecordSessionEgress(ctx, probe, seen); !errors.Is(err, ErrEgressMismatch) {
+		t.Errorf("a running strict session's probe presented again answered %v; want ErrEgressMismatch", err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context.EgressPin; got != "" {
+		t.Errorf("a running strict session pinned its context to %q", got)
+	}
+
+	if after := len(egressChanges(t, f.a, f.app.ID, c.ID)); after != before {
+		t.Errorf("a running strict session's probe was audited pinning: %d changes, then %d", before, after)
+	}
+
+	// CUT OFF BY ITS RELEASE: refused for its egress, it says its release alone.
+	cut, cutCmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	if err := f.a.RequestBrowserRelease(ctx, cut.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("RequestBrowserRelease: %v", err)
+	}
+
+	if err := f.a.MarkComputeRefused(ctx, cutCmp.ID, cutCmp.Epoch, workspace.EgressMismatchDetail, false); err != nil {
+		t.Fatalf("MarkComputeRefused: %v", err)
+	}
+
+	if got := sessionOf(t, f.a, cut.ID); got.Reason != browser.ReleaseExplicit ||
+		strings.Contains(got.Detail, "egress_mismatch") {
+		t.Errorf("a start cut off by its release ended for %q saying %q; want its release's reason alone",
+			got.Reason, got.Detail)
 	}
 }
