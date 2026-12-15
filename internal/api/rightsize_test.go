@@ -74,7 +74,7 @@ func sized(repo, tier, rec string) api.RightsizeJob {
 	vcpu, memory := int64(8), int64(16<<30)
 
 	return api.RightsizeJob{Repository: repo, Workflow: repo + "/.github/workflows/ci.yml", Job: "test", Tier: tier,
-		VCPU: &vcpu, MemoryBytes: &memory, Samples: 40, BusyP90: &busy, Recommendation: rec, Confidence: "medium"}
+		VCPU: &vcpu, MemoryBytes: &memory, Samples: 40, BusyP90: &busy, Recommendation: api.RightsizeRecommendation(rec), Confidence: "medium"}
 }
 
 // RIGHTSIZING IS ONE REPORT A WINDOW, SCOPED TO WHAT THE CALLER MAY SEE (#519 phase 5): another's
