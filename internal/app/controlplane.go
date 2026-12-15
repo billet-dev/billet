@@ -156,6 +156,9 @@ type ControlPlane struct {
 	// previewObserver joins the edge's breaches of the preview contract to the metrics
 	// endpoint, either of which may start first; it counts nothing until one attaches.
 	previewObserver *previewCounter
+	// workspacesGuard is the served edge's guard of the workspaces installations' allowances (#2102), none
+	// until an edge listens; a scrape reads what it holds.
+	workspacesGuard *guardRef
 
 	// self is the address OpenControlPlane made this plane at, for the reason a
 	// Controller records its own: the proofs were earned against what is there,
@@ -304,6 +307,7 @@ func OpenControlPlane(
 		server.WithPullRequestComments(BuildPullRequestComments(cfg, slog.Default())))
 
 	cp := &ControlPlane{
+		workspacesGuard: &guardRef{},
 		listenerTimings: &server.ListenerTimings{},
 		wireRoutes:      &wireRoutes{},
 		previewObserver: &previewCounter{},

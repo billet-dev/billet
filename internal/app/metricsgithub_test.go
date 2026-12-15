@@ -93,7 +93,7 @@ func TestTheGitHubSourceServesEachInstallationsBudget(t *testing.T) {
 	}
 
 	m, err := ServeMetrics(t.Context(), "server", &config.MetricsConfig{Listen: "127.0.0.1:0"},
-		githubSource(servers))
+		githubSource(servers, func() *allowanceGuard { return nil }))
 	if err != nil {
 		t.Fatal(err)
 	}

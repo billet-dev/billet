@@ -52,6 +52,8 @@ const (
 // configuration names no edge or it could not be served.
 type ServingEdge struct {
 	addr net.Addr
+	// guard is what holds its terminals' opens to their installations' allowances (#2102).
+	guard *allowanceGuard
 }
 
 // Addr is where the edge listens, nil when it does not.
@@ -113,6 +115,9 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 		return &ServingEdge{}, nil
 	}
 
+	// WHAT ITS TERMINALS HOLD IS SERVED once the edge listens (#2102).
+	cp.workspacesGuard.store(served.guard)
+
 	return served, nil
 }
 
@@ -167,8 +172,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	var bindings *edgePreviews
 	// pushRead is the agent reader web push's notifier reads through, nil where no node wire is served.
 	var pushRead func(context.Context, workspace.Workspace) api.AgentState
-	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
-		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
+	// AN OPEN IS HELD BACK WHILE ITS INSTALLATION'S ALLOWANCE IS NEEDED for the rechecks of the
+	// terminals open on it (#2102), by the record every workspaces client of this process feeds.
+	attach := (&edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
+		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}).guardedBy(cfg, workspacesAllowances)
 	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
 	workspaces.terminal = attach
 
@@ -363,7 +370,7 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	log.Info("serving the edge", "listen", ln.Addr().String(), "origin", e.Origin(), "tls", tlsConfig != nil)
 
-	return &ServingEdge{addr: ln.Addr()}, nil
+	return &ServingEdge{addr: ln.Addr(), guard: attach.guard}, nil
 }
 
 // edgeBrowserOptions gives the edge a browser session's CDP and live view where the API
