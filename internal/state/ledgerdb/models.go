@@ -107,6 +107,9 @@ type BrowserContext struct {
 	DeletedAt      string
 	DeletedBy      string
 	AllowedHosts   string
+	StrictEgress   int64
+	EgressPin      string
+	EgressPinnedAt string
 }
 
 type BrowserContextVersion struct {
@@ -198,6 +201,7 @@ type BrowserSession struct {
 	KeepAliveRun     string
 	AllowedHosts     string
 	EgressPreference string
+	StrictEgress     int64
 }
 
 type BrowserSessionEgress struct {

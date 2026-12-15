@@ -1773,10 +1773,81 @@ func TestALaunchThatEndsBeforeItsProbeIsAnsweredSaysSo(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), provider.EgressProbeWithin/10)
 	defer cancel()
 
-	r.p.probeEgress(ctx, spec)
+	if err := r.p.probeEgress(ctx, spec); err != nil {
+		t.Errorf("a probe that is not strict, its launch ended, answered %v", err)
+	}
 
 	if logs := r.logs.String(); !strings.Contains(logs, "launch ended before its egress probe was answered") ||
 		strings.Contains(logs, "within its bound") {
 		t.Errorf("a launch that ended before its probe logged %q", logs)
+	}
+}
+
+// A STRICT SESSION'S LAUNCH IS REFUSED BEFORE ANY RUN IS SENT UNLESS ITS GATEWAY'S PROBE WAS RECORDED
+// MATCHING ITS PIN (#1565): the edge's mismatch, a gateway that could not present it and a start with
+// none to present each refuse it in billet's closed words and send no run; a launch its caller ended
+// answers that end; one recorded matching runs.
+func TestAStrictSessionsLaunchIsRefusedForItsEgress(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		probeErr error
+		noProbe  bool
+		want     string
+	}{
+		"a mismatch":                 {probeErr: egressprobe.ErrMismatch, want: provider.EgressMismatch},
+		"a gateway that could not":   {probeErr: errors.New("the gateway did not answer"), want: provider.EgressUnmeasured},
+		"refused by the edge":        {probeErr: egressprobe.ErrRefused, want: provider.EgressUnmeasured},
+		"none to present":            {noProbe: true, want: provider.EgressUnmeasured},
+		"recorded matching, it runs": {},
+	} {
+		r := newRig(t)
+		r.g.probeErr = tc.probeErr
+
+		spec := browserSpec(t, "billet-ws-strict", nil)
+		spec.Browser.StrictEgress = true
+
+		if !tc.noProbe {
+			spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+				Probe: provider.NewProbeSecret("the-probe")}
+		}
+
+		_, err := r.launch(t, spec)
+
+		r.g.mu.Lock()
+		order := slices.Clone(r.order)
+		r.g.mu.Unlock()
+
+		if tc.want == "" {
+			if err != nil || !slices.Contains(order, "run") {
+				t.Errorf("%s: answered %v having done %v; want it run", name, err, order)
+			}
+
+			continue
+		}
+
+		if refusal, ok := errors.AsType[*provider.EgressRefusal](err); !ok || refusal.Reason != tc.want {
+			t.Errorf("%s: answered %v; want refused %s", name, err, tc.want)
+		}
+
+		if slices.Contains(order, "run") {
+			t.Errorf("%s: a refused strict launch sent its run: %v", name, order)
+		}
+	}
+
+	// ITS CALLER ENDED: that end, never a refusal.
+	r := newRig(t)
+	r.g.probeBlock = true
+
+	spec := browserSpec(t, "billet-ws-strict-ended", nil)
+	spec.Browser.StrictEgress = true
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+		Probe: provider.NewProbeSecret("the-probe")}
+
+	ctx, cancel := context.WithTimeout(t.Context(), provider.EgressProbeWithin/10)
+	defer cancel()
+
+	if err := r.p.probeEgress(ctx, spec); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a strict probe whose launch was ended answered %v; want the launch's own end", err)
 	}
 }

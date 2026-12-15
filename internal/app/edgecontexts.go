@@ -20,6 +20,8 @@ import (
 // controller's to carry; the edge records and reads what the ledger holds of it.
 type edgeContexts struct {
 	a contextLedger
+	// strict says a context may be strict (#1565): the deployment measures sessions' egress.
+	strict bool
 }
 
 // contextLedger is what a context's routes read and write of the ledger.
@@ -31,6 +33,9 @@ type contextLedger interface {
 	DeleteBrowserContextOf(ctx context.Context, applicationID, id, by string) (alloc.BrowserContextView, error)
 	ContextRuns(ctx context.Context, applicationID, contextID string, after alloc.ContextRunPlace, limit int) (
 		[]browser.ContextRun, *alloc.ContextRunPlace, error)
+	SetContextStrict(ctx context.Context, applicationID, id string, strict bool, by string) (alloc.BrowserContextView,
+		error)
+	ClearContextEgressPin(ctx context.Context, applicationID, id, by string) (alloc.BrowserContextView, error)
 }
 
 var (
@@ -41,6 +46,10 @@ var (
 func (e *edgeContexts) Create(ctx context.Context, req api.ContextCreate) (api.BrowserContextView, error) {
 	// THE IDENTITY ITS SESSIONS CHOOSE, checked and given its defaults as a session's
 	// start does, so what is recorded is what a session will ask.
+	if req.Strict && !e.strict {
+		return api.BrowserContextView{}, api.ErrStrictNotOffered
+	}
+
 	chosen, err := browserctl.ContextIdentity(req.Identity)
 	if err != nil {
 		return api.BrowserContextView{}, &api.BrowserRefusal{Reason: refusalWords(err)}
@@ -48,7 +57,7 @@ func (e *edgeContexts) Create(ctx context.Context, req api.ContextCreate) (api.B
 
 	c, err := e.a.CreateBrowserContext(ctx, alloc.BrowserContextRequest{ApplicationID: req.ApplicationID,
 		KeyID: req.KeyID, ExternalID: req.ExternalID, Chosen: chosen, EgressPool: req.EgressPool,
-		Stealth: req.Stealth, AllowedHosts: req.AllowedHosts})
+		Stealth: req.Stealth, AllowedHosts: req.AllowedHosts, Strict: req.Strict})
 	if err != nil {
 		return api.BrowserContextView{}, contextRefusal(err)
 	}
@@ -99,6 +108,29 @@ func (e *edgeContexts) Runs(ctx context.Context, applicationID, id string, after
 	}
 
 	return runs, next, nil
+}
+
+func (e *edgeContexts) SetStrict(ctx context.Context, applicationID, id string, strict bool, by string,
+) (api.BrowserContextView, error) {
+	if strict && !e.strict {
+		return api.BrowserContextView{}, api.ErrStrictNotOffered
+	}
+
+	v, err := e.a.SetContextStrict(ctx, applicationID, id, strict, by)
+	if err != nil {
+		return api.BrowserContextView{}, contextRefusal(err)
+	}
+
+	return contextView(v)
+}
+
+func (e *edgeContexts) ClearPin(ctx context.Context, applicationID, id, by string) (api.BrowserContextView, error) {
+	v, err := e.a.ClearContextEgressPin(ctx, applicationID, id, by)
+	if err != nil {
+		return api.BrowserContextView{}, contextRefusal(err)
+	}
+
+	return contextView(v)
 }
 
 // contextRefusal is a context's refusal in the API's words.

@@ -105,6 +105,24 @@ export interface paths {
         delete: operations["deleteBrowserContext"];
         options?: never;
         head?: never;
+        /** Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address */
+        patch: operations["updateBrowserContext"];
+        trace?: never;
+    };
+    "/api/v1/browser/contexts/{id}/egress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Clear a strict browser context's pinned address, so its next measured session pins it anew */
+        delete: operations["clearBrowserContextEgress"];
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -1134,10 +1152,10 @@ export interface components {
             key_id?: string;
             key_prefix?: string;
             /**
-             * @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).
+             * @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, context_egress_changed (its strictness or its pin, #1565), live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).
              * @enum {string}
              */
-            kind: "application_created" | "application_removed" | "quotas_changed" | "key_created" | "key_revoked" | "embed_origins" | "webhook_set" | "webhook_secret_rotated" | "webhook_removed" | "webhook_tested" | "allowed_hosts" | "record_hosts" | "key_used" | "session_started" | "session_ended" | "session_release_asked" | "context_created" | "context_read" | "context_written" | "context_deleted" | "live_view_minted" | "live_view_revoked" | "live_view_opened";
+            kind: "application_created" | "application_removed" | "quotas_changed" | "key_created" | "key_revoked" | "embed_origins" | "webhook_set" | "webhook_secret_rotated" | "webhook_removed" | "webhook_tested" | "allowed_hosts" | "record_hosts" | "key_used" | "session_started" | "session_ended" | "session_release_asked" | "context_created" | "context_read" | "context_written" | "context_deleted" | "context_egress_changed" | "live_view_minted" | "live_view_revoked" | "live_view_opened";
             /**
              * @description Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.
              * @enum {string}
@@ -1182,6 +1200,8 @@ export interface components {
             created_at: string;
             /** @description DeletedAt is when it was deleted, answered by its deletion alone. */
             deleted_at?: string;
+            egress_pin?: string;
+            egress_pinned_at?: string;
             egress_pool?: string;
             external_id: string;
             guest_report?: {
@@ -1202,6 +1222,8 @@ export interface components {
              */
             status: "empty" | "ready" | "locked" | "saving" | "failed";
             stealth: boolean;
+            /** @description StrictEgress says its sessions leave only from EgressPin (#1565); EgressPin is empty until its first measured session sets it, EgressPinnedAt when it was. */
+            strict_egress: boolean;
         };
         /** @description BrowserContextRunList is a page of a context's runs, newest first. */
         "api.BrowserContextRunList": {
@@ -1231,7 +1253,7 @@ export interface components {
              * @description ReleaseReason is why its release was asked, once it was.
              * @enum {string}
              */
-            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive";
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured";
             /** @description SessionID is the session the run was. */
             session_id: string;
             /**
@@ -1303,10 +1325,10 @@ export interface components {
             /** @description RecordsHosts says the session records the hostnames its requests name, and nothing else of them, for its application's operator (#1587): decided when it was made, while its operator's window was open, and never changed. Never a path, query, header or body. */
             records_hosts: boolean;
             /**
-             * @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not).
+             * @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites), keep_alive (a keep-alive's session whose probe answered, or could not), egress_mismatch (a strict context's session seen at its start from an address that is not its context's pin) or egress_unmeasured (a strict context's session whose address could not be measured).
              * @enum {string}
              */
-            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive";
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured";
             /**
              * Format: int64
              * @description RestoreMillis and StartMillis are its start's measured times.
@@ -1359,6 +1381,8 @@ export interface components {
             };
             /** @description Stealth is refused: it is not offered. */
             stealth?: boolean;
+            /** @description StrictEgress makes the context strict (#1565): its sessions leave only from its pin, the address its first measured session left from, and one seen from another address, or not measured, is refused before its browser reaches anything. Refused 501 where this control plane measures no session's egress. */
+            strict_egress?: boolean;
         };
         /** @description DeclareSecretBody declares one name a scope's workspaces receive, with no value. */
         "api.DeclareSecretBody": {
@@ -1420,7 +1444,7 @@ export interface components {
         /** @description ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote. */
         "api.ErrorBody": {
             /** @enum {string} */
-            code: "bad_request" | "unauthenticated" | "sign_in_again" | "forbidden" | "not_found" | "too_many_sessions" | "unavailable" | "access_untold" | "method_not_allowed" | "too_many_requests" | "internal" | "quota_exceeded" | "allowed_hosts_unreadable" | "allowed_hosts_conflict" | "context_not_ready" | "context_exists" | "context_locked" | "keep_alive_session" | "conflict" | "not_offered" | "unsaved_work" | "checkout_unread" | "host_full" | "host_no_golden" | "host_unavailable";
+            code: "bad_request" | "unauthenticated" | "sign_in_again" | "forbidden" | "not_found" | "too_many_sessions" | "unavailable" | "access_untold" | "method_not_allowed" | "too_many_requests" | "internal" | "quota_exceeded" | "allowed_hosts_unreadable" | "allowed_hosts_conflict" | "egress_unavailable" | "context_not_ready" | "context_exists" | "context_locked" | "keep_alive_session" | "conflict" | "not_offered" | "unsaved_work" | "checkout_unread" | "host_full" | "host_no_golden" | "host_unavailable";
             /** @description ContextID names the context that has the external id a request answered 409 context_exists asked for. Absent otherwise. */
             context_id?: string;
             message: string;
@@ -2226,6 +2250,11 @@ export interface components {
             group: string;
             rest: boolean;
             total: components["schemas"]["api.TrendBucket"];
+        };
+        /** @description UpdateBrowserContextRequest changes a context's strictness (#1565). */
+        "api.UpdateBrowserContextRequest": {
+            /** @description StrictEgress makes the context strict, its pin its last address when that was measured, else its next measured session's; or not strict, its pin cleared. */
+            strict_egress: boolean | null;
         };
         /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
         "api.UsagePoint": {
@@ -4254,6 +4283,180 @@ export interface operations {
             };
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    updateBrowserContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["api.UpdateBrowserContextRequest"];
+            };
+        };
+        responses: {
+            /** @description Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.BrowserContextResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    clearBrowserContextEgress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Clear a strict browser context's pinned address, so its next measured session pins it anew */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.BrowserContextResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

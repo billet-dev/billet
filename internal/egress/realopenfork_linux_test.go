@@ -3,6 +3,7 @@
 package egress
 
 import (
+	"errors"
 	"net/netip"
 	"os/exec"
 	"testing"
@@ -12,7 +13,8 @@ import (
 // golden, with no list, reaches a public host and is refused a neighbour on a public network its host
 // is on, an internal address and its node's own public address, by its own chain alone: this host
 // has no table around its workspaces, so nothing else refuses them. Its rules are put back after a
-// flush of its own table, and gone, every one answers again.
+// flush of its own table, still refuse it once its node's process hands it over and nothing serves
+// it (#2129), and refuse it as the next process takes it back; gone, every one answers again.
 func TestRealEgressRefusesAnOpenForkTheHostsNetworksOnItsOwn(t *testing.T) { //nolint:paralleltest // it owns the namespace's firewall.
 	if _, ok := enterRealHost(t); !ok {
 		return
@@ -52,7 +54,8 @@ func TestRealEgressRefusesAnOpenForkTheHostsNetworksOnItsOwn(t *testing.T) { //n
 		n.mustConnect(a, 443)
 	}
 
-	h := realHost(t, t.TempDir())
+	dir := t.TempDir()
+	h := realHost(t, dir)
 	h.own = heldOwn(t, own.String())
 	a := realAttachment(n, Routed)
 
@@ -75,6 +78,19 @@ func TestRealEgressRefusesAnOpenForkTheHostsNetworksOnItsOwn(t *testing.T) { //n
 	// A FLUSH OF ITS OWN TABLE: put back at the next sweep, refusing as before.
 	sh(t, "nft", "flush", "table", "inet", "billet_egress_routed")
 	h.verify(t.Context())
+	refusesWhatItMust()
+
+	// HANDED OVER, NO PROCESS SERVING IT (#2129): its own chain still refuses, with no host table here.
+	h.HandOver(t.Context())
+	h.Close()
+	refusesWhatItMust()
+
+	// TAKEN BACK BY THE NEXT PROCESS WITH THE HOST'S ROUTES UNREAD, refusing as before: what its rules in force
+	// refused is read from its chain as nft lists it, its DNS rule's protocols among it.
+	h = realHost(t, dir)
+	h.own = heldOwn(t, own.String())
+	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
+	h.Reconcile(t.Context(), map[string]bool{a.Key: true})
 	refusesWhatItMust()
 
 	h.Detach(t.Context(), a.Key)

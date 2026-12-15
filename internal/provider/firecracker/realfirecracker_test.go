@@ -850,6 +850,12 @@ func TestRealFirecrackerLaunchesBesideATapNameAnotherDeviceHolds(t *testing.T) {
 		t.Fatalf("the next launch's tap = %q (%v), want %s1", res.Tap, err, tapPrefix)
 	}
 
+	// NOR THE UID THAT OWNS ANOTHER'S TAP (#522), by the kernel's own /sys/class/net: a VMM
+	// given it could open that device.
+	if res.UID == env.cfg.JailUIDMin {
+		t.Errorf("the next launch was given uid %d, which owns another's tap %s", res.UID, taken)
+	}
+
 	if alias, present, err := sysTapAlias(res.Tap); err != nil || !present || alias != p.tapAliasOf(next) {
 		t.Fatalf("the next launch's tap %s is named %q (present %t, %v), want %s", res.Tap, alias, present, err,
 			p.tapAliasOf(next))

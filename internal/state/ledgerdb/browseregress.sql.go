@@ -265,6 +265,48 @@ func (q *Queries) ReadBrowserSessionEgress(ctx context.Context, sessionID string
 	return items, nil
 }
 
+const readBrowserSessionEgressByProbe = `-- name: ReadBrowserSessionEgressByProbe :many
+SELECT session_id, probe, address, created_at, measured_at
+  FROM browser_session_egress
+ WHERE probe = $1 AND created_at >= CAST($2 AS TEXT)
+`
+
+type ReadBrowserSessionEgressByProbeParams struct {
+	Probe     string
+	MadeAfter string
+}
+
+// The session whose probe @probe is, with what it recorded, if the probe was made at or after
+// @made_after: a strict start asked again presents its probe a second time.
+func (q *Queries) ReadBrowserSessionEgressByProbe(ctx context.Context, arg ReadBrowserSessionEgressByProbeParams) ([]BrowserSessionEgress, error) {
+	rows, err := q.db.QueryContext(ctx, readBrowserSessionEgressByProbe, arg.Probe, arg.MadeAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BrowserSessionEgress
+	for rows.Next() {
+		var i BrowserSessionEgress
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.Probe,
+			&i.Address,
+			&i.CreatedAt,
+			&i.MeasuredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordBrowserSessionEgress = `-- name: RecordBrowserSessionEgress :execrows
 UPDATE browser_session_egress
    SET address = CAST($1 AS TEXT), measured_at = CAST($2 AS TEXT)

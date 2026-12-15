@@ -33,6 +33,9 @@ const (
 	// refused because its lists cannot be narrowed together, answered 409.
 	CodeAllowedHostsUnreadable ErrorCode = "allowed_hosts_unreadable"
 	CodeAllowedHostsConflict   ErrorCode = "allowed_hosts_conflict"
+	// CodeEgressUnavailable is a strict context's session no host at its pinned address could run
+	// (#1565), answered 409 naming the pin and how to clear it.
+	CodeEgressUnavailable ErrorCode = "egress_unavailable"
 	// CodeContextNotReady is a session asked of a context whose save is in flight (#1023),
 	// answered 409 with a Retry-After; CodeContextExists a context asked by an external id one
 	// already has, and CodeContextLocked one a persisting session holds.
