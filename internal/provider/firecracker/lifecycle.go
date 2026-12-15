@@ -32,12 +32,12 @@ const (
 // exclusively for each launch and teardown.
 //
 // THE WHOLE GATE IS HELD ACROSS ANOTHER PROCESS'S HOLD FOR A BURST AT MOST (#1051): the
-// flock is tried under the gate for up to lifecycleGateBurst, which keeps this process's
-// new launches out as a waiting List always has, and one another process still holds
-// then gives the gate back before it is tried again. A billet whose lease lock takes the
-// host share before its stripe can hold that share while it waits on the stripe of a
-// restore here, and that restore, taking its own share back, waits on this gate: held
-// across the whole wait, nothing moved.
+// flock is tried under the gate for up to a burst (gateBurstFor), which keeps this
+// process's new launches out for that long, and one another process still holds then
+// gives the gate back, admitting whatever queued during the burst, and queues again
+// behind it. A billet whose lease lock takes the host share before its stripe can hold
+// that share while it waits on the stripe of a restore here, and that restore, taking its
+// own share back, waits on this gate: held across the whole wait, nothing moved.
 func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
 	path := filepath.Join(p.cfg.ChrootBase, ".billet-lifecycle.lock")
 	said := false
@@ -55,31 +55,37 @@ func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
 			}, nil
 		}
 
+		// EVERYTHING QUEUED IS SERVED BY THE RELEASE ITSELF, so the next Acquire queues behind
+		// it at once: no pause, which would only let in what had not queued.
 		p.gate().Release(lifecycleGateSize)
 
 		if !errors.Is(err, errLockHeld) {
 			return nil, err
 		}
-
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("firecracker: wait for the lock %s: %w", path, ctx.Err())
-		case <-time.After(lifecycleLockPoll):
-		}
 	}
 }
 
-// tryFlockFor tries the host's flock exclusively every lifecycleLockPoll for up to
-// lifecycleGateBurst, answering errLockHeld if another holder kept it that long, and
-// saying to lifecycleWaits, once a List, that it found it held.
+// tryFlockFor tries the host's flock exclusively every lifecycleLockPoll for up to a
+// burst, answering errLockHeld if another holder kept it that long, and saying to
+// lifecycleWaits, once a List, that it found it held.
 func (p *Provider) tryFlockFor(ctx context.Context, path string, said *bool) (*os.File, error) {
-	burst := time.NewTimer(lifecycleGateBurst)
+	burst := time.NewTimer(p.gateBurstFor())
 	defer burst.Stop()
 
 	for {
 		lock, err := tryFlockUnder(p.cfg.ChrootBase, path, unix.LOCK_EX)
+		if err == nil {
+			// NOT TAKEN FOR A CALLER THAT GAVE UP, as flockUnderNoting does.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, errors.Join(fmt.Errorf("firecracker: wait for the lock %s: %w", path, ctxErr),
+					lock.Close())
+			}
+
+			return lock, nil
+		}
+
 		if !errors.Is(err, errLockHeld) {
-			return lock, err
+			return nil, err
 		}
 
 		if !*said && p.lifecycleWaits != nil {
@@ -100,9 +106,21 @@ func (p *Provider) tryFlockFor(ctx context.Context, path string, said *bool) (*o
 
 // lifecycleGateBurst is how long a List holds the whole gate while another process
 // holds the host's flock before it gives the gate back: long enough that this process's
-// launches do not slip in between its tries, short enough that a restore here waiting on
-// the gate to take its share back waits no longer than this for each try.
+// launches do not slip in between its 20 ms tries. At each burst's end every launch that
+// queued meanwhile is admitted, and List waits for those before its next burst; a
+// restore here waiting on the gate to take its share back waits a burst for each List
+// queued ahead of it.
 const lifecycleGateBurst = time.Second
+
+// gateBurstFor is the burst this provider's List holds the gate for: gateBurst where a
+// test set one, lifecycleGateBurst otherwise.
+func (p *Provider) gateBurstFor() time.Duration {
+	if p.gateBurst > 0 {
+		return p.gateBurst
+	}
+
+	return lifecycleGateBurst
+}
 
 // errLockHeld is a flock another holder has.
 var errLockHeld = errors.New("the lock is held")

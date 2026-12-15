@@ -321,6 +321,10 @@ func TestAListWaitingOnAnotherProcessKeepsNewLeasesOut(t *testing.T) {
 
 	h := newHarness(t)
 
+	// A BURST LONGER THAN ANY STALL OF THIS TEST'S, so the lease below is asked inside it: the List
+	// still tries every poll within it, and lists as soon as the other process lets go.
+	h.p.gateBurst = time.Minute
+
 	hostLock := filepath.Join(h.p.cfg.ChrootBase, ".billet-lifecycle.lock")
 	listWaits := make(chan struct{})
 
@@ -354,14 +358,30 @@ func TestAListWaitingOnAnotherProcessKeepsNewLeasesOut(t *testing.T) {
 		listed <- err
 	}()
 
+	// THE LIST JOINED on every way out, once the other process let go.
+	defer func() {
+		if err := unix.Flock(int(other.Fd()), unix.LOCK_UN); err != nil {
+			t.Error(err)
+		}
+
+		select {
+		case err := <-listed:
+			if err != nil {
+				t.Errorf("the List once the other process let go: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Error("the List never answered once the other process let go")
+		}
+	}()
+
 	select {
 	case <-listWaits:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the List never waited on the other process's share")
 	}
 
-	// WITHIN THE BURST the List holds the whole gate, so a new lease here waits.
-	ctx, cancel := context.WithTimeout(t.Context(), lifecycleGateBurst/4)
+	// WITHIN THE BURST the List holds the whole gate, so a new lease here waits until its deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 	unlock, err := h.p.lockLease(ctx, "billet-0123456789abcdef0123456789abcdee")
 
 	cancel()
@@ -369,18 +389,7 @@ func TestAListWaitingOnAnotherProcessKeepsNewLeasesOut(t *testing.T) {
 	if err == nil {
 		unlock()
 		t.Error("a new lease was taken while a List waited on another process")
-	}
-
-	if err := unix.Flock(int(other.Fd()), unix.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case err := <-listed:
-		if err != nil {
-			t.Errorf("the List once the other process let go: %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Error("the List never answered once the other process let go")
+	} else if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a new lease while a List waited on another process failed as %v, want it to wait out its deadline", err)
 	}
 }

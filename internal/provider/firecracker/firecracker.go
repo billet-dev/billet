@@ -223,10 +223,13 @@ type Provider struct {
 	// served in order, so a waiting List stops new launches, which flock alone does
 	// not, and a stream of overlapping launches cannot keep List, and the inventory
 	// behind it, out. While another process holds the flock, List gives the gate back
-	// after each lifecycleGateBurst (lockLifecycle), so then it stops this process's
-	// launches only a burst at a time. Built on first use; see gate.
+	// after each lifecycleGateBurst (lockLifecycle), admitting what queued meanwhile, so
+	// then it stops this process's launches only a burst at a time. Built on first use;
+	// see gate.
 	lifecycleOnce sync.Once
 	lifecycleGate *semaphore.Weighted
+	// gateBurst, set only by a test, replaces lifecycleGateBurst (gateBurstFor).
+	gateBurst time.Duration
 	// lifecycleWaits, set only by a test before the call it observes, is told each
 	// lifecycle or lease lock found held, by its path and mode: once per wait, and once
 	// per List however many times it tries.
