@@ -22,11 +22,14 @@ type EdgePushConfig struct {
 	Subject string `yaml:"subject,omitempty"`
 }
 
-// DefaultPushServices are the major browsers' push services: Chromium browsers' (FCM), Firefox's, Apple's
-// (Safari and installed web apps on iOS and macOS) and Windows', whose hosts vary by region below one
-// domain.
+// DefaultPushServices are the major browsers' push services: Chromium browsers' (FCM, and the host
+// open-source Chromium builds subscribe at), Firefox's, Apple's (Safari and installed web apps on iOS and
+// macOS) and Windows', whose hosts vary by region below one domain. JMT17 IS MEASURED: open-source Chromium
+// 159 (Playwright's build) subscribed at https://jmt17.google.com/fcm/send/..., which delivered billet's push
+// to its worker, on 2026-12-15 (ADR-063).
 var DefaultPushServices = []string{
 	"fcm.googleapis.com",
+	"jmt17.google.com",
 	"updates.push.services.mozilla.com",
 	"web.push.apple.com",
 	"*.notify.windows.com",

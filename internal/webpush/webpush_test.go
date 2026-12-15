@@ -289,7 +289,9 @@ func TestOnlyAnAllowedServiceIsSentTo(t *testing.T) {
 	}
 }
 
-// testServices are config's defaults, as a deployment names them.
+// testServices are a sample list of push services, in the shapes a deployment names them: exact hosts and a
+// suffix. The deployment's own defaults are config's, which internal/app's tests hold to the endpoints browsers
+// were measured subscribing at.
 var testServices = Services{"fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com",
 	"*.notify.windows.com"}
 
