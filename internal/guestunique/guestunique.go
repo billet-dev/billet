@@ -222,8 +222,9 @@ func (b *Barrier) Settle(ctx context.Context) {
 }
 
 // UnfitRefusal is why Unfit said a guest cannot be a golden (#518): its refusal's word, the
-// check that refused (one of UnfitChecks, or a judge's guesthold.RefusalChecks), and the unit
-// involved, if any. The guest's own word, which decides nothing.
+// check that refused (one IsUnfitCheck admits: Unfit's own, or a judge's or the device key's of
+// guesthold.RefusalChecks), and the unit involved, if any. The guest's own word, which decides
+// nothing.
 type UnfitRefusal struct {
 	Word, Check, Unit string
 }
@@ -237,6 +238,8 @@ const (
 	UnfitListening = "listening"
 	UnfitNoRecord  = "no-kernel-record"
 	UnfitUnbound   = "unbound"
+	// UnfitDeviceKey is guesthold.RefusalChecks' own word for snapd holding a key of the device's.
+	UnfitDeviceKey = "device-key"
 )
 
 // IsUnfitCheck reports whether check is one Unfit refuses at: its own (UnfitUnsettled and the
@@ -311,7 +314,7 @@ func (b *Barrier) unfitAt(ctx context.Context) (string, string, string) {
 		b.logger.Warn("snapd holds a key of the device's own, which every fork would share, so this guest " +
 			"cannot be a golden")
 
-		return guesthold.RefusedIdentity, "device-key", ""
+		return guesthold.RefusedIdentity, UnfitDeviceKey, ""
 	}
 
 	// A JUDGEMENT PAST ITS BOUND judged nothing.

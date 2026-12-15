@@ -43,6 +43,30 @@ func TestABuildItsBarrierRefusedSaysWhere(t *testing.T) {
 		t.Errorf("built, the barrier refusing: Output = %q, want where the barrier refused", got)
 	}
 
+	// THE BUILD'S OWN REFUSAL STRAIGHT AFTER, its receiver listening again: its own answer, never
+	// the barrier's words it said a moment before.
+	listening := true
+	fork = &guesthold.Fork{Unfit: func() string { return barrier },
+		Output: func() []byte { return transcript }}
+	asApplicationBuild(fork, func() (bool, error) { return listening, nil }, yes, path, false, keep,
+		func() []byte { return said })
+
+	listening = false
+	if got := fork.Unfit(); got != guesthold.RefusedServices || !bytes.Equal(fork.Output(), said) {
+		t.Fatalf("built, the barrier refusing: Unfit = %q, Output = %q", got, fork.Output())
+	}
+
+	listening = true
+	if got := fork.Unfit(); got != guesthold.RefusedToken {
+		t.Fatalf("its receiver listening again: Unfit = %q, want its token's", got)
+	}
+
+	if got := fork.Output(); !bytes.Equal(got, transcript) {
+		t.Errorf("its receiver listening again: Output = %q, want what the build kept", got)
+	}
+
+	listening = false
+
 	// THE BARRIER PASSING when asked again: nothing of its earlier refusal is said.
 	barrier = ""
 	if got := fork.Unfit(); got != "" {
@@ -80,12 +104,14 @@ func TestWhereABarrierRefusedIsSaidInBilletsWords(t *testing.T) {
 		not  []string
 	}{
 		{guestunique.UnfitRefusal{Word: guesthold.RefusedServices, Check: "unknown-unit", Unit: "warp-svc.service"},
-			[]string{"(services, unknown-unit)", "a service the barrier does not know", "systemctl disable --now",
+			[]string{"(services, unknown-unit)", "a unit the barrier does not know", "systemctl disable --now",
 				"the unit: warp-svc.service"}, nil},
+		{guestunique.UnfitRefusal{Word: guesthold.RefusedServices, Check: "unknown-unit", Unit: "session-1.scope"},
+			[]string{"a unit the barrier does not know", "the unit: session-1.scope"}, []string{"systemctl"}},
 		{guestunique.UnfitRefusal{Word: guesthold.RefusedUnsettled, Check: guestunique.UnfitUnsettled},
 			[]string{"(unsettled, unsettled)", "not proved finished"}, nil},
 		{guestunique.UnfitRefusal{Word: guesthold.RefusedServices, Check: "unknown-unit", Unit: "a b\x1b.service"},
-			[]string{"a service the barrier does not know"}, []string{"the unit", "\x1b"}},
+			[]string{"a unit the barrier does not know"}, []string{"the unit:", "\x1b"}},
 		{guestunique.UnfitRefusal{Word: guesthold.RefusedServices, Check: "made-up"},
 			[]string{"(services): it refused at a check of its own"}, []string{"made-up"}},
 		{guestunique.UnfitRefusal{Word: guesthold.RefusedIdentity, Check: "device-key"},

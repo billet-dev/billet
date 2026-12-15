@@ -439,8 +439,10 @@ func barrierOutput(why guestunique.UnfitRefusal) []byte {
 	case guestunique.UnfitUnbound:
 		what = "what it runs could not be judged within its bound"
 	case "unknown-unit":
-		what = "it runs a service the barrier does not know, which every fork would run as the golden's " +
-			"own: a warm-up must leave no service it installed running or enabled (systemctl disable --now)"
+		what = "it runs a unit the barrier does not know, which every fork would run as the golden's own"
+		if strings.HasSuffix(why.Unit, ".service") {
+			what += ": a warm-up must leave no service it installed running or enabled (systemctl disable --now)"
+		}
 	case "units-unlisted":
 		what = "what it runs could not be listed"
 	case "warm-stack-unread":
@@ -449,7 +451,7 @@ func barrierOutput(why guestunique.UnfitRefusal) []byte {
 		what = "a warm service its build recorded is not running"
 	case "no-systemd":
 		what = "systemd was not found running"
-	case "device-key":
+	case guestunique.UnfitDeviceKey:
 		what = "snapd holds a key of the device's own, which every fork would share"
 	default:
 		what = "it refused at a check of its own"
