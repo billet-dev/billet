@@ -75,21 +75,45 @@ export default function Account() {
         setStale(true);
       }
     };
+    // AND WHEN THE WINDOW IS COME BACK TO, which a window left visible beside another says by its focus alone.
+    const focused = () => readAgain();
     document.addEventListener("visibilitychange", shown);
+    window.addEventListener("focus", focused);
 
-    return () => document.removeEventListener("visibilitychange", shown);
+    return () => {
+      document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("focus", focused);
+    };
   }, [readAgain]);
 
   // THE DEVICES ARE SHOWN ONLY WHERE THEIR PERSON IS THE SESSION'S, and only once both are read afresh: two reads
-  // of one browser can be two people's.
+  // of one browser can be two people's. Two that disagree are read again, a few times at most, then said.
   const person = session.state === "ok" ? (session.value.github_id ?? 0) : 0;
+  const mismatched =
+    !stale && listed.state === "ok" && listed.value.devices.state === "ok" && (listed.value.owner <= 0 || listed.value.owner !== person);
+  const retries = useRef(0);
+  useEffect(() => {
+    if (!mismatched) {
+      retries.current = 0;
+    } else if (retries.current < 2) {
+      retries.current++;
+      readAgain();
+    }
+  }, [mismatched, readAgain]);
+
   let shown: Devices = { state: "loading" };
-  if (!stale && listed.state === "ok") {
-    const d = listed.value.devices;
-    shown = d.state !== "ok" || (listed.value.owner > 0 && listed.value.owner === person) ? d : { state: "loading" };
+  if (mismatched && retries.current >= 2) {
+    shown = { state: "refused", refusal: new Refusal(0, "changed", "Who is signed in here changed while this was read; try again.") };
+  } else if (!stale && listed.state === "ok" && !mismatched) {
+    shown = listed.value.devices;
   } else if (!stale && listed.state === "refused") {
     shown = { state: "refused", refusal: listed.refusal };
   }
+
+  // WHAT AN ACTION SAID IS THE PERSON'S WHO ASKED IT, cleared once another is signed in.
+  useEffect(() => {
+    setPushNotice("");
+  }, [person]);
 
   // act runs one change to the devices and reads them and the session again, saying what failed, so what is
   // shown is the person's signed in now.
@@ -110,7 +134,7 @@ export default function Account() {
     case "refused":
       return (
         <Screen>
-          <Refused refusal={session.refusal} retry={reload} />
+          <Refused refusal={session.refusal} retry={readAgain} />
         </Screen>
       );
     case "ok":

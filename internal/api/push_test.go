@@ -119,7 +119,9 @@ func TestAPersonSubscribesListsAndRemovesTheirDevices(t *testing.T) {
 	}
 
 	code, body = send(t, a, g, http.MethodDelete, "/api/v1/push/subscriptions/{id}", "/api/v1/push/subscriptions/old", "")
-	if err := json.Unmarshal(body, &list); err != nil || code != http.StatusOK || len(list.Devices) != 1 {
+	var left api.PushDeviceList
+	if err := json.Unmarshal(body, &left); err != nil || code != http.StatusOK || len(left.Devices) != 1 ||
+		left.GitHubID != 1001 || left.Devices[0].ID == "old" {
 		t.Errorf("removing answered %d %s", code, body)
 	}
 	// ASKED AS THE CALLER'S OWN SESSION, which the ledger holds to standing, though another session made the
