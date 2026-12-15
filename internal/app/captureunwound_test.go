@@ -150,13 +150,24 @@ func TestACaptureWhoseGuestIsStillUnfitFailsItsGolden(t *testing.T) {
 			// EVERY HALF MINUTE TO 119 S AFTER ITS FIRST UNFIT ANSWER, nothing fails.
 			passes(t, ctl, 1)
 
-			for _, step := range []time.Duration{30 * time.Second, 30 * time.Second, 30 * time.Second, 29 * time.Second} {
+			erred := false
+
+			for i, step := range []time.Duration{30 * time.Second, 30 * time.Second, 30 * time.Second, 29 * time.Second} {
 				clock.advance(step)
 
-				if c.errorAt60 && step == 30*time.Second && wire.count(nodeapi.CommandGoldenCapture) == 2 {
-					unfit("")
+				// AT 60 S, A CAPTURE ITS NODE FAILED, then unfit again.
+				if c.errorAt60 && i == 1 {
+					before := wire.count(nodeapi.CommandGoldenCapture)
+
+					wire.mu.Lock()
+					wire.captureFails = true
+					wire.mu.Unlock()
 					passes(t, ctl, 1)
-					unfit(c.reason)
+					wire.mu.Lock()
+					wire.captureFails = false
+					wire.mu.Unlock()
+
+					erred = wire.count(nodeapi.CommandGoldenCapture) > before
 				}
 
 				passes(t, ctl, 1)
@@ -164,6 +175,10 @@ func TestACaptureWhoseGuestIsStillUnfitFailsItsGolden(t *testing.T) {
 				if back := state(); back.State == workspace.GoldenFailed {
 					t.Fatalf("the golden failed (%q) within the grace", back.Detail)
 				}
+			}
+
+			if c.errorAt60 && !erred {
+				t.Fatal("no capture was failed between the unfit answers")
 			}
 
 			asked := wire.count(nodeapi.CommandGoldenCapture)
@@ -178,12 +193,13 @@ func TestACaptureWhoseGuestIsStillUnfitFailsItsGolden(t *testing.T) {
 				strings.Contains(back.Detail, "<script>")):
 				t.Errorf("the golden is %s (%q) 121 s after its first unfit answer, want it failed saying %q",
 					back.State, back.Detail, c.fails)
-			case c.captures && back.State == workspace.GoldenFailed:
-				t.Errorf("a golden whose capture published is failed (%q)", back.Detail)
+			case c.captures && (back.State == workspace.GoldenFailed || back.State == workspace.GoldenBuilding):
+				t.Errorf("a golden whose capture published is %s (%q), want it past building", back.State, back.Detail)
 			case c.fails == "" && !c.captures && back.State != workspace.GoldenBuilding:
 				t.Errorf("the golden is %s (%q), want it still building", back.State, back.Detail)
 			case c.fails == "" && !c.captures && wire.count(nodeapi.CommandGoldenCapture) <= asked:
-				t.Errorf("a golden still building was not asked to capture again (%d times)", asked)
+				t.Errorf("a golden still building was asked to capture %d times after %d, want it asked again",
+					wire.count(nodeapi.CommandGoldenCapture), asked)
 			}
 		})
 	}

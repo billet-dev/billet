@@ -155,9 +155,10 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	// its builder stopped on proof as any failed golden's is. BUT ONLY ONCE IT IS STILL UNFIT
 	// captureUnfitGrace AFTER IT FIRST WAS: a guest's barrier answers unfit where it could not tell
 	// (its judgement past its bound, a read that failed, a unit starting), which a later asking can
-	// answer held, and could-not-tell never fails a golden for good. An answer between that is no
-	// hold's (an error, no answer) proves nothing either way and begins nothing again; a held guest
-	// is captured, and its golden leaves building.
+	// answer held, and could-not-tell never fails a golden for good. Only the capture's own hold is
+	// weighed: an answer between that is not its unfit (an error, no answer, an application's
+	// golden_held) begins nothing again, so no pair of answers can hold a golden building for
+	// ever; a guest held at its capture is captured, and its golden leaves building.
 	if res.Workspace != nil && res.Workspace.CaptureUnfit != "" && res.Workspace.Evidence == nil &&
 		target.Wire >= nodeapi.VersionCaptureUnfit {
 		reason := res.Workspace.CaptureUnfit
