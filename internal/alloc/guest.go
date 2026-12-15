@@ -45,7 +45,17 @@ func (a *Allocator) RecordGuestReport(ctx context.Context, leaseID string, epoch
 		if err != nil {
 			return fmt.Errorf("alloc: record the guest report of lease %s: %w", leaseID, err)
 		}
-		if kept == 0 || len(report.Tests) == 0 {
+		if kept == 0 {
+			return nil
+		}
+		// THE MEMORY PEAK ITS NODE READ FROM IT, kept as given beside it (#1043).
+		if report.Memory != nil {
+			if _, err := recordGuestMemories(ctx, tx, []LeaseGuestMemory{{LeaseID: lease.ID,
+				Memory: *report.Memory}}); err != nil {
+				return fmt.Errorf("alloc: record the guest memory peak of lease %s: %w", leaseID, err)
+			}
+		}
+		if len(report.Tests) == 0 {
 			return nil
 		}
 		data := base64.StdEncoding.EncodeToString(report.Tests)

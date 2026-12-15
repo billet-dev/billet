@@ -10,11 +10,18 @@ import { shareNotice } from "../workspaces/sharenotice";
 
 type Share = components["schemas"]["apiwire.WorkspaceShare"];
 
-// The roles a share gives, in the API's words.
-export const shareRoles = ["viewer", "collaborator"] as const;
+// A role a share gives, as the API's document names its values (#1334).
+export type ShareRole = components["schemas"]["apiwire.ShareRequest"]["role"];
 
-// What a share asks: a person by login, or everyone who may write the repository, as a role.
-export type ShareAsk = { login?: string; writers?: boolean; role: string; acknowledge: boolean };
+// The roles a share gives, in the API's words, each one the document names.
+export const shareRoles = ["viewer", "collaborator"] as const satisfies readonly ShareRole[];
+
+// What a share asks: a person by login, or everyone who may write the repository, never both and never
+// neither, as a role.
+export type ShareAsk = { role: ShareRole; acknowledge: boolean } & (
+  | { login: string; writers?: false }
+  | { writers: true; login?: never }
+);
 
 // What a revocation names: a person by GitHub's id (which a login renamed and taken cannot confuse), or
 // the writers' share.
@@ -56,7 +63,7 @@ export function SharingView({
 }) {
   const [login, setLogin] = useState("");
   const [writers, setWriters] = useState(false);
-  const [role, setRole] = useState<string>("viewer");
+  const [role, setRole] = useState<ShareRole>("viewer");
   const [understood, setUnderstood] = useState(false);
   const collaborator = role === "collaborator";
 
@@ -116,8 +123,11 @@ export function SharingView({
         options={shareRoles}
         chosen={[role]}
         onChoose={(r) => {
-          setRole(r);
-          setUnderstood(false);
+          const chosen = shareRoles.find((known) => known === r);
+          if (chosen) {
+            setRole(chosen);
+            setUnderstood(false);
+          }
         }}
       />
       {collaborator ? (

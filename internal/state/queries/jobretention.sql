@@ -125,6 +125,12 @@ UPDATE job_usage
 DELETE FROM job_guest_reports
  WHERE lease_id IN (SELECT lease_id FROM job_history WHERE detail_retired_at = CAST(@stamp AS TEXT));
 
+-- name: DeleteRetiredJobGuestMemory :execrows
+-- The guest memory peaks of the jobs a batch stamped, which go with their
+-- reports (#1043).
+DELETE FROM job_guest_memory
+ WHERE lease_id IN (SELECT lease_id FROM job_history WHERE detail_retired_at = CAST(@stamp AS TEXT));
+
 -- name: DeleteRetiredJobEgress :execrows
 -- The egress reports of the jobs a batch stamped.
 DELETE FROM job_egress

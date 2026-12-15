@@ -82,6 +82,9 @@ type Route struct {
 	// Refusals are the error statuses the route answers with besides 401 and
 	// 503, which every route can.
 	Refusals []int
+	// RetryAfter are the refusals whose answer may carry a Retry-After in whole seconds, rounded up: a
+	// rate's quota, or work in flight (#1244).
+	RetryAfter []int
 	// Response is a value of the type a 200 answers with.
 	Response any
 	// Parameters are the query parameters, in order.
@@ -342,7 +345,8 @@ func baseRoutes() []Route {
 				"at most six a minute, a call past them refused and recorded nowhere",
 			Response: RunResponse{}, PathParameter: "id", Status: http.StatusAccepted,
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
-				http.StatusNotImplemented, http.StatusServiceUnavailable}},
+				http.StatusNotImplemented, http.StatusServiceUnavailable},
+			RetryAfter: []int{http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/schedules/{id}/runs", OperationID: "listScheduleRuns",
 			Summary: "One of the caller's schedules' runs, newest first", Response: RunList{}, PathParameter: "id",
 			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented, http.StatusServiceUnavailable}},
@@ -391,14 +395,14 @@ func baseRoutes() []Route {
 			Summary:  "Replace the https origins that may frame the application's sessions' live view",
 			Response: EmbedOriginsResponse{}, Request: EmbedOriginsRequest{},
 			Refusals:       []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented},
-			ApplicationKey: true},
+			ApplicationKey: true, RetryAfter: []int{http.StatusTooManyRequests}},
 	}
 }
 
 // Routes is every route of the API.
 func Routes() []Route {
 	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), keepAliveRoutes(), eventRoutes(),
-		auditRoutes())
+		auditRoutes(), pushRoutes())
 }
 
 // API serves the routes.
@@ -423,7 +427,9 @@ type API struct {
 	// where the edge takes no application's key.
 	events Events
 	audit  Audit
-	now    func() time.Time
+	// push is web push's keys and subscriptions (#519), nil where push is off.
+	push Push
+	now  func() time.Time
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
@@ -641,6 +647,10 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
 	handle("GET /api/v1/workspace-hosts", person(on(a.workspaceHosts)))
+	handle("GET /api/v1/push/key", person(on(a.pushKey)))
+	handle("GET /api/v1/push/subscriptions", person(on(a.listPushDevices)))
+	handle("POST /api/v1/push/subscriptions", person(on(a.subscribePush)))
+	handle("DELETE /api/v1/push/subscriptions/{id}", person(on(a.removePush)))
 	handle("POST /api/v1/golden-requests", person(on(a.requestGolden)))
 	handle("GET /api/v1/golden-requests", person(on(a.listGoldenRequests)))
 	handle("GET /api/v1/golden-requests/{id}", person(on(a.getGoldenRequest)))

@@ -624,6 +624,9 @@ linters:
             - "$all"
             - "!${config-path}/internal/sealing/**"
             - "!${config-path}/internal/api/api.go"
+            # A PUSH MESSAGE IS ENCRYPTED IN TRANSIT FOR ONE DEVICE (RFC 8291), never kept: its
+            # aes128gcm record is the push protocol's, not a seal of billet's at rest (#519).
+            - "!${config-path}/internal/webpush/**"
             - "!$test"
           deny:
             - pkg: "crypto/cipher"
@@ -1673,8 +1676,19 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/egressprobe
             - github.com/billet-dev/billet/internal/microvmegress
             - github.com/billet-dev/billet/internal/peercred
+
+        # A BROWSER SESSION'S EGRESS PROBE (#1565, ADR-061): the one request that presents it at its
+        # edge, which a node and the gateway both make; the standard library alone.
+        egressprobe:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/egressprobe/**"
+            - "!$test"
+          allow:
+            - $gostd
 
         # A MICROVM BROWSER IMAGE'S BUILD CONTEXT (ADR-057, #1031): its Dockerfile and the files it
         # copies, which a deployment zips into its code artifact; the standard library alone.

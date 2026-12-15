@@ -504,6 +504,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/push/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The deployment's VAPID public key, which a page subscribes a device with */
+        get: operations["getPushKey"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's devices subscribed to hear when their workspaces' agents finish or wait */
+        get: operations["listPushDevices"];
+        put?: never;
+        /** Subscribe this device; the same device subscribing again replaces its subscription */
+        post: operations["subscribePushDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/push/subscriptions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove one of the caller's devices; the caller's devices left */
+        delete: operations["removePushDevice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run}": {
         parameters: {
             query?: never;
@@ -1710,6 +1762,33 @@ export interface components {
             p99_lease: string;
             p99_ms: number | null;
         };
+        /** @description PushDeviceList is a person's subscribed devices, newest first. */
+        "api.PushDeviceList": {
+            devices: components["schemas"]["api.PushDeviceResponse"][] | null;
+        };
+        /** @description PushDeviceResponse is one of a person's subscribed devices: its id, its push service (google, mozilla, apple, microsoft or other, read from its endpoint), when it was subscribed, and whether the session asking made it. */
+        "api.PushDeviceResponse": {
+            created_at: string;
+            id: string;
+            service: string;
+            this_session: boolean;
+        };
+        /** @description PushKeyResponse is the deployment's VAPID public key: an uncompressed P-256 point, base64url, which a page passes to the Push API as its applicationServerKey. */
+        "api.PushKeyResponse": {
+            key: string;
+        };
+        /** @description PushSubscribeKeys are a subscription's keys: the device's P-256 public key and its 16-byte authentication secret. */
+        "api.PushSubscribeKeys": {
+            auth: string;
+            p256dh: string;
+        };
+        /** @description PushSubscribeRequest is a device's subscription, as the Push API's PushSubscription says it: its endpoint and its keys, each base64url. */
+        "api.PushSubscribeRequest": {
+            endpoint: string;
+            /** @description ExpirationTime is what a browser's subscription says of its own end, taken so its serialised subscription is posted as it is, and not read: a push service's 404 or 410 says when it ended. */
+            expirationTime?: number | null;
+            keys: components["schemas"]["api.PushSubscribeKeys"];
+        };
         /** @description RepositoryCache is what one cache found for one repository's jobs: warm or cold. */
         "api.RepositoryCache": {
             cache: string;
@@ -2042,20 +2121,28 @@ export interface components {
         /** @description AgentState is what a workspace's coding agent is doing, as its guest reports it: whether its session is up (up, down, unknown, or, as its guest's supervisor says (#1391), restarting after an unexpected end or exited for good), what its hooks last recorded (none, working, waiting, finished, unknown) with the hook's event (UserPromptSubmit, Notification, Stop, other) and when, by the guest's clock. Beside restarting and exited alone, Exit says how the agent ended (deliberate: it exited by its own choice, its owner's /exit among them; stopped: it was told to stop; crashed; unknown); Restarts is how many times in a row its supervisor has started it again (over the whole run, for a scheduled run's agent, #1464), at most 5, after which it is left exited, beside any session once it is one or more. Beside restarting, the state is none, or the finished of the agent that ended, never of the one started again. StartRequest is the last start of the agent its owner asked (#1462), by the identity its start's answer named, and StartOutcome what became of it: starting, started, ended (it ended as it started), not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's attempt whose agent recorded it finished before it ended and was started again, and when (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the workspace's own task superseded. Only a read the guest answered says any of them. */
         "apiwire.AgentState": {
             at?: string;
-            event?: string;
-            exit?: string;
+            /** @enum {string} */
+            event?: "UserPromptSubmit" | "Notification" | "Stop" | "other";
+            /** @enum {string} */
+            exit?: "deliberate" | "stopped" | "crashed" | "unknown";
             finished_at?: string;
             finished_attempt?: string;
-            read: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
             replaced?: boolean;
-            reported_by: string;
+            /** @enum {string} */
+            reported_by: "guest";
             /** Format: int64 */
             restarts?: number;
-            session?: string;
-            start_outcome?: string;
+            /** @enum {string} */
+            session?: "up" | "down" | "unknown" | "restarting" | "exited";
+            /** @enum {string} */
+            start_outcome?: "starting" | "started" | "ended" | "not_started" | "unknown";
             start_request?: string;
-            state?: string;
-            why?: string;
+            /** @enum {string} */
+            state?: "none" | "working" | "waiting" | "finished" | "unknown";
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
         };
         /** @description ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session whose agent says it is working, as a task given directly may (GiveTaskRequest). A body is optional. */
         "apiwire.ConfirmTaskRequest": {
@@ -2375,13 +2462,16 @@ export interface components {
         /** @description SetupState is what became of a workspace's repository's setup, as its guest reports it (#1588): State is not_asked, none_declared (its repository declares none, which leaves setup to the person or the agent), running, ran or failed; a failure's Reason is declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed, start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at (warm_up, start). Commit is the commit the setup read its declaration at, and Seconds how long it took or has taken. A setup that failed leaves the workspace running. Only a read the guest answered says any of them, and its warm-up's output is in its guest's journal. */
         "apiwire.SetupState": {
             commit?: string;
-            read: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
             reason?: string;
-            reported_by: string;
+            /** @enum {string} */
+            reported_by: "guest";
             seconds?: number;
             state?: string;
             step?: string;
-            why?: string;
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
         };
         /** @description ShareRequest is a share asked by a workspace's owner: whom it names, exactly one of a person by login or the writers, and the role it gives. */
         "apiwire.ShareRequest": {
@@ -2389,11 +2479,19 @@ export interface components {
             acknowledge_owner_access?: boolean;
             /** @description Login is the person's GitHub login, resolved to GitHub's id once, here. */
             login?: string;
-            /** @description Role is viewer (the workspace and its previews) or collaborator (a terminal too, which drives its agent on the owner's sign-in). */
-            role: string;
+            /**
+             * @description Role is viewer (the workspace and its previews) or collaborator (a terminal too, which drives its agent on the owner's sign-in).
+             * @enum {string}
+             */
+            role: "viewer" | "collaborator";
             /** @description Writers, true, names everyone GitHub says may write the workspace's repository, each proved when they use it. */
             writers?: boolean;
-        };
+        } & ({
+            login: unknown;
+        } | {
+            /** @constant */
+            writers: true;
+        });
         /** @description ShareResponse is a share made, changed or revoked. */
         "apiwire.ShareResponse": {
             /** @description Notice is what a share means for its owner, said at every share made or changed: a collaborator drives their agent on their sign-in, can read and write their home and read the workspace's secrets, and what they leave there outlives revoking them. */
@@ -2546,8 +2644,11 @@ export interface components {
             grantee: string;
             /** @description Login and GitHubID are a person's: the login as it was when the share was made, and GitHub's id for them, which decides. Empty for the writers. */
             login?: string;
-            /** @description Role is viewer or collaborator. */
-            role: string;
+            /**
+             * @description Role is viewer or collaborator.
+             * @enum {string}
+             */
+            role: "viewer" | "collaborator";
             updated_at: string;
         };
         /** @description CaseResult is one test case: its class and its name, what it came to, how long the result file says it took (nil where it does not say, never zero), and the message of its failure or error, cut to MaxCaseMessageBytes. THE MESSAGE IS WHAT THE JOB WROTE TO A FILE, PAST GITHUB'S MASKING. The runner masks what reaches the job's log and not what a test writes to disk, so a message can hold a secret a test printed: it is an operator's to read, and goes nowhere else. */
@@ -3477,6 +3578,8 @@ export interface operations {
             };
             429: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4329,6 +4432,8 @@ export interface operations {
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4337,6 +4442,8 @@ export interface operations {
             };
             429: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6067,6 +6174,290 @@ export interface operations {
             };
         };
     };
+    getPushKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The deployment's VAPID public key, which a page subscribes a device with */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.PushKeyResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    listPushDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's devices subscribed to hear when their workspaces' agents finish or wait */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.PushDeviceList"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    subscribePushDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["api.PushSubscribeRequest"];
+            };
+        };
+        responses: {
+            /** @description Subscribe this device; the same device subscribing again replaces its subscription */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.PushDeviceResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    removePushDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Remove one of the caller's devices; the caller's devices left */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.PushDeviceList"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
     getRun: {
         parameters: {
             query: {
@@ -6590,6 +6981,8 @@ export interface operations {
             };
             429: {
                 headers: {
+                    /** @description How many whole seconds to wait before asking again, rounded up; sent only where the refusal can tell. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

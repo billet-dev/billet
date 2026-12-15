@@ -26,8 +26,8 @@ type startAgentArgs struct {
 // ended as it started), not_started, unknown, or starting where the tool's bound passed first.
 type StartAgentResult struct {
 	api.StartAgentResponse
-	Outcome string          `json:"outcome"`
-	Agent   *api.AgentState `json:"agent,omitempty"`
+	Outcome api.AgentStartOutcome `json:"outcome"`
+	Agent   *api.AgentState       `json:"agent,omitempty"`
 }
 
 // StartCallFor bounds the tool's call, from its start: a start takes up to two minutes in its

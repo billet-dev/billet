@@ -12,6 +12,7 @@ control_socket: /run/billet/gateway.sock
 node_uid: 0
 resolvers: [1.1.1.1:53, "[2606:4700:4700::1111]:53"]
 deny: [10.0.0.0/8, 52.1.2.3/32]
+edge_origin: https://plane.example:8443
 `
 
 // A GATEWAY'S FILE IS HELD TO WHAT IT NAMES: a good one is read whole; each field that is not
@@ -24,7 +25,8 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if cfg.Listen != "10.0.1.5:3128" || len(cfg.Resolvers) != 2 || len(cfg.Deny) != 2 || cfg.NodeUID == nil || *cfg.NodeUID != 0 {
+	if cfg.Listen != "10.0.1.5:3128" || len(cfg.Resolvers) != 2 || len(cfg.Deny) != 2 || cfg.NodeUID == nil || *cfg.NodeUID != 0 ||
+		cfg.EdgeOrigin != "https://plane.example:8443" {
 		t.Errorf("read %+v", cfg)
 	}
 
@@ -45,6 +47,25 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		"a resolver by name":       {`resolvers: [1.1.1.1:53, "[2606:4700:4700::1111]:53"]`, "resolvers: [dns.example:53]", "resolver"},
 		"a deny that is no prefix": {"deny: [10.0.0.0/8, 52.1.2.3/32]", "deny: [10.0.0.0]", "deny"},
 		"a field it lacks":         {"node_uid: 0", "node_uid: 0\nnode: x", "node"},
+		"an http edge":             {"edge_origin: https://plane.example:8443", "edge_origin: http://plane.example:8443", "edge_origin"},
+		"an edge with a path":      {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:8443/x", "edge_origin"},
+		"an edge with a slash":     {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:8443/", "edge_origin"},
+		"an edge in upper case":    {"edge_origin: https://plane.example:8443", "edge_origin: https://Plane.example:8443", "edge_origin"},
+		"an edge with a user":      {"edge_origin: https://plane.example:8443", "edge_origin: https://u@plane.example:8443", "edge_origin"},
+		"an edge with a query":     {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:8443?x", "edge_origin"},
+		"an edge with a dot":       {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example.:8443", "edge_origin"},
+		"an edge's default port":   {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:443", "edge_origin"},
+		"an edge's empty port":     {"edge_origin: https://plane.example:8443", `edge_origin: "https://plane.example:"`, "edge_origin"},
+		"an edge's padded port":    {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:08443", "edge_origin"},
+		"an edge's port too large": {"edge_origin: https://plane.example:8443", "edge_origin: https://plane.example:99999", "edge_origin"},
+		"an edge's odd name":       {"edge_origin: https://plane.example:8443", "edge_origin: https://pl_ane.example:8443", "edge_origin"},
+		"an edge at IPv6":          {"edge_origin: https://plane.example:8443", "edge_origin: https://[2001:db8::1]:8443", "edge_origin"},
+		"an edge at a mapped IPv4": {"edge_origin: https://plane.example:8443", "edge_origin: https://[::ffff:1.2.3.4]:8443", "edge_origin"},
+		"an http loopback edge":    {"edge_origin: https://plane.example:8443", "edge_origin: http://127.0.0.1:8443", "edge_origin"},
+		"an http localhost edge":   {"edge_origin: https://plane.example:8443", "edge_origin: http://localhost:8443", "edge_origin"},
+		"an edge on loopback":      {"edge_origin: https://plane.example:8443", "edge_origin: https://127.0.0.1:8443", "edge_origin"},
+		"an edge at a private one": {"edge_origin: https://plane.example:8443", "edge_origin: https://10.0.0.5", "edge_origin"},
+		"an edge with a password":  {"edge_origin: https://plane.example:8443", "edge_origin: https://u:pw@plane.example", "not repeated"},
 	} {
 		bad := strings.Replace(goodGateway, c.from, c.to, 1)
 		if bad == goodGateway {
@@ -53,6 +74,19 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 
 		if _, err := ParseGateway("gateway.yaml", []byte(bad)); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want refused naming %s", why, err, c.says)
+		}
+	}
+}
+
+// AN EDGE A GATEWAY'S FILE MAY NAME (#1565): a name with a port or none, and a public IPv4 address.
+func TestAGatewaysEdgeIsANameOrAPublicIPv4Address(t *testing.T) {
+	t.Parallel()
+
+	for _, edge := range []string{"https://plane.example:8443", "https://plane.example", "https://9.9.9.9:8443", "https://9.9.9.9"} {
+		good := strings.Replace(goodGateway, "edge_origin: https://plane.example:8443", "edge_origin: "+edge, 1)
+
+		if cfg, err := ParseGateway("gateway.yaml", []byte(good)); err != nil || cfg.EdgeOrigin != edge {
+			t.Errorf("edge_origin %s: %v", edge, err)
 		}
 	}
 }

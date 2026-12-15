@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 122
+	Version = 123
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1568,6 +1568,16 @@ const (
 	// session's address unknown, the meaning of no probe; the plane sends a probe to no node
 	// below it all the same. MinVersion does not move.
 	VersionBrowserEgressProbe = 122
+
+	// VersionGuestMemory is the version from which a guest report carries the guest's memory peak as its
+	// node read it from the report it encoded (#1043): lease.GuestReport.Memory, kept as given beside the
+	// report so `billet jobs rightsize` reads a small row rather than the report's head.
+	//
+	// REPORTED, NOT REFUSED: below it the node sends the report without it, since an older plane's strict
+	// decoder would refuse the whole report over the field, and the ledger then holds no peak for the
+	// job, which a reader takes from the report's head as before. An older node sends none. MinVersion
+	// does not move.
+	VersionGuestMemory = 123
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

@@ -52,6 +52,21 @@ func (q *Queries) DeleteRetiredJobEgress(ctx context.Context, stamp string) (int
 	return result.RowsAffected()
 }
 
+const deleteRetiredJobGuestMemory = `-- name: DeleteRetiredJobGuestMemory :execrows
+DELETE FROM job_guest_memory
+ WHERE lease_id IN (SELECT lease_id FROM job_history WHERE detail_retired_at = CAST($1 AS TEXT))
+`
+
+// The guest memory peaks of the jobs a batch stamped, which go with their
+// reports (#1043).
+func (q *Queries) DeleteRetiredJobGuestMemory(ctx context.Context, stamp string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteRetiredJobGuestMemory, stamp)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteRetiredJobGuestReports = `-- name: DeleteRetiredJobGuestReports :execrows
 DELETE FROM job_guest_reports
  WHERE lease_id IN (SELECT lease_id FROM job_history WHERE detail_retired_at = CAST($1 AS TEXT))

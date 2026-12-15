@@ -77,6 +77,43 @@ type GuestReport struct {
 	// on the node's clock; both zero when none did.
 	FirstReceived time.Time `json:"first_received"`
 	LastReceived  time.Time `json:"last_received"`
+	// Memory is the guest's memory peak as its node read it from Data (#1043), nil where the node derived
+	// none: a node below VersionGuestMemory, or a report with no Data. The guest's own unverified view,
+	// which the ledger keeps as given beside the report.
+	Memory *GuestMemory `json:"memory,omitempty"`
+}
+
+// GuestMemory is what a node read of a job's guest memory from the report it encoded (#1043), by the
+// rules the readers judge a report by: KeptWhole says the report is complete, Samples is how many samples
+// it holds, and PeakUsedBytes of PeakTotalBytes is the sample whose memory in use was the largest fraction
+// of what the VM saw, both zero where no sample said one.
+type GuestMemory struct {
+	KeptWhole      bool  `json:"kept_whole"`
+	Samples        int64 `json:"samples"`
+	PeakUsedBytes  int64 `json:"peak_used_bytes,omitempty"`
+	PeakTotalBytes int64 `json:"peak_total_bytes,omitempty"`
+}
+
+// Peak is the memory peak's used and total bytes, and whether a sample said one.
+func (m *GuestMemory) Peak() (int64, int64, bool) {
+	return m.PeakUsedBytes, m.PeakTotalBytes, m.PeakTotalBytes > 0
+}
+
+// Validate refuses a memory peak the ledger could not keep faithfully: a negative count, or a peak whose
+// used is negative or past its total, or used with no total.
+func (m *GuestMemory) Validate() error {
+	switch {
+	case m.Samples < 0:
+		return errors.New("alloc: a guest memory peak has a negative sample count")
+	case m.PeakTotalBytes == 0 && m.PeakUsedBytes != 0:
+		return errors.New("alloc: a guest memory peak has a used size with no total")
+	case m.PeakTotalBytes > 0 && m.Samples == 0:
+		return errors.New("alloc: a guest memory peak was read from no sample")
+	case m.PeakTotalBytes < 0 || m.PeakUsedBytes < 0 || m.PeakUsedBytes > m.PeakTotalBytes:
+		return errors.New("alloc: a guest memory peak's sizes are not a part of a whole")
+	}
+
+	return nil
 }
 
 // Validate refuses a guest report the ledger could not keep faithfully: Data
@@ -116,8 +153,32 @@ func (g GuestReport) Validate() error {
 		return fmt.Errorf("alloc: a guest report has a negative count (accepted %d, refused %d, "+
 			"dropped %d bytes)", g.Accepted, g.Refused, g.DroppedBytes)
 	}
+	if g.Memory != nil {
+		if err := g.validateMemory(); err != nil {
+			return err
+		}
+	}
 
 	return g.validateTimes()
+}
+
+// validateMemory refuses a memory peak its own report contradicts, read from what the report says of itself
+// and never from its bytes: a peak with no bytes to be read from, or one kept whole of a report whose node
+// accepted nothing, missed the agent's last batch or restarted, which no reader would judge complete.
+func (g GuestReport) validateMemory() error {
+	if err := g.Memory.Validate(); err != nil {
+		return err
+	}
+
+	switch {
+	case len(g.Data) == 0:
+		return errors.New("alloc: a guest memory peak was read from a report with no bytes")
+	case g.Memory.KeptWhole && (g.Accepted <= 0 || !g.FinalSeen || g.NodeRestarted):
+		return fmt.Errorf("alloc: a guest memory peak says its report was kept whole, and its report says "+
+			"accepted %d, final %t, node restarted %t", g.Accepted, g.FinalSeen, g.NodeRestarted)
+	}
+
+	return nil
 }
 
 // validateTests refuses test results the ledger could not keep faithfully: an
@@ -142,6 +203,13 @@ func (g GuestReport) validateTests() error {
 // WithoutTests is the report a wire below VersionJobTests carries.
 func (g GuestReport) WithoutTests() GuestReport {
 	g.TestsCodec, g.Tests = 0, nil
+
+	return g
+}
+
+// WithoutMemory is g without its memory peak, for a plane whose wire predates it.
+func (g GuestReport) WithoutMemory() GuestReport {
+	g.Memory = nil
 
 	return g
 }

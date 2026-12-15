@@ -35,8 +35,8 @@ type guestReader[T any] struct {
 	// reason, and why the reason an answer is unknown for, "" for one read.
 	kind    nodeapi.StreamKind
 	parse   func(io.Reader) T
-	unknown func(why string) T
-	why     func(T) string
+	unknown func(why apiwire.AgentWhy) T
+	why     func(T) apiwire.AgentWhy
 	// wait bounds one read, agentReadWait when zero; fresh is how long an answer is shared,
 	// agentReadFresh when zero; a test sets both, and the clock.
 	wait  time.Duration
@@ -90,7 +90,7 @@ const (
 // newAgentReader is the agent's reader over the ledger's computes and the plane's relay.
 func newAgentReader(computes checkoutComputes, plane previewStreams) *agentReader {
 	return &agentReader{computes: computes, plane: plane, kind: nodeapi.StreamWorkspaceAgent, parse: parseAgent,
-		unknown: unknownAgent, why: func(s api.AgentState) string { return s.Why }, now: time.Now,
+		unknown: unknownAgent, why: func(s api.AgentState) apiwire.AgentWhy { return s.Why }, now: time.Now,
 		answered: map[string]agentAnswer{}, asking: map[string]*guestAsk[api.AgentState]{}}
 }
 
@@ -122,7 +122,7 @@ func (r *guestReader[T]) bound() time.Duration {
 }
 
 // unknownAgent is an unknown read for why.
-func unknownAgent(why string) api.AgentState {
+func unknownAgent(why apiwire.AgentWhy) api.AgentState {
 	return api.AgentState{Read: apiwire.AgentUnknown, Why: why, ReportedBy: apiwire.AgentReportedByGuest}
 }
 
@@ -316,14 +316,15 @@ func parseAgent(stream io.Reader) api.AgentState {
 	}
 
 	return api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest,
-		Session: string(answer.Session), State: string(answer.State), Event: answer.Event, At: answer.At,
-		Exit: answer.Exit, Restarts: answer.Restarts, StartRequest: answer.StartRequest,
-		StartOutcome: answer.StartOutcome, Replaced: answer.Replaced, FinishedAttempt: answer.FinishedAttempt,
+		Session: apiwire.AgentSession(answer.Session), State: apiwire.AgentActivity(answer.State),
+		Event: apiwire.AgentEvent(answer.Event), At: answer.At,
+		Exit: apiwire.AgentExit(answer.Exit), Restarts: answer.Restarts, StartRequest: answer.StartRequest,
+		StartOutcome: apiwire.AgentStartOutcome(answer.StartOutcome), Replaced: answer.Replaced, FinishedAttempt: answer.FinishedAttempt,
 		FinishedAt: answer.FinishedAt}
 }
 
 // agentStreamWhy is a relay open's refusal in the read's closed words.
-func agentStreamWhy(err error) string {
+func agentStreamWhy(err error) apiwire.AgentWhy {
 	switch {
 	case errors.Is(err, nodeplane.ErrStreamUnknownKind), errors.Is(err, nodeplane.ErrChannelTooOld):
 		return apiwire.AgentWhyNodeTooOld

@@ -10,6 +10,82 @@ import (
 	"database/sql"
 )
 
+const listJobGuestReportMemoryPage = `-- name: ListJobGuestReportMemoryPage :many
+WITH page AS (
+    SELECT lease_id FROM job_guest_reports
+     WHERE lease_id > CAST($1 AS TEXT)
+     ORDER BY lease_id
+     LIMIT CAST($2 AS BIGINT)
+)
+SELECT p.lease_id,
+       CAST(CASE WHEN m.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_memory,
+       CAST(COALESCE(g.codec, 0) AS BIGINT) AS codec,
+       COALESCE(g.data, '') AS data,
+       CAST(COALESCE(g.accepted, 0) AS BIGINT) AS accepted,
+       CAST(COALESCE(g.final_seen, 0) AS BIGINT) AS final_seen,
+       CAST(COALESCE(g.node_restarted, 0) AS BIGINT) AS node_restarted
+  FROM page p
+  LEFT JOIN job_guest_memory m ON m.lease_id = p.lease_id
+  LEFT JOIN job_guest_reports g ON g.lease_id = p.lease_id AND m.lease_id IS NULL
+ ORDER BY p.lease_id
+`
+
+type ListJobGuestReportMemoryPageParams struct {
+	AfterLease string
+	MaxRows    int64
+}
+
+type ListJobGuestReportMemoryPageRow struct {
+	LeaseID       string
+	HasMemory     int64
+	Codec         int64
+	Data          string
+	Accepted      int64
+	FinalSeen     int64
+	NodeRestarted int64
+}
+
+// A page of the kept guest reports, the next @max_rows in lease id order after
+// @after_lease, for `billet jobs guest-memory backfill` (#1043): each lease, whether
+// its memory peak is kept, and, only where it is not, the report's bytes and what
+// the node counted, which the backfill judges and derives the peak from as the node
+// would have.
+//
+// THE PAGE IS OF REPORTS, NOT OF REPORTS WITHOUT A PEAK, so a rerun over a ledger
+// whose every report has one reads a bounded range of keys a transaction rather
+// than walk every key in one; and a report with a peak is not joined, so none of
+// its bytes is read.
+func (q *Queries) ListJobGuestReportMemoryPage(ctx context.Context, arg ListJobGuestReportMemoryPageParams) ([]ListJobGuestReportMemoryPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobGuestReportMemoryPage, arg.AfterLease, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListJobGuestReportMemoryPageRow
+	for rows.Next() {
+		var i ListJobGuestReportMemoryPageRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.HasMemory,
+			&i.Codec,
+			&i.Data,
+			&i.Accepted,
+			&i.FinalSeen,
+			&i.NodeRestarted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const readJobGuestReport = `-- name: ReadJobGuestReport :one
 SELECT lease_id, node, recorded_at, agent_version, agent_schema, codec, data,
        accepted, refused, dropped_bytes, hello, final_seen, node_restarted,
@@ -40,6 +116,51 @@ func (q *Queries) ReadJobGuestReport(ctx context.Context, leaseID string) (JobGu
 		&i.LastReceivedAt,
 	)
 	return i, err
+}
+
+const recordJobGuestMemories = `-- name: RecordJobGuestMemories :execrows
+WITH RECURSIVE slot (n, rec, rest) AS (
+    SELECT 0, substr(CAST($1 AS TEXT), 1, 122),
+           substr(CAST($1 AS TEXT), 123)
+     WHERE 0 < CAST($2 AS BIGINT)
+    UNION ALL
+    SELECT n + 1, substr(rest, 1, 122), substr(rest, 123)
+      FROM slot WHERE n + 1 < CAST($2 AS BIGINT)
+)
+INSERT INTO job_guest_memory (lease_id, kept_whole, samples, peak_used_bytes, peak_total_bytes)
+SELECT rtrim(substr(rec, 1, 64)),
+       CAST(substr(rec, 65, 1) AS BIGINT),
+       CAST(substr(rec, 66, 19) AS BIGINT),
+       CAST(NULLIF(rtrim(substr(rec, 85, 19)), '') AS BIGINT),
+       CAST(NULLIF(rtrim(substr(rec, 104, 19)), '') AS BIGINT)
+  FROM slot
+ WHERE EXISTS (SELECT 1 FROM job_guest_reports g WHERE g.lease_id = rtrim(substr(slot.rec, 1, 64)))
+ON CONFLICT (lease_id) DO NOTHING
+`
+
+type RecordJobGuestMemoriesParams struct {
+	Packed   string
+	RowCount int64
+}
+
+// Keep jobs' guest memory peaks, as a node or the backfill derived each from
+// its report (#1043), each once: ON CONFLICT DO NOTHING, as a report itself is,
+// and only where the report is still kept, found by its primary key, so a peak
+// never outlives its report's retirement and no report's bytes are read.
+//
+// ONE STATEMENT FOR A BATCH, as RecordJobDestinations is: the caller packs the
+// rows into one string of fixed-width records (internal/alloc
+// packGuestMemories: the lease id space-padded to 64 characters, the kept-whole
+// flag's 1, the sample count as 19 zero-padded digits, then the peak's used and
+// total bytes the same way or 19 spaces each where no sample said one, 122
+// characters a row),
+// and each step of the recursive slot list carries the rest.
+func (q *Queries) RecordJobGuestMemories(ctx context.Context, arg RecordJobGuestMemoriesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordJobGuestMemories, arg.Packed, arg.RowCount)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const recordJobGuestReport = `-- name: RecordJobGuestReport :execrows

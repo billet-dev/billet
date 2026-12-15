@@ -351,6 +351,14 @@ server:
   #   fleet:
   #     viewers: [583231]
   #     org_admins: true
+  #   # Web push (#519): a person's devices told when their workspace's agent
+  #   # finishes or waits for them, through the push service their browser chose,
+  #   # one of services (the major browsers' by default). subject is who a push
+  #   # service contacts about this deployment's messages, the edge's public origin
+  #   # by default. Absent or not enabled, nothing is sent.
+  #   push:
+  #     enabled: true
+  #     subject: mailto:ops@example.com
 
   # WORKSPACES (ADR-017): long-lived VMs restored from a golden snapshot, one per
   # task, which only an explicit request suspends or destroys. Absent, this control

@@ -9,8 +9,8 @@ import { aWorkspace } from "./fixtures";
 
 const button = (name: string) => screen.getByRole("button", { name });
 
-const octo = { grantee: "person", login: "octo", github_id: 42, role: "viewer", granted_at: "", granted_by: "", updated_at: "" };
-const everyone = { grantee: "writers", role: "collaborator", granted_at: "", granted_by: "", updated_at: "" };
+const octo = { grantee: "person", login: "octo", github_id: 42, role: "viewer", granted_at: "", granted_by: "", updated_at: "" } as const;
+const everyone = { grantee: "writers", role: "collaborator", granted_at: "", granted_by: "", updated_at: "" } as const;
 
 describe("a workspace's sharing", () => {
   it("lists who it is shared with, and revokes each by GitHub's id or as the writers' share, once confirmed", async () => {
