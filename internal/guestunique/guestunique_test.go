@@ -469,7 +469,11 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 				continue
 			}
 
-			killed, _ := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill"))
+			// NO FILE IS NO KILL: a unit whose cgroup the guest never made was never killed.
+			killed, err := os.ReadFile(g.b.path(cgroupRoot + "/system.slice/" + unit + "/cgroup.kill"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
 
 			switch {
 			case string(killed) != "1", g.never[unit]:
