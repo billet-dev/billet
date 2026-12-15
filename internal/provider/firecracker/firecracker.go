@@ -225,6 +225,9 @@ type Provider struct {
 	// behind it, out. Built on first use; see gate.
 	lifecycleOnce sync.Once
 	lifecycleGate *semaphore.Weighted
+	// lifecycleWaits, set only by a test before anything locks, is told each lifecycle or
+	// lease lock found held, by its path and mode, once per wait.
+	lifecycleWaits func(path string, how int)
 
 	// claimsGate stands in front of the claims flock inside this process, one holder at
 	// a time, waited for within the caller's context; see lockClaims. Built on first
@@ -1144,13 +1147,13 @@ func (p *Provider) start(
 	// are what decide how many it can start a minute.
 	started := time.Now()
 
-	unlockLease, err := p.lockLease(ctx, spec.Name)
+	held, err := p.holdLease(ctx, spec.Name)
 	if err != nil {
 		lockRefused = true
 
 		return nil, err
 	}
-	defer unlockLease()
+	defer held.release()
 
 	// JUDGED BEFORE THE LOCK IS LET GO (deferred after it, so run first): nothing of this
 	// lease's can be made between the look and the answer.
@@ -1474,8 +1477,15 @@ func (p *Provider) start(
 	// something started" and asks Find — so this is not the safety net, it is the
 	// ordinary case being tidy. What it must never do is replace the reason the
 	// launch failed with the reason a cleanup failed.
-	inst, err := p.launch(ctx, j, spec, device, kernel, res, snapshot, want, resume)
+	inst, err := p.launch(ctx, j, spec, device, kernel, res, snapshot, want, resume, held)
 	if err != nil {
+		// NOTHING UNWOUND WITHOUT THE HOST-WIDE SHARE (#1051): a List would read a record whose
+		// jail the unwind had removed as an interrupted launch and clean it up beside the unwind.
+		// The jail stays, its fork never released, for a later Destroy.
+		if errors.Is(err, errHostShareLost) {
+			return nil, err
+		}
+
 		unwound := p.unwind(ctx, j, spec, res, err)
 
 		// ONLY IF THE GUEST IS PROVED GONE: a guest the unwind could not stop keeps
@@ -1500,7 +1510,7 @@ func (p *Provider) start(
 // launch does the work Launch unwinds on failure.
 func (p *Provider) launch(
 	ctx context.Context, j jail, spec provider.Spec, device, kernel string, res resources, snapshot string,
-	want provider.SnapshotEvidence, resume *resumeSource,
+	want provider.SnapshotEvidence, resume *resumeSource, held *leaseLock,
 ) (*Instance, error) {
 	// EVERY CACHE SLOT ON A GOLDEN AND ON EVERY FORK OF ONE: a golden build declares
 	// them all as empty placeholders, since a fork's cache attaches through slots the
@@ -1582,7 +1592,10 @@ func (p *Provider) launch(
 
 		netns = w.ns.Path()
 
-		start := p.startAndRestore
+		start := func(ctx context.Context, j jail, spec provider.Spec, res resources, netns string,
+		) (*Instance, error) {
+			return p.startAndRestore(ctx, j, spec, res, netns, held)
+		}
 		if resume != nil {
 			start = func(ctx context.Context, j jail, spec provider.Spec, res resources, netns string,
 			) (*Instance, error) {
@@ -1621,7 +1634,7 @@ func (p *Provider) launch(
 	}
 
 	if snapshot != "" {
-		return p.startAndRestore(ctx, j, spec, res, netns)
+		return p.startAndRestore(ctx, j, spec, res, netns, held)
 	}
 
 	if err := p.startVMM(ctx, j, res, netns); err != nil {
@@ -2532,6 +2545,7 @@ const mmdsAddress = "169.254.169.254"
 // startAndRestore starts a restore's VMM, in netns when it is a workspace's, and loads
 // the snapshot placed in its jail into it.
 func (p *Provider) startAndRestore(ctx context.Context, j jail, spec provider.Spec, res resources, netns string,
+	held *leaseLock,
 ) (*Instance, error) {
 	if err := p.startVMM(ctx, j, res, netns); err != nil {
 		return nil, err
@@ -2542,7 +2556,7 @@ func (p *Provider) startAndRestore(ctx context.Context, j jail, spec provider.Sp
 		return nil, err
 	}
 
-	inst, err := p.restoreInto(ctx, api, j, spec, res)
+	inst, err := p.restoreInto(ctx, api, j, spec, res, held)
 	if err != nil {
 		return nil, err
 	}

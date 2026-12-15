@@ -308,7 +308,7 @@ func samePublished(src, dst string) error {
 // state file: the golden carries the device its capture asked the hold over, and a
 // fork's is reached only through its own jail, by this node.
 func (p *Provider) restoreInto(
-	ctx context.Context, api *vmmAPI, j jail, spec provider.Spec, res resources,
+	ctx context.Context, api *vmmAPI, j jail, spec provider.Spec, res resources, held *leaseLock,
 ) (*Instance, error) {
 	md, err := metadata(spec)
 	if err != nil {
@@ -347,7 +347,22 @@ func (p *Provider) restoreInto(
 	// identity and random state, and one never proved unique is never released, so it
 	// runs nothing, and the unwind ends it. Recorded before the release, so a fork found
 	// released and running is one this node proved.
-	id, revision, err := p.proveUnique(ctx, spec.Name)
+	//
+	// WITHOUT THE HOST-WIDE SHARE WHILE IT IS ASKED (#1051): a guest that does not answer
+	// is asked until proveTimeout, and every List on the host would wait on it. The lease's
+	// own lock stays held, so no teardown of it runs meanwhile.
+	var (
+		id       guesthold.Identity
+		revision int
+	)
+
+	err = held.withoutHost(ctx, func() error {
+		var proveErr error
+
+		id, revision, proveErr = p.proveUnique(ctx, spec.Name)
+
+		return proveErr
+	})
 	if err != nil {
 		// A GUEST THAT SAYS IT WAS RELEASED may be running its job on this lease's metadata,
 		// which it was given before it was asked, so its job never starts cold (#939).
