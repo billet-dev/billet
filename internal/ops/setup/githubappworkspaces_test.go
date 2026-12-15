@@ -503,7 +503,7 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "same", nil, true, "Published the private key"},
 		{"another value there", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "another", nil, false,
-			"holds this key, or nothing, add the block below to the file by hand and publish the key:\n  billet github-app store-key --workspaces --config "},
+			"publish the key against the copy:\n       billet github-app store-key --workspaces --config "},
 		{"this key there as a plain String", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "plain", nil, false, "not this key as a SecureString"},
 		{"a refused put over another's value", "--workspaces", "/billet/prod/github-workspaces-app-key",
@@ -516,7 +516,7 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "noversion", nil, false,
 			"answered /billet/prod/github-workspaces-app-key's publication with no version"},
 		{"the store failing", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
-			github.RoleComments, "", errors.New("AccessDenied"), true, "billet github-app store-key --comments --config "},
+			github.RoleComments, "", errors.New("AccessDenied"), false, "only once that publishes, add the same block to"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -576,6 +576,40 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 					t.Errorf("a key that was not published got its block written:\n%s", after)
 				}
 
+				// THE RECOVERY IT PRINTED WORKS AS SAID where the parameter is free: the block in a copy,
+				// store-key against the copy, and the key published.
+				if tc.err != nil {
+					ks.err = nil
+
+					k := workspacesApp
+					if tc.flag == "--comments" {
+						k = commentsApp
+					}
+
+					withBlock, err := renderSecondApp(k, before, SecondAppBlock{Target: config.DefaultTargetName,
+						AppID: 4242, ClientID: "Iv1.ws", InstallationID: 8484})
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					copied := path + ".publish"
+					if err := os.WriteFile(copied, withBlock, 0o640); err != nil {
+						t.Fatal(err)
+					}
+
+					var again bytes.Buffer
+
+					env := cli.Env{Stdout: &again, Stderr: &again, Getenv: func(string) string { return "" }}
+					if err := githubAppStoreKey(t.Context(), env, []string{tc.flag, "--config", copied, "--target",
+						config.DefaultTargetName, "--from", ks.file}); err != nil {
+						t.Errorf("the printed store-key, run against the copy: %v\n%s", err, again.String())
+					}
+
+					if _, held := ks.held[tc.param]; !held {
+						t.Errorf("the printed store-key did not publish %s", tc.param)
+					}
+				}
+
 				return
 			}
 
@@ -591,28 +625,6 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 
 			if !ok || block.AppID != 4242 || block.PrivateKeyPath != "" {
 				t.Errorf("the block written is %+v (%v), want App 4242 and no path", block, ok)
-			}
-
-			// THE RECOVERY IT PRINTED RUNS AGAINST THE CONFIG IT LEFT, and publishes the key it saved; and its
-			// last word says the key is not published yet.
-			if tc.err != nil {
-				if !strings.Contains(out.String(), "key              NOT confirmed in the identity store yet") {
-					t.Errorf("a failed publication is not said at the end:\n%s", out.String())
-				}
-
-				ks.err = nil
-
-				var again bytes.Buffer
-
-				env := cli.Env{Stdout: &again, Stderr: &again, Getenv: func(string) string { return "" }}
-				if err := githubAppStoreKey(t.Context(), env, []string{tc.flag, "--config", path, "--target",
-					config.DefaultTargetName, "--from", ks.file}); err != nil {
-					t.Errorf("the printed store-key, run: %v\n%s", err, again.String())
-				}
-
-				if _, held := ks.held[tc.param]; !held {
-					t.Errorf("the printed store-key did not publish %s", tc.param)
-				}
 			}
 		})
 	}
@@ -774,6 +786,21 @@ func TestStoreKeyPublishesASecondAppsKey(t *testing.T) {
 		config.DefaultTargetName})
 	if err == nil || !strings.Contains(err.Error(), "nothing was published") || len(put.put) != 0 {
 		t.Errorf("store-key of an unproved key: %v, published %v", err, put.put)
+	}
+
+	// A FILE WHOSE FIRST KEY IS DAMAGED AHEAD OF A GOOD SECOND IS REFUSED: pem.Decode would skip the first.
+	damaged := filepath.Join(t.TempDir(), "damaged.pem")
+	first := bytes.Replace(testKey(t), []byte("-----END RSA PRIVATE KEY-----"), []byte("-----EN"), 1)
+	if err := os.WriteFile(damaged, append(first, testKey(t)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	put.unproved = nil
+
+	err = githubAppStoreKey(t.Context(), env, []string{"--config", path, "--from", damaged, "--workspaces",
+		"--target", config.DefaultTargetName})
+	if err == nil || len(put.put) != 0 {
+		t.Errorf("store-key of a damaged key ahead of a good one: %v, published %v", err, put.put)
 	}
 
 	// A FILE OF TWO KEYS IS REFUSED: GitHub proves the first alone.

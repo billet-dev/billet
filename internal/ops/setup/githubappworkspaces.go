@@ -284,10 +284,9 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 				"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
 				target.Where())
 
-			// UNDER A STORE ITS BLOCK NAMES NO PATH, and its key is published once the block is in.
+			// UNDER A STORE THE KEY IS PUBLISHED BEFORE THE LIVE CONFIG NAMES THE APP: through a copy.
 			if keyWritten && stored {
-				fmt.Fprintf(env.Stderr, "The block names no private_key_path; once it is in, publish its key: %s\n",
-					storeKeyCommand(k, absConfig, target.Name, o.keyPath))
+				fmt.Fprint(env.Stderr, storedRecovery(k, absConfig, target.Name, o.keyPath))
 			}
 		}
 
@@ -305,41 +304,26 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// this answers no error, which would read as "run it again" and mint a second App.
 	published := false
 
-	// pending is the command that publishes a key whose publication failed, said again at the end.
-	pending := ""
-
+	// THE LIVE CONFIG NAMES THE APP ONLY ONCE ITS KEY IS PROVED IN THE STORE. Whatever else a publication
+	// answers (another's value, a refusal, a lost answer, a stale "not found", a key refused here) says
+	// nothing certain of what the parameter holds, and a block written over another App's key would
+	// sign as nobody and fail every check. So no block is written: the operator publishes through a
+	// copy of the config holding it, and adds it to the live one once store-key has published.
 	if stored {
 		param := k.keyParam(planned.Server.IdentitySSM(), target.Name)
 
-		err := publishSecondKey(ctx, planned, k, target.Name, issued)
-
-		switch {
-		case errors.Is(err, errKeyNameTaken), errors.Is(err, errKeyUnconfirmed):
-			// SOMEONE'S VALUE, OR ONE NOT KNOWN TO BE THIS KEY: no block names this App over it.
-			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but %v\n\n"+
-				"%s is not changed. Do not run this command again. Once %s holds this key, or nothing, add the "+
-				"block below to the file by hand and publish the key:\n  %s\n", k.noun, result.App.ID, o.keyPath,
-				err, plan.path, param, storeKeyCommand(k, absConfig, target.Name, o.keyPath)), env.Stderr,
-				env.Stdout)
+		if err := publishSecondKey(ctx, planned, k, target.Name, issued); err != nil {
+			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but its "+
+				"publication to %s is not confirmed:\n  %v\n\n%s is not changed. Do not run this command again.\n%s",
+				k.noun, result.App.ID, o.keyPath, param, err, plan.path,
+				storedRecovery(k, absConfig, target.Name, o.keyPath)), env.Stderr, env.Stdout)
 
 			return nil
-		case err != nil:
-			pending = storeKeyCommand(k, absConfig, target.Name, o.keyPath)
-
-			// ON STDERR BESIDE THE DIAGNOSTIC, AND ON STDOUT IF THAT FAILS: a recovery no stream took is
-			// one nobody runs. A put whose answer was lost may have landed, which the command, finding
-			// this very key there, takes as done.
-			say := fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but publishing it to %s may not "+
-				"have landed:\n  %v\n\nThe key is NOT lost. Do not run this command again. Fix the problem above "+
-				"and publish it:\n  %s\n", k.noun, result.App.ID, o.keyPath, param, err, pending)
-			if _, werr := io.WriteString(env.Stderr, say); werr != nil {
-				fmt.Fprint(env.Stdout, say)
-			}
-		default:
-			published = true
-
-			fmt.Fprintf(env.Stdout, "Published the private key to AWS Parameter Store %s\n", param)
 		}
+
+		published = true
+
+		fmt.Fprintf(env.Stdout, "Published the private key to AWS Parameter Store %s\n", param)
 	}
 
 	fmt.Fprintf(env.Stdout, "\nDone.\n\n  private key      %s\n", o.keyPath)
@@ -370,12 +354,6 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	}
 
 	fmt.Fprintf(env.Stdout, "  config           %s (updated)\n", plan.path)
-
-	// A KEY NOT YET PUBLISHED IS SAID LAST, where a reader looks: until it is, this App's every
-	// request is refused, and `billet check` reports it missing without failing.
-	if pending != "" {
-		fmt.Fprintf(env.Stdout, "  key              NOT confirmed in the identity store yet; run:\n    %s\n", pending)
-	}
 
 	fmt.Fprintf(env.Stdout, "\nThen run: billet check --config %s\n", plan.path)
 
@@ -599,4 +577,16 @@ func printSecondBlock(k secondApp, w io.Writer, b SecondAppBlock) error {
 func storeKeyCommand(k secondApp, cfgPath, target, keyPath string) string {
 	return cli.ShellArgs([]string{"billet", "github-app", "store-key", k.flag, "--config", cfgPath, "--target", target,
 		"--from", keyPath})
+}
+
+// storedRecovery says how a second App's key is published, and its block added, when the create
+// could not confirm its publication: the block into a copy of the config, store-key against the
+// copy, and the block into the live config only once store-key has published, so the live config
+// never names the App over a value that is not its key.
+func storedRecovery(k secondApp, cfgPath, target, keyPath string) string {
+	return fmt.Sprintf("To finish, once the problem above is fixed (and the App is installed):\n"+
+		"  1. copy %s, and add the %s block below (or with its installation id) to the copy;\n"+
+		"  2. publish the key against the copy:\n       %s\n"+
+		"  3. only once that publishes, add the same block to %s.\n",
+		cfgPath, k.block, storeKeyCommand(k, cfgPath+".publish", target, keyPath), cfgPath)
 }

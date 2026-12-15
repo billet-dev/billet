@@ -335,11 +335,10 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 		// known to be this App's.
 		held, getErr := getSecondKey(ctx, ssm, name)
 
-		switch {
-		case errors.Is(getErr, awsssm.ErrNotFound):
-			return fmt.Errorf("publish the %s key to %s: %w", k.noun, name, err)
-		case getErr == nil && held.Name == name && held.Type == "SecureString" && held.Version > 0 &&
-			held.Value == string(pem):
+		// ONLY THIS VERY KEY READ BACK CONFIRMS IT: a "not found" may be stale, and says nothing of a
+		// value a moment old.
+		if getErr == nil && held.Name == name && held.Type == "SecureString" && held.Version > 0 &&
+			held.Value == string(pem) {
 			return nil
 		}
 
@@ -354,14 +353,17 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 
 // onlyOneKey refuses bytes that are not exactly one PEM block with nothing but white space around it.
 func onlyOneKey(raw []byte) error {
-	start := bytes.Index(raw, []byte("-----BEGIN"))
-	if start < 0 || len(bytes.TrimSpace(raw[:start])) != 0 {
-		return errors.New("the key file holds something before its key")
+	// EXACTLY ONE PAIR OF BOUNDARIES AROUND THE WHOLE: pem.Decode skips a malformed block, so a damaged
+	// first key ahead of a good second would decode as one key and publish both.
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Count(trimmed, []byte("-----BEGIN")) != 1 || bytes.Count(trimmed, []byte("-----END")) != 1 ||
+		!bytes.HasPrefix(trimmed, []byte("-----BEGIN")) {
+		return errors.New("the key file holds more than one key, or something around it; publish one key at a time")
 	}
 
-	block, rest := pemblock.Decode(raw[start:])
+	block, rest := pemblock.Decode(trimmed)
 	if block == nil || len(bytes.TrimSpace(rest)) != 0 {
-		return errors.New("the key file holds more than one key, or something after it; publish one key at a time")
+		return errors.New("the key file holds more than one key, or something around it; publish one key at a time")
 	}
 
 	return nil
