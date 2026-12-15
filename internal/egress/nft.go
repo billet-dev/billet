@@ -390,8 +390,13 @@ func (b binding) refusing() bool { return b.kind == Routed || len(b.refuse) > 0 
 // held to this: a guest that claims a peer's MAC or address on the bridge can be sent
 // what the host meant for that peer (ADR-028).
 //
-// AN OPEN GUEST'S CHAIN ONLY MARKS DNS, and falls through to the base chain's
-// accept.
+// AN OPEN BRIDGE GUEST'S CHAIN ONLY MARKS DNS, and falls through to the base chain's
+// accept. AN OPEN GUEST IN A NAMESPACE OF ITS OWN (a tier's runner restored from a golden) REFUSES
+// WHAT THE HOST'S TABLE AROUND EVERY WORKSPACE DOES, on its own (#2093): its DNS to its gateway, then
+// the host's addresses, its gateway's network, the internal ranges and every network the host is on,
+// so a flush or reload of that table alone opens none of them. The host's table offers its veth
+// nothing else of the host's, and caches and the node's guest service are reached inside its
+// namespace, not across its veth.
 //
 // EVERY GUEST'S DNS CONNECTION NAMES ITS OWNER. The redirect is chosen when a connection
 // is created and kept by the connection tracker, which knows nothing of interfaces: a
@@ -584,7 +589,12 @@ func attachScript(b binding) string {
 		}
 	} else {
 		chainIn(table, "job")
-		rule("job", "%s", markDNS)
+
+		if b.kind == Routed {
+			openRefusal(b, rule, chainIn, table, markDNS)
+		} else {
+			rule("job", "%s", markDNS)
+		}
 	}
 
 	line(`add element %s guests { "%s" : jump job_%s }`, table, b.iface, b.key)
@@ -611,6 +621,49 @@ func attachScript(b binding) string {
 	line("add element %s replies { %#x : jump reply_%s }", table, b.mark, b.key)
 
 	return s.String()
+}
+
+// openRefusal writes an open namespaced guest's chain (#2093): its DNS to its gateway accepted, and
+// refused at once, a reset for TCP, what the host's table refuses its veth: the node's own public
+// addresses, the host's other addresses, its gateway's network, and the internal ranges and the host's
+// networks (b.refuse, or the internal ranges alone for a binding with none, a probe's).
+func openRefusal(b binding, rule func(chain, format string, args ...any),
+	chainIn func(in, chain string), table, markDNS string) {
+	chainIn(table, "deny")
+	rule("deny", "ip protocol tcp reject with tcp reset")
+	rule("deny", "reject")
+	rule("deny", "drop")
+
+	rule("job", "%s accept", markDNS)
+
+	if len(b.own) > 0 {
+		own := make([]string, 0, len(b.own))
+		for _, p := range b.own {
+			own = append(own, p.String())
+		}
+
+		rule("job", "ip daddr { %s } goto deny_%s", strings.Join(own, ", "), b.key)
+	}
+
+	if others := otherAddresses(b); len(others) > 0 {
+		rule("job", "ip daddr { %s } goto deny_%s", strings.Join(others, ", "), b.key)
+	}
+
+	rule("job", "ip daddr %s goto deny_%s", b.gateway.Masked(), b.key)
+
+	refuse := b.refuse
+	if len(refuse) == 0 {
+		for _, raw := range workspacenet.InternalRanges() {
+			refuse = append(refuse, netip.MustParsePrefix(raw))
+		}
+	}
+
+	nets := make([]string, 0, len(refuse))
+	for _, p := range refuse {
+		nets = append(nets, p.String())
+	}
+
+	rule("job", "ip daddr { %s } goto deny_%s", strings.Join(nets, ", "), b.key)
 }
 
 // otherAddresses is the host's addresses but the guest's gateway, in rule spelling.
