@@ -37,11 +37,13 @@ type secondApp struct {
 	of func(cfg *config.Config, target string) (SecondAppBlock, bool)
 	// say discloses the App's set before anything is created; an error is a disclosure not made.
 	say func(w io.Writer, target config.GitHubTarget) error
+	// keyParam is where the App's key lives in an identity store, for a target (#991).
+	keyParam func(ssm *config.IdentitySSMConfig, target string) string
 }
 
 var workspacesApp = secondApp{
 	role: github.RoleWorkspaces, flag: "--workspaces", noun: "workspaces App", block: "workspaces_app",
-	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions,
+	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions, keyParam: app.WorkspacesKeyPath,
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		t, ok := cfg.GitHubTarget(target)
 		if !ok || t.WorkspacesApp == nil {
@@ -57,7 +59,7 @@ var workspacesApp = secondApp{
 
 var commentsApp = secondApp{
 	role: github.RoleComments, flag: "--comments", noun: "comments App", block: "comments_app",
-	keyFile: commentsKeyFile, say: sayCommentsPermissions,
+	keyFile: commentsKeyFile, say: sayCommentsPermissions, keyParam: app.CommentsKeyPath,
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		c, ok := cfg.CommentsAppOf(target)
 		if !ok {
@@ -115,13 +117,15 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	existing, has := k.of(cfg, target.Name)
 
+	// UNDER AN IDENTITY STORE THE KEY IS ITS PARAMETER (#991): written to the file first, as the
+	// runner App's is, so a publication that fails leaves it for `store-key`, and the block names
+	// no path, since nothing reads one.
+	stored := cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM
+
 	switch {
 	case cfg.Server != nil && cfg.Server.TokenBroker != nil:
-		return fmt.Errorf("%s has server.token_broker, and a %s's key is kept only in a file on "+
-			"this host so far (%s)", o.cfgPath, k.noun, config.WorkspacesAppKeyFollowUp)
-	case cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM:
-		return fmt.Errorf("%s keeps its keys in Parameter Store, and a %s's key is kept only in a "+
-			"file so far (%s)", o.cfgPath, k.noun, config.WorkspacesAppKeyFollowUp)
+		return fmt.Errorf("%s has server.token_broker, and a broker mints no %s token yet, so a brokered "+
+			"deployment holds no %s (%s)", o.cfgPath, k.noun, k.noun, config.BrokerSecondAppsFollowUp)
 	case has:
 		return fmt.Errorf("%s already has a %s (%d); remove its %s block first to "+
 			"replace it", target.Where(), k.noun, existing.AppID, k.block)
@@ -182,11 +186,16 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		return fmt.Errorf("--key-path %s: %w", o.keyPath, err)
 	}
 
+	blockPath := o.keyPath
+	if stored {
+		blockPath = ""
+	}
+
 	// AND THE BLOCK ITSELF, rendered into this file and loaded back as billet loads
 	// it, in both shapes the real write can take, before the App exists.
 	for _, probe := range []SecondAppBlock{
-		{Target: target.Name, AppID: probeApp, ClientID: "probe", InstallationID: 1, PrivateKeyPath: o.keyPath},
-		{Target: target.Name, AppID: probeApp, InstallationID: 1, PrivateKeyPath: o.keyPath},
+		{Target: target.Name, AppID: probeApp, ClientID: "probe", InstallationID: 1, PrivateKeyPath: blockPath},
+		{Target: target.Name, AppID: probeApp, InstallationID: 1, PrivateKeyPath: blockPath},
 	} {
 		if _, err := renderSecondApp(k, plan.body, probe); err != nil {
 			return fmt.Errorf("%s cannot take the %s: %w\n\nRefused now rather than after the App "+
@@ -261,7 +270,13 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	}
 
 	block := SecondAppBlock{Target: target.Name, AppID: result.App.ID, ClientID: result.App.ClientID,
-		InstallationID: result.Installation.ID, PrivateKeyPath: o.keyPath}
+		InstallationID: result.Installation.ID, PrivateKeyPath: blockPath}
+
+	// PUBLISHED ONCE THE FILE HOLDS IT, and never over another value: a publication that fails
+	// leaves the file, which `store-key` publishes, and the block is written all the same.
+	if stored {
+		storeSecondKeyDuringOnboarding(ctx, env, cfg, k, target.Name, o.keyPath, []byte(result.App.PEM))
+	}
 
 	fmt.Fprintf(env.Stdout, "\nDone.\n\n  private key      %s\n", o.keyPath)
 
@@ -407,7 +422,13 @@ func renderSecondApp(k secondApp, raw []byte, b SecondAppBlock) ([]byte, error) 
 
 	SetScalar(ws, "app_id", strconv.FormatInt(b.AppID, 10))
 	SetScalar(ws, "installation_id", strconv.FormatInt(b.InstallationID, 10))
-	SetScalar(ws, "private_key_path", b.PrivateKeyPath)
+
+	// NO PATH UNDER AN IDENTITY STORE, where the key is the store's parameter (#991).
+	if b.PrivateKeyPath != "" {
+		SetScalar(ws, "private_key_path", b.PrivateKeyPath)
+	} else {
+		RemoveScalar(ws, "private_key_path")
+	}
 
 	if b.ClientID != "" {
 		SetScalar(ws, "client_id", b.ClientID)
@@ -478,8 +499,11 @@ func printSecondBlock(k secondApp, w io.Writer, b SecondAppBlock) error {
 		text += indent + "  client_id: " + strconv.Quote(b.ClientID) + "\n"
 	}
 
-	text += indent + "  installation_id: " + strconv.FormatInt(b.InstallationID, 10) + "\n" + indent +
-		"  private_key_path: " + strconv.Quote(b.PrivateKeyPath) + "\n"
+	text += indent + "  installation_id: " + strconv.FormatInt(b.InstallationID, 10) + "\n"
+
+	if b.PrivateKeyPath != "" {
+		text += indent + "  private_key_path: " + strconv.Quote(b.PrivateKeyPath) + "\n"
+	}
 
 	_, err := io.WriteString(w, text)
 

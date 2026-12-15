@@ -56,17 +56,17 @@ func commentsConfig(t *testing.T, enabled, missing bool) *config.Config {
 func TestPullRequestCommentsAreAssembledFromEachTargetsApp(t *testing.T) {
 	t.Parallel()
 
-	if got := BuildPullRequestComments(commentsConfig(t, false, false), slog.Default()); got != nil {
+	if got := BuildPullRequestComments(t.Context(), commentsConfig(t, false, false), slog.Default()); got != nil {
 		t.Errorf("comments off assembled %+v", got)
 	}
 
-	on := BuildPullRequestComments(commentsConfig(t, true, false), slog.Default())
+	on := BuildPullRequestComments(t.Context(), commentsConfig(t, true, false), slog.Default())
 	if on == nil || len(on.ByTarget) != 1 || on.ByTarget[config.DefaultTargetName].Commenter == nil ||
 		on.ByTarget[config.DefaultTargetName].Writer != (alloc.CommentWriter{Path: "acme", AppID: 999}) || on.Edge != "" {
 		t.Fatalf("comments on assembled %+v; want the default target's App and no edge", on)
 	}
 
-	missing := BuildPullRequestComments(commentsConfig(t, true, true), slog.Default())
+	missing := BuildPullRequestComments(t.Context(), commentsConfig(t, true, true), slog.Default())
 	if missing == nil || len(missing.ByTarget) != 0 {
 		t.Errorf("a missing key assembled %+v; want no App for its target", missing)
 	}

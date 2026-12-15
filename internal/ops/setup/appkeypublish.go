@@ -70,6 +70,8 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 	from := fs.String("from", "", "the file holding the App private key")
 	configPath := fs.String("config", "", "path to billet.yaml")
 	targetName := fs.String("target", "", "the target this key belongs to (default: the only one)")
+	workspaces := fs.Bool("workspaces", false, "the key is the target's workspaces App's")
+	comments := fs.Bool("comments", false, "the key is the target's comments App's")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -77,6 +79,10 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 
 	if *from == "" {
 		return errors.New("billet github-app store-key --from <path to the App private key>")
+	}
+
+	if *workspaces && *comments {
+		return errors.New("--workspaces and --comments name two Apps; publish one key at a time")
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -99,6 +105,35 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 	target, err := app.TargetByName(cfg, *targetName)
 	if err != nil {
 		return err
+	}
+
+	// A SECOND APP IS THE TARGET'S OWN, never shared through `app`: the target must declare it.
+	if *workspaces || *comments {
+		k := workspacesApp
+		if *comments {
+			k = commentsApp
+		}
+
+		if _, has := k.of(cfg, target.Name); !has {
+			return fmt.Errorf("target %s declares no %s; create one with `billet github-app create %s`", target.Name,
+				k.noun, k.flag)
+		}
+
+		pem, err := github.ReadPrivateKeyFile(*from)
+		if err != nil {
+			return err
+		}
+
+		if err := publishSecondKey(ctx, cfg, k, target.Name, pem); err != nil {
+			return err
+		}
+
+		fmt.Fprintf(env.Stdout, "Published the %s private key to AWS Parameter Store %s\n", k.noun,
+			k.keyParam(cfg.Server.IdentitySSM(), target.Name))
+		fmt.Fprintf(env.Stdout, "\nThe copy at %s is now a second copy of an unrepeatable credential.\n"+
+			"Remove it once `billet check` reports this deployment healthy.\n", *from)
+
+		return nil
 	}
 
 	// A TARGET SHARING ANOTHER'S APP HAS NO KEY OF ITS OWN to publish: its key is
@@ -159,4 +194,66 @@ func storeAppKeyDuringOnboarding(ctx context.Context, env cli.Env, cfgPath, targ
 	fmt.Fprintf(env.Stdout, "Published the private key to %s\n", app.KeyLocation(cfg, target))
 	fmt.Fprintf(env.Stdout, "The copy at %s is a second copy of an unrepeatable credential; "+
 		"remove it once `billet check` reports this deployment healthy.\n", keyPath)
+}
+
+// putSecondKey puts one value into the identity store ssm names, a seam so a test can see what
+// a second App's publication asks without an account.
+var putSecondKey = func(ctx context.Context, ssm *config.IdentitySSMConfig, name, value string,
+	opts awsssm.PutOptions,
+) error {
+	_, err := awsssm.New(ssm.Region, awscreds.Default()).Put(ctx, name, value, opts)
+
+	return err
+}
+
+// publishSecondKey puts target's key for k, a workspaces or comments App, into this
+// deployment's identity store (#991), and refuses to replace a value there, as
+// publishAppKey does a runner App's.
+func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, target string, pem []byte) error {
+	ssm := cfg.Server.IdentitySSM()
+	if ssm == nil {
+		return errors.New("this deployment does not keep its keys in an identity store")
+	}
+
+	name := k.keyParam(ssm, target)
+
+	err := putSecondKey(ctx, ssm, name, string(pem), awsssm.PutOptions{
+		Overwrite: false,
+		KMSKeyID:  ssm.KMSKeyID,
+		Description: "billet GitHub " + k.noun + " private key; GitHub issues this once and cannot " +
+			"re-issue it, so do not delete it while the deployment exists",
+	})
+
+	switch {
+	case errors.Is(err, awsssm.ErrAlreadyExists):
+		return fmt.Errorf("%s already holds a value, and billet will not replace it: a GitHub App private key is "+
+			"issued once and cannot be re-issued, so overwriting one destroys the only copy. If that value is a "+
+			"key this deployment no longer uses, remove it deliberately and run this again", name)
+	case err != nil:
+		return fmt.Errorf("publish the %s key to %s: %w", k.noun, name, err)
+	}
+
+	return nil
+}
+
+// storeSecondKeyDuringOnboarding publishes a freshly issued workspaces or comments App key,
+// already written to keyPath, as storeAppKeyDuringOnboarding does a runner App's: a failure
+// leaves the file and says the command that publishes it.
+func storeSecondKeyDuringOnboarding(ctx context.Context, env cli.Env, cfg *config.Config, k secondApp,
+	target, keyPath string, pem []byte,
+) {
+	if err := publishSecondKey(ctx, cfg, k, target, pem); err != nil {
+		fmt.Fprintf(env.Stderr,
+			"\nThe %s was created and its key saved to %s, but publishing it to this deployment's identity "+
+				"store failed:\n  %v\n\nThe key is NOT lost. Fix the problem above and run:\n"+
+				"  billet github-app store-key %s --from %s --target %s\n", k.noun, keyPath, err, k.flag, keyPath,
+			target)
+
+		return
+	}
+
+	fmt.Fprintf(env.Stdout, "Published the private key to AWS Parameter Store %s\n",
+		k.keyParam(cfg.Server.IdentitySSM(), target))
+	fmt.Fprintf(env.Stdout, "The copy at %s is a second copy of an unrepeatable credential; remove it once "+
+		"`billet check` reports this deployment healthy.\n", keyPath)
 }

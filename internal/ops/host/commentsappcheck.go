@@ -23,16 +23,17 @@ func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, targ
 		return nil
 	}
 
-	fmt.Fprintf(env.Stdout, "comments app %d, installation %d, key %s\n", c.AppID, c.InstallationID,
-		c.PrivateKeyPath)
+	where := app.CommentsKeyLocation(cfg, target.Name)
 
-	key, err := app.ResolveCommentsAppKey(cfg, target.Name)
+	fmt.Fprintf(env.Stdout, "comments app %d, installation %d, key %s\n", c.AppID, c.InstallationID, where)
+
+	key, err := app.ResolveCommentsAppKey(ctx, cfg, target.Name)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		fmt.Fprintf(env.Stdout, "comments    key missing at %s: no pull request is commented on until it is "+
 			"replaced (generate a new key on the App's settings page; backups do not carry it yet, %s)\n",
-			c.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
+			where, config.WorkspacesAppKeyFollowUp)
 
 		return nil
 	case err != nil:

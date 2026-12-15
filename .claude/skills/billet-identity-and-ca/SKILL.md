@@ -33,7 +33,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **An App that holds a permission billet never requested is refused, so a job needing a permission billet did not ask for is another App's job.**
 - **A deployment may hold no App at all (#557).**
 - **Every token billet mints is scoped to an installation, so losing the installation looks like nothing.**
-- **A target's workspaces App is a second App with its own exact set, never a wider runner App, and its key lives only in a file so far (#512, #991).**
+- **A target's workspaces App is a second App with its own exact set, never a wider runner App, and its key is a file or the identity store's parameter, never a broker's yet (#512, #991, #2149).**
 - **An App key path is a path and one App's alone, proved where it can be (#2015).**
 - **A target's comments App is a third App of its own exact set, created and checked by the same engine as the workspaces App, and its grant's patch read is said before it exists (#519).**
 

@@ -30,16 +30,17 @@ func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, ta
 		return nil
 	}
 
-	fmt.Fprintf(env.Stdout, "workspaces app %d, installation %d, key %s\n", w.AppID, w.InstallationID,
-		w.PrivateKeyPath)
+	where := app.WorkspacesKeyLocation(cfg, target)
 
-	key, err := app.ResolveWorkspacesAppKey(cfg, target)
+	fmt.Fprintf(env.Stdout, "workspaces app %d, installation %d, key %s\n", w.AppID, w.InstallationID, where)
+
+	key, err := app.ResolveWorkspacesAppKey(ctx, cfg, target)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		fmt.Fprintf(env.Stdout, "workspaces  key missing at %s: workspaces are refused until it is replaced "+
 			"(generate a new key on the App's settings page; backups do not carry it yet, %s)\n",
-			w.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
+			where, config.WorkspacesAppKeyFollowUp)
 
 		return nil
 	case err != nil:

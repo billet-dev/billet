@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/awsssm"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
@@ -349,10 +350,115 @@ func plainFixture(t *testing.T) string {
 	return workspacesFixture(t, "")
 }
 
+// storeFixture is workspacesFixture under the aws-ssm identity backend, its key paths gone, as the
+// store refuses them.
+func storeFixture(t *testing.T) string {
+	t.Helper()
+
+	path := workspacesFixture(t, "  identity_dir: "+t.TempDir()+"\n  identity:\n    backend: aws-ssm\n"+
+		"    aws_ssm:\n      region: us-west-2\n      prefix: /billet/prod\n")
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lines := strings.Split(string(body), "\n")
+	kept := lines[:0]
+
+	for _, l := range lines {
+		if !strings.Contains(l, "private_key_path") && !strings.Contains(l, "state_dir") {
+			kept = append(kept, l)
+		}
+	}
+
+	if err := os.WriteFile(path, []byte(strings.Join(kept, "\n")), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// stubSecondKeyStore records each publication of a second App's key and answers err.
+func stubSecondKeyStore(t *testing.T, err error) *[]string {
+	t.Helper()
+
+	var put []string
+
+	prev := putSecondKey
+	t.Cleanup(func() { putSecondKey = prev })
+
+	putSecondKey = func(_ context.Context, _ *config.IdentitySSMConfig, name, value string,
+		opts awsssm.PutOptions,
+	) error {
+		if opts.Overwrite {
+			t.Errorf("%s was published with overwrite", name)
+		}
+
+		if !strings.Contains(value, "PRIVATE KEY") {
+			t.Errorf("%s was published something that is no key", name)
+		}
+
+		put = append(put, name)
+
+		return err
+	}
+
+	return &put
+}
+
+// UNDER AN IDENTITY STORE THE KEY IS PUBLISHED, NEVER NAMED BY A PATH (#991): the file is written
+// first, the store's parameter put without overwrite, and the block written with no path, so it
+// loads; a publication that fails leaves the file and says the command that publishes it, and the
+// block is written all the same.
+func TestAWorkspacesAppUnderTheStoreIsPublished(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		say  string
+	}{
+		{"published", nil, "Published the private key to AWS Parameter Store /billet/prod/github-workspaces-app-key"},
+		{"refused", awsssm.ErrAlreadyExists, "billet github-app store-key --workspaces --from"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+
+			flow := stubWorkspacesOnboard(t, "acme", &out)
+			put := stubSecondKeyStore(t, tc.err)
+			path := storeFixture(t)
+
+			if err := runCreate(t, &out, "--workspaces", "--config", path); err != nil {
+				t.Fatalf("create under the store: %v\n%s", err, out.String())
+			}
+
+			if flow.calls != 1 || len(*put) != 1 || (*put)[0] != "/billet/prod/github-workspaces-app-key" {
+				t.Errorf("%d flows, published %v, want one, to /billet/prod/github-workspaces-app-key", flow.calls, *put)
+			}
+
+			if !strings.Contains(out.String(), tc.say) {
+				t.Errorf("it did not say %q:\n%s", tc.say, out.String())
+			}
+
+			if _, err := os.Stat(filepath.Join(filepath.Dir(path), "workspaces-app-private-key.pem")); err != nil {
+				t.Errorf("the key's file is not kept beside the config: %v", err)
+			}
+
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatalf("the config written does not load: %v", err)
+			}
+
+			if w := cfg.GitHub.WorkspacesApp; w == nil || w.AppID != 4242 || w.PrivateKeyPath != "" {
+				t.Errorf("the block written is %+v, want App 4242 and no path", w)
+			}
+		})
+	}
+}
+
 // EVERYTHING IT CAN REFUSE IS REFUSED BEFORE THE APP EXISTS.
 func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
-	ssm := "  identity_dir: /tmp/billet-ssm-id\n  identity:\n    backend: aws-ssm\n" +
-		"    aws_ssm:\n      region: us-west-2\n      prefix: /billet/prod\n"
+	broker := "  token_broker:\n    url: https://broker.internal:8443\n" +
+		"    client_key_path: /etc/billet/broker-client.key\n"
 
 	for _, tc := range []struct {
 		name string
@@ -391,19 +497,19 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 		}, nil, "already has a workspaces App"},
 		{"the runner App's own key path", plainFixture,
 			[]string{"--key-path", "APPKEY"}, "cannot take the workspaces App"},
-		{"keys in Parameter Store", func(t *testing.T) string {
+		{"a broker", func(t *testing.T) string {
 			t.Helper()
 
-			path := workspacesFixture(t, ssm)
+			path := workspacesFixture(t, broker)
 			body, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// THE STORE REFUSES A KEY PATH, so the fixture's paths go.
+			// A BROKER REFUSES A KEY PATH, so the fixture's paths go.
 			lines := strings.Split(string(body), "\n")
 			kept := lines[:0]
 			for _, l := range lines {
-				if !strings.Contains(l, "private_key_path") && !strings.Contains(l, "state_dir") {
+				if !strings.Contains(l, "private_key_path") {
 					kept = append(kept, l)
 				}
 			}
@@ -412,7 +518,7 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 			}
 
 			return path
-		}, nil, "keeps its keys in Parameter Store"},
+		}, nil, "a broker mints no workspaces App token yet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -439,5 +545,59 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 				t.Errorf("the App was created (%d flows) before the refusal", flow.calls)
 			}
 		})
+	}
+}
+
+// STORE-KEY PUBLISHES A SECOND APP'S KEY UNDER ITS OWN LEAF (#991), only for a target that declares
+// that App, one App at a time, never with overwrite.
+func TestStoreKeyPublishesASecondAppsKey(t *testing.T) {
+	put := stubSecondKeyStore(t, nil)
+	path := storeFixture(t)
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edited := strings.Replace(string(body), "  installation_id: 2\n", "  installation_id: 2\n  workspaces_app:\n"+
+		"    app_id: 9\n    installation_id: 10\n", 1)
+	if err := os.WriteFile(path, []byte(edited), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	from := filepath.Join(t.TempDir(), "ws.pem")
+	if err := os.WriteFile(from, testKey(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+
+	env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--workspaces", "--target", "beta"}, "target beta declares no workspaces App"},
+		{[]string{"--comments", "--target", "default"}, "target default declares no comments App"},
+		{[]string{"--workspaces", "--comments"}, "--workspaces and --comments name two Apps"},
+	} {
+		err := githubAppStoreKey(t.Context(), env, append([]string{"--config", path, "--from", from}, tc.args...))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("store-key %v = %v, want it to say %q", tc.args, err, tc.want)
+		}
+	}
+
+	if len(*put) != 0 {
+		t.Fatalf("a refused store-key published %v", *put)
+	}
+
+	if err := githubAppStoreKey(t.Context(), env, []string{"--config", path, "--from", from, "--workspaces",
+		"--target", "default"}); err != nil {
+		t.Fatalf("store-key --workspaces: %v\n%s", err, out.String())
+	}
+
+	if len(*put) != 1 || (*put)[0] != "/billet/prod/github-workspaces-app-key" {
+		t.Errorf("store-key --workspaces published %v, want /billet/prod/github-workspaces-app-key", *put)
 	}
 }

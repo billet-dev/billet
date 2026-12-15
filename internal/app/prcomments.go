@@ -16,7 +16,7 @@ import (
 // comments App with its key read, and the edge's origin each job's page is linked on. Nil
 // where comments are off. A target whose comments App's key cannot be read is logged and
 // comments on nothing, and stops nothing else, since nothing but a comment reads it.
-func BuildPullRequestComments(cfg *config.Config, log *slog.Logger) *server.PullRequestComments {
+func BuildPullRequestComments(ctx context.Context, cfg *config.Config, log *slog.Logger) *server.PullRequestComments {
 	if !cfg.CommentsEnabled() {
 		return nil
 	}
@@ -32,7 +32,7 @@ func BuildPullRequestComments(cfg *config.Config, log *slog.Logger) *server.Pull
 			continue
 		}
 
-		key, err := ResolveCommentsAppKey(cfg, t.Name)
+		key, err := ResolveCommentsAppKey(ctx, cfg, t.Name)
 		if err != nil {
 			log.Warn("target's comments App key could not be read, so its pull requests are not commented on",
 				"target", t.Name, "error", err)

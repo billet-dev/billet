@@ -612,8 +612,19 @@ func ledgerSource(ctx context.Context, cfg *config.Config, db *state.DB) (ledger
 // the archive (#991): a restore leaves it missing, which refuses workspaces until a
 // new key is generated on the App's page, and nothing else.
 func noteWorkspacesKeys(env cli.Env, cfg *config.Config) {
+	// UNDER AN IDENTITY STORE THE STORE KEEPS THEM (#991), as it keeps the runner App's key: a restore
+	// pointed at the same prefix finds them there.
+	stored := cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM
+
 	for _, t := range cfg.GitHubTargets() {
 		if t.WorkspacesApp == nil {
+			continue
+		}
+
+		if stored {
+			fmt.Fprintf(env.Stdout, "note     target %s's workspaces App key is kept in %s, not in this backup\n",
+				t.Name, app.WorkspacesKeyLocation(cfg, t))
+
 			continue
 		}
 
@@ -626,6 +637,13 @@ func noteWorkspacesKeys(env cli.Env, cfg *config.Config) {
 	for _, t := range cfg.GitHubTargets() {
 		c, ok := cfg.CommentsAppOf(t.Name)
 		if !ok {
+			continue
+		}
+
+		if stored {
+			fmt.Fprintf(env.Stdout, "note     target %s's comments App key is kept in %s, not in this backup\n",
+				t.Name, app.CommentsKeyLocation(cfg, t.Name))
+
 			continue
 		}
 

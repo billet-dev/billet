@@ -25,22 +25,19 @@ var ErrNoWorkspacesApp = errors.New("no one target's workspaces App serves this 
 // tell whose workspaces App to ask, which says nothing about the repository.
 var ErrWorkspacesAppAmbiguous = errors.New("more than one target serves this repository")
 
-// ResolveWorkspacesAppKey reads a target's workspaces App key (#512), through the
-// validating reader the runner App's file key goes through. Under a token broker or
-// the identity store there is none yet (#991), which config refuses at load and
-// this refuses again for a config that never went through it.
-func ResolveWorkspacesAppKey(cfg *config.Config, target config.GitHubTarget) (github.AppKey, error) {
+// ResolveWorkspacesAppKey reads a target's workspaces App key (#512): from the identity
+// store's parameter under aws-ssm (#991), else through the validating reader the runner
+// App's file key goes through. Under a token broker there is none (#2149), which config
+// refuses at load and this refuses again for a config that never went through it. An
+// absent key is fs.ErrNotExist wherever it is kept.
+func ResolveWorkspacesAppKey(ctx context.Context, cfg *config.Config, target config.GitHubTarget,
+) (github.AppKey, error) {
 	w := target.WorkspacesApp
 	if w == nil {
 		return nil, fmt.Errorf("target %s has no workspaces_app", target.Name)
 	}
 
-	if cfg.Server != nil && (cfg.Server.TokenBroker != nil || cfg.Server.IdentityBackendKind() == config.IdentitySSM) {
-		return nil, fmt.Errorf("target %s's workspaces App key is kept only in a file under the file identity "+
-			"backend so far (%s)", target.Name, config.WorkspacesAppKeyFollowUp)
-	}
-
-	return github.ReadPrivateKeyFile(w.PrivateKeyPath)
+	return resolveSecondKey(ctx, cfg, identityParameters, workspacesSecond, target.Name, w.PrivateKeyPath)
 }
 
 // WorkspacesTargetFor is the target whose workspaces App serves repository: a
@@ -97,6 +94,9 @@ type WorkspaceAccess struct {
 	// (workspacesAllowances), whoever built this access (#2102).
 	allowances *github.Allowances
 
+	// keys reads each target's key, one from the identity store kept for storedKeyFor.
+	keys *storedKeys
+
 	mu   sync.Mutex
 	apps map[string]keptApp
 }
@@ -119,12 +119,13 @@ var (
 
 // NewWorkspaceAccess is the workspaces Apps cfg declares, read when asked.
 func NewWorkspaceAccess(cfg *config.Config) *WorkspaceAccess {
-	return &WorkspaceAccess{cfg: cfg, allowances: workspacesAllowances, apps: map[string]keptApp{}}
+	return &WorkspaceAccess{cfg: cfg, allowances: workspacesAllowances, keys: newStoredKeys(),
+		apps: map[string]keptApp{}}
 }
 
 // ResolveRepository names a repository by GitHub's id, for a golden built for it.
 func (a *WorkspaceAccess) ResolveRepository(ctx context.Context, repository string) (int64, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return 0, err
 	}
@@ -140,7 +141,7 @@ func (a *WorkspaceAccess) ResolveRepository(ctx context.Context, repository stri
 // ReadGoldenFile reads the repository's golden declaration at ref through the workspaces
 // App serving it, with a build token minted for the read and revoked after it (#518).
 func (a *WorkspaceAccess) ReadGoldenFile(ctx context.Context, repository, ref string) (github.GoldenFile, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return github.GoldenFile{}, err
 	}
@@ -154,7 +155,7 @@ func (a *WorkspaceAccess) ReadGoldenFile(ctx context.Context, repository, ref st
 func (a *WorkspaceAccess) ChangesSince(ctx context.Context, repository string, repositoryID int64, base,
 	etag string,
 ) (github.HeadChanges, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return github.HeadChanges{}, err
 	}
@@ -172,7 +173,7 @@ func (a *WorkspaceAccess) ProveNewOwner(ctx context.Context, owner, organisation
 		return alloc.ProvedOwner{}, fmt.Errorf("%s is not in organisation %s", repository, organisation)
 	}
 
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return alloc.ProvedOwner{}, err
 	}
@@ -191,7 +192,7 @@ func (a *WorkspaceAccess) ProveNewOwner(ctx context.Context, owner, organisation
 
 // ProveOwner proves, by the ids a workspace recorded, that its owner may still write.
 func (a *WorkspaceAccess) ProveOwner(ctx context.Context, repository string, owner alloc.ProvedOwner) error {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return err
 	}
@@ -204,7 +205,7 @@ func (a *WorkspaceAccess) ProveOwner(ctx context.Context, repository string, own
 // ProveReader proves, by GitHub's ids, that a person a workspace is shared with may
 // still read its repository (#1322).
 func (a *WorkspaceAccess) ProveReader(ctx context.Context, repository string, who alloc.ProvedOwner) error {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return err
 	}
@@ -217,7 +218,7 @@ func (a *WorkspaceAccess) ProveReader(ctx context.Context, repository string, wh
 // ProveGranteeWriter proves, by GitHub's ids, that a person a workspace is shared with may
 // still write its repository, every flag of their role agreeing (#1322).
 func (a *WorkspaceAccess) ProveGranteeWriter(ctx context.Context, repository string, who alloc.ProvedOwner) error {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return err
 	}
@@ -231,7 +232,7 @@ func (a *WorkspaceAccess) ProveGranteeWriter(ctx context.Context, repository str
 // the login, read through the App serving the repository. It proves nothing about their
 // access.
 func (a *WorkspaceAccess) ResolveGrantee(ctx context.Context, repository, login string) (int64, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return 0, err
 	}
@@ -247,7 +248,7 @@ func (a *WorkspaceAccess) ResolveGrantee(ctx context.Context, repository, login 
 // ResolveRef names a repository by GitHub's ids, read by its owner/name through the
 // App serving it. It proves nothing about anyone's access.
 func (a *WorkspaceAccess) ResolveRef(ctx context.Context, repository string) (github.RepositoryRef, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return github.RepositoryRef{}, err
 	}
@@ -257,7 +258,7 @@ func (a *WorkspaceAccess) ResolveRef(ctx context.Context, repository string) (gi
 
 // ProveAdmin proves the user by GitHub's id an admin of the repository ref names.
 func (a *WorkspaceAccess) ProveAdmin(ctx context.Context, ref github.RepositoryRef, userID int64) error {
-	tokens, err := a.tokensFor(ref.FullName)
+	tokens, err := a.tokensFor(ctx, ref.FullName)
 	if err != nil {
 		return err
 	}
@@ -272,7 +273,7 @@ func (a *WorkspaceAccess) ProveAdmin(ctx context.Context, ref github.RepositoryR
 // workspaces App serving it (#1321).
 func (a *WorkspaceAccess) BranchState(ctx context.Context, repository string, repositoryID int64, branch string,
 ) (github.BranchState, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return github.BranchState{}, err
 	}
@@ -284,7 +285,7 @@ func (a *WorkspaceAccess) BranchState(ctx context.Context, repository string, re
 // empty, through the workspaces App serving it: a scheduled run's start (#1425).
 func (a *WorkspaceAccess) CommitOf(ctx context.Context, repository string, repositoryID int64, ref string,
 ) (string, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return "", err
 	}
@@ -297,7 +298,7 @@ func (a *WorkspaceAccess) CommitOf(ctx context.Context, repository string, repos
 func (a *WorkspaceAccess) RunCommitsOf(ctx context.Context, repository string, repositoryID int64, from,
 	head string,
 ) (github.RunCommits, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return github.RunCommits{}, err
 	}
@@ -311,7 +312,7 @@ func (a *WorkspaceAccess) RunCommitsOf(ctx context.Context, repository string, r
 func (a *WorkspaceAccess) OpenPullRequest(ctx context.Context, req github.WorkspaceRequest,
 	ask github.PullRequestAsk,
 ) (github.OpenedPullRequest, error) {
-	tokens, err := a.tokensFor(ask.Repository)
+	tokens, err := a.tokensFor(ctx, ask.Repository)
 	if err != nil {
 		return github.OpenedPullRequest{}, err
 	}
@@ -321,7 +322,7 @@ func (a *WorkspaceAccess) OpenPullRequest(ctx context.Context, req github.Worksp
 
 // ProveWriter proves the user by GitHub's id may write to the repository ref names.
 func (a *WorkspaceAccess) ProveWriter(ctx context.Context, ref github.RepositoryRef, userID int64) error {
-	tokens, err := a.tokensFor(ref.FullName)
+	tokens, err := a.tokensFor(ctx, ref.FullName)
 	if err != nil {
 		return err
 	}
@@ -336,7 +337,7 @@ func (a *WorkspaceAccess) ProveWriter(ctx context.Context, ref github.Repository
 // what a launch puts in the guest's metadata and every renewal replaces there
 // before github.RepositoryTokenRenewal is left on the last.
 func (a *WorkspaceAccess) Mint(ctx context.Context, ws workspace.Workspace) (github.RepositoryToken, error) {
-	tokens, err := a.tokensFor(ws.Repository)
+	tokens, err := a.tokensFor(ctx, ws.Repository)
 	if err != nil {
 		return github.RepositoryToken{}, err
 	}
@@ -356,7 +357,7 @@ func (a *WorkspaceAccess) Revoke(ctx context.Context, tok github.RepositoryToken
 // contents, through the workspaces App serving it, which the controller hands the build's
 // guest and revokes before it is captured.
 func (a *WorkspaceAccess) MintBuildToken(ctx context.Context, repository string) (github.RepositoryToken, error) {
-	tokens, err := a.tokensFor(repository)
+	tokens, err := a.tokensFor(ctx, repository)
 	if err != nil {
 		return github.RepositoryToken{}, err
 	}
@@ -370,13 +371,13 @@ func requestFor(repository string, owner alloc.ProvedOwner) github.WorkspaceRequ
 }
 
 // tokensFor is the App serving repository, built again only when its key changed.
-func (a *WorkspaceAccess) tokensFor(repository string) (github.WorkspaceTokens, error) {
+func (a *WorkspaceAccess) tokensFor(ctx context.Context, repository string) (github.WorkspaceTokens, error) {
 	target, err := WorkspacesTargetFor(a.cfg, repository)
 	if err != nil {
 		return github.WorkspaceTokens{}, err
 	}
 
-	key, err := ResolveWorkspacesAppKey(a.cfg, target)
+	key, err := a.keys.resolve(ctx, a.cfg, workspacesSecond, target.Name, target.WorkspacesApp.PrivateKeyPath)
 	if err != nil {
 		return github.WorkspaceTokens{}, err
 	}

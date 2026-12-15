@@ -304,7 +304,7 @@ func OpenControlPlane(
 	// AND EACH TARGET'S COMMENTS APP, where the deployment turned comments on (#519): a key that
 	// cannot be read is logged and stops nothing else.
 	serverOpts = append(serverOpts, server.WithAlerts(alerts),
-		server.WithPullRequestComments(BuildPullRequestComments(cfg, slog.Default())))
+		server.WithPullRequestComments(BuildPullRequestComments(ctx, cfg, slog.Default())))
 
 	cp := &ControlPlane{
 		workspacesGuard: &guardRef{},
