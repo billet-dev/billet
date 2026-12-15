@@ -28,8 +28,11 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 
 	hooked := map[string]int{}
 
-	// WHICH FILE HOOKS EACH STEP, and in suspend.go the order a suspension and its undo pass them.
+	// WHICH FILE AND FUNCTION HOOK EACH STEP, and in suspend.go the order a suspension and its undo
+	// pass them.
 	where := map[string]string{}
+	in := map[string]string{}
+	inFunc := map[string][]string{}
 
 	var inSuspend []string
 
@@ -44,7 +47,13 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 			t.Fatalf("parse %s: %v", name, err)
 		}
 
+		var fnName string
+
 		ast.Inspect(file, func(n ast.Node) bool {
+			if fn, ok := n.(*ast.FuncDecl); ok {
+				fnName = fn.Name.Name
+			}
+
 			if fn, ok := n.(*ast.FuncDecl); ok && fn.Name.Name == "crashAt" && fn.Recv == nil {
 				if name == "crash_off.go" && len(fn.Body.List) != 0 {
 					t.Errorf("crash_off.go's crashAt does something: a build without the tag could crash")
@@ -71,6 +80,8 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 
 			hooked[step.Name]++
 			where[step.Name] = name
+			in[step.Name] = fnName
+			inFunc[fnName] = append(inFunc[fnName], step.Name)
 
 			if name == "suspend.go" {
 				inSuspend = append(inSuspend, step.Name)
@@ -115,6 +126,49 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 		if hooked[name] == 1 && where[name] != file {
 			t.Errorf("%s is hooked in %s, want %s", name, where[name], file)
 		}
+	}
+
+	// EACH IN THE FUNCTION WHOSE STEP IT NAMES: an undo's hook moved into a suspension that succeeds,
+	// or a resume's into another path, would fire where its row is not.
+	owners := map[string]string{
+		"crashSuspendBegun": "suspendLocked", "crashSuspendBarrier": "capture514",
+		"crashSuspendSnapshots": "capture514", "crashSuspendScratch": "capture514",
+		"crashSuspendCaptured": "capture514", "crashSuspendSealed": "capture514",
+		"crashSuspendRecorded": "capture514", "crashSuspendComplete": "finishSuspension",
+		"crashSuspendRenamed":  "finishSuspension",
+		"crashUndoInvalidated": "undoSuspend", "crashUndoResumed": "undoSuspend",
+		"crashResumeClaimed": "ResumeWorkspace", "crashResumeRoot": "resumeRoot",
+		"crashResumePlaced": "placeResume", "crashResumeLoading": "startAndResume",
+		"crashResumeLoaded": "startAndResume", "crashResumeWaking": "wakeResumed",
+		"crashResumeWoken": "wakeResumed",
+	}
+
+	for name := range steps {
+		if want, ok := owners[name]; !ok {
+			t.Errorf("%s names no function it belongs in; name it here", name)
+		} else if hooked[name] == 1 && in[name] != want {
+			t.Errorf("%s is hooked in %s, want %s", name, in[name], want)
+		}
+	}
+
+	// WITHIN ONE FUNCTION, IN crashSteps' ORDER: a resume's steps are spread over the functions it
+	// calls, so its order is held where two of them share one.
+	for fn, names := range inFunc {
+		for i := 1; i < len(names); i++ {
+			if slices.Index(crashSteps, steps[names[i-1]]) > slices.Index(crashSteps, steps[names[i]]) {
+				t.Errorf("%s passes %s before %s, and crashSteps has them the other way", fn, names[i-1], names[i])
+			}
+		}
+	}
+
+	// EACH STEP A SELECTOR OF ITS OWN: two steps one string would leave the later unreachable.
+	selectors := map[crashStep]bool{}
+	for _, step := range crashSteps {
+		if selectors[step] {
+			t.Errorf("crashSteps names %q twice", step)
+		}
+
+		selectors[step] = true
 	}
 
 	for name := range hooked {

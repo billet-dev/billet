@@ -26,9 +26,12 @@ const (
 	crashUndoResumed     crashStep = "undo-resumed"
 )
 
-// The steps of a resume, in order: its generation claimed, its root renamed to its VMM's, its
-// scratch holding the opened state and memory, its claim moved to loading, its state loaded,
-// its wake recorded asked, and its guest recorded woken.
+// The steps of a resume, in order: its generation claimed, its root renamed to its VMM's and
+// mapped, its scratch holding the opened state and memory, its claim moved to loading, its state
+// loaded and its VMM running, its wake first recorded asked, and its guest recorded woken.
+//
+// THE MATRIX RESTARTS A KILLED NODE WITH BILLET_CRASH_AT UNSET: a resume asked again by the
+// same instance writes its claim again, so a step left armed would kill it there again.
 const (
 	crashResumeClaimed crashStep = "resume-claimed"
 	crashResumeRoot    crashStep = "resume-root"

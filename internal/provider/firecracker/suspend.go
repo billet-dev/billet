@@ -1013,7 +1013,11 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 		undo = append(undo, fmt.Errorf("remove the checkout's snapshot: %w", err))
 	}
 
-	crashAt(crashUndoInvalidated)
+	// ONLY ONCE ITS STORAGE IS PROVED UNDONE: a crash here tests the boundary between that and its
+	// VMM's resume, never one with a snapshot left.
+	if len(undo) == 0 {
+		crashAt(crashUndoInvalidated)
+	}
 
 	// THE GUEST RUNS AGAIN BEFORE IT IS ASKED TO LET GO: a paused one answers nothing. Resumed only
 	// once it answers paused, as this jail's, and proved running after.
@@ -1024,9 +1028,11 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 		resumeErr = p.resumeProved(ctx, j, p.apiAs(j.socket(), res.UID))
 	}
 
-	if resumeErr != nil {
+	switch {
+	case resumeErr != nil:
 		undo = append(undo, resumeErr)
-	} else {
+	case !ended:
+		// ITS VMM PROVED RUNNING, before its guest is asked to let go; never one proved ended.
 		crashAt(crashUndoResumed)
 	}
 

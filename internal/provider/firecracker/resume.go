@@ -494,9 +494,10 @@ func (p *Provider) wakeResumed(ctx context.Context, name string, src *resumeSour
 			if err := p.writeResources(j, res); err != nil {
 				return nil, err
 			}
-		}
 
-		crashAt(crashResumeWaking)
+			// ONLY AS IT IS FIRST RECORDED: a wake asked again may follow one its guest already heard.
+			crashAt(crashResumeWaking)
+		}
 
 		// ASKED AS A RELEASED FORK IS, as its pushes are: held at its barrier, it runs nothing of
 		// its owner's until this answer.
