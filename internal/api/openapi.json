@@ -1138,6 +1138,33 @@
         "description": "ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote.",
         "properties": {
           "code": {
+            "enum": [
+              "bad_request",
+              "unauthenticated",
+              "sign_in_again",
+              "forbidden",
+              "not_found",
+              "too_many_sessions",
+              "unavailable",
+              "access_untold",
+              "method_not_allowed",
+              "too_many_requests",
+              "internal",
+              "quota_exceeded",
+              "allowed_hosts_unreadable",
+              "allowed_hosts_conflict",
+              "context_not_ready",
+              "context_exists",
+              "context_locked",
+              "keep_alive_session",
+              "conflict",
+              "not_offered",
+              "unsaved_work",
+              "checkout_unread",
+              "host_full",
+              "host_no_golden",
+              "host_unavailable"
+            ],
             "type": "string"
           },
           "context_id": {
@@ -1148,7 +1175,15 @@
             "type": "string"
           },
           "quota": {
-            "description": "Quota names the quota that refused a request answered 429 quota_exceeded: contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent otherwise.",
+            "description": "Quota names the quota that refused a request answered 429 quota_exceeded, an application's or an owner's schedules'. Absent otherwise.",
+            "enum": [
+              "contexts",
+              "concurrent_sessions",
+              "sessions_per_minute",
+              "embed_origin_changes",
+              "schedules",
+              "runs_now"
+            ],
             "type": "string"
           }
         },
@@ -4139,6 +4174,14 @@
           },
           "state": {
             "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4232,6 +4275,14 @@
           },
           "state": {
             "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4300,6 +4351,11 @@
           },
           "state": {
             "description": "State is room, full or no_golden.",
+            "enum": [
+              "room",
+              "full",
+              "no_golden"
+            ],
             "type": "string"
           }
         },
@@ -4412,6 +4468,14 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4937,6 +5001,17 @@
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "declaration_refused",
+              "checkout_unread",
+              "stack_failed",
+              "stack_unhealthy",
+              "warm_up_failed",
+              "start_failed",
+              "timed_out",
+              "not_started",
+              "stopped"
+            ],
             "type": "string"
           },
           "reported_by": {
@@ -4949,6 +5024,13 @@
             "type": "number"
           },
           "state": {
+            "enum": [
+              "not_asked",
+              "none_declared",
+              "running",
+              "ran",
+              "failed"
+            ],
             "type": "string"
           },
           "step": {
@@ -5102,7 +5184,7 @@
       },
       "apiwire.WaitingTask": {
         "additionalProperties": false,
-        "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
+        "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A workspace shows a task only while it is waiting or delivering; once it ends (delivered, discarded, refused or unknown) the member is absent, and a discard's answer is the one place an ended state is seen. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
         "properties": {
           "asked_at": {
             "type": "string"
@@ -5120,6 +5202,14 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "waiting",
+              "delivering",
+              "delivered",
+              "discarded",
+              "refused",
+              "unknown"
+            ],
             "type": "string"
           }
         },
@@ -5226,6 +5316,12 @@
             "type": "string"
           },
           "clone": {
+            "enum": [
+              "",
+              "pending",
+              "cloned",
+              "refused"
+            ],
             "type": "string"
           },
           "clone_refusal": {
@@ -5394,6 +5490,18 @@
           },
           "state": {
             "description": "State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed.",
+            "enum": [
+              "creating",
+              "running",
+              "suspending",
+              "suspended",
+              "resuming",
+              "destroying",
+              "destroyed",
+              "failed",
+              "needs_recovery",
+              "store_lost"
+            ],
             "type": "string"
           },
           "storage": {
@@ -7939,6 +8047,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8006,6 +8124,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8108,6 +8236,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8223,6 +8361,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8306,6 +8454,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8407,6 +8565,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8511,6 +8679,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8601,6 +8779,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8889,6 +9077,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8979,6 +9177,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9080,6 +9288,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9192,6 +9410,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9285,6 +9513,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9368,6 +9606,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9498,6 +9746,16 @@
               }
             }
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9590,6 +9848,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9704,6 +9972,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9807,6 +10085,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9902,6 +10190,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9985,6 +10283,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10042,6 +10350,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10138,6 +10456,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10237,6 +10565,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -10322,6 +10660,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10477,6 +10825,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10573,6 +10931,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -10671,6 +11039,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10768,6 +11146,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10864,6 +11252,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10981,6 +11379,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -11096,6 +11504,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -11173,6 +11591,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11261,6 +11689,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11380,6 +11818,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11488,6 +11936,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11585,6 +12043,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11702,6 +12170,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11769,6 +12247,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11842,6 +12330,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11933,6 +12431,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12026,6 +12534,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12129,6 +12647,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -12197,6 +12725,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12283,6 +12821,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12382,6 +12930,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -12467,6 +13025,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12573,6 +13141,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12681,6 +13259,16 @@
               }
             }
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -12768,6 +13356,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12864,6 +13462,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12963,6 +13571,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13069,6 +13687,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13178,6 +13806,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13273,6 +13911,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13392,6 +14040,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13510,6 +14168,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13577,6 +14245,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -13694,6 +14372,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13797,6 +14485,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13882,6 +14580,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14000,6 +14708,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14095,6 +14813,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14214,6 +14942,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14331,6 +15069,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14450,6 +15198,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14568,6 +15326,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14675,6 +15443,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14801,6 +15579,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14916,6 +15704,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15034,6 +15832,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15161,6 +15969,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -15277,6 +16095,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -15384,6 +16212,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {

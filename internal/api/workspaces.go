@@ -143,8 +143,9 @@ const maxNamed = 10
 // and billet's words, which never quote GitHub or the request beyond what it named,
 // and quote a guest only labelled as its claim, bounded and quoted.
 type Refusal struct {
-	Status        int
-	Code, Message string
+	Status  int
+	Code    apiwire.ErrorCode
+	Message string
 }
 
 func (r *Refusal) Error() string { return r.Message }
@@ -955,7 +956,7 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 
 	return WorkspaceResponse{StartWaiting: waiting, StartWaitingSince: stamp(waitingSince),
 		EgressClosed: closed, EgressClosedSince: stamp(closedSince), Role: workspace.BasisOwner, ID: ws.ID, Name: ws.Name, Repository: ws.Repository, Organisation: ws.Organisation,
-		Owner: ws.Owner, Golden: ws.GoldenID, State: ws.ShownState(), Storage: ws.DestroyProof.Describe(),
+		Owner: ws.Owner, Golden: ws.GoldenID, State: apiwire.WorkspaceState(ws.ShownState()), Storage: ws.DestroyProof.Describe(),
 		Request:     string(ws.Request),
 		RequestedBy: ws.RequestedBy, RequestedAt: stamp(ws.RequestedAt), Branch: ws.Branch,
 		ForkedFrom: ws.ForkedFrom, Recovery: ws.Recovery, IdleWarnedAt: stamp(ws.IdleWarnedAt),
@@ -966,7 +967,7 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		SuspendEndHolders: ws.Request == workspace.RequestSuspend && ws.RequestEndHolders,
 		SuspendHolders:    holdersWords(ws.SuspendHolders), SuspendEnded: holdersWords(ws.SuspendEnded),
 		RecoveredAt: stamp(ws.RecoveredAt),
-		Ref:         ws.Ref, Clone: string(ws.Clone),
+		Ref:         ws.Ref, Clone: apiwire.CloneState(ws.Clone),
 		CloneRefusal: ws.CloneRefusal.Describe(ws.Repository, ws.Ref, ws.GoldenID),
 		Conversation: ws.Conversation, ConversationResumed: ws.ConversationResumed,
 		ConversationInHome: ws.ConversationHome != "", CheckoutBranch: ws.CheckoutBranch,

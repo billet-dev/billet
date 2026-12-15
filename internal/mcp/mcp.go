@@ -93,7 +93,7 @@ func add[In, Out any](def sdk.Tool, call func(context.Context, *webauth.Grant, I
 // refusal is a tool's error: billet's words, and the code a program reads.
 type refusal struct{ r *api.Refusal }
 
-func (e refusal) Error() string { return e.r.Code + ": " + e.r.Message }
+func (e refusal) Error() string { return string(e.r.Code) + ": " + e.r.Message }
 
 func boolPtr(b bool) *bool { return &b }
 

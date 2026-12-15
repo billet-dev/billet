@@ -4,23 +4,77 @@
 // drivers. A leaf: the standard library alone.
 package apiwire
 
+// ErrorCode is the one word a refusal's program reads (#1328): a closed set, every code the API answers
+// with, so its document names them and its tests refuse another.
+type ErrorCode string
+
+// The codes every route may answer with.
+const (
+	CodeBadRequest      ErrorCode = "bad_request"
+	CodeUnauthenticated ErrorCode = "unauthenticated"
+	CodeSignInAgain     ErrorCode = "sign_in_again"
+	CodeForbidden       ErrorCode = "forbidden"
+	CodeNotFound        ErrorCode = "not_found"
+	CodeTooManySessions ErrorCode = "too_many_sessions"
+	CodeUnavailable     ErrorCode = "unavailable"
+	// CodeAccessUntold is a 503 that says whether the caller may see what they asked could not be
+	// told (an organisation's ownership GitHub did not answer), so a client shows them nothing it
+	// showed before, unlike a read that failed.
+	CodeAccessUntold     ErrorCode = "access_untold"
+	CodeMethodNotAllowed ErrorCode = "method_not_allowed"
+	CodeTooManyRequests  ErrorCode = "too_many_requests"
+	// CodeInternal is an answer that could not be encoded.
+	CodeInternal ErrorCode = "internal"
+	// CodeQuotaExceeded is a request an application's or an owner's quota refused (#1025, #1321):
+	// the refusal's quota member names which.
+	CodeQuotaExceeded ErrorCode = "quota_exceeded"
+	// CodeAllowedHostsUnreadable is a session or a context held to a list of allowed hosts the
+	// ledger holds and billet did not write (#1031), answered 503; CodeAllowedHostsConflict one
+	// refused because its lists cannot be narrowed together, answered 409.
+	CodeAllowedHostsUnreadable ErrorCode = "allowed_hosts_unreadable"
+	CodeAllowedHostsConflict   ErrorCode = "allowed_hosts_conflict"
+	// CodeContextNotReady is a session asked of a context whose save is in flight (#1023),
+	// answered 409 with a Retry-After; CodeContextExists a context asked by an external id one
+	// already has, and CodeContextLocked one a persisting session holds.
+	CodeContextNotReady ErrorCode = "context_not_ready"
+	CodeContextExists   ErrorCode = "context_exists"
+	CodeContextLocked   ErrorCode = "context_locked"
+	// CodeKeepAliveSession is a request of a keep-alive's session, answered 409.
+	CodeKeepAliveSession ErrorCode = "keep_alive_session"
+)
+
 // The codes only the workspace routes answer with, beside the API's own.
 const (
-	CodeConflict   = "conflict"
-	CodeNotOffered = "not_offered"
+	CodeConflict   ErrorCode = "conflict"
+	CodeNotOffered ErrorCode = "not_offered"
 	// CodeUnsavedWork is a removal refused because its checkout holds work that is nowhere
 	// else, and CodeCheckoutUnread one refused because what it holds could not be read: the
 	// two refusals a removal with discard is the way past, which a client tells apart from
 	// every other conflict or could-not-tell by these words.
-	CodeUnsavedWork    = "unsaved_work"
-	CodeCheckoutUnread = "checkout_unread"
+	CodeUnsavedWork    ErrorCode = "unsaved_work"
+	CodeCheckoutUnread ErrorCode = "checkout_unread"
 	// CodeHostFull, CodeHostNoGolden and CodeHostUnavailable are a create refused on the host it
 	// asked for (#519), a closed set: a host that could run the workspace's golden with no room
 	// for it now; one that runs workspaces and cannot restore this golden; and every other host,
 	// a name that is none among them, so a refusal says nothing the host choices do not show.
-	CodeHostFull        = "host_full"
-	CodeHostNoGolden    = "host_no_golden"
-	CodeHostUnavailable = "host_unavailable"
+	CodeHostFull        ErrorCode = "host_full"
+	CodeHostNoGolden    ErrorCode = "host_no_golden"
+	CodeHostUnavailable ErrorCode = "host_unavailable"
+)
+
+// QuotaName is the quota a refusal answered 429 quota_exceeded names (#1328): an application's (#1025) or
+// an owner's schedules' (#1321), a closed set whose values are their packages' own. A scheduled run its
+// owner's concurrent or daily quota refuses is not a refusal but a run ended for that reason.
+type QuotaName string
+
+// The quotas by name.
+const (
+	QuotaContexts           QuotaName = "contexts"
+	QuotaConcurrentSessions QuotaName = "concurrent_sessions"
+	QuotaSessionsPerMinute  QuotaName = "sessions_per_minute"
+	QuotaEmbedOriginChanges QuotaName = "embed_origin_changes"
+	QuotaSchedules          QuotaName = "schedules"
+	QuotaRunsNow            QuotaName = "runs_now"
 )
 
 // NoSuchRoute is the API's words for a path it serves nothing at: a client tells
@@ -45,7 +99,7 @@ type WorkspaceResponse struct {
 	// destroyed, failed or needs_recovery, or store_lost for one whose destroy ended
 	// without discarding its checkout, because an operator acknowledged its store lost
 	// (#1085): it is never shown destroyed.
-	State string `json:"state"`
+	State WorkspaceState `json:"state"`
 	// Storage says what a destroyed workspace's checkout was settled on: discarded, none
 	// ever made, or the discard not performed because its store was acknowledged lost;
 	// empty for one not destroyed, or destroyed before it was recorded.
@@ -123,9 +177,9 @@ type WorkspaceResponse struct {
 	// default branch; Clone is what became of that clone (pending, cloned or refused,
 	// empty when none was asked, as for a fork), and CloneRefusal why a refused one was,
 	// labelled where it is the guest's word (#1150).
-	Ref          string `json:"ref"`
-	Clone        string `json:"clone"`
-	CloneRefusal string `json:"clone_refusal"`
+	Ref          string     `json:"ref"`
+	Clone        CloneState `json:"clone"`
+	CloneRefusal string     `json:"clone_refusal"`
 	// Conversation is the conversation billet asked its agent to start on, a UUID, and
 	// ConversationResumed whether that was a resume of one an earlier workspace held
 	// (#1037): what billet asked, not a proof the agent did it, since the conversation is
@@ -217,8 +271,8 @@ type SetupState struct {
 	Read       AgentReading  `json:"read"`
 	Why        AgentWhy      `json:"why,omitempty"`
 	ReportedBy AgentReporter `json:"reported_by"`
-	State      string        `json:"state,omitempty"`
-	Reason     string        `json:"reason,omitempty"`
+	State      SetupStatus   `json:"state,omitempty"`
+	Reason     SetupReason   `json:"reason,omitempty"`
 	Step       string        `json:"step,omitempty"`
 	Commit     string        `json:"commit,omitempty"`
 	Seconds    float64       `json:"seconds,omitempty"`
@@ -388,16 +442,18 @@ type GiveTaskResponse struct {
 
 // WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623):
 // its words, the name the client gave itself (its own claim, never verified), when it asked, and
-// whether it waits for its owner or is being delivered. A task its owner confirms on a creating
+// whether it waits for its owner or is being delivered. A workspace shows a task only while it is
+// waiting or delivering; once it ends (delivered, discarded, refused or unknown) the member is absent,
+// and a discard's answer is the one place an ended state is seen. A task its owner confirms on a creating
 // workspace rides its first launch and is continued after a crash; one confirmed on a running
 // workspace is its agent's next turn, and is not.
 type WaitingTask struct {
-	ID             string `json:"id"`
-	Prompt         string `json:"prompt"`
-	PermissionMode string `json:"permission_mode"`
-	AskedBy        string `json:"asked_by"`
-	AskedAt        string `json:"asked_at"`
-	State          string `json:"state"`
+	ID             string    `json:"id"`
+	Prompt         string    `json:"prompt"`
+	PermissionMode string    `json:"permission_mode"`
+	AskedBy        string    `json:"asked_by"`
+	AskedAt        string    `json:"asked_at"`
+	State          TaskState `json:"state"`
 }
 
 // ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session
@@ -534,14 +590,17 @@ type CreateWorkspaceRequest struct {
 	Size string `json:"size,omitempty"`
 }
 
-// The states a host a create may name is in (#519).
+// HostState is the state a host a create may name is in (#519), a closed set.
+type HostState string
+
+// The states a host a create may name is in.
 const (
 	// HostRoom is a host a create naming it would be placed on now.
-	HostRoom = "room"
+	HostRoom HostState = "room"
 	// HostFull is a host that would take it, with no room now.
-	HostFull = "full"
+	HostFull HostState = "full"
 	// HostNoGolden is a host that runs workspaces and cannot restore the golden.
-	HostNoGolden = "no_golden"
+	HostNoGolden HostState = "no_golden"
 )
 
 // HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a
@@ -570,7 +629,7 @@ type HostChoice struct {
 	// Name is its node name, which a create's host names.
 	Name string `json:"name"`
 	// State is room, full or no_golden.
-	State string `json:"state"`
+	State HostState `json:"state"`
 	// FreeVCPU and FreeMemoryBytes are what it has free now, shown only to the people who see the
 	// deployment's fleet; absent for everyone else.
 	FreeVCPU        *int   `json:"free_vcpu,omitempty"`
@@ -639,8 +698,8 @@ type GoldenRequest struct {
 	Note        string `json:"note,omitempty"`
 	// State is requested (not yet decided), building (approved, its golden building), built,
 	// failed, refused or cancelled.
-	State       string `json:"state"`
-	RequestedAt string `json:"requested_at"`
+	State       GoldenRequestState `json:"state"`
+	RequestedAt string             `json:"requested_at"`
 	// Golden is the golden its approval is building, or built.
 	Golden    string `json:"golden,omitempty"`
 	DecidedAt string `json:"decided_at,omitempty"`
@@ -681,8 +740,94 @@ type GoldenRequestList struct {
 // its repository's request for a first golden: the open one, else the newest, by its id, state and
 // when it was asked; or, with none, that one may be asked. Never who asked.
 type RepositoryGoldenRequest struct {
-	ID          string `json:"id,omitempty"`
-	State       string `json:"state,omitempty"`
-	RequestedAt string `json:"requested_at,omitempty"`
-	Requestable bool   `json:"requestable,omitempty"`
+	ID          string             `json:"id,omitempty"`
+	State       GoldenRequestState `json:"state,omitempty"`
+	RequestedAt string             `json:"requested_at,omitempty"`
+	Requestable bool               `json:"requestable,omitempty"`
 }
+
+// WorkspaceState is where a workspace is in its life, as the API answers it (#1328): the workspace's own
+// states (internal/workspace), and store_lost for one whose destroy ended without discarding its checkout
+// because an operator acknowledged its store lost (#1085).
+type WorkspaceState string
+
+// The states a workspace is answered in.
+const (
+	WorkspaceCreating      WorkspaceState = "creating"
+	WorkspaceRunning       WorkspaceState = "running"
+	WorkspaceSuspending    WorkspaceState = "suspending"
+	WorkspaceSuspended     WorkspaceState = "suspended"
+	WorkspaceResuming      WorkspaceState = "resuming"
+	WorkspaceDestroying    WorkspaceState = "destroying"
+	WorkspaceDestroyed     WorkspaceState = "destroyed"
+	WorkspaceFailed        WorkspaceState = "failed"
+	WorkspaceNeedsRecovery WorkspaceState = "needs_recovery"
+	WorkspaceStoreLost     WorkspaceState = "store_lost"
+)
+
+// CloneState is what became of a workspace's clone of its repository (#1150): internal/workspace's states,
+// and empty where none was asked, as for a fork.
+type CloneState string
+
+// The states a clone is answered in.
+const (
+	CloneNone    CloneState = ""
+	ClonePending CloneState = "pending"
+	CloneCloned  CloneState = "cloned"
+	CloneRefused CloneState = "refused"
+)
+
+// SetupStatus is where a workspace's setup is, as its guest says (#1588): internal/guestsetup's states.
+type SetupStatus string
+
+// The states a setup is answered in.
+const (
+	SetupNotAsked     SetupStatus = "not_asked"
+	SetupNoneDeclared SetupStatus = "none_declared"
+	SetupRunning      SetupStatus = "running"
+	SetupRan          SetupStatus = "ran"
+	SetupFailed       SetupStatus = "failed"
+)
+
+// SetupReason is why a setup failed, as its guest says: internal/guestsetup's reasons.
+type SetupReason string
+
+// The reasons a failed setup is answered with.
+const (
+	SetupDeclarationRefused SetupReason = "declaration_refused"
+	SetupCheckoutUnread     SetupReason = "checkout_unread"
+	SetupStackFailed        SetupReason = "stack_failed"
+	SetupStackUnhealthy     SetupReason = "stack_unhealthy"
+	SetupWarmUpFailed       SetupReason = "warm_up_failed"
+	SetupStartFailed        SetupReason = "start_failed"
+	SetupTimedOut           SetupReason = "timed_out"
+	SetupNotStarted         SetupReason = "not_started"
+	SetupStopped            SetupReason = "stopped"
+)
+
+// TaskState is where a task an MCP client asked is (#1623): internal/workspace's task request states.
+type TaskState string
+
+// The states a task is answered in.
+const (
+	TaskWaiting    TaskState = "waiting"
+	TaskDelivering TaskState = "delivering"
+	TaskDelivered  TaskState = "delivered"
+	TaskDiscarded  TaskState = "discarded"
+	TaskRefused    TaskState = "refused"
+	TaskUnknown    TaskState = "unknown"
+)
+
+// GoldenRequestState is where a request for a repository's first golden is (#1588): internal/workspace's
+// request states.
+type GoldenRequestState string
+
+// The states a request for a first golden is answered in.
+const (
+	GoldenRequestRequested GoldenRequestState = "requested"
+	GoldenRequestBuilding  GoldenRequestState = "building"
+	GoldenRequestBuilt     GoldenRequestState = "built"
+	GoldenRequestFailed    GoldenRequestState = "failed"
+	GoldenRequestRefused   GoldenRequestState = "refused"
+	GoldenRequestCancelled GoldenRequestState = "cancelled"
+)

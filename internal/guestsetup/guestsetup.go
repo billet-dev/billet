@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/regularfile"
@@ -78,26 +79,22 @@ const (
 	ReasonStopped Reason = "stopped"
 )
 
-// valid reports whether s is one of the closed vocabulary.
-func (s State) valid() bool {
-	switch s {
-	case StateNotAsked, StateNoneDeclared, StateRunning, StateRan, StateFailed:
-		return true
-	}
-
-	return false
+// States is every state a guest may say its setup is in; a record saying another is refused.
+func States() []State {
+	return []State{StateNotAsked, StateNoneDeclared, StateRunning, StateRan, StateFailed}
 }
+
+// Reasons is every reason a guest may say its setup failed for; a record saying another is refused.
+func Reasons() []Reason {
+	return []Reason{ReasonDeclarationRefused, ReasonCheckoutUnread, ReasonStackFailed, ReasonStackUnhealthy,
+		ReasonWarmUpFailed, ReasonStartFailed, ReasonTimedOut, ReasonNotStarted, ReasonStopped}
+}
+
+// valid reports whether s is one of the closed vocabulary.
+func (s State) valid() bool { return slices.Contains(States(), s) }
 
 // valid reports whether r is one of the closed vocabulary.
-func (r Reason) valid() bool {
-	switch r {
-	case ReasonDeclarationRefused, ReasonCheckoutUnread, ReasonStackFailed, ReasonStackUnhealthy,
-		ReasonWarmUpFailed, ReasonStartFailed, ReasonTimedOut, ReasonNotStarted, ReasonStopped:
-		return true
-	}
-
-	return false
-}
+func (r Reason) valid() bool { return slices.Contains(Reasons(), r) }
 
 // stepRule is a step's name: a declared service's (compose's grammar, lower-case) or one of
 // billet's own, warm_up and start.
