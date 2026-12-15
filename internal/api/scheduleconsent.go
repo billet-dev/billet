@@ -29,7 +29,7 @@ func RefuseBypass(mode string) *Refusal {
 // one is judged as an edit that changes nothing, which is refused.
 func bypassGuard(mode string, edit ScheduleEdit) *Refusal {
 	if edit.PermissionMode != nil {
-		return RefuseBypass(*edit.PermissionMode)
+		return RefuseBypass(string(*edit.PermissionMode))
 	}
 
 	if edit.Paused != nil && *edit.Paused && edit == (ScheduleEdit{Paused: edit.Paused}) {
@@ -59,7 +59,7 @@ func ConsentGuard(s ScheduleState, edit *ScheduleEdit) *Refusal {
 
 	mode := s.PermissionMode
 	if edit.PermissionMode != nil {
-		mode = *edit.PermissionMode
+		mode = string(*edit.PermissionMode)
 	}
 
 	if !Unattended(mode) {
@@ -106,7 +106,7 @@ func Unattended(mode string) bool {
 // checkout is opened at, or its golden.
 func changesWhatRuns(s ScheduleState, edit ScheduleEdit) bool {
 	return edit.Prompt != nil && *edit.Prompt != s.Prompt ||
-		edit.PermissionMode != nil && *edit.PermissionMode != s.PermissionMode ||
+		edit.PermissionMode != nil && string(*edit.PermissionMode) != s.PermissionMode ||
 		edit.Ref != nil && *edit.Ref != s.Ref || edit.Golden != nil && *edit.Golden != s.Golden
 }
 

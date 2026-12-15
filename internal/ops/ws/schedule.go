@@ -158,10 +158,13 @@ func (f scheduleFlags) rule() (apiwire.ScheduleRule, error) {
 		return apiwire.ScheduleRule{}, err
 	}
 
-	r := apiwire.ScheduleRule{Interval: *f.every, Unit: *f.unit, Position: *f.onThe, Day: *f.day, At: at}
+	r := apiwire.ScheduleRule{Interval: *f.every, Unit: apiwire.RuleUnit(*f.unit),
+		Position: apiwire.RulePosition(*f.onThe), Day: apiwire.RuleDay(*f.day), At: at}
 
 	if *f.on != "" {
-		r.Days = parseDays(*f.on)
+		for _, d := range parseDays(*f.on) {
+			r.Days = append(r.Days, apiwire.Weekday(d))
+		}
 	}
 
 	return r, nil
@@ -344,13 +347,13 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 	lines = append(lines, "             Times use the deployment's timezone ("+s.Timezone+"), which its "+
 		"operator sets in server.workspaces.schedules.timezone.")
 
-	end := s.End
-	if s.End == "keep_hours" {
+	end := string(s.End)
+	if s.End == apiwire.EndKeepHours {
 		end = "keep " + strconv.Itoa(s.KeepHours) + "h, then remove"
 	}
 
-	lines = append(lines, "agent:       "+s.Agent+" in "+s.PermissionMode+" mode, for at most "+s.TimeLimit+
-		"; then "+end)
+	lines = append(lines, "agent:       "+string(s.Agent)+" in "+string(s.PermissionMode)+" mode, for at most "+
+		s.TimeLimit+"; then "+end)
 
 	if s.Confirmation != "" {
 		lines = append(lines, "confirm:     "+s.Confirmation)
@@ -440,9 +443,9 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 	for i := range runs {
 		r := &runs[i]
 
-		outcome := r.Outcome
+		outcome := string(r.Outcome)
 		if r.Reason != "" {
-			outcome += " (" + r.Reason + ")"
+			outcome += " (" + string(r.Reason) + ")"
 		}
 
 		// ITS AGENT STARTED AGAIN, AS ITS GUEST SAID (#1464, #1462): a run that finished after a
@@ -458,11 +461,11 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 		case r.PRURL != "":
 			pr = r.PRURL
 		case r.Publish == "refused":
-			pr = "not opened: " + publishWords(r.PublishDetail)
+			pr = "not opened: " + publishWords(string(r.PublishDetail))
 		case r.Publish == "unread":
 			pr = "not opened: GitHub or its guest could not answer in time"
 		case r.Branch != "":
-			pr = "none; branch " + r.Branch + " " + r.BranchPushed
+			pr = "none; branch " + r.Branch + " " + string(r.BranchPushed)
 		}
 
 		session := "-"
@@ -549,7 +552,7 @@ func scheduleNew(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	req := apiwire.ScheduleRequest{Name: *name, Repository: *repository, Ref: *f.ref, Golden: *f.golden,
-		Prompt: prompt, PermissionMode: *f.mode, TimeLimit: *f.timeLimit, Rule: rule}
+		Prompt: prompt, PermissionMode: apiwire.SettableMode(*f.mode), TimeLimit: *f.timeLimit, Rule: rule}
 
 	// A CAP GIVEN IS 1 OR MORE, as an edit's is; absent, the control plane's default.
 	if given(fs)["max-suspended"] {
@@ -561,9 +564,11 @@ func scheduleNew(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	if *f.after != "" {
-		if req.End, req.KeepHours, err = f.end(); err != nil {
+		var end string
+		if end, req.KeepHours, err = f.end(); err != nil {
 			return err
 		}
+		req.End = apiwire.EndPolicy(end)
 	}
 
 	cl, err := signedIn(ctx, env, *c.server)
@@ -620,11 +625,16 @@ func scheduleEdit(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	for flagName, into := range map[string]**string{"ref": &edit.Ref, "golden": &edit.Golden,
-		"permission-mode": &edit.PermissionMode, "time-limit": &edit.TimeLimit} {
+		"time-limit": &edit.TimeLimit} {
 		if set[flagName] {
 			v := fs.Lookup(flagName).Value.String()
 			*into = &v
 		}
+	}
+
+	if set["permission-mode"] {
+		mode := apiwire.SettableMode(fs.Lookup("permission-mode").Value.String())
+		edit.PermissionMode = &mode
 	}
 
 	if set["after"] {
@@ -633,7 +643,8 @@ func scheduleEdit(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
-		edit.End, edit.KeepHours = &end, &hours
+		policy := apiwire.EndPolicy(end)
+		edit.End, edit.KeepHours = &policy, &hours
 	}
 
 	if set["max-suspended"] {

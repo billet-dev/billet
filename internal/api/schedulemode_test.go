@@ -52,7 +52,7 @@ func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 
 	var paused api.ScheduleResponse
 	if err := json.Unmarshal(body, &paused); err != nil || code != http.StatusOK || !paused.Paused ||
-		paused.PermissionMode != string(schedule.PermissionDefault) || paused.PermissionNote != schedule.DefaultModeNote ||
+		string(paused.PermissionMode) != string(schedule.PermissionDefault) || paused.PermissionNote != schedule.DefaultModeNote ||
 		paused.Confirmation != "" {
 		t.Errorf("pausing a schedule saved in the default answered %d %s, want paused, its note said", code, body)
 	}
@@ -62,7 +62,7 @@ func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 
 	var saved api.ScheduleResponse
 	if err := json.Unmarshal(body, &saved); err != nil || code != http.StatusOK ||
-		saved.PermissionMode != string(schedule.PermissionAuto) || saved.PermissionNote != "" ||
+		string(saved.PermissionMode) != string(schedule.PermissionAuto) || saved.PermissionNote != "" ||
 		saved.Confirmation != api.AwaitingConfirmation(saved.Name) {
 		t.Errorf("saving it in auto answered %d %s, want auto and no note", code, body)
 	}
