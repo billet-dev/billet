@@ -1844,7 +1844,8 @@ export interface components {
             /** @description ExpiresAt is when the token stops opening views, to the nanosecond the ledger keeps. */
             expires_at: string;
             id: string;
-            mode: string;
+            /** @enum {string} */
+            mode: "view" | "input";
             session_id: string;
             subprotocol: string;
             token: string;
@@ -1920,7 +1921,8 @@ export interface components {
             /** @description ExpiresAt is when the token stops opening views, to the nanosecond the ledger keeps. */
             expires_at: string;
             id: string;
-            mode: string;
+            /** @enum {string} */
+            mode: "view" | "input";
             revoked_at: string;
             session_id: string;
             subprotocol: string;
@@ -2112,8 +2114,11 @@ export interface components {
         };
         /** @description StartLiveViewRequest asks for a live view's token. */
         "api.StartLiveViewRequest": {
-            /** @description Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input). */
-            mode: string;
+            /**
+             * @description Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input).
+             * @enum {string}
+             */
+            mode: "view" | "input";
             /**
              * Format: int64
              * @description TTLSeconds is how long the token may open views for: zero is ten minutes, and it is at least 30 seconds and at most an hour. A view already open ends with the token's revocation, its key's, or the session's end, never with this.

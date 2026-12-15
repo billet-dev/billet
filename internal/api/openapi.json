@@ -2657,6 +2657,10 @@
             "type": "string"
           },
           "mode": {
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "session_id": {
@@ -2942,6 +2946,10 @@
             "type": "string"
           },
           "mode": {
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "revoked_at": {
@@ -3601,6 +3609,10 @@
         "properties": {
           "mode": {
             "description": "Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input).",
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "ttl_s": {

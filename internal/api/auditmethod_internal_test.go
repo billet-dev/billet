@@ -27,4 +27,12 @@ func TestAKeysUseIsReadByItsMethodAndStatus(t *testing.T) {
 			t.Errorf("keyUseOf(%q) = %q, %d; want %q, %d", detail, method, status, want.method, want.status)
 		}
 	}
+
+	// EVERY METHOD THE DOCUMENT NAMES IS READ, with its status.
+	for _, m := range []AuditMethod{AuditMethodGet, AuditMethodHead, AuditMethodPost, AuditMethodPut,
+		AuditMethodPatch, AuditMethodDelete, AuditMethodOptions, AuditMethodOther} {
+		if method, status := keyUseOf(string(m) + " 201"); method != m || status != 201 {
+			t.Errorf("keyUseOf(%q) = %q, %d; want %q, 201", string(m)+" 201", method, status, m)
+		}
+	}
 }

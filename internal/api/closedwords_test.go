@@ -88,7 +88,8 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.BrowserContextRunResponse.sign_in_reason", "api.BrowserContextRunResponse.egress_preference",
 		"api.BrowserContextEgressResponse.state", "api.KeepAliveResponse.paused", "api.KeepAliveResponse.sign_in",
 		"api.KeepAliveRunResponse.answer", "api.KeepAliveRunResponse.reason", "api.AuditRecordResponse.method",
-		"api.BrowserContextResponse.status",
+		"api.BrowserContextResponse.status", "api.StartLiveViewRequest.mode", "api.MintedLiveViewResponse.mode",
+		"api.RevokedLiveViewResponse.mode",
 	} {
 		if len(enums[member]) == 0 {
 			t.Errorf("the API names no values for %s", member)
