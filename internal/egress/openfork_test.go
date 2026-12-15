@@ -2,6 +2,7 @@ package egress
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -287,6 +288,12 @@ func TestAnOpenForkHandedOverKeepsItsRefusal(t *testing.T) {
 	mark := h.live[guestKey].mark
 	h.mu.Unlock()
 
+	// ITS NAT ELEMENTS, as its attach left them, keyed on its mark.
+	f.mu.Lock()
+	f.jobs = fmt.Sprintf(`{"nftables":[{"map":{"elem":[[%d,{"jump":{"target":"dns_%s"}}]]}}]}`, mark, guestKey)
+	f.owners = fmt.Sprintf(`{"nftables":[{"map":{"elem":[[%d,{"jump":{"target":"own_%s"}}]]}}]}`, mark, guestKey)
+	f.mu.Unlock()
+
 	before := len(f.allScripts())
 	h.HandOver(t.Context())
 	after := strings.Join(f.allScripts()[before:], "\n")
@@ -298,8 +305,12 @@ func TestAnOpenForkHandedOverKeepsItsRefusal(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(after, "delete chain ip billet_egress_nat dns_"+guestKey) {
-		t.Errorf("a handover left an open fork's DNS redirect for the next process to find:\n%s", after)
+	for _, want := range []string{fmt.Sprintf("delete element ip billet_egress_nat jobs { %#x }", mark),
+		fmt.Sprintf("delete element ip billet_egress_nat owners { %#x }", mark),
+		"delete chain ip billet_egress_nat dns_" + guestKey, "delete chain ip billet_egress_nat own_" + guestKey} {
+		if !strings.Contains(after, want) {
+			t.Errorf("a handover left an open fork's DNS redirect for the next process to find (no %q):\n%s", want, after)
+		}
 	}
 
 	f.mu.Lock()
@@ -320,10 +331,7 @@ func TestAnOpenForkTakenBackOnUnreadNetworksKeepsWhatItsRulesRefused(t *testing.
 	f := newFakeNft()
 	f.routedGuests = `{"nftables":[{"map":{"elem":[["bw-7",{"jump":{"target":"job_` + guestKey + `"}}]]}}]}`
 	f.jobs = `{"nftables":[{"map":{"elem":[[3001,{"jump":{"target":"dns_` + guestKey + `"}}]]}}]}`
-	f.jobChain = `{"nftables": [{"rule": {"chain": "job_` + guestKey + `", "expr": [{"match": {"op": "==", ` +
-		`"left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": {"set": [{"prefix": {"addr": ` +
-		`"10.0.0.0", "len": 8}}, {"prefix": {"addr": "45.12.7.128", "len": 26}}, "172.66.3.170"]}}}, ` +
-		`{"goto": {"target": "refuse_` + guestKey + `"}}]}}]}`
+	f.jobChain = foundChain(guestKey)
 
 	h := aHost(t, f)
 	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
@@ -334,10 +342,53 @@ func TestAnOpenForkTakenBackOnUnreadNetworksKeepsWhatItsRulesRefused(t *testing.
 
 	script := lastScriptWith(t, f, "job_"+guestKey)
 
-	for _, want := range []string{"10.0.0.0/8", mainLAN.String(), "172.66.3.170/32"} {
+	for _, want := range []string{mainLAN.String(), "172.66.3.170/32", "198.51.100.0/25", "198.51.100.128/26"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("an open fork taken back on unread networks is not refused %s, which its rules were:\n%s",
 				want, script)
 		}
+	}
+}
+
+// foundChain is an open fork's job chain as nft 1.0.9 lists one (measured on billet-testenv, 2026-12-15):
+// its DNS rule's protocols an anonymous set of names, a refusal's touching networks merged into a range,
+// and its gateway's network a prefix outside any set.
+func foundChain(key string) string {
+	refuse := `{"goto": {"target": "refuse_` + key + `"}}`
+	daddr := `{"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": `
+
+	return `{"nftables": [{"metainfo": {"version": "1.0.9"}}, {"chain": {"family": "inet", ` +
+		`"table": "billet_egress_routed", "name": "job_` + key + `"}}, ` +
+		`{"rule": {"chain": "job_` + key + `", "expr": [` + daddr + `"127.0.0.1"}}, {"match": {"op": "==", ` +
+		`"left": {"meta": {"key": "l4proto"}}, "right": {"set": ["tcp", "udp"]}}}, {"match": {"op": "==", ` +
+		`"left": {"payload": {"protocol": "th", "field": "dport"}}, "right": 53}}, {"mangle": {"key": ` +
+		`{"meta": {"key": "mark"}}, "value": 1}}, {"accept": null}]}}, ` +
+		`{"rule": {"chain": "job_` + key + `", "expr": [` + daddr + `{"set": ["172.66.3.170", ` +
+		`{"range": ["198.51.100.0", "198.51.100.191"]}]}}}, ` + refuse + `]}}, ` +
+		`{"rule": {"chain": "job_` + key + `", "expr": [` + daddr + `{"prefix": {"addr": "127.0.0.0", "len": 30}}}}, ` +
+		refuse + `]}}, ` +
+		`{"rule": {"chain": "job_` + key + `", "expr": [` + daddr + `{"set": [{"prefix": {"addr": "10.0.0.0", ` +
+		`"len": 8}}, {"prefix": {"addr": "45.12.7.128", "len": 26}}]}}}, ` + refuse + `]}}]}`
+}
+
+// WHAT AN OPEN FORK'S RULES REFUSE IS READ FROM ITS REFUSAL'S RULES ALONE (#2129): never its DNS rule's
+// protocols, which nft lists as a set too; a merged range as the prefixes that cover exactly it.
+func TestWhatAFoundChainRefusesIsReadFromItsRefusalAlone(t *testing.T) {
+	t.Parallel()
+
+	got, err := refusedBy([]byte(foundChain(guestKey)), "refuse_"+guestKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []netip.Prefix{netip.MustParsePrefix("172.66.3.170/32"), netip.MustParsePrefix("198.51.100.0/25"),
+		netip.MustParsePrefix("198.51.100.128/26"), netip.MustParsePrefix("127.0.0.0/30"),
+		netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("45.12.7.128/26")}
+	if !slices.Equal(got, want) {
+		t.Errorf("a found chain refuses %v, want %v", got, want)
+	}
+
+	if none, err := refusedBy([]byte(foundChain(guestKey)), "refuse_another"); err != nil || len(none) != 0 {
+		t.Errorf("rules going elsewhere were read as a refusal: %v (%v)", none, err)
 	}
 }

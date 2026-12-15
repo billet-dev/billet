@@ -118,10 +118,10 @@ func mergeIntervals(in []interval) []interval {
 	return out
 }
 
-// foundRefusal is every IPv4 network a's found job chain refuses by a set (#2129): what an open fork's
-// rules in force refuse, read from nft's listing of that chain, each set's elements by the element reader
-// the guard's are read by. A chain that cannot be listed, or an element of a shape billet does not read,
-// is could-not-tell.
+// foundRefusal is every IPv4 network a's found job chain refuses (#2129): what an open fork's rules in
+// force send to its refusal chain, read from nft's listing of that chain, each destination by the element
+// reader the guard's are read by. A chain that cannot be listed, or a destination of a shape billet does
+// not read, is could-not-tell.
 func (h *Host) foundRefusal(ctx context.Context, a Attachment) ([]netip.Prefix, error) {
 	family, name, _ := strings.Cut(a.Kind.table(), " ")
 
@@ -130,66 +130,127 @@ func (h *Host) foundRefusal(ctx context.Context, a Attachment) ([]netip.Prefix, 
 		return nil, fmt.Errorf("egress: list the found chain of %s: %w", a.Key, err)
 	}
 
-	return setsIn(out)
+	return refusedBy(out, "refuse_"+a.Key)
 }
 
-// setsIn is every element of every set a rule of listing matches against, as prefixes.
-func setsIn(listing []byte) ([]netip.Prefix, error) {
-	var doc any
+// refusedBy is every IPv4 destination the rules of a chain's listing that go to target match: each such
+// rule's `ip daddr` an address, a prefix, a range or an anonymous set of them, a range as the prefixes
+// that cover exactly it. Every other rule, and every other match of one (its DNS's protocols among them),
+// is none of it. Measured on nft 1.0.9 (billet-testenv, 2026-12-15): an anonymous set merges touching
+// prefixes and lists them as a range, and a single network as a prefix, outside any set.
+func refusedBy(listing []byte, target string) ([]netip.Prefix, error) {
+	var doc struct {
+		Nftables []struct {
+			Rule *struct {
+				Expr []map[string]json.RawMessage `json:"expr"`
+			} `json:"rule"`
+		} `json:"nftables"`
+	}
+
 	if err := json.Unmarshal(listing, &doc); err != nil {
 		return nil, errors.New("egress: a chain's listing is not nft's JSON")
 	}
 
-	var (
-		out  []netip.Prefix
-		walk func(v any) error
-	)
+	var out []netip.Prefix
 
-	walk = func(v any) error {
-		switch v := v.(type) {
-		case map[string]any:
-			if set, ok := v["set"].([]any); ok {
-				for _, e := range set {
-					raw, err := json.Marshal(e)
-					if err != nil {
-						return err
-					}
-
-					iv, err := elementInterval(raw)
-					if err != nil {
-						return err
-					}
-
-					p, ok := prefixOf(iv)
-					if !ok {
-						return errors.New("egress: a set holds a range no prefix is")
-					}
-
-					out = append(out, p)
-				}
-
-				return nil
-			}
-
-			for _, child := range v {
-				if err := walk(child); err != nil {
-					return err
-				}
-			}
-		case []any:
-			for _, child := range v {
-				if err := walk(child); err != nil {
-					return err
-				}
-			}
+	for _, entry := range doc.Nftables {
+		if entry.Rule == nil || !goesTo(entry.Rule.Expr, target) {
+			continue
 		}
 
-		return nil
-	}
+		for _, expr := range entry.Rule.Expr {
+			raw, ok := expr["match"]
+			if !ok {
+				continue
+			}
 
-	if err := walk(doc); err != nil {
-		return nil, err
+			var match struct {
+				Left struct {
+					Payload *struct {
+						Protocol string `json:"protocol"`
+						Field    string `json:"field"`
+					} `json:"payload"`
+				} `json:"left"`
+				Right json.RawMessage `json:"right"`
+			}
+
+			if err := json.Unmarshal(raw, &match); err != nil {
+				return nil, errors.New("egress: a match in a chain's listing is not one billet reads")
+			}
+
+			if match.Left.Payload == nil || match.Left.Payload.Protocol != "ip" || match.Left.Payload.Field != "daddr" {
+				continue
+			}
+
+			elements := []json.RawMessage{match.Right}
+
+			var set struct {
+				Set []json.RawMessage `json:"set"`
+			}
+
+			if json.Unmarshal(match.Right, &set) == nil && set.Set != nil {
+				elements = set.Set
+			}
+
+			for _, e := range elements {
+				iv, err := elementInterval(e)
+				if err != nil {
+					return nil, err
+				}
+
+				out = append(out, prefixesOf(iv)...)
+			}
+		}
 	}
 
 	return out, nil
+}
+
+// goesTo says whether a rule's expressions end it at target, by a goto or a jump.
+func goesTo(exprs []map[string]json.RawMessage, target string) bool {
+	for _, expr := range exprs {
+		for _, verb := range []string{"goto", "jump"} {
+			raw, ok := expr[verb]
+			if !ok {
+				continue
+			}
+
+			var to struct {
+				Target string `json:"target"`
+			}
+
+			if json.Unmarshal(raw, &to) == nil && to.Target == target {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// prefixesOf is the prefixes that cover exactly iv, widest first from its first address.
+func prefixesOf(iv interval) []netip.Prefix {
+	var out []netip.Prefix
+
+	for first := iv.first; ; {
+		bits := 32
+		for bits > 0 {
+			p := netip.PrefixFrom(first, bits-1).Masked()
+			if p.Addr() != first || lastOf(p).Compare(iv.last) > 0 {
+				break
+			}
+
+			bits--
+		}
+
+		p := netip.PrefixFrom(first, bits)
+		out = append(out, p)
+
+		next := lastOf(p).Next()
+		if !next.IsValid() || lastOf(p).Compare(iv.last) >= 0 {
+			return out
+		}
+
+		first = next
+	}
 }

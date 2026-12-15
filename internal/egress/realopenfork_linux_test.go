@@ -3,6 +3,7 @@
 package egress
 
 import (
+	"errors"
 	"net/netip"
 	"os/exec"
 	"testing"
@@ -84,9 +85,11 @@ func TestRealEgressRefusesAnOpenForkTheHostsNetworksOnItsOwn(t *testing.T) { //n
 	h.Close()
 	refusesWhatItMust()
 
-	// TAKEN BACK BY THE NEXT PROCESS, refusing as before.
+	// TAKEN BACK BY THE NEXT PROCESS WITH THE HOST'S ROUTES UNREAD, refusing as before: what its rules in force
+	// refused is read from its chain as nft lists it, its DNS rule's protocols among it.
 	h = realHost(t, dir)
 	h.own = heldOwn(t, own.String())
+	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
 	h.Reconcile(t.Context(), map[string]bool{a.Key: true})
 	refusesWhatItMust()
 

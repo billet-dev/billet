@@ -4991,14 +4991,15 @@ func (h *Host) HandOver(ctx context.Context) {
 		// which the next process gives it again, so until then it is kept off its host's networks by its
 		// own chain as well as by the host's table, and whatever then becomes of it, unserved or waiting
 		// as main left it, its refusal stays.
+		// ONE WHOSE DNS COULD NOT BE HANDED BACK ALONE IS LEFT AS IT IS, as a crash would leave it, its
+		// refusal in force and its redirect to a resolver gone with this process: the next takes it back.
 		if a.Kind == Routed {
-			err := h.handBackDNS(ctx, a)
-			if err == nil {
-				continue
+			if err := h.handBackDNS(ctx, a); err != nil {
+				h.log.Warn("could not hand back an open fork's DNS alone, so its rules are left as they are for the "+
+					"next process to take back", "guest", a.Key, "error", err)
 			}
 
-			h.log.Warn("could not hand back an open fork's DNS alone, so all of its rules are", "guest", a.Key,
-				"error", err)
+			continue
 		}
 
 		h.handBack(ctx, a)
