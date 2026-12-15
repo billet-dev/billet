@@ -1052,7 +1052,7 @@ func (p *Provider) namespaceRulesHold(ctx context.Context, script string, in []s
 
 		out, err := p.run(ctx, nsenterBinary, append(slices.Clone(in), nftBinary, "-j", "list", "table", family, name))
 		if err != nil {
-			return fmt.Errorf("list the namespace's table %s: %w", table, err)
+			return fmt.Errorf("%w %s: %w", errNamespaceUnlisted, table, err)
 		}
 
 		counts, err := workspacenet.ListedRules(out)
@@ -1597,14 +1597,16 @@ func (p *Provider) KeepWorkspaces(ctx context.Context, running []*provider.Insta
 }
 
 // keepWorkspace serves one running workspace's DHCP again if it is a workspace and not
-// served, answering whether it is a workspace.
+// served, and puts its namespace's rules back where they are not as written whether it is served
+// or not (#2095), answering whether it is a workspace.
 //
 // UNDER THE LEASE'S LOCK, which Destroy takes: a namespace opened and published after a
 // Destroy had stopped the VMM and found nothing to let go would be held, its tap with it,
 // until this process ends.
 func (p *Provider) keepWorkspace(ctx context.Context, name string) bool {
 	// A JOB, OR A WORKSPACE STILL SERVED, IS SETTLED WITHOUT ITS LOCK: a sweep asks about
-	// every running instance, and a lock a long teardown holds would stall it.
+	// every running instance, and a lock a long teardown holds would stall it. One served whose
+	// namespace's rules are not as written takes it, bounded, to put them back (keepNamespaceRules).
 	if _, _, _, err := p.workspaceJail(name); errors.Is(err, provider.ErrNotWorkspace) {
 		return false
 	}
@@ -1724,27 +1726,33 @@ func (p *Provider) keepWorkspace(ctx context.Context, name string) bool {
 
 // keepNamespaceRules judges a served workspace's namespace's rules from the namespace's own listing,
 // against what its record says, and puts them back where they are not as written (#2095): a flush of the
-// namespace's table leaves its DHCP serving and its guest reaching nothing. Judged without the lease's
-// lock, as a served workspace is settled; put back under it, its record read again, so a release
-// recorded meanwhile is never written over with the held rules before it.
+// namespace's table leaves its DHCP serving and its guest reaching nothing.
+//
+// THE LOOK WITHOUT THE LEASE'S LOCK DECIDES NOTHING but whether to look again under it: its namespace's
+// path is read with the lock let go (netNamespace.Path), so it may name another namespace once a Destroy
+// has closed the handle, and its record may be a release behind. Under the lock, the handle still the one
+// served, the record read again and the listing asked again, the rules are put back only where they are
+// still not as that record says, so a release recorded meanwhile is never written over with the held
+// rules, and nothing is written to a namespace this sweep does not hold.
 func (p *Provider) keepNamespaceRules(ctx context.Context, name string, w *workspaceNet) {
-	_, res, n, err := p.workspaceJail(name)
-	if err != nil || w.ns == nil {
-		return
-	}
-
-	in := []string{"--net=" + w.ns.Path(), "--"}
-
-	script, err := namespaceRuleScript(res, n)
+	script, err := p.namespaceRulesNow(name)
 	if err != nil {
+		p.log.Warn("could not tell what a running workspace's namespace rules should be, so whether they are in "+
+			"force is not judged; this is asked again at the next recovery", "runner", name, "error", err)
+
 		return
 	}
 
-	if p.namespaceRulesHold(ctx, script, in) == nil {
+	if w.ns == nil || p.namespaceRulesHold(ctx, script, []string{"--net=" + w.ns.Path(), "--"}) == nil {
 		return
 	}
 
-	unlock, err := p.lockLease(ctx, name)
+	// BOUNDED, so one workspace whose lease a long launch or teardown holds keeps no other's rules, nor the
+	// host's, waiting: it is looked at again at the next recovery.
+	lockCtx, cancel := context.WithTimeout(ctx, namespaceLockWait)
+	defer cancel()
+
+	unlock, err := p.lockLease(lockCtx, name)
 	if err != nil {
 		p.log.Warn("could not take a running workspace's lock, so its namespace's rules, not as written, are not "+
 			"put back; this is tried again at the next recovery", "runner", name, "error", err)
@@ -1760,6 +1768,24 @@ func (p *Provider) keepNamespaceRules(ctx context.Context, name string, w *works
 
 	j, res, n, err := p.workspaceJail(name)
 	if err != nil {
+		p.log.Warn("could not read a running workspace's record, so its namespace's rules are not put back; "+
+			"this is tried again at the next recovery", "runner", name, "error", err)
+
+		return
+	}
+
+	in := []string{"--net=" + w.ns.Path(), "--"}
+
+	script, err = namespaceRuleScript(res, n)
+	if err != nil {
+		p.log.Warn("could not tell what a running workspace's namespace rules should be, so they are not put "+
+			"back; this is tried again at the next recovery", "runner", name, "error", err)
+
+		return
+	}
+
+	held := p.namespaceRulesHold(ctx, script, in)
+	if held == nil {
 		return
 	}
 
@@ -1770,10 +1796,37 @@ func (p *Provider) keepNamespaceRules(ctx context.Context, name string, w *works
 		return
 	}
 
+	// SAID AS WHAT WAS SEEN: rules listed whole and not as written, or a listing that could not be read, as
+	// one of a table something deleted cannot.
+	if errors.Is(held, errNamespaceUnlisted) {
+		p.log.Warn("could not list a running workspace's namespace rules, so they were put back as its record "+
+			"says", "runner", name, "error", held)
+
+		return
+	}
+
 	p.log.Error("a running workspace's namespace rules were not as written, so its guest may have reached nothing; "+
 		"they are put back. Something other than billet changed them: `nft flush ruleset` in its namespace, or a "+
-		"firewall service that does", "runner", name)
+		"firewall service that does", "runner", name, "error", held)
 }
+
+// namespaceRulesNow is the namespace's rules as name's record says now.
+func (p *Provider) namespaceRulesNow(name string) (string, error) {
+	_, res, n, err := p.workspaceJail(name)
+	if err != nil {
+		return "", err
+	}
+
+	return namespaceRuleScript(res, n)
+}
+
+// namespaceLockWait bounds how long a sweep waits for a workspace's lease to put its namespace's rules
+// back.
+const namespaceLockWait = 30 * time.Second
+
+// errNamespaceUnlisted is a namespace's table that could not be listed: deleted whole, or a listing
+// that failed.
+var errNamespaceUnlisted = errors.New("firecracker: could not list the namespace's table")
 
 // readGoldenNetwork is a builder's network from the host's own records: the bridge its
 // tap is enslaved to, that bridge's address, and the address the bridge's DHCP leased

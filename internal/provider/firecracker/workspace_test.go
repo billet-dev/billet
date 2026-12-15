@@ -43,6 +43,8 @@ type workspaceHost struct {
 	// empty when they are applied, as a flush someone else ran would: listed with
 	// nothing in it, absent from the listing.
 	shortHost, shortInside string
+	// onInsideList is told of every listing of a namespace's table, before it is answered.
+	onInsideList func()
 	// shortHostLater is shortHost from the host rules' second application on, and
 	// hostApplied how many there have been.
 	shortHostLater string
@@ -345,6 +347,10 @@ func (w *workspaceHost) answer(bin string, args []string) []byte {
 	}
 
 	if inside {
+		if w.onInsideList != nil {
+			w.onInsideList()
+		}
+
 		return listing(w.inside, args[3]+" "+args[4])
 	}
 
@@ -3342,7 +3348,125 @@ func TestAServedWorkspacesFlushedNamespaceRulesArePutBack(t *testing.T) {
 			len(w.insideScripts)-applied)
 	}
 
-	if err := w.inside.Holds(w.insideScripts[len(w.insideScripts)-1]); err != nil {
-		t.Errorf("the namespace's rules put back do not hold: %v", err)
+	if last := w.insideScripts[len(w.insideScripts)-1]; !strings.Contains(last, openForward) {
+		t.Errorf("a released workspace's rules were put back held:\n%s", last)
+	}
+}
+
+// openForward is what of a namespace's rules a released fork's forward chain holds and a held one's does
+// not (workspacenet.NamespaceScript).
+const openForward = "forward ct state established,related accept"
+
+// flushNamespace has every chain of the namespace's table listed empty, as a flush leaves it.
+func flushNamespace(w *workspaceHost) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	for chain := range w.inside {
+		w.inside[chain] = 0
+	}
+}
+
+// recordReleased writes the workspace's record released or not.
+func recordReleased(t *testing.T, h *harness, released bool) {
+	t.Helper()
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Released = released
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A FLUSHED NAMESPACE IS PUT BACK AS ITS RECORD SAYS UNDER THE LEASE'S LOCK (#2095): a fork recorded held is
+// put back held, and one whose release is recorded between the sweep's look and its lock is put back
+// released, never held over its release.
+func TestAFlushedNamespaceIsPutBackAsItsRecordSaysUnderTheLock(t *testing.T) {
+	t.Parallel()
+
+	for name, releasedMeanwhile := range map[string]bool{"recorded held": false, "released meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, w, _ := workspaceHarness(t)
+			want := publishWorkspaceGolden(t, h)
+
+			if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+
+			recordReleased(t, h, false)
+			flushNamespace(w)
+
+			// ITS RELEASE RECORDED AT THE SWEEP'S FIRST LOOK, before its lock.
+			if releasedMeanwhile {
+				w.mu.Lock()
+				w.onInsideList = func() {
+					w.onInsideList = nil
+
+					recordReleased(t, h, true)
+				}
+				w.mu.Unlock()
+			}
+
+			w.mu.Lock()
+			applied := len(w.insideScripts)
+			w.mu.Unlock()
+
+			h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+			w.mu.Lock()
+			defer w.mu.Unlock()
+
+			if len(w.insideScripts) != applied+1 {
+				t.Fatalf("the flushed namespace's rules were applied %d times, want once", len(w.insideScripts)-applied)
+			}
+
+			last := w.insideScripts[len(w.insideScripts)-1]
+			if open := strings.Contains(last, openForward); open != releasedMeanwhile {
+				t.Errorf("the namespace's rules were put back open %v, want %v:\n%s", open, releasedMeanwhile, last)
+			}
+		})
+	}
+}
+
+// A RELEASE THAT OPENED THE NAMESPACE BETWEEN THE SWEEP'S LOOK AND ITS LOCK IS LEFT AS IT IS (#2095): the
+// rules are judged again under the lock against the record as it is then, so rules already as written are
+// not written again, nor said to have been changed by something else.
+func TestANamespaceOpenedBetweenTheSweepsLookAndItsLockIsLeftAsItIs(t *testing.T) {
+	t.Parallel()
+
+	h, w, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+
+	if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	// HELD BY ITS RECORD AT THE LOOK, ITS RULES ALREADY OPEN; RELEASED BY THE LOCK.
+	recordReleased(t, h, false)
+
+	w.mu.Lock()
+	w.onInsideList = func() {
+		w.onInsideList = nil
+
+		recordReleased(t, h, true)
+	}
+	applied := len(w.insideScripts)
+	w.mu.Unlock()
+
+	h.p.KeepWorkspaces(t.Context(), []*provider.Instance{{Name: theInstance, Running: true}})
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if n := len(w.insideScripts) - applied; n != 0 {
+		t.Errorf("a namespace whose rules were as its record said by the sweep's lock had them applied %d times", n)
 	}
 }
