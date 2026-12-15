@@ -109,21 +109,21 @@ type JobSummary struct {
 // EnergyFigure is one job's energy by one source: its active energy and the
 // host's idle draw the source split off, zero for a source that splits none.
 type EnergyFigure struct {
-	Source            string `json:"source"`
-	ActiveMicrojoules int64  `json:"active_uj"`
-	IdleMicrojoules   int64  `json:"idle_uj"`
+	Source            EnergyAttribution `json:"source"`
+	ActiveMicrojoules int64             `json:"active_uj"`
+	IdleMicrojoules   int64             `json:"idle_uj"`
 }
 
 // CacheSummary is what each cache did for the job, as the node observed it; an
 // empty token was not observed.
 type CacheSummary struct {
-	Image   string `json:"image"`
-	Actions string `json:"actions"`
-	Sticky  string `json:"sticky"`
-	Git     string `json:"git"`
-	Bazel   string `json:"bazel"`
-	Go      string `json:"go"`
-	Npm     string `json:"npm"`
+	Image   alloc.ImageCache   `json:"image"`
+	Actions alloc.ActionsCache `json:"actions"`
+	Sticky  alloc.BuildCache   `json:"sticky"`
+	Git     alloc.BuildCache   `json:"git"`
+	Bazel   alloc.BuildCache   `json:"bazel"`
+	Go      alloc.BuildCache   `json:"go"`
+	Npm     alloc.BuildCache   `json:"npm"`
 }
 
 // UsageSummary is the part of a job's usage report a list shows. Unmeasured
@@ -530,9 +530,8 @@ func summaryOf(r *alloc.JobSummary) JobSummary {
 		WaitMillis: millis(r.Wait()), RunMillis: millis(r.Duration()), Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt, AssignedAt: r.AssignedAt,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, ResultAt: r.ResultAt, VCPU: r.VCPU, MemoryBytes: r.Memory,
-		Cache: CacheSummary{Image: string(r.Caches.ImageCache), Actions: string(r.Caches.ActionsCache),
-			Sticky: string(r.Caches.Sticky), Git: string(r.Caches.Git), Bazel: string(r.Caches.Bazel),
-			Go: string(r.Caches.Go), Npm: string(r.Caches.Npm)}}
+		Cache: CacheSummary{Image: r.Caches.ImageCache, Actions: r.Caches.ActionsCache, Sticky: r.Caches.Sticky,
+			Git: r.Caches.Git, Bazel: r.Caches.Bazel, Go: r.Caches.Go, Npm: r.Caches.Npm}}
 	if u := r.Usage; u != nil {
 		unmeasured := u.Unmeasured
 		if unmeasured == nil {
@@ -543,7 +542,7 @@ func summaryOf(r *alloc.JobSummary) JobSummary {
 	}
 	switch d, ran := r.Duration(); {
 	case r.Usage != nil && r.Usage.Measured(alloc.UsageEnergy):
-		s.Energy = &EnergyFigure{Source: r.Usage.EnergySource, ActiveMicrojoules: r.Usage.EnergyActiveMicrojoules,
+		s.Energy = &EnergyFigure{Source: EnergyAttribution(r.Usage.EnergySource), ActiveMicrojoules: r.Usage.EnergyActiveMicrojoules,
 			IdleMicrojoules: r.Usage.EnergyIdleMicrojoules}
 	default:
 		if e, ok := jobrecord.EnergyEstimate(r.InstanceType, r.Usage, r.VCPU, d, ran); ok {

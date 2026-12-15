@@ -94,6 +94,11 @@ const (
 	RequestRecover Request = "recover"
 )
 
+// Requests are every request a workspace may hold, none included (#2111), which the API's words are held to.
+func Requests() []Request {
+	return []Request{RequestNone, RequestSuspend, RequestResume, RequestDestroy, RequestRecover}
+}
+
 // Valid reports whether r is one of the closed vocabulary.
 func (r Request) Valid() bool {
 	switch r {

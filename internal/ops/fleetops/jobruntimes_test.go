@@ -235,7 +235,7 @@ func TestJobsShowPrintsTheRuntimeBesideItsPrediction(t *testing.T) {
 	}
 	p := rec.Prediction
 	if p == nil || p.MedianSeconds != 360 || p.P90Seconds != 360 || p.Samples != 3 ||
-		p.Level != string(alloc.RuntimeByJob) || p.RuntimeSeconds == nil || *p.RuntimeSeconds != 480 ||
+		string(p.Level) != string(alloc.RuntimeByJob) || p.RuntimeSeconds == nil || *p.RuntimeSeconds != 480 ||
 		p.ErrorSeconds == nil || *p.ErrorSeconds != 120 || rec.PredictionUnavailable != "" {
 		t.Errorf("the record's prediction is %+v; want 360s from 3 runs of the job, a 480s runtime, "+
 			"120s over\n%s", p, out)

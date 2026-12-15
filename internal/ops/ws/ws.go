@@ -166,7 +166,7 @@ func list(ctx context.Context, env cli.Env, args []string) error {
 
 		for i := range out.Workspaces {
 			ws := &out.Workspaces[i]
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.Owner, dash(ws.Role),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.Owner, dash(string(ws.Role)),
 				ws.State, dash(ws.CreatedAt))
 		}
 
@@ -177,7 +177,7 @@ func list(ctx context.Context, env cli.Env, args []string) error {
 
 	for i := range out.Workspaces {
 		ws := &out.Workspaces[i]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.State, dash(ws.Request),
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.State, dash(string(ws.Request)),
 			dash(ws.CreatedAt))
 	}
 
@@ -295,7 +295,7 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 	var ws apiwire.WorkspaceResponse
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces",
 		apiwire.CreateWorkspaceRequest{Repository: *repository, Name: *name, Golden: *golden, Ref: *ref,
-			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: *mode,
+			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: apiwire.SettableMode(*mode),
 			Host: *host, Size: *size},
 		&ws); err != nil {
 		return err

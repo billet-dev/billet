@@ -205,7 +205,7 @@ func tools(ops *api.WorkspaceOps) []tool {
 				// RECORDED, NEVER GIVEN: a prompt waits for the workspace's owner (#1623).
 				return ops.CreateAsking(ctx, g, api.CreateWorkspaceRequest{Repository: in.Repository, Name: in.Name,
 					Golden: in.Golden, Ref: in.Ref, Resume: in.Resume, AcceptUnsettled: in.AcceptUnsettled,
-					Prompt: in.Prompt, PermissionMode: in.PermissionMode, Host: in.Host, Size: in.Size})
+					Prompt: in.Prompt, PermissionMode: api.SettableMode(in.PermissionMode), Host: in.Host, Size: in.Size})
 			}),
 		add(sdk.Tool{Name: "give_workspace_task", Description: "Ask a task of the agent of one of your workspaces. " +
 			"It is NOT asked of the agent from here: an agent is asked nothing on a connector's word alone, so the " +

@@ -112,7 +112,7 @@ func TestAnOwnersTaskIsTheOwnersAlone(t *testing.T) {
 
 			var got api.GiveTaskResponse
 			if err := json.Unmarshal(body, &got); err != nil || got.Workspace != wsID(1) ||
-				got.Request != startRequest || got.PermissionMode != string(tc.given.Mode) ||
+				got.Request != startRequest || string(got.PermissionMode) != string(tc.given.Mode) ||
 				got.Interrupt != tc.given.Interrupt {
 				t.Fatalf("answered %+v (%v)", got, err)
 			}

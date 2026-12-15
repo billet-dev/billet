@@ -571,7 +571,7 @@ func keptAll(keeper ProofKeeper, rows []Access) bool {
 // response is ws as a's person is shown it: their role, and to its owner its shares.
 func (o *WorkspaceOps) response(a *Access, shares []workspace.Share) WorkspaceResponse {
 	r := o.answer(&a.Workspace)
-	r.Role = a.Basis
+	r.Role = apiwire.WorkspaceRole(a.Basis)
 
 	if !a.Owner() {
 		return granteeResponse(&r)
@@ -608,7 +608,7 @@ func granteeResponse(r *WorkspaceResponse) WorkspaceResponse {
 }
 
 func shareResponse(s *workspace.Share) apiwire.WorkspaceShare {
-	return apiwire.WorkspaceShare{Grantee: string(s.Kind), Login: s.GranteeLogin, GitHubID: s.GranteeID,
+	return apiwire.WorkspaceShare{Grantee: apiwire.ShareGrantee(s.Kind), Login: s.GranteeLogin, GitHubID: s.GranteeID,
 		Role: apiwire.ShareRole(s.Role), GrantedBy: s.GrantedBy, GrantedAt: stamp(s.GrantedAt), UpdatedAt: stamp(s.UpdatedAt)}
 }
 

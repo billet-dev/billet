@@ -3,6 +3,7 @@ package lease
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // ImageCache is what the guest's Docker image-store clone did, as the node saw
@@ -19,6 +20,8 @@ type ImageCache string
 const (
 	// ImageCacheWarm means the guest's image store was cloned from a published
 	// generation, which CacheObservation.CacheGeneration names.
+	// ImageCacheNone is nothing recorded of the image cache, which no observation writes.
+	ImageCacheNone ImageCache = ""
 	ImageCacheWarm ImageCache = "warm"
 	// ImageCacheCold means no generation existed for the store and a fresh volume
 	// was created for the guest.
@@ -35,13 +38,11 @@ const (
 )
 
 // Valid reports whether this is a token billet may write.
-func (c ImageCache) Valid() bool {
-	switch c {
-	case ImageCacheWarm, ImageCacheCold, ImageCacheUnavailable, ImageCacheUnused, ImageCacheBypassed:
-		return true
-	}
+func (c ImageCache) Valid() bool { return slices.Contains(ImageCaches(), c) }
 
-	return false
+// ImageCaches are every token billet may write of the image cache (#2111).
+func ImageCaches() []ImageCache {
+	return []ImageCache{ImageCacheWarm, ImageCacheCold, ImageCacheUnavailable, ImageCacheUnused, ImageCacheBypassed}
 }
 
 // ActionsCache is what the Actions cache interception did for the FIRST
@@ -61,6 +62,8 @@ type ActionsCache string
 
 const (
 	// ActionsCacheServed means the request was answered from the site store.
+	// ActionsCacheNone is nothing recorded of the Actions cache, which no observation writes.
+	ActionsCacheNone   ActionsCache = ""
 	ActionsCacheServed ActionsCache = "served"
 	// ActionsCacheSpliced means interception was on and billet handed the
 	// request to GitHub for a reason other than the kill switch: the policy
@@ -88,14 +91,12 @@ const (
 )
 
 // Valid reports whether this is a token billet may write.
-func (c ActionsCache) Valid() bool {
-	switch c {
-	case ActionsCacheServed, ActionsCacheSpliced, ActionsCacheDisabled,
-		ActionsCacheUnavailable, ActionsCacheOff, ActionsCacheUnused, ActionsCacheBypassed:
-		return true
-	}
+func (c ActionsCache) Valid() bool { return slices.Contains(ActionsCaches(), c) }
 
-	return false
+// ActionsCaches are every token billet may write of the Actions cache (#2111).
+func ActionsCaches() []ActionsCache {
+	return []ActionsCache{ActionsCacheServed, ActionsCacheSpliced, ActionsCacheDisabled, ActionsCacheUnavailable,
+		ActionsCacheOff, ActionsCacheUnused, ActionsCacheBypassed}
 }
 
 // BuildCache is what one build cache (sticky disks, the Git mirror, the Bazel
@@ -109,6 +110,8 @@ type BuildCache string
 
 const (
 	// BuildCacheWarm means the cache already held something the job used.
+	// BuildCacheNone is nothing recorded of a build cache, which no observation writes.
+	BuildCacheNone BuildCache = ""
 	BuildCacheWarm BuildCache = "warm"
 	// BuildCacheCold means the job used the cache and it held nothing the job
 	// used.
@@ -127,14 +130,12 @@ const (
 )
 
 // Valid reports whether this is a token billet may write.
-func (c BuildCache) Valid() bool {
-	switch c {
-	case BuildCacheWarm, BuildCacheCold, BuildCacheDisabled, BuildCacheUnavailable, BuildCacheUnused,
-		BuildCacheBypassed:
-		return true
-	}
+func (c BuildCache) Valid() bool { return slices.Contains(BuildCacheOutcomes(), c) }
 
-	return false
+// BuildCacheOutcomes are every token billet may write of a build cache (#2111).
+func BuildCacheOutcomes() []BuildCache {
+	return []BuildCache{BuildCacheWarm, BuildCacheCold, BuildCacheDisabled, BuildCacheUnavailable, BuildCacheUnused,
+		BuildCacheBypassed}
 }
 
 // BuildCaches is what each build cache did for one job.

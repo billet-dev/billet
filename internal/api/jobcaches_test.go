@@ -61,9 +61,9 @@ func TestTheCachesAreCountedForTheJobsTheCallerMaySee(t *testing.T) {
 	c := cachesOf(t, code, body)
 
 	var names []string
-	byCache := map[string]api.CacheOutcomes{}
+	byCache := map[api.CacheKind]api.CacheOutcomes{}
 	for _, x := range c.Caches {
-		names = append(names, x.Cache)
+		names = append(names, string(x.Cache))
 		byCache[x.Cache] = x
 	}
 	if want := []string{"image", "actions", "sticky", "git", "bazel", "go", "npm"}; c.Jobs != 4 ||

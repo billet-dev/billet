@@ -69,7 +69,7 @@ var (
 
 // waitingTaskOf is t as a workspace's answer shows it.
 func waitingTaskOf(t workspace.TaskRequest) *WaitingTask {
-	return &WaitingTask{ID: t.ID, Prompt: t.Prompt, PermissionMode: t.PermissionMode, AskedBy: t.AskedByClient,
+	return &WaitingTask{ID: t.ID, Prompt: t.Prompt, PermissionMode: apiwire.DecidedMode(t.PermissionMode), AskedBy: t.AskedByClient,
 		AskedAt: t.AskedAt.UTC().Format(time.RFC3339), State: apiwire.TaskState(t.State)}
 }
 
@@ -104,7 +104,7 @@ func (o *WorkspaceOps) waitingTaskFor(ctx context.Context, ws workspace.Workspac
 // bounds and the mode to those a schedule may be saved in, auto when none is named.
 func (o *WorkspaceOps) AskTask(ctx context.Context, g *webauth.Grant, id, prompt, mode string,
 ) (WaitingTask, *Refusal) {
-	task, refused := checkTask(GiveTaskRequest{Prompt: prompt, PermissionMode: mode})
+	task, refused := checkTask(GiveTaskRequest{Prompt: prompt, PermissionMode: apiwire.SettableMode(mode)})
 	if refused != nil {
 		return WaitingTask{}, refused
 	}
@@ -188,7 +188,7 @@ func (o *WorkspaceOps) ConfirmTask(ctx context.Context, g *webauth.Grant, id, ta
 	}
 
 	return ConfirmTaskResponse{Workspace: a.Workspace.ID, Task: taskID, Rode: c.Rode, Request: c.Request,
-		PermissionMode: c.Mode}, nil
+		PermissionMode: apiwire.SettableMode(c.Mode)}, nil
 }
 
 // DiscardTask discards workspace id's waiting task taskID for the grant's person, its owner alone,

@@ -135,6 +135,30 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.FleetStore.reason":    words(billetlease.CacheStoreReasons(), ""),
 		"api.SessionResponse.kind": words([]webauth.Kind{webauth.KindGitHub, webauth.KindOIDC}),
 		"api.AlertNotice.state":    words(alloc.AlertNoticeStates()),
+		// THE LAST (#2111): a workspace's request, role and share's grantee, a task's permission mode, the
+		// caches (each answered empty where nothing was recorded), the energy's attribution and a prediction's
+		// level.
+		"apiwire.WorkspaceResponse.request": words(workspace.Requests()),
+		"apiwire.WorkspaceResponse.role": words([]workspace.Role{workspace.BasisOwner, workspace.RoleViewer,
+			workspace.RoleCollaborator}),
+		"apiwire.WorkspaceShare.grantee": words([]workspace.GranteeKind{workspace.GranteePerson,
+			workspace.GranteeWriters}),
+		"apiwire.CreateWorkspaceRequest.permission_mode": words(settable()),
+		"apiwire.GiveTaskRequest.permission_mode":        words(settable()),
+		"apiwire.GiveTaskResponse.permission_mode":       words(settable()),
+		"apiwire.WaitingTask.permission_mode":            words(settable(), ""),
+		"apiwire.ConfirmTaskResponse.permission_mode":    words(settable()),
+		"api.CacheSummary.image":                         words(billetlease.ImageCaches(), ""),
+		"api.CacheSummary.actions":                       words(billetlease.ActionsCaches(), ""),
+		"api.CacheSummary.sticky":                        words(billetlease.BuildCacheOutcomes(), ""),
+		"api.CacheSummary.npm":                           words(billetlease.BuildCacheOutcomes(), ""),
+		"jobrecord.Cache.image":                          words(billetlease.ImageCaches(), ""),
+		"jobrecord.Cache.actions":                        words(billetlease.ActionsCaches(), ""),
+		"jobrecord.Cache.git":                            words(billetlease.BuildCacheOutcomes(), ""),
+		"api.OutcomeCount.outcome":                       cacheOutcomes(),
+		"api.EnergyFigure.source":                        words(billetlease.EnergySources(), "estimate"),
+		"api.EnergySource.source":                        words(billetlease.EnergySources(), "estimate"),
+		"jobrecord.PredictionJSON.level":                 words(alloc.RuntimeLevels()),
 	} {
 		if got := enums[member]; !slices.Equal(got, source) {
 			t.Errorf("the API names %s as %v; its source's set is %v", member, got, source)
@@ -153,7 +177,7 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.BrowserContextResponse.status", "apiwire.RunResponse.suspension_detail", "api.StartLiveViewRequest.mode", "api.MintedLiveViewResponse.mode",
 		"api.RevokedLiveViewResponse.mode", "api.SecretDeclaration.target", "api.SecretValueBody.encoding",
 		"api.StatsBefore.state", "api.FleetHost.state", "api.FleetStore.state", "api.JobSummary.state",
-		"api.StateCount.state",
+		"api.StateCount.state", "api.CacheOutcomes.cache", "api.RepositoryCache.cache",
 	} {
 		if len(enums[member]) == 0 {
 			t.Errorf("the API names no values for %s", member)
@@ -235,4 +259,13 @@ func TestAnEventsWordsAreOpen(t *testing.T) {
 // settable is every permission mode a schedule may be saved in.
 func settable() []schedule.PermissionMode {
 	return slices.DeleteFunc(schedule.PermissionModes(), func(m schedule.PermissionMode) bool { return !m.Settable() })
+}
+
+// cacheOutcomes is every word any cache is recorded in, once each.
+func cacheOutcomes() []string {
+	all := append(append(words(billetlease.ImageCaches()), words(billetlease.ActionsCaches())...),
+		words(billetlease.BuildCacheOutcomes())...)
+	slices.Sort(all)
+
+	return slices.Compact(all)
 }
