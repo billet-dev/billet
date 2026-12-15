@@ -1,4 +1,5 @@
-# Watch actions/runner for a release, and open a pull request bumping the pin.
+# Watch actions/runner for a release, push a branch bumping the pin, and open an issue
+# asking for its pull request.
 #
 # WHY A PULL REQUEST AND NOT A BUILD. GitHub stops sending jobs to a self-hosted
 # runner more than 30 days behind a release, and billet's runners cannot update
@@ -10,6 +11,14 @@
 # the reason — "since images won't be built until the generated PR is merged we still
 # have room to wait before triggering a build should there be any problems with the
 # runner release."
+#
+# WHY AN ISSUE AND NOT THE PULL REQUEST ITSELF. The repository keeps "Allow GitHub
+# Actions to create and approve pull requests" off, and its owner means it to stay
+# off: a run's token is refused `createPullRequest` (measured 2026-12-15, run
+# 49459050469, after the branch had been pushed). So the run pushes the branch and
+# opens an issue naming it; a person opens the pull request from the branch, which is
+# the gate anyway. The job holds `contents: write` for the branch and `issues: write`
+# for the issue, and no pull-request permission at all.
 #
 # WHY POLLING RATHER THAN BEING TOLD. A `repository_dispatch` from actions/runner
 # would need a token with write access to this repository held by somebody else, and
@@ -25,16 +34,29 @@ on:
     - cron: "17 7 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
+
+# ONE RUN AT A TIME, whatever triggered it and on whatever ref: two runs that both found
+# no issue for a release would both open one.
+concurrency:
+  group: runner-release
+  cancel-in-progress: false
 
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
     steps:
+      # MAIN, WHATEVER REF STARTED THE RUN: a run dispatched on the bump's own branch
+      # would read the new pin as the current one and close the issue for a bump that
+      # has not merged, and one dispatched on a feature branch would carry its commits
+      # into the bump.
       - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
 
       - name: Read the newest release and the current pin
         id: read
@@ -92,10 +114,15 @@ jobs:
           sha_win_x64=$(sha_for win-x64)
           # BILLET_SHA_EXTRACT_END
 
-          case "$version" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "github named the release '$version', which is not a version" >&2; exit 1 ;;
-          esac
+          # THREE NUMBERS AND NOTHING ELSE: the version names a branch and a URL, and a
+          # tag such as 2.340.0#1 would make the issue's compare URL another ref's.
+          # Run by TestAVersionIsThreeNumbers.
+          # BILLET_VERSION_CHECK_BEGIN
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "github named the release '$version', which is not a version" >&2
+            exit 1
+          fi
+          # BILLET_VERSION_CHECK_END
 
           for pair in "linux-x64:$sha" "linux-arm64:$sha_linux_arm64" "osx-arm64:$sha_osx_arm64" "win-x64:$sha_win_x64"; do
             platform=${pair%%:*}
@@ -114,6 +141,19 @@ jobs:
 
           current=$(awk 'NR==1{print $1}' internal/runnerrelease/pinned.txt)
 
+          # THE DEADLINE FROM A DATE THAT IS ONE, or no run: GNU date reads "" as
+          # today and a failed inner date as 1970, either a plausible wrong deadline.
+          # Run by TestTheDeadlineIsThirtyDaysFromAPublicationThatIsOne.
+          # BILLET_DEADLINE_BEGIN
+          published=$(printf '%s' "$body" | jq -r '.published_at // ""')
+          case "$published" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) echo "github gave $version no publication time ('$published')" >&2; exit 1 ;;
+          esac
+          published_epoch=$(date -u -d "$published" +%s)
+          deadline=$(date -u -d "@$((published_epoch + 30 * 86400))" +%Y-%m-%d)
+          # BILLET_DEADLINE_END
+
           {
             echo "version=$version"
             echo "sha=$sha"
@@ -121,11 +161,11 @@ jobs:
             echo "sha_osx_arm64=$sha_osx_arm64"
             echo "sha_win_x64=$sha_win_x64"
             echo "current=$current"
-            echo "published=$(printf '%s' "$body" | jq -r '.published_at')"
+            echo "published=$published"
+            echo "deadline=$deadline"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Open a pull request
-        if: steps.read.outputs.version != steps.read.outputs.current
+      - name: Push the bump's branch and keep its issue
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.read.outputs.version }}
@@ -135,18 +175,58 @@ jobs:
           SHA_WIN_X64: ${{ steps.read.outputs.sha_win_x64 }}
           CURRENT: ${{ steps.read.outputs.current }}
           PUBLISHED: ${{ steps.read.outputs.published }}
+          DEADLINE: ${{ steps.read.outputs.deadline }}
+          REPOSITORY: ${{ github.repository }}
+        # THE WHOLE STEP IS RUN BY internal/runnerrelease's tests (issue_test.go),
+        # decoded from this file as GitHub decodes it, against a real repository as
+        # origin and a `gh` that records what it is asked.
         run: |
           set -euo pipefail
 
-          branch="runner-release/$VERSION"
+          title_of() { printf 'Runner: actions/runner %s is out; open its PR from runner-release/%s' "$1" "$1"; }
 
-          # ALREADY OPEN IS NOT A FAILURE. This runs daily and a release stands for
-          # weeks, so most days there is a pull request sitting there already —
-          # opening a second one every morning would train everybody to ignore them.
-          if gh pr list --head "$branch" --state open --json number --jq 'length' | grep -qv '^0$'; then
-            echo "a pull request for $VERSION is already open"
+          # EVERY OPEN ISSUE THIS WORKFLOW OPENS, as "<number> <version>" lines in
+          # number order: every page of the repository's open issues read (never
+          # search, whose index lags, and never a first page alone), pull requests
+          # left out, only a title exactly of title_of's shape, each issue once though
+          # two pages listed it (an issue opened between two page reads moves the
+          # rest along a place), in number order, as unique_by leaves them. A failed
+          # read fails the run: the pipeline's status is the function's.
+          release_issues() {
+            gh api --paginate "repos/$REPOSITORY/issues?state=open&per_page=100" |
+              jq -rs '[add // [] | unique_by(.number) | .[] | select(.pull_request == null) | . as $i
+                | ($i.title | capture("^Runner: actions/runner (?<v>[0-9]+[.][0-9]+[.][0-9]+) is out; open its PR from runner-release/(?<w>[0-9]+[.][0-9]+[.][0-9]+)$"))
+                | select(.v == .w) | "\($i.number) \(.v)"] | .[]'
+          }
+          issues=$(release_issues)
+
+          # ONE ISSUE STANDS, AND ONLY FOR THE NEWEST RELEASE WHILE THE PIN IS BEHIND
+          # IT. Every other release's issue is closed on every run: one the pin took
+          # up, one the pin went past (two merged between polls, or a poll that
+          # failed), and one a newer release supersedes. Of two for the same
+          # release, the lowest number stands and the rest are closed as its
+          # duplicates.
+          keep=""
+          while read -r number version; do
+            [ -n "$number" ] || continue
+            if [ "$version" = "$VERSION" ] && [ "$VERSION" != "$CURRENT" ]; then
+              if [ -z "$keep" ]; then
+                keep=$number
+                continue
+              fi
+              gh issue close "$number" --repo "$REPOSITORY" --comment "A duplicate of #$keep."
+            elif [ "$version" = "$CURRENT" ]; then
+              gh issue close "$number" --repo "$REPOSITORY" --comment "The pin is now \`$CURRENT\`."
+            else
+              gh issue close "$number" --repo "$REPOSITORY" --comment "The pin is now \`$CURRENT\`, and the newest release is \`$VERSION\`."
+            fi
+          done <<<"$issues"
+
+          if [ "$VERSION" = "$CURRENT" ]; then
             exit 0
           fi
+
+          branch="runner-release/$VERSION"
 
           # THE WHOLE FILE, BECAUSE THE WHOLE FILE IS ABOUT ONE VERSION. Line 1 is
           # the version and its linux-x64 checksum, and the rows below are the same
@@ -171,9 +251,44 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add internal/runnerrelease/pinned.txt
-          git commit --file - <<COMMIT
+
+          # WHETHER THE BRANCH IS THERE, present or absent, by its exact name:
+          # ls-remote matches a ref's tail, so archive/runner-release/<v> would answer
+          # for runner-release/<v>. A git that could not ask fails the run.
+          branch_presence() {
+            local refs
+            refs=$(git ls-remote origin "refs/heads/$branch") || return
+            printf '%s\n' "$refs" | awk -v r="refs/heads/$branch" \
+              '$2 == r { found = 1 } END { print (found ? "present" : "absent") }'
+          }
+
+          # WHAT A BRANCH ALREADY THERE HOLDS: reused when its pinned.txt is what this
+          # run renders, differs when it is not; a comparison git could not make
+          # fails the run rather than telling a person their branch differs.
+          judge_branch() {
+            git fetch --no-tags --depth=1 origin "refs/heads/$branch"
+            local status=0
+            git diff --quiet FETCH_HEAD -- internal/runnerrelease/pinned.txt || status=$?
+            case "$status" in
+              0) branch_state=reused ;;
+              1) branch_state=differs ;;
+              *) echo "could not compare $branch with the bump (git diff said $status)" >&2; exit "$status" ;;
+            esac
+          }
+
+          # THE BRANCH IS PUSHED ONLY WHERE NONE EXISTS, and the remote holds it to
+          # that: the lease with no expected value refuses the push if the branch
+          # appeared after the check, where a plain push would fast-forward a branch
+          # somebody made from main. A branch already there is never overwritten
+          # (a refused push is read again as one already there), and failing the run
+          # every morning, as a rejected push did until 2026-12-15, says nothing.
+          presence=$(branch_presence)
+          if [ "$presence" = present ]; then
+            judge_branch
+          else
+            git checkout -b "$branch"
+            git add internal/runnerrelease/pinned.txt
+            git commit --signoff --file - <<COMMIT
           Runner: take up actions/runner $VERSION
 
           Published $PUBLISHED; the pin was $CURRENT.
@@ -183,25 +298,58 @@ jobs:
           config carries DisableUpdate=True, so the runner baked into an image is the
           runner forever.
 
-          Opened by the daily poll rather than applied automatically, so a bad runner
+          Pushed by the daily poll rather than applied automatically, so a bad runner
           release does not reach a fleet without somebody agreeing to it.
           COMMIT
+            if git push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"; then
+              branch_state=pushed
+            else
+              presence=$(branch_presence)
+              if [ "$presence" != present ]; then
+                echo "could not push $branch, and it is not there" >&2
+                exit 1
+              fi
+              judge_branch
+            fi
+          fi
 
-          git push origin "$branch"
+          compare="https://github.com/$REPOSITORY/compare/main...$branch?expand=1"
+          case "$branch_state" in
+            differs)
+              branch_note="**The branch \`$branch\` was already there, and its \`internal/runnerrelease/pinned.txt\` is not what this run renders**, so it was left as it is. Compare it with the checksums below before opening its pull request, or delete the branch and the next run pushes it again." ;;
+            reused)
+              branch_note="The branch \`$branch\` holds the bump: its \`internal/runnerrelease/pinned.txt\` is what this run renders." ;;
+            *)
+              branch_note="The branch \`$branch\` holds the bump, pushed by this run." ;;
+          esac
+          body=$(cat <<BODY
+          \`actions/runner\` **$VERSION** was published on $PUBLISHED. The pin is \`$CURRENT\`.
 
-          gh pr create --head "$branch" --title "Runner: take up actions/runner $VERSION" --body "\
-          \`actions/runner\` **$VERSION** was published on $PUBLISHED. The pin was \`$CURRENT\`.
+          **This release's thirty days end on $DEADLINE**: GitHub stops sending jobs to a runner of \`$CURRENT\` then, or sooner if another release came out between the two (\`billet runner check\` says which), however long the bump takes to merge. billet's runners cannot update themselves: a JIT configuration carries \`DisableUpdate = True\`, so the runner baked into an image is the runner forever.
 
-          **The clock starts at the release, not at merge.** GitHub stops sending jobs to a
-          self-hosted runner more than 30 days behind a release, and billet's runners cannot
-          update themselves out of it: a JIT configuration carries \`DisableUpdate = True\`, so
-          the runner baked into an image is the runner forever.
+          $branch_note Open its pull request: $compare
 
-          Merging this moves the pin, which is what the guest-image workflow bakes in and
-          what \`billet ami\` installs. Merging is deliberately the gate: a bad runner release
-          should not reach a fleet without somebody agreeing to it.
+          This workflow cannot open it, because GitHub Actions is not allowed to create pull requests in this repository; merging is the gate either way, so a bad runner release does not reach a fleet without somebody agreeing to it.
 
-          Nothing is verified by opening this. The guest-image workflow builds the image and
-          proves it boots — under Firecracker, on a hosted runner, which does have
-          \`/dev/kvm\`. \`billet images verify\` then proves it against a real cluster, which is
-          the half a hosted runner genuinely cannot do."
+          The SHA-256 checksums the bump pins, each read from the release notes between its own platform's \`<!-- BEGIN SHA -->\` and \`<!-- END SHA -->\` markers:
+
+          | Platform | SHA-256 |
+          |---|---|
+          | linux-x64 | \`$SHA\` |
+          | linux-arm64 | \`$SHA_LINUX_ARM64\` |
+          | osx-arm64 | \`$SHA_OSX_ARM64\` |
+          | win-x64 | \`$SHA_WIN_X64\` |
+
+          Nothing is verified by pushing the branch. The guest-image workflow checks the image's contents, and \`billet images pull --verify\` on a node boots it before any node uses it.
+          BODY
+          )
+
+          # ONE ISSUE A RELEASE, its body kept current. This runs daily and a release
+          # stands for weeks; a second issue every morning would train everybody to
+          # ignore them.
+          if [ -n "$keep" ]; then
+            gh issue edit "$keep" --repo "$REPOSITORY" --body "$body"
+            echo "issue #$keep for $VERSION is open; its body is current (branch $branch_state)"
+          else
+            gh issue create --repo "$REPOSITORY" --title "$(title_of "$VERSION")" --body "$body"
+          fi
