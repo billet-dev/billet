@@ -3952,7 +3952,10 @@ func TestTheQuiesceResetsOnlyWhatItKilledAndAFailedResetRefusesNothing(t *testin
 		case line == "systemctl show --property=ControlGroup --value cron.service":
 			return "\n", nil
 		case strings.HasPrefix(line, "systemctl reset-failed ") && !slices.Contains(args, "snapd.service"):
-			_, _ = output(ctx, bound, cmd, args...)
+			// RECORDED AS RUN, then answered as systemd answers an unloaded unit.
+			if _, err := output(ctx, bound, cmd, args...); err != nil {
+				return "", err
+			}
 
 			return "", errors.New("Failed to reset failed state of unit: Unit not loaded.")
 		}
@@ -4424,7 +4427,8 @@ func TestAUnitWithNoCgroupAtTheQuiesceThatRunsAtItsPlaceIsKilledThere(t *testing
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
 		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value cron.service" {
 			// NONE FOR THE QUIESCE'S READ AND ITS SECOND ASK, ITS OWN ONCE SYSTEMD STARTED IT AGAIN.
-			if reads++; reads <= 2 {
+			reads++
+			if reads <= 2 {
 				return "\n", nil
 			}
 		}

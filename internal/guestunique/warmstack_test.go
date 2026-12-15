@@ -553,7 +553,10 @@ func TestAFailedStopOfDockerdRefusesNothing(t *testing.T) {
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
 		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl stop --no-block docker.service" {
-			_, _ = output(ctx, bound, cmd, args...)
+			// RECORDED AS RUN, then answered as systemd answers an unloaded unit.
+			if _, err := output(ctx, bound, cmd, args...); err != nil {
+				return "", err
+			}
 
 			return "", errors.New("Failed to stop docker.service: Unit docker.service not loaded.")
 		}
@@ -599,7 +602,10 @@ func TestADockerdAUnitBeforeItNeedsIsLeftRunningUntilItsPlace(t *testing.T) {
 
 				switch {
 				case strings.HasPrefix(line, "systemctl show --property=RequisiteOf "):
-					_, _ = output(ctx, bound, cmd, args...)
+					// RECORDED AS RUN, then answered as the case says.
+					if _, err := output(ctx, bound, cmd, args...); err != nil {
+						return "", err
+					}
 
 					return answer()
 				case line == "systemctl restart rsyslog.service systemd-journald.service" && !asked:
