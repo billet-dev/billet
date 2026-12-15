@@ -1121,18 +1121,27 @@ export interface components {
         };
         /** @description AuditRecordResponse is one record of the audit. */
         "api.AuditRecordResponse": {
-            /** @description Actor is who acted: application (one of its keys), live_view (a live view's token's holder), operator, or controller (billet itself, a timeout or a proof). */
-            actor: string;
+            /**
+             * @description Actor is who acted: application (one of its keys), live_view (a live view's token's holder), operator, or controller (billet itself, a timeout or a proof).
+             * @enum {string}
+             */
+            actor: "application" | "live_view" | "operator" | "controller" | "other";
             /** @description At is when it happened, RFC 3339 on billet's clock: for a key's use or a live view's opens, the minute they were counted in. */
             at: string;
             id: string;
             /** @description KeyID and KeyPrefix are the key the record is of, by its id and its listed prefix: the key that asked, or for key_created and key_revoked the key made or revoked, which an operator did. */
             key_id?: string;
             key_prefix?: string;
-            /** @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest). */
-            kind: string;
-            /** @description Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered. */
-            method?: string;
+            /**
+             * @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).
+             * @enum {string}
+             */
+            kind: "application_created" | "application_removed" | "quotas_changed" | "key_created" | "key_revoked" | "embed_origins" | "webhook_set" | "webhook_secret_rotated" | "webhook_removed" | "webhook_tested" | "allowed_hosts" | "record_hosts" | "key_used" | "session_started" | "session_ended" | "session_release_asked" | "context_created" | "context_read" | "context_written" | "context_deleted" | "live_view_minted" | "live_view_revoked" | "live_view_opened";
+            /**
+             * @description Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.
+             * @enum {string}
+             */
+            method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "OTHER";
             /** @description Source is the network address the request came from, as the edge saw it: a proxy's where one stands in front. Absent for what no request asked. */
             source?: string;
             /** Format: int64 */
@@ -1151,8 +1160,11 @@ export interface components {
             measured_at?: string;
             /** @description SessionID is the session that wrote the context's READY version. */
             session_id: string;
-            /** @description State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown. */
-            state: string;
+            /**
+             * @description State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown.
+             * @enum {string}
+             */
+            state: "measured" | "unmeasured" | "not_probed" | "not_kept" | "unreadable";
         };
         /** @description BrowserContextList is the contexts a lookup found: none or one. */
         "api.BrowserContextList": {
@@ -1183,8 +1195,11 @@ export interface components {
             last_egress?: components["schemas"]["api.BrowserContextEgressResponse"] | null;
             /** @description Ready is its READY version, absent before one is saved. */
             ready?: components["schemas"]["api.BrowserContextVersionResponse"] | null;
-            /** @description Status is empty (no version saved yet), ready, saving (a persisting session's save is in flight), failed (its newest save failed; any READY version is kept) or locked (a persisting session holds it). */
-            status: string;
+            /**
+             * @description Status is empty (no version saved yet), ready, saving (a persisting session's save is in flight), failed (its newest save failed; any READY version is kept) or locked (a persisting session holds it).
+             * @enum {string}
+             */
+            status: "empty" | "ready" | "locked" | "saving" | "failed";
             stealth: boolean;
         };
         /** @description BrowserContextRunList is a page of a context's runs, newest first. */
@@ -1196,25 +1211,41 @@ export interface components {
         /** @description BrowserContextRunResponse is one run of a context. */
         "api.BrowserContextRunResponse": {
             created_at: string;
-            /** @description Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write). */
-            egress: string;
+            /**
+             * @description Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write).
+             * @enum {string}
+             */
+            egress: "measured" | "unmeasured" | "not_probed" | "not_kept" | "unreadable";
             egress_address?: string;
             egress_measured_at?: string;
-            /** @description EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it. */
-            egress_preference?: string;
+            /**
+             * @description EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it.
+             * @enum {string}
+             */
+            egress_preference?: "" | "at_last_address" | "last_address_unavailable" | "no_host_at_last_address" | "not_recorded" | "unreadable";
             ended_at?: string;
             /** @description KeepAlive is whether the context's keep-alive started it. */
             keep_alive: boolean;
-            /** @description ReleaseReason is why its release was asked, once it was. */
-            release_reason?: string;
+            /**
+             * @description ReleaseReason is why its release was asked, once it was.
+             * @enum {string}
+             */
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive";
             /** @description SessionID is the session the run was. */
             session_id: string;
-            /** @description SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in, signed_out or unknown, SignInReason saying why an answer was unknown), pending while it has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's run older than its answer is kept, or unreadable (the ledger holds an answer billet did not write). */
-            sign_in: string;
-            sign_in_reason?: string;
+            /**
+             * @description SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in, signed_out or unknown, SignInReason saying why an answer was unknown), pending while it has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's run older than its answer is kept, or unreadable (the ledger holds an answer billet did not write).
+             * @enum {string}
+             */
+            sign_in: "signed_in" | "signed_out" | "unknown" | "not_probed" | "pending" | "not_kept" | "unreadable";
+            /** @enum {string} */
+            sign_in_reason?: "neither" | "both" | "not_loaded" | "navigation_failed" | "invalid_selector" | "not_offered" | "not_run" | "locked" | "empty" | "awaiting_sign_in" | "quota" | "no_capacity";
             started_at?: string;
-            /** @description State is the session's state. */
-            state: string;
+            /**
+             * @description State is the session's state.
+             * @enum {string}
+             */
+            state: "starting" | "running" | "releasing" | "released" | "failed";
         };
         /** @description BrowserContextVersionResponse is a context's READY version: when it was saved and how large its profile is. */
         "api.BrowserContextVersionResponse": {
@@ -1270,8 +1301,11 @@ export interface components {
             product?: string;
             /** @description RecordsHosts says the session records the hostnames its requests name, and nothing else of them, for its application's operator (#1587): decided when it was made, while its operator's window was open, and never changed. Never a path, query, header or body. */
             records_hosts: boolean;
-            /** @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not). */
-            release_reason?: string;
+            /**
+             * @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not).
+             * @enum {string}
+             */
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive";
             /**
              * Format: int64
              * @description RestoreMillis and StartMillis are its start's measured times.
@@ -1282,8 +1316,11 @@ export interface components {
             /** Format: int64 */
             start_ms?: number;
             started_at?: string;
-            /** @description State is starting, running, releasing, released or failed. */
-            state: string;
+            /**
+             * @description State is starting, running, releasing, released or failed.
+             * @enum {string}
+             */
+            state: "starting" | "running" | "releasing" | "released" | "failed";
         };
         /** @description CacheOutcomes is what one cache did for the jobs seen. Observed is how many jobs it said anything of; a job it said nothing of is not among them, never counted as a miss. Warm and Cold are those it found warm or cold (none for the Actions cache, which serves calls rather than restores a store). */
         "api.CacheOutcomes": {
@@ -1397,7 +1434,7 @@ export interface components {
             context_id?: string;
             /** @description ExternalID is the context's external id, the application's own. */
             external_id?: string;
-            /** @description Mode is a live view's mode, view or input. */
+            /** @description Mode is a live view's mode, view or input. Like the type, this and the words below are answered as the event was told, a newer billet's included. */
             mode?: string;
             /** @description ProbedAt is when a context's sign-in was probed, RFC 3339. */
             probed_at?: string;
@@ -1428,7 +1465,7 @@ export interface components {
             seq: number;
             /** @description Timestamp is when it happened, RFC 3339 on billet's clock. */
             timestamp: string;
-            /** @description Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. */
+            /** @description Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. Open by design (#2111): a stored event is answered as it was told, so a type a newer billet told is answered too, and a reader ignores one it does not know. */
             type: string;
         };
         /** @description Fleet is the deployment's fleet as its viewers see it. */
@@ -1726,19 +1763,29 @@ export interface components {
             needs_sign_in: boolean;
             /** @description NextRunAt is the slot its next session starts at, RFC 3339. */
             next_run_at: string;
-            /** @description Paused is a reason no slot fires until the keep-alive is set again: not_offered (the context's browser golden's engine does not probe; an operator retires that golden and the context moves to the newest on its next persisting session) or invalid_selector (the browser refused a selector). */
-            paused?: string;
+            /**
+             * @description Paused is a reason no slot fires until the keep-alive is set again: not_offered (the context's browser golden's engine does not probe; an operator retires that golden and the context moves to the newest on its next persisting session) or invalid_selector (the browser refused a selector).
+             * @enum {string}
+             */
+            paused?: "neither" | "both" | "not_loaded" | "navigation_failed" | "invalid_selector" | "not_offered" | "not_run" | "locked" | "empty" | "awaiting_sign_in" | "quota" | "no_capacity";
             probe: components["schemas"]["api.KeepAliveProbeBody"];
             probed_at?: string;
-            /** @description SignIn is what its newest definite probe found, signed_in or signed_out, and ProbedAt when; NeedsSignIn is a sign-out no probe has since proved signed in, which context.needs_sign_in told once for its version. */
-            sign_in?: string;
+            /**
+             * @description SignIn is what its newest definite probe found, signed_in or signed_out, and ProbedAt when; NeedsSignIn is a sign-out no probe has since proved signed in, which context.needs_sign_in told once for its version.
+             * @enum {string}
+             */
+            sign_in?: "signed_in" | "signed_out" | "unknown";
         };
         /** @description KeepAliveRunResponse is one slot of a keep-alive: the session it started, or why none was. */
         "api.KeepAliveRunResponse": {
-            /** @description Answer is signed_in, signed_out or unknown once its probe answered or its session ended; Reason is why an unknown, or why its slot was skipped (locked, empty, quota, no_capacity, awaiting_sign_in). */
-            answer?: string;
+            /**
+             * @description Answer is signed_in, signed_out or unknown once its probe answered or its session ended; Reason is why an unknown, or why its slot was skipped (locked, empty, quota, no_capacity, awaiting_sign_in).
+             * @enum {string}
+             */
+            answer?: "signed_in" | "signed_out" | "unknown";
             ended_at?: string;
-            reason?: string;
+            /** @enum {string} */
+            reason?: "neither" | "both" | "not_loaded" | "navigation_failed" | "invalid_selector" | "not_offered" | "not_run" | "locked" | "empty" | "awaiting_sign_in" | "quota" | "no_capacity";
             session_id?: string;
             slot: string;
         };
@@ -1797,7 +1844,8 @@ export interface components {
             /** @description ExpiresAt is when the token stops opening views, to the nanosecond the ledger keeps. */
             expires_at: string;
             id: string;
-            mode: string;
+            /** @enum {string} */
+            mode: "view" | "input";
             session_id: string;
             subprotocol: string;
             token: string;
@@ -1873,7 +1921,8 @@ export interface components {
             /** @description ExpiresAt is when the token stops opening views, to the nanosecond the ledger keeps. */
             expires_at: string;
             id: string;
-            mode: string;
+            /** @enum {string} */
+            mode: "view" | "input";
             revoked_at: string;
             session_id: string;
             subprotocol: string;
@@ -2065,8 +2114,11 @@ export interface components {
         };
         /** @description StartLiveViewRequest asks for a live view's token. */
         "api.StartLiveViewRequest": {
-            /** @description Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input). */
-            mode: string;
+            /**
+             * @description Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input).
+             * @enum {string}
+             */
+            mode: "view" | "input";
             /**
              * Format: int64
              * @description TTLSeconds is how long the token may open views for: zero is ten minutes, and it is at least 30 seconds and at most an hour. A view already open ends with the token's revocation, its key's, or the session's end, never with this.

@@ -412,6 +412,13 @@
         "properties": {
           "actor": {
             "description": "Actor is who acted: application (one of its keys), live_view (a live view's token's holder), operator, or controller (billet itself, a timeout or a proof).",
+            "enum": [
+              "application",
+              "live_view",
+              "operator",
+              "controller",
+              "other"
+            ],
             "type": "string"
           },
           "at": {
@@ -430,10 +437,45 @@
           },
           "kind": {
             "description": "Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).",
+            "enum": [
+              "application_created",
+              "application_removed",
+              "quotas_changed",
+              "key_created",
+              "key_revoked",
+              "embed_origins",
+              "webhook_set",
+              "webhook_secret_rotated",
+              "webhook_removed",
+              "webhook_tested",
+              "allowed_hosts",
+              "record_hosts",
+              "key_used",
+              "session_started",
+              "session_ended",
+              "session_release_asked",
+              "context_created",
+              "context_read",
+              "context_written",
+              "context_deleted",
+              "live_view_minted",
+              "live_view_revoked",
+              "live_view_opened"
+            ],
             "type": "string"
           },
           "method": {
             "description": "Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.",
+            "enum": [
+              "GET",
+              "HEAD",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "OPTIONS",
+              "OTHER"
+            ],
             "type": "string"
           },
           "source": {
@@ -479,6 +521,13 @@
           },
           "state": {
             "description": "State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown.",
+            "enum": [
+              "measured",
+              "unmeasured",
+              "not_probed",
+              "not_kept",
+              "unreadable"
+            ],
             "type": "string"
           }
         },
@@ -581,6 +630,13 @@
           },
           "status": {
             "description": "Status is empty (no version saved yet), ready, saving (a persisting session's save is in flight), failed (its newest save failed; any READY version is kept) or locked (a persisting session holds it).",
+            "enum": [
+              "empty",
+              "ready",
+              "locked",
+              "saving",
+              "failed"
+            ],
             "type": "string"
           },
           "stealth": {
@@ -628,6 +684,13 @@
           },
           "egress": {
             "description": "Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write).",
+            "enum": [
+              "measured",
+              "unmeasured",
+              "not_probed",
+              "not_kept",
+              "unreadable"
+            ],
             "type": "string"
           },
           "egress_address": {
@@ -638,6 +701,14 @@
           },
           "egress_preference": {
             "description": "EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it.",
+            "enum": [
+              "",
+              "at_last_address",
+              "last_address_unavailable",
+              "no_host_at_last_address",
+              "not_recorded",
+              "unreadable"
+            ],
             "type": "string"
           },
           "ended_at": {
@@ -649,6 +720,18 @@
           },
           "release_reason": {
             "description": "ReleaseReason is why its release was asked, once it was.",
+            "enum": [
+              "explicit",
+              "idle_timeout",
+              "absolute_timeout",
+              "application_removed",
+              "failed_start",
+              "operator",
+              "context_deleted",
+              "context_unavailable",
+              "site_not_offered",
+              "keep_alive"
+            ],
             "type": "string"
           },
           "session_id": {
@@ -657,9 +740,32 @@
           },
           "sign_in": {
             "description": "SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in, signed_out or unknown, SignInReason saying why an answer was unknown), pending while it has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's run older than its answer is kept, or unreadable (the ledger holds an answer billet did not write).",
+            "enum": [
+              "signed_in",
+              "signed_out",
+              "unknown",
+              "not_probed",
+              "pending",
+              "not_kept",
+              "unreadable"
+            ],
             "type": "string"
           },
           "sign_in_reason": {
+            "enum": [
+              "neither",
+              "both",
+              "not_loaded",
+              "navigation_failed",
+              "invalid_selector",
+              "not_offered",
+              "not_run",
+              "locked",
+              "empty",
+              "awaiting_sign_in",
+              "quota",
+              "no_capacity"
+            ],
             "type": "string"
           },
           "started_at": {
@@ -667,6 +773,13 @@
           },
           "state": {
             "description": "State is the session's state.",
+            "enum": [
+              "starting",
+              "running",
+              "releasing",
+              "released",
+              "failed"
+            ],
             "type": "string"
           }
         },
@@ -809,6 +922,18 @@
           },
           "release_reason": {
             "description": "ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not).",
+            "enum": [
+              "explicit",
+              "idle_timeout",
+              "absolute_timeout",
+              "application_removed",
+              "failed_start",
+              "operator",
+              "context_deleted",
+              "context_unavailable",
+              "site_not_offered",
+              "keep_alive"
+            ],
             "type": "string"
           },
           "restore_ms": {
@@ -829,6 +954,13 @@
           },
           "state": {
             "description": "State is starting, running, releasing, released or failed.",
+            "enum": [
+              "starting",
+              "running",
+              "releasing",
+              "released",
+              "failed"
+            ],
             "type": "string"
           }
         },
@@ -1203,7 +1335,7 @@
             "type": "string"
           },
           "mode": {
-            "description": "Mode is a live view's mode, view or input.",
+            "description": "Mode is a live view's mode, view or input. Like the type, this and the words below are answered as the event was told, a newer billet's included.",
             "type": "string"
           },
           "probed_at": {
@@ -1275,7 +1407,7 @@
             "type": "string"
           },
           "type": {
-            "description": "Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test.",
+            "description": "Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. Open by design (#2111): a stored event is answered as it was told, so a type a newer billet told is answered too, and a reader ignores one it does not know.",
             "type": "string"
           }
         },
@@ -2264,6 +2396,20 @@
           },
           "paused": {
             "description": "Paused is a reason no slot fires until the keep-alive is set again: not_offered (the context's browser golden's engine does not probe; an operator retires that golden and the context moves to the newest on its next persisting session) or invalid_selector (the browser refused a selector).",
+            "enum": [
+              "neither",
+              "both",
+              "not_loaded",
+              "navigation_failed",
+              "invalid_selector",
+              "not_offered",
+              "not_run",
+              "locked",
+              "empty",
+              "awaiting_sign_in",
+              "quota",
+              "no_capacity"
+            ],
             "type": "string"
           },
           "probe": {
@@ -2274,6 +2420,11 @@
           },
           "sign_in": {
             "description": "SignIn is what its newest definite probe found, signed_in or signed_out, and ProbedAt when; NeedsSignIn is a sign-out no probe has since proved signed in, which context.needs_sign_in told once for its version.",
+            "enum": [
+              "signed_in",
+              "signed_out",
+              "unknown"
+            ],
             "type": "string"
           }
         },
@@ -2292,12 +2443,31 @@
         "properties": {
           "answer": {
             "description": "Answer is signed_in, signed_out or unknown once its probe answered or its session ended; Reason is why an unknown, or why its slot was skipped (locked, empty, quota, no_capacity, awaiting_sign_in).",
+            "enum": [
+              "signed_in",
+              "signed_out",
+              "unknown"
+            ],
             "type": "string"
           },
           "ended_at": {
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "neither",
+              "both",
+              "not_loaded",
+              "navigation_failed",
+              "invalid_selector",
+              "not_offered",
+              "not_run",
+              "locked",
+              "empty",
+              "awaiting_sign_in",
+              "quota",
+              "no_capacity"
+            ],
             "type": "string"
           },
           "session_id": {
@@ -2487,6 +2657,10 @@
             "type": "string"
           },
           "mode": {
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "session_id": {
@@ -2772,6 +2946,10 @@
             "type": "string"
           },
           "mode": {
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "revoked_at": {
@@ -3431,6 +3609,10 @@
         "properties": {
           "mode": {
             "description": "Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input).",
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "ttl_s": {

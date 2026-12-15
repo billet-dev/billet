@@ -49,7 +49,8 @@ type EventResponse struct {
 	ID string `json:"id"`
 	// Type is session.started, session.ended, session.failed, session.idle_timeout,
 	// context.saved, context.save_failed, context.deleted, context.needs_sign_in,
-	// live_view.opened or webhook.test.
+	// live_view.opened or webhook.test. Open by design (#2111): a stored event is answered as it was
+	// told, so a type a newer billet told is answered too, and a reader ignores one it does not know.
 	Type string `json:"type"`
 	// Timestamp is when it happened, RFC 3339 on billet's clock.
 	Timestamp     string `json:"timestamp"`
@@ -69,7 +70,8 @@ type EventData struct {
 	ExternalID string `json:"external_id,omitempty"`
 	VersionID  string `json:"version_id,omitempty"`
 	ViewID     string `json:"view_id,omitempty"`
-	// Mode is a live view's mode, view or input.
+	// Mode is a live view's mode, view or input. Like the type, this and the words below are answered as
+	// the event was told, a newer billet's included.
 	Mode string `json:"mode,omitempty"`
 	// State is the session's state when the event was told.
 	State string `json:"state,omitempty"`
