@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 123
+	Version = 124
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1578,6 +1578,16 @@ const (
 	// job, which a reader takes from the report's head as before. An older node sends none. MinVersion
 	// does not move.
 	VersionGuestMemory = 123
+
+	// VersionBrowserStrictEgress is the version from which a node refuses a strict context's session
+	// (#1565) whose egress probe the edge did not answer recorded and matching its context's pin:
+	// BrowserStart.StrictEgress asks it, and a refused start answers WorkspaceResult.EgressRefused beside
+	// nothing started, before its guest's egress opened.
+	//
+	// REFUSED: the plane places a strict session only on a node at it (alloc.StrictEgressWireVersion,
+	// held equal); an older node decodes a start leniently and would run the session whatever its
+	// address. MinVersion does not move.
+	VersionBrowserStrictEgress = 124
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

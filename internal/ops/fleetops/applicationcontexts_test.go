@@ -210,3 +210,76 @@ func TestEveryPreferenceIsSaidInItsOwnWords(t *testing.T) {
 		t.Errorf("none to prefer is said %q, want nothing", got)
 	}
 }
+
+// AN OPERATOR READS AN APPLICATION'S STRICT CONTEXTS BY THEIR PIN (#1565), as text or JSON, one not yet
+// pinned said so, a context that is not strict left out; and a context's runs say it is strict.
+func TestAnOperatorReadsAnApplicationsStrictContexts(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := writeJobsConfig(t, stateDir)
+	apps(t, cfg, "", "create", "--name", "backend", "--owner", "acme")
+
+	var appID string
+
+	withLedger(t, cfg, func(a *alloc.Allocator) {
+		ap, err := a.ApplicationNamed(t.Context(), "backend")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		appID = ap.ID
+	})
+
+	if out, _ := apps(t, cfg, "", "contexts", "strict", "backend"); !strings.Contains(out, "has no strict context") {
+		t.Errorf("an application with no strict context printed %q", out)
+	}
+
+	contextID := contextWithRuns(t, stateDir, appID)
+
+	withLedger(t, cfg, func(a *alloc.Allocator) {
+		for _, c := range []alloc.BrowserContextRequest{
+			{ApplicationID: appID, ExternalID: "waiting", Chosen: "{}", Strict: true},
+			{ApplicationID: appID, ExternalID: "loose", Chosen: "{}"},
+		} {
+			if _, err := a.CreateBrowserContext(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if _, err := a.SetContextStrict(t.Context(), appID, contextID, true, "application"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	out, _ := apps(t, cfg, "", "contexts", "strict", "backend")
+	for _, want := range []string{`context "user-1" (` + contextID + `): pinned to 9.9.9.9 since `,
+		`context "waiting" (`, "not pinned yet: its next measured session pins it"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("contexts strict printed %q; want it to say %q", out, want)
+		}
+	}
+
+	if strings.Contains(out, "loose") {
+		t.Errorf("contexts strict printed a context that is not strict: %q", out)
+	}
+
+	shown, _ := apps(t, cfg, "", "contexts", "strict", "--json", "backend")
+
+	var got []strictContextJSON
+	if err := json.Unmarshal([]byte(shown), &got); err != nil || len(got) != 2 {
+		t.Fatalf("contexts strict --json printed %s (%v)", shown, err)
+	}
+
+	byExternal := map[string]strictContextJSON{got[0].ExternalID: got[0], got[1].ExternalID: got[1]}
+	if p := byExternal["user-1"]; p.ID != contextID || p.Pin != "9.9.9.9" || p.PinnedAt == nil {
+		t.Errorf("the pinned context printed %+v", p)
+	}
+
+	if w := byExternal["waiting"]; w.Pin != "" || w.PinnedAt != nil {
+		t.Errorf("the context not yet pinned printed %+v", w)
+	}
+
+	if runs, _ := apps(t, cfg, "", "contexts", "runs", "backend", "user-1"); !strings.Contains(runs,
+		"It is strict, pinned to 9.9.9.9") {
+		t.Errorf("a strict context's runs printed %q", runs)
+	}
+}

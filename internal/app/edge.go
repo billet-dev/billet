@@ -453,7 +453,7 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		// AND ITS BROWSER CONTEXTS where server.browsers.contexts keeps them (#1023), and
 		// their keep-alives where those are configured (#1032).
 		if cfg.Server.Browsers.Contexts != nil {
-			apiOpts = append(apiOpts, api.WithContexts(&edgeContexts{a: a}))
+			apiOpts = append(apiOpts, api.WithContexts(&edgeContexts{a: a, strict: egressProbeURL(cfg) != ""}))
 
 			if cfg.Server.Browsers.Contexts.KeepAlive != nil {
 				apiOpts = append(apiOpts, api.WithKeepAlives(&edgeKeepAlives{requests: browsers.requests}))

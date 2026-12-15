@@ -684,6 +684,8 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/browser/contexts", on(a.contextRoute(a.findBrowserContext)))
 	handle("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
 	handle("GET /api/v1/browser/contexts/{id}/runs", on(a.contextRoute(a.listBrowserContextRuns)))
+	handle("PATCH /api/v1/browser/contexts/{id}", on(a.contextRoute(a.updateBrowserContext)))
+	handle("DELETE /api/v1/browser/contexts/{id}/egress", on(a.contextRoute(a.clearBrowserContextEgress)))
 	handle("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
 	handle("GET /api/v1/events", on(a.listEvents))
 	handle("GET /api/v1/audit", on(a.listAudit))

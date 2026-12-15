@@ -63,6 +63,8 @@ type fakeNft struct {
 	denyHeld                        bool
 	// refuseHeld says an open fork's refusal chain is there (#2093), absent otherwise.
 	refuseHeld bool
+	// jobChain answers a listing of a guest's job chain (#2129), absent where it is empty.
+	jobChain string
 	// tableListing answers a listing of a whole table; with none, it cannot be read.
 	tableListing func(call string) string
 	// setListing replaces the denied set's listing.
@@ -213,6 +215,12 @@ func (f *fakeNft) run(_ context.Context, script string, args ...string) ([]byte,
 		return []byte(cmp.Or(f.closedPorts, `{"nftables":[{"set":{"elem":[]}}]}`)), nil
 	case strings.Contains(call, "list map"):
 		return []byte(anEmptyMap), nil
+	case strings.Contains(call, "list chain") && strings.Contains(call, "job_"):
+		if f.jobChain == "" {
+			return nil, errors.New("Error: No such file or directory")
+		}
+
+		return []byte(f.jobChain), nil
 	case strings.Contains(call, "list chain") && strings.Contains(call, "refuse_"):
 		if !f.refuseHeld {
 			return nil, errors.New("Error: No such file or directory")
