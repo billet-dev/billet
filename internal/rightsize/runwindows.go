@@ -1,0 +1,77 @@
+package rightsize
+
+import (
+	"context"
+
+	"github.com/billet-dev/billet/internal/alloc"
+)
+
+// RunWindowStore is where run windows are derived from and kept (#2104): the ledger, through the
+// allocator.
+type RunWindowStore interface {
+	RunWindowsDue(ctx context.Context, after string, limit int) ([]alloc.PendingRunWindow, string, error)
+	RecordJobRunWindows(ctx context.Context, rows []alloc.LeaseRunWindow) (int, error)
+}
+
+// RunWindowTally is what a pass did: the series it read whose run window was due, how many rows it kept,
+// and how many it could not derive (a series whose ledger copy is not base64, a window this binary cannot
+// read, a lease or window the ledger's record cannot hold, or a figure it refuses), which keep none and
+// are read as their series by a reader.
+type RunWindowTally struct {
+	Due, Kept, Skipped int
+}
+
+// DeriveRunWindows derives and keeps the run windows due among the kept series after after, in lease id
+// order, a page a read and a short write, for at most pages pages, or to the last series where pages is 0.
+// It answers where the next pass starts, empty once it read the last series, and what it did. The control
+// plane's sweep runs it a bounded pass at a time; `billet jobs run-windows backfill` runs it to the end. A
+// series whose window is not due (its job has no result yet, or a row for its window already) costs a key's
+// read and none of its bytes.
+func DeriveRunWindows(ctx context.Context, store RunWindowStore, after string, pages int,
+) (string, RunWindowTally, error) {
+	var tally RunWindowTally
+
+	for read := 0; pages == 0 || read < pages; read++ {
+		if err := ctx.Err(); err != nil {
+			return after, tally, err
+		}
+
+		due, last, err := store.RunWindowsDue(ctx, after, alloc.MaxRunWindowBatch)
+		if err != nil {
+			return after, tally, err
+		}
+		if last == "" {
+			return "", tally, nil
+		}
+
+		rows := make([]alloc.LeaseRunWindow, 0, len(due))
+		for i := range due {
+			p := &due[i]
+			if p.Unreadable || p.From.IsZero() || p.To.IsZero() || !alloc.RunWindowFits(p.LeaseID, p.StartedAt,
+				p.ResultAt) {
+				tally.Skipped++
+
+				continue
+			}
+			// A ROW THE RECORD REFUSES IS SKIPPED, never the batch it is in: one would stop every pass at its page.
+			w := RunWindowOf(p.Codec, p.Data, p.From, p.To)
+			if w.Validate() != nil {
+				tally.Skipped++
+
+				continue
+			}
+			rows = append(rows, alloc.LeaseRunWindow{LeaseID: p.LeaseID, StartedAt: p.StartedAt,
+				ResultAt: p.ResultAt, Window: w})
+		}
+		tally.Due += len(due)
+
+		kept, err := store.RecordJobRunWindows(ctx, rows)
+		if err != nil {
+			return after, tally, err
+		}
+		tally.Kept += kept
+		after = last
+	}
+
+	return after, tally, nil
+}

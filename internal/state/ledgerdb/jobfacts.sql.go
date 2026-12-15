@@ -48,16 +48,24 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        CAST(CASE WHEN m.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_memory,
        CAST(COALESCE(m.kept_whole, 0) AS BIGINT) AS memory_kept_whole,
        CAST(COALESCE(m.samples, 0) AS BIGINT) AS memory_samples,
-       m.peak_used_bytes AS memory_peak_used_bytes, m.peak_total_bytes AS memory_peak_total_bytes
+       m.peak_used_bytes AS memory_peak_used_bytes, m.peak_total_bytes AS memory_peak_total_bytes,
+       CAST(CASE WHEN w.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_window,
+       CAST(COALESCE(w.readable, 0) AS BIGINT) AS window_readable,
+       w.span_ns AS window_span_ns, w.covered_ns AS window_covered_ns,
+       w.inner_span_ns AS window_inner_span_ns, w.inner_covered_ns AS window_inner_covered_ns,
+       w.inner_cpu_us AS window_inner_cpu_us
   FROM job_history h
-  LEFT JOIN job_series s ON s.lease_id = h.lease_id
+  LEFT JOIN job_run_windows w ON w.lease_id = h.lease_id AND w.started_at = h.started_at
+        AND w.result_at = h.result_at
+  LEFT JOIN job_series s ON s.lease_id = h.lease_id AND w.lease_id IS NULL
   LEFT JOIN job_guest_memory m ON m.lease_id = h.lease_id
   LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id AND m.lease_id IS NULL
  WHERE h.started_at IS NOT NULL
    AND h.started_at >= CAST($1 AS TEXT)
    AND h.started_at <= CAST($2 AS TEXT)
    AND (h.started_at < CAST($2 AS TEXT) OR h.lease_id < CAST($3 AS TEXT))
-   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL OR m.lease_id IS NOT NULL)
+   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL OR m.lease_id IS NOT NULL
+        OR w.lease_id IS NOT NULL)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($4 AS BIGINT)
 `
@@ -95,6 +103,13 @@ type ListJobDetailPageRow struct {
 	MemorySamples        int64
 	MemoryPeakUsedBytes  sql.NullInt64
 	MemoryPeakTotalBytes sql.NullInt64
+	HasWindow            int64
+	WindowReadable       int64
+	WindowSpanNs         sql.NullInt64
+	WindowCoveredNs      sql.NullInt64
+	WindowInnerSpanNs    sql.NullInt64
+	WindowInnerCoveredNs sql.NullInt64
+	WindowInnerCpuUs     sql.NullInt64
 }
 
 // One page of the per-sample detail still kept for the jobs that started in
@@ -113,6 +128,12 @@ type ListJobDetailPageRow struct {
 //
 // has_series and has_guest SAY WHETHER A ROW EXISTS, because every column below
 // them is empty both for a row that holds nothing and for no row at all.
+//
+// A SERIES WHOSE RUN WINDOW IS KEPT FOR THE JOB'S OWN WINDOW (#2104) IS NOT JOINED
+// AT ALL, as a guest report whose peak is kept is not: has_window says the small
+// row is there, has_series is then 0, and the reader takes the run's figures from
+// the row. A row derived over a window the job's history no longer holds is not
+// joined, and the series is read as it was before any row.
 //
 // A GUEST REPORT WHOSE MEMORY PEAK IS KEPT (#1043) IS NOT JOINED AT ALL: has_memory
 // says the small row is there, and has_guest is then 0, so a cold ledger reads no
@@ -160,6 +181,13 @@ func (q *Queries) ListJobDetailPage(ctx context.Context, arg ListJobDetailPagePa
 			&i.MemorySamples,
 			&i.MemoryPeakUsedBytes,
 			&i.MemoryPeakTotalBytes,
+			&i.HasWindow,
+			&i.WindowReadable,
+			&i.WindowSpanNs,
+			&i.WindowCoveredNs,
+			&i.WindowInnerSpanNs,
+			&i.WindowInnerCoveredNs,
+			&i.WindowInnerCpuUs,
 		); err != nil {
 			return nil, err
 		}

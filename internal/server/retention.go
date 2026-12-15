@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/rightsize"
 )
 
 const (
@@ -175,4 +176,43 @@ func (s *Server) numberUsageOnce(ctx context.Context) {
 	if total > 0 {
 		s.log.Info("numbered finished leases for the usage export", "leases", total)
 	}
+}
+
+// runWindowPages is how many pages of kept series one pass of the run windows' sweep reads (#2104), each a
+// read of at most alloc.MaxRunWindowBatch keys and a short write, so a backlog (a ledger's first pass after
+// an upgrade) is worked through over several passes and the writer slot is held for one page at a time.
+const runWindowPages = 100
+
+// deriveRunWindows keeps what each finished job's series says of its run beside the series (#2104), so
+// rightsize reads a small row a run rather than the series, until ctx ends. Each pass reads on from where the
+// last stopped, and from the first series once one read the last. It decides nothing: a run without a row is
+// read from its series, and a pass that fails is logged and the next one tries again.
+func (s *Server) deriveRunWindows(ctx context.Context) {
+	tick := time.NewTicker(retentionEvery)
+	defer tick.Stop()
+
+	var after string
+	for {
+		after = s.deriveRunWindowsOnce(ctx, after)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// deriveRunWindowsOnce is one pass from after, answering where the next one starts.
+func (s *Server) deriveRunWindowsOnce(ctx context.Context, after string) string {
+	next, tally, err := rightsize.DeriveRunWindows(ctx, s.alloc, after, runWindowPages)
+	if err != nil {
+		s.log.Warn("could not keep jobs' run windows; trying again", "error", err)
+	}
+	if tally.Kept > 0 {
+		s.log.Info("kept jobs' run windows beside their series", "due", tally.Due, "kept", tally.Kept,
+			"not_derived", tally.Skipped)
+	}
+
+	return next
 }
