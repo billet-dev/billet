@@ -103,10 +103,12 @@ func TestAListBesideALeaseWaitingOnAProvingForkAnswers(t *testing.T) {
 	)
 
 	h.hold.mu.Lock()
+	// THE PROOF OVER BY THE TIME THE FORK IS RELEASED, while the restore still holds the stripe.
+	h.hold.whileReleasing = func(string) { proofEnded.Store(true) }
 	h.hold.whileProving = func(string) {
 		// THE SAME LEASE'S NEXT LOCK, QUEUED on the stripe the restore holds.
 		go func() {
-			unlock, err := h.p.lockLease(context.Background(), theInstance)
+			unlock, err := h.p.lockLease(t.Context(), theInstance)
 			if err != nil {
 				waiterFailed <- err
 
@@ -137,9 +139,6 @@ func TestAListBesideALeaseWaitingOnAProvingForkAnswers(t *testing.T) {
 	h.mu.Unlock()
 
 	_, err := h.p.Restore(t.Context(), aRestoreSpec(), "gold-1", h.theEvidence(t))
-
-	proofEnded.Store(true)
-
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}

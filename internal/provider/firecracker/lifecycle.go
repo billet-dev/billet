@@ -25,9 +25,11 @@ const (
 // lockLifecycle takes the host-wide lifecycle lock EXCLUSIVELY, for a pass that
 // judges every lease at once: List reconciles lifecycle records that have no jail,
 // and a launch between its reservation and its jail looks exactly like that, so
-// no per-lease operation may run during the pass. It also excludes every
-// deployment and every older billet sharing the host, which take it exclusively
-// for each launch and teardown.
+// no per-lease operation may run during the pass but one that makes, removes and
+// records nothing: a restore whose fork is proving itself, its jail there, which
+// gives its share up for the wait (leaseLock.withoutHost, #1051). It also excludes
+// every deployment and every older billet sharing the host, which take it
+// exclusively for each launch and teardown.
 func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
 	if err := p.gate().Acquire(ctx, lifecycleGateSize); err != nil {
 		return nil, fmt.Errorf("firecracker: wait for the lifecycle lock: %w", err)
@@ -69,7 +71,8 @@ func (p *Provider) gate() *semaphore.Weighted {
 // queued meanwhile, and that List then waits only for holders that already hold
 // their stripes. With the host share first, one waiting on the restore's stripe
 // held a unit of the gate the List waited for, and the restore waited behind the
-// List.
+// List. So NOTHING WAITS ON A STRIPE WHILE IT HOLDS A UNIT OF THE GATE: a second
+// lease's lock taken inside one already held would stop the same way.
 //
 // CONCURRENT ACROSS LEASES because a node that launched one microVM at a time
 // started one runner every 30 to 65 seconds whatever its free capacity (measured
@@ -187,16 +190,31 @@ func (l *leaseLock) withoutHost(ctx context.Context, wait func() error) error {
 	retake, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostShareRetake)
 	defer cancel()
 
-	if takeErr := l.takeHost(retake); takeErr != nil {
+	asked := time.Now()
+	takeErr := l.takeHost(retake)
+
+	// SAID WHEN IT WAS SLOW, since a restore that waited here waited behind a List and
+	// whatever that List waited for.
+	if waited := time.Since(asked); waited > hostShareSlow {
+		l.p.log.Warn("waited to take a lease's host-wide lifecycle share back after its wait on a guest",
+			"waited", waited.Round(time.Millisecond), "error", takeErr)
+	}
+
+	if takeErr != nil {
 		return errors.Join(err, fmt.Errorf("%w: %w", errHostShareLost, takeErr))
 	}
 
 	return err
 }
 
-// hostShareRetake bounds the wait to take a lease's host-wide share back: a List
-// holds the whole of it only while it reads the host's jails.
+// hostShareRetake bounds the wait to take a lease's host-wide share back. A List takes
+// the whole gate only while it reads the host's jails, but it is queued behind every
+// lifecycle operation in flight (a cold launch's clone, a Destroy's stop), and the
+// retake behind it, so the bound is the longest of those, not a List's.
 const hostShareRetake = 10 * time.Minute
+
+// hostShareSlow is how long a retake waits before it is said.
+const hostShareSlow = 5 * time.Second
 
 // errHostShareLost is a lease whose host-wide share, given up while it waited on its
 // guest, could not be taken back: nothing of it may be removed without the share, so
@@ -295,7 +313,8 @@ func (p *Provider) lifecycleExecFile(id string) string {
 }
 
 // reserveLifecycle publishes deployment authority before a launch creates anything
-// named after the lease. The caller holds lockLease through the whole launch.
+// named after the lease. The caller holds lockLease through the whole launch: its
+// stripe throughout, and its host-wide share but while a restore's fork proves itself.
 func (p *Provider) reserveLifecycle(ctx context.Context, id string) error {
 	if existing, found, err := p.findJail(id); err != nil {
 		return err
