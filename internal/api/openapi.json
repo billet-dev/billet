@@ -1153,6 +1153,7 @@
               "quota_exceeded",
               "allowed_hosts_unreadable",
               "allowed_hosts_conflict",
+              "egress_unavailable",
               "context_not_ready",
               "context_exists",
               "context_locked",
@@ -8891,6 +8892,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8983,6 +8994,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {

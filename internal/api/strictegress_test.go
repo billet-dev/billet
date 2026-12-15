@@ -46,7 +46,7 @@ func TestAnApplicationMakesItsContextStrictAndClearsItsPin(t *testing.T) {
 		err                           error
 		method, pattern, target, body string
 		code                          int
-		reply                         string
+		reply                         api.ErrorCode
 	}{
 		"a change naming nothing": {g, nil, http.MethodPatch, "/api/v1/browser/contexts/{id}", own, `{}`,
 			http.StatusBadRequest, api.CodeBadRequest},

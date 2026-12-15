@@ -1402,7 +1402,7 @@ export interface components {
         /** @description ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote. */
         "api.ErrorBody": {
             /** @enum {string} */
-            code: "bad_request" | "unauthenticated" | "sign_in_again" | "forbidden" | "not_found" | "too_many_sessions" | "unavailable" | "access_untold" | "method_not_allowed" | "too_many_requests" | "internal" | "quota_exceeded" | "allowed_hosts_unreadable" | "allowed_hosts_conflict" | "context_not_ready" | "context_exists" | "context_locked" | "keep_alive_session" | "conflict" | "not_offered" | "unsaved_work" | "checkout_unread" | "host_full" | "host_no_golden" | "host_unavailable";
+            code: "bad_request" | "unauthenticated" | "sign_in_again" | "forbidden" | "not_found" | "too_many_sessions" | "unavailable" | "access_untold" | "method_not_allowed" | "too_many_requests" | "internal" | "quota_exceeded" | "allowed_hosts_unreadable" | "allowed_hosts_conflict" | "egress_unavailable" | "context_not_ready" | "context_exists" | "context_locked" | "keep_alive_session" | "conflict" | "not_offered" | "unsaved_work" | "checkout_unread" | "host_full" | "host_no_golden" | "host_unavailable";
             /** @description ContextID names the context that has the external id a request answered 409 context_exists asked for. Absent otherwise. */
             context_id?: string;
             message: string;
@@ -4236,6 +4236,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4305,6 +4314,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

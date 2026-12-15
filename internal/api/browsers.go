@@ -112,6 +112,8 @@ const (
 	CodeAllowedHostsUnreadable = apiwire.CodeAllowedHostsUnreadable
 	CodeAllowedHostsConflict   = apiwire.CodeAllowedHostsConflict
 	CodeContextNotReady        = apiwire.CodeContextNotReady
+	// CodeEgressUnavailable is a strict context's session no host at its pin could run (#1565).
+	CodeEgressUnavailable = apiwire.CodeEgressUnavailable
 )
 
 // browserSessionsListed bounds a list of one application's sessions.
@@ -514,9 +516,6 @@ type EgressUnavailable struct{ ContextID, Pin string }
 func (e *EgressUnavailable) Error() string {
 	return "api: no host is known at the strict context's pin"
 }
-
-// CodeEgressUnavailable is a strict context's session no host at its pin could run.
-const CodeEgressUnavailable = "egress_unavailable"
 
 // browserRefusal is a Browsers error in billet's words.
 func browserRefusal(err error) *Refusal {
