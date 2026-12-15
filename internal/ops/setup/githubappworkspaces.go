@@ -280,13 +280,15 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 				fmt.Fprintf(env.Stderr, " and its key saved to %s", o.keyPath)
 			}
 
-			fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
-				"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
-				target.Where())
-
-			// UNDER A STORE THE KEY IS PUBLISHED BEFORE THE LIVE CONFIG NAMES THE APP: through a copy.
+			// UNDER A STORE THE KEY IS PUBLISHED BEFORE THE LIVE CONFIG NAMES THE APP: through a copy alone.
 			if keyWritten && stored {
-				fmt.Fprint(env.Stderr, storedRecovery(k, absConfig, target.Name, o.keyPath))
+				fmt.Fprintf(env.Stderr, ".\nFix the problem above and install it on %s; its %s block, with the "+
+					"installation's id, goes under %s.\n%s", target.Path(), k.block, target.Where(),
+					storedRecovery(k, absConfig, target.Name, o.keyPath, created.ID))
+			} else {
+				fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
+					"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
+					target.Where())
 			}
 		}
 
@@ -316,7 +318,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but its "+
 				"publication to %s is not confirmed:\n  %v\n\n%s is not changed. Do not run this command again.\n%s",
 				k.noun, result.App.ID, o.keyPath, param, err, plan.path,
-				storedRecovery(k, absConfig, target.Name, o.keyPath)), env.Stderr, env.Stdout)
+				storedRecovery(k, absConfig, target.Name, o.keyPath, result.App.ID)), env.Stderr, env.Stdout)
 
 			return nil
 		}
@@ -333,17 +335,20 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// THE FILE AS IT WAS PLANNED: one another run or an operator changed meanwhile is
 	// left as it is, never overwritten with an edit of what it used to say.
 	if err := writeSecondApp(env, k, plan.path, plan.body, block); err != nil {
-		// A KEY PUBLISHED IS WHERE THE PLANNED FILE READS IT: a file changed meanwhile may name another store.
-		where := ""
+		// A KEY PUBLISHED IS WHERE THE PLANNED FILE READS IT, and a file changed meanwhile may name another
+		// store: so under a store the block reaches the live file only through a copy store-key confirms.
 		if published {
-			where = fmt.Sprintf("Its key is published at %s; if the file now names another identity store, "+
-				"publish it there too: %s\n", k.keyParam(planned.Server.IdentitySSM(), target.Name),
-				storeKeyCommand(k, absConfig, target.Name, o.keyPath))
+			reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
+				"command again. Its key is published at %s, where %s read it before it changed.\n%s", plan.path, err,
+				k.keyParam(planned.Server.IdentitySSM(), target.Name), plan.path,
+				storedRecovery(k, absConfig, target.Name, o.keyPath, result.App.ID)), env.Stderr, env.Stdout)
+
+			return nil
 		}
 
 		reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
-			"command again, whatever the line above advises: add the block below to the file by hand.\n%s",
-			plan.path, err, where), env.Stderr, env.Stdout)
+			"command again, whatever the line above advises: add the block below to the file by hand.\n",
+			plan.path, err), env.Stderr, env.Stdout)
 
 		return nil
 	}
@@ -583,10 +588,19 @@ func storeKeyCommand(k secondApp, cfgPath, target, keyPath string) string {
 // could not confirm its publication: the block into a copy of the config, store-key against the
 // copy, and the block into the live config only once store-key has published, so the live config
 // never names the App over a value that is not its key.
-func storedRecovery(k secondApp, cfgPath, target, keyPath string) string {
+//
+// THE COPY'S NAME IS ITS OWN, by the App's id, never the key's: a copy made over the key file would
+// destroy the only saved key before it is published.
+func storedRecovery(k secondApp, cfgPath, target, keyPath string, appID int64) string {
+	copied := fmt.Sprintf("%s.publish-%d", cfgPath, appID)
+	if copied == keyPath {
+		copied += ".yaml"
+	}
+
 	return fmt.Sprintf("To finish, once the problem above is fixed (and the App is installed):\n"+
-		"  1. copy %s, and add the %s block below (or with its installation id) to the copy;\n"+
+		"  1. copy %s to %s, a file that does not exist yet (never the key's own file), and add the %s block "+
+		"below (or with its installation id) to the copy;\n"+
 		"  2. publish the key against the copy:\n       %s\n"+
-		"  3. only once that publishes, add the same block to %s.\n",
-		cfgPath, k.block, storeKeyCommand(k, cfgPath+".publish", target, keyPath), cfgPath)
+		"  3. only once that publishes, add the same block to %s, then remove the copy.\n",
+		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath), cfgPath)
 }

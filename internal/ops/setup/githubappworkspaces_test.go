@@ -509,6 +509,9 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 		{"a refused put over another's value", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "denied", nil, false,
 			"what it holds could not be told this key"},
+		{"a put that cannot be read back", "--workspaces", "/billet/prod/github-workspaces-app-key",
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "noreadback", nil, false,
+			"reading it back did not show this key"},
 		{"an occupant that cannot be read", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "unreadable", nil, false,
 			"already holds a value that could not be read"},
@@ -539,6 +542,8 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 				ks.getErr = errors.New("AccessDeniedException")
 			case "noversion":
 				ks.noVersion = true
+			case "noreadback":
+				ks.getErr = errors.New("AccessDeniedException")
 			case "denied":
 				ks.held[tc.param] = string(testKey(t))
 				ks.deny = errors.New("AccessDeniedException")

@@ -260,17 +260,16 @@ var proveSecondKey = func(ctx context.Context, cfg *config.Config, k secondApp, 
 		return fmt.Errorf("target %s declares no %s", target.Name, k.noun)
 	}
 
-	inst, err := github.GetInstallationAt(ctx, nil, app.GitHubAPIBase, block.AppID, pem, app.GitHubTargetOf(target))
-	if err != nil {
-		return err
+	// THE CHECK THE LIVE BLOCK WILL BE JUDGED BY: the key signs for the App, its installation is the one
+	// named and not suspended, and holds exactly the App's permissions.
+	verify := github.VerifyWorkspacesAppAt
+	if k.role == github.RoleComments {
+		verify = github.VerifyCommentsAppAt
 	}
 
-	if inst.ID != block.InstallationID {
-		return fmt.Errorf("the key signs for %s %d, whose installation on %s is %d, and the config names %d",
-			k.noun, block.AppID, target.Path(), inst.ID, block.InstallationID)
-	}
+	_, err := verify(ctx, nil, app.GitHubAPIBase, block.AppID, pem, app.GitHubTargetOf(target), block.InstallationID)
 
-	return nil
+	return err
 }
 
 // publishSecondKey puts target's key for k, a workspaces or comments App, into the identity
@@ -346,6 +345,14 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			errKeyUnconfirmed, name, err.Error())
 	case version <= 0:
 		return fmt.Errorf("%w: the store answered %s's publication with no version", errKeyUnconfirmed, name)
+	}
+
+	// AND READ BACK: a put answered is not a value read, and only this very key read back as a
+	// SecureString confirms what the parameter holds.
+	held, getErr := getSecondKey(ctx, ssm, name)
+	if getErr != nil || held.Name != name || held.Type != "SecureString" || held.Version <= 0 ||
+		held.Value != string(pem) {
+		return fmt.Errorf("%w: %s was published, and reading it back did not show this key", errKeyUnconfirmed, name)
 	}
 
 	return nil
