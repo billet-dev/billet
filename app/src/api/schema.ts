@@ -127,6 +127,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/browser/contexts/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The sessions started from one of the application's browser contexts, newest first, each with the address it left from and the sign-in its keep-alive found */
+        get: operations["listBrowserContextRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/browser/live-views/{id}": {
         parameters: {
             query?: never;
@@ -1128,6 +1145,15 @@ export interface components {
              */
             uses: number;
         };
+        /** @description BrowserContextEgressResponse is a context's last address: the address measured of the session that wrote its READY version, whose profile was saved from it, never another run's. */
+        "api.BrowserContextEgressResponse": {
+            address?: string;
+            measured_at?: string;
+            /** @description SessionID is the session that wrote the context's READY version. */
+            session_id: string;
+            /** @description State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown. */
+            state: string;
+        };
         /** @description BrowserContextList is the contexts a lookup found: none or one. */
         "api.BrowserContextList": {
             contexts: components["schemas"]["api.BrowserContextResponse"][] | null;
@@ -1153,11 +1179,40 @@ export interface components {
             identity?: {
                 [key: string]: unknown;
             } | null;
+            /** @description LastEgress is the context's last address (#1565, ADR-062): the address billet measured the session that wrote its READY version leave from, whose profile was saved from it. Its state says when that session's address is unknown, which is never read from another run. Absent before a READY version is saved. */
+            last_egress?: components["schemas"]["api.BrowserContextEgressResponse"] | null;
             /** @description Ready is its READY version, absent before one is saved. */
             ready?: components["schemas"]["api.BrowserContextVersionResponse"] | null;
             /** @description Status is empty (no version saved yet), ready, saving (a persisting session's save is in flight), failed (its newest save failed; any READY version is kept) or locked (a persisting session holds it). */
             status: string;
             stealth: boolean;
+        };
+        /** @description BrowserContextRunList is a page of a context's runs, newest first. */
+        "api.BrowserContextRunList": {
+            /** @description NextCursor asks for the page after this one, absent at the last. */
+            next_cursor?: string;
+            runs: components["schemas"]["api.BrowserContextRunResponse"][] | null;
+        };
+        /** @description BrowserContextRunResponse is one run of a context. */
+        "api.BrowserContextRunResponse": {
+            created_at: string;
+            /** @description Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write). */
+            egress: string;
+            egress_address?: string;
+            egress_measured_at?: string;
+            ended_at?: string;
+            /** @description KeepAlive is whether the context's keep-alive started it. */
+            keep_alive: boolean;
+            /** @description ReleaseReason is why its release was asked, once it was. */
+            release_reason?: string;
+            /** @description SessionID is the session the run was. */
+            session_id: string;
+            /** @description SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in, signed_out or unknown, SignInReason saying why an answer was unknown), pending while it has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's run older than its answer is kept, or unreadable (the ledger holds an answer billet did not write). */
+            sign_in: string;
+            sign_in_reason?: string;
+            started_at?: string;
+            /** @description State is the session's state. */
+            state: string;
         };
         /** @description BrowserContextVersionResponse is a context's READY version: when it was saved and how large its profile is. */
         "api.BrowserContextVersionResponse": {
@@ -4169,6 +4224,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["api.KeepAliveResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    listBrowserContextRuns: {
+        parameters: {
+            query?: {
+                /** @description the most runs a page answers, 1 to 200; absent, 50 */
+                limit?: string;
+                /** @description the next_cursor of the page before, for this context's runs alone */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sessions started from one of the application's browser contexts, newest first, each with the address it left from and the sign-in its keep-alive found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.BrowserContextRunList"];
                 };
             };
             /** @description the request is not one this route understands */

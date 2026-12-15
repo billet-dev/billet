@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
@@ -113,6 +114,13 @@ func (f *fakeContexts) Delete(_ context.Context, applicationID, id, by string) (
 	v.Context.DeletedAt = now
 
 	return v, nil
+}
+
+// Runs answers no runs: runsContexts holds a context's.
+func (f *fakeContexts) Runs(context.Context, string, string, alloc.ContextRunPlace, int) ([]browser.ContextRun,
+	*alloc.ContextRunPlace, error,
+) {
+	return nil, nil, nil
 }
 
 func contextsAPI(t *testing.T, c api.Contexts) *api.API {
