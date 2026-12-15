@@ -2067,8 +2067,8 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 	for _, p := range rest {
 		name := filepath.Base(p)
 
-		// A UNIT OF A LATER RANK waits for the units restarted together, all of rank 2; one of their own
-		// rank restarted alone (an ended unit, the agent, a warm container) needs no order against them.
+		// A UNIT OF A LATER RANK waits for the units restarted together, all of rank 2; the rest of their
+		// rank (an ended unit, the agent, a warm container) is not restarted here.
 		if !restarted && len(together) > 0 && rank(p, stack) > 2 {
 			if err := b.restartTogether(ctx, runs, &lap); err != nil {
 				return warm{}, err
@@ -2310,8 +2310,8 @@ func (b *Barrier) killNoticing(ctx context.Context, p string) error {
 }
 
 // groupOf is the cgroup systemd names as a unit's own, read before it is killed, or none. One
-// that is not the one the barrier found refuses at once, so a run's reads refuse before any of
-// it is killed.
+// that is not the one the barrier found refuses at once, so the quiesce's reads refuse before any
+// unit is killed.
 func (b *Barrier) groupOf(ctx context.Context, p string) (string, error) {
 	name := filepath.Base(p)
 
@@ -3234,17 +3234,17 @@ func (b *Barrier) restartAlone(ctx context.Context, p string) error {
 	return b.startAgain(ctx, p)
 }
 
-// restartAtPlace restarts one unit of a rank alone at its place, the quiesce having killed it: killed
-// again first only where systemd names it a main process since (#1063), as one restarted earlier can
-// have activated it, and its restart would stop that one's main process alone, leaving its children
-// beside the new one; what the second kill finds is the fork's. One systemd names no main process (0),
-// or the one it named before the quiesce's kill, holds nothing the restart would leave, and is not
-// waited for twice.
+// restartAtPlace restarts one unit alone at its place, killed whole first unless the quiesce took it
+// and nothing started it since (#1063): one restarted earlier can have activated it, and its restart
+// would stop that one's main process alone, leaving its children beside the new one; what such a second
+// kill finds is the fork's. One the quiesce took that systemd names no main process (0), or the one it
+// named before the kill, holds nothing the restart would leave, and is not waited for twice. One the
+// quiesce left out (a unit of a Requisite= relation) is killed here, as before revision 19.
 func (b *Barrier) restartAtPlace(ctx context.Context, p string) error {
 	name := filepath.Base(p)
 
 	if now := b.mainPIDs(ctx, []string{name}); len(now) == 1 {
-		if was, known := b.quiesced[name]; now[0] == "0" || (known && now[0] == was) {
+		if was, known := b.quiesced[name]; known && (now[0] == "0" || now[0] == was) {
 			return b.startAgain(ctx, p)
 		}
 	}
@@ -3304,9 +3304,9 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 // warm container, containerd under a warm stack, whose cgroup holds the shims, and a unit of requisite
 // (one that requires another active at its start, or is required so: killed together, neither could
 // start first, so it is killed at its place, restartAtPlace finding it never quiesced). A unit the barrier
-// ends is not among them: it is ended where it is met, before any unit of its rank starts again, by
-// end's own order (a stop job asked before its kill, so its Restart= never brings it back, where a
-// graceful stop of snapd was measured past the command bound).
+// ends is not among them: it is ended before the quiesce, by end's own order (a stop job asked before its
+// kill, so its Restart= never brings it back, where a graceful stop of snapd was measured past the
+// command bound).
 func quieted(rest []string, stack *warmStack, requisite map[string]bool) []string {
 	var kill []string
 
@@ -3331,8 +3331,8 @@ func quieted(rest []string, stack *warmStack, requisite map[string]bool) []strin
 // 255.4-1ubuntu8.19, 2026-12-14), so it has nothing left to kill. Its cgroup is asked again just
 // before the kills and before any of them, so one activated since is killed by the cgroup it has
 // then, and one holding a process in a cgroup systemd does not name refuses. Once the kills are done
-// it waits, bounded, for systemd to see each killed unit's main process end (noticed). A refusal here
-// comes before anything is killed.
+// it waits, bounded, for systemd to see each killed unit's main process end (noticed). A refusal of a
+// read comes before anything is killed.
 func (b *Barrier) quiesce(ctx context.Context, paths, stopFirst []string, lap *time.Time) error {
 	if len(paths) == 0 {
 		return nil
@@ -3349,19 +3349,21 @@ func (b *Barrier) quiesce(ctx context.Context, paths, stopFirst []string, lap *t
 
 	b.part("restart", "quiesce-read", lap)
 
-	if err := b.killTogether(ctx, paths, groups, stopFirst, lap); err != nil {
+	killed, err := b.killTogether(ctx, paths, groups, stopFirst, lap)
+	if err != nil {
 		return err
 	}
 
 	// NO START REFUSED FOR ITS UNIT'S START LIMIT OR A FAILED STATE THE KILLS LEFT: a unit's own Restart=
-	// may have started it again since, which counts.
-	names := make([]string, len(paths))
-	for i, p := range paths {
-		names[i] = filepath.Base(p)
-	}
-
-	if err := b.run(ctx, "systemctl", append([]string{"reset-failed"}, names...)...); err != nil {
-		return checked("reset", "", fmt.Errorf("reset the failed state of the units killed: %w", err))
+	// may have started it again since, which counts. ONLY THE UNITS KILLED, which a kill leaves failed or
+	// restarted, and so loaded: reset-failed of a unit systemd has unloaded answers "not loaded" and exits
+	// 1 (measured on systemd 255.4-1ubuntu8.18, 2026-12-15, a timedated stopped a moment before), and the
+	// bus's restart ends units of every fork, which systemd may unload. IT DECIDES NOTHING: a reset that
+	// fails is said, and the restarts go on as they did before there was one.
+	if len(killed) > 0 {
+		if err := b.run(ctx, "systemctl", append([]string{"reset-failed"}, killed...)...); err != nil {
+			b.logger.Warn("could not reset the failed state of the units the quiesce killed", "error", err)
+		}
 	}
 
 	b.part("restart", "quiesce-reset", lap)
@@ -3369,19 +3371,19 @@ func (b *Barrier) quiesce(ctx context.Context, paths, stopFirst []string, lap *t
 	return nil
 }
 
-// killTogether kills each unit of run whole by the cgroup read for it, with nothing between, and
-// waits for systemd to see each end. A unit read with no cgroup is asked again before any is killed.
-// Each of stopFirst is asked to stop, not waited for, just before the kills, so its Restart= does
-// not bring it back.
-func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []string, lap *time.Time) error {
+// killTogether kills each unit of run whole by the cgroup read for it, with nothing between, waits for
+// systemd to see each end, and answers the units it killed. A unit read with no cgroup is asked again
+// before any is killed. Each of stopFirst is asked to stop, not waited for, just before the kills, so
+// its Restart= does not bring it back.
+func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []string, lap *time.Time) ([]string, error) {
 	if len(run) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	// THE UNITS WITH NO CGROUP ASKED AGAIN, and one still with none proved to hold no process, the last
 	// reads of cgroups before the kills (the killed units' main processes are read after them, in one
 	// call), which follow one another with nothing between: no unit lies dead while another is read, and
-	// a refusal here comes before anything of the batch is killed.
+	// a refusal here comes before any unit of the quiesce is killed.
 	groups = slices.Clone(groups)
 
 	for i, p := range run {
@@ -3391,12 +3393,12 @@ func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []str
 
 		var err error
 		if groups[i], err = b.groupOf(ctx, p); err != nil {
-			return err
+			return nil, err
 		}
 
 		if groups[i] == "" {
 			if err := b.foundEmpty(p); err != nil {
-				return checked("cgroup", filepath.Base(p), err)
+				return nil, checked("cgroup", filepath.Base(p), err)
 			}
 		}
 	}
@@ -3414,11 +3416,19 @@ func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []str
 
 	if len(stopFirst) > 0 {
 		if err := b.run(ctx, "systemctl", append([]string{"stop", "--no-block"}, stopFirst...)...); err != nil {
-			return checked("stop", "", fmt.Errorf("stop %s: %w", strings.Join(stopFirst, " "), err))
+			return nil, checked("stop", "", fmt.Errorf("stop %s: %w", strings.Join(stopFirst, " "), err))
 		}
 	}
 
-	b.quiesced = make(map[string]string, len(killed))
+	// WHAT EACH UNIT OF THE QUIESCE HELD: a unit with no cgroup none, the rest their main process as read
+	// (restartAtPlace); one whose read failed is left out, and killed again at its place.
+	b.quiesced = make(map[string]string, len(run))
+
+	for i, p := range run {
+		if groups[i] == "" {
+			b.quiesced[filepath.Base(p)] = "0"
+		}
+	}
 
 	if len(before) == len(killed) {
 		for i, name := range killed {
@@ -3432,7 +3442,7 @@ func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []str
 		}
 
 		if err := b.killFound(p, groups[i]); err != nil {
-			return checked("kill", filepath.Base(p), err)
+			return nil, checked("kill", filepath.Base(p), err)
 		}
 	}
 
@@ -3442,7 +3452,7 @@ func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []str
 
 	b.part("restart", "quiesce-notice", lap)
 
-	return nil
+	return killed, nil
 }
 
 // noticed waits, within noticeBound, until systemd says it has seen the main process of each of

@@ -408,17 +408,27 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 	}
 
 	// DOCKERD KILLED BEFORE THE REST START AGAIN (#1063), though it starts again after them: none of
-	// them can ask a dockerd still the golden's.
-	var dockerdAtRest, asked bool
+	// them can ask a dockerd still the golden's. ASKED TO STOP BEFORE ITS KILL, so its Restart= does not
+	// bring it back meanwhile.
+	var dockerdAtRest, asked, stopAsked, killedAtStop bool
+
+	dockerdKilled := func() bool {
+		kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + dockerService + "/cgroup.kill"))
+
+		return err == nil && string(kill) == "1"
+	}
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		if !asked && strings.Join(append([]string{cmd}, args...), " ") ==
-			"systemctl restart rsyslog.service systemd-journald.service" {
-			asked = true
-
-			kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + dockerService + "/cgroup.kill"))
-			dockerdAtRest = err == nil && string(kill) == "1"
+		switch strings.Join(append([]string{cmd}, args...), " ") {
+		case "systemctl restart rsyslog.service systemd-journald.service":
+			if !asked {
+				asked = true
+				dockerdAtRest = dockerdKilled()
+			}
+		case "systemctl stop --no-block docker.service":
+			stopAsked = true
+			killedAtStop = dockerdKilled()
 		}
 
 		return output(ctx, bound, cmd, args...)
@@ -430,6 +440,10 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 
 	if !asked || !dockerdAtRest {
 		t.Errorf("dockerd was not killed before the rest started again (asked %t)", asked)
+	}
+
+	if !stopAsked || killedAtStop {
+		t.Errorf("dockerd's stop asked %t, after its kill %t: want it asked before", stopAsked, killedAtStop)
 	}
 
 	// AND ASKED TO STOP BEFORE ITS KILL, so its own Restart= does not bring it back while containerd is
@@ -492,14 +506,12 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 func TestADockerdStartedSinceTheQuiesceIsKilledAgainAtItsPlace(t *testing.T) {
 	t.Parallel()
 
-	show := "systemctl show --property=ControlGroup --value docker.service"
-
 	for name, c := range map[string]struct {
-		since string
-		reads int
+		since  string
+		killed bool
 	}{
-		"stopped since":       {reads: 1},
-		"started again since": {since: "999", reads: 2},
+		"stopped since":       {},
+		"started again since": {since: "999", killed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -513,6 +525,8 @@ func TestADockerdStartedSinceTheQuiesceIsKilledAgainAtItsPlace(t *testing.T) {
 				g.restartedAs["docker.service"] = c.since
 			}
 
+			killed := killedSinceTheQuiesce(t, g.aGuest, dockerService)
+
 			if why := g.b.Unfit(t.Context()); why != "" {
 				t.Fatalf("Unfit = %q, want an application's golden fit", why)
 			}
@@ -521,16 +535,8 @@ func TestADockerdStartedSinceTheQuiesceIsKilledAgainAtItsPlace(t *testing.T) {
 				t.Fatalf("Prove = %q, want the fork passed", why)
 			}
 
-			reads := 0
-
-			for _, line := range g.ran {
-				if line == show {
-					reads++
-				}
-			}
-
-			if reads != c.reads {
-				t.Errorf("dockerd's cgroup was read %d times, want %d: the barrier ran %v", reads, c.reads, g.ran)
+			if got := killed(dockerService); got != c.killed {
+				t.Errorf("dockerd killed again at its place = %t, want %t: the barrier ran %v", got, c.killed, g.ran)
 			}
 		})
 	}
