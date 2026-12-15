@@ -96,6 +96,15 @@ type FirecrackerConfig struct {
 	// of its own never carries a guest's.
 	WorkspaceRouting string `yaml:"workspace_routing,omitempty"`
 
+	// BridgeRouting is how a guest on the trusted bridge leaves the host (GHSA-7m25):
+	// BridgeRoutingMain, the default, by the main table alone or not at all, by two policy
+	// rules of billet's own keyed on the bridge, and never by a device that is not Ethernet
+	// but main's own default's, so a VPN that routes the host's traffic by a table of its own
+	// never carries a guest's; or BridgeRoutingHost, by the host's own policy routing, for an
+	// operator who sends trusted jobs through a VPN on purpose. The untrusted bridge is
+	// routed by main whatever this says.
+	BridgeRouting string `yaml:"bridge_routing,omitempty"`
+
 	// FreePageReporting attaches a balloon device to every guest this node boots,
 	// left deflated, with the guest's free page reporting on, so memory a guest frees
 	// is given back to the host rather than staying resident until the VMM ends
@@ -181,6 +190,13 @@ const (
 	WorkspaceRoutingMain = "main"
 )
 
+// BridgeRoutingMain and BridgeRoutingHost are node.firecracker.bridge_routing's values
+// (GHSA-7m25). Empty is main.
+const (
+	BridgeRoutingMain = "main"
+	BridgeRoutingHost = "host"
+)
+
 // DefaultFirecrackerBinary and friends are where the reference host installs
 // these, which is also where each project's own instructions put them.
 const (
@@ -236,6 +252,7 @@ func (f *FirecrackerConfig) Normalize() {
 	f.CPUPlacement = strings.TrimSpace(f.CPUPlacement)
 	f.WorkspaceNetwork = strings.TrimSpace(f.WorkspaceNetwork)
 	f.WorkspaceRouting = strings.TrimSpace(f.WorkspaceRouting)
+	f.BridgeRouting = strings.TrimSpace(f.BridgeRouting)
 
 	for _, d := range []struct {
 		into  *string
@@ -352,6 +369,13 @@ func CheckFirecracker(f FirecrackerConfig) []error {
 	default:
 		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is %q; expected %s or %s, or "+
 			"nothing for %s", f.WorkspaceRouting, WorkspaceRoutingHost, WorkspaceRoutingMain, WorkspaceRoutingHost))
+	}
+
+	switch f.BridgeRouting {
+	case "", BridgeRoutingMain, BridgeRoutingHost:
+	default:
+		errs = append(errs, fmt.Errorf("node.firecracker.bridge_routing is %q; expected %s or %s, or "+
+			"nothing for %s", f.BridgeRouting, BridgeRoutingMain, BridgeRoutingHost, BridgeRoutingMain))
 	}
 
 	if f.RootPool != nil {

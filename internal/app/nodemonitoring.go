@@ -384,6 +384,9 @@ func nodeEgressOptions(ctx context.Context, cfg *config.Config, p provider.Provi
 
 	host.Prepare(ctx)
 
+	// THE GUEST BRIDGES' WAY OUT BEFORE ANY GUEST (GHSA-7m25), said and refusing nothing.
+	fc.KeepBridgeExit(ctx)
+
 	observe := cfg.Node.Monitoring != nil && cfg.Node.Monitoring.Flows
 
 	return []node.Option{node.WithEgress(host, observe)}, host.Close

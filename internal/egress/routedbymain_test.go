@@ -53,7 +53,7 @@ func lastScriptWith(t *testing.T, f *fakeNft, needle string) string {
 // A ROUTED GUEST IS REFUSED ONLY WHAT MAIN REACHES, AND MARKS WHAT IT ADMITS, WHILE BOTH HALVES HOLD
 // (#2088): the provider's word that its rules mark it, billet's policy rules read now as billet writes
 // them, and main's own routes read. Without any of them it is refused every table's networks, as
-// before, and marks nothing; and a bridge guest, which no rule routes by main, always is.
+// before, and marks nothing; and a bridge guest, whose bridge the provider has not said, always is.
 func TestARoutedGuestIsRefusedOnlyWhatMainReachesWhileBothHalvesHold(t *testing.T) {
 	t.Parallel()
 
@@ -316,4 +316,184 @@ func TestANarrowedGuestWhoseRoutingIsNoLongerProvedIsClosedWhileTheTablesCannotB
 			}
 		})
 	}
+}
+
+// A LISTED GUEST ON A BRIDGE THE PROVIDER PROVED ROUTED BY MAIN IS NARROWED AS A NAMESPACED ONE IS
+// (GHSA-7m25): refused every table's networks but the VPN's, once its bridge is said, and every table's
+// again once it is not; a guest on another bridge, and one whose narrow view cannot be read, never.
+func TestAListedBridgeGuestIsNarrowedOnlyWhileItsBridgeIsRoutedByMain(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		said       []string
+		narrowErr  error
+		wantNarrow bool
+	}{
+		"its bridge said":                  {said: []string{"billet0"}, wantNarrow: true},
+		"another bridge said":              {said: []string{"billet1"}},
+		"none said":                        {},
+		"its bridge said, the view unread": {said: []string{"billet0"}, narrowErr: errors.New("netlink is busy")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := vpnHost(t, f, provedRules)
+
+			if c.narrowErr != nil {
+				h.lifecycle.Lock()
+				h.narrowRoutes = func() ([]netip.Prefix, error) { return nil, c.narrowErr }
+				h.lifecycle.Unlock()
+			}
+
+			// REFUSED WHAT A WORKSPACE IS (#1454), as a golden build's guest is.
+			policy, err := listed(t, "example.com").Refusing(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			guest := Attachment{Key: guestKey, Interface: guestTap, Network: "billet0", Kind: BridgePort, Made: true}
+			if err := h.Attach(t.Context(), guest, policy); err != nil {
+				t.Fatal(err)
+			}
+
+			if script := lastScriptWith(t, f, "goto deny_"+guestKey); !strings.Contains(script, vpnRouted.String()) {
+				t.Fatalf("before any bridge is said, the guest is not refused the VPN's network:\n%s", script)
+			}
+
+			// ITS RULES IN FORCE AS WRITTEN, so the sweep rewrites them only for the change.
+			local, err := h.networks()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			h.mu.Lock()
+			listing := bridgeListing(h.live[guestKey].binding(local))
+			h.mu.Unlock()
+
+			f.mu.Lock()
+			f.tableListing = listing
+			f.mu.Unlock()
+
+			h.SetBridgesRoutedByMain(c.said)
+			h.verify(t.Context())
+
+			script := lastScriptWith(t, f, "goto deny_"+guestKey)
+			if narrowed := !strings.Contains(script, vpnRouted.String()); narrowed != c.wantNarrow {
+				t.Errorf("narrowed %v, want %v:\n%s", narrowed, c.wantNarrow, script)
+			}
+
+			if !strings.Contains(script, mainLAN.String()) {
+				t.Errorf("the guest is not refused main's own network:\n%s", script)
+			}
+
+			if got := h.BridgesRoutedByMain(); !slices.Equal(got, c.said) {
+				t.Errorf("the bridges said read back as %q, want %q", got, c.said)
+			}
+
+			// SERVED, NEVER CLOSED, and no namespaced guest's narrowing counted for it (#2088's bookkeeping).
+			if bridgeGuestClosing(h) {
+				t.Error("the guest was closed")
+			}
+
+			if h.AnyRoutedByMain() {
+				t.Error("a bridge guest counts as a namespaced guest whose rules may be main's")
+			}
+
+			if !c.wantNarrow {
+				return
+			}
+
+			// ITS BRIDGE NO LONGER SAID: every table's networks again at the next sweep.
+			h.mu.Lock()
+			listing = bridgeListing(h.live[guestKey].installed)
+			h.mu.Unlock()
+
+			f.mu.Lock()
+			f.tableListing = listing
+			f.mu.Unlock()
+
+			h.SetBridgesRoutedByMain(nil)
+			h.verify(t.Context())
+
+			if script := lastScriptWith(t, f, "goto deny_"+guestKey); !strings.Contains(script, vpnRouted.String()) {
+				t.Errorf("once its bridge was no longer said, the guest is not refused the VPN's network:\n%s", script)
+			}
+		})
+	}
+}
+
+// AN EVERY-TABLE READ THAT FAILS IS COULD-NOT-TELL FOR THE HOST'S RULES AROUND WORKSPACES, WHATEVER BRIDGE
+// IS SAID (GHSA-7m25): a bridge said routed by main keeps that failure for the guests narrowed without it,
+// and OnLink, which writes the host's rules, refuses rather than take it for a host on no network.
+func TestOnLinkRefusesAnUnreadRouteDumpWithABridgeSaid(t *testing.T) {
+	t.Parallel()
+
+	h := vpnHost(t, newFakeNft(), provedRules)
+	h.SetBridgesRoutedByMain([]string{"billet0"})
+
+	h.lifecycle.Lock()
+	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
+	h.lifecycle.Unlock()
+
+	if got, err := h.OnLink(); err == nil || !strings.Contains(err.Error(), "netlink is busy") {
+		t.Errorf("OnLink with the route dump unread answered %v (%v), want could-not-tell", got, err)
+	}
+}
+
+// A NARROWED BRIDGE GUEST WHOSE BRIDGE IS NO LONGER SAID IS CLOSED WHILE THE TABLES CANNOT BE READ
+// (GHSA-7m25): its narrowing rested on the provider's word alone, whatever #2088's rules read.
+func TestANarrowedBridgeGuestNoLongerSaidIsClosedWhileTheTablesCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := vpnHost(t, f, provedRules)
+	h.SetBridgesRoutedByMain([]string{"billet0"})
+
+	policy, err := listed(t, "example.com").Refusing(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.Attach(t.Context(), Attachment{Key: guestKey, Interface: guestTap, Network: "billet0", Kind: BridgePort,
+		Made: true}, policy); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mu.Lock()
+	installed := h.live[guestKey].installed
+	h.mu.Unlock()
+
+	if !installed.byMain {
+		t.Fatal("the guest was not narrowed to begin with")
+	}
+
+	f.mu.Lock()
+	f.tableListing = bridgeListing(installed)
+	f.mu.Unlock()
+
+	h.lifecycle.Lock()
+	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
+	h.lifecycle.Unlock()
+
+	h.SetBridgesRoutedByMain(nil)
+	h.verify(t.Context())
+
+	if !bridgeGuestClosing(h) {
+		t.Error("a narrowed bridge guest no longer said, its tables unread, was left open")
+	}
+
+	if script := lastScriptWith(t, f, guestTap); !strings.Contains(script, "drop") {
+		t.Errorf("no drop of the guest's tap was written:\n%s", script)
+	}
+}
+
+// bridgeGuestClosing says whether h closed the guest at guestKey: Routed reports namespaced guests alone.
+func bridgeGuestClosing(h *Host) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	a, ok := h.live[guestKey]
+
+	return ok && a.closing
 }

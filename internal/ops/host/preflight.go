@@ -663,7 +663,71 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 		return err
 	}
 
+	// THE GUEST BRIDGES' WAY OUT (GHSA-7m25), SAID AND NEVER FATAL, as the node never refuses a launch on it.
+	exits, exitsErr := p.CheckBridgeExit(ctx)
+	sayBridgeExit(env, *cfg.Node.Firecracker, exits, exitsErr)
+
 	return checkRootPool(ctx, env, cfg, thinpool.Exec, isRoot(), hostRootPoolOps)
+}
+
+// sayBridgeExit says how each guest bridge's forwarded packets leave the host (GHSA-7m25): routed by main
+// or nowhere, never by a device that is not Ethernet but main's own default's, or by the host's own
+// routing as asked; and WARNING what of that is not as the node keeps it, or what of main's way out a
+// guest is not given.
+func sayBridgeExit(env cli.Env, fc config.FirecrackerConfig, report firecracker.BridgeExitReport, err error) {
+	if fc.Bridge != "" && fc.BridgeRouting == config.BridgeRoutingHost {
+		fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by this host's own routing, as "+
+			"node.firecracker.bridge_routing asks\n", fc.Bridge)
+	}
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "bridges  WARNING: whether guests on the bridges leave only by the main table could "+
+			"not be told: %v\n", err)
+
+		return
+	case report.Note != "":
+		fmt.Fprintf(env.Stdout, "bridges  WARNING: %s\n", report.Note)
+	}
+
+	// MAIN'S OWN DEFAULT DEVICES, which the drop lets out, said where one is not Ethernet.
+	if !report.Ethernet && len(report.Through) > 0 {
+		fmt.Fprintf(env.Stdout, "bridges  the main table's default route leaves by %s, this host's own way out, "+
+			"which guests on the bridges are let out by too\n", strings.Join(report.Through, ", "))
+	}
+
+	// NOT ETHERNET BUT MAIN'S OWN, where main's default is a tunnel: said in every line.
+	never := "never by a device that is not Ethernet"
+	if !report.Ethernet && len(report.Through) > 0 {
+		never += " but main's own (" + strings.Join(report.Through, ", ") + ")"
+	}
+
+	neverLeave := "never leave by" + strings.TrimPrefix(never, "never by")
+
+	for _, bridge := range report.Bridges {
+		route, read := report.Routed[bridge]
+
+		switch {
+		case report.DropErr != nil:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: whether a drop keeps guests on %s from leaving by a device "+
+				"that is not Ethernet could not be told: %v\n", bridge, report.DropErr)
+		case !report.Dropped:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: no drop keeps guests on %s from leaving by a device that is "+
+				"not Ethernet, or not as billet writes it; the node writes it at its start, each launch and each "+
+				"sweep\n", bridge)
+		case !read:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: how guests on %s are routed could not be told (%v); they "+
+				"%s\n", bridge, report.NetworksErr, neverLeave)
+		case !route.Routed && route.Blocked != "":
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table, since %s; "+
+				"they %s\n", bridge, route.Blocked, neverLeave)
+		case !route.Routed:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table until the node "+
+				"puts its rules in place; they %s\n", bridge, neverLeave)
+		default:
+			fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by the main table alone, and %s\n", bridge, never)
+		}
+	}
 }
 
 // routingReads is what judgeWorkspaceRouting reads of this host: billet's policy rules, how the main
