@@ -9,6 +9,7 @@ CREATE TABLE job_run_windows (
     lease_id text PRIMARY KEY NOT NULL,
     started_at text NOT NULL,
     result_at text NOT NULL,
+    revision bigint NOT NULL CHECK (revision > 0),
     readable bigint NOT NULL CHECK (readable IN (0, 1)),
     span_ns bigint CHECK (span_ns >= 0),
     covered_ns bigint CHECK (covered_ns >= 0),

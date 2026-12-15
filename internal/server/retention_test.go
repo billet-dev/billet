@@ -125,9 +125,9 @@ func TestARetentionPassRetiresOnlyWhatIsPastIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lease: %v", err)
 	}
-	usage := alloc.JobUsage{Source: alloc.UsageSourceHost, Unmeasured: []string{alloc.UsageEnergy},
+	measured := alloc.JobUsage{Source: alloc.UsageSourceHost, Unmeasured: []string{alloc.UsageEnergy},
 		Samples: 2, IntervalMillis: 1000, WindowMillis: 2000}
-	if err := p.a.RecordLeaseUsage(t.Context(), lease.ID, lease.Epoch, usage,
+	if err := p.a.RecordLeaseUsage(t.Context(), lease.ID, lease.Epoch, measured,
 		&alloc.UsageSeries{Codec: alloc.UsageSeriesCodec, Data: []byte{1}}); err != nil {
 		t.Fatalf("RecordLeaseUsage: %v", err)
 	}

@@ -15,7 +15,10 @@
 -- the window, from the first such sample to the last (their stretch, how much of it the
 -- series covers, and the CPU over it), all three NULL where no whole interval lies inside.
 -- The figures judge nothing: how much coverage measures a run is rightsize's rule, read
--- against them, so a change of that rule needs no row derived again.
+-- against them, so a change of that rule needs no row derived again. revision is the
+-- derivation's (internal/alloc RunWindowRevision): a binary that decodes a series another way,
+-- or integrates a window another way, raises it, and a row of an older revision is read as no
+-- row at all and derived again.
 --
 -- NO ROW IS NOT KNOWN, never not measured: a reader without one reads the series. It goes with
 -- its series when the series is retired, so it never says a run was measured once its series
@@ -30,6 +33,7 @@ CREATE TABLE job_run_windows (
     lease_id TEXT PRIMARY KEY NOT NULL,
     started_at TEXT NOT NULL,
     result_at TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
     readable INTEGER NOT NULL CHECK (readable IN (0, 1)),
     span_ns INTEGER CHECK (span_ns >= 0),
     covered_ns INTEGER CHECK (covered_ns >= 0),

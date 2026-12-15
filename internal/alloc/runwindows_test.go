@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
+	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
 
 // keptRunWindow is the row the ledger holds for a lease's run window, and whether it holds one, read
@@ -338,5 +340,105 @@ func TestARunWindowWithSomeInnerFiguresIsRefused(t *testing.T) {
 	d.row.WindowSpanNs = sql.NullInt64{}
 	if _, err := d.RunWindow(); err == nil || !strings.Contains(err.Error(), leaseNamed(1)) {
 		t.Errorf("a readable window with no span read back: %v", err)
+	}
+}
+
+// A WINDOW WRITTEN TWICE IS KEPT ONCE: a sweep and a backfill that both read a lease as due write it once
+// between them, and the second write counts nothing.
+func TestARunWindowWrittenTwiceIsKeptOnce(t *testing.T) {
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	writeDetailRows(t, a, []detailRow{{lease: leaseNamed(1), started: base, series: true}})
+	end := base.Add(time.Hour)
+	finishJobs(t, a, end, leaseNamed(1))
+
+	row := []LeaseRunWindow{{LeaseID: leaseNamed(1), StartedAt: ts(base), ResultAt: ts(end), Window: aRunWindow()}}
+	if n, err := a.RecordJobRunWindows(t.Context(), row); err != nil || n != 1 {
+		t.Fatalf("RecordJobRunWindows = %d, %v; want it kept", n, err)
+	}
+	if n, err := a.RecordJobRunWindows(t.Context(), row); err != nil || n != 0 {
+		t.Errorf("the same window again = %d, %v; want nothing counted", n, err)
+	}
+}
+
+// A ROW OF ANOTHER REVISION IS NO ROW: the detail page reads the series beside it, the sweep finds the lease
+// due, and the row this revision derives replaces it.
+func TestARunWindowOfAnotherRevisionIsDerivedAgain(t *testing.T) {
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	writeDetailRows(t, a, []detailRow{{lease: leaseNamed(1), started: base, series: true}})
+	end := base.Add(time.Hour)
+	finishJobs(t, a, end, leaseNamed(1))
+	row := LeaseRunWindow{LeaseID: leaseNamed(1), StartedAt: ts(base), ResultAt: ts(end), Window: aRunWindow()}
+	if _, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{row}); err != nil {
+		t.Fatalf("RecordJobRunWindows: %v", err)
+	}
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE job_run_windows SET revision = $1`, RunWindowRevision+1)
+		return err
+	}); err != nil {
+		t.Fatalf("make the row another revision's: %v", err)
+	}
+
+	if err := a.JobDetails(t.Context(), base.Add(-time.Hour), base.Add(time.Hour), func(d *JobDetail) error {
+		window, err := d.RunWindow()
+		if err != nil {
+			return err
+		}
+		series, err := d.Series()
+		if window != nil || series == nil {
+			t.Errorf("another revision's row read %+v and series %v, want the series", window, series != nil)
+		}
+
+		return err
+	}); err != nil {
+		t.Fatalf("JobDetails: %v", err)
+	}
+	due, _, err := a.RunWindowsDue(t.Context(), "", 10)
+	if err != nil || len(due) != 1 || due[0].LeaseID != leaseNamed(1) {
+		t.Fatalf("RunWindowsDue = %+v, %v; want the lease due again", due, err)
+	}
+	if n, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{row}); err != nil || n != 1 {
+		t.Errorf("this revision's row = %d, %v; want it to replace the other's", n, err)
+	}
+}
+
+// A SERIES NOT DUE IS NOT READ: the page's own rows carry no bytes and no codec for a lease with no result or
+// with a row for its window, so its blob is never read.
+func TestAPageReadsNoSeriesThatIsNotDue(t *testing.T) {
+	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier("small", 2, 8*config.GiB)})
+	base := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	writeDetailRows(t, a, []detailRow{
+		{lease: leaseNamed(1), started: base, series: true},
+		{lease: leaseNamed(2), started: base, series: true},
+		{lease: leaseNamed(3), started: base, series: true},
+	})
+	end := base.Add(time.Hour)
+	finishJobs(t, a, end, leaseNamed(2), leaseNamed(3))
+	if _, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{{LeaseID: leaseNamed(3), StartedAt: ts(base),
+		ResultAt: ts(end), Window: aRunWindow()}}); err != nil {
+		t.Fatalf("RecordJobRunWindows: %v", err)
+	}
+
+	if err := a.db.View(t.Context(), func(q querier) error {
+		rows, err := state.ReadQueries(q).ListJobRunWindowPage(t.Context(), ledgerdb.ListJobRunWindowPageParams{
+			MaxRows: 10, Revision: RunWindowRevision})
+		if err != nil {
+			return err
+		}
+		if len(rows) != 3 {
+			t.Fatalf("the page held %d rows, want the three series", len(rows))
+		}
+		for _, r := range rows {
+			wantDue := r.LeaseID == leaseNamed(2)
+			if (r.Due == 1) != wantDue || (r.Series != "") != wantDue || (r.Codec != 0) != wantDue {
+				t.Errorf("lease %s: due %d, codec %d, %d bytes of series; want the series only where due",
+					r.LeaseID, r.Due, r.Codec, len(r.Series))
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("read a page: %v", err)
 	}
 }

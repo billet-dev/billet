@@ -179,9 +179,9 @@ func (s *Server) numberUsageOnce(ctx context.Context) {
 }
 
 // runWindowPages is how many pages of kept series one pass of the run windows' sweep reads (#2104), each a
-// read of at most alloc.MaxRunWindowBatch keys and a short write, so a backlog (a ledger's first pass after
+// read of at most rightsize.RunWindowPage keys and a short write, so a backlog (a ledger's first pass after
 // an upgrade) is worked through over several passes and the writer slot is held for one page at a time.
-const runWindowPages = 100
+const runWindowPages = 800
 
 // deriveRunWindows keeps what each finished job's series says of its run beside the series (#2104), so
 // rightsize reads a small row a run rather than the series, until ctx ends. Each pass reads on from where the
@@ -209,7 +209,7 @@ func (s *Server) deriveRunWindowsOnce(ctx context.Context, after string) string 
 	if err != nil {
 		s.log.Warn("could not keep jobs' run windows; trying again", "error", err)
 	}
-	if tally.Kept > 0 {
+	if tally.Kept > 0 || tally.Skipped > 0 {
 		s.log.Info("kept jobs' run windows beside their series", "due", tally.Due, "kept", tally.Kept,
 			"not_derived", tally.Skipped)
 	}

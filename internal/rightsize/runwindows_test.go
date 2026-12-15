@@ -125,16 +125,16 @@ func TestARunWindowIsWhatItsSeriesSays(t *testing.T) {
 func TestAPassReadsItsPagesAndSaysWhereTheNextStarts(t *testing.T) {
 	t.Parallel()
 
-	store := &windowStore{series: due(t, alloc.MaxRunWindowBatch*2+3), kept: map[string]alloc.LeaseRunWindow{}}
+	store := &windowStore{series: due(t, RunWindowPage*2+3), kept: map[string]alloc.LeaseRunWindow{}}
 
 	next, tally, err := DeriveRunWindows(t.Context(), store, "", 1)
-	if err != nil || next != store.series[alloc.MaxRunWindowBatch-1].LeaseID ||
-		tally != (RunWindowTally{Due: alloc.MaxRunWindowBatch, Kept: alloc.MaxRunWindowBatch}) {
+	if err != nil || next != store.series[RunWindowPage-1].LeaseID ||
+		tally != (RunWindowTally{Due: RunWindowPage, Kept: RunWindowPage}) {
 		t.Fatalf("one page = %q, %+v, %v; want the first page's last lease and its rows kept", next, tally, err)
 	}
 
 	next, tally, err = DeriveRunWindows(t.Context(), store, next, 0)
-	if err != nil || next != "" || tally.Kept != alloc.MaxRunWindowBatch+3 || store.writes != 3 {
+	if err != nil || next != "" || tally.Kept != RunWindowPage+3 || store.writes != 3 {
 		t.Fatalf("to the end = %q, %+v, %v after %d writes; want none next, the rest kept, a write a page", next,
 			tally, err, store.writes)
 	}
@@ -180,10 +180,10 @@ func TestWhatCannotBeDerivedIsSkippedAndItsNeighboursKept(t *testing.T) {
 func TestAPassWhoseWriteFailsStopsWhereItWas(t *testing.T) {
 	t.Parallel()
 
-	store := &windowStore{series: due(t, alloc.MaxRunWindowBatch*3), kept: map[string]alloc.LeaseRunWindow{}, failAt: 2}
+	store := &windowStore{series: due(t, RunWindowPage*3), kept: map[string]alloc.LeaseRunWindow{}, failAt: 2}
 
 	next, tally, err := DeriveRunWindows(t.Context(), store, "", 0)
-	if err == nil || next != store.series[alloc.MaxRunWindowBatch-1].LeaseID || tally.Kept != alloc.MaxRunWindowBatch {
+	if err == nil || next != store.series[RunWindowPage-1].LeaseID || tally.Kept != RunWindowPage {
 		t.Fatalf("DeriveRunWindows = %q, %+v, %v; want the failed write, the first page's last lease and its "+
 			"rows kept", next, tally, err)
 	}
@@ -194,4 +194,39 @@ func TestAPassWhoseWriteFailsStopsWhereItWas(t *testing.T) {
 	if len(store.kept) != len(store.series) {
 		t.Errorf("kept %d, want all %d", len(store.kept), len(store.series))
 	}
+}
+
+// A PASS STOPPED MID-PAGE KEEPS NOTHING OF THAT PAGE and answers the cursor before it, so the next pass reads it
+// again.
+func TestAPassStoppedMidPageKeepsNothingOfIt(t *testing.T) {
+	t.Parallel()
+
+	store := &windowStore{series: due(t, RunWindowPage*2), kept: map[string]alloc.LeaseRunWindow{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopping := &stopAfter{windowStore: store, pages: 2, cancel: cancel}
+
+	next, tally, err := DeriveRunWindows(ctx, stopping, "", 0)
+	if !errors.Is(err, context.Canceled) || next != store.series[RunWindowPage-1].LeaseID ||
+		tally.Kept != RunWindowPage || len(store.kept) != RunWindowPage {
+		t.Fatalf("a pass stopped during its second page = %q, %+v, %v, %d kept; want the first page's cursor and "+
+			"its rows alone", next, tally, err, len(store.kept))
+	}
+}
+
+// stopAfter cancels its pass once it has handed out pages pages.
+type stopAfter struct {
+	*windowStore
+	pages  int
+	cancel context.CancelFunc
+}
+
+func (s *stopAfter) RunWindowsDue(ctx context.Context, after string, limit int) ([]alloc.PendingRunWindow, string,
+	error,
+) {
+	page, last, err := s.windowStore.RunWindowsDue(ctx, after, limit)
+	if s.pages--; s.pages == 0 {
+		s.cancel()
+	}
+
+	return page, last, err
 }

@@ -21,6 +21,11 @@ type RunWindowTally struct {
 	Due, Kept, Skipped int
 }
 
+// RunWindowPage is how many kept series' keys one read of a pass lists. Each due one's bytes come with it, a
+// series up to alloc.MaxUsageSeriesBytes and its base64 beside it while the page is decoded, so a page of 32
+// holds at most about 40 MiB in the serving controller where 256 would hold 300.
+const RunWindowPage = 32
+
 // DeriveRunWindows derives and keeps the run windows due among the kept series after after, in lease id
 // order, a page a read and a short write, for at most pages pages, or to the last series where pages is 0.
 // It answers where the next pass starts, empty once it read the last series, and what it did. The control
@@ -36,7 +41,7 @@ func DeriveRunWindows(ctx context.Context, store RunWindowStore, after string, p
 			return after, tally, err
 		}
 
-		due, last, err := store.RunWindowsDue(ctx, after, alloc.MaxRunWindowBatch)
+		due, last, err := store.RunWindowsDue(ctx, after, RunWindowPage)
 		if err != nil {
 			return after, tally, err
 		}
@@ -46,6 +51,10 @@ func DeriveRunWindows(ctx context.Context, store RunWindowStore, after string, p
 
 		rows := make([]alloc.LeaseRunWindow, 0, len(due))
 		for i := range due {
+			// A PASS STOPPED MID-PAGE IS STOPPED, at the page before it: what it derived is not kept.
+			if err := ctx.Err(); err != nil {
+				return after, tally, err
+			}
 			p := &due[i]
 			if p.Unreadable || p.From.IsZero() || p.To.IsZero() || !alloc.RunWindowFits(p.LeaseID, p.StartedAt,
 				p.ResultAt) {

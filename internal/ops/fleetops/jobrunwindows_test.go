@@ -2,6 +2,7 @@ package fleetops
 
 import (
 	"bytes"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,11 +17,15 @@ import (
 func TestTheBackfillLeavesTheRecommendationAsTheSeriesMadeIt(t *testing.T) {
 	t.Parallel()
 
-	for name, adjust := range map[string]func(int, *fixedJob){
-		"covered": nil,
-		"short":   func(_ int, j *fixedJob) { j.ran = 25 * time.Second },
-		"partly":  func(_ int, j *fixedJob) { j.cover = 0.85 },
-		"mixed": func(i int, j *fixedJob) {
+	for name, tc := range map[string]struct {
+		adjust func(int, *fixedJob)
+		// kept is how many rows the backfill keeps, and noSeries how many runs the report counts with no series.
+		kept, noSeries int
+	}{
+		"covered": {nil, 40, 0},
+		"short":   {func(_ int, j *fixedJob) { j.ran = 25 * time.Second }, 40, 0},
+		"partly":  {func(_ int, j *fixedJob) { j.cover = 0.85 }, 40, 0},
+		"mixed": {func(i int, j *fixedJob) {
 			switch i % 4 {
 			case 0:
 				j.cover = 0.5
@@ -29,18 +34,27 @@ func TestTheBackfillLeavesTheRecommendationAsTheSeriesMadeIt(t *testing.T) {
 			case 2:
 				j.outside = fraction(0.95)
 			}
-		},
-		"busy around it": func(_ int, j *fixedJob) { j.outside = fraction(1) },
+		}, 30, 10},
+		"busy around it": {func(_ int, j *fixedJob) { j.outside = fraction(1) }, 40, 0},
+		// A SERIES NO BUILD DECODES, its bytes still there, is kept as unreadable and counted as none, as before.
+		"undecodable": {func(i int, j *fixedJob) {
+			if i%5 == 0 {
+				j.seriesCodec = 99
+			}
+		}, 40, 8},
 	} {
-		a := fixedAllocator(t, runsOf("test", 40, 0.62, 0.10, 2.0, adjust))
+		a := fixedAllocator(t, runsOf("test", 40, 0.62, 0.10, 2.0, tc.adjust))
 		before := rightsizeOf(t, a)
+		if before.NoSeries != tc.noSeries {
+			t.Fatalf("%s: the report counts %d runs with no series, want %d", name, before.NoSeries, tc.noSeries)
+		}
 
 		var out bytes.Buffer
 		if err := backfillRunWindows(t.Context(), a, &out); err != nil {
 			t.Fatalf("%s: backfillRunWindows: %v", name, err)
 		}
-		if !strings.HasPrefix(out.String(), "read ") || strings.Contains(out.String(), "could not") {
-			t.Errorf("%s: the backfill said %q", name, out.String())
+		if want := fmt.Sprintf("read %d series whose run window was due; kept %d\n", tc.kept, tc.kept); out.String() != want {
+			t.Errorf("%s: the backfill said %q, want %q", name, out.String(), want)
 		}
 		pending, _, err := a.RunWindowsDue(t.Context(), "", 100)
 		if err != nil || len(pending) != 0 {

@@ -223,8 +223,9 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
 -- A SERIES WHOSE RUN WINDOW IS KEPT FOR THE JOB'S OWN WINDOW (#2104) IS NOT JOINED
 -- AT ALL, as a guest report whose peak is kept is not: has_window says the small
 -- row is there, has_series is then 0, and the reader takes the run's figures from
--- the row. A row derived over a window the job's history no longer holds is not
--- joined, and the series is read as it was before any row.
+-- the row. A row derived over a window the job's history no longer holds, or by
+-- a derivation other than @window_revision, is not joined, and the series is read
+-- as it was before any row.
 --
 -- A GUEST REPORT WHOSE MEMORY PEAK IS KEPT (#1043) IS NOT JOINED AT ALL: has_memory
 -- says the small row is there, and has_guest is then 0, so a cold ledger reads no
@@ -260,7 +261,7 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        w.inner_cpu_us AS window_inner_cpu_us
   FROM job_history h
   LEFT JOIN job_run_windows w ON w.lease_id = h.lease_id AND w.started_at = h.started_at
-        AND w.result_at = h.result_at
+        AND w.result_at = h.result_at AND w.revision = CAST(@window_revision AS BIGINT)
   LEFT JOIN job_series s ON s.lease_id = h.lease_id AND w.lease_id IS NULL
   LEFT JOIN job_guest_memory m ON m.lease_id = h.lease_id
   LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id AND m.lease_id IS NULL

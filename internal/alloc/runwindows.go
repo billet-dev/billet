@@ -63,6 +63,12 @@ const (
 // MaxRunWindowBatch is the most rows one write takes, one short transaction.
 const MaxRunWindowBatch = 256
 
+// RunWindowRevision is the revision of the derivation every row this binary writes is of, and the only one it
+// reads (#2104). A change to how a series is decoded or a window integrated (internal/usage's codecs and
+// Timeline.RunWindowOf, rightsize.RunWindowOf) raises it, so a row an older derivation wrote is read as none
+// and derived again, never read as this one's.
+const RunWindowRevision = 1
+
 // runWindowFits says a value fits a field of the record a run window is written as: printable ASCII
 // with no space, at most width bytes, which every lease id and time the ledger writes is.
 func runWindowFits(s string, width int) bool {
@@ -126,7 +132,8 @@ func packRunWindows(rows []LeaseRunWindow) (string, int64, error) {
 
 // RecordJobRunWindows keeps a batch of run windows the sweep or the backfill derived, in one short
 // transaction, each only where its series is still kept and its job's history still holds the window it
-// was derived over. It answers how many it kept.
+// was derived over. It answers how many it kept: a row already kept for the same window by this revision
+// is left and not counted.
 func (a *Allocator) RecordJobRunWindows(ctx context.Context, rows []LeaseRunWindow) (int, error) {
 	// NOTHING TO KEEP TAKES NO WRITER SLOT, which a serving controller may be holding.
 	if len(rows) == 0 {
@@ -147,7 +154,7 @@ func (a *Allocator) RecordJobRunWindows(ctx context.Context, rows []LeaseRunWind
 	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		kept, err = state.WriteQueries(tx).RecordJobRunWindows(ctx, ledgerdb.RecordJobRunWindowsParams{
-			Packed: packed, RowCount: count,
+			Packed: packed, RowCount: count, Revision: RunWindowRevision,
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: record run windows: %w", err)
@@ -183,13 +190,17 @@ func (a *Allocator) RunWindowsDue(ctx context.Context, after string, limit int) 
 
 	err := a.db.View(ctx, func(q querier) error {
 		rows, err := state.ReadQueries(q).ListJobRunWindowPage(ctx,
-			ledgerdb.ListJobRunWindowPageParams{AfterLease: after, MaxRows: int64(limit)})
+			ledgerdb.ListJobRunWindowPageParams{AfterLease: after, MaxRows: int64(limit),
+				Revision: RunWindowRevision})
 		if err != nil {
 			return fmt.Errorf("alloc: list series whose run window is due: %w", err)
 		}
 
 		out = make([]PendingRunWindow, 0, len(rows))
 		for _, r := range rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			last = r.LeaseID
 			if r.Due != 1 {
 				continue
