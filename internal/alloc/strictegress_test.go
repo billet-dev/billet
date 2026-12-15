@@ -438,9 +438,15 @@ func TestAStrictSessionRefusedForItsEgressSaysWhy(t *testing.T) {
 			t.Fatalf("MarkComputeRefused: %v", err)
 		}
 
-		if got := sessionOf(t, f.a, s.ID); got.State != browser.StateFailed || got.Reason != want {
+		got := sessionOf(t, f.a, s.ID)
+		if got.State != browser.StateFailed || got.Reason != want {
 			t.Errorf("refused %q, the session ended %s for %q; want failed for %q", detail, got.State, got.Reason,
 				want)
+		}
+
+		// NO RELEASE WAS ASKED, so its detail says what refused it, its context unpinned or not.
+		if !strings.Contains(got.Detail, detail) {
+			t.Errorf("refused %q, the session says %q", detail, got.Detail)
 		}
 	}
 
@@ -760,23 +766,69 @@ func TestARunningStrictSessionPinsNothing(t *testing.T) {
 		t.Errorf("a running strict session's probe was audited pinning: %d changes, then %d", before, after)
 	}
 
-	// CUT OFF BY ITS RELEASE: refused for its egress, it says its release alone.
-	cut, cutCmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
-	if err != nil {
-		t.Fatalf("CreateBrowserSession: %v", err)
+	// CUT OFF BY ITS RELEASE, ITS CONTEXT UNPINNED: its probe is refused, pinning nothing, and it says its
+	// release alone. A mismatch against a standing pin, and an unmeasured address, say what they were
+	// whatever was asked.
+	cases := []struct {
+		name, detail string
+		pinned       bool
+		cutOff       bool
+	}{
+		{"cut off, no pin", workspace.EgressMismatchDetail, false, true},
+		{"a real mismatch", workspace.EgressMismatchDetail, true, false},
+		{"unmeasured", workspace.EgressUnmeasuredDetail, false, false},
 	}
 
-	if err := f.a.RequestBrowserRelease(ctx, cut.ID, browser.ReleaseExplicit, "application"); err != nil {
-		t.Fatalf("RequestBrowserRelease: %v", err)
-	}
+	for i, tc := range cases {
+		ctxOf := f.newStrictContext(t, "cut-"+string(rune('a'+i)))
 
-	if err := f.a.MarkComputeRefused(ctx, cutCmp.ID, cutCmp.Epoch, workspace.EgressMismatchDetail, false); err != nil {
-		t.Fatalf("MarkComputeRefused: %v", err)
-	}
+		if tc.pinned {
+			first, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, ctxOf.ID, false))
+			if err != nil {
+				t.Fatalf("CreateBrowserSession: %v", err)
+			}
 
-	if got := sessionOf(t, f.a, cut.ID); got.Reason != browser.ReleaseExplicit ||
-		strings.Contains(got.Detail, "egress_mismatch") {
-		t.Errorf("a start cut off by its release ended for %q saying %q; want its release's reason alone",
-			got.Reason, got.Detail)
+			if err := f.a.RecordSessionEgress(ctx, probeOf(t, f.a, first.ID), seen); err != nil {
+				t.Fatalf("RecordSessionEgress: %v", err)
+			}
+
+			endedSession(t, f.a, first)
+		}
+
+		cut, cutCmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, ctxOf.ID, false))
+		if err != nil {
+			t.Fatalf("%s: CreateBrowserSession: %v", tc.name, err)
+		}
+
+		if err := f.a.RequestBrowserRelease(ctx, cut.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("RequestBrowserRelease: %v", err)
+		}
+
+		if tc.detail == workspace.EgressMismatchDetail {
+			from := seen
+			if tc.pinned {
+				from = netip.MustParseAddr("9.9.9.9")
+			}
+
+			if err := f.a.RecordSessionEgress(ctx, probeOf(t, f.a, cut.ID), from); !errors.Is(err, ErrEgressMismatch) {
+				t.Errorf("%s: its probe answered %v; want ErrEgressMismatch", tc.name, err)
+			}
+
+			if got := contextOf(t, f.a, ctxOf.ID).Context.EgressPin; tc.pinned != (got != "") {
+				t.Errorf("%s: its probe left the pin %q", tc.name, got)
+			}
+		}
+
+		if err := f.a.MarkComputeRefused(ctx, cutCmp.ID, cutCmp.Epoch, tc.detail, false); err != nil {
+			t.Fatalf("MarkComputeRefused: %v", err)
+		}
+
+		got := sessionOf(t, f.a, cut.ID)
+		said := strings.Contains(got.Detail, strings.SplitN(tc.detail, ":", 2)[0])
+
+		if got.Reason != browser.ReleaseExplicit || said == tc.cutOff {
+			t.Errorf("%s: ended for %q saying %q; want its release's reason, its egress said %t", tc.name, got.Reason,
+				got.Detail, !tc.cutOff)
+		}
 	}
 }

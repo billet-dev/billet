@@ -758,10 +758,10 @@ func (a *Allocator) sessionEndedTx(ctx context.Context, q state.WriteOps, c work
 		s.State = browser.StateFailed
 	}
 
-	// A START REFUSED FOR ITS EGRESS AFTER ITS RELEASE WAS ASKED (#1565) was cut off by its release,
-	// whose reason speaks alone: its address was never held to a pin.
-	cutOff := s.Request == browser.RequestRelease &&
-		(c.Detail == workspace.EgressMismatchDetail || c.Detail == workspace.EgressUnmeasuredDetail)
+	cutOff, err := cutOffByRelease(ctx, q, s, c)
+	if err != nil {
+		return err
+	}
 
 	if s.Detail == "" && c.Phase == workspace.PhaseRefused && !cutOff {
 		s.Detail = "its start proved nothing started: " + c.Detail
@@ -883,3 +883,25 @@ func stampOrEmpty(t time.Time) string {
 // Now is the allocator's clock: what a session's timeouts are judged against, and what
 // its activity is stamped with.
 func (a *Allocator) Now() time.Time { return a.now() }
+
+// cutOffByRelease says s's start, refused as an egress mismatch, was refused only because its release
+// was asked (#1565): a session no longer starting may not pin its strict context, so one with no pin
+// refuses it, though its address was held to nothing, and its release's reason speaks alone. A
+// mismatch against a pin standing now is real whatever was asked, and so is an unmeasured address.
+func cutOffByRelease(ctx context.Context, q state.ReadOps, s browser.Session, c workspace.Compute) (bool, error) {
+	if c.Phase != workspace.PhaseRefused || c.Detail != workspace.EgressMismatchDetail ||
+		s.Request != browser.RequestRelease || s.ContextID == "" {
+		return false, nil
+	}
+
+	row, err := q.ReadBrowserContext(ctx, s.ContextID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("alloc: read browser context %s: %w", s.ContextID, err)
+	}
+
+	return row.EgressPin == "", nil
+}
