@@ -93,11 +93,12 @@ A subscription's endpoint is a URL the browser chose, so without a list the cont
 
 **The service worker serves pushes and nothing else.**
 
-- The edge serves one service worker script from the embedded app, scoped to the app, and the app's CSP adds `worker-src 'self'`. Any other change to the app's policy goes to the owner first.
+- The edge serves one service worker script from the embedded app, `/install/push-worker.js`, beside the app's manifest and served to anyone as the manifest is, since it holds nothing of a deployment or a person. Its scope is `/install/`, which holds no page, so it controls none of the app's pages.
+- The app's policy is unchanged: its `script-src 'self'` admits a same-origin worker, measured in Chromium 159 on 2026-12-15, so the `worker-src 'self'` the draft planned is not needed.
+- The worker runs under a policy of its own, `default-src 'none'; connect-src 'self'; img-src 'self'`, since a worker under the edge's baseline policy was refused its fetch of the session (measured the same day).
 - It shows a push's notification and opens its workspace's page.
 - It caches nothing, so no authenticated page outlives a sign-out on the device.
-
-This is the app's half, a change of its own.
+- The app's account screen turns a browser on, lists the person's devices and turns each off. As the app opens, it gives this browser's subscription to whoever is signed in. A sign-out ends this browser's subscription before the session ends.
 
 **The routes are a signed-in person's session alone.** A token, an application's key and an issuer's subject without a linked GitHub account are refused:
 

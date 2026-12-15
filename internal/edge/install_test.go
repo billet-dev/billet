@@ -21,14 +21,18 @@ func TestTheInstallFilesAreServedToAnyoneAndNothingElse(t *testing.T) {
 
 	r := newRig(t, nil)
 
-	// THE FOUR APPROVED FILES, pinned here and never read from the route's own map, so a fifth added to
-	// both the export and the map fails.
+	// THE FIVE APPROVED FILES, pinned here and never read from the route's own map, so a sixth added to
+	// both the export and the map fails: the manifest, its icons and the push worker (#519, ADR-063).
 	approved := map[string]string{
 		"manifest.webmanifest": "application/manifest+json",
 		"icon-192.png":         "image/png",
 		"icon-512.png":         "image/png",
 		"apple-touch-icon.png": "image/png",
+		"push-worker.js":       "text/javascript; charset=utf-8",
 	}
+	// EACH UNDER THE EDGE'S BASELINE POLICY, but the push worker, which runs under its own: it asks the edge
+	// whose browser it is and names its notification's icon, and nothing else.
+	policies := map[string]string{"push-worker.js": "default-src 'none'; connect-src 'self'; img-src 'self'"}
 	if len(installFiles) != len(approved) {
 		t.Errorf("the route serves %d names, %d approved", len(installFiles), len(approved))
 	}
@@ -40,8 +44,12 @@ func TestTheInstallFilesAreServedToAnyoneAndNothingElse(t *testing.T) {
 		}
 
 		rec := r.do(http.MethodGet, appInstall+name, nil)
+		policy, ok := policies[name]
+		if !ok {
+			policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+		}
 		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) || rec.Header().Get("Content-Type") != kind ||
-			rec.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" {
+			rec.Header().Get("Content-Security-Policy") != policy {
 			t.Errorf("%s signed out: %d %s", name, rec.Code, rec.Header())
 		}
 	}

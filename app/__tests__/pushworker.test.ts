@@ -1,0 +1,110 @@
+// The push worker (public/install/push-worker.js) run against a stand-in for its global, as a browser runs it.
+type Handler = (event: { waitUntil(p: Promise<unknown>): void; data?: unknown; notification?: unknown }) => void;
+
+interface WorkerModule {
+  pushWorker(scope: unknown, fetchFn: (url: string, init: unknown) => Promise<unknown>): void;
+}
+
+const ws = "0123456789abcdef0123456789abcdef";
+
+function aWorker(session: () => Promise<unknown>) {
+  const handlers: Record<string, Handler> = {};
+  const shown: { title: string; options: Record<string, unknown> }[] = [];
+  const opened: string[] = [];
+  const asked: unknown[] = [];
+  const scope = {
+    addEventListener: (name: string, h: Handler) => {
+      handlers[name] = h;
+    },
+    registration: {
+      showNotification: async (title: string, options: Record<string, unknown>) => void shown.push({ title, options }),
+      pushManager: {
+        getSubscription: async () => {
+          throw new Error("the worker reads no subscription");
+        },
+      },
+    },
+    clients: { openWindow: async (url: string) => void opened.push(url) },
+  };
+  const worker = jest.requireActual<WorkerModule>("../public/install/push-worker.js");
+  worker.pushWorker(scope, async (url: string, init: unknown) => {
+    asked.push([url, init]);
+
+    return session();
+  });
+
+  async function fire(name: string, extra: Record<string, unknown>) {
+    let waited: Promise<unknown> = Promise.resolve();
+    handlers[name]!({ waitUntil: (p) => void (waited = p), ...extra });
+    await waited;
+  }
+
+  return { fire, shown, opened, asked };
+}
+
+const signedInAs = (id: unknown) => async () => ({ ok: true, json: async () => ({ github_id: id }) });
+const push = (payload: unknown) => ({ data: { json: () => payload } });
+
+describe("the push worker", () => {
+  it("shows a push only once the edge says its owner is signed in here, worded by billet", async () => {
+    const w = aWorker(signedInAs(42));
+    await w.fire("push", push({ workspace: ws, name: "fix-login", event: "finished", owner: 42 }));
+    await w.fire("push", push({ workspace: ws, name: "fix-login", event: "waiting", owner: 42 }));
+
+    expect(w.shown).toEqual([
+      { title: "fix-login", options: { body: "the agent finished", tag: `workspace:${ws}`, icon: "/install/icon-192.png", data: { workspace: ws } } },
+      { title: "fix-login", options: { body: "the agent is waiting for you", tag: `workspace:${ws}`, icon: "/install/icon-192.png", data: { workspace: ws } } },
+    ]);
+    // ASKED OF THE EDGE AS THIS BROWSER, never from a cache.
+    expect(w.asked[0]).toEqual(["/api/v1/session", { credentials: "same-origin", cache: "no-store" }]);
+  });
+
+  it("drops a push for another person, or when it cannot tell who is signed in, and never ends the subscription", async () => {
+    for (const session of [
+      signedInAs(7),
+      signedInAs(undefined),
+      signedInAs("42"),
+      async () => ({ ok: false, json: async () => ({ github_id: 42 }) }),
+      async () => ({ ok: true, json: async () => null }),
+      async () => ({ ok: true, json: async () => Promise.reject(new Error("not JSON")) }),
+      async () => Promise.reject(new Error("offline")),
+    ]) {
+      const w = aWorker(session);
+      await w.fire("push", push({ workspace: ws, name: "fix-login", event: "finished", owner: 42 }));
+      expect(w.shown).toEqual([]);
+    }
+  });
+
+  it("drops a push that is not one billet sends, before asking anyone", async () => {
+    for (const p of [
+      { data: null },
+      { data: { json: () => { throw new Error("not JSON"); } } },
+      push(null),
+      push({ workspace: "ws-1", name: "x", event: "finished", owner: 42 }),
+      push({ workspace: ws, name: "x", event: "started", owner: 42 }),
+      push({ workspace: ws, name: "x", event: "toString", owner: 42 }),
+      push({ workspace: ws, name: "x", event: "finished", owner: 1.5 }),
+      push({ workspace: ws, name: "x", event: "finished", owner: 0 }),
+      push({ workspace: ws, name: "x".repeat(201), event: "finished", owner: 42 }),
+      push({ workspace: ws, name: 7, event: "finished", owner: 42 }),
+    ]) {
+      const w = aWorker(signedInAs(42));
+      await w.fire("push", p);
+      expect(w.shown).toEqual([]);
+      expect(w.asked).toEqual([]);
+    }
+  });
+
+  it("opens the workspace's page on a click, and nothing for a notification it did not show", async () => {
+    const w = aWorker(signedInAs(42));
+    const closed: string[] = [];
+    const note = (data: unknown) => ({ notification: { data, close: () => void closed.push("closed") } });
+
+    await w.fire("notificationclick", note({ workspace: ws }));
+    await w.fire("notificationclick", note({ workspace: "../account" }));
+    await w.fire("notificationclick", note(undefined));
+
+    expect(w.opened).toEqual([`/workspaces/${ws}`]);
+    expect(closed).toHaveLength(3);
+  });
+});

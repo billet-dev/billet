@@ -22,7 +22,20 @@ var installFiles = map[string]string{
 	"icon-192.png":         "image/png",
 	"icon-512.png":         "image/png",
 	"apple-touch-icon.png": "image/png",
+	pushWorker:             "text/javascript; charset=utf-8",
 }
+
+// pushWorker is the app's push worker (#519, ADR-063), served here beside the manifest so its scope,
+// /install/, controls no page of the app.
+const pushWorker = "push-worker.js"
+
+// pushWorkerPolicy is the worker's own policy, which a worker runs under rather than the page's: it asks the
+// edge whose browser it is (connect-src 'self') and names its notification's icon (img-src 'self'), and
+// nothing else. Measured 2026-12-15 in Chromium 159: a worker under the edge's baseline policy had its
+// fetch of /api/v1/session refused, and under this one it was answered. The page registers the worker
+// under the app's policy unchanged, which names no worker-src: script-src 'self' admits a same-origin
+// worker, measured the same day in the same browser.
+const pushWorkerPolicy = "default-src 'none'; connect-src 'self'; img-src 'self'"
 
 // installFile serves one of installFiles to anyone.
 func (s *Server) installFile(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +62,11 @@ func (s *Server) installFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// THE EDGE'S OWN BASELINE POLICY, which every response it writes carries, is kept.
+	// THE EDGE'S OWN BASELINE POLICY, which every response it writes carries, is kept, but for the push
+	// worker's, which is the policy it runs under.
+	if name == pushWorker {
+		w.Header().Set("Content-Security-Policy", pushWorkerPolicy)
+	}
 	w.Header().Set("Content-Type", kind)
 	api.WriteBody(w, body)
 }
