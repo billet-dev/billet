@@ -280,6 +280,19 @@ func TestAnOpenTheAllowanceWouldNotCoverAsksGitHubNothing(t *testing.T) {
 	settled(t, "an owner's open with no node wire", nowire.guard)
 
 	stranger, _, asked := guardedAttach(t, 0, nil, nil)
+	// A STRANGER NEVER REACHES THE GUARD: it reads no allowance for them.
+	var read atomic.Int32
+	stated := stranger.guard.stated
+	stranger.guard.stated = func(installation int64) (github.RESTBudget, bool) {
+		read.Add(1)
+
+		return stated(installation)
+	}
+	defer func() {
+		if n := read.Load(); n != 0 {
+			t.Errorf("a stranger's open read the allowance %d times", n)
+		}
+	}()
 	if _, refused := stranger.Open(t.Context(), strangerGrant(t), previewWS); refused == nil ||
 		refused.Status != http.StatusNotFound || len(asked.owners) != 0 {
 		t.Errorf("a stranger's open answered %v after %d proofs, want the workspace unknown", refused, len(asked.owners))
