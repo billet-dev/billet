@@ -425,9 +425,9 @@ type StartAgentResponse struct {
 // otherwise refused. An agent that crashes while on the task is started again on its
 // conversation as any is, and is not told to go on with it.
 type GiveTaskRequest struct {
-	Prompt         string       `json:"prompt"`
-	PermissionMode SettableMode `json:"permission_mode,omitempty"`
-	Interrupt      bool         `json:"interrupt,omitempty"`
+	Prompt         string    `json:"prompt"`
+	PermissionMode AskedMode `json:"permission_mode,omitempty"`
+	Interrupt      bool      `json:"interrupt,omitempty"`
 }
 
 // GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start
@@ -448,12 +448,12 @@ type GiveTaskResponse struct {
 // workspace rides its first launch and is continued after a crash; one confirmed on a running
 // workspace is its agent's next turn, and is not.
 type WaitingTask struct {
-	ID             string      `json:"id"`
-	Prompt         string      `json:"prompt"`
-	PermissionMode DecidedMode `json:"permission_mode"`
-	AskedBy        string      `json:"asked_by"`
-	AskedAt        string      `json:"asked_at"`
-	State          TaskState   `json:"state"`
+	ID             string     `json:"id"`
+	Prompt         string     `json:"prompt"`
+	PermissionMode ClientMode `json:"permission_mode"`
+	AskedBy        string     `json:"asked_by"`
+	AskedAt        string     `json:"asked_at"`
+	State          TaskState  `json:"state"`
 }
 
 // ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session
@@ -467,23 +467,33 @@ type ConfirmTaskRequest struct {
 // launch, which asks it; otherwise Request is the start its running workspace's guest accepted it
 // under, which the workspace's agent shows beside what became of it.
 type ConfirmTaskResponse struct {
-	Workspace      string       `json:"workspace"`
-	Task           string       `json:"task"`
-	Rode           bool         `json:"rode"`
-	Request        string       `json:"request"`
-	PermissionMode SettableMode `json:"permission_mode"`
+	Workspace      string     `json:"workspace"`
+	Task           string     `json:"task"`
+	Rode           bool       `json:"rode"`
+	Request        string     `json:"request"`
+	PermissionMode ClientMode `json:"permission_mode"`
 }
 
-// DecidedMode is the mode a task an MCP client asked runs in: a SettableMode, and empty for one discarded,
-// which runs in none.
-type DecidedMode string
+// AskedMode is the mode a request asks an agent in: a SettableMode, or empty for auto.
+type AskedMode string
 
-// The modes a decided task runs in.
+// The modes a request may ask.
 const (
-	DecidedNone        DecidedMode = ""
-	DecidedAcceptEdits DecidedMode = "acceptEdits"
-	DecidedAuto        DecidedMode = "auto"
-	DecidedBypass      DecidedMode = "bypassPermissions"
+	AskedDefault     AskedMode = ""
+	AskedAcceptEdits AskedMode = "acceptEdits"
+	AskedAuto        AskedMode = "auto"
+	AskedBypass      AskedMode = "bypassPermissions"
+)
+
+// ClientMode is the mode a task an MCP client asked runs in: auto or acceptEdits, never bypassPermissions,
+// which only a workspace's owner names by their own hand (internal/alloc's check, which a test holds this
+// set to).
+type ClientMode string
+
+// The modes a client's task runs in.
+const (
+	ClientAuto        ClientMode = "auto"
+	ClientAcceptEdits ClientMode = "acceptEdits"
 )
 
 // WorkspaceList is one person's workspaces: their own, or those shared with them.
@@ -618,7 +628,7 @@ type CreateWorkspaceRequest struct {
 	Prompt string `json:"prompt,omitempty"`
 	// PermissionMode is how the agent asks for a tool's permission while it runs the task:
 	// auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
-	PermissionMode SettableMode `json:"permission_mode,omitempty"`
+	PermissionMode AskedMode `json:"permission_mode,omitempty"`
 	// Host is the host the workspace is placed on, by its node name (#519): placed there or
 	// refused with host_full, host_no_golden or host_unavailable, never elsewhere. Empty is any
 	// host with room.

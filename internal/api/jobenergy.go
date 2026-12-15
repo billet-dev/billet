@@ -17,20 +17,7 @@ const energyWorkflows = 15
 
 // energyEstimate is the source of an energy the API estimated rather than a host measured: a
 // bought shape's, by cloudenergy's model, as a job's record says it.
-const energyEstimate EnergyAttribution = "estimate"
-
-// EnergyAttribution is how a job's energy was attributed: one of the host's measurements
-// (internal/lease's EnergySources, which a test holds the rest of this set to), or estimate, the API's own
-// estimate from the job's shape and CPU.
-type EnergyAttribution string
-
-// How a job's energy was attributed by its host.
-const (
-	EnergyRAPL        EnergyAttribution = "rapl"
-	EnergyRAPLUnsplit EnergyAttribution = "rapl-unsplit"
-	EnergyProcess     EnergyAttribution = "process"
-	EnergyMeter       EnergyAttribution = "meter"
-)
+const energyEstimate = "estimate"
 
 // JobEnergy is the energy of the jobs the caller may see that started in a window, from the
 // statistics' own read: the whole window, bucket by bucket, and by tier, workflow, repository
@@ -68,12 +55,12 @@ type EnergyGroup struct {
 // draw it split off (zero for a source that splits none), and one job's active energy at p50 and
 // p90, nearest rank.
 type EnergySource struct {
-	Source            EnergyAttribution `json:"source"`
-	Jobs              int               `json:"jobs"`
-	ActiveMicrojoules int64             `json:"active_uj"`
-	IdleMicrojoules   int64             `json:"idle_uj"`
-	P50Microjoules    int64             `json:"p50_uj"`
-	P90Microjoules    int64             `json:"p90_uj"`
+	Source            string `json:"source"`
+	Jobs              int    `json:"jobs"`
+	ActiveMicrojoules int64  `json:"active_uj"`
+	IdleMicrojoules   int64  `json:"idle_uj"`
+	P50Microjoules    int64  `json:"p50_uj"`
+	P90Microjoules    int64  `json:"p90_uj"`
 }
 
 var refuseEnergyTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
@@ -144,7 +131,7 @@ func factEnergy(f *alloc.JobFact) (string, int64, int64, bool) {
 	}
 	d, ran := f.Duration()
 	if e, ok := jobrecord.EnergyEstimate(f.InstanceType, f.Usage, f.VCPU, d, ran); ok {
-		return string(energyEstimate), e.Microjoules, 0, true
+		return energyEstimate, e.Microjoules, 0, true
 	}
 
 	return "", 0, 0, false
@@ -238,7 +225,7 @@ func energyGroupOf(name string, facts []*alloc.JobFact) EnergyGroup {
 		for _, v := range values {
 			sum += v
 		}
-		out.Sources = append(out.Sources, EnergySource{Source: EnergyAttribution(source), Jobs: len(values), ActiveMicrojoules: sum,
+		out.Sources = append(out.Sources, EnergySource{Source: source, Jobs: len(values), ActiveMicrojoules: sum,
 			IdleMicrojoules: idle[source], P50Microjoules: nearestRank(values, 0.5), P90Microjoules: nearestRank(values, 0.9)})
 	}
 	slices.SortFunc(out.Sources, func(x, y EnergySource) int {

@@ -156,7 +156,7 @@ describe("a workspace's page offers sharing", () => {
     );
     await render(page("owner"));
     expect(screen.getByText("Sharing")).toBeTruthy();
-    for (const role of ["collaborator", "viewer"]) {
+    for (const role of ["collaborator", "viewer"] as const) {
       await render(page(role));
       expect(screen.queryByText("Sharing")).toBeNull();
     }

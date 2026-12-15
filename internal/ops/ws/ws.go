@@ -295,7 +295,7 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 	var ws apiwire.WorkspaceResponse
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces",
 		apiwire.CreateWorkspaceRequest{Repository: *repository, Name: *name, Golden: *golden, Ref: *ref,
-			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: apiwire.SettableMode(*mode),
+			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: apiwire.AskedMode(*mode),
 			Host: *host, Size: *size},
 		&ws); err != nil {
 		return err

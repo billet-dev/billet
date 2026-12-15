@@ -11,9 +11,9 @@ import (
 // reads none of apiwire.
 type ErrorCode = apiwire.ErrorCode
 
-// SettableMode is a permission mode an agent may be asked in, which MCP, reaching only this package, names
+// AskedMode is the permission mode a request asks an agent in, which MCP, reaching only this package, names
 // its tools' modes by.
-type SettableMode = apiwire.SettableMode
+type AskedMode = apiwire.AskedMode
 
 // ErrorResponse is every refusal's body, the edge's and the API's alike.
 type ErrorResponse struct {

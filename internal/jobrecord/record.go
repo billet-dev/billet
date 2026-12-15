@@ -124,14 +124,14 @@ type Record struct {
 
 // Cache is each cache's token for one job, verbatim.
 type Cache struct {
-	Image           alloc.ImageCache   `json:"image"`
-	ImageGeneration string             `json:"image_generation"`
-	Actions         alloc.ActionsCache `json:"actions"`
-	Sticky          alloc.BuildCache   `json:"sticky"`
-	Git             alloc.BuildCache   `json:"git"`
-	Bazel           alloc.BuildCache   `json:"bazel"`
-	Go              alloc.BuildCache   `json:"go"`
-	Npm             alloc.BuildCache   `json:"npm"`
+	Image           string `json:"image"`
+	ImageGeneration string `json:"image_generation"`
+	Actions         string `json:"actions"`
+	Sticky          string `json:"sticky"`
+	Git             string `json:"git"`
+	Bazel           string `json:"bazel"`
+	Go              string `json:"go"`
+	Npm             string `json:"npm"`
 }
 
 // UsageJSON is what the host measured. Groups answers for every group, with
@@ -192,9 +192,10 @@ func Build(p Parts) Record {
 		Disruption: rec.Disruption, DisruptedAt: rec.DisruptedAt,
 		RerunDecision: string(rec.RerunDecision), RerunDecidedAt: rec.RerunDecidedAt, RerunAttempt: rec.RerunAttempt,
 		Cache: Cache{
-			Image: rec.Caches.ImageCache, ImageGeneration: rec.Caches.CacheGeneration,
-			Actions: rec.Caches.ActionsCache, Sticky: rec.Caches.Sticky,
-			Git: rec.Caches.Git, Bazel: rec.Caches.Bazel, Go: rec.Caches.Go, Npm: rec.Caches.Npm,
+			Image: string(rec.Caches.ImageCache), ImageGeneration: rec.Caches.CacheGeneration,
+			Actions: string(rec.Caches.ActionsCache), Sticky: string(rec.Caches.Sticky),
+			Git: string(rec.Caches.Git), Bazel: string(rec.Caches.Bazel), Go: string(rec.Caches.Go),
+			Npm: string(rec.Caches.Npm),
 		},
 	}
 	out.WaitMillis, out.RunMillis = millis(rec.Wait()), millis(rec.Duration())

@@ -265,7 +265,7 @@ describe("a waiting task's controls", () => {
       prompt: `do ${id}`,
       asked_by: "client",
       asked_at: "2026-12-13T09:30:00Z",
-      permission_mode: "default",
+      permission_mode: "auto",
       state: "waiting",
     });
     const a = actions();
@@ -295,7 +295,7 @@ describe("a waiting task's controls", () => {
       prompt: `do ${id}`,
       asked_by: "client",
       asked_at: "2026-12-13T09:30:00Z",
-      permission_mode: "default",
+      permission_mode: "auto",
       state: "waiting",
     });
     const a = actions();

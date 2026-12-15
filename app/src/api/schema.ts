@@ -1325,7 +1325,8 @@ export interface components {
         };
         /** @description CacheOutcomes is what one cache did for the jobs seen. Observed is how many jobs it said anything of; a job it said nothing of is not among them, never counted as a miss. Warm and Cold are those it found warm or cold (none for the Actions cache, which serves calls rather than restores a store). */
         "api.CacheOutcomes": {
-            cache: string;
+            /** @enum {string} */
+            cache: "image" | "actions" | "sticky" | "git" | "bazel" | "go" | "npm";
             /** Format: int64 */
             cold: number;
             /** Format: int64 */
@@ -1914,7 +1915,8 @@ export interface components {
         };
         /** @description RepositoryCache is what one cache found for one repository's jobs: warm or cold. */
         "api.RepositoryCache": {
-            cache: string;
+            /** @enum {string} */
+            cache: "image" | "actions" | "sticky" | "git" | "bazel" | "go" | "npm";
             /** Format: int64 */
             cold: number;
             /** Format: int64 */
@@ -2304,7 +2306,8 @@ export interface components {
         };
         /** @description ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first launch, which asks it; otherwise Request is the start its running workspace's guest accepted it under, which the workspace's agent shows beside what became of it. */
         "apiwire.ConfirmTaskResponse": {
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "auto" | "acceptEdits";
             request: string;
             rode: boolean;
             task: string;
@@ -2320,8 +2323,11 @@ export interface components {
             host?: string;
             /** @description Name is a lowercase DNS label, unique among the owner's open workspaces. */
             name: string;
-            /** @description PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt. */
-            permission_mode?: string;
+            /**
+             * @description PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
+             * @enum {string}
+             */
+            permission_mode?: "" | "acceptEdits" | "auto" | "bypassPermissions";
             /** @description Prompt is the task the workspace's agent is asked when its conversation begins (#519), as a scheduled run's agent is asked its schedule's prompt: at most 8 KiB of printable text, never beside Resume, whose conversation was asked before. Its guest runs it as a scheduled run's agent: an agent that crashes is started again to go on with it. */
             prompt?: string;
             /** @description Ref is the branch, tag or whole commit its checkout is cloned at (#1150); empty is the repository's default branch. A branch is checked out as a local branch tracking origin's, and a tag or a commit leaves HEAD detached. */
@@ -2342,13 +2348,15 @@ export interface components {
         /** @description GiveTaskRequest is a workspace's owner's task for its running agent (#1623): Prompt is asked as its conversation's next turn, at most 8 KiB of printable text; PermissionMode is how the agent asks for a tool's permission on that start, auto (the default), acceptEdits or bypassPermissions; and Interrupt ends a session whose agent says it is working, which is otherwise refused. An agent that crashes while on the task is started again on its conversation as any is, and is not told to go on with it. */
         "apiwire.GiveTaskRequest": {
             interrupt?: boolean;
-            permission_mode?: string;
+            /** @enum {string} */
+            permission_mode?: "" | "acceptEdits" | "auto" | "bypassPermissions";
             prompt: string;
         };
         /** @description GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome), and PermissionMode the mode it runs in. */
         "apiwire.GiveTaskResponse": {
             interrupt: boolean;
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "acceptEdits" | "auto" | "bypassPermissions";
             request: string;
             workspace: string;
         };
@@ -2723,7 +2731,8 @@ export interface components {
             asked_at: string;
             asked_by: string;
             id: string;
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "auto" | "acceptEdits";
             prompt: string;
             /** @enum {string} */
             state: "waiting" | "delivering" | "delivered" | "discarded" | "refused" | "unknown";
@@ -2802,12 +2811,18 @@ export interface components {
             removal_refusal: string;
             /** @description Repository is owner/name, and Organisation its owner. */
             repository: string;
-            /** @description Request is an explicit request not yet carried out: suspend, resume, destroy or empty; RequestedBy and RequestedAt say who asked and when. */
-            request: string;
+            /**
+             * @description Request is an explicit request not yet carried out: suspend, resume, destroy, recover or empty; RequestedBy and RequestedAt say who asked and when.
+             * @enum {string}
+             */
+            request: "" | "suspend" | "resume" | "destroy" | "recover";
             requested_at: string;
             requested_by: string;
-            /** @description Role is what the asker reaches it as (#1322): owner, or viewer or collaborator for a person it is shared with. */
-            role: string;
+            /**
+             * @description Role is what the asker reaches it as (#1322): owner, or viewer or collaborator for a person it is shared with.
+             * @enum {string}
+             */
+            role: "owner" | "viewer" | "collaborator";
             /** @description SecretsRefusal says why its running VMM holds none of its secrets, so its application finds them missing: its golden predates the receiver, naming the golden to rebuild, or together they are past what a workspace receives (#1008). Empty when a set was applied or none was sent. */
             secrets_refusal: string;
             /** @description Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read when one workspace from the base golden is shown and it runs; absent otherwise. Present beside no golden_base, the golden it started from could not be read, so whether it is the base's is not told, and this says what its guest says of it. */
@@ -2844,8 +2859,11 @@ export interface components {
             github_id?: number;
             granted_at: string;
             granted_by: string;
-            /** @description Grantee is person or writers. */
-            grantee: string;
+            /**
+             * @description Grantee is person or writers.
+             * @enum {string}
+             */
+            grantee: "person" | "writers";
             /** @description Login and GitHubID are a person's: the login as it was when the share was made, and GitHub's id for them, which decides. Empty for the writers. */
             login?: string;
             /**
@@ -3161,7 +3179,8 @@ export interface components {
         /** @description PredictionJSON is a job's prediction in its record. RuntimeSeconds and ErrorSeconds are null while the job has no runtime. */
         "jobrecord.PredictionJSON": {
             error_seconds: number | null;
-            level: string;
+            /** @enum {string} */
+            level: "job" | "name" | "tier" | "default";
             median_seconds: number;
             p90_seconds: number;
             runtime_seconds: number | null;

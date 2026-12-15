@@ -84,7 +84,8 @@ func (s *askingWorkspaces) DiscardTask(_ context.Context, ws workspace.Workspace
 	s.discarded = append(s.discarded, ws.ID+" "+id+" "+by.By)
 	s.deciders = append(s.deciders, by)
 
-	return workspace.TaskRequest{ID: id, WorkspaceID: ws.ID, State: workspace.TaskDiscarded}, nil
+	// AS THE LEDGER DOES, a discarded task is answered with the mode it was asked in.
+	return workspace.TaskRequest{ID: id, WorkspaceID: ws.ID, State: workspace.TaskDiscarded, PermissionMode: "auto"}, nil
 }
 
 func asking(b *fakeWorkspaces) *askingWorkspaces {

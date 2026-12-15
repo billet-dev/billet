@@ -54,11 +54,6 @@ const (
 	EnergyMeter = "meter"
 )
 
-// EnergySources are every way a host attributes a job's energy (#2111), which the API's words are held to.
-func EnergySources() []string {
-	return []string{EnergyRAPL, EnergyRAPLUnsplit, EnergyProcess, EnergyMeter}
-}
-
 // UsageSeriesCodec is the series encoding with no clock: its points are
 // offsets from a first sample whose wall time it does not record.
 const UsageSeriesCodec = 1

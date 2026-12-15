@@ -72,7 +72,7 @@ func agentTask(ctx context.Context, env cli.Env, args []string) error {
 	var answer apiwire.GiveTaskResponse
 
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces/"+id+"/agent/task",
-		apiwire.GiveTaskRequest{Prompt: prompt, PermissionMode: apiwire.SettableMode(*mode), Interrupt: *interrupt}, &answer); err != nil {
+		apiwire.GiveTaskRequest{Prompt: prompt, PermissionMode: apiwire.AskedMode(*mode), Interrupt: *interrupt}, &answer); err != nil {
 		return err
 	}
 

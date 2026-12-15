@@ -135,29 +135,18 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.FleetStore.reason":    words(billetlease.CacheStoreReasons(), ""),
 		"api.SessionResponse.kind": words([]webauth.Kind{webauth.KindGitHub, webauth.KindOIDC}),
 		"api.AlertNotice.state":    words(alloc.AlertNoticeStates()),
-		// THE LAST (#2111): a workspace's request, role and share's grantee, a task's permission mode, the
-		// caches (each answered empty where nothing was recorded), the energy's attribution and a prediction's
-		// level.
+		// THE LAST (#2111): a workspace's request, role and share's grantee, a task's permission mode and a
+		// prediction's level.
 		"apiwire.WorkspaceResponse.request": words(workspace.Requests()),
 		"apiwire.WorkspaceResponse.role": words([]workspace.Role{workspace.BasisOwner, workspace.RoleViewer,
 			workspace.RoleCollaborator}),
 		"apiwire.WorkspaceShare.grantee": words([]workspace.GranteeKind{workspace.GranteePerson,
 			workspace.GranteeWriters}),
-		"apiwire.CreateWorkspaceRequest.permission_mode": words(settable()),
-		"apiwire.GiveTaskRequest.permission_mode":        words(settable()),
+		"apiwire.CreateWorkspaceRequest.permission_mode": words(settable(), ""),
+		"apiwire.GiveTaskRequest.permission_mode":        words(settable(), ""),
 		"apiwire.GiveTaskResponse.permission_mode":       words(settable()),
-		"apiwire.WaitingTask.permission_mode":            words(settable(), ""),
-		"apiwire.ConfirmTaskResponse.permission_mode":    words(settable()),
-		"api.CacheSummary.image":                         words(billetlease.ImageCaches(), ""),
-		"api.CacheSummary.actions":                       words(billetlease.ActionsCaches(), ""),
-		"api.CacheSummary.sticky":                        words(billetlease.BuildCacheOutcomes(), ""),
-		"api.CacheSummary.npm":                           words(billetlease.BuildCacheOutcomes(), ""),
-		"jobrecord.Cache.image":                          words(billetlease.ImageCaches(), ""),
-		"jobrecord.Cache.actions":                        words(billetlease.ActionsCaches(), ""),
-		"jobrecord.Cache.git":                            words(billetlease.BuildCacheOutcomes(), ""),
-		"api.OutcomeCount.outcome":                       cacheOutcomes(),
-		"api.EnergyFigure.source":                        words(billetlease.EnergySources(), "estimate"),
-		"api.EnergySource.source":                        words(billetlease.EnergySources(), "estimate"),
+		"apiwire.WaitingTask.permission_mode":            words(clientModes()),
+		"apiwire.ConfirmTaskResponse.permission_mode":    words(clientModes()),
 		"jobrecord.PredictionJSON.level":                 words(alloc.RuntimeLevels()),
 	} {
 		if got := enums[member]; !slices.Equal(got, source) {
@@ -261,11 +250,22 @@ func settable() []schedule.PermissionMode {
 	return slices.DeleteFunc(schedule.PermissionModes(), func(m schedule.PermissionMode) bool { return !m.Settable() })
 }
 
-// cacheOutcomes is every word any cache is recorded in, once each.
-func cacheOutcomes() []string {
-	all := append(append(words(billetlease.ImageCaches()), words(billetlease.ActionsCaches())...),
-		words(billetlease.BuildCacheOutcomes())...)
-	slices.Sort(all)
+// clientModes is every mode a task a client asked runs in: what Settable admits but bypassPermissions.
+func clientModes() []schedule.PermissionMode {
+	return slices.DeleteFunc(settable(), func(m schedule.PermissionMode) bool { return m == schedule.PermissionBypass })
+}
 
-	return slices.Compact(all)
+// A JOB'S CACHES AND ENERGY ARE THE WORDS ITS NODE WROTE, OPEN BY DESIGN (#2111): the history keeps a newer
+// node's token verbatim, so the document names none of them as a closed set a reader could rely on.
+func TestAJobsObservationsAreOpen(t *testing.T) {
+	t.Parallel()
+
+	enums := documentEnums(t)
+	for _, member := range []string{"api.CacheSummary.image", "api.CacheSummary.actions", "api.CacheSummary.sticky",
+		"jobrecord.Cache.image", "jobrecord.Cache.git", "api.OutcomeCount.outcome", "api.EnergyFigure.source",
+		"api.EnergySource.source"} {
+		if values := enums[member]; len(values) > 0 {
+			t.Errorf("the API names %s as the closed set %v, though a newer node's word is answered", member, values)
+		}
+	}
 }

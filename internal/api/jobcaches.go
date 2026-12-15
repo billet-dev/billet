@@ -28,32 +28,14 @@ const (
 	CacheNpm     CacheKind = "npm"
 )
 
-// CacheOutcome is what a cache did for a job: any word the image, the Actions or a build cache is recorded
-// in (internal/lease's ImageCaches, ActionsCaches and BuildCacheOutcomes, whose union a test holds this set
-// to).
-type CacheOutcome string
-
-// What a cache did for a job.
-const (
-	OutcomeWarm        CacheOutcome = "warm"
-	OutcomeCold        CacheOutcome = "cold"
-	OutcomeUnavailable CacheOutcome = "unavailable"
-	OutcomeUnused      CacheOutcome = "unused"
-	OutcomeBypassed    CacheOutcome = "bypassed"
-	OutcomeServed      CacheOutcome = "served"
-	OutcomeSpliced     CacheOutcome = "spliced"
-	OutcomeDisabled    CacheOutcome = "disabled"
-	OutcomeOff         CacheOutcome = "off"
-)
-
 // cacheKinds is every cache, in the order an answer lists them.
 var cacheKinds = []CacheKind{CacheImage, CacheActions, CacheSticky, CacheGit, CacheBazel, CacheGo, CacheNpm}
 
 // OutcomeCount is how many jobs one cache did one thing for, in the node's words (warm, cold,
 // unavailable, bypassed, disabled, unused; for the Actions cache served, spliced, off).
 type OutcomeCount struct {
-	Outcome CacheOutcome `json:"outcome"`
-	Jobs    int          `json:"jobs"`
+	Outcome string `json:"outcome"`
+	Jobs    int    `json:"jobs"`
 }
 
 // CacheOutcomes is what one cache did for the jobs seen. Observed is how many jobs it said
@@ -221,7 +203,7 @@ func cachesOf(window string, read statsRead, seen []*alloc.JobFact) JobCaches {
 		c := CacheOutcomes{Cache: cache, Outcomes: []OutcomeCount{}}
 		for outcome, n := range counts[cache] {
 			c.Observed += n
-			c.Outcomes = append(c.Outcomes, OutcomeCount{Outcome: CacheOutcome(outcome), Jobs: n})
+			c.Outcomes = append(c.Outcomes, OutcomeCount{Outcome: outcome, Jobs: n})
 		}
 		c.Warm, c.Cold = counts[cache][outcomeWarm], counts[cache][outcomeCold]
 		sort.Slice(c.Outcomes, func(i, j int) bool {
