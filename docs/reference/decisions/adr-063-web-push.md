@@ -100,12 +100,12 @@ A subscription's endpoint is a URL the browser chose, so without a list the cont
 - The worker runs under a policy of its own, `default-src 'none'; connect-src 'self'; img-src 'self'`, since a worker under the edge's baseline policy was refused its fetch of the session (measured the same day).
 - It shows a push's notification, one a workspace replacing the last and alerting again, and opens its workspace's page.
 - It caches nothing, so no authenticated page outlives a sign-out on the device.
-- The app's account screen turns a browser on, lists the person's devices and turns each off; turning one off removes the control plane's row, and a browser holding a subscription with no row is sent nothing, its next Turn on keeping it. A sign-out is posted at once, never waiting on the browser, since the session's end drops its devices; once it is posted, ending the browser's subscription and closing its notifications is begun, as far as the page lives to do, and a sign-out not posted ends nothing. The account screen reads the session and its devices as one pair, so one person's devices are never shown under another's name.
+- The app's account screen turns a browser on, lists the person's devices and turns each off; turning one off removes the control plane's row, and a browser holding a subscription with no row is sent nothing, its next Turn on keeping it. A sign-out is posted at once, never waiting on the browser, since the session's end drops its devices; once it is posted, ending the browser's subscription and closing its notifications is begun, as far as the page lives to do, and a sign-out not posted ends nothing. The device list names GitHub's id for the person whose it is, and the account screen shows the devices only where that is its session's person, and only once both are read again whenever the screen is shown, so one person's devices are never shown under another's name.
 
 **The routes are a signed-in person's session alone.** A token, an application's key and an issuer's subject without a linked GitHub account are refused:
 
 - `GET /api/v1/push/key`;
-- `GET /api/v1/push/subscriptions`, the person's devices by their service's closed word, never their endpoints;
+- `GET /api/v1/push/subscriptions`, the person's devices by their service's closed word, never their endpoints, with GitHub's id for the person whose they are;
 - `POST /api/v1/push/subscriptions`, subscribe this device, taking the browser's serialised subscription as it is (its `expirationTime` taken and not read);
 - `DELETE /api/v1/push/subscriptions/{id}`, only while the session asking still stands for its owner, read in the write.
 

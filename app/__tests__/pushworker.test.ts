@@ -118,6 +118,7 @@ describe("the push worker", () => {
       await w.fire("push", p);
       expect(w.shown).toEqual([]);
       expect(w.asked).toEqual([]);
+      expect(w.looked).toEqual([]);
     }
   });
 

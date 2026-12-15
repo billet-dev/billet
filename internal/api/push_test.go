@@ -113,6 +113,7 @@ func TestAPersonSubscribesListsAndRemovesTheirDevices(t *testing.T) {
 	code, body = get(t, a, g, "/api/v1/push/subscriptions", "/api/v1/push/subscriptions")
 	var list api.PushDeviceList
 	if err := json.Unmarshal(body, &list); err != nil || code != http.StatusOK || len(list.Devices) != 2 ||
+		list.GitHubID != 1001 ||
 		!list.Devices[0].ThisSession || list.Devices[1].ThisSession || list.Devices[1].ID != "old" {
 		t.Errorf("the list answered %d %s", code, body)
 	}

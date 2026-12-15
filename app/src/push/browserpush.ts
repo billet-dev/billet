@@ -17,9 +17,13 @@ function ours(reg: ServiceWorkerRegistration | undefined): reg is ServiceWorkerR
   return reg.scope === origin + workerScope && workers.length > 0 && workers.every((w) => w.scriptURL === origin + workerScript);
 }
 
-// active is reg once its worker is activated, refused if the worker goes redundant: one still activating is
-// waited for, as one installing is.
+// active is reg once a worker of it is activated, refused if the worker it waits for goes redundant: one still
+// activating is waited for, as one installing is, but only where none is activated already.
 function active(reg: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
+  // AN ACTIVATED WORKER SUBSCRIBES NOW, whatever update waits behind it.
+  if (reg.active?.state === "activated") {
+    return Promise.resolve(reg);
+  }
   const worker = reg.installing ?? reg.waiting ?? reg.active;
   if (!worker) {
     return Promise.reject(new Error("the push worker has no worker"));

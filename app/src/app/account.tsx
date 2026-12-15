@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, ask, signOut } from "../api/browser";
 import { Refusal } from "../api/client";
@@ -10,32 +11,85 @@ import { NotificationsView, turnedOnWords, type Devices } from "../screens/notif
 import { Loading, Refused, Screen } from "../ui/kit";
 import { useLoad } from "../ui/load";
 
+// Listed is what the control plane said of the person's devices, and GitHub's id for the person whose they are
+// (0 where it said none).
+interface Listed {
+  owner: number;
+  devices: Devices;
+}
+
 // devicesOf is what the control plane said of the person's devices, push turned off being its 501, a refusal
-// said rather than thrown, so the session beside it still shows.
-async function devicesOf(): Promise<Devices> {
+// said rather than thrown, so the account beside it still shows.
+async function devicesOf(): Promise<Listed> {
   try {
     const list = await ask(api.GET("/api/v1/push/subscriptions"));
 
-    return { state: "ok", devices: list.devices ?? [] };
+    return { owner: list.github_id, devices: { state: "ok", devices: list.devices ?? [] } };
   } catch (err) {
     if (err instanceof Refusal) {
-      return err.status === 501 ? { state: "off" } : { state: "refused", refusal: err };
+      return { owner: 0, devices: err.status === 501 ? { state: "off" } : { state: "refused", refusal: err } };
     }
     throw err;
   }
 }
 
 export default function Account() {
-  // THE SESSION AND ITS DEVICES ARE READ AND SHOWN AS ONE PAIR, read again together, so one person's devices are
-  // never shown under another person's name however a retry or another tab falls.
-  const [account, reload] = useLoad(async () => {
-    const [session, devices] = await Promise.all([ask(api.GET("/api/v1/session")), devicesOf()]);
-
-    return { session, devices };
-  });
+  const [session, reload] = useLoad(() => ask(api.GET("/api/v1/session")));
+  const [listed, reloadDevices] = useLoad(devicesOf);
   const [notice, setNotice] = useState("");
   const [pushNotice, setPushNotice] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // READ AGAIN EACH TIME THE SCREEN IS SHOWN, the screen focused or its tab shown again, and nothing of the
+  // devices shown until both are read again: the navigator keeps a screen, and another tab can change who is
+  // signed in meanwhile.
+  const [stale, setStale] = useState(false);
+  const generation = useRef(0);
+  const readAgain = useCallback(() => {
+    const mine = ++generation.current;
+    setStale(true);
+    void Promise.allSettled([reload(), reloadDevices()]).then(() => {
+      if (mine === generation.current) {
+        setStale(false);
+      }
+    });
+  }, [reload, reloadDevices]);
+  const first = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (first.current) {
+        first.current = false;
+      } else {
+        readAgain();
+      }
+    }, [readAgain]),
+  );
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const shown = () => {
+      if (document.visibilityState === "visible") {
+        readAgain();
+      } else {
+        setStale(true);
+      }
+    };
+    document.addEventListener("visibilitychange", shown);
+
+    return () => document.removeEventListener("visibilitychange", shown);
+  }, [readAgain]);
+
+  // THE DEVICES ARE SHOWN ONLY WHERE THEIR PERSON IS THE SESSION'S, and only once both are read afresh: two reads
+  // of one browser can be two people's.
+  const person = session.state === "ok" ? (session.value.github_id ?? 0) : 0;
+  let shown: Devices = { state: "loading" };
+  if (!stale && listed.state === "ok") {
+    const d = listed.value.devices;
+    shown = d.state !== "ok" || (listed.value.owner > 0 && listed.value.owner === person) ? d : { state: "loading" };
+  } else if (!stale && listed.state === "refused") {
+    shown = { state: "refused", refusal: listed.refusal };
+  }
 
   // act runs one change to the devices and reads them and the session again, saying what failed, so what is
   // shown is the person's signed in now.
@@ -46,31 +100,31 @@ export default function Account() {
       .then(setPushNotice, (err: unknown) => setPushNotice(err instanceof Error ? err.message : String(err)))
       .finally(() => {
         setBusy(false);
-        void reload();
+        readAgain();
       });
   };
 
-  switch (account.state) {
+  switch (session.state) {
     case "loading":
       return <Loading />;
     case "refused":
       return (
         <Screen>
-          <Refused refusal={account.refusal} retry={reload} />
+          <Refused refusal={session.refusal} retry={reload} />
         </Screen>
       );
     case "ok":
       return (
         <AccountView
-          session={account.value.session}
+          session={session.value}
           notice={notice}
           notifications={
             <NotificationsView
-              devices={account.value.devices}
+              devices={shown}
               supported={browserPush.supported}
               busy={busy}
               notice={pushNotice}
-              retry={() => void reload()}
+              retry={readAgain}
               onTurnOn={() =>
                 act(async () => {
                   const r = await turnOn(browserPush, pushApi);

@@ -85,9 +85,11 @@ type PushDeviceResponse struct {
 	ThisSession bool   `json:"this_session"`
 }
 
-// PushDeviceList is a person's subscribed devices, newest first.
+// PushDeviceList is a person's subscribed devices, newest first, and GitHub's id for the person whose they are,
+// which a page holds to its own session's before it shows them: two reads of one browser can be two people's.
 type PushDeviceList struct {
-	Devices []PushDeviceResponse `json:"devices"`
+	GitHubID int64                `json:"github_id"`
+	Devices  []PushDeviceResponse `json:"devices"`
 }
 
 var (
@@ -189,7 +191,7 @@ func (a *API) pushDevices(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 
 		return
 	}
-	out := PushDeviceList{Devices: make([]PushDeviceResponse, 0, len(devices))}
+	out := PushDeviceList{GitHubID: ownerID, Devices: make([]PushDeviceResponse, 0, len(devices))}
 	for _, d := range devices {
 		out.Devices = append(out.Devices, PushDeviceResponse{ID: d.ID, Service: d.Service, CreatedAt: d.CreatedAt,
 			ThisSession: d.SessionID == g.Principal.SessionID})
