@@ -3434,11 +3434,15 @@ func TestEveryUnitIsKilledBeforeAnyStartsAgain(t *testing.T) {
 	}
 }
 
-// killedSinceTheQuiesce notes each of units' cgroup.kill as the quiesce resets what it killed, after its
-// kills, and answers whether each was written since by the time it is asked: a kill at its place. The fake
-// reads a written cgroup.kill as its processes gone, so the file is left as it is and only its time read.
+// killedSinceTheQuiesce sets each of units' cgroup.kill back to a time long past as the quiesce resets what it
+// killed, after its kills, and answers whether each was written since by the time it is asked: a kill at
+// its place. The fake reads a written cgroup.kill as its processes gone, so its content is left as it is.
+// Only the quiesce's reset is noted, the first whose units the barrier does not end, and asking before
+// one ran fails the test.
 func killedSinceTheQuiesce(t *testing.T, g *aGuest, units ...string) func(unit string) bool {
 	t.Helper()
+
+	past := time.Unix(1, 0)
 
 	kill := func(unit string) string {
 		return g.b.path(cgroupRoot + "/" + unit + "/cgroup.kill")
@@ -3446,28 +3450,37 @@ func killedSinceTheQuiesce(t *testing.T, g *aGuest, units ...string) func(unit s
 
 	var (
 		mu    sync.Mutex
-		noted = map[string]time.Time{}
+		noted bool
 	)
 
 	output := g.b.output
 	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
-		if cmd == "systemctl" && len(args) > 0 && args[0] == "reset-failed" && !slices.Contains(args, "snapd.service") {
-			mu.Lock()
+		mu.Lock()
+		quiesce := !noted && cmd == "systemctl" && len(args) > 1 && args[0] == "reset-failed" && !ended[args[1]]
+		if quiesce {
+			noted = true
+
 			for _, unit := range units {
-				if info, err := os.Stat(kill(unit)); err == nil {
-					noted[unit] = info.ModTime()
+				if err := os.Chtimes(kill(unit), past, past); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("set %s's cgroup.kill back: %v", unit, err)
 				}
 			}
-			mu.Unlock()
-
-			// A LATER WRITE IS LATER BY THE FILE'S CLOCK, never the same instant.
-			time.Sleep(10 * time.Millisecond)
 		}
+		mu.Unlock()
 
 		return output(ctx, bound, cmd, args...)
 	}
 
 	return func(unit string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if !noted {
+			t.Errorf("no quiesce reset was seen, so whether %s was killed since cannot be told", unit)
+
+			return false
+		}
+
 		info, err := os.Stat(kill(unit))
 		if errors.Is(err, os.ErrNotExist) {
 			return false
@@ -3479,12 +3492,7 @@ func killedSinceTheQuiesce(t *testing.T, g *aGuest, units ...string) func(unit s
 			return false
 		}
 
-		mu.Lock()
-		defer mu.Unlock()
-
-		was, ok := noted[unit]
-
-		return !ok || info.ModTime().After(was)
+		return info.ModTime().After(past)
 	}
 }
 
@@ -3925,7 +3933,7 @@ func batchedCron(t *testing.T, again string, populated bool) (*aGuest, *int, *[]
 
 // THE QUIESCE RESETS ONLY WHAT IT KILLED, AND A RESET THAT FAILS REFUSES NOTHING (#1063): reset-failed of a
 // unit systemd has unloaded, as the bus's restart leaves units of every fork, answers "not loaded" and exits
-// 1 (measured on systemd 255.4-1ubuntu8.18, 2026-12-15).
+// 1 (measured on systemd 255.4-1ubuntu8.18 on billet-testenv's Ubuntu 24.04 host, 2026-12-15).
 func TestTheQuiesceResetsOnlyWhatItKilledAndAFailedResetRefusesNothing(t *testing.T) {
 	t.Parallel()
 

@@ -231,3 +231,14 @@ func TestOnlyAGuestWhoseBarrierSaysSoIsSuspended(t *testing.T) {
 		}
 	}
 }
+
+// THIS GUEST'S BARRIER QUIESCES (#1063): every unit it starts again killed before any starts again, from
+// the revision that does, which no node requires and which follows the one that says its refusal.
+func TestThisGuestsBarrierQuiesces(t *testing.T) {
+	t.Parallel()
+
+	if BarrierRevision < QuiescesRevision || QuiescesRevision <= RefusalRevision {
+		t.Errorf("BarrierRevision %d, QuiescesRevision %d, RefusalRevision %d: want this guest's barrier to quiesce, "+
+			"from a revision after the refusal's", BarrierRevision, QuiescesRevision, RefusalRevision)
+	}
+}

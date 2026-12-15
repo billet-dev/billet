@@ -27,6 +27,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,8 +108,9 @@ type Barrier struct {
 	// root is the guest's filesystem, "/" in a guest.
 	root string
 
-	// quiesced is each unit the last quiesce killed, by name, and the main process systemd named for it
-	// just before (#1063); only Prove's goroutine reads or writes it.
+	// quiesced is each unit the last quiesce took, by name, and the main process systemd named for it just
+	// before its kill, "0" for one it named no cgroup and so did not kill (#1063); only Prove's goroutine
+	// reads or writes it.
 	quiesced map[string]string
 
 	// steps is how long each step of the last Prove took (#1910), on this guest's monotonic clock.
@@ -1970,8 +1972,10 @@ func digest(s string) string {
 // EVERY UNIT KILLED BEFORE ANY STARTS AGAIN (#1063): once the bus and systemd are the fork's,
 // every other unit the barrier starts again, of every rank, is killed whole, one after another
 // with nothing between (quiesce), and only then is any started again, so none started again
-// can ask one still the golden's for what it held. But containerd under a warm stack, whose
-// cgroup holds the containers' shims, and a warm container, which comes back through dockerd.
+// can ask one still the golden's for what it held. But the agent; containerd under a warm stack,
+// whose cgroup holds the containers' shims; a warm container, which comes back through dockerd; a
+// unit of a Requisite= relation, killed at its place; and dockerd where a unit restarted before it
+// needs it (dockerdNeeded).
 //
 // THE REST TOGETHER (#939): the units of one rank after the bus and systemd's re-exec are
 // restarted in one systemctl call, whose jobs systemd runs at once as each unit's own order
@@ -1986,7 +1990,8 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 	slices.SortStableFunc(order, func(x, y string) int { return rank(x, stack) - rank(y, stack) })
 
 	// EACH UNIT TIMED (#1986), its kill, its restart and its proof together, by its name; the
-	// units restarted together by their kills, their restart and their proofs.
+	// quiesce by its reads, its kills, systemd's notice and its reset; the units restarted together by
+	// their restart and their proofs.
 	lap := time.Now()
 
 	b.quiesced = nil
@@ -2031,7 +2036,7 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 	// back meanwhile against a containerd still the golden's. With live-restore its stop keeps every
 	// container (warmstack.go).
 	var stopFirst []string
-	if stack != nil {
+	if stack != nil && !b.dockerdNeeded(ctx, rest) {
 		stopFirst = []string{filepath.Base(dockerService)}
 	}
 
@@ -2058,7 +2063,19 @@ func (b *Barrier) restart(ctx context.Context, paths []string, stack *warmStack,
 		b.part("restart", "batch-order", &lap)
 	}
 
-	if err := b.quiesce(ctx, quieted(rest, stack, runs.requisite), stopFirst, &lap); err != nil {
+	// DOCKERD LEFT RUNNING THROUGH THE REST'S STARTS where one of them needs it (stopFirst empty), and
+	// killed at its place, as before revision 19.
+	leftOut := runs.requisite
+	if stack != nil && len(stopFirst) == 0 {
+		leftOut = maps.Clone(leftOut)
+		if leftOut == nil {
+			leftOut = map[string]bool{}
+		}
+
+		leftOut[dockerService] = true
+	}
+
+	if err := b.quiesce(ctx, quieted(rest, stack, leftOut), stopFirst, &lap); err != nil {
 		return warm{}, err
 	}
 
@@ -2985,8 +3002,9 @@ type unitOrder struct {
 	// alone says, by place in paths, the unit is restarted alone, at its place: its KillMode
 	// (process, none), or a stop whose last signal is not SIGKILL, can leave its children to a
 	// restart, or it requires another of them active at its start (Requisite), so once everything
-	// before it is running again it is restarted, killed again first where anything started it
-	// since the quiesce (restartAtPlace).
+	// before it is running again it is restarted (restartAtPlace): killed again first where anything
+	// started it since the quiesce, and killed there in any case for one of a Requisite= relation,
+	// which the quiesce left out.
 	alone []bool
 	// cyclic says the units' After= holds a cycle: their jobs pending at once could wait for each
 	// other for good, or be refused by systemd, so every one is restarted alone.
@@ -3182,8 +3200,8 @@ func batched(p string, stack *warmStack) bool {
 	return rank(p, stack) == 2 && p != agentPath && p != systemdScope && !stack.scope(p)
 }
 
-// restartTogether restarts the units of paths, every one killed whole already (quiesce), in their
-// order (inOrder): each run of those whose restart ends all they run restarted in one systemctl call,
+// restartTogether restarts the units of order (inOrder), killed whole already (quiesce) but for one
+// of a Requisite= relation, killed at its place: each run of those whose restart ends all they run restarted in one systemctl call,
 // whose jobs systemd runs at once as that order allows, and each that leaves its children or requires
 // another of them active restarted alone at its place (restartAtPlace), as is every one where their
 // After= holds a cycle; each proved active on its own, since systemctl is-active succeeds when any one
@@ -3252,7 +3270,8 @@ func (b *Barrier) restartAtPlace(ctx context.Context, p string) error {
 	return b.restartAlone(ctx, p)
 }
 
-// startAgain restarts one unit the barrier killed whole already, and proves it running.
+// startAgain restarts one unit, killed whole already but for containerd under a warm stack, which is
+// restarted by its main process, and proves it running.
 func (b *Barrier) startAgain(ctx context.Context, p string) error {
 	name := filepath.Base(p)
 
@@ -3300,6 +3319,30 @@ func (b *Barrier) restartRun(ctx context.Context, run []string, lap *time.Time) 
 	return nil
 }
 
+// dockerdNeeded says whether a unit of rest other than the engine's own requires dockerd active
+// (Requisite=), pulls it in and stops with it (Requires=, BindsTo=), or is part of it (PartOf=, its
+// ConsistsOf=), as systemd answers for docker.service, or whether that cannot be told: such a unit,
+// restarted while dockerd is stopped, would fail or start it against a containerd still the golden's,
+// so dockerd is then left running until its place.
+func (b *Barrier) dockerdNeeded(ctx context.Context, rest []string) bool {
+	shown, err := b.output(ctx, commandBound, "systemctl", "show", "--property=RequisiteOf",
+		"--property=RequiredBy", "--property=BoundBy", "--property=ConsistsOf", "--value",
+		filepath.Base(dockerService))
+	if err != nil {
+		return true
+	}
+
+	needs := strings.Fields(shown)
+
+	for _, p := range rest {
+		if p != dockerService && p != containerdService && slices.Contains(needs, filepath.Base(p)) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // quieted is every unit of rest the quiesce kills: all the barrier starts again, but the agent, a
 // warm container, containerd under a warm stack, whose cgroup holds the shims, and a unit of requisite
 // (one that requires another active at its start, or is required so: killed together, neither could
@@ -3332,7 +3375,7 @@ func quieted(rest []string, stack *warmStack, requisite map[string]bool) []strin
 // before the kills and before any of them, so one activated since is killed by the cgroup it has
 // then, and one holding a process in a cgroup systemd does not name refuses. Once the kills are done
 // it waits, bounded, for systemd to see each killed unit's main process end (noticed). A refusal of a
-// read comes before anything is killed.
+// read comes before anything is killed; neither the stop asked of stopFirst nor the reset refuses.
 func (b *Barrier) quiesce(ctx context.Context, paths, stopFirst []string, lap *time.Time) error {
 	if len(paths) == 0 {
 		return nil
@@ -3354,10 +3397,11 @@ func (b *Barrier) quiesce(ctx context.Context, paths, stopFirst []string, lap *t
 		return err
 	}
 
-	// NO START REFUSED FOR ITS UNIT'S START LIMIT OR A FAILED STATE THE KILLS LEFT: a unit's own Restart=
-	// may have started it again since, which counts. ONLY THE UNITS KILLED, which a kill leaves failed or
+	// NO START REFUSED FOR A FAILED STATE THE KILLS LEFT, nor for a start limit its own Restart= reached
+	// by then: one it reaches after, while others start, is not reset here, which the measurement on
+	// real forks judges. ONLY THE UNITS KILLED, which a kill leaves failed or
 	// restarted, and so loaded: reset-failed of a unit systemd has unloaded answers "not loaded" and exits
-	// 1 (measured on systemd 255.4-1ubuntu8.18, 2026-12-15, a timedated stopped a moment before), and the
+	// 1 (measured on systemd 255.4-1ubuntu8.18 on billet-testenv's Ubuntu 24.04 host, 2026-12-15, a timedated stopped a moment before), and the
 	// bus's restart ends units of every fork, which systemd may unload. IT DECIDES NOTHING: a reset that
 	// fails is said, and the restarts go on as they did before there was one.
 	if len(killed) > 0 {
@@ -3382,7 +3426,7 @@ func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []str
 
 	// THE UNITS WITH NO CGROUP ASKED AGAIN, and one still with none proved to hold no process, the last
 	// reads of cgroups before the kills (the killed units' main processes are read after them, in one
-	// call), which follow one another with nothing between: no unit lies dead while another is read, and
+	// call, and stopFirst asked to stop), which then follow one another with nothing between: no unit lies dead while another is read, and
 	// a refusal here comes before any unit of the quiesce is killed.
 	groups = slices.Clone(groups)
 
@@ -3414,9 +3458,12 @@ func (b *Barrier) killTogether(ctx context.Context, run, groups, stopFirst []str
 	// EACH MAIN PROCESS AS SYSTEMD HAS IT, read before any kill, so no read falls between two.
 	before := b.mainPIDs(ctx, killed)
 
+	// A STOP THAT FAILS REFUSES NOTHING: its unit's Restart= may then bring it back, which restartAtPlace
+	// finds by its main process and kills again.
 	if len(stopFirst) > 0 {
 		if err := b.run(ctx, "systemctl", append([]string{"stop", "--no-block"}, stopFirst...)...); err != nil {
-			return nil, checked("stop", "", fmt.Errorf("stop %s: %w", strings.Join(stopFirst, " "), err))
+			b.logger.Warn("could not ask a unit to stop before the quiesce killed it", "units", stopFirst,
+				"error", err)
 		}
 	}
 
