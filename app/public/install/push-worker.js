@@ -5,11 +5,13 @@
 // It caches nothing and controls no page: its scope is /install/, which holds no page.
 "use strict";
 
-// The events a push may say, and how a notification words each.
-var pushWords = { finished: "the agent finished", waiting: "the agent is waiting for you" };
+// The events a push may say, and how a notification words each: nothing of the person's, not even the
+// workspace's name, so a notification left on a shared browser tells the next person nothing. Its workspace's
+// page, which it opens, says the rest to whoever may see it.
+var pushWords = { finished: "A workspace's agent finished", waiting: "A workspace's agent is waiting for you" };
 
-// pushOf is a push's payload where it is one billet sends, null otherwise: a workspace's id, its name,
-// one of the events and the owner's GitHub id, and nothing else read.
+// pushOf is a push's payload where it is one billet sends, null otherwise: a workspace's id, one of the events
+// and the owner's GitHub id, and nothing else read.
 function pushOf(data) {
   var p;
   try {
@@ -22,8 +24,6 @@ function pushOf(data) {
     typeof p !== "object" ||
     typeof p.workspace !== "string" ||
     !/^[0-9a-f]{32}$/.test(p.workspace) ||
-    typeof p.name !== "string" ||
-    p.name.length > 200 ||
     (p.event !== "finished" && p.event !== "waiting") ||
     typeof p.owner !== "number" ||
     !Number.isSafeInteger(p.owner) ||
@@ -32,7 +32,7 @@ function pushOf(data) {
     return null;
   }
 
-  return { workspace: p.workspace, name: p.name, event: p.event, owner: p.owner };
+  return { workspace: p.workspace, event: p.event, owner: p.owner };
 }
 
 // signedIn is GitHub's id for the person signed in on this browser, as the edge says it, or 0 where it
@@ -62,8 +62,8 @@ async function onPush(scope, fetchFn, data) {
     return;
   }
 
-  await scope.registration.showNotification(p.name || "A workspace", {
-    body: pushWords[p.event],
+  await scope.registration.showNotification(pushWords[p.event], {
+    body: "Open it in billet",
     tag: "workspace:" + p.workspace,
     icon: "/install/icon-192.png",
     data: { workspace: p.workspace },

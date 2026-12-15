@@ -2,8 +2,8 @@ import { useState } from "react";
 
 import { api, ask, signOut } from "../api/browser";
 import { noSignOutToken } from "../api/signout";
-import { browserPush, pushApi, pushMemory } from "../push/browserpush";
-import { isThisBrowser, turnOffHere, turnOn, within } from "../push/push";
+import { browserPush, pushApi } from "../push/browserpush";
+import { turnOffHere, turnOn, within } from "../push/push";
 import { AccountView } from "../screens/account";
 import { NotificationsView, turnedOnWords, type Devices } from "../screens/notifications";
 import { Loading, Refused, Screen } from "../ui/kit";
@@ -65,21 +65,20 @@ export default function Account() {
               retry={() => void reloadDevices()}
               onTurnOn={() =>
                 act(async () => {
-                  const r = await turnOn(browserPush, pushApi, pushMemory, session.value.github_id ?? 0);
+                  const r = await turnOn(browserPush, pushApi);
 
                   return r === "on" ? "" : turnedOnWords[r];
                 })
               }
-              onRemove={(id) =>
+              onRemove={(id, thisSession) =>
                 act(async () => {
-                  // THIS BROWSER'S OWN DEVICE turned off here is ended here too, so it is not sent to again, whatever
-                  // became of the control plane's answer: a removal whose answer was lost was still asked.
-                  const here = isThisBrowser(pushMemory, id);
+                  // A DEVICE THIS SESSION MADE IS THIS BROWSER: turned off here, it is ended here too, whatever became
+                  // of the control plane's answer, since a removal whose answer was lost was still asked.
                   try {
                     await ask(api.DELETE("/api/v1/push/subscriptions/{id}", { params: { path: { id } } }));
                   } finally {
-                    if (here) {
-                      await turnOffHere(browserPush, pushMemory);
+                    if (thisSession) {
+                      await turnOffHere(browserPush);
                     }
                   }
 
@@ -92,7 +91,7 @@ export default function Account() {
             // THIS BROWSER'S SUBSCRIPTION ENDS BEFORE ITS SESSION DOES, and what it showed is closed, so the next
             // person here inherits none; waited for a little at most, since the session's end drops its devices
             // whatever the browser did.
-            void within(turnOffHere(browserPush, pushMemory), 2000).finally(() => {
+            void within(turnOffHere(browserPush), 2000).finally(() => {
               if (!signOut()) {
                 setNotice(noSignOutToken);
               }

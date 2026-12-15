@@ -31,7 +31,7 @@ The app answers only the paths its router names, which the edge reads from the a
 - **A program** is never redirected: a request to one of the app's paths that is no browser's navigation is answered as the API answers it.
 - **Signing out** ends the browser's session and shows the edge's page saying so, rather than signing the browser straight back in.
 
-Its push worker, `/install/push-worker.js`, is served to anyone beside the manifest and runs under a policy of its own: it asks the edge who is signed in on its browser, and shows a notification only to the person it is for.
+Its push worker, `/install/push-worker.js`, is served to anyone beside the manifest and runs under a policy of its own: it asks the edge who is signed in on its browser, and shows a notification only to the person it is for, in words that name nothing of theirs (not even the workspace), so one left on a shared browser tells the next person nothing.
 
 The app's page and files are kept by no cache (`Cache-Control: no-store`, as every answer of the edge's), framed by nobody, and served under a policy of their own: the app's own scripts, stylesheets, images and fonts, the API on this origin, forms posted only here, and no inline script or `eval`. The one inline allowance is the hash of an empty style element, which the app's rendering library inserts and then fills through the stylesheet API, measured in Chromium.
 

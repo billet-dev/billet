@@ -1,12 +1,8 @@
 // Web push from the app (#519, ADR-063): this browser's subscription to hear when one of the signed-in
 // person's workspaces' coding agent finishes or waits. The control plane decides what is sent; the worker
-// (public/install/push-worker.js) shows a push only to the person signed in here. This file is the
+// (public/install/push-worker.js) shows a push only to the person signed in here, in words that name nothing of
+// theirs, so a notification left on a shared browser tells the next person nothing. This file is the
 // subscription's life in the page, over the few parts of the browser it uses, so a test hands it stand-ins.
-//
-// A BROWSER IS TURNED ON BY ITS PERSON ALONE, never by the app on its own: the app remembers who turned this
-// browser on, and once it opens under anyone else it ends the browser's subscription and closes what it showed,
-// rather than giving the subscription to the new person, who never asked for it. The first person's row then
-// dies at its push service's 410.
 import type { components } from "../api/schema";
 
 export type SubscribeBody = components["schemas"]["api.PushSubscribeRequest"];
@@ -43,91 +39,10 @@ export interface PushBrowser {
   registered(): Promise<PushReg | undefined>;
 }
 
-// What this browser remembers of who turned it on, and as which device.
-export interface Turned {
-  owner: number;
-  device: string;
-}
-
-// Where this browser keeps Turned.
-export interface PushMemory {
-  get(): Turned | null;
-  set(t: Turned): void;
-  clear(): void;
-}
-
-// The part of a browser's storage memoryOver uses.
-export interface PushStorage {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
-const memoryKey = "billet.push";
-
-// memoryOver keeps who turned this browser on in storage, or in this page where storage refuses it (or there
-// is none), so a page whose storage keeps nothing still knows which device is this browser's own; storage that
-// took the write is the one word, which another tab may change. One it cannot read is none.
-export function memoryOver(storage: PushStorage | undefined): PushMemory {
-  let page: Turned | null = null;
-
-  return {
-    get: () => {
-      // WHAT THIS PAGE SET WHERE STORAGE REFUSED IT is the word over a record storage still holds from before.
-      if (page) {
-        return page;
-      }
-      try {
-        const v = JSON.parse(storage?.getItem(memoryKey) ?? "null") as Partial<Turned> | null;
-        if (v && typeof v.owner === "number" && typeof v.device === "string") {
-          return { owner: v.owner, device: v.device };
-        }
-      } catch {
-        // UNREAD IS THIS PAGE'S OWN COPY, where it has one.
-      }
-
-      return page;
-    },
-    set: (t) => {
-      try {
-        if (!storage) {
-          throw new Error("no storage");
-        }
-        storage.setItem(memoryKey, JSON.stringify(t));
-        page = null;
-      } catch {
-        page = t;
-        try {
-          storage?.removeItem(memoryKey);
-        } catch {
-          // THE PAGE'S COPY IS THE WORD in this page whatever storage still holds.
-        }
-      }
-    },
-    clear: () => {
-      page = null;
-      try {
-        storage?.removeItem(memoryKey);
-      } catch {
-        // NOTHING KEPT, NOTHING TO CLEAR.
-      }
-    },
-  };
-}
-
-// storageOf is a browser's storage, or none where reading it throws (a browser that denies it to the site).
-export function storageOf(read: () => PushStorage | undefined): PushStorage | undefined {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
-}
-
 // The control plane as this file asks it.
 export interface PushApi {
   key(): Promise<string>;
-  subscribe(body: SubscribeBody): Promise<{ id: string }>;
+  subscribe(body: SubscribeBody): Promise<unknown>;
 }
 
 // What turning notifications on here came to.
@@ -168,10 +83,11 @@ export function bodyOf(sub: PushSub): SubscribeBody {
   return { endpoint: j.endpoint, keys: { p256dh, auth }, expirationTime: j.expirationTime ?? null };
 }
 
-// turnOn asks the person's leave to notify, registers the worker, subscribes this browser with the
-// deployment's key (keeping a subscription it holds made with that key, replacing one made with another) and
-// gives it to the control plane for owner, the person signed in here, remembering that they turned it on.
-export async function turnOn(b: PushBrowser, api: PushApi, mem: PushMemory, owner: number): Promise<TurnedOn> {
+// turnOn asks the person's leave to notify, registers the worker, subscribes this browser with the deployment's
+// key (keeping a subscription it holds made with that key, replacing one made with another) and gives it to the
+// control plane as the person signed in here, which takes the device from anyone it was given to before: one
+// device is one person's at a time, the control plane's rule.
+export async function turnOn(b: PushBrowser, api: PushApi): Promise<TurnedOn> {
   if (!b.supported) {
     return "unsupported";
   }
@@ -182,93 +98,35 @@ export async function turnOn(b: PushBrowser, api: PushApi, mem: PushMemory, owne
   const reg = await b.register();
   const key = keyBytes(await api.key());
   let sub = await reg.pushManager.getSubscription();
-  // ANOTHER PERSON'S, OR NOBODY'S IT KNOWS OF, is ended and what it showed closed before this person's is made,
-  // whether or not the app's opening got to it first, a subscription or none; a cleanup not done stops here,
-  // since what the other person was shown may still be on screen. One made with another key is replaced.
-  const turned = mem.get();
-  if (!turned || turned.owner !== owner) {
-    if (!(await endHere(reg, sub))) {
-      throw new Error("what this browser showed another person could not be cleared; try again");
-    }
-    sub = null;
-  } else if (sub && !sameKey(sub, key)) {
+  if (sub && !sameKey(sub, key)) {
     await sub.unsubscribe();
     sub = null;
   }
   sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-
-  // THE OWNER IS KNOWN BEFORE THE CONTROL PLANE IS ASKED, so another tab opening meanwhile leaves it, and a
-  // retry after an answer that did not come keeps the same subscription and finds its device again.
-  mem.set({ owner, device: turned?.owner === owner ? turned.device : "" });
-  const device = await api.subscribe(bodyOf(sub));
-  mem.set({ owner, device: device.id });
+  await api.subscribe(bodyOf(sub));
 
   return "on";
 }
 
-// closeShown closes every notification billet's worker shows here.
-async function closeShown(reg: PushReg): Promise<void> {
-  for (const n of await reg.getNotifications()) {
-    n.close();
-  }
-}
-
-// endHere closes what the worker showed and ends sub (where given), each whatever became of the other: a
-// failure of one keeps nothing of the other from being done. It answers whether both were done.
-async function endHere(reg: PushReg, sub: PushSub | null | Promise<PushSub | null>): Promise<boolean> {
-  const [shown, ended] = await Promise.allSettled([closeShown(reg), Promise.resolve(sub).then((s) => s?.unsubscribe())]);
-
-  return shown.status === "fulfilled" && ended.status === "fulfilled";
-}
-
-// forgetOthers is the app opening under person: a subscription this browser holds that person did not turn on
-// here is ended, and what it showed closed. It asks nothing and gives nothing to the control plane. A failure
-// is said, never thrown: it runs as the app opens.
-export async function forgetOthers(b: PushBrowser, mem: PushMemory, person: number): Promise<boolean> {
+// turnOffHere ends this browser's subscription and closes what it showed, each whatever became of the other, as a
+// sign-out does before it leaves and turning off this browser's own device does: the control plane drops the
+// session's devices when the session ends, and the browser keeps no subscription for the next person.
+export async function turnOffHere(b: PushBrowser): Promise<void> {
   try {
-    if (!b.supported) {
-      return false;
-    }
-    const turned = mem.get();
-    if (turned && turned.owner === person) {
-      return false;
-    }
-    const reg = await b.registered();
-    if (!reg) {
-      mem.clear();
-
-      return false;
-    }
-    const done = await endHere(reg, reg.pushManager.getSubscription());
-    mem.clear();
-
-    return done;
-  } catch {
-    return false;
-  }
-}
-
-// turnOffHere ends this browser's subscription and closes what it showed, as a sign-out does before it leaves
-// and turning off this browser's own device does: the control plane drops the session's devices when the
-// session ends, and the browser keeps no subscription, and shows nothing, for the next person.
-export async function turnOffHere(b: PushBrowser, mem: PushMemory): Promise<void> {
-  try {
-    mem.clear();
     if (!b.supported) {
       return;
     }
     const reg = await b.registered();
-    if (reg) {
-      await endHere(reg, reg.pushManager.getSubscription());
+    if (!reg) {
+      return;
     }
+    await Promise.allSettled([
+      reg.getNotifications().then((shown) => shown.forEach((n) => n.close())),
+      reg.pushManager.getSubscription().then((sub) => sub?.unsubscribe()),
+    ]);
   } catch {
     // NOTHING HERE KEEPS A SIGN-OUT: its session's end drops the device whatever the browser did.
   }
-}
-
-// isThisBrowser says a device of the person's list is this browser's own, as it remembers turning it on.
-export function isThisBrowser(mem: PushMemory, device: string): boolean {
-  return device !== "" && mem.get()?.device === device;
 }
 
 // within is p, or undefined once ms have passed, whichever is first: a wait that never ends keeps nothing.

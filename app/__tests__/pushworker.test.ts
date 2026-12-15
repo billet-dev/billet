@@ -50,15 +50,21 @@ const signedInAs = (id: unknown) => async () => ({ ok: true, json: async () => (
 const push = (payload: unknown) => ({ data: { json: () => payload } });
 
 describe("the push worker", () => {
-  it("shows a push only once the edge says its owner is signed in here, worded by billet", async () => {
+  it("shows a push only once the edge says its owner is signed in here, in billet's words naming nothing of theirs", async () => {
     const w = aWorker(signedInAs(42));
-    await w.fire("push", push({ workspace: ws, name: "fix-login", event: "finished", owner: 42 }));
-    await w.fire("push", push({ workspace: ws, name: "fix-login", event: "waiting", owner: 42 }));
+    await w.fire("push", push({ workspace: ws, event: "finished", owner: 42 }));
+    await w.fire("push", push({ workspace: ws, event: "waiting", owner: 42 }));
 
+    // NOT EVEN THE WORKSPACE'S NAME, so one left on a shared browser tells the next person nothing.
+    const options = { body: "Open it in billet", tag: `workspace:${ws}`, icon: "/install/icon-192.png", data: { workspace: ws } };
     expect(w.shown).toEqual([
-      { title: "fix-login", options: { body: "the agent finished", tag: `workspace:${ws}`, icon: "/install/icon-192.png", data: { workspace: ws } } },
-      { title: "fix-login", options: { body: "the agent is waiting for you", tag: `workspace:${ws}`, icon: "/install/icon-192.png", data: { workspace: ws } } },
+      { title: "A workspace's agent finished", options },
+      { title: "A workspace's agent is waiting for you", options },
     ]);
+    // A NAME A PAYLOAD CARRIED IS NEVER SHOWN.
+    const named = aWorker(signedInAs(42));
+    await named.fire("push", push({ workspace: ws, name: "fix-login", event: "finished", owner: 42 }));
+    expect(JSON.stringify(named.shown)).not.toContain("fix-login");
     // ASKED OF THE EDGE AS THIS BROWSER, never from a cache.
     expect(w.asked[0]).toEqual(["/api/v1/session", { credentials: "same-origin", cache: "no-store" }]);
   });
@@ -74,7 +80,7 @@ describe("the push worker", () => {
       async () => Promise.reject(new Error("offline")),
     ]) {
       const w = aWorker(session);
-      await w.fire("push", push({ workspace: ws, name: "fix-login", event: "finished", owner: 42 }));
+      await w.fire("push", push({ workspace: ws, event: "finished", owner: 42 }));
       expect(w.shown).toEqual([]);
     }
   });
@@ -84,14 +90,12 @@ describe("the push worker", () => {
       { data: null },
       { data: { json: () => { throw new Error("not JSON"); } } },
       push(null),
-      push({ workspace: "ws-1", name: "x", event: "finished", owner: 42 }),
-      push({ workspace: ws, name: "x", event: "started", owner: 42 }),
-      push({ workspace: ws, name: "x", event: "toString", owner: 42 }),
-      push({ workspace: ws, name: "x", event: ["finished"], owner: 42 }),
-      push({ workspace: ws, name: "x", event: "finished", owner: 1.5 }),
-      push({ workspace: ws, name: "x", event: "finished", owner: 0 }),
-      push({ workspace: ws, name: "x".repeat(201), event: "finished", owner: 42 }),
-      push({ workspace: ws, name: 7, event: "finished", owner: 42 }),
+      push({ workspace: "ws-1", event: "finished", owner: 42 }),
+      push({ workspace: ws, event: "started", owner: 42 }),
+      push({ workspace: ws, event: "toString", owner: 42 }),
+      push({ workspace: ws, event: ["finished"], owner: 42 }),
+      push({ workspace: ws, event: "finished", owner: 1.5 }),
+      push({ workspace: ws, event: "finished", owner: 0 }),
     ]) {
       const w = aWorker(signedInAs(42));
       await w.fire("push", p);
@@ -172,7 +176,7 @@ describe("the push worker's events", () => {
     }));
 
     for (const [name, extra] of [
-      ["push", push({ workspace: ws, name: "x", event: "finished", owner: 42 })],
+      ["push", push({ workspace: ws, event: "finished", owner: 42 })],
       ["notificationclick", { notification: { data: { workspace: ws }, close: () => {} } }],
     ] as const) {
       let settled = false;

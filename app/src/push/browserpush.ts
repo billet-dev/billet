@@ -1,6 +1,6 @@
 // This browser's parts web push uses, and the control plane's push routes, for push.ts.
 import { api, ask } from "../api/browser";
-import { memoryOver, storageOf, workerScope, workerScript, type PushApi, type PushBrowser, type PushReg } from "./push";
+import { workerScope, workerScript, type PushApi, type PushBrowser, type PushReg } from "./push";
 
 const nav: Navigator | undefined = typeof navigator === "undefined" ? undefined : navigator;
 const win: (Window & typeof globalThis) | undefined = typeof window === "undefined" ? undefined : window;
@@ -62,8 +62,6 @@ export const browserPush: PushBrowser = {
     return ours(reg) ? (reg as unknown as PushReg) : undefined;
   },
 };
-
-export const pushMemory = memoryOver(storageOf(() => win?.localStorage));
 
 export const pushApi: PushApi = {
   key: async () => (await ask(api.GET("/api/v1/push/key"))).key,

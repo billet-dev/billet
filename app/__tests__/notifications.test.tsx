@@ -5,7 +5,7 @@ import { NotificationsView, type Devices } from "../src/screens/notifications";
 
 const button = (name: string) => screen.getByRole("button", { name });
 
-function view(devices: Devices, over: { supported?: boolean; notice?: string; onTurnOn?: () => void; onRemove?: (id: string) => void } = {}) {
+function view(devices: Devices, over: { supported?: boolean; notice?: string; onTurnOn?: () => void; onRemove?: (id: string, thisSession: boolean) => void } = {}) {
   return render(
     <NotificationsView
       devices={devices}
@@ -40,7 +40,12 @@ describe("the account's notifications", () => {
     await fireEvent.press(screen.getAllByRole("button", { name: "Turn off" })[1]!);
     expect(onRemove).not.toHaveBeenCalled();
     await fireEvent.press(button("Press again to turn it off"));
-    expect(onRemove).toHaveBeenCalledWith("d2");
+    expect(onRemove).toHaveBeenCalledWith("d2", false);
+
+    // A DEVICE THIS SESSION MADE IS SAID TO BE THIS BROWSER, so turning it off ends it here too.
+    await fireEvent.press(screen.getAllByRole("button", { name: "Turn off" })[0]!);
+    await fireEvent.press(button("Press again to turn it off"));
+    expect(onRemove).toHaveBeenLastCalledWith("d1", true);
   });
 
   it("turns this browser on, or says it cannot be", async () => {

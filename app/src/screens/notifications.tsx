@@ -48,7 +48,7 @@ export function NotificationsView({
   busy: boolean;
   notice: string;
   onTurnOn: () => void;
-  onRemove: (id: string) => void;
+  onRemove: (id: string, thisSession: boolean) => void;
   retry: () => void;
 }) {
   return (
@@ -75,7 +75,7 @@ export function NotificationsView({
                     title="Turn off"
                     confirm="Press again to turn it off"
                     disabled={busy}
-                    onPress={() => onRemove(d.id)}
+                    onPress={() => onRemove(d.id, d.this_session)}
                   />
                 </Row>
               ))
