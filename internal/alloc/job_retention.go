@@ -181,6 +181,10 @@ func (a *Allocator) RetireJobSeries(ctx context.Context, leaseIDs []string) (Ret
 		if err != nil {
 			return fmt.Errorf("alloc: delete retired job series: %w", err)
 		}
+		// A RUN IS MEASURED ONLY WHILE ITS SERIES IS KEPT (#2104): what the series said of it goes with it.
+		if _, err := q.DeleteRetiredJobRunWindows(ctx, stamp); err != nil {
+			return fmt.Errorf("alloc: delete retired job run windows: %w", err)
+		}
 		out = RetiredJobSeries{Jobs: int(marked), Series: int(series)}
 
 		return nil
