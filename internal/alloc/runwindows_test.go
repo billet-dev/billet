@@ -168,7 +168,8 @@ func TestRunWindowsDuePageInLeaseOrder(t *testing.T) {
 		after      string
 	)
 	for {
-		page, last, err := a.RunWindowsDue(t.Context(), after, 2)
+		read, err := a.RunWindowsDue(t.Context(), after, 2)
+		page, last := read.Due, read.Last
 		if err != nil {
 			t.Fatalf("RunWindowsDue: %v", err)
 		}
@@ -380,26 +381,49 @@ func TestARunWindowOfAnotherRevisionIsDerivedAgain(t *testing.T) {
 		t.Fatalf("make the row another revision's: %v", err)
 	}
 
-	if err := a.JobDetails(t.Context(), base.Add(-time.Hour), base.Add(time.Hour), func(d *JobDetail) error {
-		window, err := d.RunWindow()
-		if err != nil {
+	// read is what the detail page reads of the lease: its window and whether its series came with it.
+	read := func() (*JobRunWindow, bool) {
+		var (
+			window *JobRunWindow
+			series bool
+			seen   bool
+		)
+		if err := a.JobDetails(t.Context(), base.Add(-time.Hour), base.Add(time.Hour), func(d *JobDetail) error {
+			seen = true
+			var err error
+			if window, err = d.RunWindow(); err != nil {
+				return err
+			}
+			s, err := d.Series()
+			series = s != nil
+
 			return err
+		}); err != nil {
+			t.Fatalf("JobDetails: %v", err)
 		}
-		series, err := d.Series()
-		if window != nil || series == nil {
-			t.Errorf("another revision's row read %+v and series %v, want the series", window, series != nil)
+		if !seen {
+			t.Fatal("the detail page did not visit the lease")
 		}
 
-		return err
-	}); err != nil {
-		t.Fatalf("JobDetails: %v", err)
+		return window, series
 	}
-	due, _, err := a.RunWindowsDue(t.Context(), "", 10)
-	if err != nil || len(due) != 1 || due[0].LeaseID != leaseNamed(1) {
-		t.Fatalf("RunWindowsDue = %+v, %v; want the lease due again", due, err)
+
+	if window, series := read(); window != nil || !series {
+		t.Errorf("another revision's row read %+v and series %t, want the series", window, series)
+	}
+	page, err := a.RunWindowsDue(t.Context(), "", 10)
+	if err != nil || len(page.Due) != 1 || page.Due[0].LeaseID != leaseNamed(1) {
+		t.Fatalf("RunWindowsDue = %+v, %v; want the lease due again", page.Due, err)
 	}
 	if n, err := a.RecordJobRunWindows(t.Context(), []LeaseRunWindow{row}); err != nil || n != 1 {
 		t.Errorf("this revision's row = %d, %v; want it to replace the other's", n, err)
+	}
+	// REPLACED, NOT ONLY WRITTEN: the row is this revision's, read in place of the series, and nothing is due.
+	if window, series := read(); window == nil || *window != row.Window || series {
+		t.Errorf("after the replacement the page read %+v and series %t, want the row alone", window, series)
+	}
+	if page, err := a.RunWindowsDue(t.Context(), "", 10); err != nil || len(page.Due) != 0 || !page.End {
+		t.Errorf("after the replacement %d are due (%v, end %t), want none and the end", len(page.Due), err, page.End)
 	}
 }
 

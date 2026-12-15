@@ -17,11 +17,12 @@ type windowStore struct {
 	series []alloc.PendingRunWindow
 	kept   map[string]alloc.LeaseRunWindow
 	writes int
+	reads  int
 	failAt int
 }
 
-func (s *windowStore) RunWindowsDue(_ context.Context, after string, limit int,
-) ([]alloc.PendingRunWindow, string, error) {
+func (s *windowStore) RunWindowsDue(_ context.Context, after string, limit int) (alloc.RunWindowPage, error) {
+	s.reads++
 	var (
 		out  []alloc.PendingRunWindow
 		last string
@@ -39,7 +40,7 @@ func (s *windowStore) RunWindowsDue(_ context.Context, after string, limit int,
 		}
 	}
 
-	return out, last, nil
+	return alloc.RunWindowPage{Due: out, Last: last, End: seen < limit}, nil
 }
 
 func (s *windowStore) RecordJobRunWindows(_ context.Context, rows []alloc.LeaseRunWindow) (int, error) {
@@ -135,7 +136,7 @@ func TestAPassReadsItsPagesAndSaysWhereTheNextStarts(t *testing.T) {
 	}
 
 	next, tally, err = DeriveRunWindows(t.Context(), store, next, 0)
-	if err != nil || next != "" || tally.Kept != RunWindowPage+3 || store.writes != 3 {
+	if err != nil || next != "" || tally.Kept != RunWindowPage+3 || store.writes != 3 || store.reads != 3 {
 		t.Fatalf("to the end = %q, %+v, %v after %d writes; want none next, the rest kept, a write a page", next,
 			tally, err, store.writes)
 	}
@@ -221,14 +222,25 @@ type stopAfter struct {
 	cancel context.CancelFunc
 }
 
-func (s *stopAfter) RunWindowsDue(ctx context.Context, after string, limit int) ([]alloc.PendingRunWindow, string,
-	error,
-) {
-	page, last, err := s.windowStore.RunWindowsDue(ctx, after, limit)
+func (s *stopAfter) RunWindowsDue(ctx context.Context, after string, limit int) (alloc.RunWindowPage, error) {
+	page, err := s.windowStore.RunWindowsDue(ctx, after, limit)
 	s.pages--
 	if s.pages == 0 {
 		s.cancel()
 	}
 
-	return page, last, err
+	return page, err
+}
+
+// A PASS THAT READS A SHORT LAST PAGE IS AT THE END, and answers the first series as where the next starts,
+// without reading the empty suffix past it: a job made due behind the cursor waits no extra pass.
+func TestAShortLastPageEndsThePass(t *testing.T) {
+	t.Parallel()
+
+	store := &windowStore{series: due(t, RunWindowPage+3), kept: map[string]alloc.LeaseRunWindow{}}
+	next, tally, err := DeriveRunWindows(t.Context(), store, "", 2)
+	if err != nil || next != "" || tally.Kept != RunWindowPage+3 || store.reads != 2 {
+		t.Fatalf("a pass over a page and a short one = %q, %+v, %v in %d reads; want the end after two reads",
+			next, tally, err, store.reads)
+	}
 }

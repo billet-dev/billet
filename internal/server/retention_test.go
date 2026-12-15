@@ -307,7 +307,8 @@ func TestASweepKeepsTheRunWindowOfEveryFinishedJob(t *testing.T) {
 		t.Errorf("kept %v, want the two finished jobs' eight busy minutes", kept)
 	}
 
-	due, _, err := a.RunWindowsDue(t.Context(), "", 10)
+	page, err := a.RunWindowsDue(t.Context(), "", 10)
+	due := page.Due
 	if err != nil || len(due) != 0 {
 		t.Errorf("after the pass %d are still due (%v)", len(due), err)
 	}

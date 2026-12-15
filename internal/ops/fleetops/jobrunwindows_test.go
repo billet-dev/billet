@@ -56,7 +56,8 @@ func TestTheBackfillLeavesTheRecommendationAsTheSeriesMadeIt(t *testing.T) {
 		if want := fmt.Sprintf("read %d series whose run window was due; kept %d\n", tc.kept, tc.kept); out.String() != want {
 			t.Errorf("%s: the backfill said %q, want %q", name, out.String(), want)
 		}
-		pending, _, err := a.RunWindowsDue(t.Context(), "", 100)
+		page, err := a.RunWindowsDue(t.Context(), "", 100)
+		pending := page.Due
 		if err != nil || len(pending) != 0 {
 			t.Fatalf("%s: %d series are still due (%v)", name, len(pending), err)
 		}
@@ -84,7 +85,8 @@ func TestAKeptRunWindowIsReadInPlaceOfItsSeries(t *testing.T) {
 		t.Fatalf("before any row the job reads %v busy, want its series' 10%%", busy)
 	}
 
-	pending, _, err := a.RunWindowsDue(t.Context(), "", 100)
+	page, err := a.RunWindowsDue(t.Context(), "", 100)
+	pending := page.Due
 	if err != nil || len(pending) != 40 {
 		t.Fatalf("RunWindowsDue = %d, %v; want the 40 runs", len(pending), err)
 	}

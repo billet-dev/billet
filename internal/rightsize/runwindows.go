@@ -9,7 +9,7 @@ import (
 // RunWindowStore is where run windows are derived from and kept (#2104): the ledger, through the
 // allocator.
 type RunWindowStore interface {
-	RunWindowsDue(ctx context.Context, after string, limit int) ([]alloc.PendingRunWindow, string, error)
+	RunWindowsDue(ctx context.Context, after string, limit int) (alloc.RunWindowPage, error)
 	RecordJobRunWindows(ctx context.Context, rows []alloc.LeaseRunWindow) (int, error)
 }
 
@@ -28,7 +28,8 @@ const RunWindowPage = 32
 
 // DeriveRunWindows derives and keeps the run windows due among the kept series after after, in lease id
 // order, a page a read and a short write, for at most pages pages, or to the last series where pages is 0.
-// It answers where the next pass starts, empty once it read the last series, and what it did. The control
+// It answers where the next pass starts, empty once it read the last series (a page shorter than asked, so a
+// pass that reaches the end starts the next from the first series), and what it did. The control
 // plane's sweep runs it a bounded pass at a time; `billet jobs run-windows backfill` runs it to the end. A
 // series whose window is not due (its job has no result yet, or a row for its window already) costs a key's
 // read and none of its bytes.
@@ -41,13 +42,15 @@ func DeriveRunWindows(ctx context.Context, store RunWindowStore, after string, p
 			return after, tally, err
 		}
 
-		due, last, err := store.RunWindowsDue(ctx, after, RunWindowPage)
+		page, err := store.RunWindowsDue(ctx, after, RunWindowPage)
 		if err != nil {
 			return after, tally, err
 		}
-		if last == "" {
+		if page.Last == "" {
 			return "", tally, nil
 		}
+		due := page.Due
+		tally.Due += len(due)
 
 		rows := make([]alloc.LeaseRunWindow, 0, len(due))
 		for i := range due {
@@ -72,14 +75,15 @@ func DeriveRunWindows(ctx context.Context, store RunWindowStore, after string, p
 			rows = append(rows, alloc.LeaseRunWindow{LeaseID: p.LeaseID, StartedAt: p.StartedAt,
 				ResultAt: p.ResultAt, Window: w})
 		}
-		tally.Due += len(due)
-
 		kept, err := store.RecordJobRunWindows(ctx, rows)
 		if err != nil {
 			return after, tally, err
 		}
 		tally.Kept += kept
-		after = last
+		if page.End {
+			return "", tally, nil
+		}
+		after = page.Last
 	}
 
 	return after, tally, nil

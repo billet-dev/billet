@@ -179,47 +179,56 @@ type PendingRunWindow struct {
 	Unreadable          bool
 }
 
-// RunWindowsDue reads the next limit kept series in lease id order after after, in a read transaction of
-// their own, and answers those whose run window is due and the last lease it read, where the next page
-// starts; an empty last is no series after after.
-func (a *Allocator) RunWindowsDue(ctx context.Context, after string, limit int) ([]PendingRunWindow, string, error) {
-	var (
-		out  []PendingRunWindow
-		last string
-	)
+// RunWindowPage is one page of the kept series: those whose run window is due, the last lease it read, where
+// the next page starts (empty where there was no series after the cursor), and whether it read the last
+// kept series, a page shorter than asked.
+type RunWindowPage struct {
+	Due  []PendingRunWindow
+	Last string
+	End  bool
+}
 
-	err := a.db.View(ctx, func(q querier) error {
-		rows, err := state.ReadQueries(q).ListJobRunWindowPage(ctx,
+// RunWindowsDue reads the next limit kept series in lease id order after after, in a read transaction of
+// their own, and answers the page.
+func (a *Allocator) RunWindowsDue(ctx context.Context, after string, limit int) (RunWindowPage, error) {
+	var rows []ledgerdb.ListJobRunWindowPageRow
+
+	if err := a.db.View(ctx, func(q querier) error {
+		var err error
+		rows, err = state.ReadQueries(q).ListJobRunWindowPage(ctx,
 			ledgerdb.ListJobRunWindowPageParams{AfterLease: after, MaxRows: int64(limit),
 				Revision: RunWindowRevision})
 		if err != nil {
 			return fmt.Errorf("alloc: list series whose run window is due: %w", err)
 		}
 
-		out = make([]PendingRunWindow, 0, len(rows))
-		for _, r := range rows {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			last = r.LeaseID
-			if r.Due != 1 {
-				continue
-			}
-			p := PendingRunWindow{LeaseID: r.LeaseID, StartedAt: r.StartedAt, ResultAt: r.ResultAt,
-				From: parseStamp(r.StartedAt), To: parseStamp(r.ResultAt), Codec: int(r.Codec)}
-			data, err := base64.StdEncoding.DecodeString(r.Series)
-			if err != nil {
-				p.Unreadable = true
-			} else {
-				p.Data = data
-			}
-			out = append(out, p)
-		}
-
 		return nil
-	})
+	}); err != nil {
+		return RunWindowPage{}, err
+	}
 
-	return out, last, err
+	// DECODED OUTSIDE THE READ, which holds a reader and, on SQLite, the snapshot a checkpoint waits for.
+	page := RunWindowPage{Due: make([]PendingRunWindow, 0, len(rows)), End: len(rows) < limit}
+	for _, r := range rows {
+		if err := ctx.Err(); err != nil {
+			return RunWindowPage{}, err
+		}
+		page.Last = r.LeaseID
+		if r.Due != 1 {
+			continue
+		}
+		p := PendingRunWindow{LeaseID: r.LeaseID, StartedAt: r.StartedAt, ResultAt: r.ResultAt,
+			From: parseStamp(r.StartedAt), To: parseStamp(r.ResultAt), Codec: int(r.Codec)}
+		data, err := base64.StdEncoding.DecodeString(r.Series)
+		if err != nil {
+			p.Unreadable = true
+		} else {
+			p.Data = data
+		}
+		page.Due = append(page.Due, p)
+	}
+
+	return page, nil
 }
 
 // RunWindow is what the job's series said of its run, as the sweep or the backfill derived it for the
