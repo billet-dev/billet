@@ -212,9 +212,14 @@ func (p *ownerProofs) prove(ctx context.Context, ws workspace.Workspace, reuse b
 	if reuse {
 		f = p.fly(k, generation)
 	}
+
+	// LANDED ON EVERY PATH, a panic's included, so no recheck that joined it waits on it for nothing.
+	yes := false
+	defer func() { p.land(k, f, yes) }()
+
 	refused := ask(ctx)
-	p.answered(k, refused == nil, asked, generation)
-	p.land(k, f, refused == nil)
+	yes = refused == nil
+	p.answered(k, yes, asked, generation)
 
 	return refused
 }

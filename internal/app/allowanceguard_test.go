@@ -457,6 +457,38 @@ func TestRechecksOfOneOwnerAtOnceAskOneProof(t *testing.T) {
 		})
 	}
 
+	// A PROOF THAT PANICKED STILL LANDS, and its joiner asks for itself rather than waiting on it.
+	synctest.Test(t, func(t *testing.T) {
+		p := newOwnerProofs(time.Now)
+		gate := make(chan struct{})
+		var asks atomic.Int32
+		ask := func(context.Context) *api.Refusal {
+			if asks.Add(1) == 1 {
+				<-gate
+				panic("the proof failed")
+			}
+
+			return nil
+		}
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			defer func() { _ = recover() }()
+			_ = p.prove(t.Context(), ws, true, time.Minute, ask)
+		})
+		synctest.Wait()
+		var joined *api.Refusal = refuseAttachUnproved
+		wg.Go(func() { joined = p.prove(t.Context(), ws, true, time.Minute, ask) })
+		synctest.Wait()
+		close(gate)
+		wg.Wait()
+
+		if joined != nil || asks.Load() != 2 {
+			t.Errorf("a joiner of a proof that panicked answered %v after %d asks, want a yes of its own", joined,
+				asks.Load())
+		}
+	})
+
 	// A JOINER WHOSE PROOF ANSWERED YES ACROSS A SIGN-OUT asks for itself.
 	synctest.Test(t, func(t *testing.T) {
 		p := newOwnerProofs(time.Now)
