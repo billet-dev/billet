@@ -73,6 +73,10 @@ export function memoryOver(storage: PushStorage | undefined): PushMemory {
 
   return {
     get: () => {
+      // WHAT THIS PAGE SET WHERE STORAGE REFUSED IT is the word over a record storage still holds from before.
+      if (page) {
+        return page;
+      }
       try {
         const v = JSON.parse(storage?.getItem(memoryKey) ?? "null") as Partial<Turned> | null;
         if (v && typeof v.owner === "number" && typeof v.device === "string") {
@@ -93,6 +97,11 @@ export function memoryOver(storage: PushStorage | undefined): PushMemory {
         page = null;
       } catch {
         page = t;
+        try {
+          storage?.removeItem(memoryKey);
+        } catch {
+          // THE PAGE'S COPY IS THE WORD in this page whatever storage still holds.
+        }
       }
     },
     clear: () => {
@@ -104,6 +113,15 @@ export function memoryOver(storage: PushStorage | undefined): PushMemory {
       }
     },
   };
+}
+
+// storageOf is a browser's storage, or none where reading it throws (a browser that denies it to the site).
+export function storageOf(read: () => PushStorage | undefined): PushStorage | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
 // The control plane as this file asks it.
@@ -165,10 +183,13 @@ export async function turnOn(b: PushBrowser, api: PushApi, mem: PushMemory, owne
   const key = keyBytes(await api.key());
   let sub = await reg.pushManager.getSubscription();
   // ANOTHER PERSON'S, OR NOBODY'S IT KNOWS OF, is ended and what it showed closed before this person's is made,
-  // whether or not the app's opening got to it first; and one made with another key is replaced.
+  // whether or not the app's opening got to it first, a subscription or none; a cleanup not done stops here,
+  // since what the other person was shown may still be on screen. One made with another key is replaced.
   const turned = mem.get();
-  if (sub && (!turned || turned.owner !== owner)) {
-    await endHere(reg, sub);
+  if (!turned || turned.owner !== owner) {
+    if (!(await endHere(reg, sub))) {
+      throw new Error("what this browser showed another person could not be cleared; try again");
+    }
     sub = null;
   } else if (sub && !sameKey(sub, key)) {
     await sub.unsubscribe();
@@ -176,6 +197,9 @@ export async function turnOn(b: PushBrowser, api: PushApi, mem: PushMemory, owne
   }
   sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
 
+  // THE OWNER IS KNOWN BEFORE THE CONTROL PLANE IS ASKED, so another tab opening meanwhile leaves it, and a
+  // retry after an answer that did not come keeps the same subscription and finds its device again.
+  mem.set({ owner, device: turned?.owner === owner ? turned.device : "" });
   const device = await api.subscribe(bodyOf(sub));
   mem.set({ owner, device: device.id });
 
@@ -244,7 +268,7 @@ export async function turnOffHere(b: PushBrowser, mem: PushMemory): Promise<void
 
 // isThisBrowser says a device of the person's list is this browser's own, as it remembers turning it on.
 export function isThisBrowser(mem: PushMemory, device: string): boolean {
-  return mem.get()?.device === device;
+  return device !== "" && mem.get()?.device === device;
 }
 
 // within is p, or undefined once ms have passed, whichever is first: a wait that never ends keeps nothing.

@@ -31,6 +31,26 @@ export default function Layout() {
     void refresh();
   }, [path, refresh]);
 
+  // READ AGAIN WHEN THE TAB IS SHOWN AGAIN, so an account changed while it was hidden is seen before anything
+  // of the person it left is (#519, ADR-063).
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const shown = () => {
+      if (document.visibilityState === "visible") {
+        void refresh();
+      }
+    };
+    document.addEventListener("visibilitychange", shown);
+    window.addEventListener("pageshow", shown);
+
+    return () => {
+      document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("pageshow", shown);
+    };
+  }, [refresh]);
+
   // THIS BROWSER HEARS ONLY THE PERSON WHO TURNED IT ON (#519, ADR-063): whenever the app finds another person
   // signed in here, a subscription this browser holds is ended and what it showed closed, never given to the
   // new person, who did not ask for it.

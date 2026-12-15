@@ -72,11 +72,15 @@ export default function Account() {
               }
               onRemove={(id) =>
                 act(async () => {
-                  // THIS BROWSER'S OWN DEVICE turned off here is ended here too, so it is not sent to again.
+                  // THIS BROWSER'S OWN DEVICE turned off here is ended here too, so it is not sent to again, whatever
+                  // became of the control plane's answer: a removal whose answer was lost was still asked.
                   const here = isThisBrowser(pushMemory, id);
-                  await ask(api.DELETE("/api/v1/push/subscriptions/{id}", { params: { path: { id } } }));
-                  if (here) {
-                    await turnOffHere(browserPush, pushMemory);
+                  try {
+                    await ask(api.DELETE("/api/v1/push/subscriptions/{id}", { params: { path: { id } } }));
+                  } finally {
+                    if (here) {
+                      await turnOffHere(browserPush, pushMemory);
+                    }
                   }
 
                   return "";

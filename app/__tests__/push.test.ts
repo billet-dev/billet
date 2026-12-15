@@ -4,6 +4,7 @@ import {
   isThisBrowser,
   keyBytes,
   memoryOver,
+  storageOf,
   turnOffHere,
   turnOn,
   within,
@@ -240,5 +241,74 @@ describe("web push's cleanup and memory", () => {
     const none = memoryOver(undefined);
     none.set({ owner: 42, device: "dev-1" });
     expect(none.get()).toEqual({ owner: 42, device: "dev-1" });
+  });
+});
+
+describe("web push's turning on, against another person and another tab", () => {
+  it("clears what another person was shown though no subscription is left, and stops where it cannot", async () => {
+    const { b, closed } = aBrowser();
+    const { api, sent } = anApi();
+    expect(await turnOn(b, api, aMemory({ owner: 7, device: "dev-7" }).mem, 42)).toBe("on");
+    expect(closed).toEqual(["shown"]);
+    expect(sent).toHaveLength(1);
+
+    const stuck = aBrowser({}, aSub("https://push.example.com/theirs"));
+    const reg = await stuck.b.register();
+    reg.getNotifications = () => Promise.reject(new Error("unlisted"));
+    const blocked = anApi();
+    const m = aMemory({ owner: 7, device: "dev-7" });
+    await expect(turnOn({ ...stuck.b, register: async () => reg }, blocked.api, m.mem, 42)).rejects.toThrow(/could not be cleared/);
+    expect(blocked.sent).toEqual([]);
+    expect(m.held()).toEqual({ owner: 7, device: "dev-7" });
+  });
+
+  it("knows its owner before the control plane answers, so another tab leaves the subscription, and a retry keeps it", async () => {
+    const ended: string[] = [];
+    const { b } = aBrowser({}, aSub("https://push.example.com/held", ended, [1, 2, 3, 255]));
+    const m = aMemory();
+    let answer: (v: { id: string }) => void = () => {};
+    const posted: unknown[] = [];
+    const api = {
+      key: async () => "AQID_w",
+      subscribe: (body: unknown) => (posted.push(body), new Promise<{ id: string }>((r) => (answer = r))),
+    };
+
+    const turning = turnOn(b, api, m.mem, 42);
+    await new Promise((r) => setTimeout(r, 0));
+    // ANOTHER TAB OPENS AS THE SAME PERSON WHILE THE ANSWER IS AWAITED.
+    expect(m.held()).toEqual({ owner: 42, device: "" });
+    expect(await forgetOthers(b, m.mem, 42)).toBe(false);
+    expect(ended).toEqual(["https://push.example.com/held"]);
+
+    answer({ id: "dev-1" });
+    expect(await turning).toBe("on");
+    expect(m.held()).toEqual({ owner: 42, device: "dev-1" });
+    expect(isThisBrowser(aMemory({ owner: 42, device: "" }).mem, "")).toBe(false);
+  });
+});
+
+describe("web push's memory where storage refuses", () => {
+  it("keeps the page's copy over a record storage still holds from before, and reads no storage that throws", () => {
+    const items = new Map<string, string>([["billet.push", JSON.stringify({ owner: 7, device: "old" })]]);
+    const stale = memoryOver({
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: () => {
+        throw new Error("full");
+      },
+      removeItem: () => {
+        throw new Error("locked");
+      },
+    });
+    stale.set({ owner: 42, device: "new" });
+    expect(stale.get()).toEqual({ owner: 42, device: "new" });
+    expect(isThisBrowser(stale, "new")).toBe(true);
+
+    expect(
+      storageOf(() => {
+        throw new Error("denied");
+      }),
+    ).toBeUndefined();
+    const store = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    expect(storageOf(() => store)).toBe(store);
   });
 });
