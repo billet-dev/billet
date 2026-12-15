@@ -38,6 +38,13 @@ type Contexts interface {
 	// stood with its deletion's time: ErrNoContext for none and for another application's,
 	// ErrContextLocked while a persisting session holds it.
 	Delete(ctx context.Context, applicationID, id, by string) (BrowserContextView, error)
+	// SetStrict makes one of an application's contexts strict, or not (#1565), audited, and
+	// answers it as it now stands: ErrNoContext for none and for another application's,
+	// ErrStrictNotOffered where no session's egress is measured.
+	SetStrict(ctx context.Context, applicationID, id string, strict bool, by string) (BrowserContextView, error)
+	// ClearPin clears one of an application's strict contexts' pin (#1565), audited, so its next
+	// measured session pins it anew: ErrNoContext for none and for another application's.
+	ClearPin(ctx context.Context, applicationID, id, by string) (BrowserContextView, error)
 	// Runs is a page of one of an application's contexts' runs (#1565), at most limit from before
 	// after, newest first, and the place the next page starts, nil at the last: another
 	// application's context has none.
@@ -55,6 +62,8 @@ type ContextCreate struct {
 	// AllowedHosts is the context's own list of the hosts its sessions may reach (#1031),
 	// nil for none.
 	AllowedHosts []string
+	// Strict is a context whose sessions leave only from its pin (#1565).
+	Strict bool
 }
 
 // BrowserContextView is a context and what its status is read from.
@@ -88,6 +97,9 @@ var (
 	ErrContextsNotOffered = errors.New("api: this control plane keeps no browser contexts")
 	ErrNoContext          = errors.New("api: no such browser context")
 	ErrContextLocked      = errors.New("api: a persisting session holds the browser context")
+	// ErrStrictNotOffered is a strict context where no session's egress is measured
+	// (server.browsers.egress_probe), so none could ever be held to a pin.
+	ErrStrictNotOffered = errors.New("api: this control plane measures no session's egress")
 )
 
 // The codes a context's refusal carries.
@@ -115,6 +127,18 @@ type CreateBrowserContextRequest struct {
 	// (#1031), written once: exact DNS names, at most 64, within the application's list when
 	// it has one. Absent, its sessions are held to the application's list alone.
 	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
+	// StrictEgress makes the context strict (#1565): its sessions leave only from its pin, the
+	// address its first measured session left from, and one seen from another address, or not
+	// measured, is refused before its browser reaches anything. Refused 501 where this control
+	// plane measures no session's egress.
+	StrictEgress bool `json:"strict_egress,omitempty"`
+}
+
+// UpdateBrowserContextRequest changes a context's strictness (#1565).
+type UpdateBrowserContextRequest struct {
+	// StrictEgress makes the context strict, its pin its last address when that was measured, else
+	// its next measured session's; or not strict, its pin cleared.
+	StrictEgress *bool `json:"strict_egress"`
 }
 
 // BrowserContextResponse is one context, never its contents.
@@ -145,6 +169,11 @@ type BrowserContextResponse struct {
 	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the context
 	// that billet did not write: none of its sessions starts, and only deleting it mends that.
 	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`
+	// StrictEgress says its sessions leave only from EgressPin (#1565); EgressPin is empty until its
+	// first measured session sets it, EgressPinnedAt when it was.
+	StrictEgress   bool   `json:"strict_egress"`
+	EgressPin      string `json:"egress_pin,omitempty"`
+	EgressPinnedAt string `json:"egress_pinned_at,omitempty"`
 	// LastEgress is the context's last address (#1565, ADR-062): the address billet measured the
 	// session that wrote its READY version leave from, whose profile was saved from it. Its state
 	// says when that session's address is unknown, which is never read from another run. Absent
@@ -182,6 +211,15 @@ func contextRoutes() []Route {
 		{Method: http.MethodGet, Pattern: "/api/v1/browser/contexts/{id}", OperationID: "getBrowserContext",
 			Summary: "One of the application's browser contexts", Response: BrowserContextResponse{},
 			PathParameter: "id", Refusals: []int{http.StatusNotFound, http.StatusNotImplemented}, ApplicationKey: true},
+		{Method: http.MethodPatch, Pattern: "/api/v1/browser/contexts/{id}", OperationID: "updateBrowserContext",
+			Summary: "Make one of the application's browser contexts strict, or not: its sessions leave only from " +
+				"its pinned address",
+			Response: BrowserContextResponse{}, Request: UpdateBrowserContextRequest{}, PathParameter: "id",
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusNotImplemented}, ApplicationKey: true},
+		{Method: http.MethodDelete, Pattern: "/api/v1/browser/contexts/{id}/egress", OperationID: "clearBrowserContextEgress",
+			Summary:  "Clear a strict browser context's pinned address, so its next measured session pins it anew",
+			Response: BrowserContextResponse{}, PathParameter: "id",
+			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented}, ApplicationKey: true},
 		{Method: http.MethodDelete, Pattern: "/api/v1/browser/contexts/{id}", OperationID: "deleteBrowserContext",
 			Summary:  "Delete one of the application's browser contexts; its saved state is unreadable from then on",
 			Response: BrowserContextResponse{}, PathParameter: "id",
@@ -197,6 +235,8 @@ var (
 		"the browser context could not be read just now; try again"}
 	refuseContextLocked = &Refusal{http.StatusConflict, CodeContextLocked,
 		"a persisting session holds the browser context; release it first"}
+	refuseStrictNotOffered = &Refusal{http.StatusNotImplemented, CodeNotOffered,
+		"this control plane measures no session's egress (server.browsers.egress_probe), so no context can be strict"}
 )
 
 // contextRoute is a context route: offered only where contexts are kept, to an
@@ -236,7 +276,8 @@ func (a *API) createBrowserContext(w http.ResponseWriter, r *http.Request, g *we
 	}
 
 	create := ContextCreate{ApplicationID: g.Principal.ApplicationID, KeyID: g.Principal.KeyID,
-		ExternalID: req.ExternalID, EgressPool: req.EgressPool, Stealth: req.Stealth, AllowedHosts: req.AllowedHosts}
+		ExternalID: req.ExternalID, EgressPool: req.EgressPool, Stealth: req.Stealth, AllowedHosts: req.AllowedHosts,
+		Strict: req.StrictEgress}
 
 	if req.Identity != nil {
 		raw, err := json.Marshal(req.Identity)
@@ -323,6 +364,43 @@ func (a *API) deleteBrowserContext(w http.ResponseWriter, r *http.Request, g *we
 	WriteJSON(w, http.StatusOK, out)
 }
 
+func (a *API) updateBrowserContext(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
+	var req UpdateBrowserContextRequest
+	if refused := readBody(r, &req); refused != nil {
+		a.writeRefusal(w, refused)
+
+		return
+	}
+
+	if req.StrictEgress == nil {
+		a.writeRefusal(w, &Refusal{http.StatusBadRequest, CodeBadRequest, "strict_egress names the change"})
+
+		return
+	}
+
+	v, err := a.contexts.SetStrict(r.Context(), g.Principal.ApplicationID, r.PathValue("id"), *req.StrictEgress,
+		application.ActorKey(g.Principal.ApplicationID, g.Principal.KeyID))
+	if err != nil {
+		a.writeRefusal(w, contextRefusal(err))
+
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, contextResponse(v))
+}
+
+func (a *API) clearBrowserContextEgress(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
+	v, err := a.contexts.ClearPin(r.Context(), g.Principal.ApplicationID, r.PathValue("id"),
+		application.ActorKey(g.Principal.ApplicationID, g.Principal.KeyID))
+	if err != nil {
+		a.writeRefusal(w, contextRefusal(err))
+
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, contextResponse(v))
+}
+
 // ownContext is context id when it is g's application's: another application's is one
 // that does not exist.
 func (a *API) ownContext(ctx context.Context, g *webauth.Grant, id string) (BrowserContextView, *Refusal) {
@@ -349,6 +427,8 @@ func contextRefusal(err error) *Refusal {
 	switch {
 	case errors.Is(err, ErrContextsNotOffered):
 		return refuseContextsNotOffered
+	case errors.Is(err, ErrStrictNotOffered):
+		return refuseStrictNotOffered
 	case errors.Is(err, ErrNoContext):
 		return refuseContextNotFound
 	case errors.Is(err, ErrContextLocked):
@@ -380,7 +460,8 @@ func contextResponse(v BrowserContextView) BrowserContextResponse {
 	out := BrowserContextResponse{ID: c.ID, ExternalID: c.ExternalID, Status: string(v.Status),
 		Identity: v.Identity, GuestReport: v.GuestReport, Chrome: c.PinnedChrome, EgressPool: c.EgressPool,
 		Stealth: c.Stealth, CreatedAt: timeStamp(c.CreatedAt), AllowedHosts: c.AllowedHosts,
-		AllowedHostsUnreadable: c.AllowedHostsUnreadable, LastEgress: contextEgressResponse(v.Egress)}
+		AllowedHostsUnreadable: c.AllowedHostsUnreadable, LastEgress: contextEgressResponse(v.Egress),
+		StrictEgress: c.Strict, EgressPin: c.EgressPin, EgressPinnedAt: timeStamp(c.EgressPinnedAt)}
 
 	if r := v.Ready; r != nil {
 		out.Ready = &BrowserContextVersionResponse{ID: r.ID, SavedAt: timeStamp(r.SettledAt), SizeBytes: r.PlainSize}

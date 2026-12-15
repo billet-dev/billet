@@ -217,6 +217,22 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			minWire = max(minWire, BrowserHostsWireVersion)
 		}
 
+		// A STRICT CONTEXT'S SESSION ONLY WHERE ITS PIN IS (#1565), at a wire that refuses its start
+		// on a probe not answered matching; refused here, naming its pin, where no standing host was
+		// last measured at it, never run elsewhere.
+		strict, err := strictOfTx(ctx, q, req.ContextID)
+		if err != nil {
+			return err
+		}
+
+		if strict.strict {
+			minWire = max(minWire, StrictEgressWireVersion)
+
+			if strict.pin != "" && len(strict.at) == 0 {
+				return &EgressUnavailable{Pin: strict.pin}
+			}
+		}
+
 		// enforcing says a host that could run this golden, room and its own address aside (which
 		// change), enforces a list: a listed session's golden that none could is no room for that
 		// golden alone (ErrNoEnforcingHost), so its caller tries an older golden before it answers.
@@ -254,7 +270,8 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
 				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
 
-				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !a.enforces(n.provider)) {
+				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !a.enforces(n.provider)) ||
+					!strict.admits(n.name) {
 					return false
 				}
 
@@ -330,7 +347,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			GoldenID: golden.ID, State: browser.StateStarting, ComputeID: computeID, Asked: req.Asked,
 			Learn: req.Learn, IdleTimeout: req.IdleTimeout.Truncate(time.Second), Deadline: now.Add(req.Lifetime).UTC(),
 			StartBy: now.Add(req.StartWithin).UTC(), LastActivity: parseStamp(at), CreatedAt: parseStamp(at),
-			KeepAliveRun: req.KeepAliveRun, AllowedHosts: hosts,
+			KeepAliveRun: req.KeepAliveRun, AllowedHosts: hosts, Strict: strict.strict,
 		}
 
 		if err := q.InsertBrowserSession(ctx, ledgerdb.InsertBrowserSessionParams{
@@ -339,6 +356,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			Asked: s.Asked, Learn: boolInt(s.Learn), IdleTimeoutS: int64(req.IdleTimeout / time.Second),
 			Deadline: ts(s.Deadline), StartBy: ts(s.StartBy), LastActivityAt: at, CreatedAt: at,
 			Persist: boolInt(s.Persist), FromVersion: s.FromVersion, KeepAliveRun: s.KeepAliveRun,
+			StrictEgress: boolInt(strict.strict),
 			AllowedHosts: strings.Join(hosts, " "), EgressPreference: string(preferenceOf(lastAt, hasLast, node)),
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser session %s: %w", s.ID, err)
@@ -744,6 +762,16 @@ func (a *Allocator) sessionEndedTx(ctx context.Context, q state.WriteOps, c work
 		s.Detail = "its start proved nothing started: " + c.Detail
 	}
 
+	// A STRICT SESSION REFUSED FOR ITS EGRESS SAYS WHY (#1565), as its release's reason.
+	if s.Reason == "" && c.Phase == workspace.PhaseRefused {
+		switch c.Detail {
+		case workspace.EgressMismatchDetail:
+			s.Reason = browser.ReleaseEgressMismatch
+		case workspace.EgressUnmeasuredDetail:
+			s.Reason = browser.ReleaseEgressUnmeasured
+		}
+	}
+
 	s.EndedAt = a.now()
 
 	// A SAVE NOT KEPT BY NOW NEVER WILL BE: its profile went with the compute, and the
@@ -817,7 +845,7 @@ func sessionsFrom(rows []ledgerdb.BrowserSession) []browser.Session {
 func sessionFrom(r *ledgerdb.BrowserSession) browser.Session {
 	s := browser.Session{
 		ID: r.ID, ApplicationID: r.ApplicationID, KeyID: r.KeyID, ContextID: r.ContextID,
-		Persist: r.Persist == 1, FromVersion: r.FromVersion, KeepAliveRun: r.KeepAliveRun,
+		Persist: r.Persist == 1, FromVersion: r.FromVersion, KeepAliveRun: r.KeepAliveRun, Strict: r.StrictEgress == 1,
 		Interactive: r.Interactive == 1, GoldenID: r.GoldenID, State: browser.State(r.State), Epoch: r.Epoch,
 		ComputeID: r.ComputeID, Asked: r.Asked, Learn: r.Learn == 1, Identity: r.Identity, Launch: r.Launch,
 		Product: r.Product, IdleTimeout: time.Duration(r.IdleTimeoutS) * time.Second,

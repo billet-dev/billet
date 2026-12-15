@@ -27,6 +27,10 @@ type EgressProbes interface {
 // ErrEgressProbeRefused is a probe the ledger records nothing for.
 var ErrEgressProbeRefused = errors.New("edge: the egress probe records nothing")
 
+// ErrEgressProbeMismatch is a strict context's session (#1565) seen from an address that is not its
+// context's pin: recorded, and answered 409, which its node refuses its start on.
+var ErrEgressProbeMismatch = errors.New("edge: the strict context's session was seen from another address")
+
 // The probe's bounds: its body (a probe is 43 bytes) and how long it may take to arrive, how many
 // records anybody may ask for at once, the rest answered at once, and how long one is waited for.
 const (
@@ -73,6 +77,8 @@ func (s *Server) egressProbe(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, ErrEgressProbeRefused):
 		w.WriteHeader(http.StatusNotFound)
+	case errors.Is(err, ErrEgressProbeMismatch):
+		w.WriteHeader(http.StatusConflict)
 	default:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}

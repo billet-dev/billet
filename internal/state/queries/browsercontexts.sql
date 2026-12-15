@@ -4,14 +4,14 @@
 -- name: InsertBrowserContext :exec
 INSERT INTO browser_contexts
    (id, application_id, external_id, chosen, egress_pool, stealth, epoch, created_at, created_by,
-    allowed_hosts)
+    allowed_hosts, strict_egress)
 VALUES (@id, @application_id, @external_id, @chosen, @egress_pool, @stealth, 0, @created_at,
-        @created_by, @allowed_hosts);
+        @created_by, @allowed_hosts, @strict_egress);
 
 -- name: ReadBrowserContext :one
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by, allowed_hosts
+       deleted_by, allowed_hosts, strict_egress, egress_pin, egress_pinned_at
   FROM browser_contexts WHERE id = @id;
 
 -- name: ReadBrowserContextByExternalID :one
@@ -19,7 +19,7 @@ SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned
 -- unique index holds.
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by, allowed_hosts
+       deleted_by, allowed_hosts, strict_egress, egress_pin, egress_pinned_at
   FROM browser_contexts
  WHERE application_id = @application_id AND external_id = @external_id AND deleted_at = '';
 
@@ -170,3 +170,25 @@ DELETE FROM browser_context_versions
 UPDATE browser_sessions
    SET persist = 0
  WHERE id = @id AND persist = 1;
+
+-- name: SetBrowserContextStrict :execrows
+-- A standing context's strictness and its pin, as its application set them (#1565, migration 162):
+-- no epoch moves, since a save in flight is fenced on it and strictness is not what it saves.
+UPDATE browser_contexts
+   SET strict_egress = @strict_egress, egress_pin = @egress_pin, egress_pinned_at = @egress_pinned_at
+ WHERE id = @id AND application_id = @application_id AND deleted_at = '';
+
+-- name: PinBrowserContextEgress :execrows
+-- A strict context's first pin: set only where it is still empty, in the transaction that records
+-- the address, so two first sessions pin one.
+UPDATE browser_contexts
+   SET egress_pin = CAST(@egress_pin AS TEXT), egress_pinned_at = CAST(@egress_pinned_at AS TEXT)
+ WHERE id = @id AND strict_egress = 1 AND egress_pin = '' AND deleted_at = '';
+
+-- name: ListStrictBrowserContexts :many
+-- An application's standing strict contexts, by their pin, oldest first: what an operator retiring
+-- a host or an address reads.
+SELECT id, external_id, egress_pin, egress_pinned_at
+  FROM browser_contexts
+ WHERE application_id = @application_id AND strict_egress = 1 AND deleted_at = ''
+ ORDER BY egress_pin, created_at, id;

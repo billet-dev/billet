@@ -473,6 +473,10 @@ type BrowserStart struct {
 	// before the guest exists. Only a start carries it; absent, the session's address is
 	// unknown.
 	EgressProbe *EgressProbe `json:"egress_probe,omitempty"`
+	// StrictEgress is a strict context's session (#1565, VersionBrowserStrictEgress): its start is
+	// refused before its guest's egress opens unless its EgressProbe is answered recorded and
+	// matching its context's pin, a start carrying no probe among them.
+	StrictEgress bool `json:"strict_egress,omitempty"`
 }
 
 // EgressProbe is where a session's start measures its egress (#1565): the edge's probe URL,
@@ -1274,6 +1278,9 @@ type WorkspaceResult struct {
 	// NothingStarted says a failed launch, resume or fork proved no VMM exists for
 	// its compute, which is the only answer that may release one never started.
 	NothingStarted bool `json:"nothing_started,omitempty"`
+	// EgressRefused is a strict session's start refused for its egress (#1565,
+	// VersionBrowserStrictEgress), beside NothingStarted: egress_mismatch or egress_unmeasured.
+	EgressRefused string `json:"egress_refused,omitempty"`
 	// NotAttempted says nothing acted on the command: the node refused a start before
 	// asking its provider for anything (draining, or unable to run a workspace now,
 	// with no instance there), or the plane never delivered it to any node process.

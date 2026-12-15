@@ -221,11 +221,14 @@ const (
 	// EventContextRead is a session started from a context's saved version.
 	EventContextRead = "context_read"
 	// EventContextWritten is a context's version saved and made its current one.
-	EventContextWritten  = "context_written"
-	EventContextDeleted  = "context_deleted"
-	EventLiveViewMinted  = "live_view_minted"
-	EventLiveViewRevoked = "live_view_revoked"
-	EventLiveViewOpened  = "live_view_opened"
+	EventContextWritten = "context_written"
+	EventContextDeleted = "context_deleted"
+	// EventContextEgressChanged is a context's strictness or its pin changed by its application
+	// (#1565), its detail naming the old pin and the new.
+	EventContextEgressChanged = "context_egress_changed"
+	EventLiveViewMinted       = "live_view_minted"
+	EventLiveViewRevoked      = "live_view_revoked"
+	EventLiveViewOpened       = "live_view_opened"
 )
 
 // AuditEvents are the audit's own kinds, which an application's show leaves out: what was
@@ -233,8 +236,8 @@ const (
 // THE LEDGER NAMES THEM TOO, in ListApplicationEvents and migration 125's partial index,
 // which a test holds to this list.
 var AuditEvents = []string{EventKeyUsed, EventSessionStarted, EventSessionEnded, EventSessionReleaseAsked,
-	EventContextCreated, EventContextRead, EventContextWritten, EventContextDeleted, EventLiveViewMinted,
-	EventLiveViewRevoked, EventLiveViewOpened}
+	EventContextCreated, EventContextRead, EventContextWritten, EventContextDeleted, EventContextEgressChanged,
+	EventLiveViewMinted, EventLiveViewRevoked, EventLiveViewOpened}
 
 // The kinds of thing a record's subject names, before its id.
 const (

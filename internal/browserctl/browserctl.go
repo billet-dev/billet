@@ -1094,6 +1094,20 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 	record := c.recordsNow(ctx, s, cmp)
 	probe := c.egressProbeOf(ctx, s, cmp)
 
+	// A STRICT SESSION NEVER RUNS UNMEASURED (#1565): where no probe is configured it is released,
+	// unmeasured, before its start is asked; a probe not made now (its host not reached, the ledger
+	// not read) is asked again on a later pass, and its start bound decides.
+	if s.Strict && probe == nil {
+		if c.egressProbe == "" {
+			c.log.Warn("a strict browser session is released before its start: no session's egress is measured",
+				"session", s.ID)
+
+			return c.alloc.RequestBrowserRelease(ctx, s.ID, browser.ReleaseEgressUnmeasured, controllerName)
+		}
+
+		return fmt.Errorf("strict session %s's egress probe could not be made now; its start is asked again", s.ID)
+	}
+
 	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch,
 		c.launchBody(s, g, profile, record, probe), recordingWire(launchWireOf(s), record))
 	if err != nil || !started {
@@ -1150,7 +1164,7 @@ func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
-			RecordHosts: record, EgressProbe: probe},
+			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict},
 		Network: sessionNetwork(s, c.deny),
 	}
 }

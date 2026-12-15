@@ -1,9 +1,11 @@
 package node
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A SESSION'S SPEC CARRIES ITS START'S PROBE TO ITS BACKEND (#1565), and none for a start with none.
@@ -59,5 +61,64 @@ func TestAStartsProbeReachesItsBackendOnlyWhenUsable(t *testing.T) {
 		if got := egressProbeOf(&nodeapi.BrowserStart{EgressProbe: p}); got != nil {
 			t.Errorf("%s reached the backend as %+v", name, got)
 		}
+	}
+}
+
+// A STRICT START THAT CANNOT BE MEASURED IS REFUSED BEFORE ITS BACKEND IS ASKED (#1565), unmeasured,
+// beside nothing started; one its backend refused for its egress says why beside nothing started;
+// and a start that is not strict carries no refusal for having no probe.
+func TestAStrictStartIsRefusedForItsEgress(t *testing.T) {
+	t.Parallel()
+
+	host := newBrowsingHost(t, &fakeEngine{})
+	r, launch := profilingRunner(t, host)
+	launch.Browser.StrictEgress = true
+	launch.Browser.EgressProbe = &nodeapi.EgressProbe{URL: "http://edge.example/browser/egress-probe",
+		Probe: nodeapi.NewCredential("the-probe")}
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false)
+	if res.OK || !res.Workspace.NothingStarted || res.Workspace.EgressRefused != provider.EgressUnmeasured {
+		t.Fatalf("a strict start with no usable probe answered %+v (%s); want refused unmeasured, nothing started",
+			res.Workspace, res.Error)
+	}
+
+	host.mu.Lock()
+	asked := len(host.launched)
+	host.launchErr = &provider.EgressRefusal{Reason: provider.EgressMismatch}
+	host.mu.Unlock()
+
+	if asked != 0 {
+		t.Fatalf("the backend was asked %d launches of a strict start it could not measure", asked)
+	}
+
+	launch.Browser.EgressProbe.URL = "https://edge.example/browser/egress-probe"
+
+	res = r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false)
+	if res.OK || !res.Workspace.NothingStarted || res.Workspace.EgressRefused != provider.EgressMismatch {
+		t.Errorf("a start its backend refused for a mismatch answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	host.mu.Lock()
+	strict := len(host.launched) == 1 && host.launched[0].Browser.StrictEgress
+	host.launchErr = errors.New("its restore failed")
+	host.mu.Unlock()
+
+	if !strict {
+		t.Error("the backend was not told the start is strict")
+	}
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false); res.OK ||
+		res.Workspace.EgressRefused != "" {
+		t.Errorf("a start refused for another reason answered egress %q", res.Workspace.EgressRefused)
+	}
+
+	host.mu.Lock()
+	host.launchErr = nil
+	host.mu.Unlock()
+
+	launch.Browser.StrictEgress, launch.Browser.EgressProbe = false, nil
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false); !res.OK {
+		t.Errorf("a start that is not strict, with no probe, answered %+v (%s)", res.Workspace, res.Error)
 	}
 }

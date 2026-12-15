@@ -126,7 +126,8 @@ func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, erro
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Trust: provider.TrustTrusted,
 		Workload: provider.WorkloadBrowser, Egress: policy,
 		Workspace: &provider.WorkspaceSpec{WorkspaceID: b.Session},
-		Browser:   &provider.BrowserSpec{SessionID: b.Session, EgressProbe: egressProbeOf(b)},
+		Browser: &provider.BrowserSpec{SessionID: b.Session, EgressProbe: egressProbeOf(b),
+			StrictEgress: b.StrictEgress},
 	}, nil
 }
 
@@ -145,6 +146,12 @@ func egressProbeOf(b *nodeapi.BrowserStart) *provider.EgressProbe {
 	}
 
 	return &provider.EgressProbe{URL: u.String(), Probe: provider.NewProbeSecret(p.Probe.Reveal())}
+}
+
+// strictUnprobed is a strict start whose probe could not be read (#1565): refused, unmeasured, since a
+// strict session never runs unmeasured.
+func strictUnprobed(b *nodeapi.BrowserStart) bool {
+	return b.StrictEgress && egressProbeOf(b) == nil
 }
 
 // browserPolicy is a session's egress from what its start says: a network that is every
@@ -250,6 +257,12 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		return refuse(errors.New("a browser session's start names a launch, which only a save stops"))
 	}
 
+	if strictUnprobed(cmd.Browser) {
+		out.EgressRefused = provider.EgressUnmeasured
+
+		return refuse(&provider.EgressRefusal{Reason: provider.EgressUnmeasured})
+	}
+
 	// A PROFILE THE START RESTORES IS HERE, VERIFIED, BEFORE ANYTHING IS ASKED (#1023),
 	// whenever its spool holds it. One absent is said so, nothing done, for the plane to
 	// push again, unless this process answered the start already, which it answers again
@@ -317,6 +330,11 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// a probe can answer between the two.
 		learning = learning || errors.Is(err, egress.ErrOwnAddressUnlearned) || ownAddressLearned(r.provider) != nil
 		out.NothingStarted = !learning && r.nothingStarted(ctx, name)
+
+		// A STRICT SESSION REFUSED FOR ITS EGRESS SAYS WHY (#1565), only beside nothing started.
+		if refusal, ok := errors.AsType[*provider.EgressRefusal](err); ok && out.NothingStarted {
+			out.EgressRefused = refusal.Reason
+		}
 
 		// A START THAT PROVED NOTHING STARTED IS ENDED, and no destroy follows it: its
 		// profile goes now, never left on the node.

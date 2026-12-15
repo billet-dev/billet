@@ -1,0 +1,431 @@
+package alloc
+
+import (
+	"errors"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/workspace"
+)
+
+// newStrictContext is a strict context of f's application.
+func (f keepAliveFixture) newStrictContext(t *testing.T, external string) browser.Context {
+	t.Helper()
+
+	c, err := f.a.CreateBrowserContext(t.Context(), BrowserContextRequest{ApplicationID: f.app.ID,
+		ExternalID: external, Chosen: chosenIdentity, Strict: true})
+	if err != nil {
+		t.Fatalf("CreateBrowserContext: %v", err)
+	}
+
+	return c
+}
+
+// probeOf is session's probe.
+func probeOf(t *testing.T, a *Allocator, session string) string {
+	t.Helper()
+
+	probe, err := a.SessionEgressProbe(t.Context(), session)
+	if err != nil {
+		t.Fatalf("SessionEgressProbe: %v", err)
+	}
+
+	return probe
+}
+
+// egressChanges are the audit's records of context id's strictness or pin changing, oldest first.
+func egressChanges(t *testing.T, a *Allocator, app, id string) []AuditRecord {
+	t.Helper()
+
+	var out []AuditRecord
+
+	for _, r := range recordsOf(auditOf(t, a, app), application.EventContextEgressChanged) {
+		if r.Subject == application.Subject(application.SubjectContext, id) {
+			out = append(out, r)
+		}
+	}
+
+	return out
+}
+
+// A STRICT CONTEXT'S FIRST MEASURED SESSION PINS IT, AND EVERY LATER ONE IS HELD TO THE PIN (#1565):
+// two sessions placed before either was measured, the first recorded pins its address, audited as the
+// controller's; the second, seen elsewhere, is recorded and answered a mismatch, the pin kept; one at
+// the pin matches; a probe presented again answers what its session's address says of the pin; and a
+// session of a context that is not strict is held to nothing.
+func TestAStrictContextsFirstMeasuredSessionPinsIt(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	pin, other := netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9")
+	c := f.newStrictContext(t, "strict")
+
+	first, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	second, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	if !first.Strict || !sessionOf(t, f.a, second.ID).Strict {
+		t.Fatalf("a strict context's sessions were recorded strict %t, %t", first.Strict,
+			sessionOf(t, f.a, second.ID).Strict)
+	}
+
+	firstProbe, secondProbe := probeOf(t, f.a, first.ID), probeOf(t, f.a, second.ID)
+
+	if err := f.a.RecordSessionEgress(ctx, firstProbe, pin); err != nil {
+		t.Fatalf("the first measured session answered %v; want its address to pin its context", err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context; got.EgressPin != pin.String() || got.EgressPinnedAt.IsZero() {
+		t.Fatalf("the context is pinned to %q at %v; want %s", got.EgressPin, got.EgressPinnedAt, pin)
+	}
+
+	if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 1 ||
+		changes[0].Actor != application.ActorController ||
+		changes[0].Detail != "strict true pin none -> strict true pin 8.8.8.8" {
+		t.Fatalf("the first pin was audited %+v; want once, the controller's, naming none and its pin", changes)
+	}
+
+	// THE SECOND, SEEN ELSEWHERE: its address recorded, the pin kept.
+	if err := f.a.RecordSessionEgress(ctx, secondProbe, other); !errors.Is(err, ErrEgressMismatch) {
+		t.Fatalf("a session seen away from its pin answered %v; want ErrEgressMismatch", err)
+	}
+
+	if e, err := f.a.BrowserSessionEgress(ctx, second.ID); err != nil || e.Address != other {
+		t.Errorf("the mismatched session's address reads %v, %v; want %s recorded", e.Address, err, other)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context.EgressPin; got != pin.String() {
+		t.Errorf("a mismatched session moved the pin to %q", got)
+	}
+
+	if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 1 {
+		t.Errorf("a mismatch was audited as a change: %+v", changes)
+	}
+
+	// ONE AT THE PIN MATCHES.
+	third, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, probeOf(t, f.a, third.ID), pin); err != nil {
+		t.Errorf("a session seen at its pin answered %v", err)
+	}
+
+	// PRESENTED AGAIN, as a start asked again does.
+	if err := f.a.RecordSessionEgress(ctx, firstProbe, pin); err != nil {
+		t.Errorf("the first session's probe presented again at its pin answered %v", err)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, secondProbe, other); !errors.Is(err, ErrEgressMismatch) {
+		t.Errorf("the second session's probe presented again answered %v; want ErrEgressMismatch", err)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, firstProbe, other); !errors.Is(err, ErrEgressMismatch) {
+		t.Errorf("the first session's probe presented again from elsewhere answered %v; want ErrEgressMismatch", err)
+	}
+
+	// NOT STRICT, HELD TO NOTHING, its probe presented again recording nothing as before.
+	loose := newContext(t, f.a, f.app, "loose")
+
+	s, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, loose.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	looseProbe := probeOf(t, f.a, s.ID)
+
+	if err := f.a.RecordSessionEgress(ctx, looseProbe, other); err != nil || s.Strict {
+		t.Errorf("a session of a context that is not strict answered %v (strict %t)", err, s.Strict)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, looseProbe, other); !errors.Is(err, ErrEgressProbeUnknown) {
+		t.Errorf("a loose probe presented again answered %v; want ErrEgressProbeUnknown", err)
+	}
+
+	if got := contextOf(t, f.a, loose.ID).Context; got.Strict || got.EgressPin != "" {
+		t.Errorf("a context that is not strict reads strict %t, pinned %q", got.Strict, got.EgressPin)
+	}
+}
+
+// TWO FIRST SESSIONS MEASURED AT ONCE, FROM TWO ADDRESSES, PIN ONE AND REFUSE THE OTHER (#1565): the
+// pin is written where it is still empty, in the transaction that records the address.
+func TestTwoFirstSessionsAtTwoAddressesPinOne(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	c := f.newStrictContext(t, "race")
+
+	addrs := []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9")}
+	probes := make([]string, len(addrs))
+
+	for i := range addrs {
+		s, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+		if err != nil {
+			t.Fatalf("CreateBrowserSession: %v", err)
+		}
+
+		probes[i] = probeOf(t, f.a, s.ID)
+	}
+
+	errs := make([]error, len(addrs))
+
+	var (
+		start = make(chan struct{})
+		wg    sync.WaitGroup
+	)
+
+	for i := range addrs {
+		wg.Go(func() {
+			<-start
+
+			errs[i] = f.a.RecordSessionEgress(ctx, probes[i], addrs[i])
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	pin := contextOf(t, f.a, c.ID).Context.EgressPin
+
+	var pinned, refused int
+
+	for i, err := range errs {
+		switch {
+		case err == nil && addrs[i].String() == pin:
+			pinned++
+		case errors.Is(err, ErrEgressMismatch) && addrs[i].String() != pin:
+			refused++
+		default:
+			t.Errorf("the session at %s answered %v with the pin %q", addrs[i], err, pin)
+		}
+	}
+
+	if pinned != 1 || refused != 1 {
+		t.Errorf("%d pinned and %d refused; want one of each", pinned, refused)
+	}
+
+	if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 1 {
+		t.Errorf("the pin was audited %d times; want once", len(changes))
+	}
+}
+
+// A STRICT CONTEXT'S SESSION IS PLACED ONLY ON A HOST LAST MEASURED AT ITS PIN (#1565), at the wire
+// that refuses its start on its probe: with none known there it is refused at its creation, naming its
+// pin and how to clear it, recording nothing; with one too old it is placed nowhere; and once its
+// application clears the pin it is placed anywhere.
+func TestAStrictContextsSessionIsPlacedOnlyAtItsPin(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	pin := netip.MustParseAddr("8.8.8.8")
+
+	registerBrowserHost(t, f.a, "small", StrictEgressWireVersion, 4, true)
+	registerBrowserHost(t, f.a, "old", StrictEgressWireVersion-1, 8, true)
+
+	if err := f.a.MarkGoldenShared(ctx, f.g.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	c := f.newStrictContext(t, "pinned")
+
+	s, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	if err := f.a.RecordSessionEgress(ctx, probeOf(t, f.a, s.ID), pin); err != nil {
+		t.Fatalf("RecordSessionEgress: %v", err)
+	}
+
+	endedSession(t, f.a, s)
+
+	// NEVER THE HOST THE PLACER'S OWN RULE WOULD CHOOSE, small, but the one at its pin.
+	atEgress(t, f.a, map[string]string{wsHost: pin.String(), "small": "9.9.9.9", "old": "9.9.9.9"})
+
+	at, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil || cmp.Node != wsHost {
+		t.Fatalf("the strict session was placed on %q, %v; want %s, at its pin", cmp.Node, err, wsHost)
+	}
+
+	endedSession(t, f.a, at)
+
+	atEgress(t, f.a, map[string]string{wsHost: "9.9.9.9", "small": pin.String(), "old": "9.9.9.9"})
+
+	small, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+	if err != nil || cmp.Node != "small" {
+		t.Fatalf("the strict session was placed on %q, %v; want small, at its pin", cmp.Node, err)
+	}
+
+	endedSession(t, f.a, small)
+
+	// ONLY A HOST TOO OLD AT IT: placed nowhere.
+	atEgress(t, f.a, map[string]string{wsHost: "9.9.9.9", "small": "9.9.9.9", "old": pin.String()})
+
+	if _, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID,
+		false)); !errors.Is(err, ErrNoCapacity) {
+		t.Errorf("with only a host too old at its pin the session answered %v on %q; want ErrNoCapacity", err,
+			cmp.Node)
+	}
+
+	// NONE KNOWN AT IT: refused at its creation, naming its pin and its clearing, recording nothing.
+	atEgress(t, f.a, map[string]string{wsHost: "9.9.9.9", "small": "9.9.9.9"})
+
+	before := len(contextRunsAll(t, f.a, f.app.ID, c.ID))
+
+	_, _, err = f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+
+	unavailable, ok := errors.AsType[*EgressUnavailable](err)
+	if !ok || unavailable.Pin != pin.String() || !errors.Is(err, ErrEgressUnavailable) ||
+		!strings.Contains(err.Error(), "DELETE /api/v1/browser/contexts/{id}/egress") {
+		t.Fatalf("with no host at its pin the session answered %v; want EgressUnavailable naming %s and its clearing",
+			err, pin)
+	}
+
+	if after := len(contextRunsAll(t, f.a, f.app.ID, c.ID)); after != before {
+		t.Errorf("a refused strict session recorded a run: %d runs, then %d", before, after)
+	}
+
+	// ITS PIN CLEARED BY ITS APPLICATION: placed anywhere, and its next measured session pins it anew.
+	if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
+		t.Fatalf("ClearContextEgressPin: %v", err)
+	}
+
+	if _, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false)); err != nil {
+		t.Errorf("with its pin cleared the session answered %v", err)
+	}
+}
+
+// contextRunsAll is every one of context id's runs.
+func contextRunsAll(t *testing.T, a *Allocator, app, id string) []browser.ContextRun {
+	t.Helper()
+
+	runs, _ := contextRunsOf(t, a, app, id, MaxContextRuns)
+
+	return runs
+}
+
+// AN APPLICATION MAKES ITS CONTEXT STRICT AND CLEARS ITS PIN, EACH AUDITED WITH THE OLD PIN AND THE NEW
+// (#1565): made strict, it is pinned to its last address where that was measured; asked again, nothing
+// changes and nothing is recorded; cleared, it waits for its next measured session; made loose, it has
+// no pin; another application's context is one that does not exist; and one whose last address was
+// never measured waits for its next session.
+func TestAnApplicationMakesItsContextStrictAndClearsItsPin(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	last := netip.MustParseAddr("8.8.8.8")
+
+	c := newContext(t, f.a, f.app, "made-strict")
+	f.measuredVersion(t, c.ID, last)
+
+	v, err := f.a.SetContextStrict(ctx, f.app.ID, c.ID, true, "application")
+	if err != nil || !v.Context.Strict || v.Context.EgressPin != last.String() {
+		t.Fatalf("SetContextStrict answered %+v, %v; want strict, pinned to its last address", v.Context, err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context; !got.Strict || got.EgressPin != last.String() {
+		t.Fatalf("the ledger reads strict %t, pinned %q", got.Strict, got.EgressPin)
+	}
+
+	if _, err := f.a.SetContextStrict(ctx, f.app.ID, c.ID, true, "application"); err != nil {
+		t.Fatalf("SetContextStrict again: %v", err)
+	}
+
+	if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
+		t.Fatalf("ClearContextEgressPin: %v", err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context; !got.Strict || got.EgressPin != "" || !got.EgressPinnedAt.IsZero() {
+		t.Errorf("cleared, the context reads strict %t, pinned %q at %v", got.Strict, got.EgressPin,
+			got.EgressPinnedAt)
+	}
+
+	if _, err := f.a.SetContextStrict(ctx, f.app.ID, c.ID, false, "application"); err != nil {
+		t.Fatalf("SetContextStrict(false): %v", err)
+	}
+
+	var details []string
+	for _, r := range egressChanges(t, f.a, f.app.ID, c.ID) {
+		details = append(details, r.Detail)
+	}
+
+	want := []string{"strict false pin none -> strict true pin 8.8.8.8",
+		"strict true pin 8.8.8.8 -> strict true pin none", "strict true pin none -> strict false pin none"}
+	if strings.Join(details, "|") != strings.Join(want, "|") {
+		t.Errorf("the audit says %q; want %q, nothing for the change asked again", details, want)
+	}
+
+	// ANOTHER APPLICATION'S IS NONE.
+	other := newApp(t, f.a)
+	if _, err := f.a.SetContextStrict(ctx, other.ID, c.ID, true, "application"); !errors.Is(err,
+		ErrBrowserContextNotFound) {
+		t.Errorf("another application's SetContextStrict answered %v", err)
+	}
+
+	if _, err := f.a.ClearContextEgressPin(ctx, other.ID, c.ID, "application"); !errors.Is(err,
+		ErrBrowserContextNotFound) {
+		t.Errorf("another application's ClearContextEgressPin answered %v", err)
+	}
+
+	// SAVED UNMEASURED: strict, and pinned by nothing yet.
+	unmeasured := f.readyContext(t, "unmeasured")
+
+	if v, err := f.a.SetContextStrict(ctx, f.app.ID, unmeasured.ID, true, "application"); err != nil ||
+		v.Context.EgressPin != "" {
+		t.Errorf("a context saved unmeasured made strict answered pin %q, %v; want none", v.Context.EgressPin, err)
+	}
+
+	strict, err := f.a.StrictContexts(ctx, f.app.ID)
+	if err != nil || len(strict) != 1 || strict[0].ID != unmeasured.ID || strict[0].Pin != "" {
+		t.Errorf("StrictContexts answered %+v, %v; want the unmeasured one alone", strict, err)
+	}
+}
+
+// A STRICT SESSION REFUSED FOR ITS EGRESS ENDS FAILED, SAYING WHY IN BILLET'S CLOSED WORDS (#1565):
+// a mismatch and an unmeasured address each by its reason; any other refusal by none of them.
+func TestAStrictSessionRefusedForItsEgressSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	c := f.newStrictContext(t, "refused")
+
+	for detail, want := range map[string]browser.ReleaseReason{
+		workspace.EgressMismatchDetail:                        browser.ReleaseEgressMismatch,
+		workspace.EgressUnmeasuredDetail:                      browser.ReleaseEgressUnmeasured,
+		"the node proved nothing started: its restore failed": "",
+	} {
+		s, cmp, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, c.ID, false))
+		if err != nil {
+			t.Fatalf("CreateBrowserSession: %v", err)
+		}
+
+		if err := f.a.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, detail, false); err != nil {
+			t.Fatalf("MarkComputeRefused: %v", err)
+		}
+
+		if got := sessionOf(t, f.a, s.ID); got.State != browser.StateFailed || got.Reason != want {
+			t.Errorf("refused %q, the session ended %s for %q; want failed for %q", detail, got.State, got.Reason,
+				want)
+		}
+	}
+
+	if !browser.ReleaseEgressMismatch.Valid() || !browser.ReleaseEgressUnmeasured.Valid() {
+		t.Error("the egress refusals are not among the closed reasons")
+	}
+}

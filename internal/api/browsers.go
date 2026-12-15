@@ -504,8 +504,25 @@ func (a *API) ownBrowserSession(ctx context.Context, g *webauth.Grant, id string
 	return v, nil
 }
 
+// EgressUnavailable is a strict context's session refused at its creation (#1565): no host is known
+// at the context's pin now.
+type EgressUnavailable struct{ Pin string }
+
+func (e *EgressUnavailable) Error() string {
+	return "api: no host is known at the strict context's pin"
+}
+
+// CodeEgressUnavailable is a strict context's session no host at its pin could run.
+const CodeEgressUnavailable = "egress_unavailable"
+
 // browserRefusal is a Browsers error in billet's words.
 func browserRefusal(err error) *Refusal {
+	if unavailable, ok := errors.AsType[*EgressUnavailable](err); ok {
+		return &Refusal{http.StatusConflict, CodeEgressUnavailable, "the browser context is strict and pinned to " +
+			unavailable.Pin + ", and no host is known at that address now; to let its next session leave from " +
+			"another address, clear its pin with DELETE /api/v1/browser/contexts/{id}/egress"}
+	}
+
 	switch {
 	case errors.Is(err, ErrBrowsersNotOffered):
 		return refuseBrowsersNotOffered

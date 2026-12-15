@@ -908,13 +908,10 @@ func (p *Provider) buildWorkspaceNetwork(ctx context.Context, j jail, spec provi
 				workspacenet.Uplink)
 		}},
 		// A SESSION'S EGRESS, MEASURED (#1565): routed out as its guest's will be, and before its list
-		// or its guest exists, so the probe is the node's alone and no list refuses it. Never an
-		// error, and bounded.
-		{"measure a browser session's egress", func() error {
-			p.probeEgress(ctx, spec, w.ns)
-
-			return nil
-		}},
+		// or its guest exists, so the probe is the node's alone and no list refuses it. Bounded, and an
+		// error only for a strict context's session, whose start it refuses before its guest's egress
+		// opens.
+		{"measure a browser session's egress", func() error { return p.probeEgress(ctx, spec, w.ns) }},
 		{"put the guest's list on the veth", func() error { return p.attachWorkspaceEgress(ctx, spec, n) }},
 		{"make the guest's tap", func() error { return p.guestLink(inside, res.Tap, res.UID) }},
 		// THE GATEWAY'S HARDWARE ADDRESS, the bridge's, which the guest's neighbour cache

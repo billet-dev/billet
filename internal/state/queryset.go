@@ -420,6 +420,9 @@ type ReadOps interface {
 	ReadBrowserSessionEgress(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionEgress, error)
 	ListBrowserContextRuns(ctx context.Context, arg ledgerdb.ListBrowserContextRunsParams) ([]ledgerdb.ListBrowserContextRunsRow, error)
 	ListNodesAtEgress(ctx context.Context, address string) ([]string, error)
+	ReadBrowserSessionEgressByProbe(ctx context.Context,
+		arg ledgerdb.ReadBrowserSessionEgressByProbeParams) ([]ledgerdb.BrowserSessionEgress, error)
+	ListStrictBrowserContexts(ctx context.Context, applicationID string) ([]ledgerdb.ListStrictBrowserContextsRow, error)
 	AwaitingBrowserSessionEgress(ctx context.Context, arg ledgerdb.AwaitingBrowserSessionEgressParams) ([]string, error)
 	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
 	ListBrowserSessionHostRecordsOf(ctx context.Context,
@@ -914,6 +917,8 @@ type WriteOps interface {
 	RecordBrowserSessionEgress(ctx context.Context, arg ledgerdb.RecordBrowserSessionEgressParams) (int64, error)
 	ForgetBrowserSessionEgressBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionEgressBeforeParams) (int64, error)
 	RecordNodeEgress(ctx context.Context, arg ledgerdb.RecordNodeEgressParams) error
+	SetBrowserContextStrict(ctx context.Context, arg ledgerdb.SetBrowserContextStrictParams) (int64, error)
+	PinBrowserContextEgress(ctx context.Context, arg ledgerdb.PinBrowserContextEgressParams) (int64, error)
 	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
 	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
 	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error

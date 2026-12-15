@@ -74,7 +74,9 @@ func (p *Provider) LaunchBrowser(
 	// ITS EGRESS MEASURED BY THE GATEWAY IT LEAVES THROUGH (#1565), before a new run is sent; a
 	// launch asked again, of a run already recorded, presents it again, which the edge refuses once
 	// it recorded one, and the gateway's address is the same either way.
-	p.probeEgress(ctx, spec)
+	if err := p.probeEgress(ctx, spec); err != nil {
+		return nil, err
+	}
 
 	r, err := p.runFor(ctx, spec, image, version)
 	if err != nil {
@@ -102,17 +104,30 @@ func (p *Provider) LaunchBrowser(
 // probeEgress measures spec's session's egress as it starts (#1565, ADR-062): its gateway, which every
 // one of its connections leaves through, presents the session's probe at its edge from the gateway's
 // own unit, so nothing of the guest's speaks. BOUNDED, AND NEVER THE LAUNCH'S ERROR: a probe that
-// fails, is slow or is refused is logged and leaves the session's address unknown.
-func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) {
-	if spec.Browser == nil || spec.Browser.EgressProbe == nil {
-		return
+// fails, is slow or is refused is logged and leaves the session's address unknown, but for a strict
+// context's session (#1565), whose launch it refuses before its MicroVM runs (provider.EgressRefusal).
+func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) error {
+	if spec.Browser == nil {
+		return nil
+	}
+
+	if spec.Browser.EgressProbe == nil {
+		if spec.Browser.StrictEgress {
+			return &provider.EgressRefusal{Reason: provider.EgressUnmeasured}
+		}
+
+		return nil
 	}
 
 	if spec.Browser.EgressProbe.Probe == nil {
 		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its start's probe holds no probe",
 			"session", spec.Browser.SessionID)
 
-		return
+		if !spec.Browser.StrictEgress {
+			return nil
+		}
+
+		return &provider.EgressRefusal{Reason: provider.EgressUnmeasured}
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, provider.EgressProbeWithin)
@@ -137,10 +152,19 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec) {
 	case boundPassed(pctx):
 		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its gateway did not answer its "+
 			"probe within its bound, though the edge may yet record it", "session", spec.Browser.SessionID, "took", took)
+	case errors.Is(err, egressprobe.ErrMismatch):
+		p.cfg.Log.Warn("a strict browser session was seen from an address that is not its context's pin",
+			"session", spec.Browser.SessionID, "took", took)
 	default:
 		p.cfg.Log.Warn("a browser session starts with its egress address unknown: its gateway could not present "+
 			"its probe", "session", spec.Browser.SessionID, "took", took, "error", err)
 	}
+
+	if !spec.Browser.StrictEgress {
+		return nil
+	}
+
+	return provider.StrictRefusal(ctx, err)
 }
 
 // boundPassed is whether ctx's deadline has passed, by the clock: a read woken at a connection's
