@@ -172,7 +172,7 @@ UPDATE browser_sessions
  WHERE id = @id AND persist = 1;
 
 -- name: SetBrowserContextStrict :execrows
--- A standing context's strictness and its pin, as its application set them (#1565, migration 162):
+-- A standing context's strictness and its pin, as its application set them (#1565, migration 163):
 -- no epoch moves, since a save in flight is fenced on it and strictness is not what it saves.
 UPDATE browser_contexts
    SET strict_egress = @strict_egress, egress_pin = @egress_pin, egress_pinned_at = @egress_pinned_at

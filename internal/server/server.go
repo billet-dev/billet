@@ -632,6 +632,7 @@ func (s *Server) Run(ctx context.Context) error {
 	group.Background("job detail retention", s.retireJobDetail)
 	group.Background("test results retention", s.retireTestResults)
 	group.Background("usage numbering", s.numberUsage)
+	group.Background("job run windows", s.deriveRunWindows)
 
 	// Cancelled together. One listener failing takes the others down rather than
 	// leaving a control plane that is advertising for some tiers and silent for

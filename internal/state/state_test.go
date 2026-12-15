@@ -1158,6 +1158,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 			`ALTER TABLE browser_contexts DROP COLUMN egress_pinned_at`,
 			`ALTER TABLE browser_contexts DROP COLUMN egress_pin`,
 			`ALTER TABLE browser_contexts DROP COLUMN strict_egress`,
+			`DROP TABLE job_run_windows`,
 			`ALTER TABLE browser_sessions DROP COLUMN egress_preference`,
 			`DROP TABLE node_egress`,
 			`DROP INDEX browser_sessions_context_runs_idx`,

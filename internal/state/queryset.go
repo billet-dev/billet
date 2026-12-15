@@ -267,6 +267,8 @@ type ReadOps interface {
 	ReadPushNotified(ctx context.Context, workspaceID string) (ledgerdb.PushNotified, error)
 	ListJobGuestReportMemoryPage(ctx context.Context,
 		arg ledgerdb.ListJobGuestReportMemoryPageParams) ([]ledgerdb.ListJobGuestReportMemoryPageRow, error)
+	ListJobRunWindowPage(ctx context.Context,
+		arg ledgerdb.ListJobRunWindowPageParams) ([]ledgerdb.ListJobRunWindowPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
@@ -756,6 +758,7 @@ type WriteOps interface {
 	DeleteOtherOwnersPushSubscription(ctx context.Context,
 		arg ledgerdb.DeleteOtherOwnersPushSubscriptionParams) (int64, error)
 	RecordJobGuestMemories(ctx context.Context, arg ledgerdb.RecordJobGuestMemoriesParams) (int64, error)
+	RecordJobRunWindows(ctx context.Context, arg ledgerdb.RecordJobRunWindowsParams) (int64, error)
 	RecordJobTestResults(ctx context.Context, arg ledgerdb.RecordJobTestResultsParams) (int64, error)
 	DeleteJobTestResults(ctx context.Context, packed string) (int64, error)
 	RecordJobEgress(ctx context.Context, arg ledgerdb.RecordJobEgressParams) (int64, error)
@@ -766,6 +769,7 @@ type WriteOps interface {
 	MarkJobDetailRetired(ctx context.Context, arg ledgerdb.MarkJobDetailRetiredParams) (int64, error)
 	MarkJobSeriesRetired(ctx context.Context, arg ledgerdb.MarkJobSeriesRetiredParams) (int64, error)
 	DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error)
+	DeleteRetiredJobRunWindows(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinations(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinationOpenings(ctx context.Context, stamp string) (int64, error)
 	ForgetRetiredJobDestinationTotals(ctx context.Context, stamp string) error

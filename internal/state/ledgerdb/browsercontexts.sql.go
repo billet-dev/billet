@@ -673,7 +673,7 @@ type SetBrowserContextStrictParams struct {
 	ApplicationID  string
 }
 
-// A standing context's strictness and its pin, as its application set them (#1565, migration 162):
+// A standing context's strictness and its pin, as its application set them (#1565, migration 163):
 // no epoch moves, since a save in flight is fenced on it and strictness is not what it saves.
 func (q *Queries) SetBrowserContextStrict(ctx context.Context, arg SetBrowserContextStrictParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setBrowserContextStrict,
