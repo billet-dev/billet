@@ -114,6 +114,8 @@ type Barrier struct {
 	parts []guesthold.PartTime
 	// why is where the last Prove refused, if it did (#2065), under stepsMu.
 	why guesthold.RefusalCheck
+	// unfit is why the last Unfit said this guest cannot be a golden, if it did, under stepsMu.
+	unfit UnfitRefusal
 	// heldSeq is the kernel log's last record when the hold began, and held whether
 	// one was read: a reseed proved is a record after it.
 	heldSeq uint64
@@ -219,18 +221,70 @@ func (b *Barrier) Settle(ctx context.Context) {
 	}
 }
 
+// UnfitRefusal is why Unfit said a guest cannot be a golden (#518): its refusal's word, the
+// check that refused (one of UnfitChecks, or a judge's guesthold.RefusalChecks), and the unit
+// involved, if any. The guest's own word, which decides nothing.
+type UnfitRefusal struct {
+	Word, Check, Unit string
+}
+
+// The checks Unfit refuses at that are its own, beside the judge's: the boot not proved
+// finished, what starts a service on demand not stopped or listening again, no record of the
+// kernel's log read at the hold, and the judgement past its bound.
+const (
+	UnfitUnsettled = "unsettled"
+	UnfitNotQuiet  = "not-quiet"
+	UnfitListening = "listening"
+	UnfitNoRecord  = "no-kernel-record"
+	UnfitUnbound   = "unbound"
+)
+
+// IsUnfitCheck reports whether check is one Unfit refuses at: its own (UnfitUnsettled and the
+// rest) or a judge's of guesthold.RefusalChecks.
+func IsUnfitCheck(check string) bool {
+	switch check {
+	case UnfitUnsettled, UnfitNotQuiet, UnfitListening, UnfitNoRecord, UnfitUnbound:
+		return true
+	}
+
+	return slices.Contains(guesthold.RefusalChecks, check)
+}
+
 // Unfit says why this guest cannot be a golden: its boot not proved finished, a running
 // service the barrier does not know, one it could not list, or a key of the device's
-// own. Empty when it can be one.
+// own. Empty when it can be one; UnfitWhy says where it refused.
 func (b *Barrier) Unfit(ctx context.Context) string {
+	word, check, unit := b.unfitAt(ctx)
+
+	b.stepsMu.Lock()
+	b.unfit = UnfitRefusal{Word: word, Check: check, Unit: unit}
+	b.stepsMu.Unlock()
+
+	return word
+}
+
+// UnfitWhy is where the last Unfit refused, or nothing where it did not.
+func (b *Barrier) UnfitWhy() UnfitRefusal {
+	b.stepsMu.Lock()
+	defer b.stepsMu.Unlock()
+
+	if b.unfit.Word == "" {
+		return UnfitRefusal{}
+	}
+
+	return b.unfit
+}
+
+// unfitAt is Unfit's judgement: its refusal, the check that refused and the unit involved.
+func (b *Barrier) unfitAt(ctx context.Context) (string, string, string) {
 	if !b.settled {
-		return guesthold.RefusedUnsettled
+		return guesthold.RefusedUnsettled, UnfitUnsettled, ""
 	}
 
 	if b.quietErr != nil {
 		b.logger.Warn("could not stop what starts a service on demand", "error", b.quietErr)
 
-		return guesthold.RefusedServices
+		return guesthold.RefusedServices, UnfitNotQuiet, ""
 	}
 
 	// QUIET NOW, not only when the boot settled: a socket something started again since
@@ -238,7 +292,7 @@ func (b *Barrier) Unfit(ctx context.Context) string {
 	if err := b.stillQuiet(ctx); err != nil {
 		b.logger.Warn("what starts a service on demand is listening", "error", err)
 
-		return guesthold.RefusedServices
+		return guesthold.RefusedServices, UnfitListening, ""
 	}
 
 	// A HOLD THAT READ NO RECORD OF THE KERNEL'S has no point a fork's reseed could be
@@ -246,28 +300,28 @@ func (b *Barrier) Unfit(ctx context.Context) string {
 	if !b.held {
 		b.logger.Warn("the hold read no record of the kernel's log, so no fork of this guest could prove its reseed")
 
-		return guesthold.RefusedReseed
+		return guesthold.RefusedReseed, UnfitNoRecord, ""
 	}
 
-	if _, _, why, _ := b.judge(ctx); why != "" {
-		return why
+	if _, _, why, at := b.judge(ctx); why != "" {
+		return why, at.Check, at.Unit
 	}
 
 	if b.heldDeviceKey() {
 		b.logger.Warn("snapd holds a key of the device's own, which every fork would share, so this guest " +
 			"cannot be a golden")
 
-		return guesthold.RefusedIdentity
+		return guesthold.RefusedIdentity, "device-key", ""
 	}
 
 	// A JUDGEMENT PAST ITS BOUND judged nothing.
 	if err := ctx.Err(); err != nil {
 		b.logger.Warn("the guest could not be judged within its bound", "error", err)
 
-		return guesthold.RefusedServices
+		return guesthold.RefusedServices, UnfitUnbound, ""
 	}
 
-	return ""
+	return "", "", ""
 }
 
 // judge answers what runs in the guest, and the warm stack it carries, or refuses one

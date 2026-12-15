@@ -192,7 +192,7 @@ func TestAnApplicationsHoldIsItsBuildsRecordFirst(t *testing.T) {
 	keep := func() error { kept++; return nil }
 
 	fork := &guesthold.Fork{Unfit: func() string { return guesthold.RefusedUnsettled }}
-	asApplicationBuild(fork, no, yes, path, false, keep)
+	asApplicationBuild(fork, no, yes, path, false, keep, nil)
 
 	if got := fork.Unfit(); got != guesthold.RefusedBuild {
 		t.Errorf("no record: Unfit = %q, want unfit for its build before the barrier's word", got)
@@ -214,14 +214,14 @@ func TestAnApplicationsHoldIsItsBuildsRecordFirst(t *testing.T) {
 
 	// WHAT IT KEEPS NOT RECORDED, nothing is claimed, so nothing is captured.
 	unkept := &guesthold.Fork{}
-	asApplicationBuild(unkept, no, yes, path, false, func() error { return errors.New("not read") })
+	asApplicationBuild(unkept, no, yes, path, false, func() error { return errors.New("not read") }, nil)
 
 	if commit, digest := unkept.Claim(); commit != "" || digest != "" {
 		t.Errorf("built, what it keeps not recorded: Claim = %q %q, want nothing", commit, digest)
 	}
 
 	settled := &guesthold.Fork{}
-	asApplicationBuild(settled, no, yes, path, false, keep)
+	asApplicationBuild(settled, no, yes, path, false, keep, nil)
 
 	if got := settled.Unfit(); got != "" {
 		t.Errorf("built, no barrier asked: Unfit = %q, want fit", got)
@@ -230,7 +230,7 @@ func TestAnApplicationsHoldIsItsBuildsRecordFirst(t *testing.T) {
 	// A BUILD THAT RECORDED NOTHING, beside a built record left from before: unfit, claiming
 	// nothing.
 	unrecorded := &guesthold.Fork{}
-	asApplicationBuild(unrecorded, no, yes, path, true, keep)
+	asApplicationBuild(unrecorded, no, yes, path, true, keep, nil)
 
 	if got := unrecorded.Unfit(); got != guesthold.RefusedBuild {
 		t.Errorf("unrecorded beside a built record: Unfit = %q, want unfit for its build", got)

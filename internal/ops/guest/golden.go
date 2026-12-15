@@ -22,6 +22,7 @@ import (
 	"github.com/billet-dev/billet/internal/guestgolden"
 	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/guestsecrets"
+	"github.com/billet-dev/billet/internal/guestunique"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
@@ -350,13 +351,20 @@ func secretsReceiverListens() (bool, error) {
 // asApplicationBuild makes fork an application's build's hold (#518): unfit for the build's
 // own reason before anything the barrier says, and claiming only what the build recorded. A
 // build whose agent saw it record nothing (unrecorded) is unfit for its build and claims
-// nothing, whatever a record left from before says.
+// nothing, whatever a record left from before says. A build that recorded built and that its
+// barrier refused kept no transcript, so what it answers as its output is where its barrier
+// refused (barrierSaid), never a transcript a build before it left.
 func asApplicationBuild(fork *guesthold.Fork, listens, dropped func() (bool, error), outcome string,
-	unrecorded bool, keep func() error,
+	unrecorded bool, keep func() error, barrierSaid func() []byte,
 ) {
 	barrier := fork.Unfit
+	transcript := fork.Output
+
+	var byBarrier atomic.Bool
 
 	fork.Unfit = func() string {
+		byBarrier.Store(false)
+
 		if unrecorded {
 			return guesthold.RefusedBuild
 		}
@@ -369,7 +377,25 @@ func asApplicationBuild(fork *guesthold.Fork, listens, dropped func() (bool, err
 			return ""
 		}
 
-		return barrier()
+		why := barrier()
+		byBarrier.Store(why != "")
+
+		return why
+	}
+	fork.Output = func() []byte {
+		if byBarrier.Load() {
+			if barrierSaid == nil {
+				return nil
+			}
+
+			return barrierSaid()
+		}
+
+		if transcript == nil {
+			return nil
+		}
+
+		return transcript()
 	}
 	fork.Claim = func() (string, string) {
 		if unrecorded {
@@ -389,6 +415,59 @@ func asApplicationBuild(fork *guesthold.Fork, listens, dropped func() (bool, err
 
 		return commit, digest
 	}
+}
+
+// barrierOutput is what an application's build that recorded built answers as its output when
+// its barrier refused it (#518): where it refused, in billet's words, for its golden's owner to
+// read where a failed build's transcript would be, since a build that finished kept none. The
+// guest's word, which decides nothing; a unit named only in a unit's grammar.
+func barrierOutput(why guestunique.UnfitRefusal) []byte {
+	if why.Word == "" {
+		return nil
+	}
+
+	var what string
+
+	switch why.Check {
+	case guestunique.UnfitUnsettled:
+		what = "its boot was not proved finished within its bound (systemctl is-system-running --wait), so " +
+			"what it runs could not be judged: a unit the warm-up left starting, failing or waiting holds it"
+	case guestunique.UnfitNotQuiet, guestunique.UnfitListening:
+		what = "something starts a service on demand that could not be stopped, or listens again since it was"
+	case guestunique.UnfitNoRecord:
+		what = "its hold read no record of the kernel's log, so no fork of it could prove its reseed"
+	case guestunique.UnfitUnbound:
+		what = "what it runs could not be judged within its bound"
+	case "unknown-unit":
+		what = "it runs a service the barrier does not know, which every fork would run as the golden's " +
+			"own: a warm-up must leave no service it installed running or enabled (systemctl disable --now)"
+	case "units-unlisted":
+		what = "what it runs could not be listed"
+	case "warm-stack-unread":
+		what = "the warm stack its build recorded could not be read"
+	case "warm-service-down":
+		what = "a warm service its build recorded is not running"
+	case "no-systemd":
+		what = "systemd was not found running"
+	case "device-key":
+		what = "snapd holds a key of the device's own, which every fork would share"
+	default:
+		what = "it refused at a check of its own"
+	}
+
+	out := "its build finished, and the barrier that makes each fork unique refused it as a golden (" +
+		why.Word
+	if why.Check != "" && guestunique.IsUnfitCheck(why.Check) {
+		out += ", " + why.Check
+	}
+
+	out += "): " + what
+
+	if guesthold.IsUnitName(why.Unit) {
+		out += "; the unit: " + why.Unit
+	}
+
+	return []byte(out + "\n")
 }
 
 // transcriptOutput answers what a failed build kept of its transcript at path, its last

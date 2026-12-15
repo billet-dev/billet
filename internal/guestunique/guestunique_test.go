@@ -4032,3 +4032,63 @@ func TestTwoUnitsWithNoCgroupAreAskedAgainBeforeAnyKill(t *testing.T) {
 		t.Errorf("no %q: the barrier ran %v", want, g.ran)
 	}
 }
+
+// A GOLDEN'S UNFIT SAYS WHERE IT REFUSED (#518): the unit the barrier does not know by name, its boot
+// not settled, no record of the kernel's read, each by its check; and nothing once it is fit, so
+// an earlier refusal is never said of a guest that passed.
+func TestAGoldensUnfitSaysWhereItRefused(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.b.running = func(context.Context) ([]string, error) {
+		return append(slices.Clone(goldenUnits), "system.slice/warp-svc.service"), nil
+	}
+
+	if why := g.b.Unfit(t.Context()); why != guesthold.RefusedServices {
+		t.Fatalf("a golden running warp-svc: Unfit = %q", why)
+	}
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{Word: guesthold.RefusedServices, Check: "unknown-unit",
+		Unit: "warp-svc.service"}) {
+		t.Errorf("a golden running warp-svc: UnfitWhy = %+v", got)
+	}
+
+	g.b.running = func(context.Context) ([]string, error) { return slices.Clone(goldenUnits), nil }
+
+	if why := g.b.Unfit(t.Context()); why != "" {
+		t.Fatalf("a golden running what it should: Unfit = %q", why)
+	}
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{}) {
+		t.Errorf("a golden that passed says it refused: %+v", got)
+	}
+
+	g = newGuest(t)
+	g.b.settled = false
+
+	g.b.Unfit(t.Context())
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{Word: guesthold.RefusedUnsettled, Check: UnfitUnsettled}) {
+		t.Errorf("an unsettled golden: UnfitWhy = %+v", got)
+	}
+
+	g = newGuest(t)
+	g.b.held = false
+
+	g.b.Unfit(t.Context())
+
+	if got := g.b.UnfitWhy(); got != (UnfitRefusal{Word: guesthold.RefusedReseed, Check: UnfitNoRecord}) {
+		t.Errorf("a golden that read no record: UnfitWhy = %+v", got)
+	}
+
+	for _, check := range []string{UnfitUnsettled, UnfitNotQuiet, UnfitListening, UnfitNoRecord, UnfitUnbound,
+		"unknown-unit", "device-key"} {
+		if !IsUnfitCheck(check) {
+			t.Errorf("%q is not one of Unfit's checks", check)
+		}
+	}
+
+	if IsUnfitCheck("made-up") {
+		t.Error("a check Unfit never refuses at is one of its checks")
+	}
+}
