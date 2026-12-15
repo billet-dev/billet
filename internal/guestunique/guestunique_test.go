@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -64,8 +65,8 @@ type aGuest struct {
 	// killed is every pid the barrier killed, and kill a test's own kill, if it has one.
 	killed []int
 	kill   func(pid int, same func() bool) error
-	// pids is each unit's main process as systemd says it until its cgroup is killed, none (0) for
-	// a unit not named; unnoticed is how many more times, once it is killed, systemd still says so;
+	// pids is each unit's main process as systemd says it until its cgroup is killed, 1000 for a unit
+	// not named, as every running service has one, and none for a unit named with 0; unnoticed is how many more times, once it is killed, systemd still says so;
 	// never a unit it always says so of; and restartedAs the main process its own Restart= gave it
 	// at once, once killed.
 	pids        map[string]string
@@ -459,6 +460,10 @@ func (g *aGuest) output(_ context.Context, bound time.Duration, name string, arg
 		for _, unit := range args[3:] {
 			pid, ok := g.pids[unit]
 			if !ok {
+				pid = "1000"
+			}
+
+			if pid == "0" {
 				values = append(values, "0")
 
 				continue
@@ -674,7 +679,8 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 		return "systemctl show --property=MainPID --value " + strings.Join(units, " ")
 	}
 	again := func(unit string) []string {
-		return []string{mainPIDs(unit), show(unit), "systemctl restart " + unit, "systemctl is-active --quiet " + unit}
+		return []string{show(unit), mainPIDs(unit), mainPIDs(unit), "systemctl restart " + unit,
+			"systemctl is-active --quiet " + unit}
 	}
 	together := func(units ...string) []string {
 		var ran []string
@@ -682,7 +688,7 @@ func TestAForkThatPassesHoldsNothingOfItsGoldens(t *testing.T) {
 			ran = append(ran, show(unit))
 		}
 
-		ran = append(ran, mainPIDs(units...), "systemctl restart "+strings.Join(units, " "))
+		ran = append(ran, mainPIDs(units...), mainPIDs(units...), "systemctl restart "+strings.Join(units, " "))
 		for _, unit := range units {
 			ran = append(ran, "systemctl is-active --quiet "+unit)
 		}
@@ -3828,6 +3834,13 @@ func TestAUnitTheBusEndedJoinsItsBatch(t *testing.T) {
 		t.Errorf("cron's cgroup was asked %d times, want twice: with its run, and again before the kills", *asked)
 	}
 
+	// NOTHING KILLED, NOTHING WAITED FOR: cron, with no cgroup, is never asked its main process.
+	for _, line := range g.ran {
+		if strings.HasPrefix(line, "systemctl show --property=MainPID ") && strings.Contains(line, "cron.service") {
+			t.Errorf("cron, which its batch did not kill, was asked its main process: %q", line)
+		}
+	}
+
 	var restart []string
 
 	for _, p := range g.b.Parts() {
@@ -4105,23 +4118,25 @@ func asksBefore(t *testing.T, ran []string, unit string) int {
 // before then waits out the unit's own RestartSec (containerd's 5 s). Cron, restarted alone, networkd,
 // in its batch, and the bus, first and alone, each read before their kill and then go on being said
 // to hold that process for a while; journald, whose own Restart= gave it another at once, is seen
-// at the first ask; and a unit with no main process is never waited for.
+// at the first ask, but waits with rsyslog, of its batch, which is not; and a unit with no main
+// process is never waited for.
 func TestAKilledUnitIsRestartedOnlyOnceSystemdSawItEnd(t *testing.T) {
 	t.Parallel()
 
 	g := newGuest(t)
 	g.pids = map[string]string{"cron.service": "301", "systemd-networkd.service": "302", "dbus.service": "303",
-		"systemd-journald.service": "304"}
-	g.unnoticed = map[string]int{"cron.service": 3, "systemd-networkd.service": 2, "dbus.service": 1}
+		"systemd-journald.service": "304", "rsyslog.service": "305", "systemd-timesyncd.service": "0"}
+	g.unnoticed = map[string]int{"cron.service": 3, "systemd-networkd.service": 2, "dbus.service": 1,
+		"rsyslog.service": 2}
 	g.restartedAs = map[string]string{"systemd-journald.service": "404"}
 
 	if refusal := g.prove(t); refusal != "" {
 		t.Fatalf("Prove refused %q", refusal)
 	}
 
-	// ONCE BEFORE ITS KILL, THEN UNTIL IT CHANGED.
+	// ONCE BEFORE ITS KILL, THEN UNTIL IT CHANGED; JOURNALD, IN RSYSLOG'S BATCH, UNTIL BOTH HAD.
 	for unit, want := range map[string]int{"cron.service": 5, "systemd-networkd.service": 4, "dbus.service": 3,
-		"systemd-journald.service": 2, "systemd-timesyncd.service": 1} {
+		"systemd-journald.service": 4, "rsyslog.service": 4, "systemd-timesyncd.service": 1} {
 		if asked := asksBefore(t, g.ran, unit); asked != want {
 			t.Errorf("%s was restarted after systemd was asked of its main process %d times, want %d: once "+
 				"before its kill, then until it said it changed", unit, asked, want)
@@ -4156,5 +4171,80 @@ func TestAKilledUnitSystemdNeverSaysEndedIsRestartedPastTheBound(t *testing.T) {
 	if waited := g.slept - quick.slept; waited < noticeBound-noticePoll || waited > noticeBound {
 		t.Errorf("a unit systemd never said ended held its restart %s longer than one it did, want its bound %s",
 			waited, noticeBound)
+	}
+}
+
+// THE WAIT IS BOUNDED ON THE BARRIER'S CLOCK AS WELL AS IN POLLS (#939): one whose clock passed its
+// bound at the first ask after the kill asks no more, and restarts.
+func TestAKilledUnitsWaitEndsOnTheBarriersClock(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+	g.pids = map[string]string{"cron.service": "301"}
+	g.never = map[string]bool{"cron.service": true}
+
+	var late atomic.Bool
+
+	g.b.since = func(time.Time) time.Duration {
+		if late.Load() {
+			return noticeBound
+		}
+
+		return 0
+	}
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		switch strings.Join(append([]string{cmd}, args...), " ") {
+		case "systemctl show --property=MainPID --value cron.service":
+			late.Store(true)
+		case "systemctl restart cron.service":
+			late.Store(false)
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	if asked := asksBefore(t, g.ran, "cron.service"); asked != 2 {
+		t.Errorf("cron was asked its main process %d times before its restart, want twice: before its kill, "+
+			"and once after it, when the clock said its bound had passed", asked)
+	}
+}
+
+// A UNIT RESTARTED ALONE THAT SYSTEMD NAMES NO CGROUP IS NOT WAITED FOR (#939): nothing of it was
+// killed, so there is no end for systemd to see.
+func TestAUnitRestartedAloneWithNoCgroupIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+
+	g := newGuest(t)
+
+	if err := os.WriteFile(g.b.path(cgroupRoot+"/system.slice/cron.service/cgroup.events"), []byte("populated 0\n"),
+		0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl show --property=ControlGroup --value cron.service" {
+			return "\n", nil
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if refusal := g.prove(t); refusal != "" {
+		t.Fatalf("Prove refused %q", refusal)
+	}
+
+	if !slices.Contains(g.ran, "systemctl restart cron.service") {
+		t.Fatalf("cron was not restarted alone: the barrier ran %v", g.ran)
+	}
+
+	if asked := asksBefore(t, g.ran, "cron.service"); asked != 0 {
+		t.Errorf("cron, with no cgroup, was asked its main process %d times before its restart, want none", asked)
 	}
 }
