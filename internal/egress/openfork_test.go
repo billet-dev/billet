@@ -269,3 +269,75 @@ func TestAnOpenForkWhoseLastWriteFailedIsPutBackWithoutTheHostsRoutes(t *testing
 			strings.Join(f.allScripts()[before:], "\n"))
 	}
 }
+
+// AN OPEN FORK HANDED OVER KEEPS ITS REFUSAL (#2129): only its DNS goes back for the next process, its
+// redirect and its connections with it, and its own chain, its refusal and the element that jumps to it
+// stay, so between the two processes it is not kept off its host's networks by the host's table alone.
+func TestAnOpenForkHandedOverKeepsItsRefusal(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := vpnHost(t, f, provedRules)
+
+	if err := h.Attach(t.Context(), aWorkspace(), Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mu.Lock()
+	mark := h.live[guestKey].mark
+	h.mu.Unlock()
+
+	before := len(f.allScripts())
+	h.HandOver(t.Context())
+	after := strings.Join(f.allScripts()[before:], "\n")
+
+	for _, gone := range []string{"delete chain inet billet_egress_routed job_" + guestKey,
+		"delete chain inet billet_egress_routed refuse_" + guestKey, "delete element inet billet_egress_routed guests"} {
+		if strings.Contains(after, gone) {
+			t.Errorf("a handover took off an open fork's refusal (%q):\n%s", gone, after)
+		}
+	}
+
+	if !strings.Contains(after, "delete chain ip billet_egress_nat dns_"+guestKey) {
+		t.Errorf("a handover left an open fork's DNS redirect for the next process to find:\n%s", after)
+	}
+
+	f.mu.Lock()
+	forgotten := slices.Clone(f.forgotten)
+	f.mu.Unlock()
+
+	if !slices.Contains(forgotten, mark) {
+		t.Errorf("a handover left an open fork's DNS connections (mark %#x), forgot %v", mark, forgotten)
+	}
+}
+
+// AN OPEN FORK TAKEN BACK WHILE ITS HOST'S NETWORKS CANNOT BE READ REFUSES WHAT ITS RULES IN FORCE DID
+// (#2129): its found chain's sets, read from nft, are refused beside the internal ranges, never narrowed
+// to them.
+func TestAnOpenForkTakenBackOnUnreadNetworksKeepsWhatItsRulesRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	f.routedGuests = `{"nftables":[{"map":{"elem":[["bw-7",{"jump":{"target":"job_` + guestKey + `"}}]]}}]}`
+	f.jobs = `{"nftables":[{"map":{"elem":[[3001,{"jump":{"target":"dns_` + guestKey + `"}}]]}}]}`
+	f.jobChain = `{"nftables": [{"rule": {"chain": "job_` + guestKey + `", "expr": [{"match": {"op": "==", ` +
+		`"left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": {"set": [{"prefix": {"addr": ` +
+		`"10.0.0.0", "len": 8}}, {"prefix": {"addr": "45.12.7.128", "len": 26}}, "172.66.3.170"]}}}, ` +
+		`{"goto": {"target": "refuse_` + guestKey + `"}}]}}]}`
+
+	h := aHost(t, f)
+	h.routes = func() ([]netip.Prefix, error) { return nil, errors.New("netlink is busy") }
+	h.rules = provedRules
+	keepFile(t, h, aWorkspace(), Observe())
+	h.Prepare(t.Context())
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	script := lastScriptWith(t, f, "job_"+guestKey)
+
+	for _, want := range []string{"10.0.0.0/8", mainLAN.String(), "172.66.3.170/32"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("an open fork taken back on unread networks is not refused %s, which its rules were:\n%s",
+				want, script)
+		}
+	}
+}

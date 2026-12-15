@@ -524,9 +524,12 @@ func InterfaceAddress(iface string) (netip.Prefix, error) {
 // routesErr is the every-table read's failure, which stops only a guest that needs it.
 type hostNets struct {
 	addrs, routes, own []netip.Prefix
-	routesErr          error
-	narrowRoutes       []netip.Prefix
-	byMain             bool
+	// kept is what a found open fork's chain refuses (#2129), which its rules written while the host's
+	// networks cannot be read refuse too.
+	kept         []netip.Prefix
+	routesErr    error
+	narrowRoutes []netip.Prefix
+	byMain       bool
 	// narrowRead says narrowRoutes was read, for a routed guest's range or a bridge's; bridges is the
 	// bridges the provider proved routed by main when it was (GHSA-7m25).
 	narrowRead bool
@@ -1929,12 +1932,17 @@ func (a *attached) binding(local hostNets) binding {
 
 		switch {
 		case err != nil && !a.listed && a.Kind == Routed:
-			// AN OPEN FORK'S REFUSAL FROM WHAT COULD BE READ (#2093, openForkNets): the internal ranges and
-			// the node's own addresses, never its launch refused for networks it was never held to.
-			for _, raw := range workspacenet.InternalRanges() {
-				b.refuse = append(b.refuse, netip.MustParsePrefix(raw))
+			// AN OPEN FORK'S REFUSAL FROM WHAT COULD BE READ (#2093, openForkNets): the internal ranges, the
+			// node's own addresses, and what its rules found in force refused (#2129), never its launch
+			// refused for networks it was never held to.
+			refuse, rerr := workspacenet.RefusedRanges(local.kept, nil)
+			if rerr != nil {
+				for _, raw := range workspacenet.InternalRanges() {
+					refuse = append(refuse, netip.MustParsePrefix(raw))
+				}
 			}
 
+			b.refuse = refuse
 			b.own = slices.Clone(local.own)
 		case err != nil:
 			b.err = err
@@ -4851,6 +4859,18 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 		}
 	case attachment.Kind == Routed:
 		local = h.openForkNets()
+
+		// NEVER NARROWER THAN ITS RULES IN FORCE (#2129): one whose host's networks cannot be read is written
+		// refusing every network its found chain refuses, beside what it would be refused without them.
+		if local.routesErr != nil {
+			if kept, err := h.foundRefusal(ctx, attachment); err == nil {
+				local.kept = kept
+			} else {
+				h.log.Warn("could not read what a running open fork's rules refuse, so it is taken back refusing "+
+					"the internal ranges and this node's addresses alone until a sweep reads the host's networks",
+					"guest", attachment.Key, "error", err)
+			}
+		}
 	}
 
 	// A LOST GUEST'S OWED END STAYS OWED, and a drop it had in the other table stays its own to
@@ -4967,8 +4987,70 @@ func (h *Host) HandOver(ctx context.Context) {
 			a.fwd.stop()
 		}
 
+		// AN OPEN GUEST IN A NAMESPACE OF ITS OWN KEEPS ITS REFUSAL (#2129): only its DNS is handed back,
+		// which the next process gives it again, so until then it is kept off its host's networks by its
+		// own chain as well as by the host's table, and whatever then becomes of it, unserved or waiting
+		// as main left it, its refusal stays.
+		if a.Kind == Routed {
+			err := h.handBackDNS(ctx, a)
+			if err == nil {
+				continue
+			}
+
+			h.log.Warn("could not hand back an open fork's DNS alone, so all of its rules are", "guest", a.Key,
+				"error", err)
+		}
+
 		h.handBack(ctx, a)
 	}
+}
+
+// handBackDNS takes a running open namespaced guest's DNS off for the next process (#2129): the elements
+// of the nat table's maps that dispatch to its chains, those chains, and its marks' connections, and
+// nothing of its own table, its refusal and the element that jumps to it among it. Its file stays, as
+// handBack leaves it.
+func (h *Host) handBackDNS(ctx context.Context, a *attached) error {
+	d, err := h.dispatchOf(ctx, a)
+	if err != nil {
+		return fmt.Errorf("egress: hand back the DNS of %s: %w", a.Key, err)
+	}
+
+	var s strings.Builder
+
+	for _, mark := range d.jobs {
+		fmt.Fprintf(&s, "delete element %s jobs { %#x }\n", natTable, mark)
+	}
+
+	for _, mark := range d.owners {
+		fmt.Fprintf(&s, "delete element %s owners { %#x }\n", natTable, mark)
+	}
+
+	fmt.Fprintf(&s, "delete chain %s dns_%s\n", natTable, a.Key)
+	fmt.Fprintf(&s, "delete chain %s own_%s\n", natTable, a.Key)
+
+	script := s.String()
+
+	if _, err := h.nft(ctx, script, "-f", "-"); err != nil {
+		if !absent(err) {
+			return fmt.Errorf("egress: hand back the DNS of %s: %w", a.Key, err)
+		}
+
+		if err := h.removeEachOf(ctx, script); err != nil {
+			return fmt.Errorf("egress: hand back the DNS of %s: %w", a.Key, err)
+		}
+	}
+
+	// ITS DNS CONNECTIONS GO WITH ITS REDIRECT, as a removal's do, but for a mark another guest's element
+	// still keys.
+	for _, mark := range slices.Concat([]uint32{a.mark, a.pendingMark}, d.jobs, d.owners) {
+		if !validMark(mark) || slices.Contains(d.othersMarks, mark) {
+			continue
+		}
+
+		h.forgetFlows(&attached{Attachment: a.Attachment, mark: mark})
+	}
+
+	return nil
 }
 
 // handBack takes a running open guest's rules off and keeps its file, its claim on its
