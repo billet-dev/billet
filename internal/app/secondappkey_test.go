@@ -55,7 +55,7 @@ func (f *fakeParameters) Get(_ context.Context, name string) (awsssm.Parameter, 
 		typ = "String"
 	}
 
-	return awsssm.Parameter{Name: name, Value: v, Type: typ}, nil
+	return awsssm.Parameter{Name: name, Value: v, Type: typ, Version: 1}, nil
 }
 
 func (f *fakeParameters) askedOf() []string {
@@ -170,6 +170,14 @@ func TestASecondAppsKeyIsReadFromTheStore(t *testing.T) {
 		workspacesSecond, config.DefaultTargetName, "")
 	if err == nil || !strings.Contains(err.Error(), "not a SecureString") {
 		t.Errorf("a key kept as a plain String answered %v, want it refused", err)
+	}
+
+	// AN ANSWER UNDER ANOTHER NAME IS NOT A WHOLE ONE: could-not-tell, never the key.
+	renamed := &renamingParameters{inner: &fakeParameters{values: map[string]string{name: testKeyPEM(t)}}}
+	_, err = resolveSecondKey(t.Context(), cfg, func(*config.IdentitySSMConfig) keyParameters { return renamed },
+		workspacesSecond, config.DefaultTargetName, "")
+	if !errors.Is(err, ErrAppKeyUnread) {
+		t.Errorf("an answer under another name answered %v, want ErrAppKeyUnread", err)
 	}
 
 	missingFile := workspacesConfig(filepath.Join(t.TempDir(), "absent.pem"))
@@ -403,4 +411,14 @@ func TestAnAskWaitingForAReadEndsWithItsContext(t *testing.T) {
 			t.Errorf("the read that held the turn answered %v", err)
 		}
 	})
+}
+
+// renamingParameters answers what inner answers under another name.
+type renamingParameters struct{ inner *fakeParameters }
+
+func (r *renamingParameters) Get(ctx context.Context, name string) (awsssm.Parameter, error) {
+	p, err := r.inner.Get(ctx, name)
+	p.Name = name + "-other"
+
+	return p, err
 }

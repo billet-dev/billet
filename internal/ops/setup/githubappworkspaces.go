@@ -224,6 +224,13 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		return err
 	}
 
+	// THE CONFIG BY ITS ABSOLUTE PATH in every command printed, from before the App exists: one run
+	// from another directory would otherwise publish to another deployment's store.
+	absConfig, err := filepath.Abs(plan.path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", plan.path, err)
+	}
+
 	keyFile, err := ReserveKeyFile(o.keyPath)
 	if err != nil {
 		return err
@@ -280,7 +287,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 			// UNDER A STORE ITS BLOCK NAMES NO PATH, and its key is published once the block is in.
 			if keyWritten && stored {
 				fmt.Fprintf(env.Stderr, "The block names no private_key_path; once it is in, publish its key: %s\n",
-					storeKeyCommand(k, plan.path, target.Name, o.keyPath))
+					storeKeyCommand(k, absConfig, target.Name, o.keyPath))
 			}
 		}
 
@@ -297,13 +304,6 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// absent from the store and refuses this App's requests and nothing else. The App exists, so
 	// this answers no error, which would read as "run it again" and mint a second App.
 	published := false
-
-	// THE CONFIG BY ITS ABSOLUTE PATH in every command printed: one run from another directory
-	// would otherwise publish to another deployment's store.
-	absConfig, absErr := filepath.Abs(plan.path)
-	if absErr != nil {
-		absConfig = plan.path
-	}
 
 	// pending is the command that publishes a key whose publication failed, said again at the end.
 	pending := ""

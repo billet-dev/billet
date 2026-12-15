@@ -403,6 +403,8 @@ type keyStore struct {
 	getErr    error
 	// unproved refuses every key store-key asks GitHub to prove.
 	unproved error
+	// deny refuses every put before the parameter is looked at, as AccessDenied does.
+	deny error
 }
 
 // stubSecondKeyStore stubs the publication seams over a keyStore answering err to each put that
@@ -436,6 +438,10 @@ func stubSecondKeyStore(t *testing.T, err error) *keyStore {
 
 		ks.put = append(ks.put, name)
 
+		if ks.deny != nil {
+			return 0, ks.deny
+		}
+
 		if _, held := ks.held[name]; held {
 			return 0, awsssm.ErrAlreadyExists
 		}
@@ -468,7 +474,7 @@ func stubSecondKeyStore(t *testing.T, err error) *keyStore {
 			typ = "String"
 		}
 
-		return awsssm.Parameter{Name: name, Value: v, Type: typ}, nil
+		return awsssm.Parameter{Name: name, Value: v, Type: typ, Version: 1}, nil
 	}
 
 	return ks
@@ -500,6 +506,9 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"holds this key, or nothing, add the block below to the file by hand and publish the key:\n  billet github-app store-key --workspaces --config "},
 		{"this key there as a plain String", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "plain", nil, false, "not this key as a SecureString"},
+		{"a refused put over another's value", "--workspaces", "/billet/prod/github-workspaces-app-key",
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "denied", nil, false,
+			"what it holds could not be told this key"},
 		{"an occupant that cannot be read", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "unreadable", nil, false,
 			"already holds a value that could not be read"},
@@ -530,6 +539,9 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 				ks.getErr = errors.New("AccessDeniedException")
 			case "noversion":
 				ks.noVersion = true
+			case "denied":
+				ks.held[tc.param] = string(testKey(t))
+				ks.deny = errors.New("AccessDeniedException")
 			}
 
 			if tc.held == "same" || tc.held == "plain" {
@@ -762,6 +774,20 @@ func TestStoreKeyPublishesASecondAppsKey(t *testing.T) {
 		config.DefaultTargetName})
 	if err == nil || !strings.Contains(err.Error(), "nothing was published") || len(put.put) != 0 {
 		t.Errorf("store-key of an unproved key: %v, published %v", err, put.put)
+	}
+
+	// A FILE OF TWO KEYS IS REFUSED: GitHub proves the first alone.
+	two := filepath.Join(t.TempDir(), "two.pem")
+	if err := os.WriteFile(two, append(testKey(t), testKey(t)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	put.unproved = nil
+
+	err = githubAppStoreKey(t.Context(), env, []string{"--config", path, "--from", two, "--workspaces", "--target",
+		config.DefaultTargetName})
+	if err == nil || !strings.Contains(err.Error(), "more than one key") || len(put.put) != 0 {
+		t.Errorf("store-key of a file of two keys: %v, published %v", err, put.put)
 	}
 
 	pasted := string(testKey(t))

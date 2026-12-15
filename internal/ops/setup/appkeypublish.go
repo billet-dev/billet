@@ -1,7 +1,9 @@
 package setup
 
 import (
+	"bytes"
 	"context"
+	pemblock "encoding/pem"
 	"errors"
 	"fmt"
 
@@ -291,6 +293,12 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			ssm.Region)
 	}
 
+	// ONE KEY AND NOTHING ELSE: GitHub proves the first PEM block alone, and a file carrying a second
+	// would publish a key nobody proved.
+	if err := onlyOneKey(pem); err != nil {
+		return err
+	}
+
 	name := k.keyParam(ssm, target)
 
 	version, err := putSecondKey(ctx, ssm, name, string(pem), awsssm.PutOptions{
@@ -310,7 +318,7 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 		case getErr != nil:
 			return fmt.Errorf("%w: %s already holds a value that could not be read (%s); nothing was replaced",
 				errKeyUnconfirmed, name, getErr.Error())
-		case held.Name != name || !knownTypes[held.Type]:
+		case held.Name != name || !knownTypes[held.Type] || held.Version <= 0:
 			return fmt.Errorf("%w: %s already holds a value, and the store's answer about it was not whole; "+
 				"nothing was replaced", errKeyUnconfirmed, name)
 		case held.Type == "SecureString" && held.Value == string(pem):
@@ -322,9 +330,38 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			"destroys the only copy. If that value is a key this deployment no longer uses, remove it deliberately",
 			errKeyNameTaken, name)
 	case err != nil:
-		return fmt.Errorf("publish the %s key to %s: %w", k.noun, name, err)
+		// A PUT REFUSED OR UNANSWERED SAYS NOTHING OF WHAT THE PARAMETER HOLDS: read it. Absent, the key
+		// is simply not published yet; this very key, it was; anything else, or no whole answer, is not
+		// known to be this App's.
+		held, getErr := getSecondKey(ctx, ssm, name)
+
+		switch {
+		case errors.Is(getErr, awsssm.ErrNotFound):
+			return fmt.Errorf("publish the %s key to %s: %w", k.noun, name, err)
+		case getErr == nil && held.Name == name && held.Type == "SecureString" && held.Version > 0 &&
+			held.Value == string(pem):
+			return nil
+		}
+
+		return fmt.Errorf("%w: publishing to %s failed (%s), and what it holds could not be told this key",
+			errKeyUnconfirmed, name, err.Error())
 	case version <= 0:
 		return fmt.Errorf("%w: the store answered %s's publication with no version", errKeyUnconfirmed, name)
+	}
+
+	return nil
+}
+
+// onlyOneKey refuses bytes that are not exactly one PEM block with nothing but white space around it.
+func onlyOneKey(raw []byte) error {
+	start := bytes.Index(raw, []byte("-----BEGIN"))
+	if start < 0 || len(bytes.TrimSpace(raw[:start])) != 0 {
+		return errors.New("the key file holds something before its key")
+	}
+
+	block, rest := pemblock.Decode(raw[start:])
+	if block == nil || len(bytes.TrimSpace(rest)) != 0 {
+		return errors.New("the key file holds more than one key, or something after it; publish one key at a time")
 	}
 
 	return nil

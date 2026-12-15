@@ -126,6 +126,11 @@ func resolveSecondKey(ctx context.Context, cfg *config.Config, params func(*conf
 		cause := err.Error()
 
 		return nil, fmt.Errorf("%w: target %s's %s key at %s: %s", ErrAppKeyUnread, target, which.noun, name, cause)
+	case param.Name != name || param.Version <= 0 || (param.Type != secureString && param.Type != "String" &&
+		param.Type != "StringList"):
+		// AN ANSWER NOT WHOLE says nothing of the key: could-not-tell, never a defect of the config.
+		return nil, fmt.Errorf("%w: target %s's %s key at %s: the store's answer was not whole", ErrAppKeyUnread,
+			target, which.noun, name)
 	case param.Type != secureString:
 		return nil, fmt.Errorf("%s is a %s, not a SecureString: an App key is kept encrypted at rest, so it is "+
 			"not used", name, param.Type)

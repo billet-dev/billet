@@ -22,7 +22,7 @@ import (
 // workspace is created, so its absence (a restored host, whose archive does not
 // carry it, #991) refuses workspaces and nothing else, and the runners must not
 // stop for it.
-func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, target config.GitHubTarget,
+func checkWorkspacesApp(ctx, keyCtx context.Context, env cli.Env, cfg *config.Config, target config.GitHubTarget,
 	skipNetwork bool,
 ) error {
 	w := target.WorkspacesApp
@@ -41,8 +41,8 @@ func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, ta
 		return nil
 	}
 
-	// BOUNDED: a store that does not answer holds this check, and `local up` behind it, no longer.
-	readCtx, cancelRead := context.WithTimeout(ctx, secondKeyRead)
+	// BOUNDED by keyCtx, the deadline every optional key's read in this check shares.
+	readCtx, cancelRead := context.WithCancel(keyCtx)
 	key, err := app.ResolveWorkspacesAppKey(readCtx, cfg, target)
 	cancelRead()
 

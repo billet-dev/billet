@@ -14,7 +14,7 @@ import (
 // checkCommentsApp proves a target's comments App (#519) as checkWorkspacesApp proves its workspaces App,
 // and answers a verdict `billet check` fails on, or nil: a verdict is fatal, could-not-tell is said, and an
 // absent key is said and fails nothing, since nothing but a comment reads it and no runner may stop for it.
-func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, target config.GitHubTarget,
+func checkCommentsApp(ctx, keyCtx context.Context, env cli.Env, cfg *config.Config, target config.GitHubTarget,
 	skipNetwork bool,
 ) error {
 	c, ok := cfg.CommentsAppOf(target.Name)
@@ -33,8 +33,8 @@ func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, targ
 		return nil
 	}
 
-	// BOUNDED: a store that does not answer holds this check, and `local up` behind it, no longer.
-	readCtx, cancelRead := context.WithTimeout(ctx, secondKeyRead)
+	// BOUNDED by keyCtx, the deadline every optional key's read in this check shares.
+	readCtx, cancelRead := context.WithCancel(keyCtx)
 	key, err := app.ResolveCommentsAppKey(readCtx, cfg, target.Name)
 	cancelRead()
 

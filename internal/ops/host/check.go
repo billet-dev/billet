@@ -280,6 +280,12 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// The node's cache verdict is deferred the same way and for the same reason.
 	var githubFailure, cacheFailure, workspacesFailure, commentsFailure, keyFilesFailure error
 
+	// ONE DEADLINE FOR EVERY SECOND APP'S KEY READ FROM THE STORE, across targets: a store that does not
+	// answer holds this check, and `local up` behind it, by secondKeyRead at most, the keys it did not reach
+	// said unverified.
+	optionalKeys, cancelOptionalKeys := context.WithTimeout(ctx, secondKeyRead)
+	defer cancelOptionalKeys()
+
 	// EVERY TARGET, EACH ON ITS OWN LINES. A deployment serving several owners
 	// holds one App per owner, and a check that verified one and reported "the
 	// App is fine" would be vouching for a credential it never tested.
@@ -361,12 +367,12 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// the runner App's does, and could-not-tell and a missing key are said.
 		// KEPT APART, so a runner-group check further down that reports only the first
 		// GitHub failure still reports its own.
-		if err := checkWorkspacesApp(ctx, env, cfg, target, skipNetworkProbes); err != nil {
+		if err := checkWorkspacesApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes); err != nil {
 			workspacesFailure = errors.Join(workspacesFailure, err)
 		}
 
 		// AND ITS COMMENTS APP, held to the same three answers (#519).
-		if err := checkCommentsApp(ctx, env, cfg, target, skipNetworkProbes); err != nil {
+		if err := checkCommentsApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes); err != nil {
 			commentsFailure = errors.Join(commentsFailure, err)
 		}
 	}
