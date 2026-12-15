@@ -162,6 +162,86 @@ func TestAVersionIsThreeNumbers(t *testing.T) {
 	}
 }
 
+// THE READ STEP WRITES EACH PLATFORM'S OWN CHECKSUM, AND WHAT THE BUMP STEP READS: run as GitHub runs it,
+// decoded from the workflow, with a release whose every platform has a digest of its own, it writes the
+// outputs the bump step is given, each the value it names. The extraction's own test reads its variables
+// before they are written, so a copy-paste in the writing would pass it.
+func TestTheReadStepWritesWhatTheReleaseSays(t *testing.T) {
+	t.Parallel()
+
+	for _, tool := range []string{"jq", "bash", "awk"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("the step runs %s; nothing here can fake it", tool)
+		}
+	}
+	if err := exec.CommandContext(t.Context(), "date", "-u", "-d", "@0", "+%Y").Run(); err != nil {
+		t.Skip("the deadline is GNU date's arithmetic, as the hosted runner has it")
+	}
+
+	var run string
+	for _, step := range readWorkflow(t).Jobs["check"].Steps {
+		if step.ID == "read" {
+			run = step.Run
+		}
+	}
+	if run == "" {
+		t.Fatal("the workflow has no read step")
+	}
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "runnerrelease"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "internal", "runnerrelease", "pinned.txt"),
+		[]byte("9.998.0 old\nlinux-arm64 old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digests := map[string]string{"linux-x64": strings.Repeat("a", 64), "linux-arm64": strings.Repeat("b", 64),
+		"osx-arm64": strings.Repeat("c", 64), "win-x64": strings.Repeat("d", 64), "win-arm64": strings.Repeat("e", 64)}
+	var notes strings.Builder
+	for platform, digest := range digests {
+		fmt.Fprintf(&notes, "<!-- BEGIN SHA %s -->%s<!-- END SHA %s -->\n", platform, digest, platform)
+	}
+	release := fmt.Sprintf(`{"tag_name":"v9.999.0","published_at":"2026-12-10T10:41:57Z","body":%q}`, notes.String())
+	if err := os.WriteFile(filepath.Join(dir, "release.json"), []byte(release), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	curl := "#!/usr/bin/env bash\nset -eu\nfor a in \"$@\"; do last=$a; done\n" +
+		"[ \"$last\" = https://api.github.com/repos/actions/runner/releases/latest ] || exit 22\ncat \"$FAKE_RELEASE\"\n"
+	if err := forkSafeWriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "output")
+
+	cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", run)
+	cmd.Dir = dir
+	cmd.Env = minimalEnv(dir, "PATH="+bin+":"+os.Getenv("PATH"), "GH_TOKEN=unused",
+		"FAKE_RELEASE="+filepath.Join(dir, "release.json"), "GITHUB_OUTPUT="+output)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the read step failed (%v):\n%s", err, out)
+	}
+
+	raw, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		name, value, _ := strings.Cut(line, "=")
+		got[name] = value
+	}
+	want := map[string]string{"version": "9.999.0", "current": "9.998.0", "published": "2026-12-10T10:41:57Z",
+		"deadline": "2027-01-09", "sha": digests["linux-x64"], "sha_linux_arm64": digests["linux-arm64"],
+		"sha_osx_arm64": digests["osx-arm64"], "sha_win_x64": digests["win-x64"]}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the read step wrote\n%v\nwant\n%v", got, want)
+	}
+}
+
 // THE DEADLINE IS THIRTY DAYS FROM A PUBLICATION THAT IS ONE, and no run comes of one that is not: GNU date
 // reads "" as today and a failed inner date as 1970, each a plausible wrong deadline.
 func TestTheDeadlineIsThirtyDaysFromAPublicationThatIsOne(t *testing.T) {
@@ -294,7 +374,8 @@ if [ "$1" = api ]; then
     esac
   done
   [ "$path" = "repos/acme/billet/issues?state=open&per_page=100" ] || { echo "gh: no such fixture $path" >&2; exit 2; }
-  if [ "$paginate" = 1 ]; then cat "$FAKE_GH_PAGES"; else head -n 1 "$FAKE_GH_PAGES"; fi
+  # PAGED, ONE ARRAY OF EVERY PAGE'S ISSUES, as gh joins a REST array's pages it writes to a pipe.
+  if [ "$paginate" = 1 ]; then jq -cs 'add' "$FAKE_GH_PAGES"; else head -n 1 "$FAKE_GH_PAGES"; fi
 fi
 `
 
@@ -568,7 +649,8 @@ func TestABranchEndingTheSameIsNotTheBranch(t *testing.T) {
 // ONE ISSUE STANDS, AND ONLY FOR THE NEWEST RELEASE WHILE THE PIN IS BEHIND IT: the pin's own release's
 // issue is closed whether the newest is that release or a newer one; one the pin went past, two merged
 // between polls, is closed too; and of two for the newest, the lowest number stands and the other is closed
-// as its duplicate. Only a title exactly of the workflow's shape is the workflow's.
+// as its duplicate, never an issue as its own though two pages list it. Only a title exactly of the
+// workflow's shape is the workflow's.
 func TestOneIssueStandsForTheNewestRelease(t *testing.T) {
 	t.Parallel()
 
@@ -588,7 +670,7 @@ func TestOneIssueStandsForTheNewestRelease(t *testing.T) {
 	}
 
 	f.pages = []string{
-		"[" + openIssue(9, titleNew, false) + "," + openIssue(2, titleSkipped, false) + "]",
+		"[" + openIssue(9, titleNew, false) + "," + openIssue(2, titleSkipped, false) + "," + openIssue(7, titleNew, false) + "]",
 		"[" + openIssue(4, titleOld, false) + "," + openIssue(7, titleNew, false) + "," +
 			openIssue(8, titleNew+" ", false) + "," + openIssue(5, "Runner: actions/runner 9.998.0 is out", false) + "," +
 			openIssue(6, "Runner: actions/runner 9.998.0 is out; open its PR from runner-release/9.997.0", false) + "]",

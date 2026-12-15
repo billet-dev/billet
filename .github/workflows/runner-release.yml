@@ -188,13 +188,15 @@ jobs:
           # EVERY OPEN ISSUE THIS WORKFLOW OPENS, as "<number> <version>" lines in
           # number order: every page of the repository's open issues read (never
           # search, whose index lags, and never a first page alone), pull requests
-          # left out, only a title exactly of title_of's shape. A failed read fails
-          # the run: the pipeline's status is the function's.
+          # left out, only a title exactly of title_of's shape, each issue once though
+          # two pages listed it (an issue opened between two page reads moves the
+          # rest along a place), in number order, as unique_by leaves them. A failed
+          # read fails the run: the pipeline's status is the function's.
           release_issues() {
             gh api --paginate "repos/$REPOSITORY/issues?state=open&per_page=100" |
-              jq -rs '[add // [] | .[] | select(.pull_request == null) | . as $i
+              jq -rs '[add // [] | unique_by(.number) | .[] | select(.pull_request == null) | . as $i
                 | ($i.title | capture("^Runner: actions/runner (?<v>[0-9]+[.][0-9]+[.][0-9]+) is out; open its PR from runner-release/(?<w>[0-9]+[.][0-9]+[.][0-9]+)$"))
-                | select(.v == .w) | "\($i.number) \(.v)"] | sort_by(split(" ")[0] | tonumber) | .[]'
+                | select(.v == .w) | "\($i.number) \(.v)"] | .[]'
           }
           issues=$(release_issues)
 
