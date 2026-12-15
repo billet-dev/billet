@@ -1,4 +1,5 @@
-# Watch actions/runner for a release, and open a pull request bumping the pin.
+# Watch actions/runner for a release, push a branch bumping the pin, and open an issue
+# asking for its pull request.
 #
 # WHY A PULL REQUEST AND NOT A BUILD. GitHub stops sending jobs to a self-hosted
 # runner more than 30 days behind a release, and billet's runners cannot update
@@ -10,6 +11,14 @@
 # the reason — "since images won't be built until the generated PR is merged we still
 # have room to wait before triggering a build should there be any problems with the
 # runner release."
+#
+# WHY AN ISSUE AND NOT THE PULL REQUEST ITSELF. The repository keeps "Allow GitHub
+# Actions to create and approve pull requests" off, and its owner means it to stay
+# off: a run's token is refused `createPullRequest` (measured 2026-12-15, run
+# 49459050469, after the branch had been pushed). So the run pushes the branch and
+# opens an issue naming it; a person opens the pull request from the branch, which is
+# the gate anyway. The job holds `contents: write` for the branch and `issues: write`
+# for the issue, and no pull-request permission at all.
 #
 # WHY POLLING RATHER THAN BEING TOLD. A `repository_dispatch` from actions/runner
 # would need a token with write access to this repository held by somebody else, and
@@ -25,14 +34,15 @@ on:
     - cron: "17 7 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
     steps:
       - uses: actions/checkout@v6
 
@@ -124,7 +134,7 @@ jobs:
             echo "published=$(printf '%s' "$body" | jq -r '.published_at')"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Open a pull request
+      - name: Push the branch and open its issue
         if: steps.read.outputs.version != steps.read.outputs.current
         env:
           GH_TOKEN: ${{ github.token }}
@@ -135,18 +145,11 @@ jobs:
           SHA_WIN_X64: ${{ steps.read.outputs.sha_win_x64 }}
           CURRENT: ${{ steps.read.outputs.current }}
           PUBLISHED: ${{ steps.read.outputs.published }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
 
           branch="runner-release/$VERSION"
-
-          # ALREADY OPEN IS NOT A FAILURE. This runs daily and a release stands for
-          # weeks, so most days there is a pull request sitting there already —
-          # opening a second one every morning would train everybody to ignore them.
-          if gh pr list --head "$branch" --state open --json number --jq 'length' | grep -qv '^0$'; then
-            echo "a pull request for $VERSION is already open"
-            exit 0
-          fi
 
           # THE WHOLE FILE, BECAUSE THE WHOLE FILE IS ABOUT ONE VERSION. Line 1 is
           # the version and its linux-x64 checksum, and the rows below are the same
@@ -171,9 +174,36 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add internal/runnerrelease/pinned.txt
-          git commit --file - <<COMMIT
+
+          # THE BRANCH IS PUSHED ONCE AND NEVER OVERWRITTEN. A run that finds it
+          # already there reuses it when its pinned.txt is what this run renders,
+          # and otherwise leaves it as it is and says so in the issue: a force push
+          # would discard whatever a person did on it, and failing the run every
+          # morning (as a rejected push did until 2026-12-15) says nothing useful.
+          # branch_state is pushed, reused or differs.
+          #
+          # BETWEEN MARKERS, run by TestTheReleaseBumpWorkflowPushesTheBranchOnce
+          # against a real repository as origin in each of the three states. It needs
+          # VERSION and PUBLISHED, CURRENT, a checkout of main with the rendered
+          # pinned.txt in its work tree, and git's identity.
+          # BILLET_BRANCH_BEGIN
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch --no-tags --depth=1 origin "refs/heads/$branch"
+            if git diff --quiet FETCH_HEAD -- internal/runnerrelease/pinned.txt; then
+              branch_state=reused
+            else
+              branch_state=differs
+            fi
+          else
+            status=$?
+            # 2 IS "NO SUCH REF"; anything else is a git that could not ask.
+            if [ "$status" -ne 2 ]; then
+              echo "could not read whether $branch exists (git ls-remote said $status)" >&2
+              exit "$status"
+            fi
+            git checkout -b "$branch"
+            git add internal/runnerrelease/pinned.txt
+            git commit --file - <<COMMIT
           Runner: take up actions/runner $VERSION
 
           Published $PUBLISHED; the pin was $CURRENT.
@@ -183,25 +213,80 @@ jobs:
           config carries DisableUpdate=True, so the runner baked into an image is the
           runner forever.
 
-          Opened by the daily poll rather than applied automatically, so a bad runner
+          Pushed by the daily poll rather than applied automatically, so a bad runner
           release does not reach a fleet without somebody agreeing to it.
           COMMIT
+            git push origin "$branch"
+            branch_state=pushed
+          fi
+          # BILLET_BRANCH_END
 
-          git push origin "$branch"
+          # THE DEADLINE IS THE RELEASE'S DATE PLUS runnerrelease.Grace, thirty days,
+          # whatever day this run is: the clock starts at the release, not at merge.
+          #
+          # BETWEEN MARKERS, run by TestTheReleaseBumpIssueSaysWhatAPersonNeeds with
+          # fixture values. It needs VERSION, CURRENT, PUBLISHED, REPOSITORY, the four
+          # SHA variables, branch and branch_state, and sets title and body.
+          # BILLET_ISSUE_RENDER_BEGIN
+          deadline=$(date -u -d "@$(($(date -u -d "$PUBLISHED" +%s) + 30 * 86400))" +%Y-%m-%d)
+          title="Runner: actions/runner $VERSION is out; open its PR from $branch"
+          compare="https://github.com/$REPOSITORY/compare/main...$branch?expand=1"
+          case "$branch_state" in
+            differs)
+              branch_note="**The branch \`$branch\` was already there, and its \`internal/runnerrelease/pinned.txt\` is not what this run renders**, so it was left as it is. Compare it with the checksums below before opening its pull request, or delete the branch and the next run pushes it again." ;;
+            reused)
+              branch_note="The branch \`$branch\` holds the bump: its \`internal/runnerrelease/pinned.txt\` is what this run renders." ;;
+            *)
+              branch_note="The branch \`$branch\` holds the bump, pushed by this run." ;;
+          esac
+          body=$(cat <<BODY
+          \`actions/runner\` **$VERSION** was published on $PUBLISHED. The pin is \`$CURRENT\`.
 
-          gh pr create --head "$branch" --title "Runner: take up actions/runner $VERSION" --body "\
-          \`actions/runner\` **$VERSION** was published on $PUBLISHED. The pin was \`$CURRENT\`.
+          **GitHub stops sending jobs to a runner of \`$CURRENT\` on $deadline**, thirty days after the release, whenever the bump is merged. billet's runners cannot update themselves: a JIT configuration carries \`DisableUpdate = True\`, so the runner baked into an image is the runner forever.
 
-          **The clock starts at the release, not at merge.** GitHub stops sending jobs to a
-          self-hosted runner more than 30 days behind a release, and billet's runners cannot
-          update themselves out of it: a JIT configuration carries \`DisableUpdate = True\`, so
-          the runner baked into an image is the runner forever.
+          $branch_note Open its pull request: $compare
 
-          Merging this moves the pin, which is what the guest-image workflow bakes in and
-          what \`billet ami\` installs. Merging is deliberately the gate: a bad runner release
-          should not reach a fleet without somebody agreeing to it.
+          This workflow cannot open it, because GitHub Actions is not allowed to create pull requests in this repository; merging is the gate either way, so a bad runner release does not reach a fleet without somebody agreeing to it.
 
-          Nothing is verified by opening this. The guest-image workflow builds the image and
-          proves it boots — under Firecracker, on a hosted runner, which does have
-          \`/dev/kvm\`. \`billet images verify\` then proves it against a real cluster, which is
-          the half a hosted runner genuinely cannot do."
+          The SHA-256 checksums the bump pins, each read from the release notes between its own platform's \`<!-- BEGIN SHA -->\` and \`<!-- END SHA -->\` markers:
+
+          | Platform | SHA-256 |
+          |---|---|
+          | linux-x64 | \`$SHA\` |
+          | linux-arm64 | \`$SHA_LINUX_ARM64\` |
+          | osx-arm64 | \`$SHA_OSX_ARM64\` |
+          | win-x64 | \`$SHA_WIN_X64\` |
+
+          Nothing is verified by pushing the branch. The guest-image workflow builds the image and proves it boots under Firecracker on a hosted runner, and \`billet images verify\` proves it against a real cluster.
+          BODY
+          )
+          # BILLET_ISSUE_RENDER_END
+
+          # ONE ISSUE A RELEASE, its body kept current. This runs daily and a release
+          # stands for weeks; a second issue every morning would train everybody to
+          # ignore them. Matched by its exact title among the open issues, never by
+          # search, whose index lags.
+          number=$(gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title |
+            jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPOSITORY" --body "$body"
+            echo "issue #$number for $VERSION is open; its body is current (branch $branch_state)"
+          else
+            gh issue create --repo "$REPOSITORY" --title "$title" --body "$body"
+          fi
+
+      - name: Close the issue of a release the pin has taken up
+        if: steps.read.outputs.version == steps.read.outputs.current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.read.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          title="Runner: actions/runner $VERSION is out; open its PR from runner-release/$VERSION"
+          number=$(gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title |
+            jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue close "$number" --repo "$REPOSITORY" --comment "The pin is now \`$VERSION\`."
+          fi
