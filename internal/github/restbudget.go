@@ -34,9 +34,21 @@ type RESTBudget struct {
 // ORDER, to concurrent requests and from several clients of one installation,
 // so a statement that left first and arrived last must neither restore what a
 // later one spent nor bring back an hour that has ended.
+//
+// ONE HOUR'S RESET IS STATED A SECOND APART: answers within one hour stated
+// 1797339716 and then 1797339717 (measured 2026-12-15 on the workspaces App's
+// installation), so a reset within resetJitter of the last is the same hour,
+// and only its remaining decides.
 func (b RESTBudget) Supersedes(old RESTBudget) bool {
-	return b.Reset.After(old.Reset) || b.Reset.Equal(old.Reset) && b.Remaining <= old.Remaining
+	if d := b.Reset.Sub(old.Reset); d > resetJitter || d < -resetJitter {
+		return d > 0
+	}
+
+	return b.Remaining <= old.Remaining
 }
+
+// resetJitter is how far apart two statements of one hour's reset may be.
+const resetJitter = time.Minute
 
 // RESTObserver is told of every request made with an installation's token, as
 // it is answered, by the operation's fixed name and GitHub's status, zero when

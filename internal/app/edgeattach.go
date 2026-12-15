@@ -36,6 +36,11 @@ type edgeAttach struct {
 	// owners reuses none.
 	owners  *ownerProofs
 	recheck time.Duration
+	// guard holds an open or a preflight back while its workspaces App installation's allowance would not
+	// cover it and its open terminals' rechecks (#2102), and installationOf names the installation serving a
+	// repository; either nil holds nothing back.
+	guard          *allowanceGuard
+	installationOf func(repository string) (int64, bool)
 }
 
 // ownerProver proves a workspace's owner still able to write (*workspacectl.Requests).
@@ -89,10 +94,15 @@ const attachWhyWait = 5 * time.Second
 // the owner is proved again, whoever attaches: a terminal reaches what the owner's
 // credentials reach.
 func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*edge.Attachment, *api.Refusal) {
-	access, compute, refused := e.admit(ctx, g, id)
+	access, compute, held, refused := e.admit(ctx, g, id, true)
 	if refused != nil {
 		return nil, refused
 	}
+
+	// WHAT THE OPEN TOOK OF THE ALLOWANCE TO ASK IS GIVEN BACK once it is answered, whatever it is answered;
+	// its terminal's claim on the rechecks stays only for a terminal handed over (#2102).
+	opened := false
+	defer func() { held.done(opened) }()
 
 	ws := access.Workspace
 
@@ -157,37 +167,115 @@ func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*ed
 	// warnings see it (and again at every recheck, below).
 	e.bindings.Used(ctx, edge.PreviewTarget{Workspace: ws.ID, Compute: ws.CurrentCompute})
 
-	return &edge.Attachment{Stream: stream, Life: life, End: end, Abort: abort, Shared: !access.Owner()}, nil
+	opened = true
+
+	return &edge.Attachment{Stream: stream, Life: life, End: func() { end(); held.release() }, Abort: abort,
+		Shared: !access.Owner()}, nil
 }
 
-// admit is everything an attach decides before it binds and opens a stream: the API's decision, a
-// node wire, the owner proved again, whoever attaches, and the compute it runs on read. The one
-// decision the preflight answers (Check).
-func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
-) (api.Access, workspace.Compute, *api.Refusal) {
+// allowanceHeld is what an open or a preflight took of its installation's allowance (#2102): done gives back
+// what it took to ask, keeping its terminal's claim on the rechecks for a terminal handed over, and release
+// lets that claim go when the terminal ends. Its zero value took nothing.
+type allowanceHeld struct {
+	doneFn    func(keep bool)
+	releaseFn func()
+}
+
+func (h allowanceHeld) done(keep bool) {
+	if h.doneFn != nil {
+		h.doneFn(keep)
+	}
+}
+
+func (h allowanceHeld) release() {
+	if h.releaseFn != nil {
+		h.releaseFn()
+	}
+}
+
+// hold asks the guard for what an open (opening) or a preflight of workspace id would take of its
+// installation's allowance (#2102), before GitHub is asked anything: by the ledger alone, its owner and a
+// person it is shared with are asked about, and anyone else is answered as the API answers them. A hold the
+// allowance would not cover is answered as GitHub not answering is, in the words the person would hear then,
+// so it says nothing a refusal of GitHub's would not.
+func (e *edgeAttach) hold(ctx context.Context, g *webauth.Grant, id string, opening bool,
+) (allowanceHeld, *api.Refusal) {
+	if e.guard == nil || e.installationOf == nil {
+		return allowanceHeld{}, nil
+	}
+
+	ws, owner, refused := e.ops.AttachRelation(ctx, g, id)
+	if refused != nil {
+		return allowanceHeld{}, refused
+	}
+
+	// A REPOSITORY NO WORKSPACES APP SERVES asks GitHub nothing: its proof refuses it as it always has.
+	installation, ok := e.installationOf(ws.Repository)
+	if !ok {
+		return allowanceHeld{}, nil
+	}
+
+	var term *openTerminal
+	if opening {
+		k, _ := ownerKeyOf(ws)
+		term = &openTerminal{owner: k, shared: !owner}
+	}
+
+	done, release, admitted := e.guard.admit(installation, attachCost(owner), term)
+
+	switch {
+	case !admitted && owner:
+		return allowanceHeld{}, refuseAttachUnproved
+	case !admitted:
+		return allowanceHeld{}, api.RefuseGranteeUnproved
+	}
+
+	return allowanceHeld{doneFn: done, releaseFn: release}, nil
+}
+
+// admit is everything an attach decides before it binds and opens a stream: what it takes of its
+// installation's allowance, the API's decision, a node wire, the owner proved again, whoever attaches, and
+// the compute it runs on read. The one decision the preflight answers (Check). What it took of the
+// allowance is held for its caller to give back on every answer but a refusal, which gives it back itself.
+func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string, opening bool,
+) (api.Access, workspace.Compute, allowanceHeld, *api.Refusal) {
+	// ASKED BEFORE THE API'S DECISION, which spends a collaborator's own proof (#2102).
+	held, refused := e.hold(ctx, g, id, opening)
+	if refused != nil {
+		return api.Access{}, workspace.Compute{}, allowanceHeld{}, refused
+	}
+
 	access, refused := e.ops.Attachable(ctx, g, id)
 	if refused != nil {
-		return api.Access{}, workspace.Compute{}, refused
+		held.done(false)
+
+		return api.Access{}, workspace.Compute{}, allowanceHeld{}, refused
 	}
 
 	// NO NODE WIRE, NO TERMINAL: said once the person is known to own a running
 	// workspace, as the API says every other refusal.
 	if e.plane == nil {
-		return access, workspace.Compute{}, refuseAttachNoWire
+		held.done(false)
+
+		return access, workspace.Compute{}, allowanceHeld{}, refuseAttachNoWire
 	}
 
 	// PAST THE API'S DECISION, a refusal is answered with the access it followed, so a preflight can ask
 	// again whether the person still sees the workspace before it says why.
 	if refused := e.prove(ctx, access.Workspace, !access.Owner(), false); refused != nil {
-		return access, workspace.Compute{}, refused
+		held.done(false)
+
+		return access, workspace.Compute{}, allowanceHeld{}, refused
 	}
 
 	compute, err := e.computes.WorkspaceCompute(ctx, access.Workspace.CurrentCompute)
 	if err != nil {
-		return access, workspace.Compute{}, refuseAttachUnread
+		held.done(false)
+
+		return access, workspace.Compute{}, allowanceHeld{}, refuseAttachUnread
 	}
 
-	return access, compute, nil
+	return access, compute, held, nil
 }
 
 // Check is the preflight a browser asks before it opens a terminal (GET
@@ -196,7 +284,8 @@ func (e *edgeAttach) admit(ctx context.Context, g *webauth.Grant, id string,
 // owner's proof, as an open reads them again before it hands its terminal over, so a share revoked
 // or a workspace moved meanwhile is never answered yes.
 func (e *edgeAttach) Check(ctx context.Context, g *webauth.Grant, id string) *api.Refusal {
-	access, _, refused := e.admit(ctx, g, id)
+	access, _, held, refused := e.admit(ctx, g, id, false)
+	held.done(false)
 
 	switch {
 	case refused != nil && access.Workspace.ID == "":

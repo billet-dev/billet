@@ -168,7 +168,14 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// pushRead is the agent reader web push's notifier reads through, nil where no node wire is served.
 	var pushRead func(context.Context, workspace.Workspace) api.AgentState
 	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
-		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
+		owners: newOwnerProofs(time.Now), recheck: e.Recheck(),
+		// AN OPEN IS HELD BACK WHILE ITS INSTALLATION'S ALLOWANCE IS NEEDED for the rechecks of the
+		// terminals open on it (#2102), by the record every workspaces client of this process feeds.
+		guard: newAllowanceGuard(time.Now, e.Recheck(), func(installation int64) (github.RESTBudget, bool) {
+			return workspacesAllowances.Of(GitHubAPIBase, installation)
+		}),
+		installationOf: func(repository string) (int64, bool) { return workspacesInstallation(cfg, repository) }}
+	workspacesGuard.Store(attach.guard)
 	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
 	workspaces.terminal = attach
 

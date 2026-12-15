@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strconv"
+	"sync/atomic"
 
 	billetgithub "github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/metrics"
@@ -21,6 +22,9 @@ const (
 	familyGitHubRESTUsed      = "billet_github_rest_used"
 	familyGitHubRESTReset     = "billet_github_rest_reset_timestamp_seconds"
 	familyGitHubRESTStated    = "billet_github_rest_stated_timestamp_seconds"
+	// familyWorkspacesTerminalReads is the reads a workspaces installation's allowance is kept for, for the
+	// rechecks of the terminals open on it until it resets (#2102).
+	familyWorkspacesTerminalReads = "billet_github_workspaces_terminal_reserved"
 )
 
 var githubFamilies = []metrics.Family{
@@ -36,7 +40,15 @@ var githubFamilies = []metrics.Family{
 	{Name: familyGitHubRESTStated, Labels: []string{"installation"},
 		Help: "When billet read the answer that last stated the installation's budget, in Unix seconds; " +
 			"the other values are as old as this."},
+	{Name: familyWorkspacesTerminalReads, Labels: []string{"installation"},
+		Help: "The requests a workspaces App installation's REST budget is kept for until it resets: the " +
+			"rechecks of the terminals open on it. A new terminal is not opened while the remaining budget " +
+			"would not cover them and its own proof."},
 }
+
+// workspacesGuard is the edge's guard of the workspaces installations' allowances, once one is served: a
+// scrape reads what it holds.
+var workspacesGuard atomic.Pointer[allowanceGuard]
 
 // restAccount is one target's App client and the installation it counts
 // against.
@@ -67,7 +79,7 @@ func githubSource(targets []server.Target) MetricsSource {
 	return MetricsSource{
 		name:     "github",
 		families: githubFamilies,
-		read:     githubSnapshot(accounts),
+		read:     githubSnapshot(accounts, workspacesAllowances, workspacesGuard.Load),
 		attach: func(reg *metrics.Registry) error {
 			requests, err := reg.GitHubRESTRequests()
 			if err != nil {
@@ -83,7 +95,10 @@ func githubSource(targets []server.Target) MetricsSource {
 	}
 }
 
-func githubSnapshot(accounts []restAccount) func(context.Context) (metrics.Snapshot, error) {
+// githubSnapshot reads the targets' clients, every workspaces installation's allowance in allowances, and
+// what the guard guard answers holds for open terminals, if one is served.
+func githubSnapshot(accounts []restAccount, allowances *billetgithub.Allowances, guard func() *allowanceGuard,
+) func(context.Context) (metrics.Snapshot, error) {
 	return func(context.Context) (metrics.Snapshot, error) {
 		// SEVERAL TARGETS MAY SHARE AN INSTALLATION, each with a client of its
 		// own: the latest statement is the installation's, by the same order a
@@ -101,6 +116,14 @@ func githubSnapshot(accounts []restAccount) func(context.Context) (metrics.Snaps
 			}
 		}
 
+		// AND EVERY WORKSPACES APP INSTALLATION'S, as the process's one record of it holds it (#2102).
+		allowances.Each(func(installation int64, b billetgithub.RESTBudget) {
+			id := strconv.FormatInt(installation, 10)
+			if seen, ok := newest[id]; !ok || b.Supersedes(seen) {
+				newest[id] = b
+			}
+		})
+
 		snap := metrics.Snapshot{}
 
 		add := func(family string, value float64, installation string) {
@@ -115,6 +138,12 @@ func githubSnapshot(accounts []restAccount) func(context.Context) (metrics.Snaps
 			add(familyGitHubRESTUsed, float64(b.Used), installation)
 			add(familyGitHubRESTReset, float64(b.Reset.Unix()), installation)
 			add(familyGitHubRESTStated, float64(b.Read.UnixNano())/1e9, installation)
+		}
+
+		if g := guard(); g != nil {
+			for installation, reads := range g.held() {
+				add(familyWorkspacesTerminalReads, float64(reads), strconv.FormatInt(installation, 10))
+			}
 		}
 
 		return snap, nil
