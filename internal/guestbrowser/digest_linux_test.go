@@ -56,22 +56,27 @@ func digestOf(t *testing.T, dir string) string {
 }
 
 // VERSION 1, SPELLED OUT BY HAND (#1109): a completion records it and a fork's hold compares it,
-// so its encoding never moves under either. Each entry is its kind, its path's length and its
-// path, and the length and bytes of what it holds, in a depth-first walk in byte order.
+// so its encoding never moves under either. Each file and link is its kind, its path's length and
+// its path, and the length and bytes of what it holds, in a depth-first walk that takes each
+// directory's names in byte order: d's file comes before d.x, which a sort of whole paths would
+// put first ('.' is below '/'), as Chrome's resources directory and resources.pak are. An empty
+// directory is in it as nothing. The value is pinned as well, computed apart from billet.
 func TestTheDigestIsVersionOneAsSpelled(t *testing.T) {
 	t.Parallel()
 
+	const pinned = "dcdf37c398391609ed8be974357ed939cad9c197beb63888bb14dd1500926d99"
+
 	dir := filepath.Join(t.TempDir(), "chrome")
-	if err := os.MkdirAll(filepath.Join(dir, "d"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, sub := range []string{"d", "e"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "d", "f"), []byte("xy"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(dir, "B"), nil, 0o644); err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{"d/f": "xy", "B": "", "d.x": "z"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := os.Symlink("d/f", filepath.Join(dir, "l")); err != nil {
@@ -98,16 +103,18 @@ func TestTheDigestIsVersionOneAsSpelled(t *testing.T) {
 	}
 
 	var spelled []byte
-	spelled = append(spelled, entry('d', "", nil)...)
 	spelled = append(spelled, entry('f', "B", file(""))...)
-	spelled = append(spelled, entry('d', "d", nil)...)
 	spelled = append(spelled, entry('f', "d/f", file("xy"))...)
+	spelled = append(spelled, entry('f', "d.x", file("z"))...)
 	spelled = append(spelled, entry('l', "l", []byte("d/f"))...)
 
 	want := sha256.Sum256(spelled)
+	if hex.EncodeToString(want[:]) != pinned {
+		t.Fatalf("the spelling is %s, not the pinned %s", hex.EncodeToString(want[:]), pinned)
+	}
 
-	if got := digestOf(t, dir); got != hex.EncodeToString(want[:]) {
-		t.Fatalf("the digest is %s, want version 1's %s", got, hex.EncodeToString(want[:]))
+	if got := digestOf(t, dir); got != pinned {
+		t.Fatalf("the digest is %s, want version 1's %s", got, pinned)
 	}
 }
 
@@ -135,6 +142,13 @@ func TestTheDigestIsOfWhatTheDirectoryHoldsAlone(t *testing.T) {
 
 			old := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 			if err := os.Chtimes(filepath.Join(dir, "chrome"), old, old); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an empty directory added, as Chrome run as root adds one": func(t *testing.T, dir string) {
+			t.Helper()
+
+			if err := os.Mkdir(filepath.Join(dir, "extensions"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -173,10 +187,14 @@ func TestTheDigestIsOfWhatTheDirectoryHoldsAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"an empty directory added": func(t *testing.T, dir string) {
+		"a file added in a new directory": func(t *testing.T, dir string) {
 			t.Helper()
 
 			if err := os.Mkdir(filepath.Join(dir, "extensions"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filepath.Join(dir, "extensions", "x.json"), []byte("{}"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -311,5 +329,29 @@ func TestTheDigestTakesADirectoryAtItsBounds(t *testing.T) {
 
 	if _, err := digest(dir, 10, 20); err == nil {
 		t.Fatal("a directory one byte past its bound was digested")
+	}
+}
+
+// SIXTY-FOUR DIRECTORIES DEEP IS TAKEN, AND ONE MORE IS NOT: past its bound it is an error, never
+// a digest of what it reached.
+func TestTheDigestTakesSixtyFourDirectoriesDeepAndNoMore(t *testing.T) {
+	t.Parallel()
+
+	for levels, ok := range map[int]bool{maxDigestDepth - 1: true, maxDigestDepth: false} {
+		dir := filepath.Join(t.TempDir(), "chrome")
+
+		deepest := filepath.Join(append([]string{dir}, strings.Split(strings.Repeat("d/", levels), "/")...)...)
+		if err := os.MkdirAll(deepest, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(deepest, "f"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		sum, err := Digest(dir)
+		if ok != (err == nil) || (err != nil && (sum != "" || !strings.Contains(err.Error(), "deeper than its bound"))) {
+			t.Errorf("%d directories deep answered %q, %v, want taken %v", levels, sum, err, ok)
+		}
 	}
 }

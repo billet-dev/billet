@@ -43,6 +43,12 @@ const ChromeKey = "billet.chrome_v1"
 // chromeDigestPattern is version 1 of a Chrome digest: a SHA-256 in lower-case hex.
 var chromeDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// IsChromeDigest reports whether s is version 1 of a digest of Chrome's directory.
+func IsChromeDigest(s string) bool { return chromeDigestPattern.MatchString(s) }
+
+// chromeComponent is the component a Chrome digest is recorded for (config.ComponentGoogleChrome).
+const chromeComponent = "google-chrome"
+
 var (
 	componentNamePattern    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	componentVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+:~_-]{0,63}$`)
@@ -66,8 +72,12 @@ func (g *GenerationComponents) validate() error {
 		}
 	}
 
-	if g.Chrome != "" && !chromeDigestPattern.MatchString(g.Chrome) {
-		return fmt.Errorf("ceph: %q is not a digest of Chrome's directory", g.Chrome)
+	if g.Chrome != "" && !IsChromeDigest(g.Chrome) {
+		return errors.New("ceph: a components record carries what is not a digest of Chrome's directory")
+	}
+
+	if _, installed := g.Installed[chromeComponent]; g.Chrome != "" && !installed {
+		return errors.New("ceph: a components record carries a digest of Chrome's directory and installed no Chrome")
 	}
 
 	for name, version := range g.Installed {
@@ -299,8 +309,8 @@ func (c *Client) SetComponents(ctx context.Context, image, generation string,
 
 // SetChrome records the digest of Chrome's directory a generation's completion reported.
 func (c *Client) SetChrome(ctx context.Context, image, generation, digest string) error {
-	if !chromeDigestPattern.MatchString(digest) {
-		return fmt.Errorf("ceph: %q is not a digest of Chrome's directory", digest)
+	if !IsChromeDigest(digest) {
+		return errors.New("ceph: refusing to record what is not a digest of Chrome's directory")
 	}
 
 	return c.setGenerationMeta(ctx, ChromeKey, image, generation, digest)
@@ -329,7 +339,7 @@ func (c *Client) Chrome(ctx context.Context, image, generation string) (string, 
 	}
 
 	digest := strings.TrimSuffix(string(out), "\n")
-	if !chromeDigestPattern.MatchString(digest) {
+	if !IsChromeDigest(digest) {
 		return "", false, fmt.Errorf("ceph: the %s record of %s@%s is not a digest of Chrome's directory",
 			ChromeKey, image, generation)
 	}

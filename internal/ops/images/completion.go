@@ -82,9 +82,6 @@ var completionFailures = map[string]string{
 // install_guest_billet).
 const guestBillet = "/usr/libexec/billet/billet"
 
-// chromeDigestPattern is version 1 of a digest of Chrome's directory, as the store records it.
-var chromeDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 // completionVersionPattern is what a recorded version may be, the same shape the
 // store accepts.
 var completionVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+:~_-]{0,63}$`)
@@ -580,7 +577,7 @@ func completionScript(addr string, components []string, dev, mnt, report string)
 	digest := ""
 	if slices.Contains(components, string(config.ComponentGoogleChrome)) {
 		digest = `
-	chrome=$(sudo chroot "$mnt" ` + guestBillet + ` guest browser digest 2>/dev/null) || chrome=`
+	chrome=$(sudo chroot "$mnt" ` + guestBillet + ` guest browser digest --version 1 2>/dev/null) || chrome=`
 	}
 
 	return `set -u
@@ -617,7 +614,7 @@ fi
 	echo "fsck=$fsck"
 	case $chrome in
 	'' | *[!0-9a-f]*) ;;
-	*) echo "chrome=$chrome" ;;
+	*) [ "${#chrome}" -eq 64 ] && echo "chrome=$chrome" ;;
 	esac
 	sudo cat "$report" 2>/dev/null | grep -E '^(installed|failed|why)=' | head -n ` +
 		fmt.Sprint(maxReportLines) + `
@@ -671,7 +668,7 @@ func checkCompletionReport(body, secret string, plan completionPlan) (completion
 	case len(chrome) > 1:
 		return completion{}, errors.New("billet images pull: the completion reported more than one digest of " +
 			"Chrome's directory")
-	case len(chrome) == 1 && !chromeDigestPattern.MatchString(chrome[0]):
+	case len(chrome) == 1 && !ceph.IsChromeDigest(chrome[0]):
 		return completion{}, errors.New("billet images pull: the completion reported a digest of Chrome's " +
 			"directory that is not one")
 	case len(chrome) == 1:

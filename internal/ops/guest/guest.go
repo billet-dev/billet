@@ -694,7 +694,7 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ... | --fresh-boot]\n" +
 			"       billet guest browser harden [--chrome PATH]\n" +
-			"       billet guest browser digest [--chrome PATH]\n" +
+			"       billet guest browser digest --version 1 [--chrome PATH]\n" +
 			"       billet guest browser helper DIR OP NAME\n" +
 			"       billet guest browser dial control|cdp|view|input")
 	}
@@ -818,20 +818,28 @@ func browserHarden(env cli.Env, args []string) error {
 	return guestbrowser.Harden(*chrome)
 }
 
-// browserDigest is `billet guest browser digest`: the digest of Chrome's directory, the one
-// that holds the Chrome binary (#1109), printed as its one line, which a completion's guest
-// reports once its completer installed Chrome. Modes and owners are not in it, so taking
+// browserDigest is `billet guest browser digest --version 1`: the digest of Chrome's directory,
+// the one that holds the Chrome binary (#1109), printed as its one line, which a completion's
+// guest reports once its completer installed Chrome. Modes and owners are not in it, so taking
 // Chrome's path changes nothing of it.
+//
+// ITS VERSION IS ASKED, never assumed, so what a caller records as version 1 is version 1 or
+// nothing: a billet that takes no version a caller names answers non-zero.
 func browserDigest(env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet guest browser digest", env.Stdout)
 	chrome := fs.String("chrome", defaultBrowserChrome, "the Chrome binary, whose directory is digested")
+	digestVersion := fs.Int("version", 0, "the digest's version; 1 is the only one")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
 	if fs.NArg() != 0 {
-		return errors.New("usage: billet guest browser digest [--chrome PATH]")
+		return errors.New("usage: billet guest browser digest --version 1 [--chrome PATH]")
+	}
+
+	if *digestVersion != 1 {
+		return fmt.Errorf("billet guest browser digest: version %d is not one this billet takes; 1 is", *digestVersion)
 	}
 
 	sum, err := guestbrowser.Digest(filepath.Dir(*chrome))

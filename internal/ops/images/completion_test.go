@@ -157,6 +157,8 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		notRan     []string
 		// chrome is the one chrome= line the report must carry, none where empty.
 		chrome string
+		// inOrder is what must have run, in this order.
+		inOrder []string
 	}{
 		"everything succeeds": {
 			env: []string{"DIGEST=" + testChromeDigest},
@@ -164,8 +166,10 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 				"installed=google-chrome 155.0.8059.84", "failed=codeql", "why=codeql installer"},
 			wantRan: []string{"mount /dev/vdz", "resize2fs /dev/vdz", "mount --bind /proc",
 				"mount --bind /run", "chroot", "/opt/billet/complete/run google-chrome codeql",
-				"/usr/libexec/billet/billet guest browser digest", "umount -R", "e2fsck -f -y /dev/vdz"},
-			chrome: testChromeDigest,
+				"/usr/libexec/billet/billet guest browser digest --version 1", "umount -R", "e2fsck -f -y /dev/vdz"},
+			// THE DIGEST IS TAKEN AFTER THE COMPLETER AND BEFORE THE IMAGE IS UNMOUNTED.
+			inOrder: []string{"/opt/billet/complete/run", "guest browser digest", "umount -R"},
+			chrome:  testChromeDigest,
 		},
 		// AN IMAGE WHOSE BILLET HAS NO DIGEST (#1109) reports none, and its completion goes on.
 		"the image's billet cannot digest": {
@@ -174,6 +178,14 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		},
 		"the digest printed is not one": {
 			env:        []string{"DIGEST=" + testChromeDigest + " rm -rf"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"the digest printed is its length and not hex": {
+			env:        []string{"DIGEST=" + testChromeDigest[:59] + "; rm "},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"the digest printed is short": {
+			env:        []string{"DIGEST=" + testChromeDigest[:40]},
 			wantPosted: []string{"prepared=0", "fsck=0"},
 		},
 		"the digest printed is two lines": {
@@ -267,6 +279,19 @@ printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql install
 					t.Errorf("the command did not run %q:\n%s", want, ran)
 				}
 			}
+			at := 0
+
+			for _, want := range tc.inOrder {
+				i := strings.Index(string(ran)[at:], want)
+				if i < 0 {
+					t.Errorf("%q did not run after what came before it:\n%s", want, ran)
+
+					break
+				}
+
+				at += i + len(want)
+			}
+
 			for _, unwanted := range tc.notRan {
 				if strings.Contains(string(ran), unwanted) {
 					t.Errorf("the command ran %q:\n%s", unwanted, ran)

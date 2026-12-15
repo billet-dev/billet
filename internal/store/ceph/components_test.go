@@ -562,7 +562,8 @@ func TestAGenerationWhoseChromeDigestCannotBeRecordedIsWithdrawn(t *testing.T) {
 
 	_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
 		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7",
-		&GenerationComponents{LeftOut: []string{"google-chrome"}, Chrome: testChromeDigest}, importAt)
+		&GenerationComponents{LeftOut: []string{"google-chrome"}, Installed: map[string]string{"google-chrome": "1"},
+			Chrome: testChromeDigest}, importAt)
 	if err == nil || !strings.Contains(err.Error(), "its Chrome digest could not be recorded") {
 		t.Fatalf("got %v, want the import refused for its digest", err)
 	}
@@ -577,20 +578,30 @@ func TestAGenerationWhoseChromeDigestCannotBeRecordedIsWithdrawn(t *testing.T) {
 }
 
 func TestAChromeDigestThatIsNotOneIsRefusedBeforeTheCluster(t *testing.T) {
-	for name, digest := range map[string]string{
-		"short":      testChromeDigest[:63],
-		"upper case": strings.ToUpper(testChromeDigest),
-		"with text":  testChromeDigest[:60] + " rm ",
+	chrome := map[string]string{"google-chrome": "1"}
+
+	for name, c := range map[string]struct {
+		record GenerationComponents
+		want   string
+	}{
+		"short": {GenerationComponents{LeftOut: []string{"google-chrome"}, Installed: chrome,
+			Chrome: testChromeDigest[:63]}, "is not a digest of Chrome's directory"},
+		"upper case": {GenerationComponents{LeftOut: []string{"google-chrome"}, Installed: chrome,
+			Chrome: strings.ToUpper(testChromeDigest)}, "is not a digest of Chrome's directory"},
+		"with text": {GenerationComponents{LeftOut: []string{"google-chrome"}, Installed: chrome,
+			Chrome: testChromeDigest[:60] + " rm "}, "is not a digest of Chrome's directory"},
+		// ONLY FOR A CHROME INSTALLED.
+		"no Chrome installed": {GenerationComponents{LeftOut: []string{"google-chrome", "codeql"},
+			Installed: map[string]string{"codeql": "1"}, Chrome: testChromeDigest}, "installed no Chrome"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw, device := stageRaw(t, "content")
 			f := &importFake{device: device}
 
 			_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64",
-				raw, "x86_64", "2.336.0", "", "7",
-				&GenerationComponents{LeftOut: []string{"google-chrome"}, Chrome: digest}, importAt)
-			if err == nil || !strings.Contains(err.Error(), "is not a digest of Chrome's directory") {
-				t.Fatalf("got %v, want the digest refused", err)
+				raw, "x86_64", "2.336.0", "", "7", &c.record, importAt)
+			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "rm") {
+				t.Fatalf("got %v, want the digest refused, quoting nothing of it", err)
 			}
 			if len(f.calls) != 0 {
 				t.Fatalf("a refused digest still reached the cluster: %v", f.calls)
