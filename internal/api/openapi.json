@@ -2940,6 +2940,128 @@
         ],
         "type": "object"
       },
+      "api.ReloginCountResponse": {
+        "additionalProperties": false,
+        "description": "ReloginCountResponse is one class's keep-alive runs answered in the report's window.",
+        "properties": {
+          "answered": {
+            "description": "Answered is how many were answered signed_in or signed_out, SignedOut how many signed_out, and Rate SignedOut over Answered, absent where none was answered.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "class": {
+            "description": "Class is what the runs are against their context's previous answered run (signed in, signed out or unknown): same_address, changed_address, or not_comparable (either run's address was not measured, or the context had no answered run before it within the time an address is kept).",
+            "enum": [
+              "same_address",
+              "changed_address",
+              "not_comparable"
+            ],
+            "type": "string"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signed_out": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unknown": {
+            "description": "Unknown is how many were answered unknown, counted apart and never as signed in or out.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answered",
+          "class",
+          "signed_out",
+          "unknown"
+        ],
+        "type": "object"
+      },
+      "api.ReloginReportResponse": {
+        "additionalProperties": false,
+        "description": "ReloginReportResponse is an application's re-login report over [since, until).",
+        "properties": {
+          "classes": {
+            "description": "Classes are the window's runs by class: same_address, changed_address, not_comparable.",
+            "items": {
+              "$ref": "#/components/schemas/api.ReloginCountResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "relogins": {
+            "description": "Relogins are the changed-address runs answered signed_out, newest first, at most 50; More says older ones were left out.",
+            "items": {
+              "$ref": "#/components/schemas/api.ReloginResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "since": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "classes",
+          "relogins",
+          "since",
+          "until"
+        ],
+        "type": "object"
+      },
+      "api.ReloginResponse": {
+        "additionalProperties": false,
+        "description": "ReloginResponse is one keep-alive run answered signed_out at another address than its context's previous measured answered run.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "context_id": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "from_address": {
+            "description": "FromAddress is the previous run's measured address, and ToAddress this run's.",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "to_address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "context_id",
+          "external_id",
+          "from_address",
+          "session_id",
+          "to_address"
+        ],
+        "type": "object"
+      },
       "api.RepositoryCache": {
         "additionalProperties": false,
         "description": "RepositoryCache is what one cache found for one repository's jobs: warm or cold.",
@@ -9111,6 +9233,100 @@
           }
         ],
         "summary": "Record a browser context for the application, keyed by its own external id"
+      }
+    },
+    "/api/v1/browser/contexts/relogins": {
+      "get": {
+        "operationId": "browserContextRelogins",
+        "parameters": [
+          {
+            "description": "the days before now the report covers, 1 to 30; absent, 7",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ReloginReportResponse"
+                }
+              }
+            },
+            "description": "How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ],
+        "summary": "How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause"
       }
     },
     "/api/v1/browser/contexts/{id}": {

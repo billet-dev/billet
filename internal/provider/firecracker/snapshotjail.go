@@ -443,8 +443,26 @@ func (p *Provider) restoreInto(
 
 	// ONLY ONCE IT RUNS WITH ITS OWN METADATA: a fork released before that would read
 	// an empty document, and one never released runs nothing, which the unwind ends.
+	//
+	// A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEITHER ANSWERED NOR REFUSED WITHIN ITS
+	// BOUND IS TAKEN AS RELEASED (#1057): its guest may have read the release and gone on to register
+	// its runner and start its job, which an unwind would kill. It
+	// proved itself unique, so it reaches its network as one released. If it did go on, its job's
+	// end ends it; if its hold ended without releasing it, it runs nothing, as a cold guest whose
+	// agent exits does, and the listener's watch of an offline member retires it. A workspace's or
+	// a browser's is unwound: what its start asks of its guest next would find a held one at once.
+	unconfirmed := false
+
 	if err := p.releaseHold(ctx, spec.Name); err != nil {
-		return nil, err
+		if !spec.Forked || spec.Workload != provider.WorkloadJob || !errors.Is(err, errReleaseUnconfirmed) {
+			return nil, err
+		}
+
+		p.log.Warn("a runner's fork neither answered nor refused the release written to it, so it is taken as "+
+			"released: it may be running its job, and if it is not, the listener retires its runner as offline",
+			"instance", spec.Name, "error", err)
+
+		unconfirmed = true
 	}
 
 	released := p.phaseTime()
@@ -454,7 +472,7 @@ func (p *Provider) restoreInto(
 		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", (prepared.Sub(proved) - asked).Milliseconds(),
 		"asks_ms", asked.Milliseconds(),
 		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
-		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts))
+		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts), "release_confirmed", !unconfirmed)
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }
