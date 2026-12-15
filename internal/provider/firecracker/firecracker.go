@@ -277,6 +277,10 @@ type Provider struct {
 	// tapOwner reports the uid that owns a tap, and whether the device exists. A
 	// seam because it reads /sys, and because what a teardown deletes depends on it.
 	tapOwner func(tap string) (int, bool, error)
+	// deviceOwners is every id that is a network device's owner or group on the host, and
+	// the devices it is, whatever their names
+	// (#522): a VMM given one could open the device. A seam because it reads /sys.
+	deviceOwners func() (map[int][]string, error)
 	// tapAlias reports a tap's alias, empty for none, and whether the device exists: what
 	// proves a tap this deployment's (#1298). A seam for the same reasons.
 	tapAlias func(tap string) (string, bool, error)
@@ -591,6 +595,15 @@ func withPidOwner(f func(pid int, jailID string) (bool, error)) Option {
 	}
 }
 
+// withDeviceOwners replaces the kernel's answer to which uids own a network device.
+func withDeviceOwners(f func() (map[int][]string, error)) Option {
+	return func(p *Provider) {
+		if f != nil {
+			p.deviceOwners = f
+		}
+	}
+}
+
 // withTapOwner replaces the kernel's answer to whose a network device is.
 func withTapOwner(f func(tap string) (int, bool, error)) Option {
 	return func(p *Provider) {
@@ -723,6 +736,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		syncDir:        syncDirectory,
 		pidOwner:       pidIsVMM,
 		tapOwner:       sysTapOwner,
+		deviceOwners:   sysDeviceOwners,
 		tapAlias:       sysTapAlias,
 		cpuinfoPath:    "/proc/cpuinfo",
 		hostKernel:     unameKernel,
