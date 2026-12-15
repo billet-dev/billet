@@ -2608,14 +2608,26 @@ func (p *Provider) startAndRestore(ctx context.Context, j jail, spec provider.Sp
 
 	// A WORKSPACE'S FORK REACHES BEYOND ITS NAMESPACE ONLY NOW, proved and released
 	// (#1070): its rules were put in force held, before the VMM. SO DOES A RUNNER'S (#939).
+	//
+	// ON A CONTEXT OF ITS OWN, bounded, as the release was (#1057): a caller that gave up
+	// meanwhile would otherwise fail this, and so unwind a fork that may be running its job.
 	if recorded.Workspace != nil {
-		if err := p.openWorkspaceNetwork(ctx, j.id); err != nil {
+		opening, cancelOpening := context.WithTimeout(context.WithoutCancel(ctx), releasedStepBound)
+		err := p.openWorkspaceNetwork(opening, j.id)
+
+		cancelOpening()
+
+		if err != nil {
 			return nil, released(err)
 		}
 	}
 
 	return inst, nil
 }
+
+// releasedStepBound bounds each step a restore takes once its fork may run, on a context of
+// its own.
+const releasedStepBound = 30 * time.Second
 
 // startVMM runs the jailer, which chroots, drops privileges and execs the VMM, in the
 // network namespace netns names when it names one.
