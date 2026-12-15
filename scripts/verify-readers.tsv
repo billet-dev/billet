@@ -51,6 +51,7 @@ app/bundled.json	scripts/mknotices
 app/package.json	internal/edge
 app/src/api/	internal/edge
 app/src/ui/terminal.web.tsx	internal/edge
+app/src/workspaces/sharenotice.json	internal/workspace
 billet.example.yaml	internal/config
 deploy/	internal/ops/host
 deploy/billet.yaml	internal/config
@@ -161,3 +162,4 @@ deploy/billet-gateway.service	internal/config
 deploy/billet-gateway.socket	internal/config
 deploy/gateway.yaml	internal/config
 scripts/unit-sandboxes.sh	internal/ops/host
+sdk/live-view/viewer/view.js	internal/guestbrowser

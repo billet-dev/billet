@@ -582,7 +582,7 @@ func granteeStack(s *StackState) *StackState {
 
 func shareResponse(s *workspace.Share) apiwire.WorkspaceShare {
 	return apiwire.WorkspaceShare{Grantee: string(s.Kind), Login: s.GranteeLogin, GitHubID: s.GranteeID,
-		Role: string(s.Role), GrantedBy: s.GrantedBy, GrantedAt: stamp(s.GrantedAt), UpdatedAt: stamp(s.UpdatedAt)}
+		Role: apiwire.ShareRole(s.Role), GrantedBy: s.GrantedBy, GrantedAt: stamp(s.GrantedAt), UpdatedAt: stamp(s.UpdatedAt)}
 }
 
 // Share shares workspace id, the grant's person's own, with the person req names by

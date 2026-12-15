@@ -173,6 +173,7 @@ type (
 	WorkspaceHolders        = apiwire.WorkspaceHolders
 	WorkspaceHolder         = apiwire.WorkspaceHolder
 	ShareRequest            = apiwire.ShareRequest
+	ShareRole               = apiwire.ShareRole
 	ShareResponse           = apiwire.ShareResponse
 	WorkspaceShare          = apiwire.WorkspaceShare
 	PreviewURL              = apiwire.PreviewURL
@@ -432,6 +433,9 @@ func stillAuthorised(ctx context.Context, g *webauth.Grant, now time.Time) bool 
 
 // AgentState is what a workspace's coding agent is doing, as its guest reports it (#1324).
 type AgentState = apiwire.AgentState
+
+// AgentStartOutcome is what became of an owner's start of a workspace's agent, apiwire's.
+type AgentStartOutcome = apiwire.AgentStartOutcome
 
 // AgentStateReader is a backend that reads what a running workspace's coding agent is
 // doing, as its guest reports it (#1324): bounded, and never an error, so a guest that is

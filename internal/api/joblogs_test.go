@@ -22,13 +22,16 @@ import (
 // fakeLogs is a job's log as the API reads it: chunks and lines for jobs of a repository,
 // admitted as the edge's reader admits them, before anything of the log is read.
 type fakeLogs struct {
-	mu     sync.Mutex
-	repo   map[string]string
-	chunks []api.LogChunk
-	cut    bool
-	lines  api.JobLogLines
-	err    error
-	gate   chan struct{}
+	mu   sync.Mutex
+	repo map[string]string
+	// admission is what a lease's log is admitted by, where a test sets it, else provedJob of
+	// its repo.
+	admission map[string]alloc.JobRepository
+	chunks    []api.LogChunk
+	cut       bool
+	lines     api.JobLogLines
+	err       error
+	gate      chan struct{}
 	// chunkGate, when set, holds every Chunks until it is closed.
 	chunkGate chan struct{}
 	// read counts the reads past admission; asked the ranges Lines was asked.
@@ -61,7 +64,7 @@ type fakeLogs struct {
 
 func (f *fakeLogs) CheckQuery(string) error { return f.queryErr }
 
-func (f *fakeLogs) LinesAt(ctx context.Context, lease string, admit func(string) bool, lines []int64,
+func (f *fakeLogs) LinesAt(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, lines []int64,
 ) (api.JobLogLines, error) {
 	f.mu.Lock()
 	if f.askedAt == nil {
@@ -132,26 +135,48 @@ func (f *fakeLogs) searched() []api.LogSearchSpec {
 	return append([]api.LogSearchSpec(nil), f.searches...)
 }
 
-func (f *fakeLogs) admit(lease string, admit func(string) bool) error {
+func (f *fakeLogs) admit(lease string, admit func(alloc.JobRepository) bool) error {
 	repo, ok := f.repo[lease]
 	switch {
 	case !ok:
 		return alloc.ErrLeaseNotFound
-	case !admit(repo):
+	case !admit(f.admissionOf(lease, repo)):
 		return jobrecord.ErrNotAdmitted
 	}
 
 	return nil
 }
 
-func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(string) bool) error {
+// admissionOf is what a lease's log is admitted by.
+func (f *fakeLogs) admissionOf(lease, repo string) alloc.JobRepository {
+	if a, ok := f.admission[lease]; ok {
+		return a
+	}
+
+	return provedJob(repo)
+}
+
+// admissionNow is a lease's row as the fake holds it, for the jobs fake's Admission.
+func (f *fakeLogs) admissionNow(lease string) (alloc.JobRepository, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	repo, ok := f.repo[lease]
+	if !ok {
+		return alloc.JobRepository{}, false
+	}
+
+	return f.admissionOf(lease, repo), true
+}
+
+func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(alloc.JobRepository) bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	return f.admit(lease, admit)
 }
 
-func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(string) bool) ([]api.LogChunk, bool, error) {
+func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(alloc.JobRepository) bool) ([]api.LogChunk, bool, error) {
 	f.mu.Lock()
 	gate := f.chunkGate
 	f.mu.Unlock()
@@ -172,7 +197,7 @@ func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(string) bo
 	return f.chunks, f.cut, nil
 }
 
-func (f *fakeLogs) Lines(ctx context.Context, lease string, admit func(string) bool, first, last int64,
+func (f *fakeLogs) Lines(ctx context.Context, lease string, admit func(alloc.JobRepository) bool, first, last int64,
 ) (api.JobLogLines, error) {
 	f.mu.Lock()
 	if err := f.admit(lease, admit); err != nil {
@@ -224,11 +249,21 @@ func (f *fakeLogs) reads() int {
 func logsAPI(t *testing.T, logs api.JobLogs) *api.API {
 	t.Helper()
 
+	return logsAPIOf(t, logs, &fakeJobs{})
+}
+
+// logsAPIOf is logsAPI over jobs, whose rows are the logs fake's where jobs holds none.
+func logsAPIOf(t *testing.T, logs api.JobLogs, jobs *fakeJobs) *api.API {
+	t.Helper()
+
 	opts := []api.Option{}
 	if logs != nil {
 		opts = append(opts, api.WithJobLogs(logs))
 	}
-	a, err := api.New(&fakeJobs{}, nil, nil, nil, func() time.Time { return now }, opts...)
+	if f, ok := logs.(*fakeLogs); ok {
+		jobs.admissionFrom = f.admissionNow
+	}
+	a, err := api.New(jobs, nil, nil, nil, func() time.Time { return now }, opts...)
 	if err != nil {
 		t.Fatalf("api.New: %v", err)
 	}
@@ -460,7 +495,7 @@ func TestAPersonHoldsAtMostTwoNodeReads(t *testing.T) {
 		a := logsAPI(t, logs)
 		person := func(id string) *webauth.Grant {
 			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-				Subject: "p" + id, SubjectID: id}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+				Subject: "p" + id, SubjectID: id}, testScope(nil, []string{"acme/api"}), now.Add(time.Hour))
 			t.Cleanup(g.End)
 
 			return g
@@ -544,7 +579,7 @@ func TestAtMostEightLogReadsAskNodesAtOnce(t *testing.T) {
 		// A PERSON EACH, so no one person's share is what bounds them.
 		serve := func(i int, l string) *httptest.ResponseRecorder {
 			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, webauth.NewScope(nil, []string{"acme/api"}),
+				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, testScope(nil, []string{"acme/api"}),
 				now.Add(time.Hour))
 			t.Cleanup(g.End)
 			rec := httptest.NewRecorder()
@@ -614,7 +649,7 @@ func TestAJobsStepsAreAdmittedBeforeTheyWait(t *testing.T) {
 
 		serve := func(i int, l string) *httptest.ResponseRecorder {
 			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, webauth.NewScope(nil, []string{"acme/api"}),
+				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, testScope(nil, []string{"acme/api"}),
 				now.Add(time.Hour))
 			t.Cleanup(g.End)
 			rec := httptest.NewRecorder()
@@ -664,5 +699,52 @@ func TestOverlappingChunksAreCountedOnce(t *testing.T) {
 		{Step: 1, FirstLine: 4, LastLine: 5, Lines: 2, Ranges: []api.LogRange{{First: 4, Last: 5}}}}
 	if fmt.Sprintf("%+v", got.Steps) != fmt.Sprintf("%+v", want) || got.Incomplete {
 		t.Errorf("steps = %+v (incomplete %v)\nwant    %+v", got.Steps, got.Incomplete, want)
+	}
+}
+
+// A JOB'S LOG IS ADMITTED AGAIN BY ITS ROW ONCE READ (#519): a job proved, while its log was read, to a
+// repository the caller does not see answers as one that does not exist, and none of its log is written.
+func TestAJobsLogIsAdmittedAgainByItsRowOnceRead(t *testing.T) {
+	t.Parallel()
+
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"},
+		chunks: []api.LogChunk{{FirstLine: 0, Lines: 3, StepName: "secret-step"}},
+		lines:  api.JobLogLines{Lines: []api.JobLogLine{{Line: 0, Text: "secret-text"}}}}
+	jobs := &fakeJobs{admissionNow: map[string]alloc.JobRepository{lease(1): provedJob("acme/other")}}
+	a := logsAPIOf(t, logs, jobs)
+	g := grantFor(t, "acme/api")
+
+	for pattern, target := range map[string]string{
+		"/api/v1/jobs/{lease}/logs":       "/api/v1/jobs/" + lease(1) + "/logs",
+		"/api/v1/jobs/{lease}/logs/lines": "/api/v1/jobs/" + lease(1) + "/logs/lines?first=0&last=9",
+	} {
+		code, body := get(t, a, g, pattern, target)
+		if code != http.StatusNotFound || strings.Contains(string(body), "secret") {
+			t.Errorf("%s of a job proved elsewhere once read: %d %s; want 404 and none of its log", target, code, body)
+		}
+	}
+	if logs.reads() == 0 {
+		t.Error("the log was never read, so the second admission was never what refused")
+	}
+}
+
+// A JOB'S LOG IT COULD NOT TELL OF IS COULD-NOT-TELL (#519): a proved job of a name the grant holds
+// without GitHub's ids answers 503 on its steps and its lines, never as a job that does not exist.
+func TestAJobsLogItCouldNotTellOfIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, chunks: []api.LogChunk{{FirstLine: 0, Lines: 3}}}
+	a := logsAPI(t, logs)
+	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SessionID: lease(994)}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+	t.Cleanup(g.End)
+
+	for pattern, target := range map[string]string{
+		"/api/v1/jobs/{lease}/logs":       "/api/v1/jobs/" + lease(1) + "/logs",
+		"/api/v1/jobs/{lease}/logs/lines": "/api/v1/jobs/" + lease(1) + "/logs/lines?first=0&last=9",
+	} {
+		if code, body := get(t, a, g, pattern, target); code != http.StatusServiceUnavailable {
+			t.Errorf("%s of a name held without ids: %d %s; want 503", target, code, body)
+		}
 	}
 }

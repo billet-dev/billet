@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -1251,6 +1252,10 @@ func TestAuthorizeIsAskedOnlyOfAProvedKey(t *testing.T) {
 
 	if got := g.authority.authorizations(); len(got) != 1 || got[0].Login != "mona" || got[0].UserID != 9 {
 		t.Fatalf("Authorize was asked %+v for the proved key, want once for mona", got)
+	}
+	// AUTHORIZE IS HANDED THE KEY THAT WAS PROVED, the one the decision is bound to.
+	if got := g.authority.authorizations(); got[0].Key != base64.StdEncoding.EncodeToString(signer.PublicKey().Marshal()) {
+		t.Fatalf("Authorize was handed key %q, want the proved key's", got[0].Key)
 	}
 
 	g.authority.setAuthorize(fmt.Errorf("%w: mona has read access, not write", ErrRefused))
@@ -2553,5 +2558,37 @@ func TestAFailedAcceptDoesNotStopTheGateway(t *testing.T) {
 
 	if _, err := inner.Accept(); err == nil {
 		t.Error("the listener was left open")
+	}
+}
+
+// A TERMINAL'S RECHECK IS AUTHORISED FOR THE KEY IT WAS OPENED WITH (#519): the recheck hands
+// Authorize the key the handshake proved, so an Authority bound to that key keeps the terminal open.
+func TestATerminalsRecheckIsAuthorisedForTheKeyItWasOpenedWith(t *testing.T) {
+	t.Parallel()
+
+	// THE SECOND OF TWO LISTED KEYS, so a recheck handed the first listed key would be told apart.
+	_, first := newKey(t)
+	signer, line := newKey(t)
+	g := startGateway(t, []string{first, line}, func(c *Config) { c.Recheck = 20 * time.Millisecond })
+
+	client, err := dial(t, g.addr, testLease, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	_, _, _ = terminal(t, client, 24, 80)
+	want := base64.StdEncoding.EncodeToString(signer.PublicKey().Marshal())
+	deadline := time.Now().Add(10 * time.Second)
+	for len(g.authority.authorizations()) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the terminal was rechecked %d times; want at least twice", len(g.authority.authorizations())-1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i, a := range g.authority.authorizations() {
+		if a.Key != want {
+			t.Errorf("authorisation %d was handed key %q; want the terminal's proved key", i, a.Key)
+		}
 	}
 }

@@ -68,6 +68,7 @@
    operating/egress
    operating/credential-homes
    operating/workspaces-app
+   operating/comments-app
    operating/sealing
    operating/compatibility
    operating/upgrades

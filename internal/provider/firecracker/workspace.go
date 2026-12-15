@@ -397,6 +397,16 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	p.hostRulesMu.Lock()
 	defer p.hostRulesMu.Unlock()
 
+	// A WRITE THAT ENDS BEFORE ITS ROUTING IS DECIDED NARROWS NO GUEST (#2088): only one that proves
+	// billet's policy rules says a guest is routed by main.
+	decided := false
+
+	defer func() {
+		if !decided && p.egress != nil {
+			p.egress.SetRoutedByMain(false)
+		}
+	}()
+
 	// WHAT WAS LAST WRITTEN IS FORGOTTEN UNTIL THIS WRITE IS PROVED (#1467): a write that fails, or
 	// writes the rules without the host's networks, leaves rules in force that no record vouches for,
 	// so the next change of the networks rewrites them.
@@ -444,9 +454,19 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// AND THE HOST'S NETWORKS, read at every launch, restore and sweep (#1320): refused here
 	// beside the internal ranges, so a workspace whose own chain is gone still reaches none of
 	// its host's neighbours. Ones that cannot be read refuse the host's rules, as the guard does.
+	//
+	// A GUEST ROUTED BY MAIN (#2088) only once billet's policy rules route the workspace range by main
+	// or nowhere, proved from the kernel; and then the host's networks are main's alone. A guest's own
+	// rules follow (SetRoutedByMain) while those rules read as billet's, whatever becomes of this write,
+	// since they and not any table route its packets. THE REFUSAL OF EVERY TUNNEL OUTLIVES THEM for as
+	// long as any guest's own rules may still be main's (AnyRoutedByMain), on a node that has routed by
+	// main, so a rule removed by hand drops a guest's packet at a tunnel rather than lend it.
 	var (
 		onLink    []netip.Prefix
 		onLinkErr error
+		routeMain bool
+		routeErr  error
+		tunnels   bool
 	)
 
 	if p.egress != nil {
@@ -455,14 +475,46 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 				"storage network: %w", err)
 		}
 
-		if onLink, onLinkErr = p.egress.OnLink(); onLinkErr != nil {
+		if p.routesByMain() {
+			// THE NODE'S MARKER BEFORE ANY GUEST'S OWN RULES MAY BE NARROWED: what keeps the refusal of
+			// every tunnel once routing by main stops, however billet's policy rules have gone.
+			err := p.ensureRouteRules(ctx)
+			if err == nil {
+				err = installEmpty(p.cfg.ChrootBase, routedMarker)
+			}
+
+			// MAIN ASKED FOR AND NOT IN PLACE REFUSES THE CALLER once the host's rules are written as they
+			// can be, every table's networks refused and any way out but an Ethernet device: a launch is
+			// not started on a routing the node was not asked for, and a sweep says why.
+			if err != nil {
+				routeErr = fmt.Errorf("%w: %w", errNotRoutedByMain, err)
+			} else {
+				routeMain = true
+			}
+		}
+
+		p.egress.SetRoutedByMain(routeMain)
+		decided = true
+
+		// THE REFUSAL OF EVERY TUNNEL WHENEVER MAIN IS ASKED FOR, proved or not: it lends nothing, and
+		// billet check holds main's own way out to Ethernet. AND WHILE ANY GUEST'S OWN RULES MAY STILL BE
+		// MAIN'S on a node that has routed by main, however billet's policy rules have gone.
+		tunnels = p.routesByMain() || p.mayBeRoutedByMain()
+
+		readOnLink := p.egress.OnLink
+		if routeMain {
+			readOnLink = p.egress.OnLinkByMain
+		}
+
+		if onLink, onLinkErr = readOnLink(); onLinkErr != nil {
 			onLinkErr = fmt.Errorf("firecracker: could not tell which networks this host is on, to keep "+
 				"workspaces off them: %w", onLinkErr)
 		}
 	}
 
 	script, err := workspacenet.HostScript(workspacenet.HostRules{
-		Pool: p.pool, StorageMark: egress.StorageMark, GuestNets: guests, OnLink: onLink, Own: own,
+		Pool: p.pool, StorageMark: egress.StorageMark, GuestMarkBase: egress.GuestMarkBase,
+		GuestMarkMask: egress.GuestMarkMask, GuestNets: guests, OnLink: onLink, Own: own, Tunnels: tunnels,
 	})
 	if err != nil {
 		return err
@@ -471,15 +523,23 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// NETWORKS THAT CANNOT BE READ REFUSE THE HOST'S RULES, never write them from a guess: rules
 	// proved in force stay as they are, and rules that are gone come back without the host's
 	// networks, which refuse every other guest, the internal ranges and the host itself, and
-	// are written whole again once the networks read. Either way the caller is refused.
+	// are written whole again once the networks read. Either way the caller is refused. RULES IN
+	// FORCE AS THE LAST WRITE LEFT THEM STAY TOO (#2088): a change of routing changes what a write
+	// would hold, so rules written for the routing before, the host's networks among them, are no
+	// rules gone.
 	if onLinkErr != nil {
-		if p.hostRulesHold(ctx, script) == nil {
+		if p.hostRulesHold(ctx, script) == nil ||
+			(p.hostScriptApplied != "" && p.hostScriptByMain == routeMain &&
+				(!tunnels || strings.Contains(p.hostScriptApplied, tunnelsRefused)) &&
+				p.hostRulesHold(ctx, p.hostScriptApplied) == nil) {
 			return onLinkErr
 		}
 
 		if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), script, nil); err != nil {
 			return errors.Join(onLinkErr, err)
 		}
+
+		p.hostScriptApplied, p.hostScriptByMain = script, routeMain
 
 		return onLinkErr
 	}
@@ -488,6 +548,8 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 		return err
 	}
 
+	p.hostScriptApplied, p.hostScriptByMain = script, routeMain
+
 	if err := p.hostRulesHold(ctx, script); err != nil {
 		return err
 	}
@@ -495,8 +557,42 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// WHAT WAS WRITTEN AND PROVED, which a change of the host's networks is held to (#1467).
 	p.onLinkApplied = slices.Clone(onLink)
 
-	return nil
+	if p.egress != nil {
+		// A NODE ROUTED BY THE HOST ONCE MORE lets go of billet's policy rules, once no guest's own rules
+		// may still be main's: they are what says a tunnel is still refused, and the refusal goes only
+		// with them. A NODE THAT NEVER ROUTED BY MAIN, holding none of them, does nothing here.
+		//
+		// RULES THAT DO NOT ALL GO REFUSE THE CALLER, and so does billet's unreachable rule left without its
+		// lookup while it waits for them (a node killed between its two adds): it answers every guest in a
+		// namespace of its own unreachable. A read that fails on a node with no marker is no refusal, since
+		// a node that never routed by main holds none of them.
+		switch {
+		case p.routesByMain():
+		case p.mayHoldRouteRules() && !p.egress.AnyRoutedByMain():
+			err := p.removeRouteRules(ctx)
+
+			switch {
+			case err == nil:
+			case !p.hasRoutedByMain() && errors.Is(err, errRouteRulesUnread):
+				p.log.Warn("could not read this host's policy rules to tell whether billet's for routing guests by "+
+					"main are still here; this is asked again at the next write", "error", err)
+			default:
+				return fmt.Errorf("%w: %w", errRouteRulesLeft, err)
+			}
+		default:
+			if rules, err := p.egress.RouteRules(); err == nil && rules.Unreachable && !rules.Main {
+				return fmt.Errorf("%w: billet's rule answering %s unreachable is here without its lookup of main, "+
+					"and is taken away once no guest's own rules may be main's", errRouteRulesLeft, rules.Source)
+			}
+		}
+	}
+
+	return routeErr
 }
+
+// tunnelsRefused is what of the host's rules refuses a guest a tunnel (workspacenet.HostRules.Tunnels):
+// rules in force kept without it are no rules for a node that now asks for it (#2088).
+const tunnelsRefused = "meta oiftype != ether"
 
 // hostRulesHold says whether the host's tables hold every rule script makes.
 func (p *Provider) hostRulesHold(ctx context.Context, script string) error {
@@ -673,7 +769,9 @@ func (w *workspaceNet) close() {
 //  2. The veth, made inside it with the host's end placed in the host's namespace,
 //     which a name already taken there refuses; then the alias that names this
 //     microVM on the host's end, which is all a teardown deletes it on.
-//  3. The two ends' addresses and the namespace's own settings.
+//  3. The two ends' addresses and the namespace's own settings, and its route out through
+//     the host; then a browser session's egress probe (#1565), from inside the namespace
+//     before the list: no guest exists to speak, and no list refuses the edge.
 //  4. The guest's list on the host's end, once it holds the address the list's
 //     resolver binds to, and before the tap: no guest can send before it.
 //  5. The tap, with the golden's gateway on it.
@@ -808,6 +906,14 @@ func (p *Provider) buildWorkspaceNetwork(ctx context.Context, j jail, spec provi
 		{"route the namespace through the host", func() error {
 			return inside(ipBinary, "route", "add", "default", "via", n.link.HostAddr.Addr().String(), "dev",
 				workspacenet.Uplink)
+		}},
+		// A SESSION'S EGRESS, MEASURED (#1565): routed out as its guest's will be, and before its list
+		// or its guest exists, so the probe is the node's alone and no list refuses it. Never an
+		// error, and bounded.
+		{"measure a browser session's egress", func() error {
+			p.probeEgress(ctx, spec, w.ns)
+
+			return nil
 		}},
 		{"put the guest's list on the veth", func() error { return p.attachWorkspaceEgress(ctx, spec, n) }},
 		{"make the guest's tap", func() error { return p.guestLink(inside, res.Tap, res.UID) }},
@@ -1412,6 +1518,10 @@ func (p *Provider) notTheHosts(ns netNamespace) error {
 // and each list still hold without them, but a flush that took them took the masquerade
 // and the host's refusal of new connections toward every workspace with it.
 func (p *Provider) KeepWorkspaces(ctx context.Context, running []*provider.Instance) {
+	// THE GUEST BRIDGES' WAY OUT, put back at every sweep whatever runs (GHSA-7m25): a flush of its
+	// table, or a rule taken away, holds only until then.
+	p.keepBridgeExit(ctx)
+
 	// A NODE WITH NO RANGE RUNS NO WORKSPACE: New refuses to start one without a range
 	// while a veth of billet's is on the host.
 	if !p.pool.IsValid() {
@@ -1444,7 +1554,12 @@ func (p *Provider) KeepWorkspaces(ctx context.Context, running []*provider.Insta
 	}
 
 	if anyWorkspace {
-		if err := p.ensureHostRules(ctx); err != nil {
+		switch err := p.ensureHostRules(ctx); {
+		case errors.Is(err, errNotRoutedByMain) || errors.Is(err, errRouteRulesLeft):
+			p.log.Warn("the host's rules around running workspaces are in force, and guests in namespaces of their "+
+				"own are not routed as configured, so none is launched until they are; this is tried again at the "+
+				"next sweep", "error", err)
+		case err != nil:
 			p.log.Error("the host's rules around running workspaces are not in force, so their masquerade and "+
 				"the host's refusal of new connections toward them may be gone; this is tried again at the next "+
 				"sweep", "error", err)

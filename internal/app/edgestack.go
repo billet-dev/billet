@@ -26,12 +26,12 @@ type stackReader = guestReader[api.StackState]
 // newStackReader is the stack's reader over the ledger's computes and the plane's relay.
 func newStackReader(computes checkoutComputes, plane previewStreams) *stackReader {
 	return &stackReader{computes: computes, plane: plane, kind: nodeapi.StreamWorkspaceStack, parse: parseStack,
-		unknown: unknownStack, why: func(s api.StackState) string { return s.Why }, wait: stackBound,
+		unknown: unknownStack, why: func(s api.StackState) apiwire.AgentWhy { return s.Why }, wait: stackBound,
 		now: time.Now, answered: map[string]guestAnswer[api.StackState]{},
 		asking: map[string]*guestAsk[api.StackState]{}}
 }
 
-func unknownStack(why string) api.StackState {
+func unknownStack(why apiwire.AgentWhy) api.StackState {
 	return api.StackState{Read: apiwire.StackUnknown, Why: why, ReportedBy: apiwire.AgentReportedByGuest}
 }
 

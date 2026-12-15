@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -37,6 +38,11 @@ type Contexts interface {
 	// stood with its deletion's time: ErrNoContext for none and for another application's,
 	// ErrContextLocked while a persisting session holds it.
 	Delete(ctx context.Context, applicationID, id, by string) (BrowserContextView, error)
+	// Runs is a page of one of an application's contexts' runs (#1565), at most limit from before
+	// after, newest first, and the place the next page starts, nil at the last: another
+	// application's context has none.
+	Runs(ctx context.Context, applicationID, id string, after alloc.ContextRunPlace, limit int) (
+		[]browser.ContextRun, *alloc.ContextRunPlace, error)
 }
 
 // ContextCreate is a context's creation as the API asks it.
@@ -59,6 +65,8 @@ type BrowserContextView struct {
 	// Identity is the identity its sessions run with, its chosen fields; GuestReport is
 	// the guest's own fields its READY version's session reported: the guest's word.
 	Identity, GuestReport map[string]any
+	// Egress is its last address (#1565), nil with no READY version.
+	Egress *browser.ContextEgress
 }
 
 // ContextExists is a context's external id the application has, naming the context that
@@ -137,6 +145,11 @@ type BrowserContextResponse struct {
 	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the context
 	// that billet did not write: none of its sessions starts, and only deleting it mends that.
 	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`
+	// LastEgress is the context's last address (#1565, ADR-062): the address billet measured the
+	// session that wrote its READY version leave from, whose profile was saved from it. Its state
+	// says when that session's address is unknown, which is never read from another run. Absent
+	// before a READY version is saved.
+	LastEgress *BrowserContextEgressResponse `json:"last_egress,omitempty"`
 }
 
 // BrowserContextVersionResponse is a context's READY version: when it was saved and how
@@ -367,7 +380,7 @@ func contextResponse(v BrowserContextView) BrowserContextResponse {
 	out := BrowserContextResponse{ID: c.ID, ExternalID: c.ExternalID, Status: string(v.Status),
 		Identity: v.Identity, GuestReport: v.GuestReport, Chrome: c.PinnedChrome, EgressPool: c.EgressPool,
 		Stealth: c.Stealth, CreatedAt: timeStamp(c.CreatedAt), AllowedHosts: c.AllowedHosts,
-		AllowedHostsUnreadable: c.AllowedHostsUnreadable}
+		AllowedHostsUnreadable: c.AllowedHostsUnreadable, LastEgress: contextEgressResponse(v.Egress)}
 
 	if r := v.Ready; r != nil {
 		out.Ready = &BrowserContextVersionResponse{ID: r.ID, SavedAt: timeStamp(r.SettledAt), SizeBytes: r.PlainSize}

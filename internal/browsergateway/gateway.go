@@ -3,6 +3,7 @@ package browsergateway
 import (
 	"bufio"
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/microvmegress"
 )
 
@@ -57,20 +59,40 @@ type Config struct {
 	// Log is where the gateway says what it refused, by the refusal's kind alone: never a name or
 	// an address a session asked for.
 	Log *slog.Logger
+	// Held is whether this host holds or refuses an address now, asked of every address a session
+	// would reach: what it answers is refused, as Deny's is. A deployment's gateway leaves it nil,
+	// its unit denying it the host's own addresses (ProveRefusals); `billet dev browsers`' runs in
+	// the developer's own process, whose addresses change under it (#1031), and a Firecracker
+	// node's asks its guest's refusals as its rules hold them now (#1641).
+	Held func(netip.Addr) bool
+	// IPv4Only resolves and reaches IPv4 alone: a Firecracker node's sessions have no IPv6, and
+	// none of a node's refusals name it (#1641).
+	IPv4Only bool
+	// ProbeOrigin is the deployment's edge, as an https origin, at which the gateway presents a
+	// session's egress probe (#1565, ProbeEgress), and the only one: empty, it presents none.
+	ProbeOrigin string
 }
 
 // Gateway serves sessions' connections.
 type Gateway struct {
 	cfg   Config
 	slots chan struct{}
-	// reachable is whether a session may reach an address (admitted, against cfg.Deny), dial how
-	// the gateway reaches one, and idle how long a tunnel may carry nothing: what a test replaces.
+	// reachable is whether a session may reach an address (the public internet's, outside
+	// cfg.Deny and cfg.Held), public what the public internet is, dial how the gateway reaches one,
+	// and idle how long a tunnel may carry nothing: what a test replaces.
 	reachable func(netip.Addr) bool
-	dial      func(ctx context.Context, address string) (net.Conn, error)
-	idle      time.Duration
+	public    func(netip.Addr) bool
+	// probeReachable is whether the gateway's own probe may reach an address: what a session may
+	// reach but for cfg.Deny, which names the deployment's own edge (ProbeEgress).
+	probeReachable func(netip.Addr) bool
+	dial           func(ctx context.Context, address string) (net.Conn, error)
+	idle           time.Duration
 	// head is how long a request's head may take, and exchange how long a plain request's body and
 	// its answer may: what a test shortens.
 	head, exchange time.Duration
+	// probeRoots verifies the edge a session's egress probe is presented at (#1565): nil, the
+	// system's roots, which a test replaces.
+	probeRoots *x509.CertPool
 }
 
 // New is a gateway over cfg.
@@ -82,7 +104,26 @@ func New(cfg Config) (*Gateway, error) {
 	deny := unmapped(cfg.Deny)
 
 	g := &Gateway{cfg: cfg, slots: make(chan struct{}, maxConns), idle: tunnelIdle, head: headWait, exchange: exchangeWait}
-	g.reachable = func(a netip.Addr) bool { return admitted(a, deny) }
+	g.public = public
+	g.reachable = func(a netip.Addr) bool {
+		a = a.Unmap()
+
+		if !g.public(a) || (cfg.IPv4Only && !a.Is4()) || denied(a, deny) {
+			return false
+		}
+
+		return cfg.Held == nil || !cfg.Held(a)
+	}
+	// THE PROBE'S RULE IS A SESSION'S BUT FOR cfg.Deny, and nothing else of it.
+	g.probeReachable = func(a netip.Addr) bool {
+		a = a.Unmap()
+
+		if !g.public(a) || (cfg.IPv4Only && !a.Is4()) {
+			return false
+		}
+
+		return cfg.Held == nil || !cfg.Held(a)
+	}
 	g.dial = func(ctx context.Context, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialWait}).DialContext(ctx, "tcp", address)
 	}
@@ -93,6 +134,11 @@ func New(cfg Config) (*Gateway, error) {
 // Serve serves l, a TLS listener under the gateway's own key, until ctx ends, which ends every
 // connection it holds too; a connection past the gateway's bound is closed at once.
 func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
+	return g.serve(ctx, l, g.handle)
+}
+
+// serve accepts l's connections until ctx ends, each handled by handle within the gateway's bound.
+func (g *Gateway) serve(ctx context.Context, l net.Listener, handle func(context.Context, net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
 
@@ -132,7 +178,7 @@ func (g *Gateway) Serve(ctx context.Context, l net.Listener) error {
 			defer wg.Done()
 			defer func() { <-g.slots }()
 
-			g.handle(ctx, conn)
+			handle(ctx, conn)
 		}()
 	}
 }
@@ -208,6 +254,12 @@ func (g *Gateway) handle(ctx context.Context, conn net.Conn) {
 	}
 	defer release()
 
+	g.serveSession(cctx, conn, rule)
+}
+
+// serveSession serves conn's requests under rule, the session it was claimed for, until it ends or
+// cctx does.
+func (g *Gateway) serveSession(cctx context.Context, conn net.Conn, rule Rule) {
 	stop := context.AfterFunc(cctx, func() { _ = conn.Close() })
 	defer stop()
 
@@ -301,6 +353,41 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
+// ProbeEgress presents a session's egress probe at url from the gateway's own unit (#1565), so the
+// edge records the address a session's traffic leaves from: url exactly cfg.ProbeOrigin and the
+// probe's path, the edge's name resolved by the gateway's resolvers, and dialled as the gateway
+// dials a session's origin. ITS ONE EXCEPTION TO WHAT A SESSION REACHES IS cfg.Deny, which names
+// the deployment's own addresses and so its edge: lifted for whatever the configured name resolves
+// to, whose certificate is verified as that name before the probe is sent. An address that is not
+// public is refused it as a session's is (and, where Held is set, one this host holds; a
+// deployment's gateway leaves that to its unit), and nothing a session asks for is judged by it.
+// egressprobe.ErrRefused for a probe the edge records nothing for.
+func (g *Gateway) ProbeEgress(ctx context.Context, url string, probe *egressprobe.Secret) error {
+	if g.cfg.ProbeOrigin == "" || url != g.cfg.ProbeOrigin+egressprobe.Path {
+		return errProbeURL
+	}
+
+	resolve := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		// FULLY QUALIFIED, as every name the gateway resolves.
+		return g.cfg.Resolver.LookupNetIP(ctx, network, host+".")
+	}
+
+	admit := func(a netip.Addr) error {
+		if !g.probeReachable(a) {
+			return errors.New("browsergateway: the edge's address is not public, or is this host's")
+		}
+
+		return nil
+	}
+
+	dial := func(ctx context.Context, to netip.AddrPort) (net.Conn, error) { return g.dial(ctx, to.String()) }
+
+	return egressprobe.Present(ctx, egressprobe.Probe{URL: url, Secret: probe}, resolve, admit, dial, g.probeRoots)
+}
+
+// errProbeURL is a probe asked at anything but the configured edge's probe route.
+var errProbeURL = errors.New("browsergateway: a probe is presented at its configured edge's probe route alone")
+
 // judge answers the addresses a session may reach t at, in the order to try them: its name held to
 // the rule before anything is resolved, resolved by the gateway, and only the admitted addresses
 // kept. An address named literally is held as itself, and a listed session never names one.
@@ -320,8 +407,13 @@ func (g *Gateway) judge(ctx context.Context, t target, rule Rule) ([]netip.AddrP
 	lctx, cancel := context.WithTimeout(ctx, lookupWait)
 	defer cancel()
 
+	network := "ip"
+	if g.cfg.IPv4Only {
+		network = "ip4"
+	}
+
 	// FULLY QUALIFIED, so no search domain of the host's makes it a name the rule never judged.
-	addrs, err := g.cfg.Resolver.LookupNetIP(lctx, "ip", t.host+".")
+	addrs, err := g.cfg.Resolver.LookupNetIP(lctx, network, t.host+".")
 	if err != nil {
 		return nil, refusedLookup
 	}
@@ -571,7 +663,8 @@ func (g *Gateway) plain(ctx context.Context, conn net.Conn, req *http.Request, r
 	keep := !req.Close
 
 	// ITS HOST IS ITS AUTHORITY: Go's reader set req.Host to the absolute URL's host, whatever Host
-	// line the request carried (RFC 7230, 5.4), and req.Write sends it.
+	// line the request carried (RFC 7230, 5.4), or an intercepted request's reader set it to the name
+	// judged (interceptedRequest), and req.Write sends it.
 	stripHop(req.Header)
 	req.Close = true // ONE REQUEST AN ORIGIN CONNECTION: each is judged and dialled alone.
 

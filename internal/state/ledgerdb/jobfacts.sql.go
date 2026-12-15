@@ -44,15 +44,20 @@ SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        CAST(COALESCE(g.hello, 0) AS BIGINT) AS guest_hello,
        CAST(COALESCE(g.final_seen, 0) AS BIGINT) AS guest_final_seen,
        CAST(COALESCE(g.node_restarted, 0) AS BIGINT) AS guest_node_restarted,
-       g.first_received_at AS guest_first_received_at, g.last_received_at AS guest_last_received_at
+       g.first_received_at AS guest_first_received_at, g.last_received_at AS guest_last_received_at,
+       CAST(CASE WHEN m.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_memory,
+       CAST(COALESCE(m.kept_whole, 0) AS BIGINT) AS memory_kept_whole,
+       CAST(COALESCE(m.samples, 0) AS BIGINT) AS memory_samples,
+       m.peak_used_bytes AS memory_peak_used_bytes, m.peak_total_bytes AS memory_peak_total_bytes
   FROM job_history h
   LEFT JOIN job_series s ON s.lease_id = h.lease_id
-  LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id
+  LEFT JOIN job_guest_memory m ON m.lease_id = h.lease_id
+  LEFT JOIN job_guest_reports g ON g.lease_id = h.lease_id AND m.lease_id IS NULL
  WHERE h.started_at IS NOT NULL
    AND h.started_at >= CAST($1 AS TEXT)
    AND h.started_at <= CAST($2 AS TEXT)
    AND (h.started_at < CAST($2 AS TEXT) OR h.lease_id < CAST($3 AS TEXT))
-   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL)
+   AND (s.lease_id IS NOT NULL OR g.lease_id IS NOT NULL OR m.lease_id IS NOT NULL)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($4 AS BIGINT)
 `
@@ -85,6 +90,11 @@ type ListJobDetailPageRow struct {
 	GuestNodeRestarted   int64
 	GuestFirstReceivedAt sql.NullString
 	GuestLastReceivedAt  sql.NullString
+	HasMemory            int64
+	MemoryKeptWhole      int64
+	MemorySamples        int64
+	MemoryPeakUsedBytes  sql.NullInt64
+	MemoryPeakTotalBytes sql.NullInt64
 }
 
 // One page of the per-sample detail still kept for the jobs that started in
@@ -103,6 +113,13 @@ type ListJobDetailPageRow struct {
 //
 // has_series and has_guest SAY WHETHER A ROW EXISTS, because every column below
 // them is empty both for a row that holds nothing and for no row at all.
+//
+// A GUEST REPORT WHOSE MEMORY PEAK IS KEPT (#1043) IS NOT JOINED AT ALL: has_memory
+// says the small row is there, and has_guest is then 0, so a cold ledger reads no
+// page of the report. Its row is not merely left unselected: data comes before
+// every other column of job_guest_reports but its key, node, times, version,
+// schema and codec, so reading its counts and flags walks the blob's overflow
+// pages. The reader takes the peak from the small row.
 func (q *Queries) ListJobDetailPage(ctx context.Context, arg ListJobDetailPageParams) ([]ListJobDetailPageRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobDetailPage,
 		arg.Since,
@@ -138,6 +155,11 @@ func (q *Queries) ListJobDetailPage(ctx context.Context, arg ListJobDetailPagePa
 			&i.GuestNodeRestarted,
 			&i.GuestFirstReceivedAt,
 			&i.GuestLastReceivedAt,
+			&i.HasMemory,
+			&i.MemoryKeptWhole,
+			&i.MemorySamples,
+			&i.MemoryPeakUsedBytes,
+			&i.MemoryPeakTotalBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -155,6 +177,8 @@ func (q *Queries) ListJobDetailPage(ctx context.Context, arg ListJobDetailPagePa
 const listJobFacts = `-- name: ListJobFacts :many
 
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.workflow_ref, h.job_name,
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
@@ -195,6 +219,8 @@ type ListJobFactsRow struct {
 	Tier               string
 	Node               string
 	Repo               string
+	ProvedRepositoryID int64
+	ProvedOwnerID      int64
 	WorkflowRef        string
 	JobName            string
 	RunID              int64
@@ -260,6 +286,8 @@ func (q *Queries) ListJobFacts(ctx context.Context, arg ListJobFactsParams) ([]L
 			&i.Tier,
 			&i.Node,
 			&i.Repo,
+			&i.ProvedRepositoryID,
+			&i.ProvedOwnerID,
 			&i.WorkflowRef,
 			&i.JobName,
 			&i.RunID,
@@ -309,6 +337,8 @@ func (q *Queries) ListJobFacts(ctx context.Context, arg ListJobFactsParams) ([]L
 
 const listJobFactsOfOwner = `-- name: ListJobFactsOfOwner :many
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.workflow_ref, h.job_name,
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
@@ -336,6 +366,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
    AND h.started_at < CAST($2 AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) LIKE CAST($3 AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) NOT LIKE CAST($4 AS TEXT)
+   AND NOT (h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($5 AS BIGINT)
 `
@@ -353,6 +384,8 @@ type ListJobFactsOfOwnerRow struct {
 	Tier               string
 	Node               string
 	Repo               string
+	ProvedRepositoryID int64
+	ProvedOwnerID      int64
 	WorkflowRef        string
 	JobName            string
 	RunID              int64
@@ -416,6 +449,166 @@ func (q *Queries) ListJobFactsOfOwner(ctx context.Context, arg ListJobFactsOfOwn
 			&i.Tier,
 			&i.Node,
 			&i.Repo,
+			&i.ProvedRepositoryID,
+			&i.ProvedOwnerID,
+			&i.WorkflowRef,
+			&i.JobName,
+			&i.RunID,
+			&i.RunAttempt,
+			&i.Result,
+			&i.Conclusion,
+			&i.Disruption,
+			&i.StartedAt,
+			&i.ResultAt,
+			&i.GithubQueuedAt,
+			&i.Vcpu,
+			&i.Memory,
+			&i.PriceMicrosPerHour,
+			&i.InstanceType,
+			&i.HasUsage,
+			&i.Unmeasured,
+			&i.WindowMs,
+			&i.CpuUserUs,
+			&i.CpuSystemUs,
+			&i.GuestCpuUs,
+			&i.MemoryPeakBytes,
+			&i.OomKills,
+			&i.CpuSomeUs,
+			&i.EnergyActiveUj,
+			&i.EnergyIdleUj,
+			&i.EnergySource,
+			&i.ImageCache,
+			&i.ActionsCache,
+			&i.StickyCache,
+			&i.GitCache,
+			&i.BazelCache,
+			&i.GoCache,
+			&i.NpmCache,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listJobFactsOfOwnerID = `-- name: ListJobFactsOfOwnerID :many
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
+       h.workflow_ref, h.job_name,
+       CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
+            AS BIGINT) AS run_id,
+       h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.guest_cpu_us, 0) AS BIGINT) AS guest_cpu_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.oom_kills, 0) AS BIGINT) AS oom_kills,
+       CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.owner_id = CAST($1 AS BIGINT) AND h.owner_id > 0
+   AND h.started_at IS NOT NULL
+   AND h.started_at >= CAST($2 AS TEXT)
+   AND h.started_at < CAST($3 AS TEXT)
+   AND h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0
+ ORDER BY h.started_at DESC, h.lease_id DESC
+ LIMIT CAST($4 AS BIGINT)
+`
+
+type ListJobFactsOfOwnerIDParams struct {
+	OwnerID int64
+	Since   string
+	Until   string
+	MaxRows int64
+}
+
+type ListJobFactsOfOwnerIDRow struct {
+	LeaseID            string
+	Tier               string
+	Node               string
+	Repo               string
+	ProvedRepositoryID int64
+	ProvedOwnerID      int64
+	WorkflowRef        string
+	JobName            string
+	RunID              int64
+	RunAttempt         int64
+	Result             string
+	Conclusion         string
+	Disruption         string
+	StartedAt          string
+	ResultAt           string
+	GithubQueuedAt     string
+	Vcpu               int64
+	Memory             int64
+	PriceMicrosPerHour int64
+	InstanceType       string
+	HasUsage           int64
+	Unmeasured         string
+	WindowMs           int64
+	CpuUserUs          int64
+	CpuSystemUs        int64
+	GuestCpuUs         int64
+	MemoryPeakBytes    int64
+	OomKills           int64
+	CpuSomeUs          int64
+	EnergyActiveUj     int64
+	EnergyIdleUj       int64
+	EnergySource       string
+	ImageCache         string
+	ActionsCache       string
+	StickyCache        string
+	GitCache           string
+	BazelCache         string
+	GoCache            string
+	NpmCache           string
+}
+
+// ListJobFactsOfOwner for the owner GitHub knows by @owner_id (#519): the jobs whose
+// recorded owner id it is, whatever name each was recorded under, so a repository
+// renamed since its jobs ran is read whole. Each row's proved ids decide who is
+// shown it; a row whose ids are not proved for its run is read and admitted to
+// nobody by them. THE TERM owner_id > 0 IS job_history_owner_started's predicate,
+// which SQLite takes the partial index for only where the query carries it.
+func (q *Queries) ListJobFactsOfOwnerID(ctx context.Context, arg ListJobFactsOfOwnerIDParams) ([]ListJobFactsOfOwnerIDRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobFactsOfOwnerID,
+		arg.OwnerID,
+		arg.Since,
+		arg.Until,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListJobFactsOfOwnerIDRow
+	for rows.Next() {
+		var i ListJobFactsOfOwnerIDRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.Tier,
+			&i.Node,
+			&i.Repo,
+			&i.ProvedRepositoryID,
+			&i.ProvedOwnerID,
 			&i.WorkflowRef,
 			&i.JobName,
 			&i.RunID,
@@ -465,6 +658,8 @@ func (q *Queries) ListJobFactsOfOwner(ctx context.Context, arg ListJobFactsOfOwn
 
 const listJobFactsOfRepository = `-- name: ListJobFactsOfRepository :many
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
        h.workflow_ref, h.job_name,
        CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
             AS BIGINT) AS run_id,
@@ -491,6 +686,7 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
    AND h.started_at >= CAST($1 AS TEXT)
    AND h.started_at < CAST($2 AS TEXT)
    AND LOWER(COALESCE(h.repo, '')) = CAST($3 AS TEXT)
+   AND NOT (h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0)
  ORDER BY h.started_at DESC, h.lease_id DESC
  LIMIT CAST($4 AS BIGINT)
 `
@@ -507,6 +703,8 @@ type ListJobFactsOfRepositoryRow struct {
 	Tier               string
 	Node               string
 	Repo               string
+	ProvedRepositoryID int64
+	ProvedOwnerID      int64
 	WorkflowRef        string
 	JobName            string
 	RunID              int64
@@ -563,6 +761,162 @@ func (q *Queries) ListJobFactsOfRepository(ctx context.Context, arg ListJobFacts
 			&i.Tier,
 			&i.Node,
 			&i.Repo,
+			&i.ProvedRepositoryID,
+			&i.ProvedOwnerID,
+			&i.WorkflowRef,
+			&i.JobName,
+			&i.RunID,
+			&i.RunAttempt,
+			&i.Result,
+			&i.Conclusion,
+			&i.Disruption,
+			&i.StartedAt,
+			&i.ResultAt,
+			&i.GithubQueuedAt,
+			&i.Vcpu,
+			&i.Memory,
+			&i.PriceMicrosPerHour,
+			&i.InstanceType,
+			&i.HasUsage,
+			&i.Unmeasured,
+			&i.WindowMs,
+			&i.CpuUserUs,
+			&i.CpuSystemUs,
+			&i.GuestCpuUs,
+			&i.MemoryPeakBytes,
+			&i.OomKills,
+			&i.CpuSomeUs,
+			&i.EnergyActiveUj,
+			&i.EnergyIdleUj,
+			&i.EnergySource,
+			&i.ImageCache,
+			&i.ActionsCache,
+			&i.StickyCache,
+			&i.GitCache,
+			&i.BazelCache,
+			&i.GoCache,
+			&i.NpmCache,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listJobFactsOfRepositoryID = `-- name: ListJobFactsOfRepositoryID :many
+SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id,
+       h.workflow_ref, h.job_name,
+       CAST(CASE WHEN h.github_run_id > 0 THEN h.github_run_id ELSE COALESCE(h.run_id, 0) END
+            AS BIGINT) AS run_id,
+       h.run_attempt, h.result, COALESCE(h.conclusion, '') AS conclusion, h.disruption,
+       COALESCE(h.started_at, '') AS started_at, h.result_at, h.github_queued_at,
+       h.vcpu, h.memory, h.price_micros_per_hour, h.instance_type,
+       CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,
+       COALESCE(u.unmeasured, '') AS unmeasured,
+       CAST(COALESCE(u.window_ms, 0) AS BIGINT) AS window_ms,
+       CAST(COALESCE(u.cpu_user_us, 0) AS BIGINT) AS cpu_user_us,
+       CAST(COALESCE(u.cpu_system_us, 0) AS BIGINT) AS cpu_system_us,
+       CAST(COALESCE(u.guest_cpu_us, 0) AS BIGINT) AS guest_cpu_us,
+       CAST(COALESCE(u.memory_peak_bytes, 0) AS BIGINT) AS memory_peak_bytes,
+       CAST(COALESCE(u.oom_kills, 0) AS BIGINT) AS oom_kills,
+       CAST(COALESCE(u.cpu_some_us, 0) AS BIGINT) AS cpu_some_us,
+       CAST(COALESCE(u.energy_active_uj, 0) AS BIGINT) AS energy_active_uj,
+       CAST(COALESCE(u.energy_idle_uj, 0) AS BIGINT) AS energy_idle_uj,
+       COALESCE(u.energy_source, '') AS energy_source,
+       h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
+       h.npm_cache
+  FROM job_history h
+  LEFT JOIN job_usage u ON u.lease_id = h.lease_id
+ WHERE h.repository_id = CAST($1 AS BIGINT) AND h.repository_id > 0
+   AND h.started_at IS NOT NULL
+   AND h.started_at >= CAST($2 AS TEXT)
+   AND h.started_at < CAST($3 AS TEXT)
+   AND h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0
+ ORDER BY h.started_at DESC, h.lease_id DESC
+ LIMIT CAST($4 AS BIGINT)
+`
+
+type ListJobFactsOfRepositoryIDParams struct {
+	RepositoryID int64
+	Since        string
+	Until        string
+	MaxRows      int64
+}
+
+type ListJobFactsOfRepositoryIDRow struct {
+	LeaseID            string
+	Tier               string
+	Node               string
+	Repo               string
+	ProvedRepositoryID int64
+	ProvedOwnerID      int64
+	WorkflowRef        string
+	JobName            string
+	RunID              int64
+	RunAttempt         int64
+	Result             string
+	Conclusion         string
+	Disruption         string
+	StartedAt          string
+	ResultAt           string
+	GithubQueuedAt     string
+	Vcpu               int64
+	Memory             int64
+	PriceMicrosPerHour int64
+	InstanceType       string
+	HasUsage           int64
+	Unmeasured         string
+	WindowMs           int64
+	CpuUserUs          int64
+	CpuSystemUs        int64
+	GuestCpuUs         int64
+	MemoryPeakBytes    int64
+	OomKills           int64
+	CpuSomeUs          int64
+	EnergyActiveUj     int64
+	EnergyIdleUj       int64
+	EnergySource       string
+	ImageCache         string
+	ActionsCache       string
+	StickyCache        string
+	GitCache           string
+	BazelCache         string
+	GoCache            string
+	NpmCache           string
+}
+
+// ListJobFactsOfOwnerID for the repository GitHub knows by @repository_id, through
+// job_history_repository_started.
+func (q *Queries) ListJobFactsOfRepositoryID(ctx context.Context, arg ListJobFactsOfRepositoryIDParams) ([]ListJobFactsOfRepositoryIDRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobFactsOfRepositoryID,
+		arg.RepositoryID,
+		arg.Since,
+		arg.Until,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListJobFactsOfRepositoryIDRow
+	for rows.Next() {
+		var i ListJobFactsOfRepositoryIDRow
+		if err := rows.Scan(
+			&i.LeaseID,
+			&i.Tier,
+			&i.Node,
+			&i.Repo,
+			&i.ProvedRepositoryID,
+			&i.ProvedOwnerID,
 			&i.WorkflowRef,
 			&i.JobName,
 			&i.RunID,

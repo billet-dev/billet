@@ -214,7 +214,7 @@ d340aa161466 ADR-029 (#541): a tier can now ask for a re-run, on GitHub's proof 
 2256df345681 A refused acknowledgement is now recovered by replacing the session; the sentence names only an Escrow error and a failed AcquireJobs as still stopping every tier.
 234e2c160800 ADR-034: a docker node admits untrusted work with node.docker.untrusted_isolation: shared-kernel, for a pool GitHub proves private before every registration; the rule is restated in privilege-and-trust.md
 5f12c0688d5b ADR-034: init --repository with docker is refused unless --accept-shared-kernel accepts untrusted work for a private repository; the sentence now says so.
-56a78693bb74 The Codex review now names gpt-6.2-astra, which the owner asked every session to use on 2026-11-30; the command is otherwise unchanged.
+56a78693bb74 The Codex review now names gpt-6.3-astra, which the owner asked every session to use on 2026-12-14 (after gpt-6.2-astra on 2026-11-30); the command is otherwise unchanged.
 78c20df65da6 #512: the github row now names workspaces_app, a target's second App for workspaces; the rest of the row is unchanged.
 8b3d339ee3d8 #978 lets one App serve every repository target of an account, each token narrowed to its repository; billet-security's opening restates the keys billet holds per organization and per account.
 a62b8641abb2 #978 made the App key one per App rather than per target (a target sharing another's App reads its holder's parameter and file); billet-identity-and-ca's github-app reference states it.
@@ -224,3 +224,5 @@ a550c70db81a The guest's billet moved to /usr/libexec/billet, root's alone, beca
 9fe62eb7a47a moved whole to billet-providers-local/references/tart.md (#514), less the closing parenthesis that belonged to the overview it was cut from
 f9356c587e98 #519 added the app family, so the families are eleven and the sentence names `app`; billet-checks-and-lint says it now.
 80180c05fe0d #1031 added lambda-microvm and RunsJobs, BuysShapes and HoldsWorkspaceComputes beside RunsOnHost, so the sentence lists the seven kinds with lambda-microvm's four answers; billet-config/references/blocks.md says it now.
+d4a61eafa8f6 The runner-release workflow pushes a branch and opens an issue instead of a pull request (the repository keeps GitHub Actions from creating them, 2026-12-15); runner-deadline.md says it now.
+ceb91216299a A guest image build installs the runner its billet source pins, not whatever GitHub published (build-guest-image.sh reads the checkout's pinned.txt); runner-deadline.md says it now.

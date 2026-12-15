@@ -624,6 +624,9 @@ linters:
             - "$all"
             - "!${config-path}/internal/sealing/**"
             - "!${config-path}/internal/api/api.go"
+            # A PUSH MESSAGE IS ENCRYPTED IN TRANSIT FOR ONE DEVICE (RFC 8291), never kept: its
+            # aes128gcm record is the push protocol's, not a seal of billet's at rest (#519).
+            - "!${config-path}/internal/webpush/**"
             - "!$test"
           deny:
             - pkg: "crypto/cipher"
@@ -764,6 +767,16 @@ linters:
           list-mode: strict
           files:
             - "${config-path}/internal/psi/**"
+          allow:
+            - $gostd
+
+        # A pull request's comment of its own jobs (#519): what it holds and its one
+        # rendering, every name GitHub gave inert. A leaf of the standard library, so
+        # what decides which jobs are a pull request's own is never in it.
+        prcomment:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/prcomment/**"
           allow:
             - $gostd
 
@@ -1678,8 +1691,19 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - github.com/billet-dev/billet/internal/egressprobe
             - github.com/billet-dev/billet/internal/microvmegress
             - github.com/billet-dev/billet/internal/peercred
+
+        # A BROWSER SESSION'S EGRESS PROBE (#1565, ADR-061): the one request that presents it at its
+        # edge, which a node and the gateway both make; the standard library alone.
+        egressprobe:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/egressprobe/**"
+            - "!$test"
+          allow:
+            - $gostd
 
         # A MICROVM BROWSER IMAGE'S BUILD CONTEXT (ADR-057, #1031): its Dockerfile and the files it
         # copies, which a deployment zips into its code artifact; the standard library alone.
@@ -1855,6 +1879,14 @@ linters:
         # interface target (something with ExitCode and no Error): AsType's type
         # parameter is constrained to error and cannot express it, so that site
         # carries a //nolint with the reason.
+        # OPENAT2 IS ANSWERED ENOSYS UNDER systemd's RestrictSUIDSGID=, which billet's
+        # units set (#2071, measured on systemd 255.4, 2026-12-13): a suspension's
+        # scratch could not be opened under billet-node.service at all. A path is
+        # opened beneath the root following no link through regularfile, which walks
+        # where openat2 is refused; the guest's packages, which run under no unit of
+        # billet's, and the operator's release inspector are excluded below.
+        - pattern: '^unix\.Openat2$'
+          msg: "Open beneath the root following no link through regularfile.OpenDirBeneathRoot: billet's units answer openat2 ENOSYS (RestrictSUIDSGID=)."
         - pattern: '^errors\.As$'
           msg: "Use errors.AsType[T](err) (Go 1.26+): it returns the value with the bool, so a target cannot be used outside the branch that proved it was found."
         # sqlc's constructor hands back the FULL generated method set, which is
@@ -2003,6 +2035,13 @@ linters:
         linters:
           - forbidigo
         text: ledgerdb\.New
+
+      # openat2's one wrapper, and the packages that run in a guest or as the operator,
+      # under no unit of billet's, where nothing answers it ENOSYS (#2071).
+      - path: (^|/)internal/(regularfile|agentguest|guestsecrets|guestclone)/[^/]+\.go$|(^|/)internal/ops/host/releaseinspect_linux\.go$
+        linters:
+          - forbidigo
+        text: 'forbidden because "Open beneath the root following no link through regularfile'
 
       # internal/app IS the composition root, so it is the one package that
       # calls the role constructors, and each constructor's own package may call

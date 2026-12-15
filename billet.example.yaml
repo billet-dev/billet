@@ -240,6 +240,14 @@ server:
   #
   # flight_recorder: false
 
+  # Comment on a pull request with how its own jobs ran on billet, through each
+  # target's comments_app, on the repositories that App is installed on and no
+  # others. Off unless enabled, and refused with no comments_app to write with.
+  # See docs/operating/comments-app.md.
+  #
+  # pull_request_comments:
+  #   enabled: false
+
   # Tell a webhook or a Slack channel about a job: one that failed or was
   # cancelled, ran or waited past a duration, or was disrupted by billet itself.
   # A destination's address is a credential, so this names where to read it (an
@@ -343,6 +351,14 @@ server:
   #   fleet:
   #     viewers: [583231]
   #     org_admins: true
+  #   # Web push (#519): a person's devices told when their workspace's agent
+  #   # finishes or waits for them, through the push service their browser chose,
+  #   # one of services (the major browsers' by default). subject is who a push
+  #   # service contacts about this deployment's messages, the edge's public origin
+  #   # by default. Absent or not enabled, nothing is sent.
+  #   push:
+  #     enabled: true
+  #     subject: mailto:ops@example.com
 
   # WORKSPACES (ADR-017): long-lived VMs restored from a golden snapshot, one per
   # task, which only an explicit request suspends or destroys. Absent, this control
@@ -438,7 +454,9 @@ server:
   # interactive session, one a person signs in through its live view, idles for
   # interactive_idle_timeout instead, up to max_interactive_idle_timeout. Time only
   # asks: the session ends when its VMM is proved gone. Each at least 30s. Each live
-  # view's screencast is held to view_bandwidth a second (#1026), from 256KiB to 64MiB.
+  # view's screencast is held to view_bandwidth a second (#1026), from 256KiB to 64MiB,
+  # and every view's together to edge_view_bandwidth (#1346), from 4MiB to 16GiB, until
+  # every view is down to a message a second.
   # browsers:
   #   golden_images: [chrome@verified]
   #   max_vcpu: 2
@@ -451,11 +469,17 @@ server:
   #   max_lifetime: 24h
   #   start_timeout: 3m
   #   view_bandwidth: 4MiB
+  #   edge_view_bandwidth: 256MiB
   #   # Refuse a session whose application, context and request name no list of
   #   # allowed hosts (#1031); an application's operator sets its list with
   #   # `billet applications allowed-hosts`. A listed session runs only on a node
   #   # that enforces its list (wire 95).
   #   require_allowed_hosts: false
+  #   # Measure each session's egress address as it starts (#1565): its node dials the
+  #   # edge's probe from the session's own network, and the edge records the address it
+  #   # saw. Needs server.edge.applications at an https public_url; turn it on only where
+  #   # the edge sees its peers' own addresses, never behind a proxy.
+  #   egress_probe: false
   #   # The sites a session runs at, each one of `sites:`: placed and started, and its
   #   # browser golden built, only on a node registered at one of them, and one not yet
   #   # recorded running elsewhere when the list changes released (site_not_offered).
@@ -629,6 +653,16 @@ github:
   #   app_id: 0
   #   installation_id: 0
   #   private_key_path: /etc/billet/workspaces-app-private-key.pem
+  # The target's comments App (#519): a THIRD App, with pull requests write
+  # alone, that billet comments on a pull request through to say how its own
+  # jobs ran. GitHub's grant also reads every pull request's patches, which
+  # billet never does. It comments only on the repositories it is installed on.
+  # `billet github-app create --comments --config <this file>` creates it and
+  # writes this block. File identity only, and not in backups yet (#991).
+  # comments_app:
+  #   app_id: 0
+  #   installation_id: 0
+  #   private_key_path: /etc/billet/comments-app-private-key.pem
 
 # Further targets, each an organization or a repository with its own App, or a
 # further repository served by the App another target holds for its owner. One
@@ -1018,6 +1052,26 @@ node:
     # shared or link-local range.
     #
     # workspace_network: 10.231.0.0/18
+
+    # HOW A GUEST IN A NAMESPACE OF ITS OWN LEAVES THE HOST (#2088): a workspace,
+    # a browser session or a runner's fork. `host`, the default, routes it by the
+    # host's own policy, and refuses it every network any table reaches directly.
+    # `main` routes it by the main table alone, by two policy rules for
+    # workspace_network at priorities 98 and 99, so a VPN that routes by a table
+    # of its own (WARP in Include mode) neither carries it nor refuses it the
+    # hosts that VPN routes. The host must reach its storage network by main.
+    #
+    # workspace_routing: main
+
+    # HOW A GUEST ON THE TRUSTED BRIDGE LEAVES THE HOST. `main`, the default, routes
+    # it by the main table alone and drops any of its packets leaving by a device
+    # that is not Ethernet, so a VPN that routes by a table of its own (WARP in
+    # Include mode) never carries it under the host's identity. `host` leaves it to
+    # the host's own routing, for trusted jobs sent through a VPN on purpose. The
+    # untrusted bridge is always routed by main. Main's own default device is let out
+    # whatever it is, so a host whose way out is a tunnel keeps working.
+    #
+    # bridge_routing: host
 
     # GIVE A GUEST'S FREED MEMORY BACK TO THE HOST (#753). Every guest this node
     # boots gets a balloon left deflated, with free page reporting on, so memory a

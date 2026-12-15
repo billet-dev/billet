@@ -44,7 +44,7 @@ func TestTheEdgesAlertsAreTheConfiguredRulesWithTheirMutes(t *testing.T) {
 		t.Fatal("a configuration naming alerts was not offered them")
 	}
 
-	rules, notices, err := (&edgeAlerts{rules: cfg.Server.Alerts.Rules, a: a}).Read(t.Context(), func(string) bool { return true }, 10)
+	rules, notices, err := (&edgeAlerts{rules: cfg.Server.Alerts.Rules, a: a}).Read(t.Context(), func(alloc.JobRepository) bool { return true }, 10)
 	if err != nil || len(notices) != 0 {
 		t.Fatalf("Read: %v, %d notices", err, len(notices))
 	}
@@ -70,7 +70,7 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 	githubForWorkspaces(t, "admin")
 	a, seen := jobOn(t)
 	if err := a.RecordJobIdentity(t.Context(), seen, alloc.HistoryJob{JobID: "41", Owner: "acme",
-		Repository: "api"}); err != nil {
+		Repository: "api", RunID: 41000}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,8 +85,18 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := a.RecordJobIdentity(t.Context(), other.ID, alloc.HistoryJob{JobID: "42", Owner: "acme",
-		Repository: "secret"}); err != nil {
+		Repository: "secret", RunID: 42000}); err != nil {
 		t.Fatal(err)
+	}
+	// EACH JOB PROVED BY GITHUB'S IDS for its run, which alone admit a reader to it (#519).
+	for _, proof := range []struct {
+		repo           string
+		run, id, owner int64
+	}{{"acme/api", 41000, 501, 10}, {"acme/secret", 42000, 502, 10}} {
+		if n, err := a.RecordRepositoryProof(t.Context(), proof.repo, proof.run, proof.id, proof.owner, alloc.RunPullRequests{}); err != nil ||
+			n != 1 {
+			t.Fatalf("prove %s: %d, %v", proof.repo, n, err)
+		}
 	}
 
 	for _, lease := range []string{seen, other.ID} {
@@ -111,7 +121,8 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 	}
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "mona"},
-		webauth.NewScope(nil, []string{"acme/api"}), time.Now().Add(time.Hour))
+		webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/api", ID: 501, OwnerID: 10}}),
+		time.Now().Add(time.Hour))
 	t.Cleanup(g.End)
 
 	rec := httptest.NewRecorder()

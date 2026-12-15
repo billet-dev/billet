@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/egress"
 )
 
@@ -106,7 +107,10 @@ func egressHarnessIn(t *testing.T, k *egressKernel, dir string, opts ...egress.O
 	// THE EXCLUSION A FILE OF ITS OWN, never the host's namespace's under /run/billet/locks,
 	// and no device holding any interface.
 	// THE HOST'S NETWORKS FIXED, never the machine's own, which a test's options replace.
-	host := egress.NewHost(dir, slog.Default(), append([]egress.Option{egress.WithRunner(k.run),
+	// MAIN'S WAY OUT UNREAD, never the machine's own, so a guest bridge's way out is left as it is
+	// (GHSA-7m25) unless a test's options say how main leaves.
+	host := newTestEgressHost(dir, slog.Default(), append([]egress.Option{egress.WithRunner(k.run),
+		egress.WithInterceptor(browsergateway.NewNodeInterceptor(nil)),
 		egress.WithLocalAddresses(func() ([]netip.Prefix, error) {
 			return []netip.Prefix{netip.MustParsePrefix("10.200.0.5/24")}, nil
 		}),
@@ -317,7 +321,7 @@ func TestAListIsRefusedWhereThereIsNoWayToApplyIt(t *testing.T) {
 		t.Fatalf("cloned %q for a guest that was refused", got)
 	}
 
-	unprepared := newHarness(t, WithEgress(egress.NewHost(t.TempDir(), slog.Default())))
+	unprepared := newHarness(t, WithEgress(newTestEgressHost(t.TempDir(), slog.Default())))
 
 	if _, err := unprepared.p.Launch(t.Context(), spec); !errors.Is(err, egress.ErrNotReady) {
 		t.Fatalf("Launch on a host not prepared = %v", err)
@@ -477,4 +481,18 @@ func TestALaunchThatCouldNotUnwindKeepsItsRules(t *testing.T) {
 	if !k.holds("delete chain bridge billet_egress job_" + theInstance) {
 		t.Fatalf("the destroy that finished the job left its rules: %q", k.all())
 	}
+}
+
+// newTestEgressHost is egress.NewHost reading neither main's way out nor the guest bridges' rules from the
+// machine it runs on (GHSA-7m25): both are could-not-tell, so a guest bridge's way out is left as it is,
+// unless opts say otherwise.
+func newTestEgressHost(dir string, log *slog.Logger, opts ...egress.Option) *egress.Host {
+	return egress.NewHost(dir, log, append([]egress.Option{
+		egress.WithMainExit(func() (egress.MainExit, error) {
+			return egress.MainExit{}, errors.New("main's way out is not read in this test")
+		}),
+		egress.WithBridgeRules(func(map[string]netip.Prefix) (egress.BridgeRules, error) {
+			return egress.BridgeRules{}, errors.New("the bridges' rules are not read in this test")
+		}),
+	}, opts...)...)
 }

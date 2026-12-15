@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
@@ -113,6 +114,13 @@ func (f *fakeContexts) Delete(_ context.Context, applicationID, id, by string) (
 	v.Context.DeletedAt = now
 
 	return v, nil
+}
+
+// Runs answers no runs: runsContexts holds a context's.
+func (f *fakeContexts) Runs(context.Context, string, string, alloc.ContextRunPlace, int) ([]browser.ContextRun,
+	*alloc.ContextRunPlace, error,
+) {
+	return nil, nil, nil
 }
 
 func contextsAPI(t *testing.T, c api.Contexts) *api.API {
@@ -307,8 +315,12 @@ func TestAStartMidSaveIsToldWhenToAskAgain(t *testing.T) {
 		rec.Body.Bytes()); err != nil {
 		t.Errorf("the answer is not the document's: %v", err)
 	}
+	if err := openapi.ValidateHeaders(schema(t), http.MethodPost, "/api/v1/browser/sessions", rec.Code,
+		rec.Result().Header); err != nil {
+		t.Errorf("the answer's headers are not the document's: %v", err)
+	}
 
-	if rec.Code != http.StatusConflict || rec.Header().Get("Retry-After") != "2" ||
+	if rec.Code != http.StatusConflict || rec.Result().Header.Get("Retry-After") != "2" ||
 		codeOf(t, rec.Body.Bytes()) != api.CodeContextNotReady {
 		t.Errorf("a start mid-save answered %d, Retry-After %q, %s", rec.Code, rec.Header().Get("Retry-After"),
 			rec.Body)

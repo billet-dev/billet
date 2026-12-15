@@ -23,7 +23,8 @@ func Jobs(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: billet jobs show <lease> | billet jobs show --run <run id> | billet jobs wait | " +
 			"billet jobs runtimes | billet jobs export | billet jobs stats | billet jobs site --out DIR | " +
-			"billet jobs rightsize | billet jobs attach <lease> | billet jobs release <lease>")
+			"billet jobs rightsize | billet jobs guest-memory backfill | billet jobs attach <lease> | " +
+			"billet jobs release <lease>")
 	}
 	switch args[0] {
 	case "show":
@@ -44,10 +45,12 @@ func Jobs(ctx context.Context, env cli.Env, args []string) error {
 		return cmdJobsSite(ctx, env, args[1:])
 	case "rightsize":
 		return cmdJobsRightsize(ctx, env, args[1:])
+	case "guest-memory":
+		return cmdJobsGuestMemory(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown jobs command %q; try show, wait, runtimes, export, stats, site, rightsize, attach "+
-		"or release", args[0])
+	return fmt.Errorf("unknown jobs command %q; try show, wait, runtimes, export, stats, site, rightsize, "+
+		"guest-memory, attach or release", args[0])
 }
 
 // cmdJobsShow prints one job's history and what the host measured it do, or

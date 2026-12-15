@@ -179,7 +179,11 @@ func (q *Queries) ListAlertMarks(ctx context.Context, since string) ([]ListAlert
 
 const listAlertNoticesPage = `-- name: ListAlertNoticesPage :many
 SELECT o.id, o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
-       COALESCE(h.repo, '') AS repo
+       COALESCE(h.repo, '') AS repo,
+       CAST(COALESCE(h.repository_id, 0) AS BIGINT) AS repository_id,
+       CAST(COALESCE(h.owner_id, 0) AS BIGINT) AS owner_id,
+       CAST(COALESCE(h.repository_run_id, 0) AS BIGINT) AS repository_run_id,
+       CAST(COALESCE(h.github_run_id, 0) AS BIGINT) AS github_run_id
   FROM alert_outbox o
   LEFT JOIN job_history h ON h.lease_id = o.lease_id
  WHERE o.created_at <= CAST($1 AS TEXT)
@@ -196,14 +200,18 @@ type ListAlertNoticesPageParams struct {
 }
 
 type ListAlertNoticesPageRow struct {
-	ID             string
-	RuleName       string
-	LeaseID        string
-	AlertCondition string
-	State          string
-	CreatedAt      string
-	SettledAt      string
-	Repo           string
+	ID              string
+	RuleName        string
+	LeaseID         string
+	AlertCondition  string
+	State           string
+	CreatedAt       string
+	SettledAt       string
+	Repo            string
+	RepositoryID    int64
+	OwnerID         int64
+	RepositoryRunID int64
+	GithubRunID     int64
 }
 
 // One page of the outbox's notice rows (one a destination), newest first, at or before @upto
@@ -235,6 +243,10 @@ func (q *Queries) ListAlertNoticesPage(ctx context.Context, arg ListAlertNotices
 			&i.CreatedAt,
 			&i.SettledAt,
 			&i.Repo,
+			&i.RepositoryID,
+			&i.OwnerID,
+			&i.RepositoryRunID,
+			&i.GithubRunID,
 		); err != nil {
 			return nil, err
 		}

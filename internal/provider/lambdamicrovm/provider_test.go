@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/billet-dev/billet/internal/awsmicrovm"
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmbridge"
@@ -358,6 +360,38 @@ type fakeGateway struct {
 	forgetErr error
 	order     *[]string
 	identity  [32]byte
+	// probes is each probe the gateway was asked to present, as "url probe", probeErr what it
+	// answers, and probeBlock whether it answers only once its context ends (or the test's own
+	// guard passes), probeLeft how long that context had when it was asked.
+	probes     []string
+	probeErr   error
+	probeBlock bool
+	probeLeft  time.Duration
+}
+
+func (g *fakeGateway) Probe(ctx context.Context, url string, probe *egressprobe.Secret) error {
+	g.mu.Lock()
+	g.probes = append(g.probes, url+" "+probe.Reveal())
+	*g.order = append(*g.order, "probe")
+
+	g.probeLeft = -1
+	if d, ok := ctx.Deadline(); ok {
+		g.probeLeft = time.Until(d)
+	}
+
+	block, err := g.probeBlock, g.probeErr
+	g.mu.Unlock()
+
+	if block {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * provider.EgressProbeWithin):
+			return errors.New("the probe's context never ended")
+		}
+	}
+
+	return err
 }
 
 func (g *fakeGateway) Register(_ context.Context, d browsergateway.Digest, hosts []string) error {
@@ -403,12 +437,34 @@ type rig struct {
 	l     *fakeLambda
 	g     *fakeGateway
 	order []string
+	// logs is what the provider logged.
+	logs *lockedLog
+}
+
+// lockedLog is a log a provider writes from its own goroutines and a test reads.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.String()
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
-	r := &rig{}
+	r := &rig{logs: &lockedLog{}}
 	r.l = newFakeLambda(t, &r.order)
 	r.g = &fakeGateway{held: map[browsergateway.Digest][]string{}, order: &r.order, identity: sha256.Sum256([]byte("gw"))}
 
@@ -427,7 +483,7 @@ func newRig(t *testing.T) *rig {
 
 			return microvmbridge.Dial(ctx, url, nil, client, class, secret, microvmbridge.Options{})
 		},
-		Log: slog.New(slog.DiscardHandler),
+		Log: slog.New(slog.NewTextHandler(r.logs, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1612,5 +1668,115 @@ func TestTheStoreIsTheAccountAndRegion(t *testing.T) {
 		if id, err := other.p.StoreID(t.Context()); err == nil {
 			t.Errorf("an account %s is the store %q", name, id)
 		}
+	}
+}
+
+// A SESSION'S EGRESS IS MEASURED BY ITS GATEWAY BEFORE ITS MICROVM RUNS (#1565): the gateway presents
+// the session's probe once, before the run is sent; a probe the gateway could not present leaves
+// the launch to go on; and a launch with no probe asks the gateway for none.
+func TestASessionsEgressIsProbedByItsGatewayBeforeItsRun(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-probed", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+		Probe: provider.NewProbeSecret("the-probe")}
+	r.g.probeErr = errors.New("the gateway could not present it")
+
+	if inst, err := r.launch(t, spec); err != nil || !inst.Running {
+		t.Fatalf("a launch whose probe failed: %+v, %v", inst, err)
+	}
+
+	r.g.mu.Lock()
+	probes, order := slices.Clone(r.g.probes), slices.Clone(r.order)
+	r.g.mu.Unlock()
+
+	if len(probes) != 1 || probes[0] != "https://edge.example/browser/egress-probe the-probe" {
+		t.Errorf("the gateway was asked to present %q", probes)
+	}
+
+	probe, run := slices.Index(order, "probe"), slices.Index(order, "run")
+	if probe < 0 || run < 0 || probe > run {
+		t.Errorf("the order was %q, want the probe before the run", order)
+	}
+
+	none := newRig(t)
+
+	if _, err := none.launch(t, browserSpec(t, "billet-ws-none", nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(none.g.probes) != 0 {
+		t.Errorf("a launch with no probe asked the gateway for %q", none.g.probes)
+	}
+}
+
+// A SESSION'S PROBE HOLDS ITS LAUNCH NO LONGER THAN ITS BOUND (#1565): a gateway that never answers
+// is given a context ending within provider.EgressProbeWithin, and the launch goes on once it ends.
+func TestASessionsProbeHoldsItsLaunchNoLongerThanItsBound(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.g.probeBlock = true
+
+	spec := browserSpec(t, "billet-ws-slow", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+		Probe: provider.NewProbeSecret("the-probe")}
+
+	if inst, err := r.launch(t, spec); err != nil || !inst.Running {
+		t.Fatalf("a launch whose gateway never answered its probe: %+v, %v", inst, err)
+	}
+
+	r.g.mu.Lock()
+	left := r.g.probeLeft
+	r.g.mu.Unlock()
+
+	if left <= 0 || left > provider.EgressProbeWithin {
+		t.Errorf("the gateway was asked with %v left, want a deadline within %v", left, provider.EgressProbeWithin)
+	}
+
+	if logs := r.logs.String(); !strings.Contains(logs, "did not answer its probe within its bound") {
+		t.Errorf("a probe whose bound passed logged %q", logs)
+	}
+}
+
+// A START WHOSE PROBE HOLDS NO PROBE SAYS SO, AND ASKS ITS GATEWAY NOTHING (#1565).
+func TestAStartWhoseProbeHoldsNoProbeSaysSo(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	spec := browserSpec(t, "billet-ws-empty", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe"}
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	if logs := r.logs.String(); !strings.Contains(logs, "its start's probe holds no probe") || len(r.g.probes) != 0 {
+		t.Errorf("a start with no probe logged %q and asked the gateway %q", logs, r.g.probes)
+	}
+}
+
+// A LAUNCH THAT ENDS BEFORE ITS PROBE IS ANSWERED SAYS SO, never that its gateway's bound passed
+// (#1565): its own context's deadline, shorter than the probe's bound, ends the probe.
+func TestALaunchThatEndsBeforeItsProbeIsAnsweredSaysSo(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.g.probeBlock = true
+
+	spec := browserSpec(t, "billet-ws-ended", nil)
+	spec.Browser.EgressProbe = &provider.EgressProbe{URL: "https://edge.example/browser/egress-probe",
+		Probe: provider.NewProbeSecret("the-probe")}
+
+	ctx, cancel := context.WithTimeout(t.Context(), provider.EgressProbeWithin/10)
+	defer cancel()
+
+	r.p.probeEgress(ctx, spec)
+
+	if logs := r.logs.String(); !strings.Contains(logs, "launch ended before its egress probe was answered") ||
+		strings.Contains(logs, "within its bound") {
+		t.Errorf("a launch that ended before its probe logged %q", logs)
 	}
 }

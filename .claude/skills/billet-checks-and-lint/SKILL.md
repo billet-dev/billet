@@ -17,6 +17,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **A session verifies what it changed with `scripts/gates/verify.sh`; the full gate is CI's.**
 - **Before an admin merge, every session runs the one pre-merge gate, `scripts/gates/premerge.sh <base>`, on billet-testenv, in a gate slot.**
+- **Premerge races the packages whose own non-test Go changed, under the heavy lock, and tests a changed ledger against a throwaway PostgreSQL of CI's image (#2068).**
 - **A green `scripts/gates/check.sh` is necessary, not sufficient.**
 - **Lint runs twice, and the second pass is the one that speaks for production.**
 - **Coverage instrumentation is part of the gate.**

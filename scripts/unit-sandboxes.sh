@@ -229,6 +229,15 @@ EOF
         return 1
     fi
 
+    # THE NODE OPENS BENEATH A ROOT FOLLOWING NO LINK, as a suspension's scratch is (#2071): its
+    # exercise must have done so under the unit's own filters, or a dropped declaration would leave
+    # this gate green while the open it guards went untried.
+    if [ "${unit}" = billet-node.service ] && ! grep -Eq '^ok +no-links +/tmp$' /tmp/journal; then
+        why="${unit} did not open /tmp beneath the root, following no link, under its sandbox"
+        unstub "${unit}"
+        return 1
+    fi
+
     if ! systemctl stop "${unit}"; then
         why="${unit} could not be stopped after its exercise"
         unstub "${unit}"

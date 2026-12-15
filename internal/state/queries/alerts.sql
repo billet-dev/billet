@@ -162,7 +162,11 @@ SELECT rule_name, destination, lease_id, alert_condition, last_error, settled_at
 -- for a lease the ledger holds no job for. THE CURSOR IS A RANGE, NOT AN OR, so
 -- alert_outbox_created_idx is scanned from the cursor down.
 SELECT o.id, o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
-       COALESCE(h.repo, '') AS repo
+       COALESCE(h.repo, '') AS repo,
+       CAST(COALESCE(h.repository_id, 0) AS BIGINT) AS repository_id,
+       CAST(COALESCE(h.owner_id, 0) AS BIGINT) AS owner_id,
+       CAST(COALESCE(h.repository_run_id, 0) AS BIGINT) AS repository_run_id,
+       CAST(COALESCE(h.github_run_id, 0) AS BIGINT) AS github_run_id
   FROM alert_outbox o
   LEFT JOIN job_history h ON h.lease_id = o.lease_id
  WHERE o.created_at <= CAST(@upto AS TEXT)

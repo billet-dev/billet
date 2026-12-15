@@ -1963,3 +1963,41 @@ func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
 		t.Errorf("an unreadable directory: %v, want it said as unread", err)
 	}
 }
+
+// A FRESH CONTAINER'S CHROME REACHES OUT THROUGH ITS GATEWAY, where it names one (#1031): its
+// launch is given the proxy, a fresh engine with none is given no proxy, and neither a fork's
+// engine nor a MicroVM's is given the fresh one.
+func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
+	t.Parallel()
+
+	proxied := func(e *Engine) []string {
+		var got []string
+
+		for _, a := range e.launchArgs(&browser{id: validIdentity(), profile: t.TempDir()}, Addition{}) {
+			if strings.HasPrefix(a, "--proxy-server=") || strings.HasPrefix(a, "--force-webrtc-ip-handling-policy=") {
+				got = append(got, a)
+			}
+		}
+
+		return got
+	}
+
+	fresh := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412"})
+	if got := proxied(fresh); len(got) != 2 || got[0] != "--proxy-server=http://172.18.0.1:8412" ||
+		got[1] != "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" {
+		t.Errorf("a fresh engine with a proxy starts Chrome with %v", got)
+	}
+
+	if got := proxied(newFreshEngine(Config{})); len(got) != 0 {
+		t.Errorf("a fresh engine with no proxy starts Chrome with %v", got)
+	}
+
+	if got := proxied(NewEngine(Config{Proxy: "http://172.18.0.1:8412"})); len(got) != 0 {
+		t.Errorf("a fork's engine starts Chrome with %v", got)
+	}
+
+	microvm := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412", Launches: "/sys/fs/cgroup/x", EgressPort: 9223})
+	if got := proxied(microvm); len(got) != 1 || got[0] != "--proxy-server=http://127.0.0.1:9223" {
+		t.Errorf("a MicroVM's engine starts Chrome with %v, want its relay alone", got)
+	}
+}

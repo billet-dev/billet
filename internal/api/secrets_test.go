@@ -272,7 +272,7 @@ func octocat(t *testing.T, owners, repos []string) *webauth.Grant {
 
 	p := webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "octocat", SubjectID: "1001",
 		SessionID: lease(998)}
-	g := webauth.NewGrant(t.Context(), p, webauth.NewScope(owners, repos), now.Add(time.Hour))
+	g := webauth.NewGrant(t.Context(), p, testScope(owners, repos), now.Add(time.Hour))
 	t.Cleanup(g.End)
 
 	return g
@@ -350,7 +350,7 @@ func TestOnlyAGitHubPersonsSessionTouchesASecret(t *testing.T) {
 	tok := person(t, lease(7), webauth.ScopeWorkspaces)
 
 	unlinked := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindOIDC, Issuer: "https://idp",
-		Subject: "u-1", SessionID: lease(997)}, webauth.NewScope([]string{"acme"}, nil), now.Add(time.Hour))
+		Subject: "u-1", SessionID: lease(997)}, testScope([]string{"acme"}, nil), now.Add(time.Hour))
 	t.Cleanup(unlinked.End)
 
 	for _, c := range []struct {

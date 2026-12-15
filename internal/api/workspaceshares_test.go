@@ -195,7 +195,7 @@ func hubot(t *testing.T) *webauth.Grant {
 	t.Helper()
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "hubot", SubjectID: "2002", SessionID: lease(998)}, webauth.NewScope(nil, []string{"acme/api"}),
+		Subject: "hubot", SubjectID: "2002", SessionID: lease(998)}, testScope(nil, []string{"acme/api"}),
 		now.Add(time.Hour))
 	t.Cleanup(g.End)
 
@@ -207,7 +207,7 @@ func monalisa(t *testing.T) *webauth.Grant {
 	t.Helper()
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "monalisa", SubjectID: "3003", SessionID: lease(997)}, webauth.NewScope(nil, []string{"acme/api"}),
+		Subject: "monalisa", SubjectID: "3003", SessionID: lease(997)}, testScope(nil, []string{"acme/api"}),
 		now.Add(time.Hour))
 	t.Cleanup(g.End)
 

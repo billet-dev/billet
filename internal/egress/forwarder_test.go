@@ -431,7 +431,7 @@ func servedForwarder(t *testing.T, r *fakeResolver, p *Policy, j *journal) *forw
 			j.add("admit %v", addrs)
 
 			return nil
-		})
+		}, stubInterceptor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func TestAQueryFromOutsideTheSubnetIsNotAnswered(t *testing.T) {
 
 	outsideOf := func(clients string) *forwarder {
 		f, err := newForwarder(Observe(), newRecorder(false, false), netip.MustParsePrefix("127.0.0.1/8"), loopbackUpstream(r.port),
-			slog.Default(), func(context.Context, []netip.Addr) error { return nil })
+			slog.Default(), func(context.Context, []netip.Addr) error { return nil }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -731,7 +731,7 @@ func TestStoppingAResolverEndsAQuestionInFlight(t *testing.T) {
 			}()
 
 			f, err := newForwarder(Observe(), newRecorder(false, false), netip.MustParsePrefix("127.0.0.1/8"), loopbackUpstream(port),
-				slog.Default(), nil)
+				slog.Default(), nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -942,3 +942,6 @@ func TestARecordListsWhatWasRefusedMostFirst(t *testing.T) {
 		t.Fatalf("refused = %+v, want %+v", got, want)
 	}
 }
+
+// stubInterceptor serves an intercept listener by closing it once stopped.
+func stubInterceptor(_ context.Context, l net.Listener) func() { return func() { _ = l.Close() } }

@@ -38,10 +38,12 @@ type fakeJobs struct {
 	runReads  int
 	runLimit  int
 	onRunRead func()
-	mu        sync.Mutex
-	rows      []alloc.JobSummary
-	records   map[string]jobrecord.Record
-	err       error
+	// onRecordRead runs as a record is read.
+	onRecordRead func()
+	mu           sync.Mutex
+	rows         []alloc.JobSummary
+	records      map[string]jobrecord.Record
+	err          error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
 	// facts are the jobs Facts answers, partial whether it says the window held more,
@@ -86,9 +88,20 @@ type fakeJobs struct {
 	// scopedExtra are jobs the scoped read finds that the shared read left out: the caller's
 	// older jobs a cut dropped.
 	scopedExtra []alloc.JobFact
+	// readScopes is every scope the scoped reads were asked for, whole.
+	readScopes []alloc.ReadScope
+	// admissionNow is what a lease's job is admitted by once it was read, where a test sets it:
+	// its row as it is now; admissionFrom, where set, answers a lease no other field holds.
+	admissionNow  map[string]alloc.JobRepository
+	admissionFrom func(lease string) (alloc.JobRepository, bool)
+	// seriesAdmission is what a lease's series is admitted by, where a test sets it, else
+	// provedJob of its seriesRepo.
+	seriesAdmission map[string]alloc.JobRepository
 }
 
-func (f *fakeJobs) Series(_ context.Context, lease string, admit func(string) bool) (jobrecord.Series, error) {
+func (f *fakeJobs) Series(_ context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series,
+	error,
+) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -98,12 +111,17 @@ func (f *fakeJobs) Series(_ context.Context, lease string, admit func(string) bo
 		return jobrecord.Series{}, f.seriesErr
 	case !ok:
 		return jobrecord.Series{}, alloc.ErrLeaseNotFound
-	case !admit(repo):
+	case !admit(f.seriesAdmissionOf(lease, repo)):
 		return jobrecord.Series{}, jobrecord.ErrNotAdmitted
 	}
+	if f.onRecordRead != nil {
+		f.onRecordRead()
+	}
 	f.seriesRead++
+	s := f.series[lease]
+	s.Admission = f.seriesAdmissionOf(lease, repo)
 
-	return f.series[lease], nil
+	return s, nil
 }
 
 func (f *fakeJobs) Counts(_ context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error) {
@@ -118,7 +136,7 @@ func (f *fakeJobs) Counts(_ context.Context, from, until time.Time) ([]alloc.Job
 		return nil, false, f.countsErr
 	}
 
-	return slices.Clone(f.counts), f.countsPartial, nil
+	return provedCounts(slices.Clone(f.counts)), f.countsPartial, nil
 }
 
 func (f *fakeJobs) countReads() [][2]time.Time {
@@ -149,13 +167,28 @@ func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.Jo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if w, ok := f.windowsBy[until.UTC()]; ok {
-		return slices.Clone(w.facts), w.partial, w.err
+		return provedFacts(slices.Clone(w.facts)), w.partial, w.err
 	}
 	if f.factsErr != nil {
 		return nil, false, f.factsErr
 	}
 
-	return slices.Clone(f.facts), f.partial, nil
+	return provedFacts(slices.Clone(f.facts)), f.partial, nil
+}
+
+// inReadScope says the scoped reads find a job of repo: by GitHub's ids it is admitted by (its own, or
+// idsOf its repository where its test set none), or by its name.
+func inReadScope(admission alloc.JobRepository, repo string, scope alloc.ReadScope) bool {
+	ids := admission.IDs
+	if admission == (alloc.JobRepository{}) {
+		ids = idsOf(repo)
+	}
+	if ids.RepositoryID > 0 && (slices.Contains(scope.RepositoryIDs, ids.RepositoryID) ||
+		slices.Contains(scope.OwnerIDs, ids.OwnerID)) {
+		return true
+	}
+
+	return inScope(repo, scope.Owners, scope.Repos)
 }
 
 // inScope says repo is one of owners' or one of repos, without case, as the scoped reads ask.
@@ -177,8 +210,12 @@ func inScope(repo string, owners, repos []string) bool {
 
 // ScopedFacts answers the jobs of the window Facts would answer that are in the scope asked,
 // with scopedPartial, and records the scope.
-func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, owners, repos []string,
+func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, scope alloc.ReadScope,
 ) ([]alloc.JobFact, bool, error) {
+	owners, repos := scope.Owners, scope.Repos
+	f.mu.Lock()
+	f.readScopes = append(f.readScopes, scope)
+	f.mu.Unlock()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -192,29 +229,30 @@ func (f *fakeJobs) ScopedFacts(_ context.Context, from, until time.Time, owners,
 	}
 	var out []alloc.JobFact
 	for i := range facts {
-		if inScope(facts[i].Repo, owners, repos) {
+		if inReadScope(facts[i].Admission, facts[i].Repo, scope) {
 			out = append(out, facts[i])
 		}
 	}
 
-	return out, f.scopedPartial, nil
+	return provedFacts(out), f.scopedPartial, nil
 }
 
 // ScopedCounts answers the counts in the scope asked, with scopedCountsPartial.
-func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, owners, repos []string,
+func (f *fakeJobs) ScopedCounts(_ context.Context, from, until time.Time, scope alloc.ReadScope,
 ) ([]alloc.JobStateCount, bool, error) {
+	owners, repos := scope.Owners, scope.Repos
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.scopesAsked = append(f.scopesAsked, append(append([]string{}, owners...), repos...))
 	var out []alloc.JobStateCount
 	for _, c := range f.counts {
-		if inScope(c.Repo, owners, repos) {
+		if inReadScope(c.Admission, c.Repo, scope) {
 			out = append(out, c)
 		}
 	}
 
-	return out, f.scopedCountsPartial, nil
+	return provedCounts(out), f.scopedCountsPartial, nil
 }
 
 // fakeWindow is what Facts answers for one window, by its end, in place of facts, partial and
@@ -299,12 +337,12 @@ func (f *fakeJobs) List(_ context.Context, flt alloc.JobFilter, after alloc.JobC
 		}
 	}
 
-	return out, nil
+	return provedRows(out), nil
 }
 
 // RunJobs is at most limit of the rows whose run is run, oldest assignment first,
 // every repository's.
-func (f *fakeJobs) RunJobs(_ context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error) {
+func (f *fakeJobs) RunJobs(_ context.Context, run int64, limit int) ([]alloc.JobSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runReads++
@@ -317,34 +355,80 @@ func (f *fakeJobs) RunJobs(_ context.Context, run int64, repo string, limit int)
 	}
 
 	var out []alloc.JobSummary
-	// AS THE QUERY READS: the run's jobs that started, of the repository asked, lower-cased.
+	// AS THE QUERY READS: the run's jobs that started, every repository's.
 	for i := range f.rows {
-		if f.rows[i].GitHubRunID == run && f.rows[i].StartedAt != "" && strings.EqualFold(f.rows[i].Repo, repo) {
+		if f.rows[i].GitHubRunID == run && f.rows[i].StartedAt != "" {
 			out = append(out, f.rows[i])
 		}
 	}
 	slices.SortStableFunc(out, func(a, b alloc.JobSummary) int { return strings.Compare(a.QueuedAt, b.QueuedAt) })
 
-	return out[:min(len(out), limit)], nil
+	return provedRows(out[:min(len(out), limit)]), nil
 }
 
 // Record admits the job on its repository before counting it read, as
 // jobrecord.Read reads nothing past the job's own row for one it refuses.
-func (f *fakeJobs) Record(_ context.Context, lease string, admit func(string) bool) (jobrecord.Record, error) {
+func (f *fakeJobs) Record(_ context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record,
+	error,
+) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.onRecordRead != nil {
+		f.onRecordRead()
+	}
 	r, ok := f.records[lease]
 	switch {
 	case f.err != nil:
 		return jobrecord.Record{}, f.err
 	case !ok:
 		return jobrecord.Record{}, alloc.ErrLeaseNotFound
-	case admit != nil && !admit(r.Repository):
+	}
+	// THE FAKE'S RECORDS ARE PROVED BY idsOf THEIR NAME, unless a test set what one is admitted by.
+	if r.Admission == (alloc.JobRepository{}) {
+		r.Admission = provedJob(r.Repository)
+	}
+	if admit != nil && !admit(r.Admission) {
 		return jobrecord.Record{}, jobrecord.ErrNotAdmitted
 	}
 	f.read++
 
 	return r, nil
+}
+
+// seriesAdmissionOf is what a lease's series is admitted by.
+func (f *fakeJobs) seriesAdmissionOf(lease, repo string) alloc.JobRepository {
+	if a, ok := f.seriesAdmission[lease]; ok {
+		return a
+	}
+
+	return provedJob(repo)
+}
+
+// Admission is what a lease's job is admitted by now: its record's, else its series'.
+func (f *fakeJobs) Admission(_ context.Context, lease string) (alloc.JobRepository, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if a, ok := f.admissionNow[lease]; ok {
+		return a, nil
+	}
+	if r, ok := f.records[lease]; ok {
+		if r.Admission == (alloc.JobRepository{}) {
+			return provedJob(r.Repository), nil
+		}
+
+		return r.Admission, nil
+	}
+	if repo, ok := f.seriesRepo[lease]; ok {
+		return f.seriesAdmissionOf(lease, repo), nil
+	}
+	if f.admissionFrom != nil {
+		if a, ok := f.admissionFrom(lease); ok {
+			return a, nil
+		}
+	}
+
+	return alloc.JobRepository{}, alloc.ErrLeaseNotFound
 }
 
 func (f *fakeJobs) reads() int {
@@ -376,7 +460,7 @@ func grantFor(t *testing.T, repos ...string) *webauth.Grant {
 	t.Helper()
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "octocat", SessionID: lease(999)}, webauth.NewScope(nil, repos), now.Add(time.Hour))
+		Subject: "octocat", SessionID: lease(999)}, testScope(nil, repos), now.Add(time.Hour))
 	t.Cleanup(g.End)
 
 	return g
@@ -422,6 +506,9 @@ func get(t *testing.T, a *api.API, g *webauth.Grant, pattern, target string) (in
 	body := rec.Body.Bytes()
 	if err := openapi.Validate(schema(t), http.MethodGet, pattern, rec.Code, body); err != nil {
 		t.Errorf("GET %s answered %d with what the document does not describe: %v\n%s", target, rec.Code, err, body)
+	}
+	if err := openapi.ValidateHeaders(schema(t), http.MethodGet, pattern, rec.Code, rec.Result().Header); err != nil {
+		t.Errorf("GET %s: %v", target, err)
 	}
 
 	return rec.Code, body
@@ -492,6 +579,40 @@ func TestTheSessionRouteSaysWhoAndWhat(t *testing.T) {
 	}
 }
 
+// THE SESSION ROUTE NAMES WHAT GITHUB HAS NOT RESOLVED (#1996): a name the grant holds without GitHub's
+// ids, an owner whole or a single repository, is listed; one with its ids is not, and a grant of none is
+// an empty list, never null.
+func TestTheSessionRouteNamesWhatGitHubHasNotResolved(t *testing.T) {
+	t.Parallel()
+
+	a := newAPI(t, &fakeJobs{})
+	session := func(scope webauth.Scope) api.SessionResponse {
+		t.Helper()
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindOIDC, Issuer: "https://idp.example",
+			Subject: "octocat", SessionID: lease(997)}, scope, now.Add(time.Hour))
+		t.Cleanup(g.End)
+		code, body := get(t, a, g, "/api/v1/session", "/api/v1/session")
+		var s api.SessionResponse
+		if err := json.Unmarshal(body, &s); err != nil || code != http.StatusOK {
+			t.Fatalf("%d %v %s", code, err, body)
+		}
+		if !strings.Contains(string(body), `"unresolved":[`) {
+			t.Errorf("unresolved is not a list: %s", body)
+		}
+
+		return s
+	}
+
+	mixed := webauth.NewScopeOf([]webauth.Owner{{Name: "Globex"}, {Name: "acme", ID: 10}},
+		[]webauth.Repository{{Name: "acme/api", ID: 501, OwnerID: 10}, {Name: "initech/app"}})
+	if got := session(mixed).Scope.Unresolved; strings.Join(got, ",") != "globex,initech/app" {
+		t.Errorf("unresolved = %v; want globex and initech/app", got)
+	}
+	if got := session(testScope(nil, []string{"acme/api"})).Scope.Unresolved; len(got) != 0 {
+		t.Errorf("a grant whose every name has its ids: unresolved = %v; want none", got)
+	}
+}
+
 // THE SESSION ROUTE NAMES THE GITHUB PERSON THE REQUEST COUNTS AS: a GitHub
 // person themselves, an issuer's subject by the account it linked, and nobody
 // for an unlinked one.
@@ -511,7 +632,7 @@ func TestTheSessionRouteNamesTheGitHubPersonItCountsAs(t *testing.T) {
 		"an unlinked issuer's subject": {webauth.Principal{Kind: webauth.KindOIDC,
 			Issuer: "https://idp.example.com", Subject: "u-1"}, "", 0, false},
 	} {
-		g := webauth.NewGrant(t.Context(), tc.p, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+		g := webauth.NewGrant(t.Context(), tc.p, testScope(nil, []string{"acme/api"}), now.Add(time.Hour))
 		t.Cleanup(g.End)
 
 		code, body := get(t, newAPI(t, &fakeJobs{}), g, "/api/v1/session", "/api/v1/session")
@@ -845,8 +966,11 @@ func TestAJobIsAnsweredOnlyToWhoMaySeeIt(t *testing.T) {
 
 	results := guestreport.TestResults{Suites: []guestreport.SuiteCases{{Name: "unit", Tests: 1, Failures: 1,
 		Cases: []guestreport.CaseResult{{Name: "TestX", Status: guestreport.CaseFailed, Message: "token=hunter2"}}}}}
+	// PROVED BY GITHUB'S IDS for its run (#519), those the grant below is given for acme/api.
+	ids := idsOf("acme/api")
 	rec := jobrecord.Build(jobrecord.Parts{Job: alloc.JobRecord{LeaseID: lease(1), Tier: "small", Repo: "Acme/API",
-		RunID: 9000, RequestID: 77, LaunchIncarnation: "inc-1", HolderIncarnation: "inc-2", GitHubRunID: 4242},
+		RunID: 9000, RequestID: 77, LaunchIncarnation: "inc-1", HolderIncarnation: "inc-2", GitHubRunID: 4242,
+		RepositoryID: ids.RepositoryID, OwnerID: ids.OwnerID, RepositoryRunID: 4242},
 		Tests: jobrecord.Tests{Results: &results}})
 	jobs := &fakeJobs{records: map[string]jobrecord.Record{lease(1): rec}}
 
@@ -1059,7 +1183,7 @@ func TestARunIsNotShownToAGrantNarrowedWhileItWasRead(t *testing.T) {
 	g := grantFor(t, "acme/api")
 	r := row(1, "acme/api", 1)
 	r.GitHubRunID, r.RunAttempt, r.StartedAt = 9, 1, r.QueuedAt
-	fake := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { g.Rescope(webauth.NewScope(nil, []string{"acme/web"})) }}
+	fake := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { g.Rescope(testScope(nil, []string{"acme/web"})) }}
 	if code, body := get(t, newAPI(t, fake), g, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
 		t.Errorf("a grant narrowed while its run was read answered %d %s; want 404", code, body)
 	}
@@ -1067,7 +1191,7 @@ func TestARunIsNotShownToAGrantNarrowedWhileItWasRead(t *testing.T) {
 	// NARROWED TO A SCOPE THAT STILL SEES THE REPOSITORY, the grant has ended all the same, and what
 	// it authorised ends with it.
 	both := grantFor(t, "acme/api", "acme/web")
-	still := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { both.Rescope(webauth.NewScope(nil, []string{"acme/api"})) }}
+	still := &fakeJobs{rows: []alloc.JobSummary{r}, onRunRead: func() { both.Rescope(testScope(nil, []string{"acme/api"})) }}
 	if code, body := get(t, newAPI(t, still), both, "/api/v1/runs/{run}", "/api/v1/runs/9?repository=acme/api"); code != http.StatusNotFound {
 		t.Errorf("a grant that ended while its run was read answered %d %s; want 404", code, body)
 	}

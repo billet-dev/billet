@@ -237,12 +237,24 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// records (#1587).
 		wireOf := map[string]int{}
 
-		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
+		// A CONTEXT'S SESSION PREFERS A HOST AT ITS LAST ADDRESS (#1565), and is placed as any other
+		// where none is free.
+		lastAt, hasLast, err := lastAddressHostsTx(ctx, q, req.ContextID)
+		if err != nil {
+			return err
+		}
+
+		var prefer func(string) bool
+		if hasLast {
+			prefer = func(node string) bool { return lastAt[node] }
+		}
+
+		node, site, cost, ok, err := a.placeWorkspaceComputePreferring(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
-				enforcing = enforcing || (could && enforcesHosts(n.provider) && n.wire >= BrowserHostsWireVersion)
+				enforcing = enforcing || (could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion)
 
-				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !enforcesHosts(n.provider)) {
+				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !a.enforces(n.provider)) {
 					return false
 				}
 
@@ -255,7 +267,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				wireOf[n.name] = n.wire
 
 				return true
-			})
+			}, prefer)
 		if err != nil {
 			return err
 		}
@@ -327,7 +339,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			Asked: s.Asked, Learn: boolInt(s.Learn), IdleTimeoutS: int64(req.IdleTimeout / time.Second),
 			Deadline: ts(s.Deadline), StartBy: ts(s.StartBy), LastActivityAt: at, CreatedAt: at,
 			Persist: boolInt(s.Persist), FromVersion: s.FromVersion, KeepAliveRun: s.KeepAliveRun,
-			AllowedHosts: strings.Join(hosts, " "),
+			AllowedHosts: strings.Join(hosts, " "), EgressPreference: string(preferenceOf(lastAt, hasLast, node)),
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser session %s: %w", s.ID, err)
 		}

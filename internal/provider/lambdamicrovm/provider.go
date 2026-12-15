@@ -29,6 +29,7 @@ import (
 	"github.com/billet-dev/billet/internal/awsmicrovm"
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmbridge"
 	"github.com/billet-dev/billet/internal/microvmegress"
@@ -56,6 +57,8 @@ type Gateway interface {
 	Forget(ctx context.Context, d browsergateway.Digest) error
 	Registered(ctx context.Context) ([]browsergateway.Digest, error)
 	Identity(ctx context.Context) ([32]byte, error)
+	// Probe presents a session's egress probe at its edge from the gateway's own unit (#1565).
+	Probe(ctx context.Context, url string, probe *egressprobe.Secret) error
 }
 
 // Dialer opens one bridge connection of class to a MicroVM's endpoint; microvmbridge.Dial,

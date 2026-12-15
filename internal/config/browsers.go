@@ -55,11 +55,27 @@ type BrowsersConfig struct {
 	// holds back. Absent, DefaultViewBandwidth; from MinViewBandwidth to MaxViewBandwidth,
 	// so a zero written is refused rather than taken for absent.
 	ViewBandwidth *ByteSize `yaml:"view_bandwidth,omitempty"`
+	// EdgeViewBandwidth is every live view's budget together a second (#1346): what the edge
+	// carries to all its viewers at once, each view's screencast frames, focus and page lists
+	// waiting for it beside its own, so a busy edge shows every view fewer frames rather than
+	// saturating its link, until every view is down to a message a second. Absent,
+	// DefaultEdgeViewBandwidth; from MinEdgeViewBandwidth to MaxEdgeViewBandwidth, and never less
+	// than the view_bandwidth one view may take.
+	EdgeViewBandwidth *ByteSize `yaml:"edge_view_bandwidth,omitempty"`
 	// RequireAllowedHosts refuses a session that would run with no list of allowed hosts
 	// (#1031): its application, its context and its request must between them name one, so
 	// no session of this deployment reaches every public destination. Absent, false: a
 	// session with no list reaches every public destination, as one always has.
 	RequireAllowedHosts bool `yaml:"require_allowed_hosts,omitempty"`
+	// EgressProbe measures each session's egress address (#1565): as a session starts, its node
+	// dials the edge's probe from the session's own network namespace before its guest exists,
+	// and the edge records the address it saw. It is the operator's word that the edge
+	// terminates its own connections, so the address it sees is the one a session leaves from:
+	// an edge behind a proxy sees the proxy's, so it needs the edge's own TLS and is refused
+	// beside an issuer's assertion. The edge must be reachable at a public address off the
+	// node's host and its networks, which a session is refused. Absent, false: no session's
+	// address is measured, and every one is unknown.
+	EgressProbe bool `yaml:"egress_probe,omitempty"`
 }
 
 // A live view's bandwidth (#1026): the default, and the least and most it may be. Less
@@ -68,6 +84,14 @@ const (
 	DefaultViewBandwidth = 4 * MiB
 	MinViewBandwidth     = 256 * KiB
 	MaxViewBandwidth     = 64 * MiB
+)
+
+// Every live view's bandwidth together (#1346): the default, about two gigabits a second, and the
+// least and most it may be.
+const (
+	DefaultEdgeViewBandwidth = 256 * MiB
+	MinEdgeViewBandwidth     = 4 * MiB
+	MaxEdgeViewBandwidth     = 16 * GiB
 )
 
 // OffersSite says whether a session may run at site: every site when b names none, and
@@ -132,6 +156,15 @@ func mappingValue(node *yaml.Node, key string) *yaml.Node {
 	}
 
 	return nil
+}
+
+// EffectiveEdgeViewBandwidth is every live view's budget together in force, in bytes a second.
+func (b *BrowsersConfig) EffectiveEdgeViewBandwidth() ByteSize {
+	if b == nil || b.EdgeViewBandwidth == nil {
+		return DefaultEdgeViewBandwidth
+	}
+
+	return *b.EdgeViewBandwidth
 }
 
 // EffectiveViewBandwidth is each live view's budget in force, in bytes a second.
@@ -328,6 +361,38 @@ func (c *Config) validateBrowsers() []error {
 	if v := b.ViewBandwidth; v != nil && (*v < MinViewBandwidth || *v > MaxViewBandwidth) {
 		errs = append(errs, fmt.Errorf("server.browsers.view_bandwidth %s is not from %s to %s a second", *v,
 			MinViewBandwidth, MaxViewBandwidth))
+	}
+
+	switch e := b.EdgeViewBandwidth; {
+	case e == nil:
+	case *e < MinEdgeViewBandwidth || *e > MaxEdgeViewBandwidth:
+		errs = append(errs, fmt.Errorf("server.browsers.edge_view_bandwidth %s is not from %s to %s a second", *e,
+			MinEdgeViewBandwidth, MaxEdgeViewBandwidth))
+	case *e < b.EffectiveViewBandwidth():
+		errs = append(errs, fmt.Errorf("server.browsers.edge_view_bandwidth %s is less than the view_bandwidth %s "+
+			"one view may take", *e, b.EffectiveViewBandwidth()))
+	}
+
+	// A PROBE NEEDS AN EDGE TO DIAL, which a node verifies by the system's roots: https.
+	if b.EgressProbe {
+		switch e := c.Server.Edge; {
+		case e == nil:
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge, whose probe a session's "+
+				"node dials"))
+		case e.Applications == nil:
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge.applications, whose edge "+
+				"serves sessions and their probe"))
+		case !strings.HasPrefix(e.PublicURL, "https://"):
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge.public_url to be https, "+
+				"which a session's node verifies"))
+		case e.TLS == nil:
+			// A PROXY TERMINATES TLS IN FRONT OF AN EDGE WITHOUT ITS OWN, and is what the edge sees.
+			errs = append(errs, errors.New("server.browsers.egress_probe needs server.edge.tls: an edge whose TLS "+
+				"a proxy terminates sees the proxy's address, never a session's"))
+		case slices.ContainsFunc(e.OIDC, func(i EdgeOIDCIssuer) bool { return i.Assertion != nil }):
+			errs = append(errs, errors.New("server.browsers.egress_probe is refused beside an issuer's assertion: an "+
+				"identity-aware proxy is in front of the edge, whose address the edge would see for every session"))
+		}
 	}
 
 	seen := make(map[string]bool, len(b.GoldenImages))

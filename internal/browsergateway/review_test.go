@@ -325,7 +325,7 @@ func TestAnUnlistedNameIsNeverResolvedAndADeniedAddressNeverDialled(t *testing.T
 
 	r := newRigWith(t, res, []netip.Prefix{netip.MustParsePrefix("::ffff:1.1.1.0/120")}, func(g *Gateway) {
 		g.reachable = func(a netip.Addr) bool {
-			return admitted(a, unmapped([]netip.Prefix{netip.MustParsePrefix("::ffff:1.1.1.0/120")}))
+			return public(a) && !denied(a, unmapped([]netip.Prefix{netip.MustParsePrefix("::ffff:1.1.1.0/120")}))
 		}
 		g.dial = func(_ context.Context, address string) (net.Conn, error) {
 			mu.Lock()

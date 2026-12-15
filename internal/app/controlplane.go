@@ -70,6 +70,9 @@ type ControlPlaneOptions struct {
 	// GitHub target, no job (its server waits for its stop with no tier), an edge serving applications'
 	// keys alone, and the one plane that opens a ledger holding a Local application.
 	dev bool
+	// devGated is a dev plane whose node's gateway is served, which alone places a session naming a
+	// list of allowed hosts there: false, the zero value, places none.
+	devGated bool
 }
 
 // ErrDevLedger is a ledger holding an application `billet dev browsers` made, owned by a local name
@@ -275,7 +278,7 @@ func OpenControlPlane(
 			alloc.WithPlacement(cfg.Server.Placement), alloc.WithMemoryReadings(memory),
 			// THE RELEASE ITS POOL HOSTS ARE HELD TO (#1558), which their tokens record (#1591).
 			alloc.WithRelease(version.Build()),
-		}, append(placementPolicies(cfg), steering.Allocator...)...)...)
+		}, append(append(placementPolicies(cfg), unenforcedOptions(devPlacement(opts))...), steering.Allocator...)...)...)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("capacity allocator: %w", err), db.UnclaimedMove(), db.Close())
 	}
@@ -295,7 +298,10 @@ func OpenControlPlane(
 	if err != nil {
 		return nil, errors.Join(err, db.UnclaimedMove(), db.Close())
 	}
-	serverOpts = append(serverOpts, server.WithAlerts(alerts))
+	// AND EACH TARGET'S COMMENTS APP, where the deployment turned comments on (#519): a key that
+	// cannot be read is logged and stops nothing else.
+	serverOpts = append(serverOpts, server.WithAlerts(alerts),
+		server.WithPullRequestComments(BuildPullRequestComments(cfg, slog.Default())))
 
 	cp := &ControlPlane{
 		listenerTimings: &server.ListenerTimings{},
@@ -1211,3 +1217,23 @@ func nodeRunner(plane, steered dispatch.Runner) dispatch.Runner {
 
 // ListenerTimings is where this controller's listeners report how long their loops take.
 func (c *Controller) ListenerTimings() *server.ListenerTimings { return c.cp.listenerTimings }
+
+// devPlacement is the kinds of node a dev plane's allocator is told enforce no list: its own, unless
+// its gateway is served.
+func devPlacement(opts ControlPlaneOptions) []config.ProviderKind {
+	if opts.dev && !opts.devGated {
+		return []config.ProviderKind{config.ProviderDevDocker}
+	}
+
+	return nil
+}
+
+// unenforcedOptions tells an allocator each of kinds enforces no list.
+func unenforcedOptions(kinds []config.ProviderKind) []alloc.Option {
+	opts := make([]alloc.Option, 0, len(kinds))
+	for _, k := range kinds {
+		opts = append(opts, alloc.WithHostsUnenforced(k))
+	}
+
+	return opts
+}

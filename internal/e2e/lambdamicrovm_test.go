@@ -24,6 +24,7 @@ import (
 	"github.com/billet-dev/billet/internal/browserctl"
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/egressprobe"
 	"github.com/billet-dev/billet/internal/guestbrowser"
 	"github.com/billet-dev/billet/internal/guestmicrovm"
 	"github.com/billet-dev/billet/internal/microvmbridge"
@@ -311,6 +312,8 @@ func (g *e2eGateway) Forget(_ context.Context, d browsergateway.Digest) error {
 
 	return nil
 }
+
+func (g *e2eGateway) Probe(context.Context, string, *egressprobe.Secret) error { return nil }
 
 func (g *e2eGateway) Registered(context.Context) ([]browsergateway.Digest, error) {
 	g.mu.Lock()

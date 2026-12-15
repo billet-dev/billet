@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,9 @@ type fakeBrowsers struct {
 	err        error
 	// recording is the sessions that record their hosts (#1587).
 	recording map[string]bool
+	// egress is each session's measured address, and egressAt when (#1565).
+	egress   map[string]netip.Addr
+	egressAt time.Time
 }
 
 func (f *fakeBrowsers) Start(_ context.Context, req api.BrowserStart) (api.BrowserSessionView, error) {
@@ -59,7 +63,8 @@ func (f *fakeBrowsers) Session(_ context.Context, id string) (api.BrowserSession
 	}
 
 	return api.BrowserSessionView{Session: s, Identity: map[string]any{"locale": "en-US"},
-		GuestReport: map[string]any{"chrome": "158.0.8127.88"}, RecordsHosts: f.recording[id]}, nil
+		GuestReport: map[string]any{"chrome": "158.0.8127.88"}, RecordsHosts: f.recording[id],
+		EgressAddress: f.egress[id], EgressMeasuredAt: f.egressAt}, nil
 }
 
 func (f *fakeBrowsers) Sessions(_ context.Context, applicationID string, includeEnded bool, _ int,
@@ -173,6 +178,29 @@ func TestASessionSaysWhetherItRecordsItsHosts(t *testing.T) {
 	}
 }
 
+// A SESSION SAYS WHERE ITS TRAFFIC LEAVES FROM ONCE MEASURED (#1565), and nothing while unknown.
+func TestASessionSaysItsMeasuredEgressAddress(t *testing.T) {
+	t.Parallel()
+
+	b := twoApplications()
+	a := browsersAPI(t, b)
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions)
+
+	if _, body := get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20)); strings.Contains(
+		string(body), `"egress_`) {
+		t.Errorf("a session whose address is unknown answered %s", body)
+	}
+
+	b.egress = map[string]netip.Addr{wsID(20): netip.MustParseAddr("9.9.9.9")}
+	b.egressAt = time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+
+	_, body := get(t, a, g, "/api/v1/browser/sessions/{id}", "/api/v1/browser/sessions/"+wsID(20))
+	if !strings.Contains(string(body), `"egress_address":"9.9.9.9"`) ||
+		!strings.Contains(string(body), `"egress_measured_at":"2026-12-14T07:00:00Z"`) {
+		t.Errorf("a measured session answered %s", body)
+	}
+}
+
 // ANOTHER APPLICATION'S SESSION IS ONE THAT DOES NOT EXIST: it is neither read, listed
 // nor released.
 func TestAnotherApplicationsSessionDoesNotExist(t *testing.T) {
@@ -256,42 +284,44 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		body  string
 		code  int
 		reply string
+		retry string
 	}{
 		"a context held": {api.ErrContextLocked, `{"context_id": "c1", "persist": true}`, http.StatusConflict,
-			api.CodeContextLocked},
+			api.CodeContextLocked, ""},
 		"a context saving": {&api.ContextNotReady{RetryAfter: 1500 * time.Millisecond},
-			`{"context_id": "c1", "persist": true}`, http.StatusConflict, api.CodeContextNotReady},
-		"a context not there": {api.ErrNoContext, `{"context_id": "c1"}`, http.StatusNotFound, api.CodeNotFound},
+			`{"context_id": "c1", "persist": true}`, http.StatusConflict, api.CodeContextNotReady, "2"},
+		"a context not there": {api.ErrNoContext, `{"context_id": "c1"}`, http.StatusNotFound, api.CodeNotFound, ""},
 		"no contexts kept": {api.ErrContextsNotOffered, `{"context_id": "c1"}`, http.StatusNotImplemented,
-			api.CodeNotOffered},
-		"a stray member":  {nil, `{"profile": "x"}`, http.StatusBadRequest, api.CodeBadRequest},
-		"negative bounds": {nil, `{"lifetime_s": -1}`, http.StatusBadRequest, api.CodeBadRequest},
+			api.CodeNotOffered, ""},
+		"a stray member":  {nil, `{"profile": "x"}`, http.StatusBadRequest, api.CodeBadRequest, ""},
+		"negative bounds": {nil, `{"lifetime_s": -1}`, http.StatusBadRequest, api.CodeBadRequest, ""},
 		"the rate": {&application.Exceeded{Which: application.QuotaSessionsPerMinute, Limit: 2,
-			RetryAfter: 1500 * time.Millisecond}, `{}`, http.StatusTooManyRequests, api.CodeQuotaExceeded},
+			RetryAfter: 1500 * time.Millisecond}, `{}`, http.StatusTooManyRequests, api.CodeQuotaExceeded, "2"},
 		"not one offered": {errors.Join(api.ErrBrowserRefused, errors.New("x")), `{}`, http.StatusBadRequest,
-			api.CodeBadRequest},
-		"a null body":     {nil, `null`, http.StatusBadRequest, api.CodeBadRequest},
-		"a null identity": {nil, `{"identity": null}`, http.StatusBadRequest, api.CodeBadRequest},
+			api.CodeBadRequest, ""},
+		"a null body":     {nil, `null`, http.StatusBadRequest, api.CodeBadRequest, ""},
+		"a null identity": {nil, `{"identity": null}`, http.StatusBadRequest, api.CodeBadRequest, ""},
 		"its application gone": {api.ErrNoApplication, `{}`, http.StatusUnauthorized,
-			api.CodeUnauthenticated},
-		"no room":            {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable},
-		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict},
+			api.CodeUnauthenticated, ""},
+		"no room":            {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable, ""},
+		"every golden stale": {api.ErrBrowserGoldenStale, `{}`, http.StatusConflict, api.CodeConflict, ""},
 		"a list no node enforces": {api.ErrAllowedHostsNotEnforced, `{"allowed_hosts": ["a.example"]}`,
-			http.StatusNotImplemented, api.CodeNotOffered},
+			http.StatusNotImplemented, api.CodeNotOffered, ""},
 		"two lists naming nothing in common": {api.ErrAllowedHostsConflict, `{"context_id": "c1"}`,
-			http.StatusConflict, api.CodeAllowedHostsConflict},
+			http.StatusConflict, api.CodeAllowedHostsConflict, ""},
 		"a list billet did not write": {api.ErrAllowedHostsUnreadable, `{}`, http.StatusServiceUnavailable,
-			api.CodeAllowedHostsUnreadable},
-		"a null list": {nil, `{"allowed_hosts": null}`, http.StatusBadRequest, api.CodeBadRequest},
+			api.CodeAllowedHostsUnreadable, ""},
+		"a null list": {nil, `{"allowed_hosts": null}`, http.StatusBadRequest, api.CodeBadRequest, ""},
 	} {
 		b := twoApplications()
 		b.err = tc.err
 		a := browsersAPI(t, b)
 
-		code, body := send(t, a, g, http.MethodPost, "/api/v1/browser/sessions", "/api/v1/browser/sessions",
-			tc.body)
-		if code != tc.code || codeOf(t, body) != tc.reply {
-			t.Errorf("%s: answered %d %s, want %d %s", name, code, body, tc.code, tc.reply)
+		code, body, header := sendHeaders(t, a, g, http.MethodPost, "/api/v1/browser/sessions",
+			"/api/v1/browser/sessions", tc.body)
+		if code != tc.code || codeOf(t, body) != tc.reply || header.Get("Retry-After") != tc.retry {
+			t.Errorf("%s: answered %d %s, Retry-After %q; want %d %s, %q", name, code, body,
+				header.Get("Retry-After"), tc.code, tc.reply, tc.retry)
 		}
 	}
 }

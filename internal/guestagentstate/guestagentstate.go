@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -161,6 +162,31 @@ var (
 	startOutcomes = map[string]bool{StartStarting: true, StartStarted: true, StartEnded: true,
 		StartNotStarted: true, StartUnknown: true}
 )
+
+// Members is each closed member of an answer by its JSON name, and the values an answer is read with, sorted:
+// the one statement of what a guest may say, which the API's words for an agent are held to (#1328).
+func Members() map[string][]string {
+	return map[string][]string{
+		"session":       accepted(sessions),
+		"state":         accepted(states),
+		"event":         accepted(events),
+		"exit":          accepted(exits),
+		"start_outcome": accepted(startOutcomes),
+	}
+}
+
+// accepted is the values a set admits, as plain strings, sorted: an entry it holds false admits nothing.
+func accepted[T ~string](set map[T]bool) []string {
+	out := make([]string, 0, len(set))
+	for k, ok := range set {
+		if ok {
+			out = append(out, string(k))
+		}
+	}
+	slices.Sort(out)
+
+	return out
+}
 
 // Answer is what the agent is doing, as the guest says.
 type Answer struct {

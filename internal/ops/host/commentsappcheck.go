@@ -1,0 +1,66 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+
+	"github.com/billet-dev/billet/internal/app"
+	"github.com/billet-dev/billet/internal/cli"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+)
+
+// checkCommentsApp proves a target's comments App (#519) as checkWorkspacesApp proves its workspaces App,
+// and answers a verdict `billet check` fails on, or nil: a verdict is fatal, could-not-tell is said, and an
+// absent key is said and fails nothing, since nothing but a comment reads it and no runner may stop for it.
+func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, target config.GitHubTarget,
+	skipNetwork bool,
+) error {
+	c, ok := cfg.CommentsAppOf(target.Name)
+	if !ok {
+		return nil
+	}
+
+	fmt.Fprintf(env.Stdout, "comments app %d, installation %d, key %s\n", c.AppID, c.InstallationID,
+		c.PrivateKeyPath)
+
+	key, err := app.ResolveCommentsAppKey(cfg, target.Name)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		fmt.Fprintf(env.Stdout, "comments    key missing at %s: no pull request is commented on until it is "+
+			"replaced (generate a new key on the App's settings page; backups do not carry it yet, %s)\n",
+			c.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
+
+		return nil
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "comments    FAILED: %v\n", err)
+
+		return fmt.Errorf("target %s's comments App key: %w", target.Name, err)
+	case skipNetwork:
+		fmt.Fprintf(env.Stdout, "comments    (verification skipped during maintenance)\n")
+
+		return nil
+	}
+
+	inst, err := github.VerifyCommentsAppAt(ctx, nil, app.GitHubAPIBase, c.AppID, key, app.GitHubTargetOf(target),
+		c.InstallationID)
+
+	switch {
+	case errors.Is(err, github.ErrAppUnverifiable):
+		fmt.Fprintf(env.Stdout, "comments    UNVERIFIED: %v\n", err)
+
+		return nil
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "comments    FAILED: %v\n", err)
+
+		return fmt.Errorf("target %s's comments App: %w", target.Name, err)
+	}
+
+	fmt.Fprintf(env.Stdout, "comments    verified: installation %d on %s, exactly pull requests write with "+
+		"metadata read; it may comment on the repositories it is installed on\n", inst.ID, target.Path())
+
+	return nil
+}

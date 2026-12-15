@@ -34,6 +34,9 @@ type RunIdentity struct {
 	Repository   string
 	RepositoryID int64
 	OwnerID      int64
+	// PullRequests is what the same record lists of the run's pull requests, and whether that
+	// list was read at all (#519): not read is never "none".
+	PullRequests alloc.RunPullRequests
 }
 
 const (
@@ -265,7 +268,8 @@ func (s *Server) proveRun(ctx context.Context, w repositoryProofWork) error {
 	if record.ID != w.run.run || !strings.EqualFold(record.Repository, w.run.repository) {
 		return errRunElsewhere
 	}
-	_, err = s.alloc.RecordRepositoryProof(ctx, w.run.repository, w.run.run, record.RepositoryID, record.OwnerID)
+	_, err = s.alloc.RecordRepositoryProof(ctx, w.run.repository, w.run.run, record.RepositoryID, record.OwnerID,
+		record.PullRequests)
 
 	return err
 }

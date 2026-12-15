@@ -67,8 +67,10 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Migration 117 carries workspace shares: one row per grantee, a revocation a delete, and every grant, change and revocation audited (#1322).**
 - **Migration 121 carries applications' events: each told in the transaction of its change, numbered by a counter on its application's row, its webhook sealed and each delivery a row beside it (#1028).**
 - **Migration 122 carries why a workspace's home persists none of its directories: a closed reason on the workspace's row, an observation that moves no epoch (#1339).**
+- **Migration 150 carries pull requests' comments: each run's pull requests read with its proof, a read apart so "not read" is never "none", and one comment a pull request (#519).**
 - **Migration 125 carries applications' audit: what each action was done to, where it came from, the key's listed prefix and a count, on the record of what was done to the application (#1029).**
 - **Migration 147 carries a job's repository ids: GitHub's, read from the record of the run the job names by its id under its recorded name, and bound to that run (#519).**
+- **Migration 148 carries the reads of a person's own jobs by GitHub's ids (#519).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 

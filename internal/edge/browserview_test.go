@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -297,14 +298,21 @@ func newViewRigIn(t *testing.T, base context.Context, input bool) *viewRig {
 	srv, err := New(base, Options{Origin: origin, Secure: true, Lifetime: 12 * time.Hour,
 		Recheck: 5 * time.Minute, Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh,
 		API: r.api, Schema: []byte(`{}`), Now: r.clock.Now, Log: slog.New(slog.DiscardHandler),
-		Applications: &ApplicationOptions{Store: r.keys}, Views: views, ViewBandwidth: 3 << 20})
+		Applications: &ApplicationOptions{Store: r.keys}, Views: views, ViewBandwidth: 3 << 20,
+		EdgeViewBandwidth: 300 << 20})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	// THE BUDGET A VIEW IS PACED TO IS THE ONE THE EDGE WAS GIVEN, not the default.
+	// THE BUDGET A VIEW IS PACED TO IS THE ONE THE EDGE WAS GIVEN, not the default, and every view's
+	// together too, each wait at most a view's.
 	if srv.views.budget != 3<<20 {
 		t.Fatalf("the views are paced to %d bytes a second, want the %d the edge was given", srv.views.budget, 3<<20)
+	}
+
+	if srv.views.edge == nil || srv.views.edge.p.rate != 300<<20 || srv.views.edge.p.cap != viewPauseCap {
+		t.Fatalf("every view together is paced to %+v, want %d bytes a second within %s", srv.views.edge, 300<<20,
+			viewPauseCap)
 	}
 
 	r.srv, r.h = srv, srv.Handler()
@@ -1327,6 +1335,47 @@ func TestAnEngineSpeakingAsTheEdgeEndsTheView(t *testing.T) {
 	}
 }
 
+// THE EDGE ENDS A VIEW ONLY PAST WHAT A VIEWER READS (#1346): the focus, the held and the pages
+// bounds are view.js's own, so none of them a viewer would read ends its view.
+func TestTheEnginesKindBoundsAreTheViewersOwn(t *testing.T) {
+	t.Parallel()
+
+	src, err := os.ReadFile(filepath.Join("..", "..", "sdk", "live-view", "viewer", "view.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func(name string) int64 {
+		t.Helper()
+
+		m := regexp.MustCompile(`(?m)^const ` + name + ` = ([0-9 *]+);`).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("view.js declares no %s", name)
+		}
+
+		n := int64(1)
+
+		for f := range strings.SplitSeq(string(m[1]), "*") {
+			v, err := strconv.ParseInt(strings.TrimSpace(f), 10, 64)
+			if err != nil {
+				t.Fatalf("view.js's %s is %q", name, m[1])
+			}
+
+			n *= v
+		}
+
+		return n
+	}
+
+	focus, pages := read("MAX_FOCUS"), read("MAX_PAGES")
+
+	for kind, want := range map[byte]int64{'c': focus, 'i': focus, 't': pages} {
+		if got := engineKinds[kind].bound; got != want {
+			t.Errorf("the edge bounds %q at %d bytes, a viewer reads %d", kind, got, want)
+		}
+	}
+}
+
 // THE EDGE'S KIND IS THE VIEWER'S SESSION KIND, AND NO OTHER (#1587): read from the viewer's own
 // core.js, whose KIND mirrors every kind the engine and a viewer speak, so a kind added to either
 // cannot take the edge's letter unnoticed.
@@ -1367,4 +1416,140 @@ func TestTheEdgesSessionKindIsTheViewersAndNoOther(t *testing.T) {
 			t.Errorf("core.js's %s takes the edge's kind %q", name, k)
 		}
 	}
+}
+
+// A VIEWER'S INPUT IS HELD TO ITS OWN BUDGET (#1346): a frame past it waits to be read, and the
+// engine is sent nothing more while it waits; each frame is charged at least viewInputCharge, so a
+// flood of tiny frames is held too; and the view's end ends the wait.
+func TestAViewersInputIsHeldToItsOwnBudget(t *testing.T) {
+	t.Parallel()
+
+	// THE LEAST CHARGE: three tiny frames fit a hundred bytes' burst by their size, and a frame
+	// charged its least does not, so the viewer waits only if each is charged at least 512.
+	least := newViewRig(t, true)
+	least.srv.views.input = 100
+
+	charged := make(chan time.Duration, 8)
+	least.srv.views.waitingInput = func(d time.Duration) {
+		select {
+		case charged <- d:
+		default:
+		}
+	}
+
+	ls, err := least.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	leastEngine := least.engineEnd(t)
+
+	go func() { _, _ = io.Copy(io.Discard, leastEngine) }() //nolint:errcheck // the engine's end, read until the view ends
+
+	for range 3 {
+		if _, err := ls.Write([]byte{'k', 0, 0, 0, 1, 'a'}); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	select {
+	case <-charged:
+	case <-time.After(10 * time.Second):
+		t.Fatal("tiny frames within the budget by their size were not charged their least")
+	}
+
+	// ONE BYTE A SECOND, so a frame's least charge is owed for minutes and only the view's end ends
+	// the wait.
+	vr := newViewRig(t, true)
+	vr.srv.views.input = 1
+	vr.srv.views.pauseCap = time.Hour
+
+	waits := make(chan time.Duration, 8)
+	vr.srv.views.waitingInput = func(d time.Duration) {
+		select {
+		case waits <- d:
+		default:
+		}
+	}
+
+	s, err := vr.open(t, viewToken)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	engine := vr.engineEnd(t)
+
+	got := make(chan []byte, 16)
+
+	go func() {
+		buf := make([]byte, 64)
+
+		for {
+			n, err := engine.Read(buf)
+			if err != nil {
+				close(got)
+
+				return
+			}
+
+			got <- slices.Clone(buf[:n])
+		}
+	}()
+
+	// TINY FRAMES: the first is carried, charged its least, and the viewer then waits.
+	tiny := []byte{'k', 0, 0, 0, 1, 'a'}
+
+	for range 3 {
+		if _, err := s.Write(tiny); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	select {
+	case d := <-waits:
+		if d <= 0 {
+			t.Errorf("a viewer past its input's budget waited %s", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a viewer flooding tiny frames never waited")
+	}
+
+	// THE ENGINE WAS SENT THE FRAMES BEFORE THE WAIT AND NOTHING AFTER IT, while it holds.
+	var sent int
+
+	for drained := false; !drained; {
+		select {
+		case b, ok := <-got:
+			if !ok {
+				drained = true
+
+				break
+			}
+
+			sent += len(b)
+		case <-time.After(500 * time.Millisecond):
+			drained = true
+		}
+	}
+
+	if sent != len(tiny) {
+		t.Errorf("the engine was sent %d bytes while its viewer waited, want the %d before the wait", sent, len(tiny))
+	}
+
+	// THE VIEW'S END ENDS THE WAIT: its session stopping ends the relay, which returns only once the
+	// waiting viewer's loop has, so its application's slot is free again.
+	vr.views.stop()
+
+	go func() {
+		for b := range got {
+			_ = b
+		}
+	}()
+
+	waitFor(t, func() bool {
+		vr.srv.views.mu.Lock()
+		defer vr.srv.views.mu.Unlock()
+
+		return len(vr.srv.views.byApp) == 0
+	})
 }

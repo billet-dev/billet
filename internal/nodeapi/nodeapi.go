@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 122
+	Version = 124
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1559,6 +1559,26 @@ const (
 	// MinVersion does not move.
 	VersionBrowserRecordHosts = 121
 
+	// VersionBrowserEgressProbe is the version from which a node measures a browser session's
+	// egress address (#1565): BrowserStart.EgressProbe asks it to dial the edge's probe from the
+	// session's own network namespace, before the session's guest exists, presenting the
+	// session's probe, so the edge records the address it saw.
+	//
+	// REPORTED: an older node decodes a start leniently and dials nothing, which leaves that
+	// session's address unknown, the meaning of no probe; the plane sends a probe to no node
+	// below it all the same. MinVersion does not move.
+	VersionBrowserEgressProbe = 122
+
+	// VersionGuestMemory is the version from which a guest report carries the guest's memory peak as its
+	// node read it from the report it encoded (#1043): lease.GuestReport.Memory, kept as given beside the
+	// report so `billet jobs rightsize` reads a small row rather than the report's head.
+	//
+	// REPORTED, NOT REFUSED: below it the node sends the report without it, since an older plane's strict
+	// decoder would refuse the whole report over the field, and the ledger then holds no peak for the
+	// job, which a reader takes from the report's head as before. An older node sends none. MinVersion
+	// does not move.
+	VersionGuestMemory = 123
+
 	// VersionWorkspaceStack is the version from which a node opens a relay stream to what a
 	// workspace's guest says became of its application's stack (StreamWorkspaceStack, #518):
 	// the guest's agent-state service's `stack` request, answered with gueststack's record.
@@ -1567,7 +1587,7 @@ const (
 	// node below it refusing the kind as unknown, which the plane reads as could-not-tell
 	// (node_too_old), never as a stack that did not start. Nothing else changes. MinVersion does
 	// not move.
-	VersionWorkspaceStack = 122
+	VersionWorkspaceStack = 124
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

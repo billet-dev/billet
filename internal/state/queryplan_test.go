@@ -273,3 +273,54 @@ func TestAProofsWriteSeeksItsRunsIndexes(t *testing.T) {
 	}
 	t.Fatal("no RecordRepositoryProof query was generated")
 }
+
+// A READ OF A PERSON'S OWN JOBS BY GITHUB'S IDS SEEKS ITS INDEX (#519): each is planned through the
+// partial index whose predicate it states, never a walk of every job's history.
+func TestTheScopedReadsByIDsSeekTheirIndexes(t *testing.T) {
+	db := open(t)
+
+	want := map[string]string{
+		"ListJobFactsOfOwnerID":         "job_history_owner_started",
+		"ListJobFactsOfRepositoryID":    "job_history_repository_started",
+		"ListCountedJobsOfOwnerID":      "job_history_owner_queued",
+		"ListCountedJobsOfRepositoryID": "job_history_repository_queued",
+	}
+	for _, q := range loadGeneratedQueries(t) {
+		index, ok := want[q.Name]
+		if !ok {
+			continue
+		}
+		plan := strings.Join(explain(t, db, q), "\n")
+		if !strings.Contains(plan, "INDEX "+index) || strings.Contains(plan, "SCAN h") ||
+			strings.Contains(plan, "SCAN job_history") {
+			t.Errorf("%s is planned %q; want a seek of %s", q.Name, plan, index)
+		}
+		delete(want, q.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("no query was generated for %v", want)
+	}
+}
+
+// A CONTEXT'S RUNS SEEK THEIR OWN INDEX IN THEIR PAGE'S ORDER (#1565, migration 160): never a walk
+// of the application's sessions, of every session, or a sort of what was read.
+func TestAContextsRunsSeekTheirIndex(t *testing.T) {
+	db := open(t)
+
+	for _, q := range loadGeneratedQueries(t) {
+		if q.Name != "ListBrowserContextRuns" {
+			continue
+		}
+
+		plan := strings.Join(explain(t, db, q), "\n")
+		if !strings.Contains(plan, "INDEX browser_sessions_context_runs_idx") || strings.Contains(plan, "SCAN s") ||
+			strings.Contains(plan, "browser_sessions_application_idx") || strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("ListBrowserContextRuns is planned %q; want a seek of browser_sessions_context_runs_idx in its "+
+				"order", plan)
+		}
+
+		return
+	}
+
+	t.Error("no query was generated for ListBrowserContextRuns")
+}

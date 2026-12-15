@@ -165,38 +165,47 @@ type BrowserKeepaliveSchedule struct {
 }
 
 type BrowserSession struct {
-	ID             string
-	ApplicationID  string
-	KeyID          string
-	ContextID      string
-	Interactive    int64
-	GoldenID       string
-	State          string
-	Epoch          int64
-	ComputeID      string
-	Asked          string
-	Learn          int64
-	Identity       string
-	Launch         string
-	Product        string
-	IdleTimeoutS   int64
-	Deadline       string
-	StartBy        string
-	LastActivityAt string
-	Request        string
-	ReleaseReason  string
-	RequestedBy    string
-	RequestedAt    string
-	RestoreMs      int64
-	StartMs        int64
-	CreatedAt      string
-	StartedAt      string
-	EndedAt        string
-	Detail         string
-	Persist        int64
-	FromVersion    string
-	KeepAliveRun   string
-	AllowedHosts   string
+	ID               string
+	ApplicationID    string
+	KeyID            string
+	ContextID        string
+	Interactive      int64
+	GoldenID         string
+	State            string
+	Epoch            int64
+	ComputeID        string
+	Asked            string
+	Learn            int64
+	Identity         string
+	Launch           string
+	Product          string
+	IdleTimeoutS     int64
+	Deadline         string
+	StartBy          string
+	LastActivityAt   string
+	Request          string
+	ReleaseReason    string
+	RequestedBy      string
+	RequestedAt      string
+	RestoreMs        int64
+	StartMs          int64
+	CreatedAt        string
+	StartedAt        string
+	EndedAt          string
+	Detail           string
+	Persist          int64
+	FromVersion      string
+	KeepAliveRun     string
+	AllowedHosts     string
+	EgressPreference string
+}
+
+type BrowserSessionEgress struct {
+	SessionID  string
+	Probe      string
+	Address    string
+	CreatedAt  string
+	MeasuredAt string
 }
 
 type BrowserSessionHost struct {
@@ -521,6 +530,15 @@ type PoolRunner struct {
 	JobWorkflowRef     string
 	JobEvent           string
 	GithubTarget       string
+}
+
+type PushNotified struct {
+	WorkspaceID string
+	ComputeID   string
+	Run         string
+	Observed    string
+	Pending     string
+	PushedAt    string
 }
 
 type RerunTier struct {

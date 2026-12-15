@@ -79,6 +79,18 @@ func (f *forgotRows) ForgetSessionHostsBefore(_ context.Context, before time.Tim
 	return 6, nil
 }
 
+func (f *forgotRows) ForgetSessionEgressBefore(_ context.Context, before time.Time) (int64, error) {
+	f.note("egress", before)
+
+	return 7, nil
+}
+
+func (f *forgotRows) SweepPush(_ context.Context, now time.Time) (int64, int64, error) {
+	f.note("push", now)
+
+	return 7, 8, nil
+}
+
 // THE RETENTION FORGETS EVERY KIND THE EDGE KEEPS, WHEN IT STARTS AND EVERY HOUR,
 // thirty days back (#1122): sessions, tokens and applications' keys; and an
 // application's events and settled webhook deliveries a week back (#1028), and browser
@@ -102,7 +114,8 @@ func TestTheEdgesRowsAreForgottenEveryHour(t *testing.T) {
 		defer rows.mu.Unlock()
 		for kind, kept := range map[string]time.Duration{"sessions": 30 * 24 * time.Hour,
 			"tokens": 30 * 24 * time.Hour, "keys": 30 * 24 * time.Hour, "events": 7 * 24 * time.Hour,
-			"deliveries": 7 * 24 * time.Hour, "audit": 45 * 24 * time.Hour, "hosts": 7 * 24 * time.Hour} {
+			"deliveries": 7 * 24 * time.Hour, "audit": 45 * 24 * time.Hour, "hosts": 7 * 24 * time.Hour,
+			"egress": 30 * 24 * time.Hour, "push": 0} {
 			want := []time.Time{start.Add(-kept), start.Add(time.Hour - kept), start.Add(2*time.Hour - kept)}
 			got := rows.asked[kind]
 			if len(got) != 3 || !got[0].Equal(want[0]) || !got[1].Equal(want[1]) || !got[2].Equal(want[2]) {
@@ -124,7 +137,7 @@ func TestTheAuditIsNotForgottenWithNoApplicationsBlock(t *testing.T) {
 	kept := &forgotRows{}
 	forgetEdgeRows(t.Context(), kept, time.Now(), 90*24*time.Hour, slog.New(slog.DiscardHandler))
 
-	if len(kept.order) != 7 || kept.order[0] != "audit" {
+	if len(kept.order) != 9 || kept.order[0] != "audit" {
 		t.Errorf("a pass forgot in the order %v; want the audit first", kept.order)
 	}
 

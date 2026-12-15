@@ -167,6 +167,10 @@
       "signed_in": "",
       "signed_out": "",
       "within_ms": 0
+    },
+    "egress_probe": {
+      "url": "",
+      "probe": ""
     }
   },
   "home_probe": {

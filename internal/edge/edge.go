@@ -180,7 +180,7 @@ type GitHub interface {
 	Exchange(ctx context.Context, code, redirect, verifier string, now time.Time) (github.UserToken, error)
 	Refresh(ctx context.Context, t github.UserToken, now time.Time) (github.UserToken, error)
 	User(ctx context.Context, t github.UserToken) (github.SignInUser, error)
-	VisibleRepositories(ctx context.Context, t github.UserToken) ([]string, error)
+	VisibleRepositories(ctx context.Context, t github.UserToken) ([]github.VisibleRepository, error)
 }
 
 // OrgRoles is what a GitHub person's role in an organisation is read through: OrgMember and
@@ -235,7 +235,12 @@ type Options struct {
 	Recheck  time.Duration
 	// Served is what the deployment serves; no grant reaches past it.
 	Served webauth.Scope
-	Store  SessionStore
+	// IssuerGrant, when set, is an issuer's grant as last resolved to GitHub's ids
+	// (#519), read without waiting on anything, and that resolution's generation,
+	// which changes whenever what it resolved to does; unset, the grant is its names
+	// alone, which admit no job's history.
+	IssuerGrant func(route string, grant webauth.Scope) (webauth.Scope, uint64)
+	Store       SessionStore
 	// GitHub is nil when GitHub sign-in is not configured.
 	GitHub GitHub
 	// OrgRoles, when set, asks GitHub with a GitHub sign-in's own token whether the person owns
@@ -255,6 +260,10 @@ type Options struct {
 	// Attach opens a terminal in a person's own running workspace over the edge
 	// (ADR-040); nil serves no attach, which the API answers as a route it has not.
 	Attach AttachSource
+	// PeopleSignedOut, when set, is told the GitHub ids of the people whose sessions' grants this process
+	// ended (a sign-out, a revocation, a link lost), so what the control plane keeps of them in memory
+	// goes with them (#2099).
+	PeopleSignedOut func(people []int64)
 	// JobAttach opens a terminal in a running job's VM for the person who triggered its
 	// run (#533, ADR-038), by the lease; nil serves none.
 	JobAttach AttachSource
@@ -265,9 +274,13 @@ type Options struct {
 	// minted (#1022), and says where its viewer page may be framed (#1026); nil serves
 	// no view route and no viewer page.
 	Views ViewSource
+	// EgressProbes records the address a browser session's start measured (#1565,
+	// server.browsers.egress_probe); nil serves no probe route.
+	EgressProbes EgressProbes
 	// ViewBandwidth is each live view's budget, in bytes a second (server.browsers'
-	// view_bandwidth), required with Views.
-	ViewBandwidth int64
+	// view_bandwidth), and EdgeViewBandwidth every view's together (edge_view_bandwidth, #1346),
+	// no less than one view's; both required with Views.
+	ViewBandwidth, EdgeViewBandwidth int64
 	// Tokens, when set, is the edge's authorisation server and MCP endpoint
 	// (#517); nil serves neither.
 	Tokens *TokenOptions
@@ -340,8 +353,12 @@ type Server struct {
 	viewerSDK     []byte
 	viewerReading chan struct{}
 	viewerWaiting chan struct{}
+	// viewerMinting is the places of mints' reads of origins (#1345), apart from the page's.
+	viewerMinting chan struct{}
 	viewerWait    time.Duration
 	viewerKept    viewerCache
+	// probing is the places of the egress probe's records (#1565), which anybody may ask for.
+	probing chan struct{}
 	// codes and devices are the authorisation server's approvals waiting to be
 	// exchanged, and inflight the token grants of requests being served.
 	codes    codeBook
@@ -398,8 +415,8 @@ func New(base context.Context, o Options) (*Server, error) {
 		return nil, errors.New("edge: tokens need a store, a refresh lifetime and GitHub sign-in")
 	case o.Applications != nil && o.Applications.Store == nil:
 		return nil, errors.New("edge: applications' keys need a store")
-	case o.Views != nil && o.ViewBandwidth <= 0:
-		return nil, errors.New("edge: live views need a bandwidth")
+	case o.Views != nil && (o.ViewBandwidth <= 0 || o.EdgeViewBandwidth < o.ViewBandwidth):
+		return nil, errors.New("edge: live views need a bandwidth, and every view's together no less than one's")
 	}
 
 	app, err := appRoutesOf()
@@ -434,9 +451,12 @@ func New(base context.Context, o Options) (*Server, error) {
 			recheckWait: attachRecheckWait},
 		cdps: cdps{byApp: map[string]int{}, slots: make(chan struct{}, cdpAll), wait: cdpHandshakeWait},
 		views: views{byApp: map[string]int{}, slots: make(chan struct{}, viewAll), frameWait: viewWriteWait,
-			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap},
+			admitWait: viewAdmitWait, budget: budget, pauseCap: viewPauseCap,
+			edge:  &sharedPace{p: pace{rate: float64(o.EdgeViewBandwidth), cap: viewPauseCap}},
+			input: viewInputBandwidth, shares: map[string]*appShare{}, edgeRate: float64(o.EdgeViewBandwidth)},
 		viewerReading: make(chan struct{}, viewerReads), viewerWaiting: make(chan struct{}, viewerWaiters),
-		viewerWait: viewerReadWait, viewerSDK: sdk}, nil
+		viewerMinting: make(chan struct{}, viewerMints),
+		viewerWait:    viewerReadWait, viewerSDK: sdk, probing: make(chan struct{}, egressProbing)}, nil
 }
 
 // route is one route the edge may serve: its pattern, whether this edge serves it, and its
@@ -454,8 +474,10 @@ func (s *Server) attachOn() bool    { return s.opts.Attach != nil }
 func (s *Server) jobAttachOn() bool { return s.opts.JobAttach != nil }
 func (s *Server) cdpOn() bool       { return s.opts.Browsers != nil }
 func (s *Server) viewsOn() bool     { return s.opts.Views != nil }
-func (s *Server) mcpOn() bool       { return s.tokensOn() && s.opts.Tokens.MCP != nil }
-func (s *Server) previewsOn() bool  { return s.opts.Previews != nil }
+
+func (s *Server) egressProbesOn() bool { return s.opts.EgressProbes != nil }
+func (s *Server) mcpOn() bool          { return s.tokensOn() && s.opts.Tokens.MCP != nil }
+func (s *Server) previewsOn() bool     { return s.opts.Previews != nil }
 
 var edgeRoutes = []route{
 	// A BROWSER AT THE EDGE'S ORIGIN, and nothing below it: sent to sign in, or given the app
@@ -465,6 +487,8 @@ var edgeRoutes = []route{
 	// THE APP'S FILES, where Expo's export writes them: its bundles and its images.
 	{"GET " + appBundles + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
 	{"GET " + appAssets + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
+	// AND WHAT INSTALLS IT, to anyone: its manifest and icons alone (#519).
+	{"GET " + appInstall + "{name}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.installFile) }},
 	{"GET /healthz", always, func(*Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -478,7 +502,7 @@ var edgeRoutes = []route{
 		})
 	}},
 	{"/api/v1/", always, func(s *Server) http.Handler {
-		return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI))
+		return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.keepingViewer(s.opts.API)), resourceAPI))
 	}},
 
 	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's
@@ -501,6 +525,11 @@ var edgeRoutes = []route{
 	// one credential is the token it offers, which the view reads itself (#1022).
 	{"/api/v1/browser/sessions/{id}/view", (*Server).viewsOn, func(s *Server) http.Handler {
 		return s.viewGate(http.HandlerFunc(s.view))
+	}},
+	// A SESSION'S EGRESS PROBE, anonymous: its one credential is the probe it presents, and what
+	// it records is the address the edge saw (#1565).
+	{"POST /browser/egress-probe", (*Server).egressProbesOn, func(s *Server) http.Handler {
+		return http.HandlerFunc(s.egressProbe)
 	}},
 	// ITS PAGE, outside the API and anonymous: the token is handed to it afterwards
 	// (#1026, ADR-050).
@@ -663,4 +692,33 @@ func postsItself(next http.HandlerFunc) http.Handler {
 
 		next(w, r)
 	})
+}
+
+// visibleScope is the scope of the repositories GitHub listed the person as seeing, each by its name
+// and GitHub's ids, within what the deployment serves.
+func visibleScope(repos []github.VisibleRepository, served webauth.Scope) webauth.Scope {
+	rs := make([]webauth.Repository, 0, len(repos))
+	for _, r := range repos {
+		rs = append(rs, webauth.Repository{Name: r.FullName, ID: r.ID, OwnerID: r.OwnerID})
+	}
+
+	return webauth.NewScopeOf(nil, rs).Within(served)
+}
+
+// issuerScope is what an issuer's person may see: its grant, as last resolved to GitHub's ids, within
+// what the deployment serves.
+func (s *Server) issuerScope(issuer Issuer) webauth.Scope {
+	scope, _ := s.issuerScopeGen(issuer)
+
+	return scope
+}
+
+// issuerScopeGen is issuerScope and the generation of the resolution it was read from.
+func (s *Server) issuerScopeGen(issuer Issuer) (webauth.Scope, uint64) {
+	grant, gen := issuer.Grant, uint64(0)
+	if s.opts.IssuerGrant != nil {
+		grant, gen = s.opts.IssuerGrant(issuer.Route, grant)
+	}
+
+	return grant.Within(s.opts.Served), gen
 }

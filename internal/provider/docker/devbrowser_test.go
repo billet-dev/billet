@@ -165,7 +165,7 @@ func TestADevBrowserImageServesAFreshEngineFromGooglesChrome(t *testing.T) {
 		"rm -f /etc/apt/sources.list.d/google-chrome.list /etc/cron.daily/google-chrome",
 		"--uid 65532 --gid 65531", "COPY billet /usr/libexec/billet/billet",
 		`ENTRYPOINT ["/bin/sh", "-c", "/usr/libexec/billet/billet guest browser harden && ` +
-			`exec /usr/libexec/billet/billet guest browser serve --fresh-boot"]`,
+			`exec /usr/libexec/billet/billet guest browser serve --fresh-boot \"$@\"", "billet-dev-browser"]`,
 	} {
 		if !strings.Contains(df, want) {
 			t.Errorf("the Dockerfile lacks %q:\n%s", want, df)

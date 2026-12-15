@@ -28,6 +28,7 @@ type (
 	// when its connections opened.
 	DestinationOpening = lease.DestinationOpening
 	GuestReport        = lease.GuestReport
+	GuestMemory        = lease.GuestMemory
 	JobEgress          = lease.JobEgress
 	EgressRefusal      = lease.EgressRefusal
 	EgressNames        = lease.EgressNames

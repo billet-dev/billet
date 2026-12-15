@@ -462,9 +462,11 @@ func (q *Queries) ListJobHistory(ctx context.Context, maxRows int64) ([]ListJobH
 }
 
 const listJobRuntimes = `-- name: ListJobRuntimes :many
-SELECT lease_id, tier, COALESCE(repo, '') AS repo, workflow_ref, job_name,
-       COALESCE(started_at, '') AS started_at, COALESCE(finished_at, '') AS finished_at
-  FROM job_history
+SELECT h.lease_id, h.tier, COALESCE(h.repo, '') AS repo, h.workflow_ref, h.job_name,
+       COALESCE(h.started_at, '') AS started_at, COALESCE(h.finished_at, '') AS finished_at,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.repository_id ELSE 0 END AS BIGINT) AS proved_repository_id,
+       CAST(CASE WHEN h.github_run_id > 0 AND h.repository_run_id = h.github_run_id AND h.repository_id > 0 AND h.owner_id > 0 THEN h.owner_id ELSE 0 END AS BIGINT) AS proved_owner_id
+  FROM job_history h
  WHERE started_at IS NOT NULL AND started_at >= $1 AND started_at < $2
    AND finished_at IS NOT NULL AND finished_at < $2
  ORDER BY started_at DESC, lease_id DESC
@@ -478,13 +480,15 @@ type ListJobRuntimesParams struct {
 }
 
 type ListJobRuntimesRow struct {
-	LeaseID     string
-	Tier        string
-	Repo        string
-	WorkflowRef string
-	JobName     string
-	StartedAt   string
-	FinishedAt  string
+	LeaseID            string
+	Tier               string
+	Repo               string
+	WorkflowRef        string
+	JobName            string
+	StartedAt          string
+	FinishedAt         string
+	ProvedRepositoryID int64
+	ProvedOwnerID      int64
 }
 
 // The jobs that started in [since, until) and finished before until, with the
@@ -513,6 +517,8 @@ func (q *Queries) ListJobRuntimes(ctx context.Context, arg ListJobRuntimesParams
 			&i.JobName,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.ProvedRepositoryID,
+			&i.ProvedOwnerID,
 		); err != nil {
 			return nil, err
 		}

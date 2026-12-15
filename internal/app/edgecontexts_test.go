@@ -13,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/application"
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/browserctl"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/openapi"
@@ -93,6 +94,9 @@ func (e *contextsEdge) send(t *testing.T, app alloc.Application, method, target,
 	pattern, _, _ := strings.Cut(target, "?")
 	if rest, ok := strings.CutPrefix(pattern, "/api/v1/browser/contexts/"); ok && rest != "" {
 		pattern = "/api/v1/browser/contexts/{id}"
+		if strings.HasSuffix(rest, "/runs") {
+			pattern += "/runs"
+		}
 	}
 
 	if err := openapi.Validate(api.Schema, method, pattern, rec.Code, rec.Body.Bytes()); err != nil {
@@ -166,6 +170,17 @@ func TestAContextsRoutesAreTheLedgersRules(t *testing.T) {
 		t.Errorf("a lookup by external id answered %d %s", code, body)
 	}
 
+	// ITS RUNS ARE ITS APPLICATION'S, read from the ledger (#1565): none yet, and another's none at all.
+	if code, body := e.send(t, e.app, http.MethodGet, "/api/v1/browser/contexts/"+made.ID+"/runs", ""); code !=
+		http.StatusOK || !strings.Contains(body, `"runs":[]`) || strings.Contains(body, "next_cursor") {
+		t.Errorf("a new context's runs answered %d %s", code, body)
+	}
+
+	if code, body := e.send(t, e.other, http.MethodGet, "/api/v1/browser/contexts/"+made.ID+"/runs", ""); code !=
+		http.StatusNotFound {
+		t.Errorf("another application's context's runs answered %d %s", code, body)
+	}
+
 	for _, method := range []string{http.MethodGet, http.MethodDelete} {
 		if code, body := e.send(t, e.other, method, "/api/v1/browser/contexts/"+made.ID, ""); code !=
 			http.StatusNotFound {
@@ -221,5 +236,18 @@ func TestAContextsStartRefusalIsTheAPIsWord(t *testing.T) {
 	notReady, ok := errors.AsType[*api.ContextNotReady](startRefusal(saving))
 	if !ok || notReady.RetryAfter != 3*time.Second {
 		t.Errorf("a start mid-save = %+v, want api.ContextNotReady waiting 3s", notReady)
+	}
+}
+
+// A CONTEXT'S VIEW CARRIES ITS LAST ADDRESS AS THE LEDGER READ IT (#1565), its saver's.
+func TestAContextsViewCarriesItsLastAddress(t *testing.T) {
+	t.Parallel()
+
+	egress := &browser.ContextEgress{Session: "s1", Egress: browser.EgressMeasured, Address: "9.9.9.9"}
+
+	v, err := contextView(alloc.BrowserContextView{Context: browser.Context{ID: "c1", Chosen: `{"locale":"en-US"}`},
+		Egress: egress})
+	if err != nil || v.Egress != egress {
+		t.Errorf("the view carries %+v, %v; want the ledger's last address", v.Egress, err)
 	}
 }

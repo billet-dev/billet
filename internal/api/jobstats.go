@@ -310,7 +310,7 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 
 	// A WINDOW CUT BY EVERY REPOSITORY'S JOBS IS READ AGAIN AS THE CALLER'S OWN, so neither their
 	// figures nor whether they are partial say anything of another's jobs.
-	if read, err = ownRead(r.Context(), g, read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
+	if read, err = ownRead(r.Context(), a.readScopeOf(g), read, a.stats.computing, a.jobs.ScopedFacts); err != nil {
 		if r.Context().Err() == nil {
 			a.writeRefusal(w, refuseStatsUnreadable)
 		}
@@ -343,7 +343,7 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		ctx, cancel := context.WithTimeout(r.Context(), beforeGrace)
 		facts := windowRead[[]alloc.JobFact]{value: got.read.value.facts, partial: true, since: got.read.since,
 			until: got.read.until, readAt: got.read.readAt}
-		own, err := ownRead(ctx, g, facts, a.stats.computing, a.jobs.ScopedFacts)
+		own, err := ownRead(ctx, a.readScopeOf(g), facts, a.stats.computing, a.jobs.ScopedFacts)
 		cancel()
 		switch {
 		case r.Context().Err() != nil:
@@ -372,7 +372,7 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 
 		out := a.statsFor(g, q, read)
 		if q.compare {
-			out.Before = beforeOf(g, q, read, got)
+			out.Before = a.beforeOf(g, q, read, got)
 		}
 
 		return out
@@ -383,7 +383,7 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 
 // beforeOf is the window before as the caller may see it: its figures only where the two
 // windows compare, and otherwise which of the reasons they do not.
-func beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer) *StatsBefore {
+func (a *API) beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer) *StatsBefore {
 	switch {
 	case read.partial:
 		return &StatsBefore{State: BeforePartial, Tiers: []TierStats{}}
@@ -405,7 +405,7 @@ func beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer)
 		// THE CALLER'S AUTHORISATION FIRST, as for this window, by the same grant and query.
 		facts := windowRead[[]alloc.JobFact]{value: b.value.facts, partial: b.partial, since: b.since,
 			until: b.until, readAt: b.readAt}
-		out.Tiers = tiersOf(seenFacts(g, q, facts))
+		out.Tiers = tiersOf(a.seenFacts(g, q, facts))
 	}
 
 	return out
@@ -413,19 +413,19 @@ func beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer)
 
 // statsFor is the figures of the jobs in read that the grant sees and the caller asked for.
 func (a *API) statsFor(g *webauth.Grant, q statsQuery, read statsRead) JobStats {
-	return statsOf(q.window, read, seenFacts(g, q, read))
+	return statsOf(q.window, read, a.seenFacts(g, q, read))
 }
 
 // seenFacts is the jobs of a shared read the grant sees and the caller asked for: THE CALLER'S
 // AUTHORISATION FIRST, then their narrowing, row by row. The shared read is every repository's,
 // and nothing of a job they may not see reaches a figure, an exemplar or a trend. It is never
 // changed, so a caller's rows point into it rather than copy it.
-func seenFacts(g *webauth.Grant, q statsQuery, read statsRead) []*alloc.JobFact {
-	scope := g.Scope()
+func (a *API) seenFacts(g *webauth.Grant, q statsQuery, read statsRead) []*alloc.JobFact {
+	admit := a.admitJobs(g)
 	var seen []*alloc.JobFact
 	for i := range read.value {
 		f := &read.value[i]
-		if scope.Sees(f.Repo) && (q.repository == "" || strings.EqualFold(f.Repo, q.repository)) &&
+		if admit(f.Admission) && (q.repository == "" || strings.EqualFold(f.Repo, q.repository)) &&
 			(q.tier == "" || f.Tier == q.tier) {
 			seen = append(seen, f)
 		}

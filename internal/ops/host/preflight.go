@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,6 +28,7 @@ import (
 	"github.com/billet-dev/billet/internal/store/ebss3"
 	"github.com/billet-dev/billet/internal/thinpool"
 	"github.com/billet-dev/billet/internal/wirecert"
+	"github.com/billet-dev/billet/internal/workspacenet"
 )
 
 // checkEC2Credentials proves this machine can act on its ec2 configuration.
@@ -656,7 +659,215 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 		return err
 	}
 
+	if err := judgeWorkspaceRouting(env, *cfg.Node.Firecracker, hostRoutingReads(ctx)); err != nil {
+		return err
+	}
+
+	// THE GUEST BRIDGES' WAY OUT (GHSA-7m25), SAID AND NEVER FATAL, as the node never refuses a launch on it.
+	exits, exitsErr := p.CheckBridgeExit(ctx)
+	sayBridgeExit(env, *cfg.Node.Firecracker, exits, exitsErr)
+
 	return checkRootPool(ctx, env, cfg, thinpool.Exec, isRoot(), hostRootPoolOps)
+}
+
+// sayBridgeExit says how each guest bridge's forwarded packets leave the host (GHSA-7m25): routed by main
+// or nowhere, never by a device that is not Ethernet but main's own default's, or by the host's own
+// routing as asked; and WARNING what of that is not as the node keeps it, or what of main's way out a
+// guest is not given.
+func sayBridgeExit(env cli.Env, fc config.FirecrackerConfig, report firecracker.BridgeExitReport, err error) {
+	if fc.Bridge != "" && fc.BridgeRouting == config.BridgeRoutingHost {
+		fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by this host's own routing, as "+
+			"node.firecracker.bridge_routing asks\n", fc.Bridge)
+	}
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "bridges  WARNING: whether guests on the bridges leave only by the main table could "+
+			"not be told: %v\n", err)
+
+		return
+	case report.Note != "":
+		fmt.Fprintf(env.Stdout, "bridges  WARNING: %s\n", report.Note)
+	}
+
+	// MAIN'S OWN DEFAULT DEVICES, which the drop lets out, said where one is not Ethernet.
+	if !report.Ethernet && len(report.Through) > 0 {
+		fmt.Fprintf(env.Stdout, "bridges  the main table's default route leaves by %s, this host's own way out, "+
+			"which guests on the bridges are let out by too\n", strings.Join(report.Through, ", "))
+	}
+
+	// NOT ETHERNET BUT MAIN'S OWN, where main's default is a tunnel: said in every line.
+	never := "never by a device that is not Ethernet"
+	if !report.Ethernet && len(report.Through) > 0 {
+		never += " but main's own (" + strings.Join(report.Through, ", ") + ")"
+	}
+
+	neverLeave := "never leave by" + strings.TrimPrefix(never, "never by")
+
+	for _, bridge := range report.Bridges {
+		route, read := report.Routed[bridge]
+
+		switch {
+		case report.DropErr != nil:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: whether a drop keeps guests on %s from leaving by a device "+
+				"that is not Ethernet could not be told: %v\n", bridge, report.DropErr)
+		case !report.Dropped:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: no drop keeps guests on %s from leaving by a device that is "+
+				"not Ethernet, or not as billet writes it; the node writes it at its start, each launch and each "+
+				"sweep\n", bridge)
+		case !read:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: how guests on %s are routed could not be told (%v); they "+
+				"%s\n", bridge, report.NetworksErr, neverLeave)
+		case !route.Routed && route.Blocked != "":
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table, since %s; "+
+				"they %s\n", bridge, route.Blocked, neverLeave)
+		case !route.Routed:
+			fmt.Fprintf(env.Stdout, "bridges  WARNING: guests on %s are not routed by the main table until the node "+
+				"puts its rules in place; they %s\n", bridge, neverLeave)
+		default:
+			fmt.Fprintf(env.Stdout, "bridges  guests on %s leave by the main table alone, and %s\n", bridge, never)
+		}
+	}
+}
+
+// routingReads is what judgeWorkspaceRouting reads of this host: billet's policy rules, how the main
+// table leaves it, and which table its own routing reaches each of its storage networks by (#2088).
+type routingReads struct {
+	rules         func() (egress.RouteRules, error)
+	exit          func() (egress.MainExit, error)
+	storage       func() (map[netip.Addr]string, error)
+	storageTables func() ([]string, error)
+	narrow        func() ([]netip.Prefix, error)
+}
+
+// hostRoutingReads reads them from this host: the kernel over rtnetlink, the guard's storage set, and
+// `ip route get`.
+func hostRoutingReads(ctx context.Context) routingReads {
+	return routingReads{
+		rules:         egress.ReadRouteRules,
+		exit:          egress.ReadMainExit,
+		storageTables: func() ([]string, error) { return egress.ReadStorageTables(ctx) },
+		narrow:        egress.ReadNarrowRoutes,
+		storage: func() (map[netip.Addr]string, error) {
+			addrs, err := egress.ReadStorageAddresses(ctx)
+			if err != nil {
+				return nil, err
+			}
+
+			out := make(map[netip.Addr]string, len(addrs))
+
+			for _, a := range addrs {
+				listing, err := exec.CommandContext(ctx, "ip", "-4", "-j", "route", "get", a.String()).Output() //nolint:gosec // G204: a fixed command given one address billet parsed
+				if err != nil {
+					return nil, fmt.Errorf("ask this host's route to %s: %w", a, err)
+				}
+
+				if out[a], err = workspacenet.RouteGetTable(listing); err != nil {
+					return nil, err
+				}
+			}
+
+			return out, nil
+		},
+	}
+}
+
+// judgeWorkspaceRouting says how a guest in a namespace of its own leaves this host (#2088). Routed by
+// main, it FAILS where the node would not route it so (another policy rule decides first, the rules
+// cannot be read, a storage network the host reaches by another table) and where main's default route
+// leaves by no Ethernet device, since the host's rules then refuse every such guest's packet a way out.
+// Billet's rules not yet there, or for another range than this node's, are the node's to put in place,
+// said as such. Routed by the host, billet's rules left from an earlier routing are said, never fatal: the
+// node takes them away once no guest's own rules may still be main's.
+func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routingReads) error {
+	r, rulesErr := read.rules()
+
+	if fc.WorkspaceRouting != config.WorkspaceRoutingMain {
+		// BILLET'S UNREACHABLE RULE WITHOUT ITS LOOKUP answers every guest in a namespace unreachable.
+		if rulesErr == nil && r.Unreachable && !r.Main {
+			return fmt.Errorf("billet's policy rule answering %s unreachable is here without its lookup of main, so "+
+				"guests in namespaces of their own reach nothing; the node takes it away at its next write, and "+
+				"launches none until it has", r.Source)
+		}
+
+		if rulesErr == nil && (r.Main || r.Unreachable) {
+			fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by this host's policy "+
+				"routing; billet's rules for routing them by main are still here, and the node takes them away\n")
+		}
+
+		return nil
+	}
+
+	pool, err := config.ParseWorkspaceNetwork(fc.WorkspaceNetwork)
+	if err != nil {
+		return fmt.Errorf("node.firecracker.workspace_routing is main, and node.firecracker.workspace_network "+
+			"names no range to route: %w", err)
+	}
+
+	var errs []error
+
+	switch {
+	case rulesErr != nil:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and this host's policy rules "+
+			"could not be read: %w", rulesErr))
+	case r.Blocked != "":
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s, so the node adds "+
+			"none of billet's policy rules and refuses to launch a guest in a namespace of its own", r.Blocked))
+	case r.Source.IsValid() && r.Source != pool.Masked():
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and billet's policy rules route "+
+			"%s, a range given before, not %s: the node replaces them only once no guest in a namespace of its own "+
+			"runs, and launches none until then", r.Source, pool.Masked()))
+	case r.Proved() && r.Source == pool.Masked():
+		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone: "+
+			"billet's policy rules route %s by main or nowhere\n", pool.Masked())
+	default:
+		fmt.Fprintf(env.Stdout, "routing  guests in namespaces of their own leave by the main table alone once "+
+			"the node puts billet's policy rules for %s in place\n", pool.Masked())
+	}
+
+	switch tables, err := read.storage(); {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and how this host reaches its "+
+			"storage network could not be read: %w", err))
+	default:
+		for a, table := range tables {
+			if table != "main" && table != "local" {
+				errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and this host reaches "+
+					"its storage network at %s by table %s, not main, so a guest routed by main would not reach it",
+					a, table))
+			}
+		}
+	}
+
+	switch others, err := read.storageTables(); {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and what routes into this "+
+			"host's storage network could not be read: %w", err))
+	case len(others) > 0:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s routes into this host's "+
+			"storage network otherwise than main does, so a guest routed by main would not reach all of it as the "+
+			"host does", others[0]))
+	}
+
+	// WHAT A GUEST ROUTED BY MAIN IS REFUSED, read as the node reads it at a launch.
+	if _, err := read.narrow(); err != nil {
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and which networks a guest "+
+			"routed by main is refused could not be read: %w", err))
+	}
+
+	e, err := read.exit()
+
+	switch why := e.Fit(); {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and how the main table "+
+			"leaves this host could not be read: %w", err))
+	case why != "":
+		errs = append(errs, fmt.Errorf("node.firecracker.workspace_routing is main, and %s", why))
+	default:
+		fmt.Fprintf(env.Stdout, "         the main table's default route leaves by %s\n", strings.Join(e.Devices, ", "))
+	}
+
+	return errors.Join(errs...)
 }
 
 // checkEgress says whether this host can enforce a tier's allowlist and record the

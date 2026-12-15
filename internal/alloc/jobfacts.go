@@ -20,7 +20,10 @@ type JobFact struct {
 	Node    string
 	// Repo is owner/name. WorkflowRef is GitHub's owner/name/path@ref, and JobName
 	// the name GitHub shows, with its matrix values.
-	Repo        string
+	Repo string
+	// Admission is what a reader is admitted to the job by: its repository's ids
+	// proved for its run, and Repo (#519).
+	Admission   JobRepository
 	WorkflowRef string
 	JobName     string
 	// RunID is the run that started on the runner, and RunAttempt which attempt
@@ -149,7 +152,8 @@ func (a *Allocator) jobFacts(ctx context.Context, from, until time.Time, limit i
 
 func jobFactOf(r *ledgerdb.ListJobFactsRow) JobFact {
 	fact := JobFact{
-		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo, WorkflowRef: r.WorkflowRef,
+		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo,
+		Admission: repositoryAdmission(r.Repo, r.ProvedRepositoryID, r.ProvedOwnerID), WorkflowRef: r.WorkflowRef,
 		JobName: r.JobName, RunID: r.RunID, RunAttempt: r.RunAttempt, Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, StartedAt: parseStamp(r.StartedAt),
 		ResultAt: parseStamp(r.ResultAt), GitHubQueuedAt: parseStamp(r.GithubQueuedAt),
@@ -246,8 +250,31 @@ func (d *JobDetail) Series() (*UsageSeries, error) {
 	return &series, nil
 }
 
-// Guest is the job's guest report, nil where none is kept. A row the ledger cannot
-// read back is an error naming the lease, never no report.
+// GuestMemory is the job's guest memory peak as its node or the backfill read it from its report (#1043),
+// nil where none is kept: not known, never no peak, and its report is then for a reader to read.
+func (d *JobDetail) GuestMemory() (*GuestMemory, error) {
+	r := d.row
+	if r.HasMemory != 1 {
+		return nil, nil //nolint:nilnil // no peak kept is a state, not an error
+	}
+
+	m := GuestMemory{KeptWhole: r.MemoryKeptWhole == 1, Samples: r.MemorySamples}
+	if r.MemoryPeakUsedBytes.Valid != r.MemoryPeakTotalBytes.Valid {
+		return nil, fmt.Errorf("alloc: the guest memory peak of lease %s has one of its sizes", r.LeaseID)
+	}
+	if r.MemoryPeakTotalBytes.Valid {
+		m.PeakUsedBytes, m.PeakTotalBytes = r.MemoryPeakUsedBytes.Int64, r.MemoryPeakTotalBytes.Int64
+	}
+	if err := m.Validate(); err != nil {
+		return nil, fmt.Errorf("lease %s: %w", r.LeaseID, err)
+	}
+
+	return &m, nil
+}
+
+// Guest is the job's guest report, nil where none is kept, and nil where its memory peak is (GuestMemory),
+// since the page does not read the report then (ListJobDetailPage). A row the ledger cannot read back is an
+// error naming the lease, never no report.
 func (d *JobDetail) Guest() (*RecordedGuestReport, error) {
 	r := d.row
 	if r.HasGuest != 1 {

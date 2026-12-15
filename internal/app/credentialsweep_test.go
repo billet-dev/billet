@@ -147,10 +147,9 @@ func sweepTestTier() config.Tier {
 // THE DRIVER RECORDS EVERY PATH, CONTINUES PAST ONE THAT FAILS, AND HANDS THE
 // SWEEPER THE LEDGER'S ANSWER AND NOTHING ELSE.
 //
-// Two paths are registered. One holds a registration for a lease the ledger closed
-// long ago and one for a lease it has never seen; the other's sweeper refuses to be
-// built. Both passes are recorded, the failing one with its reason, and the pass on
-// the first path is not skipped because the second failed.
+// Two paths are registered. Path a holds a registration for a lease the ledger closed
+// long ago and one for a lease it has never seen; path b's sweeper refuses to be
+// built. The sweep records path b's refusal, then sweeps and records path a.
 func TestTheControllerSweepRecordsEveryPathAndContinuesPastAFailingOne(t *testing.T) {
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
@@ -179,8 +178,10 @@ func TestTheControllerSweepRecordsEveryPathAndContinuesPastAFailingOne(t *testin
 
 	shapes := []config.RemoteShape{{Type: "BUILD_GENERAL1_MEDIUM", VCPU: 4, Memory: 7 * config.GiB, PriceUSDPerHour: 10000}}
 
+	// THE FAILING PATH IS VISITED FIRST: paths are read in node-name order, so path b's host is named cb-a, and
+	// a sweep that stopped at the first failure would never reach path a.
 	for _, n := range []struct{ name, path string }{
-		{"cb-a", "/billet/a/jit"}, {"cb-b", "/billet/b/jit"}, {"cb-old", ""},
+		{"cb-a", "/billet/b/jit"}, {"cb-b", "/billet/a/jit"}, {"cb-old", ""},
 	} {
 		region := "us-west-2"
 		if n.path == "" {
@@ -225,7 +226,10 @@ func TestTheControllerSweepRecordsEveryPathAndContinuesPastAFailingOne(t *testin
 		awscreds.Static{AccessKeyID: "AKID", SecretAccessKey: "s"}, slog.Default())
 	sweep.now = clock
 
+	var asked []string
+
 	sweep.newSweeper = func(region, path string) (*codebuild.RegistrationSweeper, error) {
+		asked = append(asked, path)
 		if path == "/billet/b/jit" {
 			return nil, errors.New("scripted refusal of path b")
 		}
@@ -245,6 +249,11 @@ func TestTheControllerSweepRecordsEveryPathAndContinuesPastAFailingOne(t *testin
 	err = sweep.SweepStagedCredentials(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "scripted refusal of path b") {
 		t.Fatalf("the failing path's error was not returned: %v", err)
+	}
+
+	// The order the assertions below rest on: path a, which succeeds, after the failure.
+	if !slices.Equal(asked, []string{"/billet/b/jit", "/billet/a/jit"}) {
+		t.Fatalf("the sweep asked for paths %v, want the failing path b first and then path a", asked)
 	}
 
 	// THE PROVED-DEAD ONE IS GONE AND THE UNKNOWN ONE IS NOT.

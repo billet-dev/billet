@@ -51,6 +51,10 @@
 #     that lock, waited for at most VERIFY_HEAVY_WAIT seconds (1800); a wait past
 #     it tests none of them and fails, never passes, and a list that cannot be read
 #     fails too;
+#   - where VERIFY_RACE is 1, as premerge.sh sets it, those of the root module's tested
+#     packages whose own non-test Go changed, tested again with -race and CGO_ENABLED=1,
+#     which the race detector needs, at CI's -timeout 35m, last of all and under
+#     VERIFY_HEAVY_LOCK where it names one (#2068);
 #   - the tree's indexes, scripts' tests that read the whole tree, by name and
 #     uncached, when any Go file changed or any path is gone;
 #   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
@@ -211,6 +215,15 @@ esac
 heavy_lock=${VERIFY_HEAVY_LOCK-}
 heavy_wait=${VERIFY_HEAVY_WAIT:-1800}
 unset VERIFY_HEAVY_LOCK VERIFY_HEAVY_WAIT
+# WHETHER THE CHANGED PACKAGES ARE ALSO TESTED UNDER THE RACE DETECTOR (#2068), read once
+# and handed to no test: empty for no, 1 for yes, anything else a failure and no race.
+race=${VERIFY_RACE-}
+unset VERIFY_RACE
+race_pkgs=()
+# THE DIRECTORIES WHOSE OWN NON-TEST GO CHANGED, the only ones raced (#2068): a test, a
+# fixture, a migration or a query alone changes no code the race detector watches, and
+# internal/state under -race costs 18 minutes (1092 s, measured 2026-12-13).
+race_dirs=()
 heavy_list=scripts/verify-heavy.tsv
 heavy_dirs=()
 heavy_pkgs=()
@@ -251,9 +264,18 @@ read_heavy_list() {
 }
 if [ "$select_only" -eq 1 ]; then
 	heavy_lock=
+	race=
 elif [ -n "$heavy_lock" ]; then
 	read_heavy_list
 fi
+case "$race" in
+'' | 1) ;;
+*)
+	say "VERIFY_RACE is 1 or empty: $race; nothing is tested under the race detector"
+	fail "VERIFY_RACE (neither 1 nor empty)"
+	race=
+	;;
+esac
 
 # run DESCRIPTION COMMAND [ARG...] prints the command, runs it and records a
 # failure under DESCRIPTION.
@@ -542,6 +564,10 @@ while IFS= read -r -d '' path; do
 		if [ -f "$path" ]; then
 			go_files+=("$path")
 		fi
+		case "$path" in
+		*_test.go | testdata/* | */testdata/*) ;;
+		*) contains "$dir" ${race_dirs[@]+"${race_dirs[@]}"} || race_dirs+=("$dir") ;;
+		esac
 		if has_go "$dir"; then
 			add_pkg "$dir" "$path changed" "$path"
 		else
@@ -1180,6 +1206,12 @@ for m in ${modules[@]+"${modules[@]}"}; do
 			! (cd "$m" && printf 'verify: $ go test -p 2 %s\n' "${tested[*]}" && go test -p 2 "${tested[@]}"); then
 			fail "$label: go test"
 		fi
+		# THE SAME PACKAGES UNDER THE RACE DETECTOR, the root module's alone, last (below).
+		if [ "$race" = 1 ] && [ "$m" = . ]; then
+			for pkg in "${pkgs[@]}"; do
+				! contains "${pkg#./}" ${race_dirs[@]+"${race_dirs[@]}"} || race_pkgs+=("$pkg")
+			done
+		fi
 	fi
 
 	# AND go vet FOR EACH OTHER PLATFORM, on the same changed packages that have files
@@ -1292,28 +1324,59 @@ fi
 # The tests mark a file of this run's own the moment they hold the lock, so only a run
 # that began is read as theirs: 75 without the mark is the lock held past the wait,
 # which tests none of them and fails, and any other status without it is flock's own.
-heavy_attempt() {
-	printf 'verify: $ flock -o %s -E 75 %s go test -p 2 %s\n' "$*" "$heavy_lock" "${heavy_pkgs[*]}"
-	flock -o "$@" -E 75 "$heavy_lock" sh -c ': >"$1" && shift && exec "$@"' sh "$work/heavy-began" \
-		go test -p 2 "${heavy_pkgs[@]}"
+# locked_attempt MARK OPTION... -- COMMAND... runs COMMAND under the heavy lock, taken with
+# flock's OPTIONs, once it has marked MARK.
+locked_attempt() {
+	local mark=$1 opts=()
+	shift
+	while [ "$1" != -- ]; do
+		opts+=("$1")
+		shift
+	done
+	shift
+	printf 'verify: $ flock -o %s -E 75 %s %s\n' "${opts[*]}" "$heavy_lock" "$*"
+	flock -o "${opts[@]}" -E 75 "$heavy_lock" sh -c ': >"$1" && shift && exec "$@"' sh "$mark" "$@"
+}
+# under_lock WHAT WHICH MARK COMMAND... runs COMMAND under the heavy lock, waiting at most
+# VERIFY_HEAVY_WAIT, and fails WHAT where it failed or never began.
+under_lock() {
+	local what=$1 which=$2 mark=$work/$3 status
+	shift 3
+	locked_attempt "$mark" -n -- "$@"
+	status=$?
+	if [ "$status" -eq 75 ] && [ ! -e "$mark" ]; then
+		say "$heavy_lock is held; waiting for it, at most $heavy_wait s"
+		locked_attempt "$mark" -w "$heavy_wait" -- "$@"
+		status=$?
+	fi
+	if [ -e "$mark" ]; then
+		[ "$status" -eq 0 ] || fail "$what, under $heavy_lock"
+	elif [ "$status" -eq 75 ]; then
+		say "$heavy_lock was held past $heavy_wait s (VERIFY_HEAVY_WAIT), so $which were NOT tested"
+		fail "$what (not tested: $heavy_lock held past $heavy_wait s)"
+	else
+		say "flock could not take $heavy_lock ($status), so $which were NOT tested"
+		fail "$what (not tested: $heavy_lock could not be taken)"
+	fi
 }
 if [ "${#heavy_pkgs[@]}" -gt 0 ]; then
 	say "timing-sensitive ($heavy_list), so tested under $heavy_lock: ${heavy_pkgs[*]}"
-	heavy_attempt -n
-	status=$?
-	if [ "$status" -eq 75 ] && [ ! -e "$work/heavy-began" ]; then
-		say "$heavy_lock is held; waiting for it, at most $heavy_wait s"
-		heavy_attempt -w "$heavy_wait"
-		status=$?
-	fi
-	if [ -e "$work/heavy-began" ]; then
-		[ "$status" -eq 0 ] || fail "go test of the timing-sensitive packages, under $heavy_lock"
-	elif [ "$status" -eq 75 ]; then
-		say "$heavy_lock was held past $heavy_wait s (VERIFY_HEAVY_WAIT), so ${heavy_pkgs[*]} were NOT tested"
-		fail "go test of the timing-sensitive packages (not tested: $heavy_lock held past $heavy_wait s)"
+	under_lock "go test of the timing-sensitive packages" "${heavy_pkgs[*]}" heavy-began \
+		go test -p 2 "${heavy_pkgs[@]}"
+fi
+
+# THE RACE DETECTOR ON THE CHANGED PACKAGES, where VERIFY_RACE asks, as premerge.sh does
+# (#2068: #2059's data race reached main through a premerge that ran none): the root
+# module's packages tested above, timing-sensitive ones included, built with cgo, which
+# the race detector needs and env.sh otherwise turns off (#2025), at CI's -timeout. Under
+# the heavy lock where one is named, which billet-testenv keeps -race to, last of all.
+if [ "${#race_pkgs[@]}" -gt 0 ]; then
+	say "the race detector, on the root module's packages whose own non-test Go changed: ${race_pkgs[*]}"
+	race_cmd=(env CGO_ENABLED=1 go test -race -timeout 35m -p 2 "${race_pkgs[@]}")
+	if [ -n "$heavy_lock" ]; then
+		under_lock "go test -race of the changed packages" "${race_pkgs[*]}" race-began "${race_cmd[@]}"
 	else
-		say "flock could not take $heavy_lock ($status), so ${heavy_pkgs[*]} were NOT tested"
-		fail "go test of the timing-sensitive packages (not tested: $heavy_lock could not be taken)"
+		run "go test -race of the changed packages" "${race_cmd[@]}"
 	fi
 fi
 

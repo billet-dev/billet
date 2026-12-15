@@ -244,6 +244,10 @@ func TestEveryFileOfTheExportIsServed(t *testing.T) {
 			return err
 		case d.IsDir(), p == "index.html", p == "metadata.json":
 			return nil
+		case strings.HasPrefix("/"+p, appInstall):
+			if installFiles[path.Base(p)] == "" || path.Dir("/"+p)+"/" != appInstall {
+				t.Errorf("the export holds %s under %s, which the edge does not serve", p, appInstall)
+			}
 		case !strings.HasPrefix("/"+p, appBundles) && !strings.HasPrefix("/"+p, appAssets):
 			t.Errorf("the export holds %s, outside %s and %s", p, appBundles, appAssets)
 		case appTypes[path.Ext(p)] == "":

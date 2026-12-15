@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
 	"github.com/billet-dev/billet/internal/metrics"
@@ -30,7 +31,9 @@ func FirecrackerOptions(cfg *config.Config) []firecracker.Option {
 		firecracker.WithLogger(slog.Default()),
 		firecracker.WithNodeName(cfg.Node.Name),
 		firecracker.WithEgress(egress.NewHost(EgressStateDir(cfg), slog.Default(),
-			egress.WithGuestBridges(guestBridges(cfg)...), egress.WithOwnAddresses(OwnAddresses(cfg)))),
+			egress.WithGuestBridges(guestBridges(cfg)...), egress.WithOwnAddresses(OwnAddresses(cfg)),
+			// A LISTED BROWSER SESSION'S TCP IS HELD TO ITS LIST BY THE NAME IT CARRIES (#1641).
+			egress.WithInterceptor(browsergateway.NewNodeInterceptor(slog.Default())))),
 	}
 	if cfg.Node.Monitoring != nil {
 		opts = append(opts, firecracker.WithJobAccounting())
@@ -381,6 +384,9 @@ func nodeEgressOptions(ctx context.Context, cfg *config.Config, p provider.Provi
 
 	host.Prepare(ctx)
 
+	// THE GUEST BRIDGES' WAY OUT BEFORE ANY GUEST (GHSA-7m25), said and refusing nothing.
+	fc.KeepBridgeExit(ctx)
+
 	observe := cfg.Node.Monitoring != nil && cfg.Node.Monitoring.Flows
 
 	return []node.Option{node.WithEgress(host, observe)}, host.Close
@@ -445,3 +451,6 @@ func provenCounters(counters jobusage.CounterSource) (jobusage.CounterSource, er
 
 	return counters, nil
 }
+
+// A node's interceptor is browsergateway's, which egress names by its shape alone.
+var _ egress.Interceptor = (*browsergateway.NodeInterceptor)(nil)

@@ -227,6 +227,9 @@ func (a *Allocator) LinkGitHub(ctx context.Context, l NewGitHubLink) (int64, err
 		if err != nil {
 			return fmt.Errorf("alloc: end the sessions of %s the link superseded: %w", l.Subject, err)
 		}
+		if err := dropEndedSessionsPush(ctx, w); err != nil {
+			return err
+		}
 
 		return stillVouched(a.now(), l.NotAfter, expires)
 	})
@@ -376,6 +379,9 @@ func (a *Allocator) unlinkGitHub(ctx context.Context, issuer, subject, sessionID
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: end the sessions of %s: %w", subject, err)
+		}
+		if err := dropEndedSessionsPush(ctx, w); err != nil {
+			return err
 		}
 
 		if sessionID != "" {

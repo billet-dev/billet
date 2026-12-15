@@ -46,6 +46,18 @@ type fakeRecords struct {
 	// blocked, when set, is told when the attempt's read begins, which then waits for its
 	// context to end.
 	blocked chan struct{}
+	// named is the id GitHub gives the repository the job's name names now, 501, the one its job
+	// was proved in, where unset; permissionOf is every repository id a permission was read of.
+	named        int64
+	permissionOf []int64
+	// permissionFor is every account id a permission was read for.
+	permissionFor []int64
+	// owners is the account each login names now, where a test sets it, and ownerAnswers the
+	// answers to come, in turn, before it.
+	owners       map[string]int64
+	ownerAnswers []int64
+	// spendOnJob, when set, has the job's read spend the installation down to its reserve.
+	spendOnJob bool
 }
 
 func (f *fakeRecords) read(what string) {
@@ -84,6 +96,50 @@ func (f *fakeRecords) RunAttempt(ctx context.Context, owner, repository string, 
 	return f.attempt, nil
 }
 
+func (f *fakeRecords) RepositoryIdentity(_ context.Context, owner, repository string,
+) (billetgithub.VisibleRepository, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	id := f.named
+	if id == 0 {
+		id = 501
+	}
+
+	return billetgithub.VisibleRepository{FullName: owner + "/" + repository, ID: id, OwnerID: 10}, nil
+}
+
+// OwnerIdentity is the account a login names now: ownerAnswers in turn, where set, else owners', else 9,
+// mona's; each read counted.
+func (f *fakeRecords) OwnerIdentity(_ context.Context, login string) (int64, error) {
+	f.read("identity " + login)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if len(f.ownerAnswers) > 0 {
+		id := f.ownerAnswers[0]
+		f.ownerAnswers = f.ownerAnswers[1:]
+
+		return id, nil
+	}
+	if id, ok := f.owners[login]; ok {
+		return id, nil
+	}
+
+	return 9, nil
+}
+
+func (f *fakeRecords) RepositoryPermissionByID(_ context.Context, repositoryID int64, login string, userID int64,
+) (string, error) {
+	f.read("permission " + login)
+	f.mu.Lock()
+	f.permissionOf = append(f.permissionOf, repositoryID)
+	f.permissionFor = append(f.permissionFor, userID)
+	f.mu.Unlock()
+
+	return f.permission, f.permErr
+}
+
 func (f *fakeRecords) RepositoryPermission(_ context.Context, _, _, login string) (string, error) {
 	f.read("permission " + login)
 
@@ -93,6 +149,11 @@ func (f *fakeRecords) RepositoryPermission(_ context.Context, _, _, login string
 func (f *fakeRecords) WorkflowJob(_ context.Context, _, _ string, jobID int64,
 ) (billetgithub.WorkflowJobRecord, error) {
 	f.read("job")
+	f.mu.Lock()
+	if f.spendOnJob {
+		f.remaining = 100
+	}
+	f.mu.Unlock()
 
 	if f.jobErr != nil {
 		return billetgithub.WorkflowJobRecord{}, f.jobErr
@@ -106,6 +167,9 @@ func (f *fakeRecords) WorkflowJob(_ context.Context, _, _ string, jobID int64,
 }
 
 func (f *fakeRecords) RESTHeadroom() (int64, int64, time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	return f.remaining, 5000, time.Now().Add(time.Hour), true
 }
 
@@ -159,6 +223,14 @@ func newGatewayCaseWithJob(t *testing.T, attempt int64, jobID string) *gatewayCa
 		Repository: "api", RunID: 31, RunAttempt: attempt}); err != nil {
 		t.Fatal(err)
 	}
+	// ITS REPOSITORY PROVED BY GITHUB'S IDS for its run (#519), which alone admit a reader to it.
+	if _, err := a.RecordRepositoryProof(t.Context(), "acme/api", 31, 501, 10, alloc.RunPullRequests{}); err != nil {
+		t.Fatalf("prove acme/api: %v", err)
+	}
+	if rec, err := a.Job(t.Context(), leaseID); err != nil ||
+		(jobID != "" && rec.Repository().IDs == (alloc.RepositoryIDs{})) {
+		t.Fatalf("the job's repository is not proved: %+v, %v", rec.Repository(), err)
+	}
 
 	return &gatewayCase{
 		ctx: t.Context(), a: a, lease: leaseID,
@@ -182,6 +254,8 @@ func attach(ctx context.Context, g *gatewayAuthority, lease string) (sshattach.A
 	if err != nil {
 		return admission, err
 	}
+	// THE CLIENT PROVES ITS FIRST LISTED KEY.
+	admission.Key = provedKey(admission)
 
 	return admission, g.Authorize(ctx, lease, admission)
 }
@@ -804,5 +878,213 @@ func TestTheControllerServesTheSSHGateway(t *testing.T) {
 
 	if shown != made.Fingerprint() {
 		t.Errorf("the gateway showed host key %q, the one made is %q", shown, made.Fingerprint())
+	}
+}
+
+// unprovedLedger is a ledger whose job's repository ids were never proved.
+type unprovedLedger struct{ gatewayLedger }
+
+func (u unprovedLedger) Job(ctx context.Context, leaseID string) (alloc.JobRecord, error) {
+	rec, err := u.gatewayLedger.Job(ctx, leaseID)
+	rec.RepositoryRunID = 0
+
+	return rec, err
+}
+
+// A PERMISSION IS ASKED ONLY OF THE REPOSITORY THE JOB RAN IN, BY GITHUB'S IDS (#519): of the repository
+// id the job was proved in, whatever its name names now, and a job whose repository was never proved is
+// could-not-tell, never admitted by its name.
+func TestAPermissionIsAskedOnlyOfTheRepositoryTheJobRanIn(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	c.records.named = 777
+	if _, err := attach(t.Context(), c.authority(), c.lease); err != nil {
+		t.Fatalf("the triggering writer of the job's repository: %v", err)
+	}
+	c.records.mu.Lock()
+	asked, users := slices.Clone(c.records.permissionOf), slices.Clone(c.records.permissionFor)
+	c.records.mu.Unlock()
+	if len(asked) != 1 || asked[0] != 501 {
+		t.Errorf("a permission was read of repositories %v; want the job's own, 501", asked)
+	}
+	if len(users) != 1 || users[0] != 9 {
+		t.Errorf("a permission was read for accounts %v; want the triggering actor's, 9", users)
+	}
+
+	u := newGatewayCase(t, 2)
+	unproved := newGatewayAuthority(u.ctx.Done(), u.cfg, unprovedLedger{u.a},
+		[]server.Target{{Config: config.GitHubTarget{Name: "main"}, Provisioner: u.records}}, u.keys)
+	_, err := attach(t.Context(), unproved, u.lease)
+	if err == nil || errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("a job never proved = %v; want could-not-tell, not a refusal and never an admission", err)
+	}
+}
+
+// A LOGIN'S KEYS ADMIT ONLY THE ACCOUNT THAT TRIGGERED THE JOB (#519): a login now naming another account,
+// its keys that account's, admits nobody.
+func TestALoginsKeysAdmitOnlyTheAccountThatTriggeredTheJob(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	c.records.owners = map[string]int64{"mona": 99}
+	if _, err := attach(t.Context(), c.authority(), c.lease); !errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("a login now naming another account = %v; want a refusal", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "permission") {
+			t.Errorf("a permission was read for a login naming another account: %v", c.records.readsSoFar())
+		}
+	}
+}
+
+// A LOGIN IS ASKED WHOSE IT IS ONLY ONCE A KEY IS PROVED (#519): admitting a key spends none of the
+// installation's budget on it, and authorising one asks it once, within the reserve.
+func TestALoginIsAskedWhoseItIsOnlyOnceAKeyIsProved(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	if _, err := g.Admit(t.Context(), c.lease); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "identity") {
+			t.Errorf("admitting a key asked whose the login is: %v", c.records.readsSoFar())
+		}
+	}
+	if _, err := attach(t.Context(), g, c.lease); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "identity") {
+			asked++
+		}
+	}
+	if asked != 1 {
+		t.Errorf("authorising a proved key asked whose the login is %d times; want once", asked)
+	}
+}
+
+// WHOSE A LOGIN IS IS ASKED WITHIN THE RESERVE (#519): with the installation's budget down to its
+// reserve, authorising a proved key asks nothing and could not tell.
+func TestWhoseALoginIsIsAskedWithinTheReserve(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	admission, err := g.Admit(t.Context(), c.lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission.Key = provedKey(admission)
+	c.records.mu.Lock()
+	c.records.remaining = 100
+	c.records.mu.Unlock()
+	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, errReserve) {
+		t.Errorf("authorising with the budget at its reserve = %v; want the reserve", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "identity") {
+			t.Errorf("whose the login is was asked with the budget at its reserve: %v", c.records.readsSoFar())
+		}
+	}
+}
+
+// ANOTHER PROVED KEY IS ASKED ABOUT AGAIN (#519): the answer whose a login is vouches for the key the
+// client proved, and another key asks again.
+func TestAnotherProvedKeyIsAskedAboutAgain(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	admission, err := g.Admit(t.Context(), c.lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission.Key = provedKey(admission)
+	if err := g.Authorize(t.Context(), c.lease, admission); err != nil {
+		t.Fatal(err)
+	}
+	// ANOTHER KEY PROVED, OF WHOEVER HOLDS THE LOGIN SINCE.
+	admission.Key = "AAAAC3NzaC1lZDI1NTE5AAAAIOtherKeyOfANewHolder"
+	c.records.mu.Lock()
+	c.records.owners = map[string]int64{"mona": 99}
+	c.records.mu.Unlock()
+	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("a new key list of a login now another account's = %v; want a refusal", err)
+	}
+}
+
+// provedKey is the key a client proving admission's first listed key presents, as the handshake carries
+// it.
+func provedKey(admission sshattach.Admission) string {
+	if len(admission.Keys) == 0 {
+		return ""
+	}
+	fields := strings.Fields(admission.Keys[0])
+	if len(fields) < 2 {
+		return admission.Keys[0]
+	}
+
+	return fields[1]
+}
+
+// A KEY NEVER PROVED AUTHORISES NOTHING (#519): an admission carrying no proved key is refused.
+func TestAKeyNeverProvedAuthorisesNothing(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := c.authority()
+	admission, err := g.Admit(t.Context(), c.lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Authorize(t.Context(), c.lease, admission); !errors.Is(err, sshattach.ErrRefused) {
+		t.Errorf("an admission with no proved key = %v; want a refusal", err)
+	}
+}
+
+// THE RESERVE IS ASKED AGAIN BEFORE THE ATTEMPT'S SECOND READ (#519): a job's record that spent the
+// installation down to its reserve leaves the run attempt unread, could-not-tell.
+func TestTheReserveIsAskedAgainBeforeTheAttemptsSecondRead(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 0)
+	c.records.spendOnJob = true
+	if _, err := c.authority().Admit(t.Context(), c.lease); !errors.Is(err, errReserve) {
+		t.Errorf("an attempt whose job's read spent the budget to its reserve = %v; want the reserve", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "attempt") {
+			t.Errorf("the run attempt was read with the budget at its reserve: %v", c.records.readsSoFar())
+		}
+	}
+}
+
+// sawReserve is a sibling target's client that last saw the installation down to its reserve.
+type sawReserve struct{ server.Provisioner }
+
+func (sawReserve) RESTHeadroom() (int64, int64, time.Time, bool) {
+	return 100, 5000, time.Now().Add(time.Hour), true
+}
+
+// THE GATEWAY'S RESERVE IS ITS INSTALLATION'S (#519): a sibling target on the same installation saw it
+// down to its reserve, so the run attempt is not read through the target that saw budget to spare.
+func TestTheGatewaysReserveIsItsInstallations(t *testing.T) {
+	t.Parallel()
+
+	c := newGatewayCase(t, 2)
+	g := newGatewayAuthority(c.ctx.Done(), c.cfg, c.a, []server.Target{
+		{Config: config.GitHubTarget{Name: "main", InstallationID: 7}, Provisioner: c.records},
+		{Config: config.GitHubTarget{Name: "sibling", InstallationID: 7}, Provisioner: sawReserve{}}}, c.keys)
+	if _, err := g.Admit(t.Context(), c.lease); !errors.Is(err, errReserve) {
+		t.Errorf("an installation a sibling target saw down to its reserve = %v; want the reserve", err)
+	}
+	for _, r := range c.records.readsSoFar() {
+		if strings.HasPrefix(r, "attempt") {
+			t.Errorf("the run attempt was read with the installation at its reserve: %v", c.records.readsSoFar())
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/billet-dev/billet/internal/application"
@@ -72,6 +73,11 @@ type BrowserSessionView struct {
 	// RecordsHosts says the session records the hostnames its requests name for its
 	// application's operator (#1587), decided when it was made.
 	RecordsHosts bool
+	// EgressAddress is the address the session's traffic leaves from, as the edge measured it
+	// when the session started (#1565), and EgressMeasuredAt when: zero while unknown. Read for
+	// a session's own read alone.
+	EgressAddress    netip.Addr
+	EgressMeasuredAt time.Time
 }
 
 // The refusals a Browsers answers with.
@@ -199,6 +205,14 @@ type BrowserSessionResponse struct {
 	// of them, for its application's operator (#1587): decided when it was made, while its
 	// operator's window was open, and never changed. Never a path, query, header or body.
 	RecordsHosts bool `json:"records_hosts"`
+	// EgressAddress is the public address the session's traffic leaves from, as billet measured
+	// it when the session started (#1565): its node dialled the edge from the session's own
+	// network, before its browser existed, and the edge recorded the address it came from. On a
+	// session's own read alone, and absent while unknown (the deployment measures none, the
+	// session's node is too old to, or the measurement did not arrive).
+	EgressAddress string `json:"egress_address,omitempty"`
+	// EgressMeasuredAt is when the edge measured EgressAddress, absent while it is unknown.
+	EgressMeasuredAt string `json:"egress_measured_at,omitempty"`
 }
 
 // BrowserSessionList is an application's sessions, newest first.
@@ -215,7 +229,8 @@ func browserRoutes() []Route {
 			Summary:  "Record a browser session for the application; the control plane starts it",
 			Response: BrowserSessionResponse{}, Status: http.StatusCreated, Request: StartBrowserSessionRequest{},
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests,
-				http.StatusNotImplemented}, ApplicationKey: true},
+				http.StatusNotImplemented}, ApplicationKey: true,
+			RetryAfter: []int{http.StatusConflict, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/browser/sessions", OperationID: "listBrowserSessions",
 			Summary: "The application's browser sessions, newest first", Response: BrowserSessionList{},
 			Parameters: []Parameter{{Name: "all", Description: "true includes released and failed sessions"}},
@@ -522,6 +537,10 @@ func (a *API) browserResponse(v BrowserSessionView) BrowserSessionResponse {
 		ContextID: s.ContextID, Persist: s.Persist, FromVersion: s.FromVersion, SaveLost: s.SaveLost(),
 		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != "",
 		AllowedHosts: s.AllowedHosts, AllowedHostsUnreadable: s.AllowedHostsUnreadable, RecordsHosts: v.RecordsHosts}
+
+	if v.EgressAddress.IsValid() {
+		out.EgressAddress, out.EgressMeasuredAt = v.EgressAddress.String(), timeStamp(v.EgressMeasuredAt)
+	}
 
 	if s.State == browser.StateRunning && a.cdpOrigin != "" && s.KeepAliveRun == "" {
 		out.CDPURL = a.cdpOrigin + "/api/v1/browser/sessions/" + s.ID + "/cdp"

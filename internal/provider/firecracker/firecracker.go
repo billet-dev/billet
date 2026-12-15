@@ -34,6 +34,7 @@ package firecracker
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,10 +182,16 @@ func rootUseOf(spec provider.Spec, restore bool) RootUse {
 
 // Provider launches one Firecracker microVM per job.
 type Provider struct {
-	log   *slog.Logger
-	owner string
-	cfg   config.FirecrackerConfig
-	disk  RootDisk
+	log *slog.Logger
+	// probeResolve, probeRoots and probeAdmit replace, for a test, how a session's egress probe
+	// resolves its edge's name, which roots verify it and what of its address is admitted
+	// (#1565); nil, the system's resolver and roots, and probeAdmits.
+	probeResolve func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	probeRoots   *x509.CertPool
+	probeAdmit   func(netip.Addr) error
+	owner        string
+	cfg          config.FirecrackerConfig
+	disk         RootDisk
 
 	// guestService is node.cache.listen, which a runner's fork reaches through its
 	// namespace's forwarder (WithGuestService); invalid restores no runner in a namespace.
@@ -463,7 +470,20 @@ type Provider struct {
 	// nil before any write; under hostRulesMu. watchNetworks says when the kernel changes them
 	// (netwatch.Watch), a seam (#1467).
 	onLinkApplied []netip.Prefix
-	watchNetworks func(ctx context.Context, changed func(lost bool)) error
+	// hostScriptApplied is the host's rules this process last applied, under hostRulesMu: a write that
+	// cannot read the host's networks leaves them in force rather than replace them with rules for
+	// another routing that refuse none of those networks (#2088).
+	hostScriptApplied string
+	// hostScriptByMain says whether hostScriptApplied was written for guests routed by main.
+	hostScriptByMain bool
+
+	// bridgeExitMu holds ensureBridgeExit to one at a time (GHSA-7m25); bridgeExitSaid is the last
+	// thing keepBridgeExit said of it under the same lock, once bridgeExitSaidOnce, so it is said once
+	// until it changes.
+	bridgeExitMu       sync.Mutex
+	bridgeExitSaid     string
+	bridgeExitSaidOnce bool
+	watchNetworks      func(ctx context.Context, changed func(lost bool)) error
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)
@@ -1585,6 +1605,9 @@ func (p *Provider) launch(
 	if err := p.attachEgress(ctx, spec, res.Tap); err != nil {
 		return nil, err
 	}
+
+	// ITS BRIDGE'S WAY OUT BEFORE IT IS ON THE BRIDGE (GHSA-7m25), said and never refusing it.
+	p.keepBridgeExit(ctx)
 
 	if err := p.plugTap(ctx, res.Tap, p.bridgeFor(spec.Trust)); err != nil {
 		return nil, err

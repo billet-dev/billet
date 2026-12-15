@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+
+	"github.com/billet-dev/billet/internal/egressprobe"
 )
 
 // WorkloadBrowser is an application's browser session (#1022): a restore of a browser
@@ -19,7 +21,30 @@ type BrowserSpec struct {
 	// SessionID names the session; the instance is still named for its compute lease
 	// (InstanceName).
 	SessionID string
+	// EgressProbe, when set, measures the session's egress address as it starts (#1565): the
+	// backend dials it along the path the session's traffic leaves by, before the session's
+	// guest exists, within EgressProbeWithin, and a probe that fails or is slow is logged and
+	// holds nothing. A backend that cannot measure ignores it, leaving the address unknown.
+	EgressProbe *EgressProbe
 }
+
+// EgressProbeWithin bounds a session's egress probe: it never holds a start longer.
+const EgressProbeWithin = egressprobe.Within
+
+// EgressProbe is where a session's start measures its egress (#1565): the edge's probe URL, https,
+// verified by the system's roots, and the session's probe, which is held by pointer and renders
+// redacted, as the wire's credential does.
+type EgressProbe struct {
+	URL   string
+	Probe *ProbeSecret
+}
+
+// ProbeSecret is a session's egress probe, the leaf's own redacting type (#1565): one type the
+// start carries, the node holds and the gateway's channel presents.
+type ProbeSecret = egressprobe.Secret
+
+// NewProbeSecret holds probe, or nil for none.
+func NewProbeSecret(probe string) *ProbeSecret { return egressprobe.NewSecret(probe) }
 
 // BrowserHost is a backend that runs browser sessions. Its absence, or a BrowserReady
 // that answers an error, refuses every browser launch; an optional capability carries

@@ -1546,6 +1546,9 @@ func (c *Client) RecordGuestReport(ctx context.Context, leaseID string, epoch in
 	if wire < nodeapi.VersionJobTests {
 		report = report.WithoutTests()
 	}
+	if wire < nodeapi.VersionGuestMemory {
+		report = report.WithoutMemory()
+	}
 
 	return c.do(ctx, http.MethodPost, c.leasePath(leaseID, "/guest"),
 		nodeapi.GuestReportRequest{Epoch: epoch, Report: report}, nil)

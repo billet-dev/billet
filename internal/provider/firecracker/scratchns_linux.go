@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // errThreadNotHome is a thread that joined a VMM's mount namespace and could not go back to its
@@ -34,7 +35,7 @@ func mountInVMM(pid int, is vmmIdentity, device, target string, uid, gid int) er
 	defer unix.Close(mnt)
 
 	return inVMMNamespace(pid, is, func() error {
-		at, err := openBeneathRoot(target, unix.O_PATH|unix.O_DIRECTORY)
+		at, err := openBeneathRoot(target)
 		if err != nil {
 			return err
 		}
@@ -147,23 +148,11 @@ func unmountInVMM(pid int, is vmmIdentity, target string) error {
 	})
 }
 
-// openBeneathRoot opens path beneath the thread's root, following no link of any kind, with flags.
-func openBeneathRoot(path string, flags int) (int, error) {
-	root, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return -1, fmt.Errorf("open the root: %w", err)
-	}
-	defer unix.Close(root)
-
-	rel := strings.TrimPrefix(filepath.Clean("/"+path), "/")
-	if rel == "" {
-		rel = "."
-	}
-
-	fd, err := unix.Openat2(root, rel, &unix.OpenHow{
-		Flags:   uint64(flags | unix.O_CLOEXEC),
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_BENEATH,
-	})
+// openBeneathRoot opens the directory path beneath the thread's root, following no link of any
+// kind, as an O_PATH descriptor: by openat2, and by a walk where systemd's sandbox answers openat2
+// ENOSYS, as billet-node.service's RestrictSUIDSGID= does (regularfile.OpenDirBeneathRoot, #2071).
+func openBeneathRoot(path string) (int, error) {
+	fd, err := regularfile.OpenDirBeneathRoot(path)
 	if err != nil {
 		return -1, fmt.Errorf("open %s beneath the root, following no link: %w", path, err)
 	}
@@ -176,13 +165,13 @@ func openBeneathRoot(path string, flags int) (int, error) {
 func mountedBeneathRoot(path string) (bool, error) {
 	path = filepath.Clean("/" + path)
 
-	at, err := openBeneathRoot(path, unix.O_PATH|unix.O_DIRECTORY)
+	at, err := openBeneathRoot(path)
 	if err != nil {
 		return false, err
 	}
 	defer unix.Close(at)
 
-	parent, err := openBeneathRoot(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY)
+	parent, err := openBeneathRoot(filepath.Dir(path))
 	if err != nil {
 		return false, err
 	}

@@ -24,10 +24,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -244,6 +246,9 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 		barrier.Settle(ctx)
 	}
 
+	// WHERE A PROOF REFUSED AFTER ITS BARRIER PASSED (#2065), which the barrier did not record.
+	var afterBarrier atomic.Value
+
 	fork := &guesthold.Fork{
 		// HOW LONG EACH STEP OF THE BARRIER TOOK, answered once the fork proved itself (#1910).
 		Steps: func() []guesthold.StepTime {
@@ -260,6 +265,19 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 			}
 
 			return barrier.Parts()
+		},
+		// AND WHERE IT REFUSED, answered once it refused (#2065): the barrier's, or the proof's own
+		// once the barrier passed.
+		Why: func() guesthold.RefusalCheck {
+			if barrier == nil {
+				return guesthold.RefusalCheck{}
+			}
+
+			if why, ok := afterBarrier.Load().(guesthold.RefusalCheck); ok {
+				return why
+			}
+
+			return barrier.Why()
 		},
 		Unfit: func() string {
 			if barrier == nil {
@@ -294,6 +312,8 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 				if rerr := os.Remove(guestunique.MarkerPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 					log.Warn("could not remove the mark that this fork is unique", "error", rerr)
 				}
+
+				afterBarrier.Store(guesthold.RefusalCheck{Step: "finish", Check: "secrets-receiver"})
 
 				return guesthold.Identity{}, guesthold.RefusedServices
 			}
@@ -685,6 +705,7 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	egressSocket := fs.String("egress-socket", defaultMicroVMEgressSocket, "with --microvm, the agent's forwarder's socket")
 	freshBoot := fs.Bool("fresh-boot", false, "serve a container started fresh from its image for local development, "+
 		"no fork's engine, on Unix sockets in "+guestbrowser.FreshSocketDir)
+	proxy := fs.String("proxy", "", "with --fresh-boot, the gateway Chrome reaches out through, http://IP:port")
 
 	if err := cli.Parse(fs, args[1:]); err != nil {
 		return err
@@ -699,11 +720,20 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
+		if *proxy != "" && !proxyAddress(*proxy) {
+			return fmt.Errorf("%w: --proxy is http://IP:port", errFreshFlags)
+		}
+
 		ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
 
 		return serveFreshEngine(ctx, guestbrowser.Config{Chrome: *chrome, Xvfb: *xvfb, User: defaultBrowserUser,
-			State: *state, Log: slog.New(slog.NewTextHandler(env.Stderr, nil))})
+			State: *state, Proxy: *proxy, Log: slog.New(slog.NewTextHandler(env.Stderr, nil))})
+	}
+
+	// A FORK'S OR A MICROVM'S ENGINE IS GIVEN NO PROXY: its way out is its host's.
+	if *proxy != "" {
+		return fmt.Errorf("%w: --proxy is a fresh engine's alone", errFreshFlags)
 	}
 
 	if *microvm || *narrowed {
@@ -733,6 +763,18 @@ var errFreshFlags = errors.New("--fresh-boot goes with none of --microvm's flags
 
 // serveFreshEngine is what serves a fresh container's engine, a test's stand-in but in production.
 var serveFreshEngine = guestbrowser.ServeFresh
+
+// proxyAddress says p is http:// and an IP literal with a port, and nothing else.
+func proxyAddress(p string) bool {
+	rest, ok := strings.CutPrefix(p, "http://")
+	if !ok {
+		return false
+	}
+
+	ap, err := netip.ParseAddrPort(rest)
+
+	return err == nil && ap.Port() != 0 && ap.Addr().Zone() == ""
+}
 
 // freshFlags refuses a fresh engine asked with any of a MicroVM's flags.
 func freshFlags(fs *flag.FlagSet) error {

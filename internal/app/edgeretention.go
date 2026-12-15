@@ -27,6 +27,8 @@ type edgeRows interface {
 	ForgetWebhookDeliveriesBefore(ctx context.Context, before time.Time) (int64, error)
 	ForgetAuditBefore(ctx context.Context, before time.Time) (int64, error)
 	ForgetSessionHostsBefore(ctx context.Context, before time.Time) (int64, error)
+	ForgetSessionEgressBefore(ctx context.Context, before time.Time) (int64, error)
+	SweepPush(ctx context.Context, now time.Time) (int64, int64, error)
 }
 
 // retainEdgeRows forgets, when it starts and every hour after until ctx ends,
@@ -74,6 +76,9 @@ func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, auditKept
 		{"settled webhook deliveries", applicationEvents, rows.ForgetWebhookDeliveriesBefore},
 		// A SESSION'S RECORDED HOSTS, a week after it ended (#1587): what a person browsed.
 		{"browser sessions' recorded hosts", alloc.SessionHostsKept, rows.ForgetSessionHostsBefore},
+		// A SESSION'S MEASURED EGRESS ADDRESS, thirty days after it ended (#1565), as long as a
+		// keep-alive's runs, but its context's last address's for as long as it is that.
+		{"browser sessions' egress addresses", alloc.SessionEgressKept, rows.ForgetSessionEgressBefore},
 	} {
 		// NOTHING IS FORGOTTEN OF A KIND KEPT FOR NO TIME: applications' audit with no
 		// applications block, whose audit_retention is no longer written.
@@ -88,5 +93,15 @@ func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, auditKept
 		case n > 0:
 			log.Info("forgot the edge's old "+kind.what, "count", n)
 		}
+	}
+
+	// WEB PUSH'S ROWS WHOSE SESSIONS NO LONGER STAND, whether or not push is still on (#519): a deployment
+	// that turned it off keeps no sealed endpoint past its session.
+	subs, observed, err := rows.SweepPush(ctx, now)
+	switch {
+	case err != nil:
+		log.Warn("web push's ended subscriptions could not be forgotten", "error", err)
+	case subs+observed > 0:
+		log.Info("forgot web push's ended subscriptions", "subscriptions", subs, "observations", observed)
 	}
 }

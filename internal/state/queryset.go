@@ -198,6 +198,8 @@ type ReadOps interface {
 	ListJobFacts(ctx context.Context, arg ledgerdb.ListJobFactsParams) ([]ledgerdb.ListJobFactsRow, error)
 	ListJobFactsOfOwner(ctx context.Context, arg ledgerdb.ListJobFactsOfOwnerParams) ([]ledgerdb.ListJobFactsOfOwnerRow, error)
 	ListJobFactsOfRepository(ctx context.Context, arg ledgerdb.ListJobFactsOfRepositoryParams) ([]ledgerdb.ListJobFactsOfRepositoryRow, error)
+	ListJobFactsOfOwnerID(ctx context.Context, arg ledgerdb.ListJobFactsOfOwnerIDParams) ([]ledgerdb.ListJobFactsOfOwnerIDRow, error)
+	ListJobFactsOfRepositoryID(ctx context.Context, arg ledgerdb.ListJobFactsOfRepositoryIDParams) ([]ledgerdb.ListJobFactsOfRepositoryIDRow, error)
 	EarliestJobStart(ctx context.Context) (string, error)
 	ListJobDetailPage(ctx context.Context,
 		arg ledgerdb.ListJobDetailPageParams) ([]ledgerdb.ListJobDetailPageRow, error)
@@ -213,6 +215,13 @@ type ReadOps interface {
 	ListJobsOfRun(ctx context.Context, arg ledgerdb.ListJobsOfRunParams) ([]string, error)
 	ListJobSummaries(ctx context.Context,
 		arg ledgerdb.ListJobSummariesParams) ([]ledgerdb.ListJobSummariesRow, error)
+	ListPullRequestsDue(ctx context.Context,
+		arg ledgerdb.ListPullRequestsDueParams) ([]ledgerdb.ListPullRequestsDueRow, error)
+	CountPullRequestBodyRefusals(ctx context.Context, arg ledgerdb.CountPullRequestBodyRefusalsParams) (int64, error)
+	ListPullRequestJobs(ctx context.Context,
+		arg ledgerdb.ListPullRequestJobsParams) ([]ledgerdb.ListPullRequestJobsRow, error)
+	ReadPullRequestComment(ctx context.Context,
+		arg ledgerdb.ReadPullRequestCommentParams) ([]ledgerdb.ReadPullRequestCommentRow, error)
 	ListJobsAwaitingRepositoryProof(ctx context.Context,
 		arg ledgerdb.ListJobsAwaitingRepositoryProofParams) ([]ledgerdb.ListJobsAwaitingRepositoryProofRow, error)
 	ListRunJobSummaries(ctx context.Context,
@@ -220,6 +229,8 @@ type ReadOps interface {
 	CountJobStates(ctx context.Context, arg ledgerdb.CountJobStatesParams) ([]ledgerdb.CountJobStatesRow, error)
 	ListCountedJobsOfOwner(ctx context.Context, arg ledgerdb.ListCountedJobsOfOwnerParams) ([]ledgerdb.ListCountedJobsOfOwnerRow, error)
 	ListCountedJobsOfRepository(ctx context.Context, arg ledgerdb.ListCountedJobsOfRepositoryParams) ([]ledgerdb.ListCountedJobsOfRepositoryRow, error)
+	ListCountedJobsOfOwnerID(ctx context.Context, arg ledgerdb.ListCountedJobsOfOwnerIDParams) ([]ledgerdb.ListCountedJobsOfOwnerIDRow, error)
+	ListCountedJobsOfRepositoryID(ctx context.Context, arg ledgerdb.ListCountedJobsOfRepositoryIDParams) ([]ledgerdb.ListCountedJobsOfRepositoryIDRow, error)
 	ListLaunchMisses(ctx context.Context, arg ledgerdb.ListLaunchMissesParams) ([]ledgerdb.ListLaunchMissesRow, error)
 	ListStrandedTiers(ctx context.Context) ([]ledgerdb.StrandedTier, error)
 	ListStrandedToRecover(ctx context.Context,
@@ -238,6 +249,24 @@ type ReadOps interface {
 	ReadJobDestinations(ctx context.Context, leaseID string) ([]ledgerdb.ReadJobDestinationsRow, error)
 	ReadJobDestinationOpenings(ctx context.Context, leaseID string) (ledgerdb.ReadJobDestinationOpeningsRow, error)
 	ReadJobGuestReport(ctx context.Context, leaseID string) (ledgerdb.JobGuestReport, error)
+	ReadPushVAPIDKey(ctx context.Context) (ledgerdb.ReadPushVAPIDKeyRow, error)
+	CountPushSubscriptions(ctx context.Context, ownerID int64) (int64, error)
+	ReadPushSubscriptionByEndpoint(ctx context.Context,
+		arg ledgerdb.ReadPushSubscriptionByEndpointParams) (string, error)
+	ListPushSubscriptions(ctx context.Context, ownerID int64) ([]ledgerdb.ListPushSubscriptionsRow, error)
+	ListLivePushSubscriptions(ctx context.Context,
+		arg ledgerdb.ListLivePushSubscriptionsParams) ([]ledgerdb.ListLivePushSubscriptionsRow, error)
+	PushSubscriptionStands(ctx context.Context,
+		arg ledgerdb.PushSubscriptionStandsParams) (ledgerdb.PushSubscriptionStandsRow, error)
+	ReadStandingPushSession(ctx context.Context,
+		arg ledgerdb.ReadStandingPushSessionParams) (ledgerdb.ReadStandingPushSessionRow, error)
+	ListStandingPushSessions(ctx context.Context,
+		arg ledgerdb.ListStandingPushSessionsParams) ([]ledgerdb.ListStandingPushSessionsRow, error)
+	ListPushWorkspaces(ctx context.Context,
+		arg ledgerdb.ListPushWorkspacesParams) ([]ledgerdb.ListPushWorkspacesRow, error)
+	ReadPushNotified(ctx context.Context, workspaceID string) (ledgerdb.PushNotified, error)
+	ListJobGuestReportMemoryPage(ctx context.Context,
+		arg ledgerdb.ListJobGuestReportMemoryPageParams) ([]ledgerdb.ListJobGuestReportMemoryPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
@@ -388,6 +417,10 @@ type ReadOps interface {
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
 	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)
+	ReadBrowserSessionEgress(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionEgress, error)
+	ListBrowserContextRuns(ctx context.Context, arg ledgerdb.ListBrowserContextRunsParams) ([]ledgerdb.ListBrowserContextRunsRow, error)
+	ListNodesAtEgress(ctx context.Context, address string) ([]string, error)
+	AwaitingBrowserSessionEgress(ctx context.Context, arg ledgerdb.AwaitingBrowserSessionEgressParams) ([]string, error)
 	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
 	ListBrowserSessionHostRecordsOf(ctx context.Context,
 		arg ledgerdb.ListBrowserSessionHostRecordsOfParams) ([]ledgerdb.BrowserSessionHostRecord, error)
@@ -653,6 +686,20 @@ type WriteOps interface {
 	RecordJobResult(ctx context.Context, arg ledgerdb.RecordJobResultParams) error
 	RecordJobIdentity(ctx context.Context, arg ledgerdb.RecordJobIdentityParams) error
 	RecordRepositoryProof(ctx context.Context, arg ledgerdb.RecordRepositoryProofParams) (int64, error)
+	RecordRunPullRequestRead(ctx context.Context, arg ledgerdb.RecordRunPullRequestReadParams) error
+	RecordRunPullRequests(ctx context.Context, arg ledgerdb.RecordRunPullRequestsParams) error
+	ClearRunPullRequests(ctx context.Context, arg ledgerdb.ClearRunPullRequestsParams) error
+	RecordPullRequestComment(ctx context.Context, arg ledgerdb.RecordPullRequestCommentParams) error
+	RecordPullRequestCommentNext(ctx context.Context, arg ledgerdb.RecordPullRequestCommentNextParams) error
+	MarkRunPullRequestCommentsStale(ctx context.Context, arg ledgerdb.MarkRunPullRequestCommentsStaleParams) error
+	ClearPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.ClearPullRequestCommentCreateAskedParams) error
+	EnsurePullRequestComment(ctx context.Context, arg ledgerdb.EnsurePullRequestCommentParams) error
+	ForgetPullRequestComment(ctx context.Context, arg ledgerdb.ForgetPullRequestCommentParams) error
+	RecordPullRequestCommentFound(ctx context.Context, arg ledgerdb.RecordPullRequestCommentFoundParams) error
+	RecordPullRequestCommentCreateAsked(ctx context.Context,
+		arg ledgerdb.RecordPullRequestCommentCreateAskedParams) error
+	RecordPullRequestBodyRefused(ctx context.Context, arg ledgerdb.RecordPullRequestBodyRefusedParams) error
 	DecideStranded(ctx context.Context, arg ledgerdb.DecideStrandedParams) (int64, error)
 	DecideJobStranded(ctx context.Context, arg ledgerdb.DecideJobStrandedParams) (int64, error)
 	AskStrandedForTier(ctx context.Context, arg ledgerdb.AskStrandedForTierParams) error
@@ -692,6 +739,20 @@ type WriteOps interface {
 	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) (int64, error)
 	RecordJobDestinationOpenings(ctx context.Context, arg ledgerdb.RecordJobDestinationOpeningsParams) error
 	RecordJobGuestReport(ctx context.Context, arg ledgerdb.RecordJobGuestReportParams) (int64, error)
+	RecordPushVAPIDKey(ctx context.Context, arg ledgerdb.RecordPushVAPIDKeyParams) (int64, error)
+	InsertPushSubscription(ctx context.Context, arg ledgerdb.InsertPushSubscriptionParams) error
+	ReplacePushSubscription(ctx context.Context, arg ledgerdb.ReplacePushSubscriptionParams) (int64, error)
+	DeletePushSubscription(ctx context.Context, arg ledgerdb.DeletePushSubscriptionParams) (int64, error)
+	ForgetPushSubscription(ctx context.Context, arg ledgerdb.ForgetPushSubscriptionParams) (int64, error)
+	DeletePushSubscriptionsOfSession(ctx context.Context, sessionID string) (int64, error)
+	DeletePushSubscriptionsOfEndedSessions(ctx context.Context) (int64, error)
+	DeleteStalePushSubscriptions(ctx context.Context, now string) (int64, error)
+	RecordPushNotified(ctx context.Context, arg ledgerdb.RecordPushNotifiedParams) (int64, error)
+	DeleteStalePushNotified(ctx context.Context, now string) (int64, error)
+	ResetPushNotifiedOfOwner(ctx context.Context, ownerID int64) (int64, error)
+	DeleteOtherOwnersPushSubscription(ctx context.Context,
+		arg ledgerdb.DeleteOtherOwnersPushSubscriptionParams) (int64, error)
+	RecordJobGuestMemories(ctx context.Context, arg ledgerdb.RecordJobGuestMemoriesParams) (int64, error)
 	RecordJobTestResults(ctx context.Context, arg ledgerdb.RecordJobTestResultsParams) (int64, error)
 	DeleteJobTestResults(ctx context.Context, packed string) (int64, error)
 	RecordJobEgress(ctx context.Context, arg ledgerdb.RecordJobEgressParams) (int64, error)
@@ -706,6 +767,7 @@ type WriteOps interface {
 	DeleteRetiredJobDestinationOpenings(ctx context.Context, stamp string) (int64, error)
 	ForgetRetiredJobDestinationTotals(ctx context.Context, stamp string) error
 	DeleteRetiredJobGuestReports(ctx context.Context, stamp string) (int64, error)
+	DeleteRetiredJobGuestMemory(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobEgress(ctx context.Context, stamp string) (int64, error)
 	RecordJobRun(ctx context.Context, arg ledgerdb.RecordJobRunParams) error
 	RecordJobStart(ctx context.Context, arg ledgerdb.RecordJobStartParams) error
@@ -848,6 +910,10 @@ type WriteOps interface {
 	SetApplicationHostRecording(ctx context.Context, arg ledgerdb.SetApplicationHostRecordingParams) error
 	ClearApplicationHostRecording(ctx context.Context, applicationID string) (int64, error)
 	InsertBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostRecordParams) error
+	InsertBrowserSessionEgressProbe(ctx context.Context, arg ledgerdb.InsertBrowserSessionEgressProbeParams) (int64, error)
+	RecordBrowserSessionEgress(ctx context.Context, arg ledgerdb.RecordBrowserSessionEgressParams) (int64, error)
+	ForgetBrowserSessionEgressBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionEgressBeforeParams) (int64, error)
+	RecordNodeEgress(ctx context.Context, arg ledgerdb.RecordNodeEgressParams) error
 	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
 	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
 	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error

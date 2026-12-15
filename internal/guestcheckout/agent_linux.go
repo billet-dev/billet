@@ -220,21 +220,30 @@ func (a SystemdAgent) Sync(ctx context.Context) error {
 	}
 
 	go func() {
-		defer syncing.Unlock()
+		// THE GATE IS LET GO BEFORE THE ANSWER IS HANDED BACK (#2112): a sync whose answer was
+		// handed back has let go, so the next one, asked the moment it answers, is never
+		// refused. One that answered with ctx's end still holds it until its syncfs returns.
+		var err error
 
-		errs := make([]error, 0, 3)
+		func() {
+			defer syncing.Unlock()
 
-		mounted, err := isMountPoint(a.Home)
-		errs = append(errs, err)
+			errs := make([]error, 0, 3)
 
-		if mounted {
-			errs = append(errs, syncDir(a.Home))
-		}
+			mounted, merr := isMountPoint(a.Home)
+			errs = append(errs, merr)
 
-		// THE CHECKOUT IS NOT OPTIONAL: one that cannot be opened is no sync of it.
-		errs = append(errs, syncDir(a.Checkout))
+			if mounted {
+				errs = append(errs, syncDir(a.Home))
+			}
 
-		done <- errors.Join(errs...)
+			// THE CHECKOUT IS NOT OPTIONAL: one that cannot be opened is no sync of it.
+			errs = append(errs, syncDir(a.Checkout))
+
+			err = errors.Join(errs...)
+		}()
+
+		done <- err
 	}()
 
 	select {

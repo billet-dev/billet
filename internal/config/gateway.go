@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,6 +34,10 @@ type GatewayConfig struct {
 	// Deny is every prefix no session reaches whatever its rule: the deployment's own addresses
 	// (the host's, its Elastic IP) and what server.workspaces.network.egress.deny names.
 	Deny []string `yaml:"deny"`
+	// EdgeOrigin is the control plane's edge, as the https origin server.edge.public_url names,
+	// at which the gateway presents its sessions' egress probes (#1565, ADR-062): the one place its
+	// own probe may reach though deny names it. Empty, the gateway presents none.
+	EdgeOrigin string `yaml:"edge_origin"`
 }
 
 // LoadGateway reads and validates the gateway's file at path.
@@ -104,7 +111,41 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
+	if c.EdgeOrigin != "" && !httpsOrigin(c.EdgeOrigin) {
+		// NOT REPEATED WHEN IT HOLDS AN @, which may be a credential somebody pasted.
+		shown := strconv.Quote(c.EdgeOrigin)
+		if strings.Contains(c.EdgeOrigin, "@") {
+			shown = "(not repeated: it holds an @)"
+		}
+
+		return fmt.Errorf("edge_origin %s is not the edge's origin as its public_url names it: https, the host in "+
+			"lower case and no path, the default port left out, and a name or a public IPv4 address, never IPv6",
+			shown)
+	}
+
 	return nil
+}
+
+// httpsOrigin is whether o is an origin server.edge.public_url may name, https, spelled as the edge
+// spells its own (EdgeConfig.Origin), so the plane's probe URL can equal it: the edge's own rule of
+// a public URL, and a host that is a name or an IPv4 address, since a probe is presented over IPv4
+// alone.
+func httpsOrigin(o string) bool {
+	e := &EdgeConfig{PublicURL: o}
+	if !strings.HasPrefix(o, "https://") || len(e.publicURLErrors()) != 0 || o != e.Origin() {
+		return false
+	}
+
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+
+	// A NAME, OR A PUBLIC IPv4 ADDRESS: an address the probe could never reach is refused here, not
+	// at every start.
+	a, err := netip.ParseAddr(u.Hostname())
+
+	return err != nil || a.Is4() && publicResolver(a)
 }
 
 // sharedAddressSpace is RFC 6598's, a carrier's, which netip calls neither private nor loopback.

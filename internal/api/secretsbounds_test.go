@@ -88,7 +88,7 @@ func TestOnePersonsRequestsAndRecordedRefusalsAreBounded(t *testing.T) {
 	}
 
 	other := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
-		Subject: "hubot", SubjectID: "2002", SessionID: lease(996)}, webauth.NewScope([]string{"acme"}, nil),
+		Subject: "hubot", SubjectID: "2002", SessionID: lease(996)}, testScope([]string{"acme"}, nil),
 		now.Add(time.Hour))
 	t.Cleanup(other.End)
 
@@ -127,7 +127,7 @@ func sixteen(t *testing.T, f *fakeSecrets, id int64) *webauth.Grant {
 
 	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
 		Subject: fmt.Sprintf("u%d", id), SubjectID: fmt.Sprint(id), SessionID: lease(int(id % 900))},
-		webauth.NewScope([]string{"acme"}, nil), now.Add(2*time.Hour))
+		testScope([]string{"acme"}, nil), now.Add(2*time.Hour))
 	t.Cleanup(g.End)
 
 	return g
@@ -278,7 +278,7 @@ func TestAnIssuersSessionTouchesNoSecret(t *testing.T) {
 
 	linked := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindOIDC, Issuer: "https://idp",
 		Subject: "u-1", SessionID: lease(995), LinkedID: "1001", LinkedLogin: "octocat"},
-		webauth.NewScope([]string{"acme"}, nil), now.Add(time.Hour))
+		testScope([]string{"acme"}, nil), now.Add(time.Hour))
 	t.Cleanup(linked.End)
 
 	for _, r := range secretRoutes(mine) {

@@ -38,14 +38,17 @@ var Schema []byte
 type Jobs interface {
 	// List is one page of ListJobs.
 	List(ctx context.Context, f alloc.JobFilter, after alloc.JobCursor, limit int) ([]alloc.JobSummary, error)
-	// RunJobs is at most limit of the jobs that started in one run of one repository,
-	// compared without case, oldest first (alloc.ListRunJobs).
-	RunJobs(ctx context.Context, run int64, repo string, limit int) ([]alloc.JobSummary, error)
+	// RunJobs is at most limit of the jobs that started in one run, which GitHub numbers once
+	// across every repository, oldest first (alloc.ListRunJobs).
+	RunJobs(ctx context.Context, run int64, limit int) ([]alloc.JobSummary, error)
 	// Record is one job's record (jobrecord.Read), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Record(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Record, error)
+	Record(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Record, error)
+	// Admission is what one job's history is admitted by now (#519), alloc.ErrLeaseNotFound for a
+	// lease never assigned a job.
+	Admission(ctx context.Context, lease string) (alloc.JobRepository, error)
 	// Facts is every job that started in [from, until), every repository's, newest start
 	// first, and whether the window held more than one read takes (alloc.JobFacts). It reads
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
@@ -62,13 +65,13 @@ type Jobs interface {
 	// repository and of repos alone, each read to the same bound (alloc.ScopedJobFacts), so a
 	// person's figures and whether they are partial are their own jobs' when a shared read
 	// was cut.
-	ScopedFacts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobFact, bool, error)
-	ScopedCounts(ctx context.Context, from, until time.Time, owners, repos []string) ([]alloc.JobStateCount, bool, error)
+	ScopedFacts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobFact, bool, error)
+	ScopedCounts(ctx context.Context, from, until time.Time, scope alloc.ReadScope) ([]alloc.JobStateCount, bool, error)
 	// Series is one job's series (jobrecord.ReadSeries), read only once admit says its
 	// repository may be seen: jobrecord.ErrNotAdmitted for one it refuses,
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
-	Series(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Series, error)
+	Series(ctx context.Context, lease string, admit func(alloc.JobRepository) bool) (jobrecord.Series, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,
@@ -79,6 +82,9 @@ type Route struct {
 	// Refusals are the error statuses the route answers with besides 401 and
 	// 503, which every route can.
 	Refusals []int
+	// RetryAfter are the refusals whose answer may carry a Retry-After in whole seconds, rounded up: a
+	// rate's quota, or work in flight (#1244).
+	RetryAfter []int
 	// Response is a value of the type a 200 answers with.
 	Response any
 	// Parameters are the query parameters, in order.
@@ -220,6 +226,12 @@ func baseRoutes() []Route {
 			PathParameter: "id", Status: http.StatusAccepted, Request: ForkWorkspaceRequest{},
 			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/workspaces/{id}/terminal", OperationID: "getWorkspaceTerminal",
+			Summary: "Whether you may open a terminal in a running workspace now, as its owner or a collaborator, " +
+				"and where", Response: WorkspaceTerminal{}, PathParameter: "id",
+			Refusals: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+				http.StatusConflict, http.StatusTooManyRequests, http.StatusNotImplemented,
+				http.StatusServiceUnavailable}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/suspend", OperationID: "suspendWorkspace",
 			Summary: "Record a request to suspend one of the caller's workspaces; with end_holders, the processes " +
 				"holding its home are ended rather than the suspension refused for them",
@@ -333,7 +345,8 @@ func baseRoutes() []Route {
 				"at most six a minute, a call past them refused and recorded nowhere",
 			Response: RunResponse{}, PathParameter: "id", Status: http.StatusAccepted,
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
-				http.StatusNotImplemented, http.StatusServiceUnavailable}},
+				http.StatusNotImplemented, http.StatusServiceUnavailable},
+			RetryAfter: []int{http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/schedules/{id}/runs", OperationID: "listScheduleRuns",
 			Summary: "One of the caller's schedules' runs, newest first", Response: RunList{}, PathParameter: "id",
 			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented, http.StatusServiceUnavailable}},
@@ -382,14 +395,14 @@ func baseRoutes() []Route {
 			Summary:  "Replace the https origins that may frame the application's sessions' live view",
 			Response: EmbedOriginsResponse{}, Request: EmbedOriginsRequest{},
 			Refusals:       []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented},
-			ApplicationKey: true},
+			ApplicationKey: true, RetryAfter: []int{http.StatusTooManyRequests}},
 	}
 }
 
 // Routes is every route of the API.
 func Routes() []Route {
-	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), keepAliveRoutes(), eventRoutes(),
-		auditRoutes())
+	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), contextRunRoutes(), keepAliveRoutes(),
+		eventRoutes(), auditRoutes(), pushRoutes())
 }
 
 // API serves the routes.
@@ -414,7 +427,9 @@ type API struct {
 	// where the edge takes no application's key.
 	events Events
 	audit  Audit
-	now    func() time.Time
+	// push is web push's keys and subscriptions (#519), nil where push is off.
+	push Push
+	now  func() time.Time
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
@@ -436,6 +451,15 @@ type API struct {
 	// terminalAsks bounds a person's preflights.
 	terminals    JobTerminals
 	terminalAsks perPerson
+	// wsTerminals decides workspaces' terminals' preflight, nil where none is offered, and
+	// wsTerminalAsks bounds a person's preflights.
+	wsTerminals    WorkspaceTerminals
+	wsTerminalAsks perPerson
+	wsTerminalsAll perPerson
+	// wsTerminalHourAsks bounds a person's preflights an hour, so no one person spends the deployment's.
+	wsTerminalHourAsks perPerson
+	// wsTerminalsHour bounds the deployment's preflights an hour, for GitHub's hourly allowance.
+	wsTerminalsHour perPerson
 	// alerts is the deployment's alert rules (#537), nil where it names none.
 	alerts *alertsReader
 	// fleet is the deployment's fleet and who sees it (#519 phase 5), nil where nobody does.
@@ -615,6 +639,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.suspendWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
 	handle("POST /api/v1/workspaces/{id}/recover", person(on(a.recoverWorkspace)))
+	handle("GET /api/v1/workspaces/{id}/terminal", person(on(a.workspaceTerminal)))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))
@@ -622,6 +647,10 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
 	handle("GET /api/v1/workspace-hosts", person(on(a.workspaceHosts)))
+	handle("GET /api/v1/push/key", person(on(a.pushKey)))
+	handle("GET /api/v1/push/subscriptions", person(on(a.listPushDevices)))
+	handle("POST /api/v1/push/subscriptions", person(on(a.subscribePush)))
+	handle("DELETE /api/v1/push/subscriptions/{id}", person(on(a.removePush)))
 	handle("POST /api/v1/golden-requests", person(on(a.requestGolden)))
 	handle("GET /api/v1/golden-requests", person(on(a.listGoldenRequests)))
 	handle("GET /api/v1/golden-requests/{id}", person(on(a.getGoldenRequest)))
@@ -654,6 +683,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("DELETE /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.clearKeepAlive)))
 	handle("GET /api/v1/browser/contexts", on(a.contextRoute(a.findBrowserContext)))
 	handle("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
+	handle("GET /api/v1/browser/contexts/{id}/runs", on(a.contextRoute(a.listBrowserContextRuns)))
 	handle("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
 	handle("GET /api/v1/events", on(a.listEvents))
 	handle("GET /api/v1/audit", on(a.listAudit))
@@ -691,6 +721,12 @@ type SessionResponse struct {
 type ScopeResponse struct {
 	Owners       []string `json:"owners"`
 	Repositories []string `json:"repositories"`
+	// Unresolved is those of them GitHub has given no id for (#1996): an identity provider's names
+	// whose lookup has not been answered within the time an answer is believed. Lists and figures may
+	// leave out jobs of them until GitHub answers (another binding, an owner granted whole, may still
+	// admit some), and a job of them no other binding admits answers that it could not be told. Never
+	// null; empty for a sign-in with GitHub, whose every name comes with its id.
+	Unresolved []string `json:"unresolved" nullable:"false"`
 }
 
 func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
@@ -699,7 +735,8 @@ func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
 
 	out := SessionResponse{Kind: string(p.Kind), Issuer: p.Issuer, Subject: p.Subject,
 		DisplayName: p.DisplayName, SessionID: p.SessionID, ExpiresAt: g.ExpiresAt.UTC().Format(time.RFC3339),
-		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories()}, Fleet: a.seesFleet(g)}
+		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories(),
+			Unresolved: scope.UnresolvedNames()}, Fleet: a.seesFleet(g)}
 	if id, ok := p.GitHubID(); ok {
 		out.GitHubID = id
 		out.GitHubLogin, _ = p.GitHubLogin()

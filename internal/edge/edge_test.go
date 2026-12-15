@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -499,7 +501,9 @@ func (f *fakeGitHub) User(context.Context, github.UserToken) (github.SignInUser,
 
 // VisibleRepositories answers for the current access token alone, after the
 // gate opens when one is set.
-func (f *fakeGitHub) VisibleRepositories(ctx context.Context, t github.UserToken) ([]string, error) {
+func (f *fakeGitHub) VisibleRepositories(ctx context.Context, t github.UserToken) ([]github.VisibleRepository,
+	error,
+) {
 	f.mu.Lock()
 	gate, listing, stall := f.gate, f.listing, f.stall
 	f.mu.Unlock()
@@ -532,7 +536,22 @@ func (f *fakeGitHub) VisibleRepositories(ctx context.Context, t github.UserToken
 		return nil, github.ErrSignInAgain
 	}
 
-	return append([]string(nil), f.repos...), nil
+	out := make([]github.VisibleRepository, 0, len(f.repos))
+	for _, r := range f.repos {
+		owner, _, _ := strings.Cut(r, "/")
+		out = append(out, github.VisibleRepository{FullName: r, ID: listedID(r), OwnerID: listedID(owner)})
+	}
+
+	return out, nil
+}
+
+// listedID is the id the fake GitHub gives a name: fixed for the name, positive, and another for any
+// other name.
+func listedID(name string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(name)))
+
+	return int64(h.Sum64()>>2) + 1
 }
 
 func (f *fakeGitHub) set(edit func(*fakeGitHub)) {
@@ -605,6 +624,8 @@ type whoAPI struct {
 	// deadlines is the deadline each held-open request's context had as it
 	// entered, zero for none, and whether it was already over.
 	deadlines chan entry
+	// minted is the status a live view's mint is answered with, 201 when zero.
+	minted atomic.Int32
 }
 
 // entry is what a held-open request's context said as it entered the API.
@@ -635,12 +656,24 @@ func (a *whoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/live-view") {
+		code := int(a.minted.Load())
+		if code == 0 {
+			code = http.StatusCreated
+		}
+
+		w.WriteHeader(code)
+
+		return
+	}
+
 	login, _ := g.Principal.GitHubLogin()
 	id, _ := g.Principal.GitHubID()
 	encodeAnswer(w, map[string]any{"subject": g.Principal.Subject, "kind": g.Principal.Kind,
 		"repositories": g.Scope().Repositories(), "owners": g.Scope().Owners(), "github": login, "github_id": id,
 		"application": g.Principal.ApplicationID, "key": g.Principal.KeyID, "scopes": g.Scopes,
-		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient, "org_admin": g.OrgAdmin()})
+		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient, "org_admin": g.OrgAdmin(),
+		"sees_infra_by_ids": g.Scope().SeesIDs(900, 1), "repository_ids": g.Scope().RepositoryIDs()})
 }
 
 type rig struct {
@@ -657,6 +690,9 @@ type rig struct {
 	// orgRoles, when set before a restart, is what the edge asks a GitHub person's
 	// ownership through.
 	orgRoles OrgRoles
+	// corpID is the id the corp issuer's acme/infra is resolved to, 900 until a test changes it.
+	mu     sync.Mutex
+	corpID int64
 	// proxy, when set, is an identity-aware proxy's issuer the edge also trusts,
 	// "access", whose people may link GitHub and so whose cookie is never read;
 	// elsewhere is a second, whose grant covers nothing served; plain a third,
@@ -667,7 +703,7 @@ type rig struct {
 func newRig(t *testing.T, now func() time.Time) *rig {
 	t.Helper()
 
-	r := &rig{t: t, browsers: map[string]signedIn{}, gh: &fakeGitHub{repos: []string{"acme/api", "globex/x"}},
+	r := &rig{t: t, corpID: 900, browsers: map[string]signedIn{}, gh: &fakeGitHub{repos: []string{"acme/api", "globex/x"}},
 		issuer: &fakeIssuer{name: "https://idp.example.com", audience: "billet-edge",
 			claims: oidc.Claims{Subject: "u-1", Name: "Ursula"}},
 		api: newWhoAPI()}
@@ -699,7 +735,18 @@ func (r *rig) restart(ctx context.Context, now func() time.Time) {
 	srv, err := New(ctx, Options{Origin: origin, Secure: true, Lifetime: 12 * time.Hour, Recheck: 5 * time.Minute,
 		Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh, OrgRoles: r.orgRoles,
 		Issuers: issuers,
-		API:     r.api, Schema: []byte(`{}`), Now: now, Log: slog.New(slog.DiscardHandler)})
+		// THE CORP ISSUER'S GRANT AS RESOLVED TO GITHUB'S IDS (#519); every other issuer's never was.
+		IssuerGrant: func(route string, grant webauth.Scope) (webauth.Scope, uint64) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if route == "corp" {
+				return webauth.NewScopeOf(nil, []webauth.Repository{{Name: "acme/infra", ID: r.corpID, OwnerID: 1}}),
+					uint64(r.corpID)
+			}
+
+			return grant, 0
+		},
+		API: r.api, Schema: []byte(`{}`), Now: now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		r.t.Fatalf("New: %v", err)
 	}
@@ -1859,6 +1906,10 @@ func TestABearerTokenIsJudgedByItsOwnIssuer(t *testing.T) {
 		!strings.Contains(ok.Body.String(), `"acme/infra"`) {
 		t.Errorf("a configured issuer's token: %d %s", ok.Code, ok.Body)
 	}
+	// THE GRANT AS RESOLVED TO GITHUB'S IDS (#519), which alone admit a job's history.
+	if !strings.Contains(ok.Body.String(), `"sees_infra_by_ids":true`) {
+		t.Errorf("a configured issuer's token is granted no ids: %s", ok.Body)
+	}
 
 	before := r.issuer.verified
 	if rec := r.do(http.MethodGet, "/api/v1/x", bearer(token("https://other.example"))); rec.Code != http.StatusUnauthorized ||
@@ -1902,4 +1953,65 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 
 	return b
+}
+
+// A NEW RESOLUTION OF AN ISSUER'S GRANT RESCOPES A STANDING SESSION (#519): the same cookie is granted
+// the ids its issuer's names resolve to now, and a session whose name now resolves to another
+// repository's id ends what its old grant authorised and sees the new id alone.
+func TestANewResolutionOfAnIssuersGrantRescopesAStandingSession(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	b := r.signInOIDC()
+	sees := func(id int64) bool {
+		t.Helper()
+		rec := r.do(http.MethodGet, "/api/v1/x", b.send)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the session's request: %d %s", rec.Code, rec.Body)
+		}
+
+		return strings.Contains(rec.Body.String(), `"sees_infra_by_ids":true`) == (id == 900)
+	}
+	if !sees(900) {
+		t.Fatal("the session is not granted the corp issuer's resolved ids")
+	}
+
+	r.mu.Lock()
+	r.corpID = 901
+	r.mu.Unlock()
+	rec := r.do(http.MethodGet, "/api/v1/x", b.send)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"sees_infra_by_ids":true`) {
+		t.Errorf("after acme/infra resolved to another repository the same session = %d %s; want it shown "+
+			"no longer the old id", rec.Code, rec.Body)
+	}
+}
+
+// A PUBLISHED RESOLUTION THAT NARROWS AN ISSUER'S GRANT ENDS WHAT THE OLD ONE AUTHORISED AT ONCE (#519): a
+// request already running under the old ids ends when the control plane reissues the issuer, not at the
+// session's next request, and that request is granted the new ids alone.
+func TestAPublishedNarrowerResolutionEndsWhatTheOldOneAuthorised(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	b := r.signInOIDC()
+	done := make(chan int, 1)
+	go func() { done <- r.do(http.MethodGet, "/api/v1/wait", b.send).Code }()
+	<-r.api.entered
+
+	r.mu.Lock()
+	r.corpID = 901
+	r.mu.Unlock()
+	r.srv.ReissueIssuer("corp")
+
+	select {
+	case <-r.api.ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request the old resolution authorised is still running")
+	}
+	<-done
+
+	rec := r.do(http.MethodGet, "/api/v1/x", b.send)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"repository_ids":[901]`) {
+		t.Errorf("after the reissue the session = %d %s; want the new id alone", rec.Code, rec.Body)
+	}
 }

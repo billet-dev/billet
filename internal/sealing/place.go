@@ -30,12 +30,15 @@ const (
 	// signing secrets, owned by the application, shredded with the webhook or the
 	// application.
 	DomainApplicationWebhooks Domain = "application-webhooks"
+	// DomainPush is web push (#519): the deployment's VAPID key, owned by the deployment, and each
+	// person's push subscriptions, owned by GitHub's id for them.
+	DomainPush Domain = "push"
 )
 
 // Valid reports whether d is a domain billet seals for.
 func (d Domain) Valid() bool {
 	return d == DomainWorkspaceSecrets || d == DomainBrowserContexts || d == DomainWorkspaceGenerations ||
-		d == DomainApplicationWebhooks
+		d == DomainApplicationWebhooks || d == DomainPush
 }
 
 // maxOwner bounds an owner's name within its domain.

@@ -143,7 +143,11 @@ type Report struct {
 // A figure with nothing behind it is nil, never zero.
 type Job struct {
 	Repository, Workflow, Job string
-	Tier                      string
+	// Admission is what a reader is admitted to the job by: its repository's ids
+	// proved for its runs, and Repository (#519). One name's jobs under two
+	// repositories GitHub knows apart are two jobs.
+	Admission alloc.JobRepository
+	Tier      string
 	// RunsOn is the tier's name on its target, and VCPU and Memory the job's
 	// charged shape, from its newest run; RunsOn is empty for a tier this
 	// configuration does not hold.
@@ -232,12 +236,16 @@ func Build(ctx context.Context, details Details, tiers []config.Tier, facts []al
 		progress = quiet{}
 	}
 
-	type jobKey struct{ repo, workflow, job string }
+	type jobKey struct {
+		repo          string
+		ids           alloc.RepositoryIDs
+		workflow, job string
+	}
 
 	grouped := map[jobKey][]*alloc.JobFact{}
 	for i := range facts {
 		f := &facts[i]
-		k := jobKey{f.Repo, f.Workflow(), f.JobName}
+		k := jobKey{f.Repo, f.Admission.IDs, f.Workflow(), f.JobName}
 		grouped[k] = append(grouped[k], f)
 	}
 
@@ -292,11 +300,12 @@ func Build(ctx context.Context, details Details, tiers []config.Tier, facts []al
 
 	out := Report{From: from, Until: until, Partial: partial}
 	for k, runs := range grouped {
-		out.Jobs = append(out.Jobs, rightsizeJobOf(k.repo, k.workflow, k.job, newest[k], runs, read, tiers))
+		out.Jobs = append(out.Jobs, rightsizeJobOf(alloc.JobRepository{Name: k.repo, IDs: k.ids}, k.workflow, k.job,
+			newest[k], runs, read, tiers))
 	}
 	slices.SortFunc(out.Jobs, func(x, y Job) int {
 		return cmp.Or(cmp.Compare(x.Repository, y.Repository), cmp.Compare(x.Workflow, y.Workflow),
-			cmp.Compare(x.Job, y.Job))
+			cmp.Compare(x.Job, y.Job), cmp.Compare(x.Admission.IDs.RepositoryID, y.Admission.IDs.RepositoryID))
 	})
 
 	return out, nil
@@ -318,11 +327,11 @@ type rightsizeRead struct {
 
 // rightsizeJobOf decides for one job from its runs and what their detail came to.
 // A run whose detail was wanted and never read had none kept.
-func rightsizeJobOf(repo, workflow, job string, newest *alloc.JobFact, runs []*alloc.JobFact,
-	read map[string]rightsizeRead, tiers []config.Tier,
+func rightsizeJobOf(admission alloc.JobRepository, workflow, job string, newest *alloc.JobFact,
+	runs []*alloc.JobFact, read map[string]rightsizeRead, tiers []config.Tier,
 ) Job {
-	out := Job{Repository: repo, Workflow: workflow, Job: job, Tier: newest.Tier, VCPU: newest.VCPU,
-		Memory: newest.Memory}
+	out := Job{Repository: admission.Name, Admission: admission, Workflow: workflow, Job: job, Tier: newest.Tier,
+		VCPU: newest.VCPU, Memory: newest.Memory}
 
 	var measured []rightsizeRun
 	for _, f := range runs {
@@ -450,42 +459,54 @@ func rightsizeRunOf(f *alloc.JobFact, d *alloc.JobDetail) (rightsizeRun, int, er
 		run.pressure, run.stalled = true, float64(u.CPUSomeMicros)/float64(u.WindowMillis*1000)
 	}
 
-	guest, err := d.Guest()
+	used, total, ok, err := guestPeakOf(d)
 	if err != nil {
 		return rightsizeRun{}, 0, err
 	}
-	if guest != nil {
-		run.guestFrac, run.guestNeed, run.guest = guestMemoryOf(f, guest)
+	if ok {
+		run.guestFrac, run.guestNeed, run.guest = guestMemoryOf(f, used, total)
 	}
 
 	return run, runMeasured, nil
 }
 
-// guestMemoryOf is the most of its memory the job's own VM said it used, as a
-// fraction of what it saw and as the charged memory that comes to, from a report the
-// node kept whole; false for any other, since a partial report may have lost the
-// peak. The VM's MemTotal is less than what was charged, by what its kernel keeps.
-func guestMemoryOf(f *alloc.JobFact, row *alloc.RecordedGuestReport) (float64, int64, bool) {
-	g := jobrecord.JudgeGuestHead(*row)
-	if g.Verdict != jobrecord.GuestComplete || g.Report == nil {
+// guestPeakOf is the memory peak of a run's guest report, as its used and total bytes, and whether there is
+// one: read from what its node derived as the report was recorded (or the backfill since), a small row,
+// where it is kept; otherwise from the report's head (#1043). A report not kept whole has none, since it may
+// have lost its peak.
+func guestPeakOf(d *alloc.JobDetail) (int64, int64, bool, error) {
+	memory, err := d.GuestMemory()
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if memory != nil {
+		if !memory.KeptWhole {
+			return 0, 0, false, nil
+		}
+		used, total, ok := memory.Peak()
+
+		return used, total, ok, nil
+	}
+
+	guest, err := d.Guest()
+	if err != nil || guest == nil {
+		return 0, 0, false, err
+	}
+	peak, ok := jobrecord.GuestMemoryPeak(*guest)
+
+	return peak.UsedBytes, peak.TotalBytes, ok, nil
+}
+
+// guestMemoryOf is the most of its memory the job's own VM said it used, used of total, as a fraction of
+// what it saw and as the charged memory that comes to. The VM's MemTotal is less than what was charged, by
+// what its kernel keeps.
+func guestMemoryOf(f *alloc.JobFact, used, total int64) (float64, int64, bool) {
+	if used < 0 || total <= 0 {
 		return 0, 0, false
 	}
+	frac := float64(used) / float64(total)
 
-	best, need, seen := 0.0, int64(0), false
-	for i := range g.Report.Samples {
-		s := &g.Report.Samples[i]
-		total := s.MemUsedBytes + s.MemAvailableBytes
-		if s.MemUsedBytes < 0 || s.MemAvailableBytes < 0 || total <= 0 {
-			continue
-		}
-		frac := float64(s.MemUsedBytes) / float64(total)
-		if !seen || frac > best {
-			best, seen = frac, true
-			need = int64(math.Ceil(frac * float64(f.Memory)))
-		}
-	}
-
-	return best, need, seen
+	return frac, int64(math.Ceil(frac * float64(f.Memory))), true
 }
 
 // summarizeRuns is the job's figures over its measured runs.

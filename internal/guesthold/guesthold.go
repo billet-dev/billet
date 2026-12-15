@@ -175,8 +175,9 @@ const ClockTolerance = time.Second
 // (StepsRevision, #1910); 15, its hold answering how long each part of its barrier's identity and
 // restart took (PartsRevision, #1986); 16, its checkout service saying the holders a suspend ended
 // beside those it was refused for (SaysEndedRevision, #1685); 17, its owner's start of its agent
-// beginning a new conversation the control plane names (BeginsConversation, #1526).
-const BarrierRevision = 17
+// beginning a new conversation the control plane names (BeginsConversation, #1526); 18, its hold
+// saying which check of its barrier refused it (RefusalRevision, #2065).
+const BarrierRevision = 18
 
 // PartsRevision is the first revision whose hold answers Parts (#1986): a node asks it of no fork
 // whose proof names less, since an older guest's hold would not answer it.
@@ -365,6 +366,26 @@ var (
 type RefusalError struct {
 	err    error
 	Reason string
+	// judged says this node refused on what the guest answered (its revision, its clock), where the
+	// guest itself proved: no barrier of the guest's refused it (#2065).
+	judged bool
+}
+
+// SaidByGuest reports whether err is a refusal the guest's own line said, not one this node judged
+// on what the guest answered (#2065): only that guest's barrier has a check to be asked of.
+func SaidByGuest(err error) bool {
+	r, ok := errors.AsType[*RefusalError](err)
+
+	return ok && !r.judged
+}
+
+// judgedRefusal is a refusal this node judged, for reason, on what the guest answered.
+func judgedRefusal(err error, reason string) error {
+	if !refusals[reason] {
+		reason = "unknown"
+	}
+
+	return &RefusalError{err: err, Reason: reason, judged: true}
 }
 
 func (e *RefusalError) Error() string { return fmt.Sprintf("%s (%s)", e.err, e.Reason) }
@@ -811,7 +832,7 @@ func ProveUniqueRevision(stream io.ReadWriter, now func() time.Time) (Identity, 
 		// revision cannot be read is not a proof, and is asked again.
 		digests, revision, named := strings.Cut(rest, " barrier ")
 		if !named {
-			return Identity{}, 0, refusalOf(ErrNotUnique, RefusedUnsupported)
+			return Identity{}, 0, judgedRefusal(ErrNotUnique, RefusedUnsupported)
 		}
 
 		n, err := strconv.Atoi(revision)
@@ -820,7 +841,7 @@ func ProveUniqueRevision(stream io.ReadWriter, now func() time.Time) (Identity, 
 		}
 
 		if n < MinBarrierRevision {
-			return Identity{}, 0, refusalOf(ErrNotUnique, RefusedUnsupported)
+			return Identity{}, 0, judgedRefusal(ErrNotUnique, RefusedUnsupported)
 		}
 
 		id, err := ParseIdentity(digests)
@@ -965,7 +986,7 @@ func judgeClock(r *bufio.Reader, stream io.Writer, now func() time.Time) error {
 	}
 
 	if guest.Before(asked.Add(-ClockTolerance)) || guest.After(answered.Add(ClockTolerance)) {
-		return refusalOf(ErrNotUnique, RefusedClock)
+		return judgedRefusal(ErrNotUnique, RefusedClock)
 	}
 
 	return nil
@@ -1084,7 +1105,7 @@ func nodeTime(s string) (time.Time, bool) {
 // golden at all, and the barrier that makes a fork of it unique, run the first time a
 // node asks and answered the same every time after.
 type Fork struct {
-	// Unfit, asked on every connection until the fork has proved itself, says why this
+	// Unfit, asked on every connection until the fork's barrier has run, says why this
 	// guest cannot be a golden, one of the closed set, or nothing: an unfit guest
 	// answers "unfit" rather than "held", and is never captured or released. Asked each
 	// time, so what runs when a node asks is what is judged. Nil is a guest with nothing
@@ -1099,6 +1120,9 @@ type Fork struct {
 	// Parts, if set, is how long each part of the barrier's slow steps took (#1986), answered to Parts
 	// once the fork proved itself: the guest's word.
 	Parts func() []PartTime
+	// Why, if set, is where the barrier Prove ran refused the fork (#2065), answered to Refusal once
+	// it refused: the guest's word.
+	Why func() RefusalCheck
 	// Stopping reports whether the guest's hold is ending: a release then is refused, so
 	// nothing starts in a guest that is stopping. Nil never stops.
 	Stopping func() bool
@@ -1147,15 +1171,31 @@ func (f *Fork) proven() bool {
 	return f.passed
 }
 
+// ran reports whether the barrier ran, whatever it ended in.
+func (f *Fork) ran() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.asked
+}
+
+// refused reports whether the barrier ran and refused.
+func (f *Fork) refused() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.asked && !f.passed
+}
+
 // Answer is the guest's half of one connection: it writes "held" (or "unfit"), then
 // reads one line. "unique" and a time runs the barrier and answers its proof, and then
 // its clock when asked, and the guest stays held; "release" releases it, after writing
 // "released", only once it has proved itself unique. Anything else, or a connection
 // cut, leaves the guest held.
 func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
-	// FIT IS A GOLDEN'S QUESTION: a fork that proved itself is judged by its proof, and
-	// what starts in it after is the fork's own.
-	if fork.Unfit != nil && !fork.proven() {
+	// FIT IS A GOLDEN'S QUESTION: a fork whose barrier ran is judged by what it ended in, and
+	// what starts in it after is the fork's own (#2065: a refused fork is asked why, held).
+	if fork.Unfit != nil && !fork.ran() {
 		if why := fork.Unfit(); why != "" {
 			if _, err := io.WriteString(stream, Unfit+" "+why+"\n"); err != nil {
 				return false, fmt.Errorf("guesthold: write %q: %w", Unfit, err)
@@ -1227,7 +1267,7 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 		// proved: a fork's application is its golden's, judged at the golden's capture.
 		answer := Unclaimed
 
-		if fork.Claim != nil && !fork.proven() {
+		if fork.Claim != nil && !fork.ran() {
 			if commit, digest := fork.Claim(); isCommit(commit) && isFileDigest(digest) {
 				answer = Claimed + " " + commit + " " + digest + " " + Starts
 			}
@@ -1249,6 +1289,13 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 		// HOW LONG EACH PART OF ITS SLOW STEPS TOOK, once it ran and passed (#1986): the guest's word.
 		if _, err := io.WriteString(stream, strings.Join(encodeParts(fork), "\n")+"\n"); err != nil {
 			return false, fmt.Errorf("guesthold: write %q: %w", Parts, err)
+		}
+
+		return false, nil
+	case got == Refusal:
+		// WHICH CHECK REFUSED IT, once its barrier ran and refused (#2065): the guest's word.
+		if _, err := io.WriteString(stream, encodeRefusal(fork)+"\n"); err != nil {
+			return false, fmt.Errorf("guesthold: write %q: %w", Refusal, err)
 		}
 
 		return false, nil

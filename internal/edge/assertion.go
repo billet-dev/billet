@@ -94,7 +94,7 @@ func (s *Server) assertionSignIn(w http.ResponseWriter, r *http.Request, issuer 
 		return
 	}
 
-	scope := issuer.Grant.Within(s.opts.Served)
+	scope := s.issuerScope(issuer)
 	if scope.Empty() {
 		api.WriteError(w, http.StatusForbidden, api.CodeForbidden,
 			"the issuer's grant covers nothing this deployment serves")
