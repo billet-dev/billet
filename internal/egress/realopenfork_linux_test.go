@@ -80,7 +80,7 @@ func TestRealEgressRefusesAnOpenForkTheHostsNetworksOnItsOwn(t *testing.T) { //n
 	h.Detach(t.Context(), a.Key)
 
 	// ITS REFUSAL GONE WITH IT, no chain left for the next job.
-	if err := exec.Command("nft", "list", "chain", "inet", "billet_egress_routed", "refuse_"+a.Key).Run(); err == nil {
+	if err := exec.CommandContext(t.Context(), "nft", "list", "chain", "inet", "billet_egress_routed", "refuse_"+a.Key).Run(); err == nil {
 		t.Error("the open fork's refusal chain is still there after its detach")
 	}
 
