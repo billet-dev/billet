@@ -39,11 +39,13 @@ type secondApp struct {
 	say func(w io.Writer, target config.GitHubTarget) error
 	// keyParam is where the App's key lives in an identity store, for a target (#991).
 	keyParam func(ssm *config.IdentitySSMConfig, target string) string
+	// checkWord is the word `billet check` begins this App's line with.
+	checkWord string
 }
 
 var workspacesApp = secondApp{
 	role: github.RoleWorkspaces, flag: "--workspaces", noun: "workspaces App", block: "workspaces_app",
-	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions, keyParam: app.WorkspacesKeyPath,
+	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions, keyParam: app.WorkspacesKeyPath, checkWord: "workspaces",
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		t, ok := cfg.GitHubTarget(target)
 		if !ok || t.WorkspacesApp == nil {
@@ -59,7 +61,7 @@ var workspacesApp = secondApp{
 
 var commentsApp = secondApp{
 	role: github.RoleComments, flag: "--comments", noun: "comments App", block: "comments_app",
-	keyFile: commentsKeyFile, say: sayCommentsPermissions, keyParam: app.CommentsKeyPath,
+	keyFile: commentsKeyFile, say: sayCommentsPermissions, keyParam: app.CommentsKeyPath, checkWord: "comments",
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		c, ok := cfg.CommentsAppOf(target)
 		if !ok {
@@ -343,11 +345,16 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	if err := writeSecondApp(env, k, plan.path, plan.body, block); err != nil {
 		// A KEY PUBLISHED IS WHERE THE PLANNED FILE READS IT, and a file changed meanwhile may name another
 		// store: so under a store the block reaches the live file only through a copy store-key confirms.
+		// ITS KEY IS PUBLISHED AND READ BACK, so nothing is left to publish: the block reaches the live file
+		// only where it still names the store, the target and the vacant slot the key was published for.
 		if published {
 			reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
-				"command again. Its key is published at %s, where %s read it before it changed.\n%s", plan.path, err,
-				k.keyParam(planned.Server.IdentitySSM(), target.Name), plan.path,
-				storedRecovery(k, absConfig, target.Name, o.keyPath, result.App.ID)), env.Stderr, env.Stdout)
+				"command again. Its key is published, and was read back, at %s, where %s read it before it "+
+				"changed.\nAdd the block below to %s only if it still names %s, the same organisation or repository "+
+				"for target %s, and no %s for it; if anything of that changed, publish the key through a copy of it "+
+				"as `billet github-app create` prints when a publication is not confirmed.\n", plan.path, err,
+				k.keyParam(planned.Server.IdentitySSM(), target.Name), plan.path, plan.path,
+				identityStoreWords(planned), target.Name, k.block), env.Stderr, env.Stdout)
 
 			return nil
 		}
@@ -607,8 +614,25 @@ func storedRecovery(k secondApp, cfgPath, target, keyPath string, appID int64) s
 		"  1. copy %s to %s, a file that does not exist yet (never the key's own file), and add the %s block "+
 		"below (or with its installation id) to the copy;\n"+
 		"  2. publish the key against the copy:\n       %s\n"+
-		"  3. only once that publishes, and only if %s still names the same identity store (server.identity), "+
-		"the same organisation or repository for the target, and no %s for it, as the copy did, add the same "+
-		"block to it, then remove the copy; if anything of that changed, start again at 1 from it.\n",
-		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath), cfgPath, k.block)
+		"     If it says the parameter already holds a value that reads as this key (an earlier attempt "+
+		"published it), it is this App's only once BOTH hold: `%s` prints this target's %s line as verified, "+
+		"and the parameter's KMS key is the one server.identity.aws_ssm.kms_key_id names (`aws ssm "+
+		"describe-parameters`; billet does not check it yet, #2162);\n"+
+		"  3. only once one of those holds, and only if %s still names the same identity store "+
+		"(server.identity), the same organisation or repository for the target, and no %s for it, as the copy "+
+		"did, add the same block to it, then remove the copy; if anything of that changed, start again at 1 "+
+		"from it.\n",
+		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath),
+		cli.ShellArgs([]string{"billet", "check", "--config", copied}), k.checkWord, cfgPath, k.block)
+}
+
+// identityStoreWords names the identity store cfg reads keys from, for an operator to compare.
+func identityStoreWords(cfg *config.Config) string {
+	if cfg.Server == nil || cfg.Server.IdentitySSM() == nil {
+		return "the same identity store"
+	}
+
+	ssm := cfg.Server.IdentitySSM()
+
+	return fmt.Sprintf("the identity store in %s under %s", ssm.Region, ssm.Prefix)
 }

@@ -901,3 +901,39 @@ func TestAPublicationWhoseHeldValueCannotBeReadSaysSo(t *testing.T) {
 		t.Errorf("a held value that could not be read answered %v, want could-not-tell", err)
 	}
 }
+
+// A KEY PUBLISHED AND READ BACK, WHOSE CONFIG CHANGED DURING THE FLOW, IS NOT PUBLISHED AGAIN: the
+// recovery says to add the block where the file still names what the key was published for, and
+// points at no store-key, which would find its own key and confirm nothing.
+func TestAPublishedKeyWhoseConfigChangedNeedsNoPublicationAgain(t *testing.T) {
+	var out bytes.Buffer
+
+	flow := stubWorkspacesOnboard(t, "acme", &out)
+	ks := stubSecondKeyStore(t, nil)
+	path := storeFixture(t)
+
+	flow.during = func() {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := f.WriteString("# another run's edit\n"); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := runCreate(t, &out, "--workspaces", "--config", path); err != nil {
+		t.Fatalf("create: %v\n%s", err, out.String())
+	}
+
+	if len(ks.put) != 1 || !strings.Contains(out.String(), "Its key is published, and was read back") ||
+		!strings.Contains(out.String(), "the identity store in us-west-2 under /billet/prod") ||
+		strings.Contains(out.String(), "store-key") {
+		t.Errorf("published %v; the recovery said:\n%s", ks.put, out.String())
+	}
+}
