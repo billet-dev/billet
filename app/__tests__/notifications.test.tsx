@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 
 import { Refusal } from "../src/api/client";
-import { NotificationsView, type Devices } from "../src/screens/notifications";
+import { changedWhileRead, devicesShown, mismatchRetries, NotificationsView, type Devices } from "../src/screens/notifications";
 
 const button = (name: string) => screen.getByRole("button", { name });
 
@@ -68,5 +68,39 @@ describe("the account's notifications", () => {
 
     await view({ state: "loading" });
     expect(screen.queryByRole("button", { name: "Turn on for this browser" })).toBeNull();
+  });
+});
+
+describe("what the account shows of the devices", () => {
+  const ok = (owner: number) => ({ state: "ok" as const, value: { owner, devices: { state: "ok" as const, devices: [] } } });
+  const signedIn = (person: number) => ({ state: "ok" as const, person });
+
+  it("shows a list only where its person is the session's, and nothing while either read is pending or stale", () => {
+    expect(devicesShown(signedIn(42), ok(42), false, 0)).toEqual({ shown: { state: "ok", devices: [] }, readAgain: false });
+    expect(devicesShown(signedIn(42), ok(42), true, 0)).toEqual({ shown: { state: "loading" }, readAgain: false });
+    expect(devicesShown({ state: "loading", person: 0 }, ok(42), false, 0)).toEqual({ shown: { state: "loading" }, readAgain: false });
+    expect(devicesShown(signedIn(42), { state: "loading" }, false, 0)).toEqual({ shown: { state: "loading" }, readAgain: false });
+  });
+
+  it("reads two that disagree again a few times, then asks the person, and never reads again after that", () => {
+    for (let retried = 0; retried < mismatchRetries; retried++) {
+      expect(devicesShown(signedIn(42), ok(7), false, retried)).toEqual({ shown: { state: "loading" }, readAgain: true });
+    }
+    expect(devicesShown(signedIn(42), ok(7), false, mismatchRetries)).toEqual({
+      shown: { state: "refused", refusal: changedWhileRead },
+      readAgain: false,
+    });
+    // A LIST NAMING NOBODY IS NOBODY'S, even beside a session naming nobody either (an issuer's, unlinked).
+    expect(devicesShown(signedIn(42), ok(0), false, 0).readAgain).toBe(true);
+    expect(devicesShown(signedIn(0), ok(0), false, 0).readAgain).toBe(true);
+  });
+
+  it("shows push turned off, and a refusal, whoever the session is, since neither names anybody", () => {
+    const off = { state: "ok" as const, value: { owner: 0, devices: { state: "off" as const } } };
+    expect(devicesShown(signedIn(42), off, false, 0)).toEqual({ shown: { state: "off" }, readAgain: false });
+    const refusal = new Refusal(503, "unavailable", "try again");
+    expect(devicesShown(signedIn(42), { state: "refused", refusal }, false, 0)).toEqual({ shown: { state: "refused", refusal }, readAgain: false });
+    const said = { state: "ok" as const, value: { owner: 0, devices: { state: "refused" as const, refusal } } };
+    expect(devicesShown(signedIn(42), said, false, 0)).toEqual({ shown: { state: "refused", refusal }, readAgain: false });
   });
 });

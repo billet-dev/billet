@@ -7,16 +7,9 @@ import { noSignOutToken } from "../api/signout";
 import { browserPush, pushApi } from "../push/browserpush";
 import { turnOffHere, turnOn } from "../push/push";
 import { AccountView } from "../screens/account";
-import { NotificationsView, turnedOnWords, type Devices } from "../screens/notifications";
+import { devicesShown, NotificationsView, turnedOnWords, type Devices, type Listed } from "../screens/notifications";
 import { Loading, Refused, Screen } from "../ui/kit";
 import { useLoad } from "../ui/load";
-
-// Listed is what the control plane said of the person's devices, and GitHub's id for the person whose they are
-// (0 where it said none).
-interface Listed {
-  owner: number;
-  devices: Devices;
-}
 
 // devicesOf is what the control plane said of the person's devices, push turned off being its 501, a refusal
 // said rather than thrown, so the account beside it still shows.
@@ -37,23 +30,33 @@ export default function Account() {
   const [session, reload] = useLoad(() => ask(api.GET("/api/v1/session")));
   const [listed, reloadDevices] = useLoad(devicesOf);
   const [notice, setNotice] = useState("");
-  const [pushNotice, setPushNotice] = useState("");
+  // WHAT AN ACTION SAID, with the person who asked it: shown only while they are the one signed in.
+  const [pushNotice, setPushNotice] = useState({ text: "", person: 0 });
   const [busy, setBusy] = useState(false);
 
-  // READ AGAIN EACH TIME THE SCREEN IS SHOWN, the screen focused or its tab shown again, and nothing of the
-  // devices shown until both are read again: the navigator keeps a screen, and another tab can change who is
-  // signed in meanwhile.
+  // READ AGAIN EACH TIME THE SCREEN IS SHOWN, the screen or its window focused or its tab shown again, and nothing of
+  // the devices shown until both are read again: the navigator keeps a screen, and another tab can change who is
+  // signed in meanwhile. A read the person or the screen began starts the count of retries afresh; one the count
+  // itself began does not.
   const [stale, setStale] = useState(false);
   const generation = useRef(0);
-  const readAgain = useCallback(() => {
-    const mine = ++generation.current;
-    setStale(true);
-    void Promise.allSettled([reload(), reloadDevices()]).then(() => {
-      if (mine === generation.current) {
-        setStale(false);
+  const retried = useRef(0);
+  const readBoth = useCallback(
+    (fresh: boolean) => {
+      if (fresh) {
+        retried.current = 0;
       }
-    });
-  }, [reload, reloadDevices]);
+      const mine = ++generation.current;
+      setStale(true);
+      void Promise.allSettled([reload(), reloadDevices()]).then(() => {
+        if (mine === generation.current) {
+          setStale(false);
+        }
+      });
+    },
+    [reload, reloadDevices],
+  );
+  const readAgain = useCallback(() => readBoth(true), [readBoth]);
   const first = useRef(true);
   useFocusEffect(
     useCallback(() => {
@@ -86,42 +89,32 @@ export default function Account() {
     };
   }, [readAgain]);
 
-  // THE DEVICES ARE SHOWN ONLY WHERE THEIR PERSON IS THE SESSION'S, and only once both are read afresh: two reads
-  // of one browser can be two people's. Two that disagree are read again, a few times at most, then said.
   const person = session.state === "ok" ? (session.value.github_id ?? 0) : 0;
-  const mismatched =
-    !stale && listed.state === "ok" && listed.value.devices.state === "ok" && (listed.value.owner <= 0 || listed.value.owner !== person);
-  const retries = useRef(0);
+  const decided = devicesShown(
+    { state: session.state, person },
+    listed.state === "ok" ? { state: "ok", value: listed.value } : listed.state === "refused" ? { state: "refused", refusal: listed.refusal } : { state: "loading" },
+    stale,
+    retried.current,
+  );
+  const again = decided.readAgain;
   useEffect(() => {
-    if (!mismatched) {
-      retries.current = 0;
-    } else if (retries.current < 2) {
-      retries.current++;
-      readAgain();
+    if (again) {
+      retried.current++;
+      readBoth(false);
     }
-  }, [mismatched, readAgain]);
+  }, [again, readBoth]);
 
-  let shown: Devices = { state: "loading" };
-  if (mismatched && retries.current >= 2) {
-    shown = { state: "refused", refusal: new Refusal(0, "changed", "Who is signed in here changed while this was read; try again.") };
-  } else if (!stale && listed.state === "ok" && !mismatched) {
-    shown = listed.value.devices;
-  } else if (!stale && listed.state === "refused") {
-    shown = { state: "refused", refusal: listed.refusal };
-  }
-
-  // WHAT AN ACTION SAID IS THE PERSON'S WHO ASKED IT, cleared once another is signed in.
-  useEffect(() => {
-    setPushNotice("");
-  }, [person]);
-
-  // act runs one change to the devices and reads them and the session again, saying what failed, so what is
-  // shown is the person's signed in now.
+  // act runs one change to the devices and reads them and the session again, saying what failed to the person who
+  // asked it, so what is shown is the person's signed in now.
   const act = (change: () => Promise<string>) => {
+    const asker = person;
     setBusy(true);
-    setPushNotice("");
+    setPushNotice({ text: "", person: asker });
     change()
-      .then(setPushNotice, (err: unknown) => setPushNotice(err instanceof Error ? err.message : String(err)))
+      .then(
+        (text) => setPushNotice({ text, person: asker }),
+        (err: unknown) => setPushNotice({ text: err instanceof Error ? err.message : String(err), person: asker }),
+      )
       .finally(() => {
         setBusy(false);
         readAgain();
@@ -144,10 +137,10 @@ export default function Account() {
           notice={notice}
           notifications={
             <NotificationsView
-              devices={shown}
+              devices={decided.shown}
               supported={browserPush.supported}
               busy={busy}
-              notice={pushNotice}
+              notice={pushNotice.person === person ? pushNotice.text : ""}
               retry={readAgain}
               onTurnOn={() =>
                 act(async () => {

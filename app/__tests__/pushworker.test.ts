@@ -146,14 +146,23 @@ describe("the push worker's script", () => {
     delete g.self;
   });
 
-  it("listens for pushes and clicks in a service worker's global", () => {
+  it("listens for pushes and clicks in a service worker's global, and shows a push through its own fetch", async () => {
     class ServiceWorkerGlobalScope {
       listened: string[] = [];
-      addEventListener(name: string) {
+      handlers: Record<string, Handler> = {};
+      shown: string[] = [];
+      registration = { showNotification: async (title: string) => void this.shown.push(title) };
+      addEventListener(name: string, h: Handler) {
         this.listened.push(name);
+        this.handlers[name] = h;
       }
-      fetch() {
-        return Promise.reject(new Error("not asked"));
+      fetch(this: ServiceWorkerGlobalScope) {
+        // BOUND TO ITS GLOBAL, as a browser's fetch must be.
+        if (!(this instanceof ServiceWorkerGlobalScope)) {
+          return Promise.reject(new TypeError("Illegal invocation"));
+        }
+
+        return Promise.resolve({ ok: true, json: async () => ({ github_id: 42 }) });
       }
     }
     const scope = new ServiceWorkerGlobalScope();
@@ -164,6 +173,11 @@ describe("the push worker's script", () => {
       jest.requireActual("../public/install/push-worker.js");
     });
     expect(scope.listened).toEqual(["push", "notificationclick"]);
+
+    let waited: Promise<unknown> = Promise.resolve();
+    scope.handlers.push!({ waitUntil: (p) => void (waited = p), ...push({ workspace: ws, event: "finished", owner: 42 }) });
+    await waited;
+    expect(scope.shown).toEqual(["A workspace's agent finished"]);
   });
 
   it("listens to nothing outside one", () => {

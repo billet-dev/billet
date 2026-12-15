@@ -2,7 +2,7 @@
 // workspaces' coding agent finishes or waits for them, this browser's own turned on, and each removed. Who is
 // told what is the control plane's to decide; this says what it holds.
 import type { components } from "../api/schema";
-import type { Refusal } from "../api/client";
+import { Refusal } from "../api/client";
 import { Body, Button, ConfirmButton, Field, Heading, Refused, Row } from "../ui/kit";
 import type { TurnedOn } from "../push/push";
 
@@ -14,6 +14,48 @@ export type Devices =
   | { state: "off" }
   | { state: "refused"; refusal: Refusal }
   | { state: "ok"; devices: Device[] };
+
+// What the account read of the devices: their person by GitHub's id (0 where the control plane said none) and what
+// it said of them.
+export interface Listed {
+  owner: number;
+  devices: Devices;
+}
+
+// How many times two reads that disagree on whose they are are made again before the person is asked.
+export const mismatchRetries = 2;
+
+// devicesShown is what the account shows of the devices, and whether it is to read both again: nothing while
+// either read is pending or stale; a list only where its person is the session's; two that disagree read again a
+// few times, then said. A refusal of the list is shown whoever it was for, since it names nobody.
+export function devicesShown(
+  session: { state: "loading" | "ok" | "refused"; person: number },
+  listed: { state: "loading" } | { state: "refused"; refusal: Refusal } | { state: "ok"; value: Listed },
+  stale: boolean,
+  retried: number,
+): { shown: Devices; readAgain: boolean } {
+  if (stale || session.state !== "ok") {
+    return { shown: { state: "loading" }, readAgain: false };
+  }
+  if (listed.state === "loading") {
+    return { shown: { state: "loading" }, readAgain: false };
+  }
+  if (listed.state === "refused") {
+    return { shown: { state: "refused", refusal: listed.refusal }, readAgain: false };
+  }
+  const d = listed.value.devices;
+  if (d.state !== "ok" || (listed.value.owner > 0 && listed.value.owner === session.person)) {
+    return { shown: d, readAgain: false };
+  }
+  if (retried < mismatchRetries) {
+    return { shown: { state: "loading" }, readAgain: true };
+  }
+
+  return { shown: { state: "refused", refusal: changedWhileRead }, readAgain: false };
+}
+
+// changedWhileRead is the refusal said of two reads that kept disagreeing on whose they are.
+export const changedWhileRead = new Refusal(0, "changed", "Who is signed in here changed while this was read; try again.");
 
 // The words for what turning notifications on came to, where it did not.
 export const turnedOnWords: Record<Exclude<TurnedOn, "on">, string> = {
