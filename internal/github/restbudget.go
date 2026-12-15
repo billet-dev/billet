@@ -34,9 +34,53 @@ type RESTBudget struct {
 // ORDER, to concurrent requests and from several clients of one installation,
 // so a statement that left first and arrived last must neither restore what a
 // later one spent nor bring back an hour that has ended.
+//
+// ONE HOUR'S RESET IS STATED A SECOND APART: answers within one hour stated
+// 1797339716 and then 1797339717 (measured 2026-12-15 on the workspaces App's
+// installation), so a reset within resetJitter of the last is the same hour,
+// and only its remaining decides.
 func (b RESTBudget) Supersedes(old RESTBudget) bool {
-	return b.Reset.After(old.Reset) || b.Reset.Equal(old.Reset) && b.Remaining <= old.Remaining
+	if !b.sameHour(old) {
+		return b.Reset.After(old.Reset)
+	}
+
+	return b.Remaining <= old.Remaining
 }
+
+// sameHour says b and old state one hour: their resets lie within resetJitter of each other.
+func (b RESTBudget) sameHour(old RESTBudget) bool {
+	d := b.Reset.Sub(old.Reset)
+
+	return d <= resetJitter && d >= -resetJitter
+}
+
+// Merged is what old and b together state, b read after old: the later hour's, and within one hour the
+// lowest remaining until the latest reset either stated, so what holds back until the reset never ends at
+// an earlier statement of it.
+func (b RESTBudget) Merged(old RESTBudget) RESTBudget {
+	// AS NEW AS THE NEWER OF THE TWO READS, whichever statement is kept.
+	if old.Read.After(b.Read) {
+		b.Read = old.Read
+	} else {
+		old.Read = b.Read
+	}
+
+	switch {
+	case b.Supersedes(old):
+		if b.sameHour(old) && old.Reset.After(b.Reset) {
+			b.Reset = old.Reset
+		}
+
+		return b
+	case b.sameHour(old) && b.Reset.After(old.Reset):
+		old.Reset = b.Reset
+	}
+
+	return old
+}
+
+// resetJitter is how far apart two statements of one hour's reset may be.
+const resetJitter = time.Minute
 
 // RESTObserver is told of every request made with an installation's token, as
 // it is answered, by the operation's fixed name and GitHub's status, zero when
@@ -78,9 +122,10 @@ func (r *restAccount) answered(operation string, status int, header http.Header,
 	r.mu.Lock()
 	observer := r.observer
 	if budget, ok := budgetOf(header, now); ok && status != http.StatusUnauthorized {
-		if !r.stated || budget.Supersedes(r.budget) {
-			r.budget, r.stated = budget, true
+		if r.stated {
+			budget = budget.Merged(r.budget)
 		}
+		r.budget, r.stated = budget, true
 	}
 	r.mu.Unlock()
 

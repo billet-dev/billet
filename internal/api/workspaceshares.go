@@ -132,6 +132,51 @@ func refuseNotTheirs(basis, what string) *Refusal {
 // Another's workspace, one shared with them that GitHub does not say they may see, and
 // an unknown one answer alike, as one that does not exist; a read or a proof that could
 // not be made is could-not-tell. fresh asks GitHub rather than take a recent proof.
+// RefuseUnasked is what a person GitHub was not asked about, past their budget of proofs, is told: that the
+// workspace does not exist, since nothing proved they may see it. A guard that holds GitHub's questions back
+// answers a person it does not know the owner the same (#2102).
+var RefuseUnasked = refuseUnasked
+
+// AttachRelation is who g's person is to workspace id by the ledger alone, before GitHub is asked anything
+// (#2102): the workspace, and whether they own it. Its owner, and a person it is shared with by name or as
+// one of its repository's writers, are answered; anyone else is refused as access refuses them before GitHub
+// is asked, so nothing is learnt here that access would not say.
+func (o *WorkspaceOps) AttachRelation(ctx context.Context, g *webauth.Grant, id string,
+) (workspace.Workspace, bool, *Refusal) {
+	person, refused := o.owner(g)
+	if refused != nil {
+		return workspace.Workspace{}, false, refused
+	}
+
+	if workspace.CheckID(id) != nil {
+		return workspace.Workspace{}, false, refuseNoWorkspace
+	}
+
+	ws, err := o.ws.Get(ctx, id)
+
+	switch {
+	case errors.Is(err, ErrNoWorkspace):
+		return workspace.Workspace{}, false, refuseNoWorkspace
+	case err != nil:
+		return workspace.Workspace{}, false, refuseUnreadable
+	case ws.OwnerID > 0 && ws.OwnerID == person.ID:
+		return ws, true, nil
+	case ws.OwnerID <= 0:
+		return workspace.Workspace{}, false, refuseNoWorkspace
+	}
+
+	shares, err := o.ws.Shares(ctx, ws.ID)
+	if err != nil {
+		return workspace.Workspace{}, false, refuseUnreadable
+	}
+
+	if s := workspace.SharedWith(shares, person.ID); s.Named == "" && s.Writers == "" {
+		return workspace.Workspace{}, false, refuseNoWorkspace
+	}
+
+	return ws, false, nil
+}
+
 func (o *WorkspaceOps) access(ctx context.Context, g *webauth.Grant, id string, act workspace.Action, fresh asking,
 ) (Access, *Refusal) {
 	person, refused := o.owner(g)

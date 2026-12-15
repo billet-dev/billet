@@ -93,6 +93,9 @@ func WorkspacesTargetFor(cfg *config.Config, repository string) (config.GitHubTa
 // key's bytes are the same, so its proof token is reused rather than minted again.
 type WorkspaceAccess struct {
 	cfg *config.Config
+	// allowances is the record every answer to the App's requests is counted into: the process's one
+	// (workspacesAllowances), whoever built this access (#2102).
+	allowances *github.Allowances
 
 	mu   sync.Mutex
 	apps map[string]keptApp
@@ -116,7 +119,7 @@ var (
 
 // NewWorkspaceAccess is the workspaces Apps cfg declares, read when asked.
 func NewWorkspaceAccess(cfg *config.Config) *WorkspaceAccess {
-	return &WorkspaceAccess{cfg: cfg, apps: map[string]keptApp{}}
+	return &WorkspaceAccess{cfg: cfg, allowances: workspacesAllowances, apps: map[string]keptApp{}}
 }
 
 // ResolveRepository names a repository by GitHub's id, for a golden built for it.
@@ -387,11 +390,24 @@ func (a *WorkspaceAccess) tokensFor(repository string) (github.WorkspaceTokens, 
 		return kept.tokens, nil
 	}
 
+	// EVERY ANSWER IS COUNTED INTO THE PROCESS'S ONE RECORD of the installation's allowance (#2102), which a
+	// key's rotation, building the App again, keeps.
 	tokens := github.NewWorkspaceTokensAt(GitHubAPIBase, GitHubTargetOf(target), target.WorkspacesApp.AppID,
-		target.WorkspacesApp.InstallationID, key)
+		target.WorkspacesApp.InstallationID, key).CountedBy(a.allowances)
 	a.apps[target.Name] = keptApp{keyDigest: digest, tokens: tokens}
 
 	return tokens, nil
+}
+
+// workspacesInstallation is the installation of the workspaces App serving repository, by the configuration
+// alone, and false where none serves it.
+func workspacesInstallation(cfg *config.Config, repository string) (int64, bool) {
+	target, err := WorkspacesTargetFor(cfg, repository)
+	if err != nil {
+		return 0, false
+	}
+
+	return target.WorkspacesApp.InstallationID, true
 }
 
 // anyWorkspacesApp reports whether some target declares a workspaces App.
