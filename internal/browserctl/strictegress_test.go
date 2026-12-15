@@ -1,6 +1,7 @@
 package browserctl
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -120,40 +121,77 @@ func TestAStrictStartRefusedForItsEgressEndsItsSessionSayingWhy(t *testing.T) {
 	}
 }
 
-// A STRICT SESSION WHOSE PROBE CANNOT BE MADE NOW IS ASKED AGAIN, NEVER RELEASED (#1565): with its host
-// not reached its start is not asked and the session waits, and once it is reached the start is asked
-// with its probe.
+// probesUnreadable makes every session's egress probe unreadable while it holds, as a ledger that
+// could not be read would leave it, and readable again when its undo is called.
+func probesUnreadable(t *testing.T, h *contextHarness) func() {
+	t.Helper()
+
+	rename := func(from, to string) {
+		if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), "ALTER TABLE "+from+" RENAME TO "+to)
+
+			return err
+		}); err != nil {
+			t.Fatalf("rename %s: %v", from, err)
+		}
+	}
+
+	rename("browser_session_egress", "browser_session_egress_away")
+
+	return func() { rename("browser_session_egress_away", "browser_session_egress") }
+}
+
+// A STRICT SESSION WHOSE PROBE CANNOT BE MADE NOW IS ASKED AGAIN, NEVER RELEASED (#1565), its host
+// reached: its start is not asked and the session waits, first or asked again of a compute its node
+// may already run; once its probe reads, its start is asked with it.
 func TestAStrictSessionWhoseProbeCannotBeMadeNowIsAskedAgain(t *testing.T) {
 	t.Parallel()
 
-	h := strictContextHarness(t)
-	h.c.egressProbe = probeURL
+	for _, handed := range []bool{false, true} {
+		h := strictContextHarness(t)
+		h.c.egressProbe = probeURL
 
-	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
 
-	h.wire.mu.Lock()
-	h.wire.offline = true
-	h.wire.mu.Unlock()
+		// ITS COMPUTE ALREADY RUNNING ON ITS NODE, as a start asked again after a lost answer is.
+		if handed {
+			cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	_ = h.passed(t) //nolint:errcheck // a host not reached is the pass's own error; the session says what it was
+			epoch, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+			if err == nil {
+				_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, epoch)
+			}
 
-	if got, err := h.a.BrowserSession(t.Context(), s.ID); err != nil || got.State.Terminal() ||
-		got.Request == browser.RequestRelease {
-		t.Fatalf("with its host not reached the strict session is %s (release asked: %t), %v; want it waiting",
-			got.State, got.Request == browser.RequestRelease, err)
-	}
+			if err != nil {
+				t.Fatalf("mark the session's compute running: %v", err)
+			}
+		}
 
-	h.wire.mu.Lock()
-	h.wire.offline = false
-	h.wire.mu.Unlock()
+		undo := probesUnreadable(t, h)
 
-	h.pass(t)
+		_ = h.passed(t) //nolint:errcheck // a probe not read is the pass's own error; the session says what it was
 
-	if launch, _, asked := h.wire.lastOf(nodeapi.CommandBrowserLaunch); !asked || launch.Browser.EgressProbe == nil ||
-		!launch.Browser.StrictEgress {
-		t.Errorf("once its host was reached the strict start carried %+v (asked %t)", launch.Browser, asked)
+		got, err := h.a.BrowserSession(t.Context(), s.ID)
+		if err != nil || got.State.Terminal() || got.Request == browser.RequestRelease ||
+			h.wire.count(nodeapi.CommandBrowserLaunch) != 0 {
+			t.Fatalf("handed %t: with its probe unread the strict session is %s (release asked: %t, starts asked "+
+				"%d), %v; want it waiting, unasked", handed, got.State, got.Request == browser.RequestRelease,
+				h.wire.count(nodeapi.CommandBrowserLaunch), err)
+		}
+
+		undo()
+		h.pass(t)
+
+		if launch, _, asked := h.wire.lastOf(nodeapi.CommandBrowserLaunch); !asked ||
+			launch.Browser.EgressProbe == nil || !launch.Browser.StrictEgress {
+			t.Errorf("handed %t: once its probe read the strict start carried %+v (asked %t)", handed, launch.Browser,
+				asked)
+		}
 	}
 }

@@ -1,6 +1,8 @@
 package alloc
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"net/netip"
 	"strings"
@@ -84,9 +86,9 @@ func TestAStrictContextsFirstMeasuredSessionPinsIt(t *testing.T) {
 		t.Fatalf("CreateBrowserSession: %v", err)
 	}
 
-	if !first.Strict || !sessionOf(t, f.a, second.ID).Strict {
-		t.Fatalf("a strict context's sessions were recorded strict %t, %t", first.Strict,
-			sessionOf(t, f.a, second.ID).Strict)
+	if !first.Strict || !sessionOf(t, f.a, second.ID).Strict || !third.Strict {
+		t.Fatalf("a strict context's sessions were recorded strict %t, %t, %t", first.Strict,
+			sessionOf(t, f.a, second.ID).Strict, third.Strict)
 	}
 
 	firstProbe, secondProbe := probeOf(t, f.a, first.ID), probeOf(t, f.a, second.ID)
@@ -470,14 +472,27 @@ func TestAStrictProbePresentedAgainIsJudgedAsItsFirstWas(t *testing.T) {
 		t.Fatalf("RecordSessionEgress: %v", err)
 	}
 
-	// CLEARED: presented again, its recorded address pins the context anew. A moment apart each, so the
-	// audit's order of time is the order they were made in.
+	// CLEARED, PRESENTED AGAIN FROM ELSEWHERE: refused, and pinning nothing.
 	f.clock.advance(time.Second)
 
 	if _, err := f.a.ClearContextEgressPin(ctx, f.app.ID, c.ID, "application"); err != nil {
 		t.Fatalf("ClearContextEgressPin: %v", err)
 	}
 
+	if err := f.a.RecordSessionEgress(ctx, probe, other); !errors.Is(err, ErrEgressMismatch) {
+		t.Errorf("a strict probe presented again from elsewhere after its pin was cleared answered %v", err)
+	}
+
+	if got := contextOf(t, f.a, c.ID).Context.EgressPin; got != "" {
+		t.Errorf("a refused presentation pinned the context to %q", got)
+	}
+
+	if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 2 {
+		t.Errorf("a refused presentation was audited: %d changes, want the first pin and the clearing", len(changes))
+	}
+
+	// CLEARED AND PRESENTED AGAIN FROM WHERE IT WAS SEEN: its recorded address pins the context anew, a
+	// moment later, so the audit's order of time is the order they were made in.
 	f.clock.advance(time.Second)
 
 	if err := f.a.RecordSessionEgress(ctx, probe, pin); err != nil {
@@ -489,7 +504,8 @@ func TestAStrictProbePresentedAgainIsJudgedAsItsFirstWas(t *testing.T) {
 	}
 
 	if changes := egressChanges(t, f.a, f.app.ID, c.ID); len(changes) != 3 ||
-		changes[2].Actor != application.ActorController {
+		changes[1].Actor != "application" || changes[2].Actor != application.ActorController ||
+		changes[2].Detail != "strict true pin none -> strict true pin 8.8.8.8" {
 		t.Errorf("the pin again was audited %+v; want the first pin, the clearing and the controller's pin again",
 			changes)
 	}
@@ -526,5 +542,72 @@ func TestAStrictProbePresentedAgainIsJudgedAsItsFirstWas(t *testing.T) {
 
 	if got := contextOf(t, f.a, loose.ID).Context.EgressPin; got != "" {
 		t.Errorf("a session placed loose pinned its context to %q", got)
+	}
+}
+
+// AN ANONYMOUS PROBE NEVER TAKES THE WRITER UNLESS A PIN IS TO BE WRITTEN (#1565): a probe nobody made,
+// and a loose session's presented again, are answered from a read while another holds the writer.
+func TestAProbePresentedAgainIsAnsweredFromARead(t *testing.T) {
+	t.Parallel()
+
+	f := newKeepAliveFixtureAt(t, StrictEgressWireVersion)
+	ctx := t.Context()
+	loose := newContext(t, f.a, f.app, "loose")
+
+	s, _, err := f.a.CreateBrowserSession(ctx, contextSessionRequest(t, f.a, f.app, f.g, loose.ID, false))
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	probe := probeOf(t, f.a, s.ID)
+	seen := netip.MustParseAddr("9.9.9.9")
+
+	if err := f.a.RecordSessionEgress(ctx, probe, seen); err != nil {
+		t.Fatalf("RecordSessionEgress: %v", err)
+	}
+
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() {
+		done <- f.a.db.Tx(context.WithoutCancel(ctx), func(*sql.Tx) error {
+			close(held)
+			<-release
+
+			return nil
+		})
+	}()
+
+	<-held
+
+	answered := make(chan [2]error, 1)
+
+	go func() {
+		answered <- [2]error{f.a.RecordSessionEgress(ctx, strings.Repeat("A", 43), seen),
+			f.a.RecordSessionEgress(ctx, probe, seen)}
+	}()
+
+	waited := false
+
+	select {
+	case got := <-answered:
+		if !errors.Is(got[0], ErrEgressProbeUnknown) || !errors.Is(got[1], ErrEgressProbeUnknown) {
+			t.Errorf("an unknown probe answered %v and a loose one presented again %v; want ErrEgressProbeUnknown",
+				got[0], got[1])
+		}
+	case <-time.After(10 * time.Second):
+		waited = true
+
+		t.Error("a probe presented again waited for the writer")
+	}
+
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	if waited {
+		<-answered
 	}
 }

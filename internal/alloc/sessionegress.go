@@ -115,7 +115,8 @@ func (a *Allocator) makeEgressProbe(ctx context.Context, session, made string) (
 // RecordSessionEgress records seen as the address of the session holding probe, once and within
 // EgressProbeWithin of the probe's making: ErrEgressAddress for an address that is no IPv4 one,
 // ErrEgressProbeUnknown for a probe that records nothing. A probe no session awaits is answered
-// from a read, never taking the writer.
+// from a read, taking the writer only to pin a strict context its application cleared, from the
+// address its session was recorded at and is seen at again.
 func (a *Allocator) RecordSessionEgress(ctx context.Context, probe string, seen netip.Addr) error {
 	seen = seen.Unmap().WithZone("")
 
@@ -230,9 +231,31 @@ func (a *Allocator) BrowserSessionEgress(ctx context.Context, session string) (S
 // address pinning a context its application cleared meanwhile, and nothing to match once its context
 // is loose; any other, as before, a probe that records nothing. In a write, since it may pin.
 func (a *Allocator) recordedAgain(ctx context.Context, probe string, seen netip.Addr, madeAfter string) error {
-	var held pinHold
+	// FROM A READ FIRST: the route is anonymous, so a probe nobody made, a loose one, and every one
+	// whose answer needs no pin written never take the writer.
+	var (
+		held  pinHold
+		write bool
+	)
 
-	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+	err := a.db.View(ctx, func(q querier) error {
+		var err error
+
+		held, write, err = judgeAgain(ctx, state.ReadQueries(q), probe, madeAfter, seen)
+
+		return err
+	})
+
+	switch {
+	case errors.Is(err, errNotRecorded):
+		return ErrEgressProbeUnknown
+	case err != nil:
+		return fmt.Errorf("alloc: judge a session's egress probe again: %w", err)
+	case !write:
+		return heldAnswer(held)
+	}
+
+	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 
 		held, err = a.holdToPinTx(ctx, state.WriteQueries(tx), probe, madeAfter, seen, ts(a.now()))
@@ -247,6 +270,12 @@ func (a *Allocator) recordedAgain(ctx context.Context, probe string, seen netip.
 		return fmt.Errorf("alloc: judge a session's egress probe again: %w", err)
 	}
 
+	return heldAnswer(held)
+}
+
+// heldAnswer is what a probe presented again answers for what holding it found: a loose session's
+// probe records nothing, as it did before strict contexts.
+func heldAnswer(held pinHold) error {
 	switch held {
 	case pinMatched:
 		return nil
@@ -255,6 +284,55 @@ func (a *Allocator) recordedAgain(ctx context.Context, probe string, seen netip.
 	default:
 		return ErrEgressProbeUnknown
 	}
+}
+
+// judgeAgain judges a probe presented again from the ledger as read, as holdToPinTx would: write says
+// only a write can answer it, a strict context its application cleared, its session seen again at the
+// address it was recorded at, which pins it.
+func judgeAgain(ctx context.Context, q state.ReadOps, probe, madeAfter string, seen netip.Addr,
+) (pinHold, bool, error) {
+	rows, err := q.ReadBrowserSessionEgressByProbe(ctx, ledgerdb.ReadBrowserSessionEgressByProbeParams{
+		Probe: probe, MadeAfter: madeAfter,
+	})
+
+	switch {
+	case err != nil:
+		return pinNotHeld, false, fmt.Errorf("alloc: read a session's egress probe: %w", err)
+	case len(rows) != 1 || rows[0].Address == "":
+		return pinNotHeld, false, errNotRecorded
+	}
+
+	address := rows[0].Address
+
+	s, err := q.ReadBrowserSession(ctx, rows[0].SessionID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return pinNotHeld, false, nil
+	case err != nil:
+		return pinNotHeld, false, fmt.Errorf("alloc: read session %s: %w", rows[0].SessionID, err)
+	case s.StrictEgress != 1 || s.ContextID == "":
+		return pinNotHeld, false, nil
+	}
+
+	c, err := q.ReadBrowserContext(ctx, s.ContextID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return pinMatched, false, nil
+	case err != nil:
+		return pinNotHeld, false, fmt.Errorf("alloc: read browser context %s: %w", s.ContextID, err)
+	case c.StrictEgress != 1 || c.DeletedAt != "":
+		return pinMatched, false, nil
+	case seen.String() != address:
+		return pinMismatched, false, nil
+	case c.EgressPin == "":
+		return pinMatched, true, nil
+	case c.EgressPin != address:
+		return pinMismatched, false, nil
+	}
+
+	return pinMatched, false, nil
 }
 
 // pinHold is what holding a session to its strict context's pin found.
@@ -306,18 +384,10 @@ func (a *Allocator) holdToPinTx(ctx context.Context, q state.WriteOps, probe, ma
 		return pinNotHeld, nil
 	}
 
-	pinned, err := q.PinBrowserContextEgress(ctx, ledgerdb.PinBrowserContextEgressParams{
-		ID: s.ContextID, EgressPin: address, EgressPinnedAt: at,
-	})
-	if err != nil {
-		return pinNotHeld, fmt.Errorf("alloc: pin browser context %s: %w", s.ContextID, err)
-	}
-
-	if pinned == 1 {
-		if err := a.auditTx(ctx, q, audit{applicationID: s.ApplicationID,
-			kind:    application.EventContextEgressChanged,
-			subject: application.Subject(application.SubjectContext, s.ContextID), actor: application.ActorController,
-			detail: "strict true pin none -> strict true pin " + address}); err != nil {
+	// ONLY FROM THE ADDRESS SEEN NOW: a session presented again from elsewhere pins nothing, never
+	// undoing its application's clearing with where it was seen before.
+	if seen.String() == address {
+		if err := a.pinFirstTx(ctx, q, s.ApplicationID, s.ContextID, address, at); err != nil {
 			return pinNotHeld, err
 		}
 	}
@@ -336,4 +406,24 @@ func (a *Allocator) holdToPinTx(ctx context.Context, q state.WriteOps, probe, ma
 	}
 
 	return pinMatched, nil
+}
+
+// pinFirstTx pins context contextID to address where it is strict and holds no pin, audited as the
+// controller's.
+func (a *Allocator) pinFirstTx(ctx context.Context, q state.WriteOps, applicationID, contextID, address, at string,
+) error {
+	pinned, err := q.PinBrowserContextEgress(ctx, ledgerdb.PinBrowserContextEgressParams{
+		ID: contextID, EgressPin: address, EgressPinnedAt: at,
+	})
+	if err != nil {
+		return fmt.Errorf("alloc: pin browser context %s: %w", contextID, err)
+	}
+
+	if pinned != 1 {
+		return nil
+	}
+
+	return a.auditTx(ctx, q, audit{applicationID: applicationID, kind: application.EventContextEgressChanged,
+		subject: application.Subject(application.SubjectContext, contextID), actor: application.ActorController,
+		detail: "strict true pin none -> strict true pin " + address})
 }
