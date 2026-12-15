@@ -510,8 +510,8 @@ func HostTables() []string { return []string{hostTable, hostNATTable} }
 
 // HostRefusedSet is the family, the table and the name of the set HostScript refuses every workspace
 // (#2094), for reading what is in force by its content.
-func HostRefusedSet() (family, table, name string) {
-	family, table, _ = strings.Cut(hostTable, " ")
+func HostRefusedSet() (string, string, string) {
+	family, table, _ := strings.Cut(hostTable, " ")
 
 	return family, table, hostRefusedSet
 }
