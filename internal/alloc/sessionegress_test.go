@@ -136,9 +136,10 @@ func TestTheEdgeRecordsASessionsPublicAddressOnce(t *testing.T) {
 	}
 }
 
-// A SESSION'S MEASURED ADDRESS IS FORGOTTEN WITH ITS HOSTS (#1565): a week after its session ends,
-// and never a running session's.
-func TestASessionsEgressIsForgottenWithItsHosts(t *testing.T) {
+// A SESSION'S MEASURED ADDRESS IS FORGOTTEN AFTER ITS OWN KEEPING (#1565): not with its hosts a
+// week on, but thirty days after its session ends, as long as a keep-alive's runs, and never a
+// running session's.
+func TestASessionsEgressIsForgottenAfterItsKeeping(t *testing.T) {
 	t.Parallel()
 
 	a, clock, _, req := recordingAllocator(t, RecordHostsWireVersion)
@@ -166,14 +167,30 @@ func TestASessionsEgressIsForgottenWithItsHosts(t *testing.T) {
 	}
 
 	endedSession(t, a, ended)
+
+	// A WEEK ON, WITH ITS HOSTS, IT IS STILL KEPT: a context's runs show it as long as its answer.
 	clock.Advance(SessionHostsKept + time.Minute)
 
-	if n, err := a.ForgetSessionHostsBefore(ctx, clock.Now().Add(-SessionHostsKept)); err != nil || n != 1 {
-		t.Errorf("past the week forgot %d rows, %v; want the ended session's address", n, err)
+	if _, err := a.ForgetSessionHostsBefore(ctx, clock.Now().Add(-SessionHostsKept)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := a.BrowserSessionEgress(ctx, ended.ID); err != nil || !got.Address.IsValid() {
+		t.Errorf("the ended session's address was forgotten with its hosts: %+v, %v", got, err)
+	}
+
+	if _, err := a.ForgetSessionEgressBefore(ctx, clock.Now()); err == nil {
+		t.Error("an address younger than its keeping was forgotten")
+	}
+
+	clock.Advance(SessionEgressKept - SessionHostsKept)
+
+	if n, err := a.ForgetSessionEgressBefore(ctx, clock.Now().Add(-SessionEgressKept)); err != nil || n != 1 {
+		t.Errorf("past its keeping forgot %d rows, %v; want the ended session's address", n, err)
 	}
 
 	if got, err := a.BrowserSessionEgress(ctx, ended.ID); err != nil || got.Address.IsValid() {
-		t.Errorf("the ended session's address outlived its week: %+v, %v", got, err)
+		t.Errorf("the ended session's address outlived its keeping: %+v, %v", got, err)
 	}
 
 	if got, err := a.BrowserSessionEgress(ctx, running.ID); err != nil || !got.Address.IsValid() {

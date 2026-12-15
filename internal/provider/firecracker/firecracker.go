@@ -476,7 +476,14 @@ type Provider struct {
 	hostScriptApplied string
 	// hostScriptByMain says whether hostScriptApplied was written for guests routed by main.
 	hostScriptByMain bool
-	watchNetworks    func(ctx context.Context, changed func(lost bool)) error
+
+	// bridgeExitMu holds ensureBridgeExit to one at a time (GHSA-7m25); bridgeExitSaid is the last
+	// thing keepBridgeExit said of it under the same lock, once bridgeExitSaidOnce, so it is said once
+	// until it changes.
+	bridgeExitMu       sync.Mutex
+	bridgeExitSaid     string
+	bridgeExitSaidOnce bool
+	watchNetworks      func(ctx context.Context, changed func(lost bool)) error
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)
@@ -1598,6 +1605,9 @@ func (p *Provider) launch(
 	if err := p.attachEgress(ctx, spec, res.Tap); err != nil {
 		return nil, err
 	}
+
+	// ITS BRIDGE'S WAY OUT BEFORE IT IS ON THE BRIDGE (GHSA-7m25), said and never refusing it.
+	p.keepBridgeExit(ctx)
 
 	if err := p.plugTap(ctx, res.Tap, p.bridgeFor(spec.Trust)); err != nil {
 		return nil, err

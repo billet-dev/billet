@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgerdb"
 )
@@ -170,12 +171,14 @@ func (a *Allocator) BrowserSessionEgress(ctx context.Context, session string) (S
 			return nil
 		}
 
-		addr, err := netip.ParseAddr(rows[0].Address)
-		if err != nil {
-			return fmt.Errorf("alloc: session %s's egress address %q does not read: %w", session, rows[0].Address, err)
+		// AN ADDRESS BILLET DID NOT WRITE is unknown, as a context's runs say it, and fails no
+		// session's read.
+		state, address, at := egressRead(rows[0].Address, rows[0].MeasuredAt)
+		if state != browser.EgressMeasured {
+			return nil
 		}
 
-		out = SessionEgress{Address: addr, MeasuredAt: parseStamp(rows[0].MeasuredAt)}
+		out = SessionEgress{Address: netip.MustParseAddr(address), MeasuredAt: at}
 
 		return nil
 	})

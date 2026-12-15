@@ -29,6 +29,8 @@ type contextLedger interface {
 	BrowserContextByExternalID(ctx context.Context, applicationID, externalID string) (alloc.BrowserContextView,
 		error)
 	DeleteBrowserContextOf(ctx context.Context, applicationID, id, by string) (alloc.BrowserContextView, error)
+	ContextRuns(ctx context.Context, applicationID, contextID string, after alloc.ContextRunPlace, limit int) (
+		[]browser.ContextRun, *alloc.ContextRunPlace, error)
 }
 
 var (
@@ -89,6 +91,16 @@ func (e *edgeContexts) Delete(ctx context.Context, applicationID, id, by string)
 	return view, nil
 }
 
+func (e *edgeContexts) Runs(ctx context.Context, applicationID, id string, after alloc.ContextRunPlace, limit int,
+) ([]browser.ContextRun, *alloc.ContextRunPlace, error) {
+	runs, next, err := e.a.ContextRuns(ctx, applicationID, id, after, limit)
+	if err != nil {
+		return nil, nil, contextRefusal(err)
+	}
+
+	return runs, next, nil
+}
+
 // contextRefusal is a context's refusal in the API's words.
 func contextRefusal(err error) error {
 	if exists, ok := errors.AsType[*alloc.ContextExists](err); ok {
@@ -130,7 +142,7 @@ func contextRefusalWords(err error) string {
 // choose, and the guest's own its READY version's session reported. AN IDENTITY THE LEDGER
 // HOLDS THAT DOES NOT DECODE is could-not-tell, never a context answered without it.
 func contextView(v alloc.BrowserContextView) (api.BrowserContextView, error) {
-	out := api.BrowserContextView{Context: v.Context, Ready: v.Ready, Status: v.Status}
+	out := api.BrowserContextView{Context: v.Context, Ready: v.Ready, Status: v.Status, Egress: v.Egress}
 
 	raw := v.Context.Pinned
 	if raw == "" {

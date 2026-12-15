@@ -58,6 +58,29 @@ func RouteUnreachableArgs(pool netip.Prefix) []string {
 		"protocol", strconv.Itoa(RouteProtocol)}
 }
 
+// A guest bridge's forwarded packets are routed by main or nowhere by two rules of billet's at
+// BridgePref and BridgeUnreachablePref, keyed on the bridge as their input device (GHSA-7m25): after
+// the workspace range's own (RoutePref, UnreachablePref), which select a source no bridge guest
+// carries, and ahead of any VPN's. They carry RouteProtocol, so they are told from an operator's
+// identical rules, which the kernel keeps beside them (measured: iproute2 6.1, kernel 7.0, 2026-12-14).
+const (
+	BridgePref            = 100
+	BridgeUnreachablePref = 101
+)
+
+// BridgeLookupArgs is `ip rule add`'s words for the rule that routes what bridge forwards by main.
+func BridgeLookupArgs(bridge string) []string {
+	return []string{"priority", strconv.Itoa(BridgePref), "iif", bridge, "lookup", "main",
+		"protocol", strconv.Itoa(RouteProtocol)}
+}
+
+// BridgeUnreachableArgs is `ip rule add`'s words for the rule that answers unreachable what main does
+// not route of what bridge forwards.
+func BridgeUnreachableArgs(bridge string) []string {
+	return []string{"priority", strconv.Itoa(BridgeUnreachablePref), "iif", bridge, "unreachable",
+		"protocol", strconv.Itoa(RouteProtocol)}
+}
+
 // InternalRanges is internalRanges for the egress package, which refuses them in a
 // workspace's own chain too. A copy, so a caller cannot change what the host refuses.
 func InternalRanges() []string { return slices.Clone(internalRanges) }

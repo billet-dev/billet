@@ -114,6 +114,9 @@ func (p *Provider) watchHostNetworks(ctx context.Context) error {
 // hostNetworksChanged rewrites the host's rules around running workspaces when the networks read
 // now are not those last written, or a notice was lost, or they cannot be read.
 func (p *Provider) hostNetworksChanged(ctx context.Context, lost bool) {
+	// THE GUEST BRIDGES' WAY OUT FIRST, whatever else changed (GHSA-7m25): main's own may have.
+	p.keepBridgeExit(ctx)
+
 	now, err := p.egress.OnLink()
 	if err == nil && !lost && p.onLinkWritten(now) {
 		return

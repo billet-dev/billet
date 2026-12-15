@@ -214,6 +214,8 @@ type BrowserContextView struct {
 	// Newest is its newest version, nil for none; Ready its READY version, nil for none.
 	Newest, Ready *browser.Version
 	Status        browser.Status
+	// Egress is its last address, the egress of Ready's writer (#1565), nil with no Ready.
+	Egress *browser.ContextEgress
 }
 
 // BrowserContext reads one context and what its status is made of. A deleted context
@@ -346,6 +348,14 @@ func contextViewTx(ctx context.Context, q state.ReadOps, c browser.Context) (Bro
 		out.Ready = &v
 	}
 
+	if out.Ready != nil {
+		egress, err := contextEgressTx(ctx, q, out.Ready)
+		if err != nil {
+			return out, err
+		}
+
+		out.Egress = &egress
+	}
 	out.Status = browser.StatusOf(&out.Context, out.Writer, out.Newest)
 
 	return out, nil
