@@ -76,7 +76,7 @@ func discardTask(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	if discarded.ID != taskID || discarded.State != string(workspace.TaskDiscarded) {
+	if discarded.ID != taskID || discarded.State != apiwire.TaskDiscarded {
 		return fmt.Errorf("the control plane's answer names task %q, %s, not this discard; whether it was "+
 			"discarded is not known", discarded.ID, discarded.State)
 	}

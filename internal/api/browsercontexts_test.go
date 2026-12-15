@@ -13,6 +13,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/openapi"
@@ -231,7 +232,7 @@ func TestAContextIsRefusedAsItShouldBe(t *testing.T) {
 		err          error
 		method, body string
 		code         int
-		reply        string
+		reply        apiwire.ErrorCode
 	}{
 		"an external id it has": {&api.ContextExists{ID: wsID(30)}, http.MethodPost, `{"external_id": "user-1"}`,
 			http.StatusConflict, api.CodeContextExists},

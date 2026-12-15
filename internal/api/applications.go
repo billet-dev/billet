@@ -8,13 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // CodeQuotaExceeded is a request an application's quota refused (#1025): the
 // refusal's quota member names which.
-const CodeQuotaExceeded = "quota_exceeded"
+const CodeQuotaExceeded = apiwire.CodeQuotaExceeded
 
 // Applications is where the API reads an application and its key: the ledger,
 // through the allocator, in a deployment.
@@ -202,7 +203,7 @@ func WriteQuotaRefusal(w http.ResponseWriter, e *application.Exceeded) {
 	}
 
 	WriteJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: ErrorBody{Code: CodeQuotaExceeded,
-		Message: e.Error(), Quota: e.Which}})
+		Message: e.Error(), Quota: apiwire.QuotaName(e.Which)}})
 }
 
 func (a *API) application(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {

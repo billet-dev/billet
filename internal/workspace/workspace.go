@@ -67,16 +67,14 @@ const (
 	StateNeedsRecovery State = "needs_recovery"
 )
 
-// Valid reports whether s is one of the closed vocabulary.
-func (s State) Valid() bool {
-	switch s {
-	case StateCreating, StateRunning, StateSuspending, StateSuspended, StateResuming,
-		StateDestroying, StateDestroyed, StateFailed, StateNeedsRecovery:
-		return true
-	default:
-		return false
-	}
+// States is every state a workspace may be in, in the order a life passes through them.
+func States() []State {
+	return []State{StateCreating, StateRunning, StateSuspending, StateSuspended, StateResuming, StateDestroying,
+		StateDestroyed, StateFailed, StateNeedsRecovery}
 }
+
+// Valid reports whether s is one of the closed vocabulary.
+func (s State) Valid() bool { return slices.Contains(States(), s) }
 
 // Terminal reports whether s has no successor.
 func (s State) Terminal() bool { return s == StateDestroyed || s == StateFailed }
@@ -1122,6 +1120,9 @@ const (
 	// CloneRefused is a clone that ended without the repository, for its CloneRefusal.
 	CloneRefused CloneState = "refused"
 )
+
+// CloneStates is every state a clone asked may be in; its zero value, no clone asked, is none of them.
+func CloneStates() []CloneState { return []CloneState{ClonePending, CloneCloned, CloneRefused} }
 
 // CloneRefusal is why a workspace's clone was refused (#1150): a closed set, never
 // anything git or the guest wrote. The guest's own reasons are its word, and decide

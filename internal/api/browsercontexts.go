@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -92,8 +93,8 @@ var (
 
 // The codes a context's refusal carries.
 const (
-	CodeContextExists = "context_exists"
-	CodeContextLocked = "context_locked"
+	CodeContextExists = apiwire.CodeContextExists
+	CodeContextLocked = apiwire.CodeContextLocked
 )
 
 // CreateBrowserContextRequest asks for a context.

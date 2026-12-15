@@ -1121,7 +1121,8 @@ func TestAnOpenTiersForkIsWatchedOnlyWhereTheGuardIsProved(t *testing.T) {
 				t.Fatalf("Restore of an open tier's fork on the role's guard: %v", err)
 			}
 
-			// WATCHED, AND REFUSED NOTHING: a routed guest's chain, with no list.
+			// WATCHED, WITH NO LIST, AND REFUSED THE HOST'S TABLE'S REFUSAL ON ITS OWN (#2093): a routed
+			// guest's chain.
 			w.kernel.mu.Lock()
 			scripts := strings.Join(w.kernel.scripts, "\n")
 			w.kernel.mu.Unlock()
@@ -1130,8 +1131,13 @@ func TestAnOpenTiersForkIsWatchedOnlyWhereTheGuardIsProved(t *testing.T) {
 				t.Errorf("the open fork's veth was given no routed guest's chain:\n%s", scripts)
 			}
 
-			if strings.Contains(scripts, "allow_"+theInstance) || strings.Contains(scripts, "deny_"+theInstance) {
+			if strings.Contains(scripts, "allow_"+theInstance) || strings.Contains(scripts, "denied_"+theInstance) ||
+				strings.Contains(scripts, "deny_"+theInstance) {
 				t.Errorf("the open fork's veth was given a list:\n%s", scripts)
+			}
+
+			if !strings.Contains(scripts, "10.0.0.0/8") || !strings.Contains(scripts, "goto refuse_"+theInstance) {
+				t.Errorf("the open fork's veth was not refused the internal ranges on its own:\n%s", scripts)
 			}
 		})
 	}

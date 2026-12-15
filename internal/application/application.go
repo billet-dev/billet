@@ -45,6 +45,11 @@ const (
 	QuotaEmbedOriginChanges = "embed_origin_changes"
 )
 
+// QuotaNames is every quota a refusal may name.
+func QuotaNames() []string {
+	return []string{QuotaContexts, QuotaConcurrentSessions, QuotaSessionsPerMinute, QuotaEmbedOriginChanges}
+}
+
 // EmbedOriginChangesPerMinute bounds the changes an application's keys make to its
 // embed origins in a minute; an operator's are not counted.
 const EmbedOriginChangesPerMinute = 6

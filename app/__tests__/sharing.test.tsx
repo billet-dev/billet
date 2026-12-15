@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 import { answer, newApi } from "../src/api/client";
 import { SharingView } from "../src/screens/sharing";
 import { WorkspaceView, type WorkspaceActions } from "../src/screens/workspace";
+import type { Workspace } from "../src/workspaces/words";
 import { WorkspaceScreen } from "../src/screens/workspacescreen";
 import notice from "../src/workspaces/sharenotice.json";
 import { aWorkspace } from "./fixtures";
@@ -150,7 +151,7 @@ function actions(): WorkspaceActions {
 
 describe("a workspace's page offers sharing", () => {
   it("to its owner alone, while it is not ended", async () => {
-    const page = (role: string, state = "running") => (
+    const page = (role: string, state: Workspace["state"] = "running") => (
       <WorkspaceView ws={aWorkspace({ role, state })} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={actions()} />
     );
     await render(page("owner"));
