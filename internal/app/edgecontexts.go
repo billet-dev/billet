@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
@@ -33,6 +34,7 @@ type contextLedger interface {
 	DeleteBrowserContextOf(ctx context.Context, applicationID, id, by string) (alloc.BrowserContextView, error)
 	ContextRuns(ctx context.Context, applicationID, contextID string, after alloc.ContextRunPlace, limit int) (
 		[]browser.ContextRun, *alloc.ContextRunPlace, error)
+	ReloginReport(ctx context.Context, applicationID string, window time.Duration) (browser.ReloginReport, error)
 	SetContextStrict(ctx context.Context, applicationID, id string, strict bool, by string) (alloc.BrowserContextView,
 		error)
 	ClearContextEgressPin(ctx context.Context, applicationID, id, by string) (alloc.BrowserContextView, error)
@@ -98,6 +100,16 @@ func (e *edgeContexts) Delete(ctx context.Context, applicationID, id, by string)
 	}
 
 	return view, nil
+}
+
+func (e *edgeContexts) Relogins(ctx context.Context, applicationID string, window time.Duration,
+) (browser.ReloginReport, error) {
+	report, err := e.a.ReloginReport(ctx, applicationID, window)
+	if errors.Is(err, alloc.ErrReloginTooManyRuns) {
+		return browser.ReloginReport{}, fmt.Errorf("%w: %w", api.ErrReloginTooManyRuns, err)
+	}
+
+	return report, err
 }
 
 func (e *edgeContexts) Runs(ctx context.Context, applicationID, id string, after alloc.ContextRunPlace, limit int,

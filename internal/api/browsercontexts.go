@@ -51,6 +51,9 @@ type Contexts interface {
 	// application's context has none.
 	Runs(ctx context.Context, applicationID, id string, after alloc.ContextRunPlace, limit int) (
 		[]browser.ContextRun, *alloc.ContextRunPlace, error)
+	// Relogins is an application's re-login report over the window before now (#1565):
+	// ErrReloginTooManyRuns where one of its contexts started more runs than one report reads.
+	Relogins(ctx context.Context, applicationID string, window time.Duration) (browser.ReloginReport, error)
 }
 
 // ContextCreate is a context's creation as the API asks it.

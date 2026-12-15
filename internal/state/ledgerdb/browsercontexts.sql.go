@@ -141,6 +141,43 @@ func (q *Queries) InsertBrowserContextVersion(ctx context.Context, arg InsertBro
 	return err
 }
 
+const listApplicationBrowserContexts = `-- name: ListApplicationBrowserContexts :many
+SELECT id, external_id
+  FROM browser_contexts
+ WHERE application_id = $1 AND deleted_at = ''
+ ORDER BY id
+`
+
+type ListApplicationBrowserContextsRow struct {
+	ID         string
+	ExternalID string
+}
+
+// An application's standing contexts, by id: what its re-login report reads the runs of (#1565),
+// bounded by its contexts quota.
+func (q *Queries) ListApplicationBrowserContexts(ctx context.Context, applicationID string) ([]ListApplicationBrowserContextsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listApplicationBrowserContexts, applicationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApplicationBrowserContextsRow
+	for rows.Next() {
+		var i ListApplicationBrowserContextsRow
+		if err := rows.Scan(&i.ID, &i.ExternalID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBrowserContextBlobsToRemove = `-- name: ListBrowserContextBlobsToRemove :many
 SELECT v.id, v.object_key, v.store FROM browser_context_versions v
   JOIN browser_contexts c ON c.id = v.context_id

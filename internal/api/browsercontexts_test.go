@@ -34,6 +34,9 @@ type fakeContexts struct {
 	err   error
 	// strictAsked is each strictness or pin change asked, as "id strict|clear by".
 	strictAsked []string
+	// report is what Relogins answers, and window the window it was last asked.
+	report browser.ReloginReport
+	window time.Duration
 }
 
 func twoApplicationsContexts() *fakeContexts {
@@ -157,6 +160,22 @@ func (f *fakeContexts) Delete(_ context.Context, applicationID, id, by string) (
 	v.Context.DeletedAt = now
 
 	return v, nil
+}
+
+// Relogins answers f.report, or f.err, recording the application and window asked.
+func (f *fakeContexts) Relogins(_ context.Context, applicationID string, window time.Duration,
+) (browser.ReloginReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.asked = append(f.asked, applicationID)
+	f.window = window
+
+	if f.err != nil {
+		return browser.ReloginReport{}, f.err
+	}
+
+	return f.report, nil
 }
 
 // Runs answers no runs: runsContexts holds a context's.

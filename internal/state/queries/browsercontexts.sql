@@ -185,6 +185,14 @@ UPDATE browser_contexts
    SET egress_pin = CAST(@egress_pin AS TEXT), egress_pinned_at = CAST(@egress_pinned_at AS TEXT)
  WHERE id = @id AND strict_egress = 1 AND egress_pin = '' AND deleted_at = '';
 
+-- name: ListApplicationBrowserContexts :many
+-- An application's standing contexts, by id: what its re-login report reads the runs of (#1565),
+-- bounded by its contexts quota.
+SELECT id, external_id
+  FROM browser_contexts
+ WHERE application_id = @application_id AND deleted_at = ''
+ ORDER BY id;
+
 -- name: ListStrictBrowserContexts :many
 -- An application's standing strict contexts, by their pin, oldest first: what an operator retiring
 -- a host or an address reads.
