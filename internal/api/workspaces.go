@@ -173,6 +173,7 @@ type (
 	WorkspaceHolders        = apiwire.WorkspaceHolders
 	WorkspaceHolder         = apiwire.WorkspaceHolder
 	ShareRequest            = apiwire.ShareRequest
+	ShareRole               = apiwire.ShareRole
 	ShareResponse           = apiwire.ShareResponse
 	WorkspaceShare          = apiwire.WorkspaceShare
 	PreviewURL              = apiwire.PreviewURL
