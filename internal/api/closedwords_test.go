@@ -8,12 +8,17 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/guestagentstate"
+	billetlease "github.com/billet-dev/billet/internal/lease"
+	"github.com/billet-dev/billet/internal/rightsize"
 	"github.com/billet-dev/billet/internal/schedule"
+	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/workspace"
+	"github.com/billet-dev/billet/internal/workspacesecret"
 )
 
 // documentEnums is each schema's members' enums in the API's own document, by "schema.member".
@@ -116,6 +121,20 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"apiwire.ScheduleRule.days": words(slices.DeleteFunc(schedule.DayKinds(), func(k schedule.DayKind) bool {
 			return k == schedule.KindDay || k == schedule.KindWeekday
 		})),
+		// THE API'S OWN (#2111): rightsize's, a secret's, the fleet's, the session's and an alert's.
+		"api.RightsizeJob.recommendation": words(rightsize.Recommendations()),
+		"api.RightsizeJob.confidence":     words(rightsize.Confidences()),
+		"api.RightsizeJob.memory_source":  words(rightsize.MemorySources()),
+		"api.SecretDeclaration.scope": words([]workspacesecret.ScopeKind{workspacesecret.ScopeOwner,
+			workspacesecret.ScopeRepository}),
+		"api.DeclareSecretBody.scope": words([]workspacesecret.ScopeKind{workspacesecret.ScopeOwner,
+			workspacesecret.ScopeRepository}),
+		"api.SecretDeclaration.source":      words(alloc.SecretSources()),
+		"api.SecretDeclaration.value_state": words(alloc.SecretValueStates()),
+		// A breaker that is closed names no reason.
+		"api.FleetStore.reason":    words(billetlease.CacheStoreReasons(), ""),
+		"api.SessionResponse.kind": words([]webauth.Kind{webauth.KindGitHub, webauth.KindOIDC}),
+		"api.AlertNotice.state":    words(alloc.AlertNoticeStates()),
 	} {
 		if got := enums[member]; !slices.Equal(got, source) {
 			t.Errorf("the API names %s as %v; its source's set is %v", member, got, source)
@@ -132,7 +151,9 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.BrowserContextEgressResponse.state", "api.KeepAliveResponse.paused", "api.KeepAliveResponse.sign_in",
 		"api.KeepAliveRunResponse.answer", "api.KeepAliveRunResponse.reason", "api.AuditRecordResponse.method",
 		"api.BrowserContextResponse.status", "apiwire.RunResponse.suspension_detail", "api.StartLiveViewRequest.mode", "api.MintedLiveViewResponse.mode",
-		"api.RevokedLiveViewResponse.mode",
+		"api.RevokedLiveViewResponse.mode", "api.SecretDeclaration.target", "api.SecretValueBody.encoding",
+		"api.StatsBefore.state", "api.FleetHost.state", "api.FleetStore.state", "api.JobSummary.state",
+		"api.StateCount.state",
 	} {
 		if len(enums[member]) == 0 {
 			t.Errorf("the API names no values for %s", member)

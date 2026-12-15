@@ -29,6 +29,11 @@ const (
 // the node's to log, and a report carries only which kind of failure it was.
 type CacheStoreReason string
 
+// CacheStoreReasons are every reason a breaker opens (#2111), which the API's words are held to.
+func CacheStoreReasons() []CacheStoreReason {
+	return []CacheStoreReason{CacheStoreTimeout, CacheStoreError}
+}
+
 const (
 	// CacheStoreTimeout means the store did not answer within a call's limit, which
 	// says nothing about what the store holds.

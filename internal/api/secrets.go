@@ -154,25 +154,66 @@ type SecretReach struct {
 	Name string `json:"name"`
 }
 
+// SecretScope is whose a declaration a person reads or declares is: their own, or a repository's
+// (internal/workspacesecret's ScopeOwner and ScopeRepository, which a test holds these to).
+type SecretScope string
+
+// The scopes a person reads and declares.
+const (
+	SecretScopeOwner      SecretScope = "owner"
+	SecretScopeRepository SecretScope = "repository"
+)
+
+// SecretSource is where a declaration's value comes from (internal/alloc's SecretSources, which a test holds
+// this set to).
+type SecretSource string
+
+// The sources of a value.
+const (
+	SecretFromBillet    SecretSource = "billet"
+	SecretFromReference SecretSource = "reference"
+)
+
+// SecretValueState is whether a declaration has a value to deliver (internal/alloc's SecretValueStates,
+// which a test holds this set to).
+type SecretValueState string
+
+// The states of a value.
+const (
+	SecretUnset   SecretValueState = "unset"
+	SecretCurrent SecretValueState = "current"
+	SecretStale   SecretValueState = "stale"
+)
+
+// SecretEncoding is how a value is written: text, or base64 for a file whose bytes are not text; empty is
+// text.
+type SecretEncoding string
+
+// The encodings of a value.
+const (
+	SecretText   SecretEncoding = "text"
+	SecretBase64 SecretEncoding = "base64"
+)
+
 // SecretDeclaration is one declaration as the API answers it: what a workspace
 // receives and the state of its value, never the value.
 type SecretDeclaration struct {
 	ID string `json:"id"`
 	// Scope is owner or repository.
-	Scope string `json:"scope"`
+	Scope SecretScope `json:"scope"`
 	// Repository is a repository secret's owner/name, as GitHub spelled it when it
 	// was declared.
 	Repository string `json:"repository,omitempty"`
 	// Target is env or file, and Name the variable or the path.
-	Target    string `json:"target"`
-	Name      string `json:"name"`
-	Confirmed bool   `json:"confirmed"`
-	Source    string `json:"source"`
+	Target    workspacesecret.TargetKind `json:"target"`
+	Name      string                     `json:"name"`
+	Confirmed bool                       `json:"confirmed"`
+	Source    SecretSource               `json:"source"`
 	// ValueState is unset, current or stale.
-	ValueState  string `json:"value_state"`
-	Version     int64  `json:"version"`
-	ValueAt     string `json:"value_at,omitempty"`
-	StaleReason string `json:"stale_reason,omitempty"`
+	ValueState  SecretValueState `json:"value_state"`
+	Version     int64            `json:"version"`
+	ValueAt     string           `json:"value_at,omitempty"`
+	StaleReason string           `json:"stale_reason,omitempty"`
 	// Repositories are the repositories an owner's secret reaches, answered by a
 	// read of one declaration, a declaration and a change of its reach.
 	Repositories []SecretReach `json:"repositories,omitempty"`
@@ -193,7 +234,7 @@ type SecretList struct {
 // DeclareSecretBody declares one name a scope's workspaces receive, with no value.
 type DeclareSecretBody struct {
 	// Scope is owner (the caller's own) or repository.
-	Scope string `json:"scope"`
+	Scope SecretScope `json:"scope"`
 	// Repository names a repository secret's repository, owner/name.
 	Repository string `json:"repository,omitempty"`
 	// Repositories are the repositories an owner's secret reaches, owner/name each,
@@ -212,7 +253,7 @@ type SecretValueBody struct {
 	Value *string `json:"value" nullable:"false"`
 	// Encoding is text (the default) or base64, standard and padded with no line
 	// breaks, for a file whose bytes are not text.
-	Encoding string `json:"encoding,omitempty"`
+	Encoding SecretEncoding `json:"encoding,omitempty"`
 }
 
 // SecretRepositoriesBody replaces the repositories an owner's secret reaches: those
@@ -497,8 +538,9 @@ func (p secretPerson) visible(repos []alloc.SecretRepository) []alloc.SecretRepo
 
 // declaration is a declaration as the API answers it.
 func declaration(s *alloc.WorkspaceSecret, repos []alloc.SecretRepository) SecretDeclaration {
-	d := SecretDeclaration{ID: s.ID, Scope: string(s.Scope.Kind), Target: string(s.Target), Name: s.Name,
-		Confirmed: s.Confirmed, Source: string(s.Source), ValueState: string(s.ValueState), Version: s.Version,
+	d := SecretDeclaration{ID: s.ID, Scope: SecretScope(s.Scope.Kind), Target: s.Target, Name: s.Name,
+		Confirmed: s.Confirmed, Source: SecretSource(s.Source), ValueState: SecretValueState(s.ValueState),
+		Version: s.Version,
 		ValueAt: s.ValueAt, StaleReason: s.StaleReason, DeclaredAt: s.DeclaredAt, DeclaredBy: s.DeclaredBy,
 		RemovedAt: s.RemovedAt}
 
@@ -847,9 +889,9 @@ func secretBytes(req SecretValueBody) ([]byte, *Refusal) {
 	}
 
 	switch req.Encoding {
-	case "", "text":
+	case "", SecretText:
 		return []byte(*req.Value), nil
-	case "base64":
+	case SecretBase64:
 		// STANDARD, PADDED AND WHOLE: the strict decoder still skips line breaks, and
 		// a value with them is not the one its writer encoded.
 		if strings.ContainsAny(*req.Value, "\r\n") {

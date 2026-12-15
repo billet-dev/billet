@@ -25,7 +25,8 @@ var sources = map[string]string{
 	"github.com/billet-dev/billet/internal/guestreport": "internal/guestreport",
 	// THE SOURCES OF CLOSED MEMBERS AN ANSWER CARRIES BY THEIR OWN TYPES (#2111): each named string type's
 	// constants are its enum, so the document names exactly the words the answer is made from.
-	"github.com/billet-dev/billet/internal/browser": "internal/browser",
+	"github.com/billet-dev/billet/internal/browser":         "internal/browser",
+	"github.com/billet-dev/billet/internal/workspacesecret": "internal/workspacesecret",
 }
 
 // Generate is the document, reading the doc comments from the repository at

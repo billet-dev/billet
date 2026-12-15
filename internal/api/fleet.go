@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/webauth"
 )
@@ -23,7 +24,7 @@ type FleetHost struct {
 	// State is serving (in contact and taking work), draining (in contact, cordoned by an
 	// operator, finishing what it holds) or offline (not in contact, so what it holds is what
 	// the ledger last charged it, not what it is running).
-	State string `json:"state"`
+	State FleetHostState `json:"state"`
 	// CordonedAt is when an operator cordoned it, RFC 3339, empty when none did.
 	CordonedAt         string `json:"cordoned_at"`
 	VCPU               int    `json:"vcpu"`
@@ -36,11 +37,26 @@ type FleetHost struct {
 	Computes  int `json:"computes"`
 }
 
+// FleetStoreReason is a node's word for the last failure that opened its store's breaker, empty while it is
+// closed (internal/lease's CacheStoreReasons, which a test holds this set to).
+type FleetStoreReason string
+
+// The reasons a breaker opened.
+const (
+	StoreClosed  FleetStoreReason = ""
+	StoreTimeout FleetStoreReason = "timeout"
+	StoreError   FleetStoreReason = "error"
+)
+
+// FleetHostState is where a host of the fleet is: in contact and taking work, in contact and cordoned, or out
+// of contact.
+type FleetHostState string
+
 // The states a host is in.
 const (
-	HostServing  = "serving"
-	HostDraining = "draining"
-	HostOffline  = "offline"
+	HostServing  FleetHostState = "serving"
+	HostDraining FleetHostState = "draining"
+	HostOffline  FleetHostState = "offline"
 )
 
 // FleetTier is one tier's queue as its listener last published it: work GitHub assigned that
@@ -67,16 +83,16 @@ type FleetTier struct {
 // stopped answering, so new jobs start cold) or probation (it answered a probe and jobs ask it
 // again). A host that never reported one, and one no longer in the fleet, is not listed.
 type FleetStore struct {
-	Node  string `json:"node"`
-	Store string `json:"store"`
-	State string `json:"state"`
+	Node  string                `json:"node"`
+	Store string                `json:"store"`
+	State alloc.CacheStoreState `json:"state"`
 	// Since is when it entered that state, and ReportedAt when the report arrived, RFC 3339.
 	Since      string `json:"since"`
 	ReportedAt string `json:"reported_at"`
 	// Failures is how many failures opened the breaker, kept through its probation, and Reason the
 	// node's word for the last of them, empty while it is closed.
-	Failures int    `json:"failures"`
-	Reason   string `json:"reason"`
+	Failures int              `json:"failures"`
+	Reason   FleetStoreReason `json:"reason"`
 	// Live is whether the host is in contact; an offline host's word is its last.
 	Live bool `json:"live"`
 }

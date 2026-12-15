@@ -85,7 +85,7 @@ func newReuseCase(t *testing.T) *reuseCase {
 		logs.repo[j.lease], logs.admission[j.lease] = "acme/api", j.admission
 		logs.indexed = append(logs.indexed, api.FoundLine{Lease: j.lease, Line: 1, ReceivedAt: at, StepName: j.tier})
 		alerts.notices = append(alerts.notices, api.AlertNoticeSource{Rule: "deploys", Lease: j.lease,
-			Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: at, Admission: j.admission})
+			Condition: "failed", State: alloc.AlertNoticeDelivered, Repository: "acme/api", CreatedAt: at, Admission: j.admission})
 		alerts.admissions = append(alerts.admissions, j.admission)
 		report.Jobs = append(report.Jobs, api.RightsizeJob{Repository: "acme/api", Admission: j.admission,
 			Workflow: workflow, Job: j.tier, Tier: j.tier, Recommendation: "none"})
@@ -372,8 +372,8 @@ func TestTheAlertsShowANoticeOnlyOfAJobItsReaderIsAdmittedTo(t *testing.T) {
 	t.Parallel()
 
 	al := &fakeAlerts{notices: []api.AlertNoticeSource{
-		{Rule: "deploys", Lease: lease(401), Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: now},
-		{Rule: "deploys", Lease: lease(402), Condition: "failed", State: "sent", Repository: "acme/api", CreatedAt: now,
+		{Rule: "deploys", Lease: lease(401), Condition: "failed", State: alloc.AlertNoticeDelivered, Repository: "acme/api", CreatedAt: now},
+		{Rule: "deploys", Lease: lease(402), Condition: "failed", State: alloc.AlertNoticeDelivered, Repository: "acme/api", CreatedAt: now,
 			Admission: alloc.JobRepository{Name: "acme/api", IDs: alloc.RepositoryIDs{RepositoryID: 999, OwnerID: 10}}},
 	}}
 	code, body := get(t, alertsAPI(t, al), grantFor(t, "acme/api"), "/api/v1/alerts", "/api/v1/alerts")
