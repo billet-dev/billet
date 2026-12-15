@@ -159,8 +159,10 @@ func TestACaptureWhoseGuestIsUnfitSaysWhy(t *testing.T) {
 	}{
 		"a reason of its own":    {err: held(guesthold.RefusedWarm), unfit: nodeapi.UnfitWarm},
 		"one it has no word for": {err: held("not-a-reason"), unfit: nodeapi.UnfitGuest},
-		"another":                {err: errors.New("firecracker: the hold did not answer")},
-		"published":              {},
+		"unfit with no reason of the hold's": {err: fmt.Errorf("firecracker: %w: claims another build", guesthold.ErrUnfit),
+			unfit: nodeapi.UnfitGuest},
+		"another":   {err: errors.New("firecracker: the hold did not answer")},
+		"published": {},
 	} {
 		host := &capturingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
 			kind: config.ProviderFirecracker, live: map[string]*provider.Instance{}}}, err: c.err}

@@ -583,13 +583,15 @@ var holdReasons = map[string]string{
 // captureUnfit is the reason a capture's error says its guest answered unfit at its hold, in
 // golden_held's words, empty for any other error.
 func captureUnfit(err error) string {
-	refusal, ok := errors.AsType[*guesthold.RefusalError](err)
-	if !ok || !errors.Is(err, guesthold.ErrUnfit) {
+	if !errors.Is(err, guesthold.ErrUnfit) {
 		return ""
 	}
 
-	if reason := holdReasons[refusal.Reason]; reason != "" {
-		return reason
+	// ONE WITH NO REASON OF THE HOLD'S (an application's claim of another build) is the guest's.
+	if refusal, ok := errors.AsType[*guesthold.RefusalError](err); ok {
+		if reason := holdReasons[refusal.Reason]; reason != "" {
+			return reason
+		}
 	}
 
 	return nodeapi.UnfitGuest

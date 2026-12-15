@@ -206,6 +206,10 @@ type Controller struct {
 	// builds is every application build's tokens this process minted, by builder compute
 	// (buildtoken.go). Only the pass reads or writes them.
 	builds map[string]*buildTokens
+	// unfitCaptures is when this process first saw each golden's capture answered unfit at its
+	// hold (#2157), by golden: failed only once it is still unfit captureUnfitGrace later. Only
+	// the pass reads or writes them.
+	unfitCaptures map[string]time.Time
 	// suspendPaces is every suspend whose node did not answer, by workspace: asked again only at
 	// its pace, never every pass. Only the pass reads or writes them.
 	suspendPaces map[string]suspendPace
@@ -341,6 +345,7 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		findEvery: 30 * time.Second, absenceGrace: 2 * time.Minute,
 		tokens:          map[string]*computeTokens{},
 		builds:          map[string]*buildTokens{},
+		unfitCaptures:   map[string]time.Time{},
 		homesState:      map[string]*computeHome{},
 		homeProbes:      map[string]homeProbed{},
 		startHomes:      map[string]startHomeMade{},
