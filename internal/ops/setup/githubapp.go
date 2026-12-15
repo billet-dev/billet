@@ -370,6 +370,8 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 
 	fmt.Fprintf(env.Stdout, "GitHub allows one hour to finish; if it lapses, just run this again.\n\n")
 
+	var issued []byte
+
 	result, err := Onboard(ctx, github.OnboardOptions{
 		Target:       target,
 		Actions:      actions,
@@ -387,6 +389,9 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 			// successful rename must not report the write as having failed.
 			err := WriteKeyAtomically(env, keyFile, *keyPath, []byte(app.PEM), func() {
 				keyWritten = true
+				// KEPT AS WRITTEN for the store's publication: Onboard forgets the App's
+				// credentials before it answers.
+				issued = []byte(app.PEM)
 
 				fmt.Fprintf(env.Stdout, "Saved the private key to %s\n", *keyPath)
 			})
@@ -485,7 +490,7 @@ func GitHubAppCreate(ctx context.Context, env cli.Env, args []string) error {
 		// `billet github-app store-key` can publish, where a publication straight
 		// from memory would have exactly one failure mode with no way back.
 		if storeBacked {
-			storeAppKeyDuringOnboarding(ctx, env, plan.path, *targetName, *keyPath, []byte(result.App.PEM))
+			storeAppKeyDuringOnboarding(ctx, env, plan.path, *targetName, *keyPath, issued)
 		}
 
 		fmt.Fprintf(env.Stdout, "\nThen run: billet check --config %s\n", plan.path)

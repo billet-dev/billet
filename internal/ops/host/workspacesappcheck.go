@@ -33,6 +33,13 @@ func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, ta
 
 	fmt.Fprintf(env.Stdout, "workspaces app %d, installation %d, key %s\n", w.AppID, w.InstallationID, where)
 
+	// A STORE'S KEY IS A NETWORK READ, which maintenance asks of nothing.
+	if skipNetwork && cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM {
+		fmt.Fprintf(env.Stdout, "workspaces  (its key in the store and verification skipped during maintenance)\n")
+
+		return nil
+	}
+
 	key, err := app.ResolveWorkspacesAppKey(ctx, cfg, target)
 
 	switch {

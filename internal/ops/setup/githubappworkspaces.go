@@ -238,7 +238,12 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	keyWritten := false
 
-	var created *github.App
+	var (
+		created *github.App
+		// issued is the key as written, for the store's publication: Onboard forgets the App's
+		// credentials before it answers.
+		issued []byte
+	)
 
 	result, err := Onboard(ctx, github.OnboardOptions{
 		Role:        k.role,
@@ -252,6 +257,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 			return WriteKeyAtomically(env, keyFile, o.keyPath, []byte(app.PEM), func() {
 				keyWritten = true
+				issued = []byte(app.PEM)
 
 				fmt.Fprintf(env.Stdout, "Saved the private key to %s\n", o.keyPath)
 			})
@@ -271,11 +277,10 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 				"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
 				target.Where())
 
-			// UNDER A STORE ITS KEY IS PUBLISHED FIRST, and the block then names no path.
+			// UNDER A STORE ITS BLOCK NAMES NO PATH, and its key is published once the block is in.
 			if keyWritten && stored {
-				fmt.Fprintf(env.Stderr, "Before the block, publish its key: billet github-app store-key %s "+
-					"--config %s --target %s --from %s\n", k.flag, strconv.Quote(plan.path), target.Name,
-					strconv.Quote(o.keyPath))
+				fmt.Fprintf(env.Stderr, "The block names no private_key_path; once it is in, publish its key: %s\n",
+					storeKeyCommand(k, plan.path, target.Name, o.keyPath))
 			}
 		}
 
@@ -285,27 +290,37 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	block := SecondAppBlock{Target: target.Name, AppID: result.App.ID, ClientID: result.App.ClientID,
 		InstallationID: result.Installation.ID, PrivateKeyPath: blockPath}
 
-	// PUBLISHED ONCE THE FILE HOLDS IT, never over another value, and BEFORE THE BLOCK: a block naming
-	// an App whose key the store does not hold would refuse its every request, or, beside another
-	// App's key at that name, sign as that App. A publication that fails leaves the file and writes no
-	// block, and says both steps that remain; the App exists, so this answers no error, which would
-	// read as "run it again" and mint a second App.
+	// PUBLISHED ONCE THE FILE HOLDS IT, never over another value, BEFORE THE BLOCK. A name another
+	// value holds writes no block: that value is someone's key, which an operator decides about. Any
+	// other failure writes the block all the same, as the runner App's create does, so `store-key`,
+	// which publishes only for an App the config declares, can finish it; until then the key is
+	// absent from the store and refuses this App's requests and nothing else. The App exists, so
+	// this answers no error, which would read as "run it again" and mint a second App.
+	published := false
+
 	if stored {
-		if err := publishSecondKey(ctx, planned, k, target.Name, []byte(result.App.PEM)); err != nil {
-			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but "+
-				"publishing it to this deployment's identity store failed:\n  %v\n\nThe key is NOT lost, and "+
-				"%s is not changed. Do not run this command again. Fix the problem above, publish the key:\n"+
-				"  billet github-app store-key %s --config %s --target %s --from %s\nthen add the block below "+
-				"to the file by hand.\n", k.noun, result.App.ID, o.keyPath, err, plan.path, k.flag,
-				strconv.Quote(plan.path), target.Name, strconv.Quote(o.keyPath)), env.Stderr, env.Stdout)
+		param := k.keyParam(planned.Server.IdentitySSM(), target.Name)
+
+		err := publishSecondKey(ctx, planned, k, target.Name, issued)
+
+		switch {
+		case errors.Is(err, errKeyNameTaken):
+			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but %v\n\n"+
+				"%s is not changed. Do not run this command again. Once %s holds no value, add the block below to "+
+				"the file by hand and publish the key:\n  %s\n", k.noun, result.App.ID, o.keyPath, err, plan.path,
+				param, storeKeyCommand(k, plan.path, target.Name, o.keyPath)), env.Stderr, env.Stdout)
 
 			return nil
-		}
+		case err != nil:
+			fmt.Fprintf(env.Stderr, "\nThe %s %d was created and its key saved to %s, but publishing it to %s "+
+				"failed:\n  %v\n\nThe key is NOT lost. Do not run this command again. Fix the problem above and "+
+				"publish it:\n  %s\n", k.noun, result.App.ID, o.keyPath, param, err,
+				storeKeyCommand(k, plan.path, target.Name, o.keyPath))
+		default:
+			published = true
 
-		fmt.Fprintf(env.Stdout, "Published the private key to AWS Parameter Store %s\n",
-			k.keyParam(planned.Server.IdentitySSM(), target.Name))
-		fmt.Fprintf(env.Stdout, "Keep the copy at %s until `billet check` reports this App verified with its "+
-			"key read from the store: until then it may be the only copy.\n", o.keyPath)
+			fmt.Fprintf(env.Stdout, "Published the private key to AWS Parameter Store %s\n", param)
+		}
 	}
 
 	fmt.Fprintf(env.Stdout, "\nDone.\n\n  private key      %s\n", o.keyPath)
@@ -315,11 +330,24 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// THE FILE AS IT WAS PLANNED: one another run or an operator changed meanwhile is
 	// left as it is, never overwritten with an edit of what it used to say.
 	if err := writeSecondApp(env, k, plan.path, plan.body, block); err != nil {
+		// A KEY PUBLISHED IS WHERE THE PLANNED FILE READS IT: a file changed meanwhile may name another store.
+		where := ""
+		if published {
+			where = fmt.Sprintf("Its key is published at %s; if the file now names another identity store, "+
+				"publish it there too: %s\n", k.keyParam(planned.Server.IdentitySSM(), target.Name),
+				storeKeyCommand(k, plan.path, target.Name, o.keyPath))
+		}
+
 		reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
-			"command again, whatever the line above advises: add the block below to the file by hand.\n",
-			plan.path, err), env.Stderr, env.Stdout)
+			"command again, whatever the line above advises: add the block below to the file by hand.\n%s",
+			plan.path, err, where), env.Stderr, env.Stdout)
 
 		return nil
+	}
+
+	if published {
+		fmt.Fprintf(env.Stdout, "Keep the copy at %s until `billet check` reports this App verified with its "+
+			"key read from the store: until then it may be the only copy.\n", o.keyPath)
 	}
 
 	fmt.Fprintf(env.Stdout, "  config           %s (updated)\n\nThen run: billet check --config %s\n", plan.path,
@@ -538,4 +566,11 @@ func printSecondBlock(k secondApp, w io.Writer, b SecondAppBlock) error {
 	_, err := io.WriteString(w, text)
 
 	return err
+}
+
+// storeKeyCommand is the store-key command that publishes target's key for k from keyPath, for the
+// config at cfgPath, quoted for pasting into a shell.
+func storeKeyCommand(k secondApp, cfgPath, target, keyPath string) string {
+	return cli.ShellArgs([]string{"billet", "github-app", "store-key", k.flag, "--config", cfgPath, "--target", target,
+		"--from", keyPath})
 }

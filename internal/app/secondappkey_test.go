@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/awsssm"
@@ -284,47 +285,122 @@ func TestWorkspaceAccessReadsItsKeyFromTheStore(t *testing.T) {
 	}
 }
 
-// ONE PARAMETER IS READ ONCE AT A TIME: a second ask while a read is in flight waits for it and
-// uses its answer, so no older answer can land after a newer one and be kept for another bound.
+// ONE PARAMETER IS READ ONCE AT A TIME, AND ITS BOUND IS DATED FROM WHEN ITS READ BEGAN: a second
+// ask while a read is in flight waits for it and uses its answer, never reading beside it, so no
+// older answer can land after a newer one; and a read that took as long as the bound leaves an answer
+// already spent, which the next ask reads again.
 func TestConcurrentAsksOfOneKeyReadTheStoreOnce(t *testing.T) {
 	t.Parallel()
 
-	cfg := storedWorkspacesConfig()
-	name := WorkspacesKeyPath(cfg.Server.IdentitySSM(), config.DefaultTargetName)
-	gate := make(chan struct{})
-	store := &fakeParameters{values: map[string]string{name: testKeyPEM(t)}, gate: gate}
+	synctest.Test(t, func(t *testing.T) {
+		cfg := storedWorkspacesConfig()
+		name := WorkspacesKeyPath(cfg.Server.IdentitySSM(), config.DefaultTargetName)
+		gate := make(chan struct{})
+		store := &fakeParameters{values: map[string]string{name: testKeyPEM(t)}, gate: gate}
 
-	keys := newStoredKeys()
-	keys.params = func(*config.IdentitySSMConfig) keyParameters { return store }
+		keys := newStoredKeys()
+		keys.params = func(*config.IdentitySSMConfig) keyParameters { return store }
 
-	var wg sync.WaitGroup
-
-	errs := make(chan error, 4)
-
-	for range 4 {
-		wg.Go(func() {
+		resolve := func() error {
 			_, err := keys.resolve(t.Context(), cfg, workspacesSecond, config.DefaultTargetName, "")
-			errs <- err
-		})
-	}
 
-	// THE FIRST READ IS IN FLIGHT BEFORE THE GATE OPENS, and the others are waiting on it.
-	deadline := time.Now().Add(10 * time.Second)
-	for len(store.askedOf()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-
-	close(gate)
-	wg.Wait()
-	close(errs)
-
-	for err := range errs {
-		if err != nil {
-			t.Errorf("an ask answered %v", err)
+			return err
 		}
-	}
 
-	if got := store.askedOf(); len(got) != 1 {
-		t.Errorf("four concurrent asks read the store %d times, want once", len(got))
-	}
+		var wg sync.WaitGroup
+
+		errs := make(chan error, 2)
+
+		wg.Go(func() { errs <- resolve() })
+		synctest.Wait()
+
+		// THE FIRST READ IS HELD; A SECOND ASK NOW WAITS FOR ITS TURN, never reading beside it.
+		wg.Go(func() { errs <- resolve() })
+		synctest.Wait()
+
+		if got := len(store.askedOf()); got != 1 {
+			t.Errorf("a second ask during a read read the store too: %d reads", got)
+		}
+
+		close(gate)
+		wg.Wait()
+		close(errs)
+
+		for err := range errs {
+			if err != nil {
+				t.Errorf("an ask answered %v", err)
+			}
+		}
+
+		if got := len(store.askedOf()); got != 1 {
+			t.Errorf("the waiting ask read the store again: %d reads, want 1", got)
+		}
+
+		// A READ AS LONG AS THE BOUND, ONCE THE ANSWER ABOVE IS SPENT: dated from when it began, its answer
+		// is spent already, and the next ask reads again.
+		time.Sleep(storedKeyFor)
+
+		slow := make(chan struct{})
+
+		store.mu.Lock()
+		store.gate = slow
+		store.mu.Unlock()
+
+		done := make(chan error, 1)
+
+		go func() { done <- resolve() }()
+		synctest.Wait()
+
+		time.Sleep(storedKeyFor)
+		close(slow)
+
+		if err := <-done; err != nil || len(store.askedOf()) != 2 {
+			t.Fatalf("a read past the first bound: %v, %d reads, want 2", err, len(store.askedOf()))
+		}
+
+		store.mu.Lock()
+		store.gate = nil
+		store.mu.Unlock()
+
+		if err := resolve(); err != nil || len(store.askedOf()) != 3 {
+			t.Errorf("an ask after a read as long as the bound: %v, %d reads, want 3", err, len(store.askedOf()))
+		}
+	})
+}
+
+// A CALLER WAITING FOR ITS TURN STOPS WAITING WHEN ITS CONTEXT ENDS.
+func TestAnAskWaitingForAReadEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		cfg := storedWorkspacesConfig()
+		name := WorkspacesKeyPath(cfg.Server.IdentitySSM(), config.DefaultTargetName)
+		gate := make(chan struct{})
+		store := &fakeParameters{values: map[string]string{name: testKeyPEM(t)}, gate: gate}
+
+		keys := newStoredKeys()
+		keys.params = func(*config.IdentitySSMConfig) keyParameters { return store }
+
+		held := make(chan error, 1)
+
+		go func() {
+			_, err := keys.resolve(t.Context(), cfg, workspacesSecond, config.DefaultTargetName, "")
+			held <- err
+		}()
+		synctest.Wait()
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		_, err := keys.resolve(ctx, cfg, workspacesSecond, config.DefaultTargetName, "")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("an ask whose context ended while it waited answered %v", err)
+		}
+
+		close(gate)
+
+		if err := <-held; err != nil {
+			t.Errorf("the read that held the turn answered %v", err)
+		}
+	})
 }

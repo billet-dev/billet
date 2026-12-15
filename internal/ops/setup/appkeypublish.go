@@ -225,6 +225,10 @@ var (
 	}
 )
 
+// errKeyNameTaken is a second App's parameter already holding a value that is not this key, or
+// not as a SecureString: someone's, which billet never replaces.
+var errKeyNameTaken = errors.New("its parameter holds another value")
+
 // publishSecondKey puts target's key for k, a workspaces or comments App, into the identity
 // store cfg names (#991), and refuses to replace a value there, as publishAppKey does a runner
 // App's. A value already there that is this very key is a publication asked again, and done.
@@ -256,14 +260,22 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 
 	switch {
 	case errors.Is(err, awsssm.ErrAlreadyExists):
+		// THIS VERY KEY, KEPT AS A SECURESTRING, IS A PUBLICATION ASKED AGAIN; anything else there is
+		// someone's, and a value that could not be read is could-not-tell, never another's.
 		held, getErr := getSecondKey(ctx, ssm, name)
-		if getErr == nil && held.Value == string(pem) {
+
+		switch {
+		case getErr != nil:
+			return fmt.Errorf("%s already holds a value, and whether it is this key could not be told (%v); "+
+				"nothing was replaced", name, getErr)
+		case held.Type == "SecureString" && held.Value == string(pem):
 			return nil
 		}
 
-		return fmt.Errorf("%s already holds a value that is not this key, and billet will not replace it: a GitHub "+
-			"App private key is issued once and cannot be re-issued, so overwriting one destroys the only copy. If "+
-			"that value is a key this deployment no longer uses, remove it deliberately and run this again", name)
+		return fmt.Errorf("%w: %s already holds a value that is not this key as a SecureString, and billet will "+
+			"not replace it: a GitHub App private key is issued once and cannot be re-issued, so overwriting one "+
+			"destroys the only copy. If that value is a key this deployment no longer uses, remove it deliberately",
+			errKeyNameTaken, name)
 	case err != nil:
 		return fmt.Errorf("publish the %s key to %s: %w", k.noun, name, err)
 	}

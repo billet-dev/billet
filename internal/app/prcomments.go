@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/server"
 )
+
+// commentsKeyRead bounds each comments App key's read when the control plane opens.
+const commentsKeyRead = 20 * time.Second
 
 // BuildPullRequestComments is `server.pull_request_comments` assembled (#519): each target's
 // comments App with its key read, and the edge's origin each job's page is linked on. Nil
@@ -32,7 +36,11 @@ func BuildPullRequestComments(ctx context.Context, cfg *config.Config, log *slog
 			continue
 		}
 
-		key, err := ResolveCommentsAppKey(ctx, cfg, t.Name)
+		// BOUNDED: an optional key read from a slow store delays the control plane's start no longer.
+		readCtx, cancel := context.WithTimeout(ctx, commentsKeyRead)
+		key, err := ResolveCommentsAppKey(readCtx, cfg, t.Name)
+		cancel()
+
 		if err != nil {
 			log.Warn("target's comments App key could not be read, so its pull requests are not commented on",
 				"target", t.Name, "error", err)

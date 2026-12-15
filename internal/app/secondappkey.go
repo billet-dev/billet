@@ -175,9 +175,10 @@ type storedKeys struct {
 	now    func() time.Time
 
 	mu sync.Mutex
-	// reading is each parameter's lock, held across its read, so one parameter is read once at
-	// a time while another target's is read beside it.
-	reading map[string]*sync.Mutex
+	// reading is each parameter's turn, a channel of one held across its read, so one parameter
+	// is read once at a time while another target's is read beside it, and a caller waiting for
+	// its turn stops waiting when its context ends.
+	reading map[string]chan struct{}
 	kept    map[string]storedKey
 }
 
@@ -188,7 +189,7 @@ type storedKey struct {
 }
 
 func newStoredKeys() *storedKeys {
-	return &storedKeys{params: identityParameters, now: time.Now, reading: map[string]*sync.Mutex{},
+	return &storedKeys{params: identityParameters, now: time.Now, reading: map[string]chan struct{}{},
 		kept: map[string]storedKey{}}
 }
 
@@ -206,15 +207,20 @@ func (s *storedKeys) resolve(ctx context.Context, cfg *config.Config, which seco
 	name := which.path(cfg.Server.IdentitySSM(), target)
 
 	s.mu.Lock()
-	lock, ok := s.reading[name]
+	turn, ok := s.reading[name]
 	if !ok {
-		lock = &sync.Mutex{}
-		s.reading[name] = lock
+		turn = make(chan struct{}, 1)
+		s.reading[name] = turn
 	}
 	s.mu.Unlock()
 
-	lock.Lock()
-	defer lock.Unlock()
+	select {
+	case turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait to read target %s's %s key: %w", target, which.noun, ctx.Err())
+	}
+
+	defer func() { <-turn }()
 
 	s.mu.Lock()
 	kept, ok := s.kept[name]

@@ -26,6 +26,13 @@ func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, targ
 
 	fmt.Fprintf(env.Stdout, "comments app %d, installation %d, key %s\n", c.AppID, c.InstallationID, where)
 
+	// A STORE'S KEY IS A NETWORK READ, which maintenance asks of nothing.
+	if skipNetwork && cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM {
+		fmt.Fprintf(env.Stdout, "comments    (its key in the store and verification skipped during maintenance)\n")
+
+		return nil
+	}
+
 	key, err := app.ResolveCommentsAppKey(ctx, cfg, target.Name)
 
 	switch {
