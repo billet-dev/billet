@@ -79,17 +79,17 @@ type Schedules interface {
 
 // SuspensionNoSealingKey is why a run's suspend is refused where the deployment holds no sealing
 // key (#1459): every suspend is refused until an operator makes one with billet sealing key init.
-const SuspensionNoSealingKey = "no_sealing_key"
+const SuspensionNoSealingKey = apiwire.SuspensionNoSealingKey
 
 // suspensionDetail says why a refused suspend of a run is refused, where the ledger can say it:
 // the deployment's missing sealing key, asked once however many runs need it (#1459).
 type suspensionDetail struct {
 	s      Schedules
 	asked  bool
-	answer string
+	answer apiwire.SuspensionDetail
 }
 
-func (d *suspensionDetail) of(ctx context.Context, r *schedule.Run) string {
+func (d *suspensionDetail) of(ctx context.Context, r *schedule.Run) apiwire.SuspensionDetail {
 	if r.Suspension != schedule.SuspensionRefused {
 		return ""
 	}
@@ -492,8 +492,8 @@ func (o *ScheduleOps) Run(ctx context.Context, g *webauth.Grant, id, runID strin
 func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) ScheduleResponse {
 	out := ScheduleResponse{
 		ID: s.ID, Name: s.Name, Repository: s.Repository, Ref: s.Ref, Golden: s.GoldenID, Prompt: s.Prompt,
-		Agent: string(s.Agent), PermissionMode: string(s.PermissionMode), TimeLimit: s.TimeLimit.String(),
-		End: string(s.End), KeepHours: s.KeepHours, MaxSuspended: s.MaxSuspended, Rule: wireRule(s.Rule),
+		Agent: apiwire.ScheduleAgent(s.Agent), PermissionMode: apiwire.PermissionMode(s.PermissionMode),
+		TimeLimit: s.TimeLimit.String(), End: apiwire.EndPolicy(s.End), KeepHours: s.KeepHours, MaxSuspended: s.MaxSuspended, Rule: wireRule(s.Rule),
 		Description: s.Rule.Describe(),
 		Timezone:    s.Timezone, Paused: s.Paused(), Deleted: s.Deleted(), CreatedAt: stampAt(s.CreatedAt),
 		UpdatedAt: stampAt(s.UpdatedAt), MadeBy: wireAttribution(s.MadeBy, "made"),
@@ -585,15 +585,16 @@ const sessionURL = "https://claude.ai/code"
 
 func runResponse(r *schedule.Run) RunResponse {
 	out := RunResponse{
-		ID: r.ID, ScheduleID: r.ScheduleID, Slot: stampAt(r.Slot), Manual: r.Manual, State: string(r.State),
-		Outcome: string(r.Outcome), Reason: string(r.Reason), WorkspaceID: r.WorkspaceID,
-		WorkspaceName: r.WorkspaceName, Renamed: r.Renamed, Conversation: r.Conversation,
-		StartedAt: stampOrNone(r.StartedAt), EndedAt: stampOrNone(r.EndedAt), AgentState: r.AgentState,
-		AgentRestarts: r.AgentRestarts, AgentOwnerStarts: r.AgentOwnerStarts,
-		Branch: r.Branch, BranchPushed: r.BranchPushed, PRNumber: r.PRNumber, PRURL: r.PRURL,
-		PRBy: string(r.PRBy), Publish: string(r.Publish), PublishDetail: r.PublishDetail,
-		Removal: string(r.Removal), RemovalDetail: r.RemovalDetail, RemoveAfter: stampOrNone(r.RemoveAfter),
-		Suspension: string(r.Suspension), CreatedAt: stampAt(r.CreatedAt),
+		ID: r.ID, ScheduleID: r.ScheduleID, Slot: stampAt(r.Slot), Manual: r.Manual,
+		State: apiwire.RunState(r.State), Outcome: apiwire.RunOutcome(r.Outcome), Reason: apiwire.RunReason(r.Reason),
+		WorkspaceID: r.WorkspaceID, WorkspaceName: r.WorkspaceName, Renamed: r.Renamed, Conversation: r.Conversation,
+		StartedAt: stampOrNone(r.StartedAt), EndedAt: stampOrNone(r.EndedAt),
+		AgentState: apiwire.AgentActivity(r.AgentState), AgentRestarts: r.AgentRestarts,
+		AgentOwnerStarts: r.AgentOwnerStarts, Branch: r.Branch, BranchPushed: apiwire.BranchPushed(r.BranchPushed),
+		PRNumber: r.PRNumber, PRURL: r.PRURL, PRBy: apiwire.PRBy(r.PRBy), Publish: apiwire.Publish(r.Publish),
+		PublishDetail: apiwire.PublishDetail(r.PublishDetail), Removal: apiwire.Removal(r.Removal),
+		RemovalDetail: apiwire.RemovalDetail(r.RemovalDetail), RemoveAfter: stampOrNone(r.RemoveAfter),
+		Suspension: apiwire.Suspension(r.Suspension), CreatedAt: stampAt(r.CreatedAt),
 	}
 
 	if r.WorkspaceName != "" {
@@ -614,11 +615,12 @@ func stampOrNone(t time.Time) string {
 }
 
 // dayWords are the weekdays as a rule names them, Monday first, as schedule.Days orders them.
-var dayWords = []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+var dayWords = []apiwire.Weekday{apiwire.Monday, apiwire.Tuesday, apiwire.Wednesday, apiwire.Thursday,
+	apiwire.Friday, apiwire.Saturday, apiwire.Sunday}
 
 func wireRule(r schedule.Rule) apiwire.ScheduleRule {
-	out := apiwire.ScheduleRule{Interval: r.Interval, Unit: string(r.Unit), Position: string(r.Position),
-		Day: string(r.Kind), At: fmt.Sprintf("%02d:%02d", r.At/60, r.At%60)}
+	out := apiwire.ScheduleRule{Interval: r.Interval, Unit: apiwire.RuleUnit(r.Unit),
+		Position: apiwire.RulePosition(r.Position), Day: apiwire.RuleDay(r.Kind), At: fmt.Sprintf("%02d:%02d", r.At/60, r.At%60)}
 
 	for i, d := range dayWords {
 		if r.Days&(schedule.Days(1)<<i) != 0 {
@@ -637,7 +639,7 @@ func parseRule(w apiwire.ScheduleRule) (schedule.Rule, error) {
 	for _, d := range w.Days {
 		i := slices.Index(dayWords, d)
 		if i < 0 {
-			return schedule.Rule{}, fmt.Errorf("a rule's days are monday to sunday, not %q", boundedWord(d))
+			return schedule.Rule{}, fmt.Errorf("a rule's days are monday to sunday, not %q", boundedWord(string(d)))
 		}
 
 		r.Days |= schedule.Days(1) << i
@@ -770,7 +772,7 @@ func applyEdit(s *schedule.Schedule, edit ScheduleEdit, now time.Time) error {
 		// saved in another, and its runs are refused (mode_unsaved) meanwhile.
 		if mode := schedule.PermissionMode(*edit.PermissionMode); !mode.Settable() {
 			return fmt.Errorf("%w: a permission mode is auto, acceptEdits or bypassPermissions, not %q",
-				alloc.ErrScheduleRefused, boundedWord(*edit.PermissionMode))
+				alloc.ErrScheduleRefused, boundedWord(string(*edit.PermissionMode)))
 		}
 
 		s.PermissionMode = schedule.PermissionMode(*edit.PermissionMode)

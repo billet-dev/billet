@@ -23,7 +23,13 @@ func documentEnums(t *testing.T) map[string][]string {
 		Components struct {
 			Schemas map[string]struct {
 				Properties map[string]struct {
-					Enum []string `json:"enum"`
+					Enum  []string `json:"enum"`
+					Items struct {
+						Enum []string `json:"enum"`
+					} `json:"items"`
+					AnyOf []struct {
+						Enum []string `json:"enum"`
+					} `json:"anyOf"`
 				} `json:"properties"`
 			} `json:"schemas"`
 		} `json:"components"`
@@ -34,8 +40,15 @@ func documentEnums(t *testing.T) map[string][]string {
 	out := map[string][]string{}
 	for name, schema := range doc.Components.Schemas {
 		for member, p := range schema.Properties {
-			if len(p.Enum) > 0 {
+			switch {
+			case len(p.Enum) > 0:
 				out[name+"."+member] = slices.Sorted(slices.Values(p.Enum))
+			case len(p.Items.Enum) > 0:
+				// AN ARRAY'S MEMBER is named by its items' enum.
+				out[name+"."+member] = slices.Sorted(slices.Values(p.Items.Enum))
+			case len(p.AnyOf) > 0 && len(p.AnyOf[0].Enum) > 0:
+				// A NULLABLE MEMBER (a pointer, an edit's) is named by its first variant's enum.
+				out[name+"."+member] = slices.Sorted(slices.Values(p.AnyOf[0].Enum))
 			}
 		}
 	}
@@ -73,6 +86,31 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.ErrorBody.quota":                   words(append(application.QuotaNames(), schedule.RefusedQuotaNames()...)),
 		"api.AuditRecordResponse.kind":          words(append(slices.Clone(application.Events), application.AuditEvents...)),
 		"api.AuditRecordResponse.actor":         words(application.ActorClasses()),
+		// THE SCHEDULES' (#2111), internal/schedule's sets and a removal's detail internal/workspace's.
+		"apiwire.RunResponse.state":                words(schedule.RunStates()),
+		"apiwire.RunResponse.outcome":              words(schedule.Outcomes()),
+		"apiwire.RunResponse.reason":               words(schedule.Reasons()),
+		"apiwire.RunResponse.branch_pushed":        words(schedule.BranchPushes()),
+		"apiwire.RunResponse.pr_by":                words(schedule.PRBys()),
+		"apiwire.RunResponse.publish":              words(schedule.Publishes()),
+		"apiwire.RunResponse.publish_detail":       words(schedule.PublishDetails()),
+		"apiwire.RunResponse.removal":              words(schedule.Removals()),
+		"apiwire.RunResponse.removal_detail":       words(workspace.RemovalRefusals()),
+		"apiwire.RunResponse.suspension":           words(schedule.Suspensions()),
+		"apiwire.ScheduleResponse.agent":           words(schedule.Agents()),
+		"apiwire.ScheduleRequest.agent":            words(schedule.Agents()),
+		"apiwire.ScheduleResponse.permission_mode": words(schedule.PermissionModes()),
+		"apiwire.ScheduleRequest.permission_mode":  words(schedule.PermissionModes()),
+		"apiwire.ScheduleEdit.permission_mode":     words(schedule.PermissionModes()),
+		"apiwire.ScheduleResponse.end":             words(schedule.EndPolicies()),
+		"apiwire.ScheduleRequest.end":              words(schedule.EndPolicies()),
+		"apiwire.ScheduleEdit.end":                 words(schedule.EndPolicies()),
+		"apiwire.ScheduleRule.unit":                words(schedule.Units()),
+		"apiwire.ScheduleRule.position":            words(schedule.Positions()),
+		"apiwire.ScheduleRule.day":                 words(schedule.DayKinds()),
+		"apiwire.ScheduleRule.days": words(slices.DeleteFunc(schedule.DayKinds(), func(k schedule.DayKind) bool {
+			return k == schedule.KindDay || k == schedule.KindWeekday
+		})),
 	} {
 		if got := enums[member]; !slices.Equal(got, source) {
 			t.Errorf("the API names %s as %v; its source's set is %v", member, got, source)
@@ -88,7 +126,7 @@ func TestTheAPIsClosedMembersAreTheirSourcesSets(t *testing.T) {
 		"api.BrowserContextRunResponse.sign_in_reason", "api.BrowserContextRunResponse.egress_preference",
 		"api.BrowserContextEgressResponse.state", "api.KeepAliveResponse.paused", "api.KeepAliveResponse.sign_in",
 		"api.KeepAliveRunResponse.answer", "api.KeepAliveRunResponse.reason", "api.AuditRecordResponse.method",
-		"api.BrowserContextResponse.status", "api.StartLiveViewRequest.mode", "api.MintedLiveViewResponse.mode",
+		"api.BrowserContextResponse.status", "apiwire.RunResponse.agent_state", "apiwire.RunResponse.suspension_detail", "api.StartLiveViewRequest.mode", "api.MintedLiveViewResponse.mode",
 		"api.RevokedLiveViewResponse.mode",
 	} {
 		if len(enums[member]) == 0 {

@@ -589,14 +589,12 @@ const agentStartHint = "start it again from the workspace's terminal with " +
 	"`sudo systemctl restart billet-guest-coding-agent` once a minute has passed since its removal was refused"
 
 // Valid reports whether r is one of the reasons.
-func (r RemovalRefusal) Valid() bool {
-	switch r {
-	case RemovalUnsaved, RemovalUnread, RemovalNotRunning, RemovalUnsavedAgentRestarted, RemovalUnreadAgentRestarted,
-		RemovalUnsavedAgentStopped, RemovalUnreadAgentStopped:
-		return true
-	default:
-		return false
-	}
+func (r RemovalRefusal) Valid() bool { return slices.Contains(RemovalRefusals(), r) }
+
+// RemovalRefusals are why a removal may be refused (#2111), the one list Valid and the API read.
+func RemovalRefusals() []RemovalRefusal {
+	return []RemovalRefusal{RemovalUnsaved, RemovalUnread, RemovalNotRunning, RemovalUnsavedAgentRestarted,
+		RemovalUnreadAgentRestarted, RemovalUnsavedAgentStopped, RemovalUnreadAgentStopped}
 }
 
 // Describe is how a refusal is shown to the owner and an operator, or "" for none.

@@ -447,7 +447,7 @@ func TestARefusedSuspendNamesAMissingSealingKey(t *testing.T) {
 		g := person(t, "")
 		mine := "/api/v1/schedules/" + scheduleID(1)
 
-		want := ""
+		var want apiwire.SuspensionDetail
 		if missing {
 			want = api.SuspensionNoSealingKey
 		}
@@ -469,7 +469,7 @@ func TestARefusedSuspendNamesAMissingSealingKey(t *testing.T) {
 			judged++
 
 			wantHere := want
-			if r.Suspension != string(schedule.SuspensionRefused) {
+			if string(r.Suspension) != string(schedule.SuspensionRefused) {
 				wantHere = ""
 			}
 

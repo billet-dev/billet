@@ -86,6 +86,20 @@ const (
 	KindWeekday   DayKind = "weekday"
 )
 
+// Units are what a rule counts its interval in.
+func Units() []Unit { return []Unit{UnitDay, UnitWeek, UnitMonth} }
+
+// Positions are which of a month's days a month rule fires on.
+func Positions() []Position {
+	return []Position{PositionFirst, PositionSecond, PositionThird, PositionFourth, PositionLast}
+}
+
+// DayKinds are the kinds of day a month rule counts.
+func DayKinds() []DayKind {
+	return []DayKind{KindMonday, KindTuesday, KindWednesday, KindThursday, KindFriday, KindSaturday, KindSunday,
+		KindDay, KindWeekday}
+}
+
 // kinds is the days each kind counts.
 var kinds = map[DayKind]Days{KindMonday: Monday, KindTuesday: Tuesday, KindWednesday: Wednesday,
 	KindThursday: Thursday, KindFriday: Friday, KindSaturday: Saturday, KindSunday: Sunday, KindDay: AllDays,
