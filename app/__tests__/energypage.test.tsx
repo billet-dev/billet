@@ -4,7 +4,7 @@ import { EnergyView, type JobEnergy, kwhWords } from "../src/screens/energy";
 import { listEnergyWords } from "../src/screens/jobs";
 import { aJob } from "./fixtures";
 
-const source = (s: string, jobs: number, active: number, idle = 0, p50 = 0, p90 = 0) => ({
+const source = (s: "rapl" | "rapl-unsplit" | "process" | "meter" | "estimate", jobs: number, active: number, idle = 0, p50 = 0, p90 = 0) => ({
   source: s,
   jobs,
   active_uj: active,

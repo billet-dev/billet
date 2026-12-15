@@ -151,7 +151,7 @@ function actions(): WorkspaceActions {
 
 describe("a workspace's page offers sharing", () => {
   it("to its owner alone, while it is not ended", async () => {
-    const page = (role: string, state: Workspace["state"] = "running") => (
+    const page = (role: Workspace["role"], state: Workspace["state"] = "running") => (
       <WorkspaceView ws={aWorkspace({ role, state })} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={actions()} />
     );
     await render(page("owner"));
