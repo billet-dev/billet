@@ -572,7 +572,7 @@ func completionCommand(addr string, components []string) string {
 // against a directory of its own.
 func completionScript(addr string, components []string, dev, mnt, report string) string {
 	// CHROME'S DIRECTORY DIGESTED BY THE IMAGE'S OWN BILLET, chrooted into it once its completer
-	// ran (#1109), so the digest a fork's hold takes later is taken by the same code over the
+	// ran (#1109), so the digest a fork's hold takes later is billet's version 1 over the
 	// same paths. An image whose billet predates the digest prints none, and reports none.
 	digest := ""
 	if slices.Contains(components, string(config.ComponentGoogleChrome)) {

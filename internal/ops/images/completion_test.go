@@ -137,7 +137,8 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 				t.Fatalf("got %v, want a refusal containing %q", err, tc.want)
 			}
 			// NOTHING THE GUEST WROTE IS QUOTED.
-			for _, guest := range []string{"rm -rf", "hello", "firefox"} {
+			for _, guest := range []string{"rm -rf", "hello", "firefox", testChromeDigest,
+				strings.ToUpper(testChromeDigest)} {
 				if strings.Contains(err.Error(), guest) {
 					t.Fatalf("the refusal quotes the guest's %q: %v", guest, err)
 				}

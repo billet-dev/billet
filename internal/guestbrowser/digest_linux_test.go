@@ -209,6 +209,32 @@ func TestTheDigestIsOfWhatTheDirectoryHoldsAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"a directory made a link to where it was": func(t *testing.T, dir string) {
+			t.Helper()
+
+			if err := os.RemoveAll(filepath.Join(dir, "locales")); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink("/tmp", filepath.Join(dir, "locales")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an empty directory made a link": func(t *testing.T, dir string) {
+			t.Helper()
+
+			if err := os.Remove(filepath.Join(dir, "MEIPreload", "a", "b.txt")); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Remove(filepath.Join(dir, "MEIPreload", "a")); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink("/etc", filepath.Join(dir, "MEIPreload", "a")); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"a link made a file of its target's bytes": func(t *testing.T, dir string) {
 			t.Helper()
 

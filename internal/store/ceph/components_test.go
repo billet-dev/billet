@@ -600,7 +600,7 @@ func TestAChromeDigestThatIsNotOneIsRefusedBeforeTheCluster(t *testing.T) {
 
 			_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64",
 				raw, "x86_64", "2.336.0", "", "7", &c.record, importAt)
-			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "rm") {
+			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), c.record.Chrome) {
 				t.Fatalf("got %v, want the digest refused, quoting nothing of it", err)
 			}
 			if len(f.calls) != 0 {
