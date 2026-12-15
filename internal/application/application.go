@@ -236,6 +236,11 @@ const (
 	EventLiveViewOpened       = "live_view_opened"
 )
 
+// Events are what the ledger records happening to an application, the kinds before the audit's own.
+var Events = []string{EventCreated, EventRemoved, EventQuotasChanged, EventKeyCreated, EventKeyRevoked,
+	EventEmbedOrigins, EventWebhookSet, EventWebhookSecretRotated, EventWebhookRemoved, EventWebhookTested,
+	EventAllowedHosts, EventRecordHosts}
+
 // AuditEvents are the audit's own kinds, which an application's show leaves out: what was
 // done with what billet runs for it, not what was done to it.
 // THE LEDGER NAMES THEM TOO, in ListApplicationEvents and migration 125's partial index,
@@ -269,6 +274,12 @@ const (
 	ActorClassController  = "controller"
 	ActorClassOther       = "other"
 )
+
+// ActorClasses are every class ActorClass answers.
+func ActorClasses() []string {
+	return []string{ActorClassApplication, ActorClassLiveView, ActorClassOperator, ActorClassController,
+		ActorClassOther}
+}
 
 // ActorKey is the actor a record names for an application's key.
 func ActorKey(applicationID, keyID string) string {

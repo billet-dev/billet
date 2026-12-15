@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,70 @@ const (
 	auditListedMost    = 500
 )
 
+// AuditKind is what a record of the audit says was done: one of the application's own events or one of the
+// audit's (internal/application's Events and AuditEvents, which a test holds this set to).
+type AuditKind string
+
+// The audit's kinds.
+const (
+	AuditApplicationCreated   AuditKind = "application_created"
+	AuditApplicationRemoved   AuditKind = "application_removed"
+	AuditQuotasChanged        AuditKind = "quotas_changed"
+	AuditKeyCreated           AuditKind = "key_created"
+	AuditKeyRevoked           AuditKind = "key_revoked"
+	AuditEmbedOrigins         AuditKind = "embed_origins"
+	AuditWebhookSet           AuditKind = "webhook_set"
+	AuditWebhookSecretRotated AuditKind = "webhook_secret_rotated"
+	AuditWebhookRemoved       AuditKind = "webhook_removed"
+	AuditWebhookTested        AuditKind = "webhook_tested"
+	AuditAllowedHosts         AuditKind = "allowed_hosts"
+	AuditRecordHosts          AuditKind = "record_hosts"
+	AuditKeyUsed              AuditKind = "key_used"
+	AuditSessionStarted       AuditKind = "session_started"
+	AuditSessionEnded         AuditKind = "session_ended"
+	AuditSessionReleaseAsked  AuditKind = "session_release_asked"
+	AuditContextCreated       AuditKind = "context_created"
+	AuditContextRead          AuditKind = "context_read"
+	AuditContextWritten       AuditKind = "context_written"
+	AuditContextDeleted       AuditKind = "context_deleted"
+	AuditLiveViewMinted       AuditKind = "live_view_minted"
+	AuditLiveViewRevoked      AuditKind = "live_view_revoked"
+	AuditLiveViewOpened       AuditKind = "live_view_opened"
+)
+
+// AuditActor is who a record says acted, as an application may read it: internal/application's
+// ActorClasses, which a test holds this set to.
+type AuditActor string
+
+// The audit's actors.
+const (
+	AuditActorApplication AuditActor = "application"
+	AuditActorLiveView    AuditActor = "live_view"
+	AuditActorOperator    AuditActor = "operator"
+	AuditActorController  AuditActor = "controller"
+	AuditActorOther       AuditActor = "other"
+)
+
+// AuditMethod is the method a key's use asked by: one HTTP defines (net/http's, a literal each, which the
+// API's document reads), or OTHER for any it does not.
+type AuditMethod string
+
+// The methods a key's use is counted by.
+const (
+	AuditMethodGet     AuditMethod = "GET"
+	AuditMethodHead    AuditMethod = "HEAD"
+	AuditMethodPost    AuditMethod = "POST"
+	AuditMethodPut     AuditMethod = "PUT"
+	AuditMethodPatch   AuditMethod = "PATCH"
+	AuditMethodDelete  AuditMethod = "DELETE"
+	AuditMethodOptions AuditMethod = "OPTIONS"
+	AuditMethodOther   AuditMethod = "OTHER"
+)
+
+// auditMethods is every method a key's use may be counted by.
+var auditMethods = []AuditMethod{AuditMethodGet, AuditMethodHead, AuditMethodPost, AuditMethodPut,
+	AuditMethodPatch, AuditMethodDelete, AuditMethodOptions, AuditMethodOther}
+
 // AuditRecordResponse is one record of the audit.
 type AuditRecordResponse struct {
 	ID string `json:"id"`
@@ -49,7 +114,7 @@ type AuditRecordResponse struct {
 	// live_view_minted, live_view_revoked, live_view_opened, or one done to the application
 	// itself (application_created, quotas_changed, key_created, key_revoked,
 	// embed_origins, webhook_set, and the rest).
-	Kind string `json:"kind"`
+	Kind AuditKind `json:"kind"`
 	// Subject is what it was done to: a session, a context, a live view's token or a key by
 	// its id, or for a key's use the route by its pattern, never the path asked.
 	Subject string `json:"subject,omitempty"`
@@ -60,11 +125,11 @@ type AuditRecordResponse struct {
 	KeyPrefix string `json:"key_prefix,omitempty"`
 	// Method and Status are a key's use's, for key_used alone: the method it asked by, one
 	// HTTP defines or OTHER, and the status it was answered.
-	Method string `json:"method,omitempty"`
-	Status int    `json:"status,omitempty"`
+	Method AuditMethod `json:"method,omitempty"`
+	Status int         `json:"status,omitempty"`
 	// Actor is who acted: application (one of its keys), live_view (a live view's token's
 	// holder), operator, or controller (billet itself, a timeout or a proof).
-	Actor string `json:"actor"`
+	Actor AuditActor `json:"actor"`
 	// Source is the network address the request came from, as the edge saw it: a proxy's
 	// where one stands in front. Absent for what no request asked.
 	Source string `json:"source,omitempty"`
@@ -150,9 +215,9 @@ func (a *API) listAudit(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 			return
 		}
 
-		resp := AuditRecordResponse{ID: rec.ID, At: rec.At.UTC().Format(time.RFC3339Nano), Kind: rec.Kind,
-			Subject: rec.Subject, KeyID: rec.KeyID, KeyPrefix: rec.KeyPrefix,
-			Actor: application.ActorClass(rec.Actor), Source: rec.Source, Uses: rec.Uses}
+		resp := AuditRecordResponse{ID: rec.ID, At: rec.At.UTC().Format(time.RFC3339Nano),
+			Kind: AuditKind(rec.Kind), Subject: rec.Subject, KeyID: rec.KeyID, KeyPrefix: rec.KeyPrefix,
+			Actor: AuditActor(application.ActorClass(rec.Actor)), Source: rec.Source, Uses: rec.Uses}
 
 		if rec.Kind == application.EventKeyUsed {
 			resp.Method, resp.Status = keyUseOf(rec.Detail)
@@ -172,16 +237,10 @@ func (a *API) listAudit(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 // keyUseOf is the method and status a key's use's detail names, as alloc writes it ("GET
 // 200"); nothing where it is not that.
-func keyUseOf(detail string) (string, int) {
-	method, status, ok := strings.Cut(detail, " ")
-	if !ok {
-		return "", 0
-	}
-
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
-		http.MethodOptions, "OTHER":
-	default:
+func keyUseOf(detail string) (AuditMethod, int) {
+	word, status, ok := strings.Cut(detail, " ")
+	method := AuditMethod(word)
+	if !ok || !slices.Contains(auditMethods, method) {
 		return "", 0
 	}
 

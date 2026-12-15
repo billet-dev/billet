@@ -71,3 +71,17 @@ func TestTheVocabulariesAreClosed(t *testing.T) {
 		t.Error("the zero request or the terminal states are wrong")
 	}
 }
+
+// A RUN'S ANSWERED SIGN-IN IS THE PROBE'S OWN WORD (#2111): each literal the API's document reads is the
+// SignIn it stands for, and a probed one is one of them.
+func TestARunsSignInIsTheProbesWord(t *testing.T) {
+	t.Parallel()
+
+	for run, probe := range map[RunSignIn]SignIn{
+		RunSignedIn: SignInSignedIn, RunSignedOut: SignInSignedOut, RunUnknown: SignInUnknown,
+	} {
+		if string(run) != string(probe) || !run.Probed() {
+			t.Errorf("the run's sign-in %q is not the probe's %q, or is not probed", run, probe)
+		}
+	}
+}
