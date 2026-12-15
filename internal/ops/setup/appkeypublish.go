@@ -85,6 +85,11 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--workspaces and --comments name two Apps; publish one key at a time")
 	}
 
+	// A KEY PASTED WHERE ITS PATH GOES is refused naming the flag alone, never echoed into an error.
+	if config.KeyPathHoldsAKey(*from) {
+		return errors.New("--from holds what looks like a key rather than the path to its file; pass the path")
+	}
+
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		return err
@@ -136,6 +141,13 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		pem, err := github.ReadPrivateKeyFile(*from)
 		if err != nil {
 			return err
+		}
+
+		// THIS APP'S KEY, PROVED BY GITHUB, before anything is published: another App's key in this
+		// parameter would hold it against the right one for good. Could-not-tell publishes nothing.
+		if err := proveSecondKey(ctx, cfg, k, target, pem); err != nil {
+			return fmt.Errorf("%s is not proved target %s's %s key, so nothing was published: %w", *from,
+				target.Name, k.noun, err)
 		}
 
 		if err := publishSecondKey(ctx, cfg, k, target.Name, pem); err != nil {
@@ -215,10 +227,8 @@ func storeAppKeyDuringOnboarding(ctx context.Context, env cli.Env, cfgPath, targ
 var (
 	putSecondKey = func(ctx context.Context, ssm *config.IdentitySSMConfig, name, value string,
 		opts awsssm.PutOptions,
-	) error {
-		_, err := awsssm.New(ssm.Region, awscreds.Default()).Put(ctx, name, value, opts)
-
-		return err
+	) (int64, error) {
+		return awsssm.New(ssm.Region, awscreds.Default()).Put(ctx, name, value, opts)
 	}
 	getSecondKey = func(ctx context.Context, ssm *config.IdentitySSMConfig, name string) (awsssm.Parameter, error) {
 		return awsssm.New(ssm.Region, awscreds.Default()).Get(ctx, name)
@@ -228,6 +238,38 @@ var (
 // errKeyNameTaken is a second App's parameter already holding a value that is not this key, or
 // not as a SecureString: someone's, which billet never replaces.
 var errKeyNameTaken = errors.New("its parameter holds another value")
+
+// errKeyUnconfirmed is a publication whose outcome the store did not say whole: a parameter
+// already there whose value could not be read, or an answer missing what a whole one carries.
+// Neither published nor another's: could-not-tell.
+var errKeyUnconfirmed = errors.New("whether its parameter holds this key could not be told")
+
+// knownTypes are Parameter Store's types; an answer naming none of them is not a whole one.
+var knownTypes = map[string]bool{"SecureString": true, "String": true, "StringList": true}
+
+// proveSecondKey asks GitHub whether pem signs for the App k declares for target and reaches its
+// installation, a seam so a test needs no GitHub: a key that GitHub accepts as that App's, whose
+// installation is the one the config names, is that App's key.
+var proveSecondKey = func(ctx context.Context, cfg *config.Config, k secondApp, target config.GitHubTarget,
+	pem []byte,
+) error {
+	block, ok := k.of(cfg, target.Name)
+	if !ok {
+		return fmt.Errorf("target %s declares no %s", target.Name, k.noun)
+	}
+
+	inst, err := github.GetInstallationAt(ctx, nil, app.GitHubAPIBase, block.AppID, pem, app.GitHubTargetOf(target))
+	if err != nil {
+		return err
+	}
+
+	if inst.ID != block.InstallationID {
+		return fmt.Errorf("the key signs for %s %d, whose installation on %s is %d, and the config names %d",
+			k.noun, block.AppID, target.Path(), inst.ID, block.InstallationID)
+	}
+
+	return nil
+}
 
 // publishSecondKey puts target's key for k, a workspaces or comments App, into the identity
 // store cfg names (#991), and refuses to replace a value there, as publishAppKey does a runner
@@ -251,7 +293,7 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 
 	name := k.keyParam(ssm, target)
 
-	err := putSecondKey(ctx, ssm, name, string(pem), awsssm.PutOptions{
+	version, err := putSecondKey(ctx, ssm, name, string(pem), awsssm.PutOptions{
 		Overwrite: false,
 		KMSKeyID:  ssm.KMSKeyID,
 		Description: "billet GitHub " + k.noun + " private key; GitHub issues this once and cannot " +
@@ -266,8 +308,11 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 
 		switch {
 		case getErr != nil:
-			return fmt.Errorf("%s already holds a value, and whether it is this key could not be told (%v); "+
-				"nothing was replaced", name, getErr)
+			return fmt.Errorf("%w: %s already holds a value that could not be read (%s); nothing was replaced",
+				errKeyUnconfirmed, name, getErr.Error())
+		case held.Name != name || !knownTypes[held.Type]:
+			return fmt.Errorf("%w: %s already holds a value, and the store's answer about it was not whole; "+
+				"nothing was replaced", errKeyUnconfirmed, name)
 		case held.Type == "SecureString" && held.Value == string(pem):
 			return nil
 		}
@@ -278,6 +323,8 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			errKeyNameTaken, name)
 	case err != nil:
 		return fmt.Errorf("publish the %s key to %s: %w", k.noun, name, err)
+	case version <= 0:
+		return fmt.Errorf("%w: the store answered %s's publication with no version", errKeyUnconfirmed, name)
 	}
 
 	return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
@@ -40,12 +41,21 @@ func checkWorkspacesApp(ctx context.Context, env cli.Env, cfg *config.Config, ta
 		return nil
 	}
 
-	key, err := app.ResolveWorkspacesAppKey(ctx, cfg, target)
+	// BOUNDED: a store that does not answer holds this check, and `local up` behind it, no longer.
+	readCtx, cancelRead := context.WithTimeout(ctx, secondKeyRead)
+	key, err := app.ResolveWorkspacesAppKey(readCtx, cfg, target)
+	cancelRead()
 
 	switch {
 	case errors.Is(err, app.ErrAppKeyMissing):
 		fmt.Fprintf(env.Stdout, "workspaces  key missing at %s: workspaces are refused until it is replaced "+
 			"(%s)\n", where, missingKeyRemedy(cfg, "--workspaces", target.Name))
+
+		return nil
+	case errors.Is(err, app.ErrAppKeyUnread):
+		// COULD-NOT-TELL, never a failure: the key is optional to everything but this App, and a store
+		// that did not answer says nothing of it.
+		fmt.Fprintf(env.Stdout, "workspaces  UNVERIFIED: %v\n", err)
 
 		return nil
 	case err != nil:
@@ -96,3 +106,6 @@ func missingKeyRemedy(cfg *config.Config, flag, target string) string {
 	return fmt.Sprintf("generate a new key on the App's settings page; backups do not carry it yet, %s",
 		config.WorkspacesAppKeyFollowUp)
 }
+
+// secondKeyRead bounds a second App's key's read from the identity store in a check.
+const secondKeyRead = 20 * time.Second

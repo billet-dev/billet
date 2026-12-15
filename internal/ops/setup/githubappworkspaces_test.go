@@ -398,6 +398,11 @@ type keyStore struct {
 	// file is the key's file, whose bytes must be the value put, read when the put is asked.
 	file string
 	put  []string
+	// noVersion answers a put that landed with no version; getErr fails every read of a held value.
+	noVersion bool
+	getErr    error
+	// unproved refuses every key store-key asks GitHub to prove.
+	unproved error
 }
 
 // stubSecondKeyStore stubs the publication seams over a keyStore answering err to each put that
@@ -407,12 +412,16 @@ func stubSecondKeyStore(t *testing.T, err error) *keyStore {
 
 	ks := &keyStore{held: map[string]string{}, plain: map[string]bool{}, err: err}
 
-	prevPut, prevGet := putSecondKey, getSecondKey
-	t.Cleanup(func() { putSecondKey, getSecondKey = prevPut, prevGet })
+	prevPut, prevGet, prevProve := putSecondKey, getSecondKey, proveSecondKey
+	t.Cleanup(func() { putSecondKey, getSecondKey, proveSecondKey = prevPut, prevGet, prevProve })
+
+	proveSecondKey = func(context.Context, *config.Config, secondApp, config.GitHubTarget, []byte) error {
+		return ks.unproved
+	}
 
 	putSecondKey = func(_ context.Context, _ *config.IdentitySSMConfig, name, value string,
 		opts awsssm.PutOptions,
-	) error {
+	) (int64, error) {
 		if opts.Overwrite {
 			t.Errorf("%s was published with overwrite", name)
 		}
@@ -428,19 +437,27 @@ func stubSecondKeyStore(t *testing.T, err error) *keyStore {
 		ks.put = append(ks.put, name)
 
 		if _, held := ks.held[name]; held {
-			return awsssm.ErrAlreadyExists
+			return 0, awsssm.ErrAlreadyExists
 		}
 
 		if ks.err != nil {
-			return ks.err
+			return 0, ks.err
 		}
 
 		ks.held[name] = value
 
-		return nil
+		if ks.noVersion {
+			return 0, nil
+		}
+
+		return 1, nil
 	}
 
 	getSecondKey = func(_ context.Context, _ *config.IdentitySSMConfig, name string) (awsssm.Parameter, error) {
+		if ks.getErr != nil {
+			return awsssm.Parameter{}, ks.getErr
+		}
+
 		v, ok := ks.held[name]
 		if !ok {
 			return awsssm.Parameter{}, awsssm.ErrNotFound
@@ -480,9 +497,15 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "same", nil, true, "Published the private key"},
 		{"another value there", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "another", nil, false,
-			"holds no value, add the block below to the file by hand and publish the key:\n  billet github-app store-key --workspaces --config "},
+			"holds this key, or nothing, add the block below to the file by hand and publish the key:\n  billet github-app store-key --workspaces --config "},
 		{"this key there as a plain String", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "plain", nil, false, "not this key as a SecureString"},
+		{"an occupant that cannot be read", "--workspaces", "/billet/prod/github-workspaces-app-key",
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "unreadable", nil, false,
+			"already holds a value that could not be read"},
+		{"a put answered with no version", "--workspaces", "/billet/prod/github-workspaces-app-key",
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "noversion", nil, false,
+			"answered /billet/prod/github-workspaces-app-key's publication with no version"},
 		{"the store failing", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
 			github.RoleComments, "", errors.New("AccessDenied"), true, "billet github-app store-key --comments --config "},
 	} {
@@ -499,8 +522,14 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if tc.held == "another" {
+			switch tc.held {
+			case "another":
 				ks.held[tc.param] = string(testKey(t))
+			case "unreadable":
+				ks.held[tc.param] = string(testKey(t))
+				ks.getErr = errors.New("AccessDeniedException")
+			case "noversion":
+				ks.noVersion = true
 			}
 
 			if tc.held == "same" || tc.held == "plain" {
@@ -555,7 +584,7 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			// THE RECOVERY IT PRINTED RUNS AGAINST THE CONFIG IT LEFT, and publishes the key it saved; and its
 			// last word says the key is not published yet.
 			if tc.err != nil {
-				if !strings.Contains(out.String(), "key              NOT published to the identity store yet") {
+				if !strings.Contains(out.String(), "key              NOT confirmed in the identity store yet") {
 					t.Errorf("a failed publication is not said at the end:\n%s", out.String())
 				}
 
@@ -721,6 +750,24 @@ func TestStoreKeyPublishesASecondAppsKey(t *testing.T) {
 
 	if len(put.put) != 1 || put.put[0] != "/billet/prod/github-workspaces-app-key" {
 		t.Errorf("store-key --workspaces published %v, want /billet/prod/github-workspaces-app-key", put.put)
+	}
+
+	// A KEY GITHUB DOES NOT PROVE THE APP'S IS NEVER PUBLISHED, and a key pasted for its path is refused
+	// without being echoed.
+	put.unproved = errors.New("the key signs for no such App")
+	delete(put.held, "/billet/prod/github-workspaces-app-key")
+	put.put = nil
+
+	err = githubAppStoreKey(t.Context(), env, []string{"--config", path, "--from", from, "--workspaces", "--target",
+		config.DefaultTargetName})
+	if err == nil || !strings.Contains(err.Error(), "nothing was published") || len(put.put) != 0 {
+		t.Errorf("store-key of an unproved key: %v, published %v", err, put.put)
+	}
+
+	pasted := string(testKey(t))
+	err = githubAppStoreKey(t.Context(), env, []string{"--config", path, "--from", pasted, "--workspaces"})
+	if err == nil || strings.Contains(err.Error(), "PRIVATE KEY") || !strings.Contains(err.Error(), "--from holds") {
+		t.Errorf("store-key --from a pasted key: %v", err)
 	}
 
 	// UNDER THE FILE BACKEND IT NAMES THE FIELD OF THE APP THE KEY IS FOR, never the runner App's.

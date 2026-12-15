@@ -27,6 +27,10 @@ const (
 // could-not-tell, never missing.
 var ErrAppKeyMissing = errors.New("the App's key is not there")
 
+// ErrAppKeyUnread is a second App's key the identity store could not be asked for, or did not
+// answer whole: could-not-tell, neither missing nor there.
+var ErrAppKeyUnread = errors.New("the App's key could not be read from the identity store")
+
 // secureString is Parameter Store's type for a value encrypted at rest, the only one an App
 // key is kept as.
 const secureString = "SecureString"
@@ -121,7 +125,7 @@ func resolveSecondKey(ctx context.Context, cfg *config.Config, params func(*conf
 		// NOT WRAPPED: whatever the store's failure wraps, it is could-not-tell, never a missing key.
 		cause := err.Error()
 
-		return nil, fmt.Errorf("read target %s's %s key at %s: %s", target, which.noun, name, cause)
+		return nil, fmt.Errorf("%w: target %s's %s key at %s: %s", ErrAppKeyUnread, target, which.noun, name, cause)
 	case param.Type != secureString:
 		return nil, fmt.Errorf("%s is a %s, not a SecureString: an App key is kept encrypted at rest, so it is "+
 			"not used", name, param.Type)

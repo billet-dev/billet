@@ -33,12 +33,21 @@ func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, targ
 		return nil
 	}
 
-	key, err := app.ResolveCommentsAppKey(ctx, cfg, target.Name)
+	// BOUNDED: a store that does not answer holds this check, and `local up` behind it, no longer.
+	readCtx, cancelRead := context.WithTimeout(ctx, secondKeyRead)
+	key, err := app.ResolveCommentsAppKey(readCtx, cfg, target.Name)
+	cancelRead()
 
 	switch {
 	case errors.Is(err, app.ErrAppKeyMissing):
 		fmt.Fprintf(env.Stdout, "comments    key missing at %s: no pull request is commented on until it is "+
 			"replaced (%s)\n", where, missingKeyRemedy(cfg, "--comments", target.Name))
+
+		return nil
+	case errors.Is(err, app.ErrAppKeyUnread):
+		// COULD-NOT-TELL, never a failure: the key is optional to everything but this App, and a store
+		// that did not answer says nothing of it.
+		fmt.Fprintf(env.Stdout, "comments    UNVERIFIED: %v\n", err)
 
 		return nil
 	case err != nil:

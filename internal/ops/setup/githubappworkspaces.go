@@ -298,6 +298,13 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// this answers no error, which would read as "run it again" and mint a second App.
 	published := false
 
+	// THE CONFIG BY ITS ABSOLUTE PATH in every command printed: one run from another directory
+	// would otherwise publish to another deployment's store.
+	absConfig, absErr := filepath.Abs(plan.path)
+	if absErr != nil {
+		absConfig = plan.path
+	}
+
 	// pending is the command that publishes a key whose publication failed, said again at the end.
 	pending := ""
 
@@ -307,21 +314,24 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		err := publishSecondKey(ctx, planned, k, target.Name, issued)
 
 		switch {
-		case errors.Is(err, errKeyNameTaken):
+		case errors.Is(err, errKeyNameTaken), errors.Is(err, errKeyUnconfirmed):
+			// SOMEONE'S VALUE, OR ONE NOT KNOWN TO BE THIS KEY: no block names this App over it.
 			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but %v\n\n"+
-				"%s is not changed. Do not run this command again. Once %s holds no value, add the block below to "+
-				"the file by hand and publish the key:\n  %s\n", k.noun, result.App.ID, o.keyPath, err, plan.path,
-				param, storeKeyCommand(k, plan.path, target.Name, o.keyPath)), env.Stderr, env.Stdout)
+				"%s is not changed. Do not run this command again. Once %s holds this key, or nothing, add the "+
+				"block below to the file by hand and publish the key:\n  %s\n", k.noun, result.App.ID, o.keyPath,
+				err, plan.path, param, storeKeyCommand(k, absConfig, target.Name, o.keyPath)), env.Stderr,
+				env.Stdout)
 
 			return nil
 		case err != nil:
-			pending = storeKeyCommand(k, plan.path, target.Name, o.keyPath)
+			pending = storeKeyCommand(k, absConfig, target.Name, o.keyPath)
 
 			// ON STDERR BESIDE THE DIAGNOSTIC, AND ON STDOUT IF THAT FAILS: a recovery no stream took is
-			// one nobody runs.
-			say := fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but publishing it to %s failed:\n"+
-				"  %v\n\nThe key is NOT lost. Do not run this command again. Fix the problem above and publish it:\n"+
-				"  %s\n", k.noun, result.App.ID, o.keyPath, param, err, pending)
+			// one nobody runs. A put whose answer was lost may have landed, which the command, finding
+			// this very key there, takes as done.
+			say := fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but publishing it to %s may not "+
+				"have landed:\n  %v\n\nThe key is NOT lost. Do not run this command again. Fix the problem above "+
+				"and publish it:\n  %s\n", k.noun, result.App.ID, o.keyPath, param, err, pending)
 			if _, werr := io.WriteString(env.Stderr, say); werr != nil {
 				fmt.Fprint(env.Stdout, say)
 			}
@@ -344,7 +354,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		if published {
 			where = fmt.Sprintf("Its key is published at %s; if the file now names another identity store, "+
 				"publish it there too: %s\n", k.keyParam(planned.Server.IdentitySSM(), target.Name),
-				storeKeyCommand(k, plan.path, target.Name, o.keyPath))
+				storeKeyCommand(k, absConfig, target.Name, o.keyPath))
 		}
 
 		reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
@@ -364,7 +374,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// A KEY NOT YET PUBLISHED IS SAID LAST, where a reader looks: until it is, this App's every
 	// request is refused, and `billet check` reports it missing without failing.
 	if pending != "" {
-		fmt.Fprintf(env.Stdout, "  key              NOT published to the identity store yet; run:\n    %s\n", pending)
+		fmt.Fprintf(env.Stdout, "  key              NOT confirmed in the identity store yet; run:\n    %s\n", pending)
 	}
 
 	fmt.Fprintf(env.Stdout, "\nThen run: billet check --config %s\n", plan.path)

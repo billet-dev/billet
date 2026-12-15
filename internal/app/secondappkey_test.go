@@ -160,7 +160,7 @@ func TestASecondAppsKeyIsReadFromTheStore(t *testing.T) {
 		down := &fakeParameters{err: cause}
 		_, err = resolveSecondKey(t.Context(), cfg, func(*config.IdentitySSMConfig) keyParameters { return down },
 			workspacesSecond, config.DefaultTargetName, "")
-		if err == nil || errors.Is(err, ErrAppKeyMissing) || errors.Is(err, fs.ErrNotExist) {
+		if !errors.Is(err, ErrAppKeyUnread) || errors.Is(err, ErrAppKeyMissing) || errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("a store that failed with %v answered %v, want could-not-tell, never an absent key", cause, err)
 		}
 	}
