@@ -361,6 +361,45 @@ func sysTapOwner(tap string) (int, bool, error) {
 	return sysTapOwnerIn(sysNetDir, tap)
 }
 
+// sysDeviceOwners is every uid that owns a network device in /sys/class/net (#522): a
+// tun or tap device's owner file, -1 for one with none, and no file for any other kind
+// of device. A device gone between the listing and its read is none; a read that failed
+// any other way is could-not-tell.
+func sysDeviceOwners() (map[int]bool, error) { return sysDeviceOwnersIn(sysNetDir) }
+
+// sysDeviceOwnersIn is sysDeviceOwners against a device directory of the caller's
+// choosing.
+func sysDeviceOwnersIn(root string) (map[int]bool, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, fmt.Errorf("firecracker: list the host's network devices: %w", err)
+	}
+
+	owners := map[int]bool{}
+
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(root, e.Name(), "owner"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("firecracker: read the owner of network device %s: %w", bounded(e.Name()), err)
+		}
+
+		uid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil {
+			return nil, fmt.Errorf("firecracker: network device %s has an owner billet cannot read", bounded(e.Name()))
+		}
+
+		if uid >= 0 {
+			owners[uid] = true
+		}
+	}
+
+	return owners, nil
+}
+
 // sysTapOwnerIn is sysTapOwner against a device directory of the caller's choosing.
 func sysTapOwnerIn(root, tap string) (int, bool, error) {
 	if err := checkTapDeviceName(tap); err != nil {

@@ -277,6 +277,9 @@ type Provider struct {
 	// tapOwner reports the uid that owns a tap, and whether the device exists. A
 	// seam because it reads /sys, and because what a teardown deletes depends on it.
 	tapOwner func(tap string) (int, bool, error)
+	// deviceOwners is every uid that owns a network device on the host, whatever its name
+	// (#522): a VMM given one could open the device. A seam because it reads /sys.
+	deviceOwners func() (map[int]bool, error)
 	// tapAlias reports a tap's alias, empty for none, and whether the device exists: what
 	// proves a tap this deployment's (#1298). A seam for the same reasons.
 	tapAlias func(tap string) (string, bool, error)
@@ -591,6 +594,15 @@ func withPidOwner(f func(pid int, jailID string) (bool, error)) Option {
 	}
 }
 
+// withDeviceOwners replaces the kernel's answer to which uids own a network device.
+func withDeviceOwners(f func() (map[int]bool, error)) Option {
+	return func(p *Provider) {
+		if f != nil {
+			p.deviceOwners = f
+		}
+	}
+}
+
 // withTapOwner replaces the kernel's answer to whose a network device is.
 func withTapOwner(f func(tap string) (int, bool, error)) Option {
 	return func(p *Provider) {
@@ -723,6 +735,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		syncDir:        syncDirectory,
 		pidOwner:       pidIsVMM,
 		tapOwner:       sysTapOwner,
+		deviceOwners:   sysDeviceOwners,
 		tapAlias:       sysTapAlias,
 		cpuinfoPath:    "/proc/cpuinfo",
 		hostKernel:     unameKernel,
@@ -2962,7 +2975,7 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	// legitimately taken this uid or device name in the gap. Deleting it by name
 	// alone would then free a live claim and hand a running microVM's uid to the
 	// launch after it.
-	if err := p.releaseResources(ctx, p.releasable(res, keep), j.id); err != nil {
+	if err := p.releaseResources(ctx, releasable(res, keep), j.id); err != nil {
 		failures = append(failures, err)
 	}
 
@@ -3568,7 +3581,7 @@ func (p *Provider) unwind(
 	// let another launch take the uid a live VMM is running as — and each release
 	// checks the claim still names THIS jail, since the jail is gone by now and a
 	// concurrent launch may have legitimately reaped and re-taken it.
-	if err := p.releaseResources(ctx, p.releasable(res, keep), j.id); err != nil {
+	if err := p.releaseResources(ctx, releasable(res, keep), j.id); err != nil {
 		failures = append(failures, err)
 	}
 
