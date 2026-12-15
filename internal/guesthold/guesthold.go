@@ -176,8 +176,15 @@ const ClockTolerance = time.Second
 // restart took (PartsRevision, #1986); 16, its checkout service saying the holders a suspend ended
 // beside those it was refused for (SaysEndedRevision, #1685); 17, its owner's start of its agent
 // beginning a new conversation the control plane names (BeginsConversation, #1526); 18, its hold
-// saying which check of its barrier refused it (RefusalRevision, #2065).
-const BarrierRevision = 18
+// saying which check of its barrier refused it (RefusalRevision, #2065); 19, its barrier killing every
+// unit it starts again before any starts again (QuiescesRevision, #1063).
+const BarrierRevision = 19
+
+// QuiescesRevision is the first revision whose barrier kills whole every unit it starts again before
+// any of them starts again (#1063), so none started again can ask one still the golden's. No node
+// requires it: a fork of an older golden is no less unique, only proved by a barrier that left that
+// gap, and it is said only in what the fork proves.
+const QuiescesRevision = 19
 
 // PartsRevision is the first revision whose hold answers Parts (#1986): a node asks it of no fork
 // whose proof names less, since an older guest's hold would not answer it.

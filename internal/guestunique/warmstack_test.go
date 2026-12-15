@@ -407,8 +407,29 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 		t.Fatalf("Unfit = %q, want an application's golden fit", why)
 	}
 
+	// DOCKERD KILLED BEFORE THE REST START AGAIN (#1063), though it starts again after them: none of
+	// them can ask a dockerd still the golden's.
+	var dockerdAtRest, asked bool
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if !asked && strings.Join(append([]string{cmd}, args...), " ") ==
+			"systemctl restart rsyslog.service systemd-journald.service" {
+			asked = true
+
+			kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + dockerService + "/cgroup.kill"))
+			dockerdAtRest = err == nil && string(kill) == "1"
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
 	if why := g.prove(t); why != "" {
 		t.Fatalf("Prove = %q, want the fork passed", why)
+	}
+
+	if !asked || !dockerdAtRest {
+		t.Errorf("dockerd was not killed before the rest started again (asked %t)", asked)
 	}
 
 	// THE UNITS RESTARTED TOGETHER FIRST, then the engine's, whose rank is after theirs (#939).
