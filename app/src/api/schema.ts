@@ -2572,8 +2572,10 @@ export interface components {
         /** @description StackState is what became of a workspace's application's stack, as its guest reports it (#518): State is not_started (its start has not begun, or its image records no stack), starting, healthy, unhealthy, failed or timed_out; Services each declared service's state (healthy, unhealthy or starting); Undeclared the services of the project's containers no service declares; Seconds how long its start took and Began when it began, by the guest's clock. For a stack that did not come up healthy, Start is what became of the declaration's start command. A stack that failed leaves the workspace running. Only a read the guest answered says any of them. */
         "apiwire.StackState": {
             began?: string;
-            read: string;
-            reported_by: string;
+            /** @enum {string} */
+            read: "read" | "unknown";
+            /** @enum {string} */
+            reported_by: "guest";
             seconds?: number;
             services?: {
                 [key: string]: string;
@@ -2581,7 +2583,8 @@ export interface components {
             start?: components["schemas"]["apiwire.StackStart"] | null;
             state?: string;
             undeclared?: string[] | null;
-            why?: string;
+            /** @enum {string} */
+            why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
         };
         /** @description StartAgentRequest is an owner's start of a workspace's coding agent (#1462), or a collaborator's of one shared with them: by default the start of an agent that has ended, on its conversation; with Restart, the end of a running one's session first, a hung agent's among them, and its start on the same conversation. With NewConversation, its owner's alone (#1526), the agent begins a new conversation billet chooses and records as the workspace's, and the one it held stays resumable by a create (resume); a running agent's is asked with Restart. A body is optional. */
         "apiwire.StartAgentRequest": {
