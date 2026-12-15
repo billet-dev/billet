@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/app"
@@ -231,4 +232,47 @@ func TestAWorkspacesFailureHidesNoRunnerGroupFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "workspaces App") || !strings.Contains(err.Error(), "billet-trial") {
 		t.Errorf("the check's error does not carry both failures: %v\n%s", err, out)
 	}
+}
+
+// THE OPTIONAL READS' BUDGET IS SPENT ONLY WHILE THEY RUN: time between them (GitHub's verifications)
+// costs it nothing, and a read past what is left is cut off there.
+func TestTheOptionalKeyBudgetIsSpentOnlyByReads(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		budget := &keyReadBudget{left: secondKeyRead}
+
+		// A READ OF FIVE SECONDS, then thirty seconds of something else.
+		_, done := budget.start(t.Context())
+		time.Sleep(5 * time.Second)
+		done()
+		time.Sleep(30 * time.Second)
+
+		if budget.left != secondKeyRead-5*time.Second {
+			t.Errorf("after a 5 s read and 30 s of other work the budget holds %s, want %s", budget.left,
+				secondKeyRead-5*time.Second)
+		}
+
+		// A READ THAT STALLS IS CUT OFF AT WHAT IS LEFT.
+		read, done := budget.start(t.Context())
+		start := time.Now()
+		<-read.Done()
+		done()
+
+		if took := time.Since(start); took != secondKeyRead-5*time.Second {
+			t.Errorf("a stalled read ran %s, want %s", took, secondKeyRead-5*time.Second)
+		}
+
+		// AND THE NEXT HAS NOTHING LEFT.
+		read, done = budget.start(t.Context())
+		defer done()
+
+		if read.Err() == nil {
+			select {
+			case <-read.Done():
+			case <-time.After(time.Millisecond):
+				t.Error("a read after the budget was spent was given time")
+			}
+		}
+	})
 }

@@ -309,8 +309,9 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 
 	switch {
 	case errors.Is(err, awsssm.ErrAlreadyExists):
-		// THIS VERY KEY, KEPT AS A SECURESTRING, IS A PUBLICATION ASKED AGAIN; anything else there is
-		// someone's, and a value that could not be read is could-not-tell, never another's.
+		// A VALUE ALREADY THERE IS NEVER TAKEN FOR THIS KEY: the store's reads are eventually consistent,
+		// so one showing this key may be a version since replaced, and says nothing of the key that
+		// protects it. A read showing another value, or none whole, is said as such.
 		held, getErr := getSecondKey(ctx, ssm, name)
 
 		switch {
@@ -321,7 +322,10 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			return fmt.Errorf("%w: %s already holds a value, and the store's answer about it was not whole; "+
 				"nothing was replaced", errKeyUnconfirmed, name)
 		case held.Type == "SecureString" && held.Value == string(pem):
-			return nil
+			return fmt.Errorf("%w: %s already holds a value that reads as this key, which a read cannot "+
+				"prove current; run `billet check` against the config holding this App's block, which reads the "+
+				"key from the store and proves it to GitHub as this App's, before the live config names it",
+				errKeyUnconfirmed, name)
 		}
 
 		return fmt.Errorf("%w: %s already holds a value that is not this key as a SecureString, and billet will "+

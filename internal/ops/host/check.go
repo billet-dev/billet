@@ -280,11 +280,10 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// The node's cache verdict is deferred the same way and for the same reason.
 	var githubFailure, cacheFailure, workspacesFailure, commentsFailure, keyFilesFailure error
 
-	// ONE DEADLINE FOR EVERY SECOND APP'S KEY READ FROM THE STORE, across targets: a store that does not
-	// answer holds this check, and `local up` behind it, by secondKeyRead at most, the keys it did not reach
-	// said unverified.
-	optionalKeys, cancelOptionalKeys := context.WithTimeout(ctx, secondKeyRead)
-	defer cancelOptionalKeys()
+	// ONE BUDGET FOR EVERY SECOND APP'S KEY READ FROM THE STORE, across targets, spent only while those
+	// reads run: a store that does not answer holds this check, and `local up` behind it, by secondKeyRead
+	// at most, and GitHub's verifications between the reads spend none of it.
+	optionalKeys := &keyReadBudget{left: secondKeyRead}
 
 	// EVERY TARGET, EACH ON ITS OWN LINES. A deployment serving several owners
 	// holds one App per owner, and a check that verified one and reported "the

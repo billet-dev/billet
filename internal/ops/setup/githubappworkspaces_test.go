@@ -500,10 +500,11 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 		{"a comments App", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
 			github.RoleComments, "", nil, true, "Published the private key to AWS Parameter Store"},
 		{"this key already there", "--workspaces", "/billet/prod/github-workspaces-app-key",
-			"workspaces-app-private-key.pem", github.RoleWorkspaces, "same", nil, true, "Published the private key"},
+			"workspaces-app-private-key.pem", github.RoleWorkspaces, "same", nil, false,
+			"reads as this key, which a read cannot prove current"},
 		{"another value there", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "another", nil, false,
-			"publish the key against the copy:\n       billet github-app store-key --workspaces --config "},
+			"already holds a value that is not this key as a SecureString"},
 		{"this key there as a plain String", "--workspaces", "/billet/prod/github-workspaces-app-key",
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "plain", nil, false, "not this key as a SecureString"},
 		{"a refused put over another's value", "--workspaces", "/billet/prod/github-workspaces-app-key",
@@ -522,7 +523,7 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "noversion", nil, false,
 			"answered /billet/prod/github-workspaces-app-key's publication with no version"},
 		{"the store failing", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
-			github.RoleComments, "", errors.New("AccessDenied"), false, "still names the same identity store (server.identity) as the copy"},
+			github.RoleComments, "", errors.New("AccessDenied"), false, "still names the same identity store (server.identity), the same organisation or repository"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer

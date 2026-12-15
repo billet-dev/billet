@@ -22,7 +22,7 @@ import (
 // workspace is created, so its absence (a restored host, whose archive does not
 // carry it, #991) refuses workspaces and nothing else, and the runners must not
 // stop for it.
-func checkWorkspacesApp(ctx, keyCtx context.Context, env cli.Env, cfg *config.Config, target config.GitHubTarget,
+func checkWorkspacesApp(ctx context.Context, keys *keyReadBudget, env cli.Env, cfg *config.Config, target config.GitHubTarget,
 	skipNetwork bool,
 ) error {
 	w := target.WorkspacesApp
@@ -41,8 +41,8 @@ func checkWorkspacesApp(ctx, keyCtx context.Context, env cli.Env, cfg *config.Co
 		return nil
 	}
 
-	// BOUNDED by keyCtx, the deadline every optional key's read in this check shares.
-	readCtx, cancelRead := context.WithCancel(keyCtx)
+	// BOUNDED by what is left of the budget every optional key's read in this check shares.
+	readCtx, cancelRead := keys.start(ctx)
 	key, err := app.ResolveWorkspacesAppKey(readCtx, cfg, target)
 	cancelRead()
 
@@ -109,3 +109,22 @@ func missingKeyRemedy(cfg *config.Config, flag, target string) string {
 
 // secondKeyRead bounds a second App's key's read from the identity store in a check.
 const secondKeyRead = 20 * time.Second
+
+// keyReadBudget is the time every optional key's read from the store in one check may take
+// together, spent only while a read runs.
+type keyReadBudget struct{ left time.Duration }
+
+// start is a context for one read, bounded by what is left; its cancel charges the read's time.
+func (b *keyReadBudget) start(ctx context.Context) (context.Context, context.CancelFunc) {
+	if b == nil {
+		return context.WithCancel(ctx)
+	}
+
+	begun := time.Now()
+	read, cancel := context.WithTimeout(ctx, max(b.left, 0))
+
+	return read, func() {
+		cancel()
+		b.left -= time.Since(begun)
+	}
+}

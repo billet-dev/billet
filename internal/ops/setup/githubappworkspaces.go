@@ -607,8 +607,8 @@ func storedRecovery(k secondApp, cfgPath, target, keyPath string, appID int64) s
 		"  1. copy %s to %s, a file that does not exist yet (never the key's own file), and add the %s block "+
 		"below (or with its installation id) to the copy;\n"+
 		"  2. publish the key against the copy:\n       %s\n"+
-		"  3. only once that publishes, and only if %s still names the same identity store (server.identity) as "+
-		"the copy, add the same block to it, then remove the copy; if it names another, start again at 1 from "+
-		"it.\n",
-		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath), cfgPath)
+		"  3. only once that publishes, and only if %s still names the same identity store (server.identity), "+
+		"the same organisation or repository for the target, and no %s for it, as the copy did, add the same "+
+		"block to it, then remove the copy; if anything of that changed, start again at 1 from it.\n",
+		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath), cfgPath, k.block)
 }
