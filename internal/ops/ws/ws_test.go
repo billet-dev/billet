@@ -437,11 +437,11 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 			login = body.Login
 		}
 		if role == "" {
-			role = body.Role
+			role = string(body.Role)
 		}
-		share := apiwire.WorkspaceShare{Grantee: apiwire.GranteePerson, Login: login, GitHubID: 2002, Role: role}
+		share := apiwire.WorkspaceShare{Grantee: apiwire.GranteePerson, Login: login, GitHubID: 2002, Role: apiwire.ShareRole(role)}
 		if body.Writers {
-			share = apiwire.WorkspaceShare{Grantee: apiwire.GranteeWriters, Role: role}
+			share = apiwire.WorkspaceShare{Grantee: apiwire.GranteeWriters, Role: apiwire.ShareRole(role)}
 		}
 		writeJSON(w, http.StatusOK, apiwire.ShareResponse{Workspace: r.PathValue("id"), Share: share,
 			Notice: workspace.ShareNotice})
