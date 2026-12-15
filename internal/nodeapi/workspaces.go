@@ -1329,6 +1329,10 @@ type WorkspaceResult struct {
 	// capture of the build paused its guest and published nothing (provider.ErrCaptureUnwound,
 	// #1434): its guest answers no hold, so no capture of it is ever made, and the golden fails.
 	CaptureUnwound bool `json:"capture_unwound,omitempty"`
+	// CaptureUnfit, from VersionCaptureUnfit, says a capture was refused because the build's guest
+	// answered unfit at its hold (#2157), by golden_held's closed reasons (UnfitGuest for one of the
+	// hold's own): it can never be captured, and the plane fails the golden.
+	CaptureUnfit string `json:"capture_unfit,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
 	// GoldenComponents, from VersionGoldenComponents, is a capture's: the image components
@@ -1667,6 +1671,9 @@ const (
 
 // NodeUnfit reports whether reason is one its node decided, not its guest's (#1487).
 func NodeUnfit(reason string) bool { return reason == UnfitEgressUnrestored }
+
+// ValidUnfit reports whether reason is one of the closed reasons a build's guest is unfit for.
+func ValidUnfit(reason string) bool { return unfitReasons[reason] }
 
 var unfitReasons = map[string]bool{
 	UnfitBuild: true, UnfitUnclassified: true, UnfitUnhealthy: true, UnfitTimedOut: true, UnfitToken: true,

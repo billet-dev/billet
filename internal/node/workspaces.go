@@ -580,6 +580,21 @@ var holdReasons = map[string]string{
 	guesthold.RefusedToken: nodeapi.UnfitToken, guesthold.RefusedWarm: nodeapi.UnfitWarm,
 }
 
+// captureUnfit is the reason a capture's error says its guest answered unfit at its hold, in
+// golden_held's words, empty for any other error.
+func captureUnfit(err error) string {
+	refusal, ok := errors.AsType[*guesthold.RefusalError](err)
+	if !ok || !errors.Is(err, guesthold.ErrUnfit) {
+		return ""
+	}
+
+	if reason := holdReasons[refusal.Reason]; reason != "" {
+		return reason
+	}
+
+	return nodeapi.UnfitGuest
+}
+
 // goldenHeld answers where a golden build's guest is (#518), asked once and briefly, and
 // hands an application build's guest its token first when the command carries one.
 //
@@ -828,6 +843,9 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	// A CAPTURE THAT CAN NEVER BE MADE (#1434), said as such so the plane fails the golden rather
 	// than ask again for ever.
 	out.CaptureUnwound = errors.Is(err, provider.ErrCaptureUnwound)
+
+	// NOR ONE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157): final, by its closed reason.
+	out.CaptureUnfit = captureUnfit(err)
 
 	// PUBLISHED AND NOT YET DURABLE IS STILL PUBLISHED: a restore can already find
 	// it, so its evidence travels with the error and the plane records it.

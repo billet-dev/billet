@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -134,6 +135,41 @@ func TestACaptureThatCanNeverBeMadeIsSaidSo(t *testing.T) {
 		if res.Workspace == nil || res.Workspace.CaptureUnwound != c.unwound || res.OK != (c.err == nil) ||
 			(c.err != nil && res.Workspace.Evidence != nil) {
 			t.Errorf("%s: a capture answered %+v (%s), want unwound %v", name, res.Workspace, res.Error, c.unwound)
+		}
+	}
+}
+
+// A CAPTURE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD SAYS SO, IN GOLDEN_HELD'S WORDS (#2157): a
+// hold's own reason mapped as golden_held maps it, one of the hold's it has no word for said as the
+// guest's, and any other failure, or a capture that published, never says it.
+func TestACaptureWhoseGuestIsUnfitSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.WorkspaceCommand{Compute: strings.Repeat("b", workspace.IDLength), Provider: config.ProviderFirecracker,
+		Snapshot: "gold-1", Scope: "acme/web"}
+
+	held := func(reason string) error {
+		return fmt.Errorf("firecracker: the guest never reached its hold: %w",
+			guesthold.AwaitHeld(strings.NewReader(guesthold.Unfit+" "+reason+"\n")))
+	}
+
+	for name, c := range map[string]struct {
+		err   error
+		unfit string
+	}{
+		"a reason of its own":    {err: held(guesthold.RefusedWarm), unfit: nodeapi.UnfitWarm},
+		"one it has no word for": {err: held("not-a-reason"), unfit: nodeapi.UnfitGuest},
+		"another":                {err: errors.New("firecracker: the hold did not answer")},
+		"published":              {},
+	} {
+		host := &capturingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
+			kind: config.ProviderFirecracker, live: map[string]*provider.Instance{}}}, err: c.err}
+		a, node := newAllocatorWithHost(t)
+		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil)
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenCapture, cmd, false)
+		if res.Workspace == nil || res.Workspace.CaptureUnfit != c.unfit || res.OK != (c.err == nil) {
+			t.Errorf("%s: a capture answered %+v (%s), want unfit %q", name, res.Workspace, res.Error, c.unfit)
 		}
 	}
 }

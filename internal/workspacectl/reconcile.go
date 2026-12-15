@@ -139,6 +139,22 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 				"build it again")
 	}
 
+	// A CAPTURE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157), only from a process whose pairing
+	// carries the word: it can never be captured, so the golden fails with the hold's closed
+	// reason, never asked again; its builder is stopped on proof as any failed golden's is.
+	if res.Workspace != nil && res.Workspace.CaptureUnfit != "" && target.Wire >= nodeapi.VersionCaptureUnfit {
+		reason := res.Workspace.CaptureUnfit
+		if !nodeapi.ValidUnfit(reason) {
+			reason = nodeapi.UnfitGuest
+		}
+
+		c.log.Warn("a golden's guest answered unfit at its hold; the build fails", "golden", g.ID,
+			"builder", b.ID, "node", b.Node, "reason", reason)
+
+		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+			"its guest refused at its hold: "+reason+", so it can never be captured; build it again")
+	}
+
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore
 	// can already find it, so the record is written either way.
 	if res.Workspace == nil || res.Workspace.Evidence == nil {
