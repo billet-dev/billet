@@ -167,9 +167,10 @@ var pgMigrationsAreFrozen = map[int]struct{ Name, Sum string }{
 	153: {"home_removals", "e2c5266578301ba7e9955489fe94e97603282fbe546851befe667bafd6069d50"},
 	154: {"browser_session_hosts", "7d892c89c0444c52d34e5f0feb7aacecd8bfb7cd12dcf0d68f9fbf704077f819"},
 	158: {"job_guest_memory", "0861bc791d09804251484767dc08907b90a33967cf87ed486f30b495374110a0"},
-	159: {"browser_session_context_runs", "7e355118d0100856d0ac12afa47df0fa2b74557a36cb27f92345349985465cb7"},
 	150: {"schedule_run_start_commit", "6c864dbe91e701a1335a3f14bb480915af9c7c4968c1ebbbfd2b43cda5c862dd"},
 	155: {"job_scope_ids", "d72f48c8c8fcc7223ffee1cf13de9b83f13615f104593693892b9e93a9bc9a1f"},
 	156: {"pull_request_comments", "cdd75cc155eb4a72cb04a7d5a4643d082aea3cddfe0c2c881226aedd7049fc58"},
 	157: {"browser_session_egress", "f96eeb43978171433407b28b493124498b3c1aca70f12bb9c8a1a23bc0a8db34"},
+	159: {"web_push", "d982d99c04a27beddeca296ae01c3108e34dba5a7956f798096788bfd0fb4868"},
+	160: {"browser_session_context_runs", "7e355118d0100856d0ac12afa47df0fa2b74557a36cb27f92345349985465cb7"},
 }

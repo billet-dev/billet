@@ -249,6 +249,22 @@ type ReadOps interface {
 	ReadJobDestinations(ctx context.Context, leaseID string) ([]ledgerdb.ReadJobDestinationsRow, error)
 	ReadJobDestinationOpenings(ctx context.Context, leaseID string) (ledgerdb.ReadJobDestinationOpeningsRow, error)
 	ReadJobGuestReport(ctx context.Context, leaseID string) (ledgerdb.JobGuestReport, error)
+	ReadPushVAPIDKey(ctx context.Context) (ledgerdb.ReadPushVAPIDKeyRow, error)
+	CountPushSubscriptions(ctx context.Context, ownerID int64) (int64, error)
+	ReadPushSubscriptionByEndpoint(ctx context.Context,
+		arg ledgerdb.ReadPushSubscriptionByEndpointParams) (string, error)
+	ListPushSubscriptions(ctx context.Context, ownerID int64) ([]ledgerdb.ListPushSubscriptionsRow, error)
+	ListLivePushSubscriptions(ctx context.Context,
+		arg ledgerdb.ListLivePushSubscriptionsParams) ([]ledgerdb.ListLivePushSubscriptionsRow, error)
+	PushSubscriptionStands(ctx context.Context,
+		arg ledgerdb.PushSubscriptionStandsParams) (ledgerdb.PushSubscriptionStandsRow, error)
+	ReadStandingPushSession(ctx context.Context,
+		arg ledgerdb.ReadStandingPushSessionParams) (ledgerdb.ReadStandingPushSessionRow, error)
+	ListStandingPushSessions(ctx context.Context,
+		arg ledgerdb.ListStandingPushSessionsParams) ([]ledgerdb.ListStandingPushSessionsRow, error)
+	ListPushWorkspaces(ctx context.Context,
+		arg ledgerdb.ListPushWorkspacesParams) ([]ledgerdb.ListPushWorkspacesRow, error)
+	ReadPushNotified(ctx context.Context, workspaceID string) (ledgerdb.PushNotified, error)
 	ListJobGuestReportMemoryPage(ctx context.Context,
 		arg ledgerdb.ListJobGuestReportMemoryPageParams) ([]ledgerdb.ListJobGuestReportMemoryPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
@@ -722,6 +738,19 @@ type WriteOps interface {
 	ForgetKeptAssignments(ctx context.Context, arg ledgerdb.ForgetKeptAssignmentsParams) (int64, error)
 	RecordJobDestinationOpenings(ctx context.Context, arg ledgerdb.RecordJobDestinationOpeningsParams) error
 	RecordJobGuestReport(ctx context.Context, arg ledgerdb.RecordJobGuestReportParams) (int64, error)
+	RecordPushVAPIDKey(ctx context.Context, arg ledgerdb.RecordPushVAPIDKeyParams) (int64, error)
+	InsertPushSubscription(ctx context.Context, arg ledgerdb.InsertPushSubscriptionParams) error
+	ReplacePushSubscription(ctx context.Context, arg ledgerdb.ReplacePushSubscriptionParams) (int64, error)
+	DeletePushSubscription(ctx context.Context, arg ledgerdb.DeletePushSubscriptionParams) (int64, error)
+	ForgetPushSubscription(ctx context.Context, arg ledgerdb.ForgetPushSubscriptionParams) (int64, error)
+	DeletePushSubscriptionsOfSession(ctx context.Context, sessionID string) (int64, error)
+	DeletePushSubscriptionsOfEndedSessions(ctx context.Context) (int64, error)
+	DeleteStalePushSubscriptions(ctx context.Context, now string) (int64, error)
+	RecordPushNotified(ctx context.Context, arg ledgerdb.RecordPushNotifiedParams) (int64, error)
+	DeleteStalePushNotified(ctx context.Context, now string) (int64, error)
+	ResetPushNotifiedOfOwner(ctx context.Context, ownerID int64) (int64, error)
+	DeleteOtherOwnersPushSubscription(ctx context.Context,
+		arg ledgerdb.DeleteOtherOwnersPushSubscriptionParams) (int64, error)
 	RecordJobGuestMemories(ctx context.Context, arg ledgerdb.RecordJobGuestMemoriesParams) (int64, error)
 	RecordJobTestResults(ctx context.Context, arg ledgerdb.RecordJobTestResultsParams) (int64, error)
 	DeleteJobTestResults(ctx context.Context, packed string) (int64, error)

@@ -65,6 +65,9 @@ type EdgeConfig struct {
 	// is charged to it, and the work waiting for room. Absent, nobody does, and its route
 	// answers that the fleet is not shown to the reader.
 	Fleet *EdgeFleetConfig `yaml:"fleet,omitempty"`
+	// Push turns on web push to a person's devices when their workspace's agent finishes or waits for them
+	// (#519). Absent or not enabled, nothing is sent and the push routes answer that it is not offered.
+	Push *EdgePushConfig `yaml:"push,omitempty"`
 }
 
 // EdgeFleetConfig is who sees the deployment's fleet.
@@ -442,6 +445,7 @@ func (c *Config) validateEdge() []error {
 	errs = append(errs, e.tokensErrors()...)
 	errs = append(errs, e.applicationsErrors()...)
 	errs = append(errs, e.fleetErrors()...)
+	errs = append(errs, e.pushErrors()...)
 
 	return errs
 }

@@ -1,4 +1,4 @@
--- migration 159: browser_session_context_runs (PostgreSQL)
+-- migration 160: browser_session_context_runs (PostgreSQL)
 --
 -- The SQLite migration's twin; its prose says what the index is for.
 --

@@ -51,9 +51,17 @@ type Sender struct {
 
 // NewSender builds the sender for one destination's address.
 func NewSender(name string, address URL) *Sender {
+	return &Sender{name: name, url: address, timeout: sendTimeout, client: NewClient()}
+}
+
+// NewClient is the one HTTP client billet sends to an address someone else chose with: bounded, refusing
+// a redirect, keeping no connection, reading nothing a destination writes before its request, and reaching
+// the destination through the environment's proxy where it names one. A notice's sender uses it, and so
+// does web push (#519); an error it returns is named by FailureClass, never quoted.
+func NewClient() *http.Client {
 	dialer := &net.Dialer{Timeout: sendDialTimeout, KeepAlive: 30 * time.Second}
 
-	return &Sender{name: name, url: address, timeout: sendTimeout, client: &http.Client{
+	return &http.Client{
 		Timeout: sendTimeout,
 		// A REDIRECT IS REFUSED, NOT FOLLOWED: a notice is not for wherever a destination
 		// sends it, and a redirect is how an address the operator never named would
@@ -91,7 +99,7 @@ func NewSender(name string, address URL) *Sender {
 			DisableKeepAlives: true,
 			ForceAttemptHTTP2: false,
 		},
-	}}
+	}
 }
 
 // dialTLS dials and handshakes a destination itself, through the environment's HTTP
@@ -437,6 +445,9 @@ func (s Sender) SendWith(ctx context.Context, body []byte, header http.Header) e
 		return fmt.Errorf("%w: the destination answered %d", ErrPermanent, resp.StatusCode)
 	}
 }
+
+// FailureClass names what stopped a request NewClient made, from fixed words only.
+func FailureClass(err error) string { return sendFailureClass(err) }
 
 // sendFailureClass names what stopped a request, from fixed words only.
 func sendFailureClass(err error) string {

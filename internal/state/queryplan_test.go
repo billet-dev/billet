@@ -302,7 +302,7 @@ func TestTheScopedReadsByIDsSeekTheirIndexes(t *testing.T) {
 	}
 }
 
-// A CONTEXT'S RUNS SEEK THEIR OWN INDEX IN THEIR PAGE'S ORDER (#1565, migration 159): never a walk
+// A CONTEXT'S RUNS SEEK THEIR OWN INDEX IN THEIR PAGE'S ORDER (#1565, migration 160): never a walk
 // of the application's sessions, of every session, or a sort of what was read.
 func TestAContextsRunsSeekTheirIndex(t *testing.T) {
 	db := open(t)

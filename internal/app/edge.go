@@ -165,6 +165,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// bound to the compute it runs on by one binding loop: a terminal always, wherever
 	// the node wire is served, and previews where they are configured.
 	var bindings *edgePreviews
+	// pushRead is the agent reader web push's notifier reads through, nil where no node wire is served.
+	var pushRead func(context.Context, workspace.Workspace) api.AgentState
 	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
 		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
 	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
@@ -187,6 +189,13 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		workspaces.agentStart, workspaces.agentTask = starter.start, starter.task
 		// AND WHAT BECAME OF ITS REPOSITORY'S SETUP, for one from the base golden (#1588).
 		workspaces.setup = newSetupReader(a, plane).read
+
+		// AND ITS OWNER'S DEVICES TOLD WHEN ITS AGENT FINISHES OR WAITS (#519), through the same reader,
+		// started below once the edge is bound, so nothing is sent by an edge a person cannot reach to sign
+		// out or remove a device.
+		if workspaces.push != nil {
+			pushRead = agents.read
+		}
 	}
 
 	// ATTACH IS SERVED WHETHER OR NOT A NODE WIRE IS: one that is not answers not offered,
@@ -277,6 +286,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		MaxHeaderBytes: edgeMaxHeaderBytes, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		BaseContext: func(net.Listener) context.Context { return life }}
 
+	// serving closes when the edge stops serving, for whatever reason: web push's notifier stops with it.
+	serving := make(chan struct{})
+
 	background("edge", func(loop context.Context) {
 		stopped := make(chan struct{})
 		go func() {
@@ -317,6 +329,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		if err := httpServer.Serve(limited); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("the edge stopped serving", "error", err)
 		}
+		// AT ONCE, before the drain waits for the controller's stop: nothing is pushed by an edge a person
+		// cannot reach to sign out.
+		close(serving)
 		<-stopped
 
 		// THE KEYS' USES LAST, once the edge serves nothing more: the requests its stop
@@ -328,6 +343,22 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	if bindings != nil {
 		background("edge workspace bindings", bindings.Run)
+	}
+
+	if push := workspaces.push; push != nil && pushRead != nil {
+		background("web push", func(loop context.Context) {
+			ctx, stop := context.WithCancel(loop)
+			defer stop()
+
+			go func() {
+				select {
+				case <-serving:
+					stop()
+				case <-ctx.Done():
+				}
+			}()
+			push.Run(ctx, pushRead)
+		})
 	}
 
 	log.Info("serving the edge", "listen", ln.Addr().String(), "origin", e.Origin(), "tls", tlsConfig != nil)
@@ -421,6 +452,13 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 				apiOpts = append(apiOpts, api.WithKeepAlives(&edgeKeepAlives{requests: browsers.requests}))
 			}
 		}
+	}
+
+	// WEB PUSH TO A PERSON'S DEVICES (#519) where it is turned on: its routes, and its notifier, which
+	// serveEdge runs over the agent reader the workspaces' page reads through.
+	if push := newPushService(cfg, a); push != nil {
+		apiOpts = append(apiOpts, api.WithPush(push))
+		workspaces.push = push
 	}
 
 	// A PERSON'S OWN SCHEDULES (#1321) where workspaces run and an App can prove an owner.
