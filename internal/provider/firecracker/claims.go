@@ -16,6 +16,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A microVM needs things that are scarce on a host rather than derivable from its
@@ -46,10 +47,13 @@ func (p *Provider) claimsDir(kind string) string {
 	return filepath.Join(p.cfg.ChrootBase, ".billet-"+kind)
 }
 
-// UIDClaimedIn says whether a uid claim under chrootBase holds a uid in [minUID,
+// UIDClaimedIn says whether a live uid claim under chrootBase holds a uid in [minUID,
 // minUID+count): what a node registering a new jail-uid range asks of the range it held
-// before (#1336), since its microVMs may still run as that range's uids. No claims
-// directory holds none; a name that is neither a uid nor a claim's staging is
+// before (#1336), since its microVMs may still run as that range's uids. A claim is live
+// while the jail it names is under one of the base's exec directories: one whose jail is
+// gone, left by a crash, holds nothing a microVM runs as, and is reaped only by a launch
+// walking its range, which the old range no longer is. No claims directory holds none; a
+// name that is neither a uid nor a claim's staging, or a claim it cannot judge, is
 // could-not-tell.
 func UIDClaimedIn(chrootBase string, minUID, count int) (bool, error) {
 	dir := filepath.Join(chrootBase, ".billet-uids")
@@ -73,8 +77,53 @@ func UIDClaimedIn(chrootBase string, minUID, count int) (bool, error) {
 			return false, fmt.Errorf("firecracker: %s under %s is not a uid's claim", e.Name(), dir)
 		}
 
-		if uid >= minUID && uid < minUID+count {
+		if uid < minUID || uid >= minUID+count {
+			continue
+		}
+
+		live, err := claimedJailIsThere(chrootBase, filepath.Join(dir, e.Name()))
+		if err != nil || live {
+			return true, err
+		}
+	}
+
+	return false, nil
+}
+
+// claimedJailIsThere says whether the jail a claim names is under one of chrootBase's exec
+// directories, each a directory whose name holds "firecracker", as the jailer names them.
+func claimedJailIsThere(chrootBase, claim string) (bool, error) {
+	raw, err := os.ReadFile(claim)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("firecracker: read the claim %s: %w", claim, err)
+	}
+
+	jailID := strings.TrimSpace(string(raw))
+	if _, ours := provider.LeaseOf(jailID); !ours {
+		return false, fmt.Errorf("firecracker: the claim %s names no jail", claim)
+	}
+
+	execs, err := os.ReadDir(chrootBase)
+	if err != nil {
+		return false, fmt.Errorf("firecracker: list %s: %w", chrootBase, err)
+	}
+
+	for _, x := range execs {
+		if !x.IsDir() || !strings.Contains(x.Name(), "firecracker") {
+			continue
+		}
+
+		_, err := os.Lstat(filepath.Join(chrootBase, x.Name(), jailID))
+		if err == nil {
 			return true, nil
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("firecracker: look for %s's jail: %w", claim, err)
 		}
 	}
 

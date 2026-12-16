@@ -14,10 +14,11 @@ import (
 
 // NodeJailUIDs is `billet node jail-uids`: the host's registry of its Firecracker
 // deployments' jail-uid ranges (#1336), and `forget`, which removes a deployment's
-// registration once nothing on the host runs as, or holds a network device as, any uid
-// in its ranges. A node registers its own at every start; forget is for a deployment
-// removed from the host without its uninstall, whose registration otherwise refuses
-// every intersecting range until the host reboots.
+// registration once its node is proved not running and nothing on the host runs as, or
+// holds a network device as, any uid in its ranges. A node registers its own at every
+// start; forget is for a deployment removed from the host (nothing else removes an entry
+// before a reboot), whose registration otherwise refuses every intersecting range on
+// another chroot base until the host reboots.
 func NodeJailUIDs(_ context.Context, env cli.Env, args []string) error {
 	return nodeJailUIDs(env, args, jailuid.Host(), hostUIDsUnused)
 }

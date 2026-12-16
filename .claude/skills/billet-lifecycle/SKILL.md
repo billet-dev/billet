@@ -17,7 +17,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **The units are load-bearing and each line was found by installing a package.**
 - **The host lock directory is the tmpfiles entry's, and no unit's stop removes it.**
-- **The host's jail-uid registry is a directory in it, and a Firecracker node refuses to start beside a range another deployment holds (#1336).**
+- **The host's jail-uid registry is a directory in it, and a Firecracker node refuses to start beside an intersecting range on another chroot base (#1336).**
 - **The package enables and starts nothing.**
 - **needrestart must never restart a billet service, and the package seeds the exclusion.**
 - **`systemctl show` hides the privilege prefix.**

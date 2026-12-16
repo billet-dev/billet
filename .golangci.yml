@@ -870,7 +870,7 @@ linters:
             - github.com/billet-dev/billet/internal/regularfile$
 
         # The host's registry of its Firecracker deployments' jail-uid ranges
-        # (#1336): a leaf, since a node's start, the realsandbox and the host's
+        # (#1336): a leaf, since a node's start, an image's probe and the host's
         # commands all read it.
         jailuid:
           list-mode: strict

@@ -26,6 +26,20 @@ func firecrackerNodeConfig(t *testing.T, minUID int) *config.Config {
 	return cfg
 }
 
+// openNodeFailing opens a node these tests give no store, which must fail at its provider
+// or before it: a node that started would be one whose registration a test cannot see.
+func openNodeFailing(t *testing.T, cfg *config.Config, opts NodeOptions) {
+	t.Helper()
+
+	if n, err := OpenNode(t.Context(), cfg, opts); err == nil {
+		t.Errorf("OpenNode with no store started")
+
+		if cerr := n.Close(); cerr != nil {
+			t.Error(cerr)
+		}
+	}
+}
+
 func jailRegistry(t *testing.T) jailuid.Registry {
 	t.Helper()
 
@@ -41,13 +55,18 @@ func TestAFirecrackerNodeWhoseJailUIDsAnotherDeploymentHoldsDoesNotStart(t *test
 
 	reg := jailRegistry(t)
 
-	if err := reg.Register(otherDeployment, jailuid.Range{Min: 900512, Count: 64}, func(jailuid.Range) (bool, error) {
+	other, err := jailuid.BaseOf(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.Register(otherDeployment, jailuid.Range{Min: 900512, Count: 64}, other, func(jailuid.Range) (bool, error) {
 		return false, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err := OpenNode(t.Context(), firecrackerNodeConfig(t, 900000), NodeOptions{JailUIDs: reg})
+	_, err = OpenNode(t.Context(), firecrackerNodeConfig(t, 900000), NodeOptions{JailUIDs: reg})
 
 	var overlap *jailuid.OverlapError
 	if !errors.As(err, &overlap) || overlap.Other != otherDeployment {
@@ -61,25 +80,26 @@ func TestAFirecrackerNodeRegistersItsJailUIDs(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		cfg        func(t *testing.T) *config.Config
-		probe      bool
-		registered bool
+		firecracker bool
+		probe       bool
+		registered  bool
 	}{
-		"a firecracker node": {cfg: func(t *testing.T) *config.Config { return firecrackerNodeConfig(t, 900000) },
-			registered: true},
-		"its probe": {cfg: func(t *testing.T) *config.Config { return firecrackerNodeConfig(t, 900000) }, probe: true},
-		"another backend's node": {cfg: func(t *testing.T) *config.Config {
-			return openNodeConfig(t, t.TempDir(), t.TempDir())
-		}},
+		"a firecracker node":     {firecracker: true, registered: true},
+		"its probe":              {firecracker: true, probe: true},
+		"another backend's node": {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			reg := jailRegistry(t)
-			cfg := tc.cfg(t)
+
+			cfg := openNodeConfig(t, t.TempDir(), t.TempDir())
+			if tc.firecracker {
+				cfg = firecrackerNodeConfig(t, 900000)
+			}
 
 			// WHATEVER THE PROVIDER THEN SAYS: the registration is before it.
-			_, _ = OpenNode(t.Context(), cfg, NodeOptions{JailUIDs: reg, Probe: tc.probe})
+			openNodeFailing(t, cfg, NodeOptions{JailUIDs: reg, Probe: tc.probe})
 
 			entries, err := reg.Read()
 			if err != nil {
@@ -116,15 +136,22 @@ func TestAnEarlierRangeIsKeptWhileAClaimHoldsOneOfItsUIDs(t *testing.T) {
 	reg := jailRegistry(t)
 	cfg := firecrackerNodeConfig(t, 900000)
 
-	_, _ = OpenNode(t.Context(), cfg, NodeOptions{JailUIDs: reg})
+	openNodeFailing(t, cfg, NodeOptions{JailUIDs: reg})
 
 	claims := filepath.Join(cfg.Node.Firecracker.ChrootBase, ".billet-uids")
 	if err := os.MkdirAll(claims, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
+	// A LIVE CLAIM: on 900003, naming a jail under one of the base's exec directories.
+	const jail = "billet-0123456789abcdef0123456789abcdef"
+
 	claim := filepath.Join(claims, "900003")
-	if err := os.WriteFile(claim, []byte("billet-0123\n"), 0o600); err != nil {
+	if err := os.WriteFile(claim, []byte(jail+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(cfg.Node.Firecracker.ChrootBase, "firecracker-v1.16.1", jail), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -133,7 +160,7 @@ func TestAnEarlierRangeIsKeptWhileAClaimHoldsOneOfItsUIDs(t *testing.T) {
 	ranges := func() []jailuid.Range {
 		t.Helper()
 
-		_, _ = OpenNode(t.Context(), cfg, NodeOptions{JailUIDs: reg})
+		openNodeFailing(t, cfg, NodeOptions{JailUIDs: reg})
 
 		entries, err := reg.Read()
 		if err != nil || len(entries) != 1 {
@@ -153,5 +180,124 @@ func TestAnEarlierRangeIsKeptWhileAClaimHoldsOneOfItsUIDs(t *testing.T) {
 
 	if got, want := ranges(), []jailuid.Range{{Min: 910000, Count: 1024}}; !slices.Equal(got, want) {
 		t.Fatalf("with no claim left registered %v, want %v", got, want)
+	}
+}
+
+// AN IMAGE'S PROBE OR COMPLETION IS REFUSED WHERE ITS NODE WOULD BE (#1336): its microVMs run
+// as the node's jail uids, so it builds no provider beside a deployment on another base
+// holding an intersecting range, and registers nothing. Not parallel: it steers the registry
+// every probe reads.
+func TestAnImagesProbeIsRefusedWhereItsNodeWouldBe(t *testing.T) {
+	reg := jailRegistry(t)
+	was := probeJailUIDs
+	probeJailUIDs = func() jailuid.Registry { return reg }
+
+	t.Cleanup(func() { probeJailUIDs = was })
+
+	other, err := jailuid.BaseOf(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.Register(otherDeployment, jailuid.Range{Min: 900000, Count: 1024}, other,
+		func(jailuid.Range) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = NewProbeProvider(firecrackerNodeConfig(t, 900000), "probe-owner", "0123456789abcdef0123456789abcdef")
+
+	var overlap *jailuid.OverlapError
+	if !errors.As(err, &overlap) {
+		t.Fatalf("NewProbeProvider beside an intersecting range on another base = %v, want the registry's refusal", err)
+	}
+
+	if entries, err := reg.Read(); err != nil || len(entries) != 1 {
+		t.Fatalf("a probe changed the registry: %+v, %v", entries, err)
+	}
+}
+
+// A DEPLOYMENT ON THE SAME CHROOT BASE NEVER REFUSES ANOTHER'S RANGE: their uid claims are one
+// directory's, which is every two default deployments on a host, and an upgrade must start
+// both as it found them.
+func TestADeploymentOnTheSameBaseIsNotRefused(t *testing.T) {
+	t.Parallel()
+
+	reg := jailRegistry(t)
+	cfg := firecrackerNodeConfig(t, 900000)
+
+	shared, err := jailuid.BaseOf(cfg.Node.Firecracker.ChrootBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.Register(otherDeployment, jailuid.Range{Min: 900000, Count: 1024}, shared,
+		func(jailuid.Range) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := registerJailUIDs(cfg, "0123456789abcdef0123456789abcdef", reg, false)
+	if err != nil {
+		t.Fatalf("a deployment on the same base: %v", err)
+	}
+
+	release()
+}
+
+// A RUNNING NODE HOLDS ITS DEPLOYMENT'S LIFETIME LOCK, so a forget is refused while it runs even
+// between jobs, when nothing runs as its uids; a probe only checks, writing and holding
+// nothing, and is refused where the node would be; and an OpenNode that failed after its
+// registration let the lock go.
+func TestARunningNodeHoldsItsJailUIDsAndAProbeOnlyChecks(t *testing.T) {
+	t.Parallel()
+
+	const deployment = "0123456789abcdef0123456789abcdef"
+
+	unused := func(jailuid.Range) error { return nil }
+
+	reg := jailRegistry(t)
+	cfg := firecrackerNodeConfig(t, 900000)
+
+	if _, err := registerJailUIDs(cfg, deployment, reg, true); err != nil {
+		t.Fatalf("a probe on an empty registry: %v", err)
+	}
+
+	if entries, err := reg.Read(); err != nil || len(entries) != 0 {
+		t.Fatalf("a probe registered %+v, %v", entries, err)
+	}
+
+	release, err := registerJailUIDs(cfg, deployment, reg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.Forget(deployment, unused); !errors.Is(err, jailuid.ErrRunning) {
+		t.Fatalf("forget while its node runs = %v, want ErrRunning", err)
+	}
+
+	release()
+
+	other := firecrackerNodeConfig(t, 900512)
+
+	_, err = registerJailUIDs(other, otherDeployment, reg, true)
+
+	var overlap *jailuid.OverlapError
+	if !errors.As(err, &overlap) {
+		t.Fatalf("a probe beside an intersecting range on another base = %v, want refused", err)
+	}
+
+	// AN OPENNODE THAT FAILED AFTER ITS REGISTRATION (here, building its store) LET IT GO.
+	failed := firecrackerNodeConfig(t, 920000)
+
+	if _, err := OpenNode(t.Context(), failed, NodeOptions{JailUIDs: reg}); err == nil {
+		t.Fatal("OpenNode with no node.ceph started")
+	}
+
+	failedID, err := state.DeploymentID(failed.Node.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.Forget(failedID, unused); err != nil {
+		t.Fatalf("forget after a failed OpenNode = %v, want its hold let go", err)
 	}
 }

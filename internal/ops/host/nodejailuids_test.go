@@ -13,6 +13,17 @@ import (
 
 const jailUIDsDeployment = "0123456789abcdef0123456789abcdef"
 
+func jailUIDsBase(t *testing.T) jailuid.Base {
+	t.Helper()
+
+	b, err := jailuid.BaseOf(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return b
+}
+
 func jailUIDsEnv() (cli.Env, *bytes.Buffer) {
 	var out bytes.Buffer
 
@@ -34,7 +45,7 @@ func TestJailUIDsPrintsTheRegistry(t *testing.T) {
 		t.Errorf("an empty registry printed %q", out)
 	}
 
-	if err := reg.Register(jailUIDsDeployment, jailuid.Range{Min: 900000, Count: 1024},
+	if err := reg.Register(jailUIDsDeployment, jailuid.Range{Min: 900000, Count: 1024}, jailUIDsBase(t),
 		func(jailuid.Range) (bool, error) { return false, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +55,9 @@ func TestJailUIDsPrintsTheRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, want := out.String(), jailUIDsDeployment+" 900000-901023\n"; got != want {
-		t.Errorf("printed %q, want %q", got, want)
+	if got, want := out.String(), jailUIDsDeployment+" 900000-901023 /"; !strings.HasPrefix(got, want) ||
+		strings.Count(got, "\n") != 1 {
+		t.Errorf("printed %q, want one line beginning %q and naming its base", got, want)
 	}
 }
 
@@ -56,7 +68,7 @@ func TestJailUIDsForgetActsOnlyOnProof(t *testing.T) {
 
 	reg := jailuid.Registry{Dir: filepath.Join(t.TempDir(), "jail-uids")}
 
-	if err := reg.Register(jailUIDsDeployment, jailuid.Range{Min: 900000, Count: 1024},
+	if err := reg.Register(jailUIDsDeployment, jailuid.Range{Min: 900000, Count: 1024}, jailUIDsBase(t),
 		func(jailuid.Range) (bool, error) { return false, nil }); err != nil {
 		t.Fatal(err)
 	}

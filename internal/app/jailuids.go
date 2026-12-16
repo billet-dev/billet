@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/jailuid"
@@ -9,14 +10,17 @@ import (
 )
 
 // registerJailUIDs registers a Firecracker node's jail-uid range in the host's registry
-// (#1336), refusing its start where another deployment's range intersects it or the
-// registry cannot be read: two deployments' microVMs under one uid can signal and trace
-// each other. A range this deployment held before stays registered while a uid claim
-// under its chroot base may still hold one of its uids. Every other backend runs no jail
-// uid and registers nothing.
-func registerJailUIDs(cfg *config.Config, deployment string, registry jailuid.Registry) error {
+// on its chroot base (#1336), refusing its start where a deployment on another base holds
+// an intersecting range or the registry cannot be read: two deployments that claim their
+// uids apart could hand one uid to two microVMs, which can signal and trace each other.
+// It holds the deployment's lifetime lock there first, answering its release, so a
+// forget can tell this running node from one that has gone. A range this deployment held
+// before stays registered while a live uid claim under its base holds one of its uids.
+// A probe only checks, writing and holding nothing; every other backend runs no jail uid
+// and does neither.
+func registerJailUIDs(cfg *config.Config, deployment string, registry jailuid.Registry, probe bool) (func(), error) {
 	if cfg.Node.Provider != config.ProviderFirecracker || cfg.Node.Firecracker == nil {
-		return nil
+		return nil, nil
 	}
 
 	if registry.Dir == "" {
@@ -24,14 +28,52 @@ func registerJailUIDs(cfg *config.Config, deployment string, registry jailuid.Re
 	}
 
 	fc := cfg.Node.Firecracker
+	r := jailuid.Range{Min: fc.JailUIDMin, Count: fc.JailUIDCount}
+
+	// THE BASE EVERY CLAIM WILL BE UNDER, made as the package makes it where a first start
+	// finds none, so its identity can be read before anything is claimed in it.
+	if err := os.MkdirAll(fc.ChrootBase, 0o755); err != nil {
+		return nil, fmt.Errorf("billet: make the chroot base %s: %w", fc.ChrootBase, err)
+	}
+
+	base, err := jailuid.BaseOf(fc.ChrootBase)
+	if err != nil {
+		return nil, fmt.Errorf("billet: register this deployment's jail uids on the host: %w", err)
+	}
+
+	if probe {
+		if err := registry.Check(deployment, r, base); err != nil {
+			return nil, fmt.Errorf("billet: this deployment's jail uids on the host: %w", err)
+		}
+
+		return nil, nil
+	}
+
+	release, err := registry.Hold(deployment)
+	if err != nil {
+		return nil, fmt.Errorf("billet: hold this deployment's jail uids on the host: %w", err)
+	}
 
 	held := func(r jailuid.Range) (bool, error) {
 		return firecracker.UIDClaimedIn(fc.ChrootBase, r.Min, r.Count)
 	}
 
-	if err := registry.Register(deployment, jailuid.Range{Min: fc.JailUIDMin, Count: fc.JailUIDCount}, held); err != nil {
-		return fmt.Errorf("billet: register this deployment's jail uids on the host: %w", err)
+	if err := registry.Register(deployment, r, base, held); err != nil {
+		release()
+
+		return nil, fmt.Errorf("billet: register this deployment's jail uids on the host: %w", err)
 	}
 
-	return nil
+	return release, nil
 }
+
+// checkJailUIDs refuses what runs a deployment's microVMs beside its node (an image's
+// probe or completion) where its node would be refused (#1336), writing nothing.
+func checkJailUIDs(cfg *config.Config, deployment string) error {
+	_, err := registerJailUIDs(cfg, deployment, probeJailUIDs(), true)
+
+	return err
+}
+
+// probeJailUIDs is the registry an image's probe checks: the host's, or a test's.
+var probeJailUIDs = jailuid.Host
