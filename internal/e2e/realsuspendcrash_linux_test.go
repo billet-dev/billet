@@ -556,10 +556,13 @@ func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string
 	}
 
 	if got := workspaceIn(t, s, run.Workspace); got.State != from {
-		// EVERY RESUME THE MATRIX ASKS is of a generation never seen spent.
+		// EVERY RESUME THE MATRIX ASKS is of a generation never seen spent, and once it runs, that
+		// generation is consumed by the one compute started from it, and spent for every later row.
+		var resumed string
+
 		if toward == workspace.RequestResume {
-			if g := eligibleGeneration(t, s, run.Workspace); slices.Contains(run.Spent, g) {
-				t.Fatalf("generation %s, spent before, is eligible again", g)
+			if resumed = eligibleGeneration(t, s, run.Workspace); slices.Contains(run.Spent, resumed) {
+				t.Fatalf("generation %s, spent before, is eligible again", resumed)
 			}
 		}
 
@@ -567,7 +570,17 @@ func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string
 			t.Fatalf("bring the workspace from %s to %s: %v", got.State, from, err)
 		}
 
-		awaitRealWorkspace(t, s, run.Workspace, from)
+		now := awaitRealWorkspace(t, s, run.Workspace, from)
+
+		if resumed != "" {
+			g := generationNamed(t, s, run.Workspace, resumed)
+			if g.State != workspace.GenerationConsumed || startedFrom(t, s, run.Workspace, g) != now.CurrentCompute {
+				t.Fatalf("a resume of %s runs on %s, and the generation is %s, claimed by %s", g.ID,
+					now.CurrentCompute, g.State, g.ClaimedBy)
+			}
+
+			run.Spent = append(run.Spent, resumed)
+		}
 	}
 
 	ws := workspaceIn(t, s, run.Workspace)
@@ -716,20 +729,55 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 func generationOf(t *testing.T, s *stack, run *crashRun) workspace.Generation {
 	t.Helper()
 
-	gens, err := s.alloc.Generations(t.Context(), run.Workspace)
+	return generationNamed(t, s, run.Workspace, run.Generation)
+}
+
+// generationNamed is the workspace's generation id, which must still be recorded.
+func generationNamed(t *testing.T, s *stack, workspaceID, id string) workspace.Generation {
+	t.Helper()
+
+	gens, err := s.alloc.Generations(t.Context(), workspaceID)
 	if err != nil {
 		t.Fatalf("read the generations: %v", err)
 	}
 
 	for i := range gens {
-		if gens[i].ID == run.Generation {
+		if gens[i].ID == id {
 			return gens[i]
 		}
 	}
 
-	t.Fatalf("generation %s, which a resume was asked to load, is no longer recorded", run.Generation)
+	t.Fatalf("generation %s, which a resume was asked to load, is no longer recorded", id)
 
 	return workspace.Generation{}
+}
+
+// startedFrom is the one compute of the workspace started from g, which must be the one its claim
+// names: a generation runs at most once, so a second compute started from it fails the test.
+func startedFrom(t *testing.T, s *stack, workspaceID string, g workspace.Generation) string {
+	t.Helper()
+
+	computes, err := s.alloc.WorkspaceComputesOf(t.Context(), workspaceID)
+	if err != nil {
+		t.Fatalf("read the workspace's computes: %v", err)
+	}
+
+	var from []string
+
+	for i := range computes {
+		if computes[i].GenerationID == g.ID {
+			from = append(from, computes[i].ID)
+		}
+	}
+
+	if len(from) != 1 || from[0] != g.ClaimedBy {
+		t.Errorf("generation %s was started on %v and is claimed by %q; want one compute, the one it names", g.ID,
+			from, g.ClaimedBy)
+
+		return ""
+	}
+
+	return from[0]
 }
 
 // resumeClaimHeld holds a resume's generation, before its owner's recovery, to its claim: claimed,
@@ -739,16 +787,7 @@ func resumeClaimHeld(t *testing.T, s *stack, run *crashRun) {
 
 	g := generationOf(t, s, run)
 
-	computes, err := s.alloc.WorkspaceComputesOf(t.Context(), run.Workspace)
-	if err != nil {
-		t.Fatalf("read the workspace's computes: %v", err)
-	}
-
-	started := slices.ContainsFunc(computes, func(c workspace.Compute) bool {
-		return c.ID == g.ClaimedBy && c.GenerationID == g.ID
-	})
-
-	if g.State != workspace.GenerationClaimed || !started {
+	if g.State != workspace.GenerationClaimed || startedFrom(t, s, run.Workspace, g) == "" {
 		t.Errorf("a resume needing recovery left its generation %s %s, claimed by %q; want claimed by the compute "+
 			"started from it", g.ID, g.State, g.ClaimedBy)
 	}
@@ -789,7 +828,7 @@ func crashOutcome(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, 
 
 		for i := range gens {
 			if gens[i].ID == run.Generation && (gens[i].State != workspace.GenerationConsumed ||
-				gens[i].ClaimedBy != ws.CurrentCompute) {
+				startedFrom(t, s, run.Workspace, gens[i]) != ws.CurrentCompute) {
 				t.Errorf("a resume killed once woken runs on %s, and its generation %s is %s, claimed by %s; want "+
 					"consumed by the compute it runs on", ws.CurrentCompute, gens[i].ID, gens[i].State, gens[i].ClaimedBy)
 			}
