@@ -341,6 +341,189 @@
       loop_control:
         label: "{{ item.name }}"
 
+    # A TARGET'S SECOND APPS (#991), its workspaces App and its comments App, each
+    # under the rule the runner App's keys follow, at the path `billet github-app
+    # create` writes it to: workspaces-app-private-key[-<name>].pem or
+    # comments-app-private-key[-<name>].pem under /etc/billet, never
+    # app-private-key-*, which a runner target named `workspaces` would collide
+    # with. One fact per App the config declares; whether a source was SUPPLIED,
+    # never the source itself, so the assertions below name nothing of the
+    # controller.
+    # MAPPINGS OF NAMES TO FILES, never a list or a string, whose items a refusal
+    # below would print whole; said without the value.
+    - name: Refuse second App key sources that are not mappings
+      ansible.builtin.assert:
+        that:
+          - billet_workspaces_app_key_srcs is mapping
+          - billet_comments_app_key_srcs is mapping
+        fail_msg: >-
+          billet_workspaces_app_key_srcs and billet_comments_app_key_srcs are each a
+          mapping of a target's name to a local key file, and one of them is not.
+      no_log: true
+
+    - name: Decide what this host's config asks of each target's second Apps' keys
+      no_log: true
+      ansible.builtin.set_fact:
+        billet_second_app_keys: >-
+          {{ billet_second_app_keys | default([]) + [{
+               'kind': item.1,
+               'name': item.0.name,
+               'path': item.0[item.1 ~ '_app'].private_key_path | default('', true),
+               'managed': '/etc/billet/' ~ item.1 ~ '-app-private-key'
+                          ~ ('' if item.0.name == 'default' else '-' ~ item.0.name) ~ '.pem',
+               'supplied': ((billet_workspaces_app_key_srcs if item.1 == 'workspaces'
+                             else billet_comments_app_key_srcs).get(item.0.name, '') | default('', true)) | length > 0
+             }] }}
+      loop: >-
+        {{ ((([billet_effective_config.github | combine({'name': 'default'})]
+              if (billet_effective_config.github | default(none)) is mapping else [])
+             + ((billet_effective_config.targets | default([], true))
+                if (billet_effective_config.targets | default([], true)) is sequence else []))
+            | select('mapping') | list | product(['workspaces', 'comments']) | list)
+           if billet_effective_config is mapping and not (billet_github_tokens_from_broker | bool)
+           else [] }}
+      loop_control:
+        label: "{{ item.0.name | default('?') }} {{ item.1 }}"
+      when: (item.0[item.1 ~ '_app'] | default(none)) is mapping
+
+    - name: Settle the second Apps' key facts when there are none
+      ansible.builtin.set_fact:
+        billet_second_app_keys: "{{ billet_second_app_keys | default([]) }}"
+        billet_identity_store_keeps_keys: >-
+          {{ billet_effective_config is mapping
+             and (billet_effective_config.server | default({}, true)) is mapping
+             and ((billet_effective_config.server.identity | default({}, true)) is mapping)
+             and (billet_effective_config.server.identity | default({}, true)).backend | default('', true)
+                 == 'aws-ssm' }}
+
+    # A SOURCE NAMING AN APP THE CONFIG DOES NOT DECLARE would be a secret installed
+    # for nothing; the key's name is the target's, so a typo is refused, not ignored.
+    - name: Refuse a workspaces App key for an App the config does not declare
+      ansible.builtin.assert:
+        that:
+          - >-
+            billet_second_app_keys | selectattr('kind', 'equalto', 'workspaces')
+            | selectattr('name', 'equalto', item) | list | length > 0
+        fail_msg: >-
+          A workspaces App key was passed for target {{ item }}
+          (billet_workspaces_app_key_srcs.{{ item }}), and the config declares no
+          workspaces_app for that target, so billet would never read it. Drop it, or add
+          the App to the target's block.
+      loop: "{{ billet_workspaces_app_key_srcs | list }}"
+
+    - name: Refuse a comments App key for an App the config does not declare
+      ansible.builtin.assert:
+        that:
+          - >-
+            billet_second_app_keys | selectattr('kind', 'equalto', 'comments')
+            | selectattr('name', 'equalto', item) | list | length > 0
+        fail_msg: >-
+          A comments App key was passed for target {{ item }}
+          (billet_comments_app_key_srcs.{{ item }}), and the config declares no
+          comments_app for that target, so billet would never read it. Drop it, or add the
+          App to the target's block.
+      loop: "{{ billet_comments_app_key_srcs | list }}"
+
+    - name: Refuse a second App's key the identity store keeps
+      ansible.builtin.assert:
+        that:
+          - >-
+            not (billet_identity_store_keeps_keys | bool)
+            or ((billet_workspaces_app_key_srcs | length) == 0 and (billet_comments_app_key_srcs | length) == 0)
+        fail_msg: >-
+          server.identity.backend is aws-ssm, where the identity store keeps a target's
+          workspaces and comments App keys and billet reads no file for them, so a key passed
+          as billet_workspaces_app_key_srcs or billet_comments_app_key_srcs would be a secret
+          billet never reads. Publish each with `billet github-app store-key
+          --workspaces|--comments` instead, and drop it here.
+
+    # A NODE PREPARED FOR `billet join` holds no control plane's key: the join writes
+    # its config, which names none, so a key installed here is one nothing reads.
+    - name: Refuse a second App's key on a node prepared for billet join
+      ansible.builtin.assert:
+        that:
+          - >-
+            not (billet_node_prepare_only | default(false) | bool)
+            or ((billet_workspaces_app_key_srcs | length) == 0 and (billet_comments_app_key_srcs | length) == 0)
+        fail_msg: >-
+          billet_node_prepare_only prepares a node for `billet join`, which writes a node's
+          config with no App in it, so a key passed as billet_workspaces_app_key_srcs or
+          billet_comments_app_key_srcs would be a control plane's secret on a compute host.
+          Drop them for this host.
+
+    # EACH SOURCE'S SHAPE, worked out once without saying it: an absolute path, so
+    # the file checked is the file copied (a relative one is searched for in the
+    # role's files/ too), one regular file, never a directory a copy would carry
+    # whole, and exactly one complete PEM private key (PKCS#1 RSA, or PKCS#8) of at
+    # most 64 KiB, never the empty placeholder an interrupted create leaves, a lone
+    # header, or two keys back to back. Read with errors ignored, so a file that
+    # cannot be read is a refusal below and never an exception naming it. The source
+    # is read from its mapping inline, never through a variable a play could set. What
+    # kind of key a PKCS#8 one holds is billet check's to say, which the role runs
+    # before it starts anything.
+    - name: Decide the shape of each second App's key source
+      no_log: true
+      ansible.builtin.set_fact:
+        billet_second_key_sources: >-
+          {{ billet_second_key_sources | default([]) + [{
+               'kind': item.kind,
+               'name': item.name,
+               'absolute': ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                             else billet_comments_app_key_srcs).get(item.name, '')) is abs,
+               'file': ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                         else billet_comments_app_key_srcs).get(item.name, '')) is abs
+                       and ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                             else billet_comments_app_key_srcs).get(item.name, '')) is file,
+               'key': ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                        else billet_comments_app_key_srcs).get(item.name, '')) is abs
+                      and ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                            else billet_comments_app_key_srcs).get(item.name, '')) is file
+                      and (lookup('ansible.builtin.file', (billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                           else billet_comments_app_key_srcs).get(item.name, ''), errors='ignore', rstrip=false)
+                           | default('', true) | string) is match(billet_second_key_pem)
+                      and (lookup('ansible.builtin.file', (billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                           else billet_comments_app_key_srcs).get(item.name, ''), errors='ignore', rstrip=false)
+                           | default('', true) | string | length) <= 65536
+             }] }}
+      vars:
+        # ONE KEY, WHOLE: its header and footer name the same form, and only base64
+        # lines lie between them, however long (a body on one line is a usable key).
+        billet_second_key_pem: '^-----BEGIN ((?:RSA )?)PRIVATE KEY-----\r?\n([A-Za-z0-9+/=]+\r?\n)+-----END \1PRIVATE KEY-----\s*$'
+      loop: "{{ billet_second_app_keys | selectattr('supplied') | list }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.kind }}"
+
+    - name: Refuse a second App's key source that is not one key file
+      ansible.builtin.assert:
+        that:
+          - item.absolute
+          - item.file
+          - item.key
+        fail_msg: >-
+          The {{ item.kind }} App key passed for target {{ item.name }}
+          (billet_{{ item.kind }}_app_key_srcs.{{ item.name }}) is
+          {{ 'not an absolute path' if not item.absolute
+             else ('not one regular file on the controller' if not item.file
+                   else 'not exactly one PEM private key of at most 64 KiB that the controller can read') }}.
+      loop: "{{ billet_second_key_sources | default([]) }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.kind }}"
+
+    - name: Refuse a second App's key this role cannot install where the config reads it
+      ansible.builtin.assert:
+        that:
+          - item.path == item.managed or not item.supplied
+        fail_msg: >-
+          {{ 'github' if item.name == 'default' else 'targets[' ~ item.name ~ ']' }}.{{ item.kind }}_app.private_key_path
+          is {{ item.path if item.path | length > 0 else 'not set' }}, but this role installs that
+          App's key only to {{ item.managed }}. Installing the one you passed would leave a secret on
+          the host that billet never reads. Either provision {{ item.path }} by whatever manages it and
+          drop billet_{{ item.kind }}_app_key_srcs.{{ item.name }}, or set its private_key_path to
+          {{ item.managed }}.
+      loop: "{{ billet_second_app_keys }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.kind }}"
+
     - name: Validate billet host inputs
       ansible.builtin.assert:
         that:

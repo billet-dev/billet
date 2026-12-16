@@ -987,6 +987,8 @@
     - >-
       billet_config_install.changed | default(false) or
       billet_private_key_install.changed | default(false) or
+      (billet_second_key_install.results | default([]) | selectattr('changed', 'equalto', true)
+       | map(attribute='item') | selectattr('kind', 'equalto', 'comments') | list | length > 0) or
       billet_server_environment_install.changed | default(false) or
       billet_state_ca_bundle_install.changed | default(false) or
       (billet_unit_templates_by_unit.values() | selectattr('changed', 'equalto', true) | list | length > 0)
