@@ -1558,18 +1558,38 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		// A FIRST PAINT, read in its place among the frames (#2191): the hub holds it to its page's
+		// main frame, which the commit before it named.
+		if ev.Method == "Page.lifecycleEvent" && ev.Session != "" {
+			var p struct {
+				FrameID  string `json:"frameId"`
+				LoaderID string `json:"loaderId"`
+				Name     string `json:"name"`
+			}
+
+			if json.Unmarshal(ev.Params, &p) == nil && p.Name == "firstPaint" {
+				b.hub.painted(ev.Session, p.FrameID, p.LoaderID)
+			}
+
+			return
+		}
+
 		if ev.Method != "Page.frameNavigated" || ev.Session == "" {
 			return
 		}
 
 		var p struct {
 			Frame struct {
+				ID       string `json:"id"`
 				ParentID string `json:"parentId"`
+				LoaderID string `json:"loaderId"`
 			} `json:"frame"`
+			Type string `json:"type"`
 		}
 
+		// A DOCUMENT RESTORED FROM THE BACK-FORWARD CACHE has painted, and says no first paint again.
 		if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ParentID == "" {
-			b.hub.navigated(ev.Session)
+			b.hub.navigated(ev.Session, p.Frame.ID, p.Frame.LoaderID, p.Type == "BackForwardCacheRestore")
 		}
 	})
 }
@@ -1615,7 +1635,7 @@ type pageStep struct {
 
 // setupPage gives an attached page what every page gets before it runs: its page
 // events, which a screencast needs, the hook's scripts and a compact device's
-// emulation, and then lets it run. A page any of that failed for is closed rather than
+// emulation, its lifecycle events best-effort (#2191), and then lets it run. A page any of that failed for is closed rather than
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
 	steps := []pageStep{{"Page.enable", nil}}
@@ -1650,6 +1670,17 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 			prepared = false
 
 			break
+		}
+	}
+
+	// ITS LIFECYCLE EVENTS, best-effort (#2191): a page's first paint after its commit releases its
+	// held frame, which Chrome says only once they are enabled, and nothing a page runs sees them; a
+	// page without them has its held frames take input at the cap, and runs all the same.
+	if prepared {
+		if err := b.cdp.Call(sctx, session, "Page.setLifecycleEventsEnabled", map[string]any{"enabled": true},
+			nil); err != nil && ctx.Err() == nil && !closedChan(b.cdp.Done()) {
+			e.cfg.Log.Warn("a page's lifecycle events were not enabled: its live view's held frames take input at "+
+				"their cap", "error", err)
 		}
 	}
 
@@ -3071,5 +3102,15 @@ func closeListeners(ls *Listeners) {
 		if l != nil {
 			_ = l.Close()
 		}
+	}
+}
+
+// closedChan says whether ch is closed, without waiting.
+func closedChan(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }

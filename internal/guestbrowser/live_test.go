@@ -659,7 +659,7 @@ func TestTheWatchedPagesFocusIsToldToViewers(t *testing.T) {
 		synctest.Wait()
 		drain(v)
 
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 
 		time.Sleep(focusEvery)
 		synctest.Wait()
@@ -847,7 +847,7 @@ func TestAViewerJoiningLateIsShownTheLatestFrame(t *testing.T) {
 		}
 
 		h.onFrame(ctx, "S1", frameParams(t, []byte("still"), 2), h.frameDocOf("S1"))
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 
 		if _, ok := frameOf(first); ok {
 			t.Error("a frame of the last document was left waiting for a viewer")
@@ -884,10 +884,10 @@ func TestInputForADocumentThePageLeftIsDropped(t *testing.T) {
 		h.dispatch(ctx, holder, inputTarget{"T1", 1}, "Input.insertText", text("same-document"))
 
 		// A COMMIT OF A PAGE THE HUB DOES NOT HAVE CHANGES NOTHING OF ITS OWN.
-		h.navigated("S9")
+		h.navigated("S9", "F9", "L1", false)
 		h.dispatch(ctx, holder, inputTarget{"T1", 1}, "Input.insertText", text("after-another-session"))
 
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 		h.dispatch(ctx, holder, inputTarget{"T1", 1}, "Input.insertText", text("for-the-last-document"))
 		h.dispatch(ctx, holder, inputTarget{"T1", 2}, "Input.insertText", text("before-a-frame"))
 
@@ -1213,7 +1213,7 @@ func TestAFocusReadAcrossACommitIsNotTold(t *testing.T) {
 		drain(v)
 
 		<-f.started
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 		drain(v)
 
 		f.mu.Lock()
@@ -1425,7 +1425,7 @@ func TestInputHeldForThePipeAcrossACommitIsNotWritten(t *testing.T) {
 		}()
 
 		<-f.started
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 		close(gate)
 		<-dispatched
 
