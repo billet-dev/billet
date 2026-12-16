@@ -90,13 +90,14 @@ func chromeLine(ctx context.Context, store componentsChecker, who, image, genera
 		return fmt.Sprintf("%s: could not tell what its completion said of Chrome's directory: %v", who, err)
 	case refused:
 		return fmt.Sprintf("%s, whose completion's guest said its digest of Chrome's directory was refused (a file "+
-			"of it open for writing, a filesystem without leases, a name that is no file, directory or link, or a "+
-			"bound passed), so a browser golden built from it reads Chrome unverified; the guest's word, worth a look "+
-			"before `billet images pull` completes another", who)
+			"of it open for writing, a filesystem without leases, a name that is no file, directory or link, a mount, "+
+			"a bound passed, or a read that failed, for example), so a browser golden built from it reads Chrome "+
+			"unverified; the guest's word, worth a look before `billet images pull` completes another", who)
 	default:
 		return fmt.Sprintf("%s, whose completion said no digest of Chrome's directory, so a browser golden built "+
-			"from it reads Chrome unverified: its image's billet takes no digest, or could not be run, or answered "+
-			"as one that takes none", who)
+			"from it reads Chrome unverified: its image's billet takes no digest, could not be run, or answered as one "+
+			"that takes none, or it was completed by a billet that recorded none (before #1109, or a refusal before "+
+			"#2168)", who)
 	}
 }
 

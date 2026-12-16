@@ -547,7 +547,7 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 	}
 
 	for _, call := range f.calls {
-		if strings.Contains(strings.Join(call, " "), ChromeKey) {
+		if strings.Contains(strings.Join(call, " "), ChromeKey+".") {
 			t.Fatalf("a completion that said nothing of Chrome recorded a digest: %v", call)
 		}
 	}

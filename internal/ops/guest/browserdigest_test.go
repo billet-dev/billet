@@ -28,8 +28,11 @@ func TestTheBrowserDigestCommandSaysARefusalApartByItsStatus(t *testing.T) {
 	dir := t.TempDir()
 	chrome := filepath.Join(dir, "chrome", "chrome")
 
-	if err := os.MkdirAll(filepath.Dir(chrome), 0o755); err != nil ||
-		os.WriteFile(chrome, []byte("a browser"), 0o755) != nil {
+	if err := os.MkdirAll(filepath.Dir(chrome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(chrome, []byte("a browser"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -46,12 +49,17 @@ func TestTheBrowserDigestCommandSaysARefusalApartByItsStatus(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var out bytes.Buffer
+			var out, errOut bytes.Buffer
 
-			err := browser(t.Context(), cli.Env{Stdout: &out, Stderr: &out, Stdin: strings.NewReader("")},
+			err := browser(t.Context(), cli.Env{Stdout: &out, Stderr: &errOut, Stdin: strings.NewReader("")},
 				append([]string{"digest"}, c.args...))
 			if got := cli.ExitStatus(err); err == nil || got != c.code {
 				t.Errorf("%v, exit %d, want %d", err, got, c.code)
+			}
+
+			// NOTHING ON ITS STANDARD OUTPUT, which a completion reads as the digest.
+			if out.Len() != 0 {
+				t.Errorf("it printed %q, want nothing", out.String())
 			}
 		})
 	}

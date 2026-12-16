@@ -241,7 +241,8 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		"Chrome is not asked for": {
 			env:        []string{"DIGEST=" + testChromeDigest},
 			components: []string{"codeql"},
-			wantPosted: []string{"prepared=0", "fsck=0"},
+			// AND THE REST OF THE REPORT FOLLOWS, past the case a digest never asked for reads.
+			wantPosted: []string{"prepared=0", "fsck=0", "installed=google-chrome 155.0.8059.84", "why=codeql installer"},
 			notRan:     []string{"guest browser digest"},
 		},
 		"the image does not mount": {
@@ -272,7 +273,7 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 			// THE COMPLETER'S OWN REPORT NAMES A DIGEST, which no report may carry from it.
 			stub(t, bin, "chroot", `echo "chroot $*" >>"$LOG"
 case "$*" in *"guest browser digest"*) printf "$DIGEST\n"; exit "${DIGEST_STATUS:-0}" ;; esac
-printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\nchrome=`+
+printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\nchrome_refused=1\nchrome=`+
 				strings.Repeat("e", 64)+`\n' >"$BILLET_COMPLETION_REPORT"`)
 			stub(t, bin, "curl", `cat >"$POSTED"`)
 
