@@ -1679,7 +1679,19 @@ func (r *Runner) workspaceDestroy(ctx context.Context, cmd nodeapi.WorkspaceComm
 	// sees, so the guest ends its agent and writes the home back before it is.
 	asked := r.settleHome(ctx, cmd, inst.ID, false, out)
 
-	teardown, err := r.provider.Destroy(ctx, inst.ID)
+	// A BROWSER SESSION'S VMM ONLY WHILE ITS RECORD SAYS IT IS THAT SESSION'S (#1138), where the
+	// command names its session and the backend can hold the teardown to it: an instance recorded
+	// as another's is left as it is, and so is its charge.
+	destroy := r.provider.Destroy
+	if cmd.BrowserSession != "" {
+		if held, err := capability[provider.BrowserTeardown](r.provider, "hold a teardown to its session"); err == nil {
+			destroy = func(ctx context.Context, id string) (provider.Teardown, error) {
+				return held.DestroyBrowser(ctx, id, cmd.BrowserSession)
+			}
+		}
+	}
+
+	teardown, err := destroy(ctx, inst.ID)
 	if err != nil {
 		return fmt.Errorf("destroy %s: %w", name, err)
 	}

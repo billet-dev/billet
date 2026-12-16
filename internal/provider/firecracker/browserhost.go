@@ -195,6 +195,34 @@ func (p *Provider) servesAsAsked(spec provider.Spec) bool {
 	return p.egress != nil && p.egress.Serves(spec.Name, spec.Egress)
 }
 
+var _ provider.BrowserTeardown = (*Provider)(nil)
+
+// DestroyBrowser ends instance only while its record, read under the same hold of the lease's
+// lock that stops its VMM, says it is session's fork (#1138), as a launch's own teardown is held
+// (destroyUnserved, destroyUnproved): an instance recorded as another session's, or as no
+// session's, is left as it is, its charge with it. No jail is nothing to hold it to, and its
+// leftovers are cleaned up as Destroy cleans them.
+func (p *Provider) DestroyBrowser(ctx context.Context, instance, session string) (provider.Teardown, error) {
+	// A TEARDOWN NAMING NO SESSION NAMES NONE A RECORD HOLDS, and is refused as another's is.
+	err := p.destroyGuarded(ctx, instance, func(j jail) error {
+		res, err := resourcesOf(j)
+		if err != nil {
+			return err
+		}
+
+		if !sessionsFork(res, session) {
+			return fmt.Errorf("firecracker: %w: %s %w", provider.ErrNotWorkspace, instance, errNotThisSession)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return provider.TeardownRequested, err
+	}
+
+	return provider.TeardownStopped, nil
+}
+
 // destroyUnserved ends spec's fork of session, not served as its start's full workspace, only
 // while its record, read under the same hold of the lease's lock as the teardown, still names
 // session and it is still not served so: what was not served when it was read may be by the time
