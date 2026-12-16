@@ -12,7 +12,7 @@ Every step before it still assumes GitHub. A server's configuration is refused w
 
 **1. A deployment with no GitHub is a configuration of its own, and only a jobs-less one.**
 
-- `github:` and `targets:` may both be absent only where `server.jobs` is false. A deployment with no GitHub runs no jobs, no workspaces and no goldens built from a repository: each of those is GitHub's by its nature, and the config refuses the blocks that ask for them (`server.workspaces`, a repository golden's rebuild, `server.edge.github`, `server.edge.tokens`, `server.edge.fleet`, an issuer's `link_github`) where no GitHub is configured.
+- `github:` and `targets:` may both be absent only where `server.jobs` is false. A deployment with no GitHub runs no jobs, no workspaces and no goldens built from a repository: each of those is GitHub's by its nature, and the config refuses the blocks that ask for them (`server.workspaces`, a repository golden's rebuild, `server.edge.github`, `server.edge.tokens`, `server.edge.fleet`, an issuer's `link_github`, and `server.token_broker`, which holds App keys there are none of) where no GitHub is configured.
 - A jobs-less deployment may still configure GitHub, for its own reasons; `server.jobs: false` says nothing about GitHub (agreed with #2198).
 - Nothing absent is inferred from anything broken: the plane takes the absence from its configuration alone. It never decides that GitHub is unconfigured because GitHub did not answer.
 
