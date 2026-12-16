@@ -573,3 +573,74 @@ func TestARegistrationWaitsForTheLockOnlyWithinItsBound(t *testing.T) {
 		t.Fatalf("Read = %+v, %v, want nothing written", entries, err)
 	}
 }
+
+// FREE IS THE LOWEST BLOCK FROM ITS START THAT NO OTHER BASE'S RANGE INTERSECTS, ending within its
+// bound: a range on the same base shares, the next block is taken past one another holds, and
+// nothing is answered where no block is left, the start is past the bound, or a block is empty.
+func TestFreeIsTheLowestBlockNoOtherBaseHolds(t *testing.T) {
+	t.Parallel()
+
+	g := registry(t)
+	mine, theirs := base(t), base(t)
+
+	if err := g.Register(deploymentA, Range{Min: 1000, Count: 100}, theirs, neverHeld); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := g.Register(deploymentB, Range{Min: 1100, Count: 100}, mine, neverHeld); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := g.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		base                 Base
+		count, from, highest int
+		want                 int
+		free                 bool
+	}{
+		"past another base's":    {base: mine, count: 100, from: 1000, highest: 2000, want: 1100, free: true},
+		"no base shares nothing": {base: Base{}, count: 100, from: 1000, highest: 2000, want: 1200, free: true},
+		"the first block free":   {base: mine, count: 100, from: 1200, highest: 2000, want: 1200, free: true},
+		"no block left":          {base: Base{}, count: 100, from: 1000, highest: 1199},
+		"the last block exactly": {base: Base{}, count: 100, from: 1000, highest: 1299, want: 1200, free: true},
+		"a start past the bound": {base: mine, count: 100, from: 3000, highest: 2000},
+		"an empty block":         {base: mine, count: 0, from: 1000, highest: 2000},
+	} {
+		got, ok := Free(entries, tc.base, tc.count, tc.from, tc.highest)
+		if ok != tc.free || (ok && got != tc.want) {
+			t.Errorf("%s: Free = %d, %v, want %d, %v", name, got, ok, tc.want, tc.free)
+		}
+	}
+}
+
+// CHECKSTART PASSES OVER THE DEPLOYMENT'S OWN ENTRY, AS ITS START DOES, WHERE CHECK DOES NOT: its node
+// claimed under the old base, and a probe there would share its uids, while its start on the new
+// base proved the old one holds no jail of it.
+func TestCheckStartPassesOverItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	g := registry(t)
+	oldBase, newBase := base(t), base(t)
+	r := Range{Min: 900000, Count: 1024}
+
+	if err := g.Register(deploymentA, r, oldBase, neverHeld); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := g.CheckStart(deploymentA, r, newBase)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("CheckStart beside its own entry on another base = %+v, %v, want passed", entries, err)
+	}
+
+	if _, err := g.CheckStart(deploymentB, r, newBase); err == nil {
+		t.Fatal("CheckStart passed over another deployment's entry")
+	}
+
+	if err := g.Check(deploymentA, r, newBase); err == nil {
+		t.Fatal("Check passed over its own entry on another base")
+	}
+}
