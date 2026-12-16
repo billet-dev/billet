@@ -62,8 +62,12 @@ var (
 )
 
 // crashMatrixBudget is the least time the matrix starts with: nineteen rows of up to a five
-// minute crash and a nine minute recovery each, a setup and a teardown.
-const crashMatrixBudget = 4 * time.Hour
+// minute crash and a nine minute recovery each (two of them with a second crash), a setup, and
+// the teardown's own allowance, which the rows stop short of.
+const (
+	crashMatrixBudget = 6 * time.Hour
+	crashTeardownTime = 30 * time.Minute
+)
 
 // crashUndoneBefore are the suspension's steps before its record is durable: one killed there is
 // undone, its original VMM kept running, never a generation.
@@ -172,8 +176,17 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 	// shorter than this ends the binary mid-row, with no teardown run. Refused before the setup
 	// makes anything.
 	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < crashMatrixBudget {
-		t.Fatalf("the crash matrix needs %s; run it with -timeout 5h", crashMatrixBudget)
+		t.Fatalf("the crash matrix needs %s; run it with -timeout 7h", crashMatrixBudget)
 	}
+
+	// THE ROWS END BEFORE THE TEST'S DEADLINE BY THE TEARDOWN'S ALLOWANCE, so a row that runs
+	// long fails while the registered teardown still has time to run.
+	rows, cancelRows := context.WithCancel(t.Context())
+	if deadline, ok := t.Deadline(); ok {
+		rows, cancelRows = context.WithDeadline(t.Context(), deadline.Add(-crashTeardownTime))
+	}
+
+	defer cancelRows()
 
 	dir := t.TempDir()
 	nonce := rand.Text()
@@ -181,7 +194,7 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 	// THE TEARDOWN RUNS WHATEVER BECAME OF THE MATRIX, on a context of its own, since the test's
 	// is cancelled before its cleanups run.
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), crashTeardownTime-time.Minute)
 		defer cancel()
 
 		if err := runCrashPhase(ctx, t, dir, nonce, "teardown", "", "", false); err != nil {
@@ -189,14 +202,14 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 		}
 	})
 
-	if err := runCrashPhase(t.Context(), t, dir, nonce, "setup", "", "", false); err != nil {
+	if err := runCrashPhase(rows, t, dir, nonce, "setup", "", "", false); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 
 	row := func(step, armed string) {
 		began := time.Now()
 
-		if err := runCrashPhase(t.Context(), t, dir, nonce, "crash", step, "", true); err != nil {
+		if err := runCrashPhase(rows, t, dir, nonce, "crash", step, "", true); err != nil {
 			t.Fatalf("step %s: %v", step, err)
 		}
 
@@ -206,12 +219,12 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 		if armed != "" {
 			label += ", then " + armed
 
-			if err := runCrashPhase(t.Context(), t, dir, nonce, "recover", step, armed, true); err != nil {
+			if err := runCrashPhase(rows, t, dir, nonce, "recover", step, armed, true); err != nil {
 				t.Fatalf("step %s: %v", label, err)
 			}
 		}
 
-		if err := runCrashPhase(t.Context(), t, dir, nonce, "recover", step, "", false); err != nil {
+		if err := runCrashPhase(rows, t, dir, nonce, "recover", step, "", false); err != nil {
 			t.Fatalf("step %s: the recovery after the crash failed: %v", label, err)
 		}
 
@@ -679,18 +692,39 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 // VMM it began on (its pid and start time) runs on, holding the checkout, and the generation it
 // made is invalid. One killed after it is complete: the generation it made is the one eligible,
 // holding the checkout. A resume never leaves its workspace suspended, its generation claimed; one
-// killed once its guest was recorded woken in its jail runs, never needing recovery. A resume's
-// other rows may run or need recovery, which is logged.
+// killed once its guest was recorded woken in its jail runs on the compute that claimed the
+// generation, which is consumed; one killed at any step before is never answered running (its
+// VMM, absent or never released, is ended) and needs recovery. A completed suspension's VMM is
+// gone, by its own pid and start time, whatever its jail says.
 func crashOutcome(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, step string, ws workspace.Workspace) {
 	t.Helper()
 
 	if !strings.HasPrefix(step, "suspend-") {
-		switch {
-		case ws.State == workspace.StateSuspended:
-			t.Errorf("a resume killed at %s left the workspace suspended, its generation %s asked to load", step,
-				run.Generation)
-		case step == "resume-woken" && ws.State != workspace.StateRunning:
+		if step != "resume-woken" {
+			if ws.State != workspace.StateNeedsRecovery {
+				t.Errorf("a resume killed at %s, before its guest was recorded woken, left the workspace %s; want "+
+					"needing recovery", step, ws.State)
+			}
+
+			return
+		}
+
+		if ws.State != workspace.StateRunning {
 			t.Errorf("a resume killed once its guest was recorded woken left the workspace %s; want running", ws.State)
+
+			return
+		}
+
+		gens, err := s.alloc.Generations(t.Context(), run.Workspace)
+		if err != nil {
+			t.Fatalf("read the generations: %v", err)
+		}
+
+		for i := range gens {
+			if gens[i].ID == run.Generation && gens[i].State != workspace.GenerationConsumed {
+				t.Errorf("a resume killed once woken runs, and its generation %s is %s; want consumed", gens[i].ID,
+					gens[i].State)
+			}
 		}
 
 		return
@@ -725,6 +759,11 @@ func crashOutcome(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, 
 
 		if got := eligibleGeneration(t, s, run.Workspace); got != made[0].ID {
 			t.Errorf("a suspension killed at %s made %s, and %s is the eligible one", step, made[0].ID, got)
+		}
+
+		// GONE BY ITS OWN IDENTITY, not only by its jail, which a faulty teardown could remove first.
+		if processRuns(t, run.VMM) {
+			t.Errorf("a suspension killed at %s completed, and the VMM it began on still runs: %v", step, run.VMM)
 		}
 
 		return
@@ -866,8 +905,10 @@ func sandboxVMMs(t *testing.T, base string) []vmmProcess {
 		t.Fatalf("read the sandbox's chroot base: %v", err)
 	}
 
+	// THE PROVIDER'S LAYOUT ALONE: a Firecracker executable's directory, each jail a directory in
+	// it. What else the base holds (the lifecycle's lock files) is no jail.
 	for _, e := range execs {
-		if !e.IsDir() {
+		if !e.IsDir() || !strings.Contains(e.Name(), "firecracker") {
 			continue
 		}
 
@@ -877,6 +918,10 @@ func sandboxVMMs(t *testing.T, base string) []vmmProcess {
 		}
 
 		for _, j := range jails {
+			if !j.IsDir() {
+				continue
+			}
+
 			var st syscall.Stat_t
 
 			switch err := syscall.Lstat(filepath.Join(base, e.Name(), j.Name(), "root"), &st); {
@@ -937,6 +982,33 @@ func sandboxVMMs(t *testing.T, base string) []vmmProcess {
 	return found
 }
 
+// processRuns says whether the process p names still runs: its pid with the start time it had.
+// A read that fails for anything but a process gone fails the test.
+func processRuns(t *testing.T, p vmmProcess) bool {
+	t.Helper()
+
+	if p.PID == 0 {
+		t.Fatal("no VMM process was recorded before the crash")
+	}
+
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(p.PID) + "/stat")
+	switch {
+	case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH):
+		return false
+	case err != nil:
+		t.Fatalf("read process %d: %v", p.PID, err)
+	}
+
+	_, rest, _ := bytes.Cut(stat, []byte(") "))
+
+	fields := strings.Fields(string(rest))
+	if len(fields) < 20 {
+		t.Fatalf("process %d's stat is %q", p.PID, stat)
+	}
+
+	return fields[19] == p.Start
+}
+
 func describeGenerations(gens []workspace.Generation) string {
 	parts := make([]string, 0, len(gens))
 	for i := range gens {
@@ -964,10 +1036,32 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 
 	var computes []workspace.Compute
 
-	if run.Workspace != "" {
-		ws := workspaceIn(t, s, run.Workspace)
+	// WHATEVER THE STACK STILL LISTS, swept once the workspace's destroy has had its chance and
+	// before its checkout is removed, which a VMM's mapping would hold.
+	sweep := func() {
+		instances, err := s.provider.List(ctx)
+		if err != nil {
+			t.Errorf("list what the matrix left: %v", err)
 
-		if ws.State != workspace.StateDestroyed {
+			return
+		}
+
+		for _, inst := range instances {
+			if _, err := s.provider.Destroy(ctx, inst.ID); err != nil {
+				t.Errorf("sweep %s: %v", inst.ID, err)
+			}
+		}
+	}
+
+	if run.Workspace == "" {
+		sweep()
+	} else {
+		ws, err := s.alloc.Workspace(ctx, run.Workspace)
+		if err != nil {
+			t.Errorf("read the workspace: %v", err)
+		}
+
+		if err == nil && ws.State != workspace.StateDestroyed {
 			if err := s.scheduler.Workspaces().Request(ctx, run.Workspace, workspace.RequestDestroy,
 				"octocat"); err != nil {
 				t.Errorf("request destroy: %v", err)
@@ -975,10 +1069,14 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 				// A DESTROY THAT STALLS IS SAID, and everything below still runs.
 				deadline := time.Now().Add(5 * time.Minute)
 
-				for workspaceIn(t, s, run.Workspace).State != workspace.StateDestroyed {
+				for {
+					now, err := s.alloc.Workspace(ctx, run.Workspace)
+					if err == nil && now.State == workspace.StateDestroyed {
+						break
+					}
+
 					if time.Now().After(deadline) {
-						t.Errorf("the workspace was not destroyed within five minutes; it is %s",
-							workspaceIn(t, s, run.Workspace).State)
+						t.Errorf("the workspace was not destroyed within five minutes; it is %s (%v)", now.State, err)
 
 						break
 					}
@@ -988,26 +1086,16 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 			}
 		}
 
-		var err error
 		if computes, err = s.alloc.WorkspaceComputesOf(ctx, run.Workspace); err != nil {
 			t.Errorf("read the workspace's computes: %v", err)
 		}
+
+		sweep()
 
 		if ws.Volume != "" {
 			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+ws.Volume)
 			env.purgeTrashed(t, ctx, ws.Volume)
 		}
-	}
-
-	// WHATEVER THE STACK STILL LISTS: the sweep every phase's stack left to this one.
-	if instances, err := s.provider.List(ctx); err == nil {
-		for _, inst := range instances {
-			if _, err := s.provider.Destroy(ctx, inst.ID); err != nil {
-				t.Errorf("sweep %s: %v", inst.ID, err)
-			}
-		}
-	} else {
-		t.Errorf("list what the matrix left: %v", err)
 	}
 
 	for i := range computes {
