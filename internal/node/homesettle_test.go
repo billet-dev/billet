@@ -472,6 +472,12 @@ func TestASuspendCarriesItsHoldersBothWays(t *testing.T) {
 			provider.ErrSuspendVMMEnded), aborted: true, vmmEnded: true},
 		"refused for its agent": {suspendErr: fmt.Errorf("%w: a suspension: %w", provider.ErrSuspendAborted,
 			provider.ErrSuspendAgentBusy), aborted: true, wantFor: nodeapi.AbortedForAgent},
+		// #2186: a guest whose hold did not listen yet is said so, as the provider's barrier says it.
+		"refused for a guest not ready": {suspendErr: fmt.Errorf("%w: a suspension: the guest's barrier was not "+
+			"asked: %w", provider.ErrSuspendAborted, provider.ErrNoGuestListener), aborted: true,
+			wantFor: nodeapi.AbortedForGuest},
+		"refused for anything else": {suspendErr: fmt.Errorf("%w: a suspension: the barrier refused",
+			provider.ErrSuspendAborted), aborted: true},
 		"refused for its holders": {suspendErr: fmt.Errorf("%w: a suspension: %w", provider.ErrSuspendAborted,
 			&provider.HoldersRefused{Holders: held}), wantHeld: 41, aborted: true},
 		"ended them and aborted": {end: true, suspendErr: errors.Join(fmt.Errorf("%w: a suspension",

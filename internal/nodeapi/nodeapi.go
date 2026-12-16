@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 127
+	Version = 128
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1618,6 +1618,17 @@ const (
 	// REPORTED, NEVER REFUSED: a node below it ignores the field and destroys by the compute's
 	// name, as every node did, and the name is the compute's own. MinVersion does not move.
 	VersionBrowserTeardown = 127
+
+	// VersionSuspendGuestNotReady is the version from which an aborted suspend's answer says its
+	// node never reached the guest's barrier because nothing in the guest listened there yet
+	// (WorkspaceResult.AbortedFor, AbortedForGuest, #2186): a guest just started, or just recovered,
+	// whose hold is not up. The plane keeps such a suspension and asks it again, backing off, until
+	// a bound from its first refusal, rather than dropping its owner's request.
+	//
+	// REPORTED, NOT REFUSED: a node says it only to a plane at it, and below it says the abort with
+	// no reason, which such a plane reads as any other refusal and asks nothing again, as before.
+	// MinVersion does not move.
+	VersionSuspendGuestNotReady = 128
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
@@ -1650,9 +1661,15 @@ const (
 	StartColdNoRestorer = "no_restorer"
 )
 
-// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
-// within its bound (#1682): the one reason WorkspaceResult.AbortedFor names.
-const AbortedForAgent = "agent"
+// The reasons WorkspaceResult.AbortedFor names, a closed set.
+const (
+	// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
+	// within its bound (#1682).
+	AbortedForAgent = "agent"
+	// AbortedForGuest is an aborted suspend its node never asked of the guest's barrier because
+	// nothing in the guest listened there yet (#2186), from VersionSuspendGuestNotReady.
+	AbortedForGuest = "guest"
+)
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
 // enough that a claim an operator's resume released stops refusing a retry within
