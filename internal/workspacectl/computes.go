@@ -290,8 +290,9 @@ func (c *Computes) Launch(ctx context.Context, cmp workspace.Compute, kind nodea
 	return started, err
 }
 
-// Start is Launch, answering also what the node said of a start it proved: a browser
-// session's start carries what its engine verified.
+// Start is Launch, answering also what the node said of a start it proved (a browser
+// session's start carries what its engine verified), and of one it answered and did not take,
+// as StartAt does.
 func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand,
 ) (*nodeapi.WorkspaceResult, bool, error) {
@@ -300,9 +301,9 @@ func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeap
 
 // StartAt is Start held to a process at minWire at least, whatever the body says: a start
 // whose later commands only that wire carries (a browser context's save) never runs on a
-// process that could not take them. A start its node answered and did not take answers what
-// the node said beside it, for a caller that reads it (a browser start's ProfileAbsent, #1187);
-// only a start it took answers started.
+// process that could not take them. A start its node answered not attempted, or without
+// saying whether anything started, answers what the node said beside it, for a caller that
+// reads it (a browser start's ProfileAbsent, #1187); only a start it took answers started.
 func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand, minWire int,
 ) (*nodeapi.WorkspaceResult, bool, error) {

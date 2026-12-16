@@ -667,7 +667,8 @@ func TestAProfileIsPushedAgainOnlyWhenItsNodeLacksIt(t *testing.T) {
 	// THE START'S ANSWER LOST: asked again and again, it is pushed once.
 	answer(nodeapi.CommandResult{Error: "the start's answer was lost", Workspace: &nodeapi.WorkspaceResult{}})
 
-	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID}); err != nil {
+	next, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+	if err != nil {
 		t.Fatalf("Start from the saved context: %v", err)
 	}
 
@@ -694,8 +695,9 @@ func TestAProfileIsPushedAgainOnlyWhenItsNodeLacksIt(t *testing.T) {
 	h.advance(time.Second)
 	h.pass(t)
 
-	if pushed, _ := counts(); pushed != 1 {
-		t.Fatalf("a start not attempted for another reason pushed %d times in all, want still 1", pushed)
+	if pushed, named := counts(); pushed != 1 || named != 3 {
+		t.Fatalf("a start not attempted for another reason pushed %d and named %d in all, want 1 and 3", pushed,
+			named)
 	}
 
 	// A NODE THAT TOOK THE START AND NO LONGER HOLDS THE PACK (its engine lost the launch, its spool
@@ -706,6 +708,19 @@ func TestAProfileIsPushedAgainOnlyWhenItsNodeLacksIt(t *testing.T) {
 
 	if err := h.passed(t); err == nil {
 		t.Fatal("a start whose node holds no pack was taken as one")
+	}
+
+	// ITS ASKING NAMED THE PACK, AND ITS ANSWER FORGOT IT.
+	if pushed, named := counts(); pushed != 1 || named != 4 {
+		t.Fatalf("a start answered ProfileAbsent pushed %d and named %d in all, want 1 and 4", pushed, named)
+	}
+
+	h.c.mu.Lock()
+	_, remembered := h.c.pushed[next.ID]
+	h.c.mu.Unlock()
+
+	if remembered {
+		t.Fatal("a pack its node said it no longer holds is still remembered")
 	}
 
 	h.wire.mu.Lock()
