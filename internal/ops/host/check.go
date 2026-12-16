@@ -60,16 +60,18 @@ type checkOptions struct {
 // refused" are different things to tell an operator and different things for a
 // caller to act on — and the reason this type exists at all is that a caller
 // which only made the refusal fatal would accept "never attempted" as proof.
-// The fifth is "there was nothing to verify", which only a node-only host
-// reaches: config validation requires a github section for the server role.
+// The fifth is "there was nothing to verify": a node-only host, or a control plane
+// whose configuration serves no GitHub at all (ADR-065), which `billet local up`
+// admits only where that configuration says so itself (serverMayStart).
 //
 // The zero value is githubNotConfigured, which is the safe direction: a caller
 // that forgets to set it cannot read a pass out of it.
 type githubVerdict int
 
 const (
-	// githubNotConfigured is a config with no github: section — a node-only
-	// host, where there is nothing to verify.
+	// githubNotConfigured is a config with no github: section and no target — a
+	// node-only host, or a control plane that serves no GitHub — where there is
+	// nothing to verify.
 	githubNotConfigured githubVerdict = iota
 	// githubSkipped means the verification never ran.
 	githubSkipped
@@ -113,6 +115,18 @@ func (v githubVerdict) String() string {
 // says plainly what it did not prove.
 type checkReport struct {
 	github githubVerdict
+}
+
+// serverMayStart says whether `billet local up` may start a control plane on verdict: only once its
+// App is verified, or where its configuration names no GitHub at all (noGitHub) and so there was
+// nothing to verify. A control plane with an App that could not be verified, for whatever reason,
+// is never started.
+func serverMayStart(verdict githubVerdict, noGitHub bool) bool {
+	if noGitHub {
+		return verdict == githubNotConfigured
+	}
+
+	return verdict == githubVerified
 }
 
 // cmdCheck is the explicit "is this deployment sane" command.
@@ -289,6 +303,13 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// holds one App per owner, and a check that verified one and reported "the
 	// App is fine" would be vouching for a credential it never tested.
 	targets := cfg.GitHubTargets()
+
+	// A CONTROL PLANE THAT SERVES NO GITHUB SAYS SO (ADR-065): it runs applications' browser
+	// sessions alone, and there is no App to verify, which its configuration says, never a
+	// GitHub that did not answer.
+	if cfg.Server != nil && len(targets) == 0 {
+		fmt.Fprintf(env.Stdout, "github   none: this control plane serves no GitHub, and runs applications alone\n")
+	}
 
 	for _, target := range targets {
 		switch {
