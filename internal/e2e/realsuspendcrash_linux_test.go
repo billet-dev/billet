@@ -556,6 +556,13 @@ func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string
 	}
 
 	if got := workspaceIn(t, s, run.Workspace); got.State != from {
+		// EVERY RESUME THE MATRIX ASKS is of a generation never seen spent.
+		if toward == workspace.RequestResume {
+			if g := eligibleGeneration(t, s, run.Workspace); slices.Contains(run.Spent, g) {
+				t.Fatalf("generation %s, spent before, is eligible again", g)
+			}
+		}
+
 		if err := ctl.Request(t.Context(), run.Workspace, toward, "octocat"); err != nil {
 			t.Fatalf("bring the workspace from %s to %s: %v", got.State, from, err)
 		}
@@ -643,10 +650,9 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 
 	run := readCrashRun(t, dir)
 
-	if err := s.runner.Recover(t.Context()); err != nil {
-		t.Fatalf("Recover: %v", err)
-	}
-
+	// THE NODE RECOVERS AT ITS REGISTRATION, retrying what it could not read, as a restarted one
+	// does; the matrix only watches.
+	//
 	// SETTLED: in a state a recovery ends in, unchanged for twenty seconds (a stale request the
 	// allocator keeps for its recovery to supersede is allowed), and charged as its state says,
 	// so any compute left is proved gone.
@@ -680,6 +686,10 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 	if ws.State == workspace.StateNeedsRecovery {
 		volume := ws.Volume
 
+		if run.Generation != "" {
+			resumeClaimHeld(t, s, &run)
+		}
+
 		if err := s.scheduler.Workspaces().Recover(t.Context(), run.Workspace, "octocat"); err != nil {
 			t.Fatalf("recover: %v", err)
 		}
@@ -691,9 +701,57 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 		}
 
 		crashCheck(t, env, s, &run, ws)
+
+		if run.Generation != "" {
+			if g := generationOf(t, s, &run); g.State != workspace.GenerationInvalid {
+				t.Errorf("the owner's recovery after a resume left its generation %s %s; want invalid", g.ID, g.State)
+			}
+		}
 	}
 
 	writeCrashRun(t, dir, run)
+}
+
+// generationOf is the generation a resume's row asked to load.
+func generationOf(t *testing.T, s *stack, run *crashRun) workspace.Generation {
+	t.Helper()
+
+	gens, err := s.alloc.Generations(t.Context(), run.Workspace)
+	if err != nil {
+		t.Fatalf("read the generations: %v", err)
+	}
+
+	for i := range gens {
+		if gens[i].ID == run.Generation {
+			return gens[i]
+		}
+	}
+
+	t.Fatalf("generation %s, which a resume was asked to load, is no longer recorded", run.Generation)
+
+	return workspace.Generation{}
+}
+
+// resumeClaimHeld holds a resume's generation, before its owner's recovery, to its claim: claimed,
+// by a compute of the workspace that was started from it, never let go or invalidated early.
+func resumeClaimHeld(t *testing.T, s *stack, run *crashRun) {
+	t.Helper()
+
+	g := generationOf(t, s, run)
+
+	computes, err := s.alloc.WorkspaceComputesOf(t.Context(), run.Workspace)
+	if err != nil {
+		t.Fatalf("read the workspace's computes: %v", err)
+	}
+
+	started := slices.ContainsFunc(computes, func(c workspace.Compute) bool {
+		return c.ID == g.ClaimedBy && c.GenerationID == g.ID
+	})
+
+	if g.State != workspace.GenerationClaimed || !started {
+		t.Errorf("a resume needing recovery left its generation %s %s, claimed by %q; want claimed by the compute "+
+			"started from it", g.ID, g.State, g.ClaimedBy)
+	}
 }
 
 // crashOutcome holds a row to what ADR-017 and ADR-059 say its crash leaves, before any owner's
