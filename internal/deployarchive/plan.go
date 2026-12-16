@@ -383,8 +383,9 @@ func (p *Plan) checkConfigNamesThisApp() {
 		p.refuse(lifeops.Refusal{
 			What: fmt.Sprintf("this backup is of a deployment that served no GitHub, and %s names %s",
 				p.Target.ConfigPath, p.Target.GitHub),
-			Remedy: "point --config at a configuration with no github section and no targets, as the " +
-				"deployment this backup is of had; billet will not restore it beside an App",
+			Remedy: "restore or recover it with the configuration it had, with no github section and no " +
+				"targets, and add GitHub to that configuration afterwards; billet will not put a deployment " +
+				"that had no GitHub back beside an App",
 		})
 
 		return

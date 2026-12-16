@@ -65,8 +65,14 @@ func TestTheNoGitHubClaimDecidesAndNothingContradictsIt(t *testing.T) {
 		edit func(*Manifest)
 		want string
 	}{
-		"no claim":        {func(m *Manifest) { m.Schema, m.NoGitHub = 3, false }, EntryAppKey},
-		"an older claim":  {func(m *Manifest) { m.Schema = 3 }, "no GitHub"},
+		"no claim":                   {func(m *Manifest) { m.Schema, m.NoGitHub = 3, false }, EntryAppKey},
+		"schema 7 without the claim": {func(m *Manifest) { m.NoGitHub = false }, "schema 7"},
+		"a schema 3 claim":           {func(m *Manifest) { m.Schema = 3 }, "no GitHub"},
+		"a schema 5 claim":           {func(m *Manifest) { m.Schema = 5 }, "no GitHub"},
+		"a schema 6 claim":           {func(m *Manifest) { m.Schema = 6 }, "no GitHub"},
+		"beside a second App": {func(m *Manifest) {
+			m.SecondAppKeys = []SecondAppIdentity{workspacesOf}
+		}, "no GitHub"},
 		"beside an App":   {func(m *Manifest) { m.GitHub = GitHubIdentity{Org: "acme", AppID: 7, InstallationID: 9} }, "no GitHub"},
 		"beside a broker": {func(m *Manifest) { m.KeysWithBroker = true }, "no GitHub"},
 		"beside a target": {func(m *Manifest) {
@@ -112,6 +118,9 @@ func TestABackupHoldsTheNoGitHubClaimToWhatItWasHanded(t *testing.T) {
 		"a key":    func(r *BackupRequest, d deployment) { r.AppKeyPEM = d.appKey },
 		"an App":   func(r *BackupRequest, d deployment) { r.GitHub = d.github },
 		"a broker": func(r *BackupRequest, _ deployment) { r.KeysWithBroker = true },
+		"a second App": func(r *BackupRequest, d deployment) {
+			r.SecondAppKeys = []SecondAppKey{{SecondAppIdentity: workspacesOf, PEM: d.appKey}}
+		},
 		"a target": func(r *BackupRequest, _ deployment) {
 			r.Targets = []TargetKey{{Name: "personal", GitHub: personal}}
 		},
@@ -166,6 +175,12 @@ func TestARestoreKeepsNoGitHubToAConfigWithNone(t *testing.T) {
 		t.Errorf("an archive with no GitHub onto a config with an App was refused for %+v", refused.Refusals)
 	}
 
+	for _, act := range refused.Actions {
+		if act.Entry == EntryAppKey {
+			t.Errorf("a refused restore with no GitHub plans an App key: %+v", act)
+		}
+	}
+
 	refused, err = PlanRestore(t.Context(), externalArchive(t), none)
 	if err != nil {
 		t.Fatalf("PlanRestore: %v", err)
@@ -173,5 +188,38 @@ func TestARestoreKeepsNoGitHubToAConfigWithNone(t *testing.T) {
 
 	if got := refusalsMentioning(refused, "serves no GitHub"); len(got) != 1 {
 		t.Errorf("an archive with an App onto a config with none was refused for %+v", refused.Refusals)
+	}
+}
+
+// A RECOVER HOLDS A DEPLOYMENT WITH NO GITHUB TO A CONFIG WITH NONE TOO: no App key planned, and
+// refused beside an App, whatever else a recover decides.
+func TestARecoverKeepsNoGitHubToAConfigWithNone(t *testing.T) {
+	a := noGitHubArchive(t)
+
+	none := externalTarget(t, true)
+	none.GitHub, none.AppKeyPath, none.NoGitHub = GitHubIdentity{}, "", true
+
+	p, err := PlanRecover(t.Context(), a, none)
+	if err != nil {
+		t.Fatalf("PlanRecover: %v", err)
+	}
+
+	if got := refusalsMentioning(p, "GitHub"); len(got) != 0 {
+		t.Errorf("a recover with no GitHub onto a config with none is refused for its GitHub: %v", got)
+	}
+
+	for _, act := range p.Actions {
+		if act.Entry == EntryAppKey {
+			t.Errorf("a recover with no GitHub plans an App key: %+v", act)
+		}
+	}
+
+	refused, err := PlanRecover(t.Context(), a, externalTarget(t, true))
+	if err != nil {
+		t.Fatalf("PlanRecover: %v", err)
+	}
+
+	if got := refusalsMentioning(refused, "served no GitHub"); len(got) != 1 {
+		t.Errorf("a recover with no GitHub onto a config with an App was refused for %+v", refused.Refusals)
 	}
 }

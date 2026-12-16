@@ -93,7 +93,14 @@ func (g GitHubIdentity) Same(other GitHubIdentity) bool {
 // schema cannot express, or anything else it says contradicts: an App, a target, a broker or a
 // second App.
 func checkNoGitHub(m Manifest) error {
+	// SCHEMA 7 IS WRITTEN ONLY WITH THE CLAIM, so a schema-7 manifest without it was written by
+	// nothing billet knows, as a schema-6 one with no second App is.
 	if !m.NoGitHub {
+		if m.Schema == 7 {
+			return fmt.Errorf("%w: %s declares schema 7, which an archive is written at only when its "+
+				"deployment serves no GitHub, and does not say so", errNotAnArchive, EntryManifest)
+		}
+
 		return nil
 	}
 

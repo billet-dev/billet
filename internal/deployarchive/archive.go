@@ -81,9 +81,8 @@ import (
 // a broker.
 //
 // 7 ADDS A DEPLOYMENT THAT SERVES NO GITHUB AT ALL (ADR-065, #2199): no App, no target and no
-// App key, which the manifest says (NoGitHub), and only such an archive is written at 7. Every
-// earlier schema requires an App key, so an older billet refuses it by version rather than as
-// truncated.
+// App key, which the manifest says (NoGitHub), and only such an archive is written at 7. No
+// earlier schema can say so, so an older billet refuses it by version rather than as truncated.
 const Schema = 7
 
 // schemaFor is the schema an archive with this ledger is written at: the lowest
