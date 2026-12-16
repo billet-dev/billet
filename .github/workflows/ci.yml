@@ -1658,6 +1658,28 @@ jobs:
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guest.out" || { echo "$t did not pass"; exit 1; }
           done
 
+      # A workspace's home listener (#1178, #2206): made in its workspace's own network
+      # namespace, bound to its guest's device and gateway, and carried by the EFS tunnel,
+      # which takes only a reserved source port. The tests make namespaces, so they run as
+      # root, and every one must say it passed, so a skip or a renamed one cannot pass by
+      # running nothing.
+      - name: Prove a workspace's home listener takes only its own guest
+        if: matrix.group == 'policy'
+        run: |
+          go test -c -o "$RUNNER_TEMP/workspacenet.test" ./internal/workspacenet
+          cd internal/workspacenet
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/workspacenet.test" -test.count=1 -test.v -test.run '^(TestTheHomesListenerIsTheNamespaces|TestTheServicesListenerIsTheNamespaces)$' > "$RUNNER_TEMP/workspacenet.out" 2>&1 || { cat "$RUNNER_TEMP/workspacenet.out"; exit 1; }
+          cat "$RUNNER_TEMP/workspacenet.out"
+          for t in TestTheHomesListenerIsTheNamespaces TestTheServicesListenerIsTheNamespaces; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/workspacenet.out" || { echo "$t did not pass"; exit 1; }
+          done
+          cd ../..
+          go test -c -o "$RUNNER_TEMP/efstunnel.test" ./internal/efstunnel
+          cd internal/efstunnel
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/efstunnel.test" -test.count=1 -test.v -test.run '^(TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest)$' > "$RUNNER_TEMP/efstunnel.out" 2>&1 || { cat "$RUNNER_TEMP/efstunnel.out"; exit 1; }
+          cat "$RUNNER_TEMP/efstunnel.out"
+          grep -q -- "^--- PASS: TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest " "$RUNNER_TEMP/efstunnel.out" || { echo "TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest did not pass"; exit 1; }
+
       - name: Prove a node holds the browser gateway's socket and its peer apart
         if: matrix.group == 'policy'
         run: |
