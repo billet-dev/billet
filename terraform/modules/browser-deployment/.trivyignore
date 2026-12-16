@@ -1,0 +1,28 @@
+# Every entry here is a deliberate design decision for a browser-only deployment (#2201), not an
+# accepted risk backlog. Remove the entry in the same PR that changes the decision.
+
+# The host's group lets everything out on purpose: the node calls AWS's APIs, SSM's agent reaches
+# its service, the host reaches its public resolvers (the VPC answers no name), and the gateway
+# reaches the sites sessions are allowed. Ingress is what the module restricts, to the gateway's
+# port from the connector's subnets, and the sessions' group lets out TCP to the gateway alone.
+AVD-AWS-0104
+
+# No flow logs by default: the sessions' VPC carries one kind of traffic, sessions to the gateway,
+# which the gateway itself admits or refuses and logs, and flow logs are a cost the beta shape does
+# not want. An operator who wants them adds them to the VPC this module outputs nothing to stop.
+AVD-AWS-0178
+
+# No access logging on the two buckets: the artifacts bucket holds what the deployment's own images
+# are built from, and the contexts bucket holds ciphertext billet sealed, read and written by the
+# host's role alone through TLS; a logging bucket would be a third bucket to own and expire.
+AVD-AWS-0089
+
+# S3's own key rather than a customer-managed one, on purpose: a context is sealed by billet before
+# it is written, its keys wrapped under this module's KMS key, and an artifact is the deployment's
+# own image source; a KMS key on the buckets would be one more grant the build role and the node
+# need for nothing.
+AVD-AWS-0132
+
+# The artifacts bucket is not versioned: the node writes each artifact under a name of its own and
+# never overwrites one, so a version could only ever be the first. The contexts bucket is versioned.
+AVD-AWS-0090

@@ -3,56 +3,47 @@
 # interfaces and carried sessions, held these actions and was trusted by lambda.amazonaws.com; the
 # provider's documentation names network-connectors.lambda.amazonaws.com. Both are trusted, until a
 # run says which Lambda assumes it as (#2201).
-data "aws_iam_policy_document" "connector_trust" {
-  statement {
-    actions = ["sts:AssumeRole"]
-
-    principals {
-      type        = "Service"
-      identifiers = ["lambda.amazonaws.com", "network-connectors.lambda.amazonaws.com"]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "aws:SourceAccount"
-      values   = [data.aws_caller_identity.this.account_id]
-    }
-  }
-}
-
 resource "aws_iam_role" "connector" {
-  name               = "${var.name}-connector"
-  description        = "billet: makes the browser sessions' egress connector's network interfaces"
-  assume_role_policy = data.aws_iam_policy_document.connector_trust.json
+  name        = "${var.name}-connector"
+  description = "billet: makes the browser sessions' egress connector's network interfaces"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = ["lambda.amazonaws.com", "network-connectors.lambda.amazonaws.com"] }
+      Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
+    }]
+  })
 
   tags = local.tags
 }
 
-data "aws_iam_policy_document" "connector" {
-  statement {
-    sid = "ConnectorInterfaces"
-    actions = [
-      "ec2:CreateNetworkInterface",
-      "ec2:DeleteNetworkInterface",
-      "ec2:DescribeNetworkInterfaces",
-      "ec2:DescribeSubnets",
-      "ec2:DescribeSecurityGroups",
-      "ec2:DescribeVpcs",
-      "ec2:AssignPrivateIpAddresses",
-      "ec2:UnassignPrivateIpAddresses",
-      "ec2:CreateTags",
-      "ec2:CreateNetworkInterfacePermission",
-    ]
-    # ON NO NARROWER RESOURCE: the interfaces are made by Lambda in this deployment's subnets, which
-    # only this deployment's connector names.
-    resources = ["*"]
-  }
-}
-
 resource "aws_iam_role_policy" "connector" {
-  name   = "connector"
-  role   = aws_iam_role.connector.id
-  policy = data.aws_iam_policy_document.connector.json
+  name = "connector"
+  role = aws_iam_role.connector.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid    = "ConnectorInterfaces"
+      Effect = "Allow"
+      Action = [
+        "ec2:CreateNetworkInterface",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeVpcs",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses",
+        "ec2:CreateTags",
+        "ec2:CreateNetworkInterfacePermission",
+      ]
+      # ON NO NARROWER RESOURCE: the interfaces are made by Lambda in this deployment's subnets, which
+      # only this deployment's connector names.
+      Resource = "*"
+    }]
+  })
 }
 
 # THE SESSIONS' EGRESS CONNECTOR. The node proves it at every registration and session start: ACTIVE,

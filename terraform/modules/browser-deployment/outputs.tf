@@ -1,0 +1,79 @@
+output "host_instance_id" {
+  description = "The host's instance, which an operator reaches through SSM Session Manager."
+  value       = aws_instance.host.id
+}
+
+output "egress_address" {
+  description = "The deployment's fixed egress address: the Elastic IP every session's traffic leaves from."
+  value       = aws_eip.host.public_ip
+}
+
+output "gateway_address" {
+  description = "The gateway's address, its host's private IP and port, which node.lambda_microvm.gateway.address names."
+  value       = "${local.gateway_ip}:${var.gateway_port}"
+}
+
+output "egress_connector_arn" {
+  description = "node.lambda_microvm.egress_connector."
+  value       = aws_lambdacore_network_connector.sessions.arn
+}
+
+output "build_role_arn" {
+  description = "node.lambda_microvm.build.role."
+  value       = aws_iam_role.build.arn
+}
+
+output "image_builder_role_arn" {
+  description = "node.lambda_microvm.build.builder_role."
+  value       = aws_iam_role.image_builder.arn
+}
+
+output "artifact_bucket" {
+  description = "node.lambda_microvm.build.artifact_bucket."
+  value       = aws_s3_bucket.artifacts.bucket
+}
+
+output "contexts_bucket" {
+  description = "server.browsers.contexts.store.s3.bucket, its prefix contexts."
+  value       = aws_s3_bucket.contexts.bucket
+}
+
+output "sealing_kms_key_arn" {
+  description = "The KMS key the control plane's sealing key is made in."
+  value       = aws_kms_key.sealing.arn
+}
+
+output "region" {
+  description = "The region every resource is in."
+  value       = local.region
+}
+
+# WHAT billet.yaml TAKES OF THIS, as a fragment an operator merges: the node's lambda_microvm block
+# and the control plane's contexts store. What the module cannot know (the node's name and budgets,
+# the gateway's control socket and account, the linux/amd64 billet's path) is left for the operator.
+output "billet_config" {
+  description = "billet.yaml's blocks this module's resources fill, to merge into the host's configuration."
+  value = yamlencode({
+    node = {
+      provider = "lambda-microvm"
+      lambda_microvm = {
+        region           = local.region
+        egress_connector = aws_lambdacore_network_connector.sessions.arn
+        gateway          = { address = "${local.gateway_ip}:${var.gateway_port}" }
+        build = {
+          role            = aws_iam_role.build.arn
+          builder_role    = aws_iam_role.image_builder.arn
+          artifact_bucket = aws_s3_bucket.artifacts.bucket
+        }
+      }
+    }
+    server = {
+      jobs = false
+      browsers = {
+        contexts = {
+          store = { s3 = { bucket = aws_s3_bucket.contexts.bucket, region = local.region, prefix = "contexts" } }
+        }
+      }
+    }
+  })
+}
