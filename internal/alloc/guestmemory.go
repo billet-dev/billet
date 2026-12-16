@@ -161,15 +161,16 @@ func (a *Allocator) GuestReportsWithoutMemory(ctx context.Context, after string,
 			if r.HasMemory == 1 {
 				continue
 			}
-			// A ROW WHOSE BYTES ARE NOT BASE64 IS READ AS NO BYTES, and said unreadable, which keeps no peak
-			// and is a reader's to judge; refusing the page would stop every backfill at it.
+			// A ROW WHOSE BYTES ARE NOT BASE64 IS READ AS NO BYTES, and said unreadable, as is one stored as
+			// something that decodes to nothing (the node stores an empty report as nothing at all); it keeps
+			// no peak and is a reader's to judge, since refusing the page would stop every backfill at it.
 			data, err := base64.StdEncoding.DecodeString(r.Data)
 			if err != nil {
 				data = nil
 			}
 			out = append(out, PendingGuestMemory{LeaseID: r.LeaseID, Codec: int(r.Codec), Data: data,
 				Accepted: r.Accepted, FinalSeen: r.FinalSeen == 1, NodeRestarted: r.NodeRestarted == 1,
-				Unreadable: err != nil})
+				Unreadable: err != nil || (r.Data != "" && len(data) == 0)})
 		}
 
 		return nil
