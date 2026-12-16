@@ -234,7 +234,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes
+       rebuild, root_bytes, sizes, chrome
   FROM goldens
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -291,6 +291,7 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 			&i.Rebuild,
 			&i.RootBytes,
 			&i.Sizes,
+			&i.Chrome,
 		); err != nil {
 			return nil, err
 		}
@@ -310,7 +311,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes
+       rebuild, root_bytes, sizes, chrome
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id
@@ -363,6 +364,7 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.Rebuild,
 			&i.RootBytes,
 			&i.Sizes,
+			&i.Chrome,
 		); err != nil {
 			return nil, err
 		}
@@ -382,7 +384,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes
+       rebuild, root_bytes, sizes, chrome
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id
@@ -434,6 +436,7 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 			&i.Rebuild,
 			&i.RootBytes,
 			&i.Sizes,
+			&i.Chrome,
 		); err != nil {
 			return nil, err
 		}
@@ -464,7 +467,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
        network, application, application_commit, application_digest, components, barrier_revision,
-       rebuild, root_bytes, sizes
+       rebuild, root_bytes, sizes, chrome
   FROM goldens WHERE id = $1
 `
 
@@ -507,8 +510,30 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 		&i.Rebuild,
 		&i.RootBytes,
 		&i.Sizes,
+		&i.Chrome,
 	)
 	return i, err
+}
+
+const recordGoldenChrome = `-- name: RecordGoldenChrome :execrows
+UPDATE goldens
+   SET chrome = $1
+ WHERE id = $2 AND kind = 'browser' AND chrome = '' AND CAST($1 AS TEXT) IN ('verified', 'unverified')
+`
+
+type RecordGoldenChromeParams struct {
+	Chrome string
+	ID     string
+}
+
+// What a browser golden's builder said of Chrome's directory, as a node said it (migration 165,
+// #1109): only on a browser golden, only over not said, so a word once recorded is never changed.
+func (q *Queries) RecordGoldenChrome(ctx context.Context, arg RecordGoldenChromeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordGoldenChrome, arg.Chrome, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const recordGoldenEvidence = `-- name: RecordGoldenEvidence :execrows

@@ -76,5 +76,5 @@ A mismatch fails the check. GitHub not answering is reported as UNVERIFIED and d
 
 ## What is not here yet
 
-- The key is kept only in a file under the file identity backend: `comments_app` is refused under `server.identity.backend: aws-ssm` and under `server.token_broker`, and `billet local backup` does not archive it (it says so) ([#991](https://github.com/billet-dev/billet/issues/991)).
+- **Where the key lives:** under the file identity backend, a file that `billet local backup` carries and `billet local restore` puts back, as a workspaces App's key ([#991](https://github.com/billet-dev/billet/issues/991)). Under `server.identity.backend: aws-ssm`, a SecureString at `github-comments-app-key` (`-<target>` for a further target) under the deployment's prefix, published by `billet github-app create --comments` or `store-key --comments` and read once when the control plane starts. Under `server.token_broker` the block is refused ([#2149](https://github.com/billet-dev/billet/issues/2149)).
 - What a comment rests on was measured against GitHub on 2026-12-13 and 2026-12-14 ([Pull request comments](../reference/records/pull-request-comments.md)). Not measured: that a fork's pull request is listed by no run of its base repository, which needs a second account; a pull request no run lists gets no comment.

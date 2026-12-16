@@ -566,10 +566,14 @@ func (c *Config) validateSSMIdentity() []error {
 				"and the parameter path this deployment's identity lives under", IdentitySSM)}
 	}
 
-	if strings.TrimSpace(ssm.Region) == "" {
+	switch {
+	case strings.TrimSpace(ssm.Region) == "":
 		errs = append(errs, errors.New(
 			"server.identity.aws_ssm.region is required; it is the SIGNING region and it "+
 				"selects the endpoint, so there is no value billet could guess"))
+	case !AWSRegionLooksRight(ssm.Region):
+		// THE REGION IS SPELLED INTO THE ENDPOINT'S HOST, which a deployment's keys are sent to.
+		errs = append(errs, fmt.Errorf("server.identity.aws_ssm.region %q is not an AWS region", ssm.Region))
 	}
 
 	switch {
@@ -918,4 +922,14 @@ func (c *Config) validateBootstrapListen() []error {
 	}
 
 	return errs
+}
+
+// identityPrefix is the identity store's prefix for a message, or a placeholder where the store
+// block is missing, which its own validation reports.
+func (s *ServerConfig) identityPrefix() string {
+	if ssm := s.IdentitySSM(); ssm != nil && ssm.Prefix != "" {
+		return ssm.Prefix
+	}
+
+	return "server.identity.aws_ssm.prefix"
 }

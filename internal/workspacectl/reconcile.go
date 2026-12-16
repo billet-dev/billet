@@ -52,11 +52,22 @@ func (c *Controller) goldens(ctx context.Context) error {
 		}
 	}
 
-	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten.
+	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten, and so is
+	// when its guest first answered unfit (#2157).
 	c.settleBuildTokens(building)
+
+	for id := range c.unfitCaptures {
+		if !building[id] {
+			delete(c.unfitCaptures, id)
+		}
+	}
 
 	return errors.Join(errs...)
 }
+
+// captureUnfitGrace is how long a golden's capture must go on being answered unfit at its hold
+// before the golden fails (#2157): longer than a guest's barrier takes to judge again.
+const captureUnfitGrace = 2 * time.Minute
 
 // build starts a golden's builder, captures it once it runs, and records the
 // evidence only from the node process that took the builder's launch.
@@ -139,6 +150,43 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 				"build it again")
 	}
 
+	// A CAPTURE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157), only from a process whose pairing
+	// carries the word and with nothing published: the golden fails with the hold's closed reason,
+	// its builder stopped on proof as any failed golden's is. BUT ONLY ONCE IT IS STILL UNFIT
+	// captureUnfitGrace AFTER IT FIRST WAS: a guest's barrier answers unfit where it could not tell
+	// (its judgement past its bound, a read that failed, a unit starting), which a later asking can
+	// answer held, and could-not-tell never fails a golden for good. Only the capture's own hold is
+	// weighed: an answer between that is not its unfit (an error, no answer, an application's
+	// golden_held) begins nothing again, so no pair of answers can hold a golden building for
+	// ever; a guest held at its capture is captured, and its golden leaves building.
+	if res.Workspace != nil && res.Workspace.CaptureUnfit != "" && res.Workspace.Evidence == nil &&
+		target.Wire >= nodeapi.VersionCaptureUnfit {
+		reason := res.Workspace.CaptureUnfit
+		if !nodeapi.ValidUnfit(reason) || nodeapi.NodeUnfit(reason) {
+			reason = nodeapi.UnfitGuest
+		}
+
+		first, seen := c.unfitCaptures[b.ID]
+		if !seen {
+			first = c.now()
+			c.unfitCaptures[b.ID] = first
+			c.log.Info("a golden's guest answered unfit at its hold; its capture is asked again until it is "+
+				"still unfit past the grace", "golden", g.ID, "builder", b.ID, "node", b.Node, "reason", reason,
+				"grace", captureUnfitGrace)
+		}
+
+		if c.since(first) < captureUnfitGrace {
+			return nil
+		}
+
+		c.log.Warn("a golden's guest is still unfit at its hold; the build fails", "golden", g.ID,
+			"builder", b.ID, "node", b.Node, "reason", reason, "error", res.Error)
+
+		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+			"its guest refused at its hold: "+reason+", and still did "+captureUnfitGrace.String()+
+				" later, so it can never be captured; build it again")
+	}
+
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore
 	// can already find it, so the record is written either way.
 	if res.Workspace == nil || res.Workspace.Evidence == nil {
@@ -152,6 +200,22 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	var components *[]string
 	if target.Wire >= nodeapi.VersionGoldenComponents {
 		components = res.Workspace.GoldenComponents
+	}
+
+	// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY (#1109), BEFORE ITS EVIDENCE, so a write
+	// that failed is asked again with the capture, which answers the same once it published: verified
+	// only where a process whose pairing carries the word says it, unverified for anything else, an
+	// older node's or guest's silence among it.
+	if checksChrome(g) {
+		chrome := workspace.GoldenChromeUnverified
+		if target.Wire >= nodeapi.VersionChromeCheck && res.Workspace.GoldenChrome == nodeapi.ChromeVerified {
+			chrome = workspace.GoldenChromeVerified
+		}
+
+		if _, err := c.alloc.RecordGoldenChrome(ctx, g.ID, chrome); err != nil {
+			return fmt.Errorf("capture of %s on %s: record what its builder said of Chrome's directory: %w",
+				b.ID, b.Node, err)
+		}
 	}
 
 	err = c.alloc.RecordGoldenEvidenceWith(ctx, b.ID, b.Epoch, incarnation, c.deployment, workspace.GoldenEvidence{
@@ -174,6 +238,13 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	return err
 }
 
+// checksChrome reports whether g's build checks Chrome's directory at its hold (#1109): a browser
+// golden's, on Firecracker, whose builder holds for its capture. Another backend's browser golden
+// has no such hold, and records nothing of Chrome.
+func checksChrome(g workspace.Golden) bool {
+	return g.Kind == workspace.GoldenBrowser && g.Provider == config.ProviderFirecracker
+}
+
 // launchBuild asks a golden build's host to start it: an application's through its own
 // launch, which brings its stack up in the guest.
 func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b workspace.Compute) error {
@@ -194,8 +265,11 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		}
 	}
 
+	// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY AT ITS HOLD (#1109), on a backend whose hold
+	// does; a node below VersionChromeCheck ignores it, and its golden records unverified.
 	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
-		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk}, minWire)
+		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
+			BrowserGolden: checksChrome(g)}, minWire)
 
 	return err
 }

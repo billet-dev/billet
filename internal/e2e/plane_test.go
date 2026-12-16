@@ -555,8 +555,11 @@ func simulatedBackend(host *simulated.Host) func(t *testing.T, deployment string
 type stackOpt func(*stackConfig)
 
 type stackConfig struct {
-	wire      bool
-	untrusted bool
+	// keepInstances leaves what the backend runs when the test ends, for a later process to
+	// find: a crash matrix's phase, whose VMMs outlive it by design.
+	keepInstances bool
+	wire          bool
+	untrusted     bool
 	// edgeGitHub is where the edge's sign-in App asks GitHub: a test's stand-in.
 	edgeGitHub string
 	// edgeListener is what the edge serves on: a test binds it first so its port
@@ -1050,9 +1053,14 @@ func newStackIn(t *testing.T, dir string, p *plane, opts ...stackOpt) *stack {
 
 	const host = "e2e-host"
 
-	var prov provider.Provider = docker.New(deployment)
+	var prov provider.Provider
+
 	if sc.backend != nil {
 		prov = sc.backend(t, deployment)
+	} else {
+		pullTestImageOnce()
+
+		prov = docker.New(deployment)
 	}
 
 	// Whatever this test leaves behind goes with it, even on a failure path. Safe
@@ -1070,6 +1078,10 @@ func newStackIn(t *testing.T, dir string, p *plane, opts ...stackOpt) *stack {
 		// context — but WithoutCancel alone removes the deadline as well, which is
 		// how something that only ever waits a moment became something that can
 		// wait forever.
+		if sc.keepInstances {
+			return
+		}
+
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 90*time.Second)
 		defer cancel()
 

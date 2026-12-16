@@ -21,12 +21,12 @@ func TestMigration113MarksTheStoppedHoldersOfAHomeTooOld(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	// AT 112, JUST BEFORE THE MIGRATION UNDER TEST: rewindNewest takes back the newest (140),
-	// and this takes back 139 through 114 and 113 itself, which the open below applies again.
+	// AT 112, JUST BEFORE THE MIGRATION UNDER TEST: rewindNewest takes back the newest (166),
+	// and this takes back 165 through 114 and 113 itself, which the open below applies again.
 	rewindNewest(t, db)
 
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		for _, stmt := range slices.Concat(undoBrowserStrictEgress, undoJobRunWindows, undoNodeEgress, undoBrowserSessionContextRuns, undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork,
+		for _, stmt := range slices.Concat(undoGoldenChrome, undoKeepAliveRunsApplication, undoBrowserStrictEgress, undoJobRunWindows, undoNodeEgress, undoBrowserSessionContextRuns, undoWebPush, undoJobGuestMemory, undoBrowserSessionEgress, undoPullRequestComments, undoJobScopeIDs, undoBrowserSessionHosts, undoHomeRemovals, undoWorkspaceConversations, undoScheduleMaxSuspended, undoScheduleRunStartCommit, undoPoolJoinTokenRelease, undoScheduleCredentials, undoJobRepositoryIDs, undoWorkspaceEgressClosed, undoJobSeriesRetention, undoGoldenSizes, undoWorkspaceSuspendRefusal, undoGoldenDisk, undoWorkspaceStartWaiting, undoGoldenBuildOutputs, undoNodeCordon, undoWorkspaceRecovered, undoNodeGuestDisks, undoScheduleAttribution, undoWorkspaceSuspendHolders, undoNodeGuestContract, undoGoldenRequests, undoGoldenRebuilds, undoAlertOutboxReaderIndexes, undoWorkspaceTaskRequests, undoGoldenBarrierRevision, undoBrowserAllowedHosts, undoNodeGuestImages, undoScheduleRunPublish, undoApplicationAudit, undoBrowserKeepAlive, undoScheduleRunAgentRestarts, undoWorkspaceHomePersistRefusal, undoApplicationEvents, undoNodeOwnAddress, undoGoldenComponents, undoWorkspaceSchedules, undoWorkspaceShares, undoApplicationEmbedOrigins, undoGoldenApplication, undoGoldenNetwork,
 			undoWorkspaceHomeUnsettled) {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return err

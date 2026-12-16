@@ -59,6 +59,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A node takes up a newer published image by itself, and the same image is never imported twice.**
 - **A pull bounds itself by its image's size, asks a failed transfer again, and sweeps what a killed pull left (#1577).**
 - **An image that leaves components out is completed in a microVM before it is imported, or not imported at all (#584).**
+- **A completion's guest reports the digest of Chrome's directory once its completer ran, and the node records it beside the generation as the guest's word (#1109).**
 - **`billet check` describes each tier's generation against `images.accept`, and an image that needs a newer billet says so (#584).**
 - **A license accepted in the control plane's `images.accept` reaches every node at registration, and either list accepts (#584).**
 - **A per-node rebuild timer is gone on purpose.**

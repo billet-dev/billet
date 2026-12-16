@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 124
+	Version = 127
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1588,6 +1588,36 @@ const (
 	// held equal); an older node decodes a start leniently and would run the session whatever its
 	// address. MinVersion does not move.
 	VersionBrowserStrictEgress = 124
+
+	// VersionCaptureUnfit is the version from which golden_capture's answer says the build's guest
+	// answered unfit at its hold (WorkspaceResult.CaptureUnfit, #2157), by the hold's closed reason
+	// in golden_held's words, so the plane fails a golden still unfit past its grace rather than
+	// asking again on every pass for ever.
+	//
+	// REPORTED, NEVER REFUSED: a node below it says nothing, and the plane asks again as before; a
+	// node strips it for a plane below it, whose strict decoder would refuse the answer.
+	// MinVersion does not move.
+	VersionCaptureUnfit = 125
+
+	// VersionChromeCheck is the version from which a browser golden's build checks Chrome's
+	// directory at its hold (#1109): golden_build says it builds a browser golden
+	// (WorkspaceCommand.BrowserGolden), golden_capture's answer says what its builder's guest said of
+	// Chrome's directory (WorkspaceResult.GoldenChrome), and a guest unfit for it answers UnfitChrome.
+	//
+	// REPORTED, NEVER REFUSED: a node below it ignores BrowserGolden and builds the golden unchecked, which
+	// the plane records as unverified; a node strips GoldenChrome for a plane below it, whose strict
+	// decoder would refuse the answer, and says UnfitChrome to one as UnfitGuest. MinVersion does
+	// not move.
+	VersionChromeCheck = 126
+
+	// VersionBrowserTeardown is the version from which a workspace_destroy of a browser session's
+	// compute names its session (WorkspaceCommand.BrowserSession, #1138), and a node whose backend
+	// can hold a teardown to it destroys only that session's fork, leaving an instance recorded as
+	// another's, or as no session's, and its charge as they are.
+	//
+	// REPORTED, NEVER REFUSED: a node below it ignores the field and destroys by the compute's
+	// name, as every node did, and the name is the compute's own. MinVersion does not move.
+	VersionBrowserTeardown = 127
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

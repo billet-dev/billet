@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -336,6 +337,9 @@ type Provider struct {
 	// holdDialer reaches a guest's hold for a test; nil is the guest's own vsock
 	// (dialHold).
 	holdDialer func(ctx context.Context, instance string) (io.ReadWriteCloser, error)
+	// vsockConnect connects a browser session's dial to its VMM's vsock socket for a test, which
+	// asks what holds what at the connect; nil is a plain dial of the socket's path.
+	vsockConnect func(ctx context.Context, path string) (net.Conn, error)
 	// secretsDialer reaches a guest's secrets' receiver for a test; nil is the guest's
 	// own vsock (dialReceiver).
 	secretsDialer func(ctx context.Context, instance string) (io.ReadWriteCloser, error)
@@ -1466,6 +1470,23 @@ func (p *Provider) start(
 			p.unwind(ctx, j, spec, res, err))
 	}
 
+	// A BROWSER GOLDEN'S BUILD, RECORDED BEFORE ITS GUEST STARTS (#1109): the digest of Chrome's
+	// directory the completion of the generation its root was cloned from said, read only once the
+	// clone has settled which generation that is (an alias resolves at the clone, and may take the
+	// next), and that generation with it, which its capture holds the guest's word to. A record that
+	// could not be read refuses the build, never builds it unverified.
+	if spec.Workload == provider.WorkloadGoldenBuild && spec.GoldenBrowser {
+		rec, err := p.browserBuildOf(ctx, spec)
+		if err == nil {
+			res.BrowserBuild = &rec
+			err = p.writeResources(j, res)
+		}
+
+		if err != nil {
+			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+		}
+	}
+
 	// THE FILESYSTEM, NOT ONLY ITS DEVICE. RBD resize makes blocks addressable by
 	// the kernel; ext4 keeps the size recorded in its superblock until resize2fs
 	// changes it. Doing that here, while the clone is mapped and unmounted, makes
@@ -1670,7 +1691,7 @@ func (p *Provider) launch(
 		return nil, err
 	}
 
-	if err := p.configure(ctx, api, spec, res.Tap); err != nil {
+	if err := p.configure(ctx, api, spec, res.Tap, res.BrowserBuild); err != nil {
 		return nil, err
 	}
 
@@ -1766,6 +1787,11 @@ func checkSpec(spec provider.Spec) error {
 			spec.Workload)
 	}
 
+	if spec.GoldenBrowser && spec.Workload != provider.WorkloadGoldenBuild {
+		return fmt.Errorf("firecracker: %s says it builds a browser golden but asks to run a %s", spec.Name,
+			spec.Workload)
+	}
+
 	switch spec.Workload {
 	case provider.WorkloadJob:
 		if err := checkJob(spec); err != nil {
@@ -1796,7 +1822,13 @@ func checkSpec(spec provider.Spec) error {
 	// VMM, and fails on the PUT that fills the metadata. It unwinds correctly — but a
 	// tier configured that way pays for a full launch on every job to reach the same
 	// refusal, and the refusal names an HTTP request rather than the tier.
-	payload, err := metadata(spec)
+	// A BROWSER GOLDEN'S BUILD IS BOUNDED WITH THE DIGEST IT MAY BE GIVEN.
+	var bound *browserBuildRecord
+	if spec.GoldenBrowser {
+		bound = &browserBuildRecord{Chrome: strings.Repeat("0", 64)}
+	}
+
+	payload, err := metadata(spec, bound)
 	if err != nil {
 		return err
 	}
@@ -1967,6 +1999,31 @@ func checkWorkspaceWorkload(spec provider.Spec) error {
 	return nil
 }
 
+// browserBuildOf is what a browser golden's build records of its generation (#1109): the digest
+// of Chrome's directory its completion said, none where it said none or the image is no
+// generation billet published, and an error where the record could not be read.
+func (p *Provider) browserBuildOf(ctx context.Context, spec provider.Spec) (browserBuildRecord, error) {
+	goldens, err := p.goldens()
+	if err != nil {
+		return browserBuildRecord{}, err
+	}
+
+	digest, recorded, err := goldens.GenerationChrome(ctx, spec.Image)
+	if err != nil {
+		return browserBuildRecord{}, fmt.Errorf("firecracker: %s is a browser golden's build, and what its "+
+			"generation's completion said of Chrome's directory could not be read: %w", spec.Name, err)
+	}
+
+	if !recorded {
+		p.log.Info("a browser golden's generation records no digest of Chrome's directory, so its build "+
+			"compares none and its golden reads unverified", "builder", spec.Name, "image", spec.Image)
+
+		return browserBuildRecord{Generation: spec.Image}, nil
+	}
+
+	return browserBuildRecord{Generation: spec.Image, Chrome: digest}, nil
+}
+
 // checkGoldenBuild refuses a golden build that would carry anything per-lease into
 // the golden.
 //
@@ -2006,6 +2063,9 @@ func checkGoldenBuild(spec provider.Spec) error {
 		return refuse("a terminal")
 	case spec.Egress != nil && spec.Application == nil:
 		return refuse("a network policy")
+	case spec.GoldenBrowser && spec.Application != nil:
+		return fmt.Errorf("firecracker: %s is a golden build of a browser golden and an application's, and a "+
+			"build is one or the other", spec.Name)
 	case spec.Application != nil && spec.Application.BuildTimeout < time.Second:
 		return fmt.Errorf("firecracker: %s is an application's golden build naming no build.timeout", spec.Name)
 	case spec.Application != nil && !spec.Egress.Listed():
@@ -2060,7 +2120,7 @@ func (p *Provider) jailOf(name string) (jail, error) {
 // of handing firecracker a config file, since a config file starts the machine as
 // it is read.
 func (p *Provider) configure(
-	ctx context.Context, api *vmmAPI, spec provider.Spec, tap string,
+	ctx context.Context, api *vmmAPI, spec provider.Spec, tap string, browser *browserBuildRecord,
 ) error {
 	memMiB := int64(spec.Memory) / int64(config.MiB)
 	if memMiB <= 0 {
@@ -2073,7 +2133,7 @@ func (p *Provider) configure(
 		return err
 	}
 
-	md, err := metadata(spec)
+	md, err := metadata(spec, browser)
 	if err != nil {
 		return err
 	}
@@ -2206,7 +2266,7 @@ func (p *Provider) configure(
 // while staying inside what the service can actually hand over. `metadataLeaves` in
 // the tests walks this tree and fails on any leaf that is not a string, so a field
 // added later cannot reintroduce it.
-func metadata(spec provider.Spec) (map[string]any, error) {
+func metadata(spec provider.Spec, browser *browserBuildRecord) (map[string]any, error) {
 	// A GOLDEN BUILD IS TOLD ONLY TO HOLD (ADR-017): its agent holds for capture before
 	// it reads anything per-lease, and every fork of the golden reads its own document
 	// once it is released. An optional key, so not a contract change: an agent that
@@ -2231,6 +2291,17 @@ func metadata(spec provider.Spec) (map[string]any, error) {
 			// ITS BUILD.TIMEOUT, in whole seconds rounded up, which bounds the build and its wait
 			// for its token before the guest has read the declaration that says it.
 			billet["golden-build-timeout"] = strconv.FormatInt(int64((a.BuildTimeout+time.Second-1)/time.Second), 10)
+		}
+
+		// A BROWSER GOLDEN'S BUILD IS TOLD IT IS ONE, and the digest of Chrome's directory its
+		// generation's completion said where it said one (#1109): its guest compares it at its
+		// hold, and holds unverified where it is given none.
+		if spec.GoldenBrowser {
+			billet["golden-browser"] = "1"
+
+			if browser != nil && browser.Chrome != "" {
+				billet["golden-chrome"] = browser.Chrome
+			}
 		}
 
 		return map[string]any{

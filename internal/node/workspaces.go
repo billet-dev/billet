@@ -421,6 +421,8 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	spec := provider.Spec{
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Disk: cmd.Disk,
 		Trust: provider.TrustTrusted, Workload: provider.WorkloadGoldenBuild,
+		// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY AT ITS HOLD (#1109).
+		GoldenBrowser: cmd.BrowserGolden,
 	}
 
 	// AN APPLICATION IS BUILT OR REFUSED, NEVER DROPPED (#518): a backend that brings none up
@@ -578,6 +580,24 @@ var holdReasons = map[string]string{
 	guesthold.RefusedBuild: nodeapi.UnfitBuild, guesthold.RefusedUnclassified: nodeapi.UnfitUnclassified,
 	guesthold.RefusedUnhealthy: nodeapi.UnfitUnhealthy, guesthold.RefusedTimedOut: nodeapi.UnfitTimedOut,
 	guesthold.RefusedToken: nodeapi.UnfitToken, guesthold.RefusedWarm: nodeapi.UnfitWarm,
+	guesthold.RefusedChrome: nodeapi.UnfitChrome,
+}
+
+// captureUnfit is the reason a capture's error says its guest answered unfit at its hold, in
+// golden_held's words, empty for any other error.
+func captureUnfit(err error) string {
+	if !errors.Is(err, guesthold.ErrUnfit) {
+		return ""
+	}
+
+	// ONE WITH NO REASON OF THE HOLD'S (an application's claim of another build) is the guest's.
+	if refusal, ok := errors.AsType[*guesthold.RefusalError](err); ok {
+		if reason := holdReasons[refusal.Reason]; reason != "" {
+			return reason
+		}
+	}
+
+	return nodeapi.UnfitGuest
 }
 
 // goldenHeld answers where a golden build's guest is (#518), asked once and briefly, and
@@ -829,6 +849,10 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	// than ask again for ever.
 	out.CaptureUnwound = errors.Is(err, provider.ErrCaptureUnwound)
 
+	// NOR ONE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157), by its closed reason: the plane fails
+	// its golden once it is still unfit past its grace.
+	out.CaptureUnfit = captureUnfit(err)
+
 	// PUBLISHED AND NOT YET DURABLE IS STILL PUBLISHED: a restore can already find
 	// it, so its evidence travels with the error and the plane records it.
 	if err == nil || errors.Is(err, provider.ErrGoldenNotDurable) {
@@ -843,6 +867,10 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		}
 
 		out.GoldenRevision = ev.BarrierRevision
+
+		// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY, as its capture judged it
+		// (#1109): the guest's word.
+		out.GoldenChrome = ev.Chrome
 	}
 
 	if err != nil {
@@ -1651,7 +1679,19 @@ func (r *Runner) workspaceDestroy(ctx context.Context, cmd nodeapi.WorkspaceComm
 	// sees, so the guest ends its agent and writes the home back before it is.
 	asked := r.settleHome(ctx, cmd, inst.ID, false, out)
 
-	teardown, err := r.provider.Destroy(ctx, inst.ID)
+	// A BROWSER SESSION'S VMM ONLY WHILE ITS RECORD SAYS IT IS THAT SESSION'S (#1138), where the
+	// command names its session and the backend can hold the teardown to it: an instance recorded
+	// as another's is left as it is, and so is its charge.
+	destroy := r.provider.Destroy
+	if cmd.BrowserSession != "" {
+		if held, err := capability[provider.BrowserTeardown](r.provider, "hold a teardown to its session"); err == nil {
+			destroy = func(ctx context.Context, id string) (provider.Teardown, error) {
+				return held.DestroyBrowser(ctx, id, cmd.BrowserSession)
+			}
+		}
+	}
+
+	teardown, err := destroy(ctx, inst.ID)
 	if err != nil {
 		return fmt.Errorf("destroy %s: %w", name, err)
 	}

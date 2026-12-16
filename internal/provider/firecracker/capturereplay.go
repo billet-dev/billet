@@ -111,6 +111,7 @@ func (p *Provider) replayCapture(ctx context.Context, id, snapshot, scope string
 	}
 
 	ev.BarrierRevision = record.Revision
+	ev.Chrome = record.Chrome
 
 	p.log.Info("a golden build's capture was asked again after it published; answering what it published",
 		"runner", id, "snapshot", snapshot)

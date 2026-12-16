@@ -312,6 +312,14 @@ type WorkspaceCommand struct {
 	// build: absent, a golden of its image alone. A node captures a build its jail records
 	// with an application only from a golden_capture naming the same one.
 	Application *GoldenApplication `json:"application,omitempty"`
+	// BrowserSession is the session a workspace_destroy of a browser session's compute stops
+	// (VersionBrowserTeardown, #1138): a node whose backend can hold its teardown to it destroys
+	// only that session's fork. Empty on any other command, and on a destroy of any other compute.
+	BrowserSession string `json:"browser_session,omitempty"`
+	// BrowserGolden says a golden_build builds a browser golden (VersionChromeCheck, #1109), whose guest
+	// checks Chrome's directory at its hold. A node below the version ignores it and builds the
+	// golden unchecked.
+	BrowserGolden bool `json:"browser_golden,omitempty"`
 	// ClearedTokens is what an application build's golden_capture clears (#518): every
 	// token its node reported pushed to the guest, each proved revoked at GitHub or, the
 	// controller says, past its expiry. A node captures such a build only when every token
@@ -1329,6 +1337,14 @@ type WorkspaceResult struct {
 	// capture of the build paused its guest and published nothing (provider.ErrCaptureUnwound,
 	// #1434): its guest answers no hold, so no capture of it is ever made, and the golden fails.
 	CaptureUnwound bool `json:"capture_unwound,omitempty"`
+	// CaptureUnfit, from VersionCaptureUnfit, says a capture was refused because the build's guest
+	// answered unfit at its hold (#2157), by golden_held's closed reasons (UnfitGuest for one of the
+	// hold's own): the plane fails the golden once it is still unfit past its grace.
+	CaptureUnfit string `json:"capture_unfit,omitempty"`
+	// GoldenChrome, from VersionChromeCheck, is what a browser golden's builder said of Chrome's
+	// directory at its hold, as its capture judged it (#1109): ChromeVerified, ChromeUnverified, or
+	// empty where it said nothing or the golden is no browser golden. The guest's word.
+	GoldenChrome string `json:"golden_chrome,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
 	// GoldenComponents, from VersionGoldenComponents, is a capture's: the image components
@@ -1660,6 +1676,9 @@ const (
 	UnfitClaim = "claim"
 	// UnfitGuest is a guest the hold refused for a reason of its own (guesthold's).
 	UnfitGuest = "guest"
+	// UnfitChrome is a browser golden's build whose Chrome's directory is not the one its image's
+	// completion said, or could not be checked (#1109), from VersionChromeCheck.
+	UnfitChrome = "chrome"
 	// UnfitEgressUnrestored is a build its node closed, its network rules removed by something else
 	// and not put back (#1450, #1487), from VersionBuildInterrupted: the node's word, not the guest's.
 	UnfitEgressUnrestored = "egress_unrestored"
@@ -1668,10 +1687,19 @@ const (
 // NodeUnfit reports whether reason is one its node decided, not its guest's (#1487).
 func NodeUnfit(reason string) bool { return reason == UnfitEgressUnrestored }
 
+// ValidUnfit reports whether reason is one of the closed reasons a build's guest is unfit for.
+func ValidUnfit(reason string) bool { return unfitReasons[reason] }
+
 var unfitReasons = map[string]bool{
 	UnfitBuild: true, UnfitUnclassified: true, UnfitUnhealthy: true, UnfitTimedOut: true, UnfitToken: true,
-	UnfitWarm: true, UnfitClaim: true, UnfitGuest: true, UnfitEgressUnrestored: true,
+	UnfitWarm: true, UnfitClaim: true, UnfitGuest: true, UnfitEgressUnrestored: true, UnfitChrome: true,
 }
+
+// What a browser golden's builder said of Chrome's directory (WorkspaceResult.GoldenChrome, #1109).
+const (
+	ChromeVerified   = "verified"
+	ChromeUnverified = "unverified"
+)
 
 // GoldenHold is what golden_held answers: where the build's guest is, and for an
 // application held, the commit and the declaration's digest it claims.

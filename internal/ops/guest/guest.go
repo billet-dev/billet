@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -206,6 +207,12 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 		"this guest is an application's golden build, unfit until its build recorded it built (#518)")
 	unrecorded := fs.Bool("unrecorded", false,
 		"with --application: the build recorded nothing, so the guest is unfit whatever a record says")
+	browserBuild := fs.Bool("browser", false,
+		"this guest is a browser golden's build, which checks Chrome's directory before it holds (#1109)")
+	chromeDigest := fs.String("chrome-digest", "",
+		"with --browser: the digest of Chrome's directory its image's completion said; none holds unverified")
+	chromeUnread := fs.Bool("chrome-unread", false,
+		"with --browser: the digest its metadata gives could not be read, so the guest is unfit")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -214,6 +221,15 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 	if *unrecorded && !*application {
 		return errors.New("billet guest hold: --unrecorded says an application's build recorded nothing, " +
 			"and is given only with --application")
+	}
+
+	if *browserBuild && *application {
+		return errors.New("billet guest hold: a build is a browser golden's or an application's, never both")
+	}
+
+	if (*chromeDigest != "" || *chromeUnread) && !*browserBuild {
+		return errors.New("billet guest hold: --chrome-digest and --chrome-unread say what a browser golden's " +
+			"build compares, and are given only with --browser")
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
@@ -321,6 +337,20 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 			return id, ""
 		},
 		Stopping: func() bool { return ctx.Err() != nil },
+	}
+
+	// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY ONCE, BEFORE IT ANSWERS ANYTHING (#1109):
+	// a cold digest takes seconds, past what the hold may spend on one connection, and nothing of
+	// a lease runs in a build to change it after. Unfit is said whatever the barrier would say.
+	if *browserBuild {
+		chrome := checkChromeAtHold(*chromeDigest, *chromeUnread, defaultBrowserChrome, guestbrowser.Harden,
+			guestbrowser.Digest, log)
+
+		fork.Chrome = func() (string, string) { return chrome.word, chrome.digest }
+
+		if chrome.unfit {
+			fork.Unfit = func() string { return guesthold.RefusedChrome }
+		}
 	}
 
 	// AN APPLICATION'S BUILD IS UNFIT UNTIL ITS OWN RECORD SAYS BUILT, its token's receiver
@@ -682,6 +712,10 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 		return browserHelper(env, args[1:])
 	}
 
+	if len(args) > 0 && args[0] == "digest" {
+		return browserDigest(env, args[1:])
+	}
+
 	if len(args) > 0 && args[0] == "dial" {
 		return browserDial(ctx, env, args[1:])
 	}
@@ -689,6 +723,7 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: billet guest browser serve [--chrome PATH] [--xvfb PATH] [--state DIR] [--microvm ... | --fresh-boot]\n" +
 			"       billet guest browser harden [--chrome PATH]\n" +
+			"       billet guest browser digest --version 1 [--chrome PATH]\n" +
 			"       billet guest browser helper DIR OP NAME\n" +
 			"       billet guest browser dial control|cdp|view|input")
 	}
@@ -810,6 +845,40 @@ func browserHarden(env cli.Env, args []string) error {
 	}
 
 	return guestbrowser.Harden(*chrome)
+}
+
+// browserDigest is `billet guest browser digest --version 1`: the digest of Chrome's directory,
+// the one that holds the Chrome binary (#1109), printed as its one line, which a completion's
+// guest reports once its completer installed Chrome. Modes and owners are not in it, so taking
+// Chrome's path changes nothing of it.
+//
+// ITS VERSION IS ASKED, never assumed, so what a caller records as version 1 is version 1 or
+// nothing: a billet that takes no version a caller names answers non-zero.
+func browserDigest(env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet guest browser digest", env.Stdout)
+	chrome := fs.String("chrome", defaultBrowserChrome, "the Chrome binary, whose directory is digested")
+	digestVersion := fs.Int("version", 0, "the digest's version; 1 is the only one")
+
+	if err := cli.Parse(fs, args); err != nil {
+		return err
+	}
+
+	if fs.NArg() != 0 {
+		return errors.New("usage: billet guest browser digest --version 1 [--chrome PATH]")
+	}
+
+	if *digestVersion != 1 {
+		return fmt.Errorf("billet guest browser digest: version %d is not one this billet takes; 1 is", *digestVersion)
+	}
+
+	sum, err := guestbrowser.Digest(filepath.Dir(*chrome))
+	if err != nil {
+		return err
+	}
+
+	_, err = fmt.Fprintln(env.Stdout, sum)
+
+	return err
 }
 
 // browserHelper is `billet guest browser helper DIR OP NAME`: the file work a MicroVM's browser

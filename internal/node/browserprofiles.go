@@ -325,8 +325,9 @@ type readFunc func([]byte) (int, error)
 func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
 // loadedProfile opens the verified pack a start restores: the compute's session's load
-// spool, which must be the pack the start names. Absent or another pack is
-// errProfileAbsent, which the plane answers by pushing it again. THE DESCRIPTOR VERIFIED IS
+// spool, which must be the pack the start names. Absent, another pack, or a spool this node
+// cannot open or read (no pack it holds verified) is errProfileAbsent, which the plane answers
+// by pushing it again, a push replacing the spool whole (#1187). THE DESCRIPTOR VERIFIED IS
 // THE ONE RESTORED FROM: a push that replaces the spool meanwhile changes neither.
 func (r *Runner) loadedProfile(ctx context.Context, compute, session string, want nodeapi.BrowserProfile,
 ) (*os.File, error) {
@@ -341,7 +342,7 @@ func (r *Runner) loadedProfile(ctx context.Context, compute, session string, wan
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, errProfileAbsent
 	case err != nil:
-		return nil, fmt.Errorf("open the profile to restore: %w", err)
+		return nil, fmt.Errorf("%w: open the profile to restore: %w", errProfileAbsent, err)
 	}
 
 	got, err := profileOfFile(ctx, f, info.Size(), filepath.Base(path))
@@ -350,7 +351,7 @@ func (r *Runner) loadedProfile(ctx context.Context, compute, session string, wan
 	case err != nil:
 		_ = f.Close()
 
-		return nil, fmt.Errorf("read the profile to restore: %w", err)
+		return nil, fmt.Errorf("%w: read the profile to restore: %w", errProfileAbsent, err)
 	case got != want:
 		_ = f.Close()
 

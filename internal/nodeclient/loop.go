@@ -2731,6 +2731,27 @@ func execute(
 				out.Workspace.CaptureUnwound = false
 			}
 
+			// AN UNFIT CAPTURE, ONLY ON THE WIRE THAT CARRIES IT (#2157): a plane below it would refuse
+			// the whole answer, and reads the error alone, asking again as it always did.
+			if out.Workspace != nil && negotiated < nodeapi.VersionCaptureUnfit {
+				out.Workspace.CaptureUnfit = ""
+			}
+
+			// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME, ONLY ON THE WIRE THAT CARRIES IT (#1109): a
+			// plane below it would refuse the whole answer; and its unfit word said as the guest's, which
+			// a plane below it knows.
+			if out.Workspace != nil && negotiated < nodeapi.VersionChromeCheck {
+				out.Workspace.GoldenChrome = ""
+
+				if out.Workspace.CaptureUnfit == nodeapi.UnfitChrome {
+					out.Workspace.CaptureUnfit = nodeapi.UnfitGuest
+				}
+
+				if h := out.Workspace.Hold; h != nil && h.Reason == nodeapi.UnfitChrome {
+					h.Reason = nodeapi.UnfitGuest
+				}
+			}
+
 			return out
 		}
 

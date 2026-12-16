@@ -29,7 +29,7 @@ func TestAGoldenBuildIsToldOnlyToHold(t *testing.T) {
 	h := newHarness(t)
 	_, vmm := h.launchGolden(t)
 
-	md, err := metadata(aGoldenBuild())
+	md, err := metadata(aGoldenBuild(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

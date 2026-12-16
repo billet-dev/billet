@@ -290,8 +290,9 @@ func (c *Computes) Launch(ctx context.Context, cmp workspace.Compute, kind nodea
 	return started, err
 }
 
-// Start is Launch, answering also what the node said of a start it proved: a browser
-// session's start carries what its engine verified.
+// Start is Launch, answering also what the node said of a start it proved (a browser
+// session's start carries what its engine verified), and of one it answered and did not take,
+// as StartAt does.
 func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand,
 ) (*nodeapi.WorkspaceResult, bool, error) {
@@ -300,7 +301,9 @@ func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeap
 
 // StartAt is Start held to a process at minWire at least, whatever the body says: a start
 // whose later commands only that wire carries (a browser context's save) never runs on a
-// process that could not take them.
+// process that could not take them. A start its node answered not attempted, or without
+// saying whether anything started, answers what the node said beside it, for a caller that
+// reads it (a browser start's ProfileAbsent, #1187); only a start it took answers started.
 func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand, minWire int,
 ) (*nodeapi.WorkspaceResult, bool, error) {
@@ -373,7 +376,7 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 			"reason", res.Error)
 
 		if cmp.Phase != workspace.PhasePlaced {
-			return nil, false, nil
+			return res.Workspace, false, nil
 		}
 
 		// RECORDED THOUGH THE PASS WAS CANCELLED: a stop that cancels a queued start is
@@ -383,7 +386,7 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
 		defer cancel()
 
-		return nil, false, c.ledger.MarkComputeUnattempted(recordCtx, cmp.ID, epoch)
+		return res.Workspace, false, c.ledger.MarkComputeUnattempted(recordCtx, cmp.ID, epoch)
 	case res.Workspace.Stopped:
 		// NO VMM, AND A CHECKOUT THAT MAY HOLD A GUEST'S WRITES (#976): a start whose
 		// answer was lost after its guest ran, and whose VMM then ended. The compute is
@@ -420,8 +423,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		return nil, false, errors.Join(c.ledger.MarkComputeRefused(ctx, cmp.ID, epoch, detail, goldenAbsent),
 			forkRefusal(kind, res.Workspace))
 	default:
-		return nil, false, errors.Join(fmt.Errorf("%s of %s on %s did not answer whether anything started: %s",
-			kind, cmp.ID, cmp.Node, res.Error), forkRefusal(kind, res.Workspace))
+		return res.Workspace, false, errors.Join(fmt.Errorf("%s of %s on %s did not answer whether anything "+
+			"started: %s", kind, cmp.ID, cmp.Node, res.Error), forkRefusal(kind, res.Workspace))
 	}
 }
 
@@ -477,6 +480,17 @@ func forkRefusal(kind nodeapi.CommandKind, res *nodeapi.WorkspaceResult) error {
 // Stop asks a compute's host to stop it, and releases its charge only on the host's
 // proof it is gone.
 func (c *Computes) Stop(ctx context.Context, cmp workspace.Compute) error {
+	return c.stop(ctx, cmp, "")
+}
+
+// StopBrowserSession is Stop of a browser session's compute, naming its session to a node that
+// holds the teardown to it (#1138), so an instance under the compute's name recorded as another
+// session's is never stopped.
+func (c *Computes) StopBrowserSession(ctx context.Context, cmp workspace.Compute, session string) error {
+	return c.stop(ctx, cmp, session)
+}
+
+func (c *Computes) stop(ctx context.Context, cmp workspace.Compute, session string) error {
 	if cmp.Phase == workspace.PhasePlaced {
 		// NEVER ASKED OF ANY HOST, so nothing can have started for it.
 		return c.ledger.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, "stopped before any host was asked to start it", false)
@@ -519,16 +533,24 @@ func (c *Computes) Stop(ctx context.Context, cmp workspace.Compute) error {
 	case workspace.KindWorkspace:
 		dispatch.MinWire = nodeapi.VersionWorkspaceStore
 	case workspace.KindBrowserSession:
-		// A BROWSER SESSION'S VMM BY A PROCESS THAT KNOWS ONE (#1022), whose destroy holds
-		// the instance to the session its restore recorded.
+		// A BROWSER SESSION'S VMM BY A PROCESS THAT KNOWS ONE (#1022); from
+		// VersionBrowserTeardown its destroy holds the instance to the session its restore
+		// recorded (#1138).
 		dispatch.MinWire = nodeapi.VersionBrowserSessions
 	}
 
 	// COULD-NOT-TELL UNTIL ITS NODE SAYS (#1316), as a removal's is.
 	c.homeUnanswered(ctx, cmp.WorkspaceID, cmp, home)
 
-	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceDestroy,
-		nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Home: home}, dispatch)
+	cmd := nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Home: home}
+
+	// ITS SESSION, TO A NODE THAT HOLDS THE TEARDOWN TO IT (#1138); an older one destroys by the
+	// compute's name, as it always did.
+	if cmp.Kind == workspace.KindBrowserSession && target.Wire >= nodeapi.VersionBrowserTeardown {
+		cmd.BrowserSession = session
+	}
+
+	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceDestroy, cmd, dispatch)
 	if err != nil {
 		return err
 	}

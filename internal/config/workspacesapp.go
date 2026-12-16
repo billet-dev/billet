@@ -22,9 +22,9 @@ type WorkspacesAppConfig struct {
 	// conversion hands it over; nothing signs with it.
 	ClientID       string `yaml:"client_id,omitempty"`
 	InstallationID int64  `yaml:"installation_id"`
-	// PrivateKeyPath is the App's private key. Under the file identity backend
-	// only: Parameter Store, a token broker and the backup archive do not carry it
-	// yet (#991).
+	// PrivateKeyPath is the App's private key, under the file identity backend; under
+	// aws-ssm the key is the store's parameter and this is refused (#991). A token
+	// broker carries none yet (#2149); a file key travels in the backup archive (#991).
 	PrivateKeyPath string `yaml:"private_key_path"`
 }
 
@@ -47,9 +47,13 @@ func absoluteKeyPaths(keyPaths map[string]string) map[string]string {
 	return out
 }
 
-// WorkspacesAppKeyFollowUp is the issue that brings a workspaces App's key to the
-// identity store, the broker and the archive.
+// WorkspacesAppKeyFollowUp is the issue that brings a workspaces App's and a comments
+// App's key to the archive; the identity store keeps both already.
 const WorkspacesAppKeyFollowUp = "#991"
+
+// BrokerSecondAppsFollowUp is the issue that has a token broker mint workspace and
+// comments tokens, for a deployment that holds no key.
+const BrokerSecondAppsFollowUp = "#2149"
 
 // validateWorkspacesApp checks one target's `workspaces_app`, under the field
 // prefix the target was written at. ownAppID is the target's runner App.
@@ -116,14 +120,19 @@ func (c *Config) validateWorkspacesAppKeyPaths(keyPaths map[string]string) []err
 		switch {
 		case c.Server != nil && c.Server.TokenBroker != nil:
 			errs = append(errs, fmt.Errorf("%s is written and server.token_broker is set: a broker mints no "+
-				"workspace token yet, and a workspaces App's key is kept only in a file on this host (%s)",
-				where, WorkspacesAppKeyFollowUp))
+				"workspace token yet, and a brokered deployment holds no key (%s)", where,
+				BrokerSecondAppsFollowUp))
 
 			continue
 		case c.Server != nil && c.Server.IdentityBackendKind() == IdentitySSM:
-			errs = append(errs, fmt.Errorf("%s is written and server.identity.backend is %s: a workspaces "+
-				"App's key is kept only in a file under the file backend so far (%s)", where, IdentitySSM,
-				WorkspacesAppKeyFollowUp))
+			// ONE PLACE FOR THE KEY, as the runner key's rule says: the store's parameter, never a path
+			// beside it that nothing reads.
+			if w.PrivateKeyPath != "" {
+				errs = append(errs, fmt.Errorf("%s.private_key_path is written and server.identity.backend is "+
+					"%s, which are two spellings of where the key lives. With this backend the key is a "+
+					"SecureString under %s, so remove the path; `billet github-app create --workspaces` "+
+					"writes it there", where, IdentitySSM, c.Server.identityPrefix()))
+			}
 
 			continue
 		}
