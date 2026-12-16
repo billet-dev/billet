@@ -60,7 +60,10 @@ func NewDirectory(root string) (*Directory, error) {
 func (d *Directory) String() string { return "contextstore.Directory{" + d.root + "}" }
 
 // Identity is the directory's own name, which a version records it was kept in.
-func (d *Directory) Identity() string { return "directory:" + d.root }
+func (d *Directory) Identity() string { return DirectoryIdentity(d.root) }
+
+// DirectoryIdentity is the identity of the store under root, without making it.
+func DirectoryIdentity(root string) string { return "directory:" + root }
 
 // path is where key's object is, after checking key is one billet makes.
 func (d *Directory) path(key string) (string, error) {

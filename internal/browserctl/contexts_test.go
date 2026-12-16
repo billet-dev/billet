@@ -30,12 +30,14 @@ const (
 type fakeProfiles struct {
 	a *alloc.Allocator
 
-	mu       sync.Mutex
-	pushed   []string
-	pulled   []string
-	removed  []string
-	pullErr  error
-	pushErr  error
+	mu      sync.Mutex
+	pushed  []string
+	pulled  []string
+	removed []string
+	pullErr error
+	pushErr error
+	// refused are the objects a delete of fails, every time.
+	refused  map[string]bool
 	dataKeys int
 	// pullBy and pushBy are each call's deadline, the zero time for one given none.
 	pullBy, pushBy []time.Time
@@ -128,6 +130,10 @@ func (p *fakeProfiles) Remove(_ context.Context, objectKey string) error {
 	defer p.mu.Unlock()
 
 	p.removed = append(p.removed, objectKey)
+
+	if p.refused[objectKey] {
+		return errors.New("the store refused the delete")
+	}
 
 	return nil
 }
@@ -595,6 +601,92 @@ func TestASweepRemovesTheObjectsNothingNeeds(t *testing.T) {
 
 	if _, _, removed := h.profiles.calls(); len(removed) != 1 {
 		t.Errorf("a second sweep removed %v, want nothing more", removed)
+	}
+}
+
+// A DELETE THAT KEEPS FAILING NEVER STARVES THE SWEEP (#1186): a version whose object the store
+// refuses to delete goes behind the others, so a sweep whose whole batch it fills still removes
+// what is behind it the next time, and asks it again only once nothing else waits; its failures
+// are counted, and a version proved gone is no longer.
+func TestAFailingDeleteNeverStarvesTheSweep(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+	h.c.sweepBatch = 1
+
+	saveOnce := func() browser.Version {
+		t.Helper()
+
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+			Persist: true})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		h.pass(t)
+
+		if err := h.c.Release(t.Context(), s.ID, browser.ReleaseExplicit, "application"); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+
+		h.pass(t)
+
+		// EACH VERSION AFTER THE LAST: the list orders by when a version was made, then by its id.
+		defer h.advance(time.Second)
+
+		return *h.view(t).Ready
+	}
+
+	// TWO SUPERSEDED VERSIONS, the older one's object refused for good.
+	first := saveOnce()
+	second := saveOnce()
+	saveOnce()
+
+	h.profiles.mu.Lock()
+	h.profiles.refused = map[string]bool{first.ObjectKey: true}
+	h.profiles.removed = nil
+	h.profiles.mu.Unlock()
+
+	sweep := func() []string {
+		t.Helper()
+
+		h.advance(time.Minute)
+
+		if err := h.passed(t); err != nil && !strings.Contains(err.Error(), "refused the delete") {
+			t.Fatalf("a pass: %v", err)
+		}
+
+		_, _, removed := h.profiles.calls()
+
+		return removed
+	}
+
+	if got := sweep(); !slices.Equal(got, []string{first.ObjectKey}) {
+		t.Fatalf("the first sweep asked %v, want the oldest version's object", got)
+	}
+
+	if n, err := h.a.ContextBlobsFailing(t.Context(), h.profiles.Store()); err != nil || n != 1 {
+		t.Errorf("after its delete failed, %d, %v versions are counted failing; want 1", n, err)
+	}
+
+	// THE NEXT SWEEP ASKS WHAT WAS BEHIND IT, not the one that failed again.
+	if got := sweep(); !slices.Equal(got, []string{first.ObjectKey, second.ObjectKey}) {
+		t.Fatalf("the second sweep asked %v, want the next version's object after the failed one", got)
+	}
+
+	// AND ONCE NOTHING ELSE WAITS, THE FAILED ONE AGAIN.
+	if got := sweep(); !slices.Equal(got, []string{first.ObjectKey, second.ObjectKey, first.ObjectKey}) {
+		t.Fatalf("the third sweep asked %v, want the failed version's object again", got)
+	}
+
+	h.profiles.mu.Lock()
+	h.profiles.refused = nil
+	h.profiles.mu.Unlock()
+
+	sweep()
+
+	if n, err := h.a.ContextBlobsFailing(t.Context(), h.profiles.Store()); err != nil || n != 0 {
+		t.Errorf("once its object is proved gone, %d, %v versions are counted failing; want 0", n, err)
 	}
 }
 

@@ -542,6 +542,9 @@ type Controller struct {
 	// runs, under mu.
 	swept    time.Time
 	sweeping bool
+	// sweepBatch is how many objects a sweep asks about, blobsAPass when zero, which a test
+	// shortens.
+	sweepBatch int
 	// busySessions is the sessions whose own worker is still carrying a step.
 	busySessions map[string]bool
 	// startingOn counts, by host, the sessions whose own worker is carrying a start, held to
