@@ -30,12 +30,14 @@ const (
 type fakeProfiles struct {
 	a *alloc.Allocator
 
-	mu      sync.Mutex
-	pushed  []string
-	pulled  []string
-	removed []string
-	pullErr error
-	pushErr error
+	mu     sync.Mutex
+	pushed []string
+	// restorable are the versions a start named to a node already holding them, written nothing.
+	restorable []string
+	pulled     []string
+	removed    []string
+	pullErr    error
+	pushErr    error
 	// refused are the objects a delete of fails, every time.
 	refused  map[string]bool
 	dataKeys int
@@ -106,6 +108,22 @@ func (p *fakeProfiles) Push(ctx context.Context, _ string, _ browser.Session, v 
 	}
 
 	p.pushed = append(p.pushed, v.ID)
+
+	return nodeapi.BrowserProfile{Size: v.PlainSize, Digest: v.PlainDigest}, nil
+}
+
+// Restorable answers as Push does, holding the version to the same refusal, and writes nothing.
+func (p *fakeProfiles) Restorable(_ context.Context, _ browser.Session, v browser.Version) (
+	nodeapi.BrowserProfile, error,
+) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.restorable = append(p.restorable, v.ID)
+
+	if p.pushErr != nil {
+		return nodeapi.BrowserProfile{}, p.pushErr
+	}
 
 	return nodeapi.BrowserProfile{Size: v.PlainSize, Digest: v.PlainDigest}, nil
 }
@@ -601,6 +619,260 @@ func TestASweepRemovesTheObjectsNothingNeeds(t *testing.T) {
 
 	if _, _, removed := h.profiles.calls(); len(removed) != 1 {
 		t.Errorf("a second sweep removed %v, want nothing more", removed)
+	}
+}
+
+// A PROFILE IS PUSHED AGAIN ONLY WHEN ITS NODE LACKS IT (#1187): a start whose answer is lost is
+// asked again naming the pack its node verified, the version held again to everything a push is,
+// and pushes nothing; a node that answers it holds no such pack is pushed it on the next asking.
+func TestAProfileIsPushedAgainOnlyWhenItsNodeLacksIt(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	saver, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), saver.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	ready := h.view(t).Ready
+	if ready == nil {
+		t.Fatal("the save did not become READY")
+	}
+
+	want := nodeapi.BrowserProfile{Size: ready.PlainSize, Digest: ready.PlainDigest}
+
+	answer := func(res nodeapi.CommandResult) {
+		h.wire.mu.Lock()
+		h.wire.answer[nodeapi.CommandBrowserLaunch] = func(nodeapi.WorkspaceCommand) nodeapi.CommandResult { return res }
+		h.wire.mu.Unlock()
+	}
+
+	counts := func() (int, int) {
+		h.profiles.mu.Lock()
+		defer h.profiles.mu.Unlock()
+
+		return len(h.profiles.pushed), len(h.profiles.restorable)
+	}
+
+	// THE START'S ANSWER LOST: asked again and again, it is pushed once.
+	answer(nodeapi.CommandResult{Error: "the start's answer was lost", Workspace: &nodeapi.WorkspaceResult{}})
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID}); err != nil {
+		t.Fatalf("Start from the saved context: %v", err)
+	}
+
+	for range 3 {
+		h.advance(time.Second)
+
+		if err := h.passed(t); err == nil {
+			t.Fatal("a pass whose start's answer was lost said nothing")
+		}
+	}
+
+	if pushed, named := counts(); pushed != 1 || named != 2 {
+		t.Fatalf("three askings pushed %d and named %d, want one push and two askings naming it", pushed, named)
+	}
+
+	if body, _, ok := h.wire.lastOf(nodeapi.CommandBrowserLaunch); !ok || body.Browser == nil ||
+		body.Browser.Profile == nil || *body.Browser.Profile != want {
+		t.Errorf("the start asked again named %+v, want the pack its node verified %+v", body.Browser, want)
+	}
+
+	// A NODE THAT NO LONGER HOLDS IT ANSWERS SO, AND IS PUSHED IT AGAIN.
+	answer(nodeapi.CommandResult{Error: "this node holds no verified pack of the profile",
+		Workspace: &nodeapi.WorkspaceResult{NotAttempted: true, ProfileAbsent: true}})
+	h.advance(time.Second)
+	h.pass(t)
+
+	h.wire.mu.Lock()
+	h.wire.answer[nodeapi.CommandBrowserLaunch] = aStartedBrowser
+	h.wire.mu.Unlock()
+	h.advance(time.Second)
+	h.pass(t)
+
+	if pushed, _ := counts(); pushed != 2 {
+		t.Errorf("after its node said it held no such pack, it was pushed %d times in all, want 2", pushed)
+	}
+}
+
+// A RUNNING START'S PROCESS THAT HOLDS NO SUCH PACK IS PUSHED IT AGAIN (#1187): a start its node
+// took and whose answer said nothing of its browser is asked again of the process that runs the
+// host, naming the pack; that process answering it holds none is pushed it on the next asking.
+func TestARunningStartsProcessWithoutThePackIsPushedItAgain(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	saver, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), saver.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	answer := func(f func(nodeapi.WorkspaceCommand) nodeapi.CommandResult) {
+		h.wire.mu.Lock()
+		h.wire.answer[nodeapi.CommandBrowserLaunch] = f
+		h.wire.mu.Unlock()
+	}
+
+	pushes := func() int {
+		h.profiles.mu.Lock()
+		defer h.profiles.mu.Unlock()
+
+		return len(h.profiles.pushed)
+	}
+
+	// TAKEN, AND SAYING NOTHING OF ITS BROWSER: its compute runs, its session still starts.
+	answer(func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}
+	})
+
+	next, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+	if err != nil {
+		t.Fatalf("Start from the saved context: %v", err)
+	}
+
+	h.advance(time.Second)
+
+	if err := h.passed(t); err == nil {
+		t.Fatal("a start that said nothing of its browser was taken as one")
+	}
+
+	before := pushes()
+
+	// ITS PROCESS HOLDS NO SUCH PACK.
+	answer(func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{Error: "this node holds no verified pack of the profile",
+			Workspace: &nodeapi.WorkspaceResult{NotAttempted: true, ProfileAbsent: true}}
+	})
+	h.advance(time.Second)
+
+	if err := h.passed(t); err == nil {
+		t.Fatal("a process without the pack answered the start as taken")
+	}
+
+	if got := pushes(); got != before {
+		t.Fatalf("asking the running start again pushed %d more, want it named", got-before)
+	}
+
+	answer(aStartedBrowser)
+	h.advance(time.Second)
+	h.pass(t)
+
+	if got := pushes(); got != before+1 {
+		t.Errorf("after its process said it held no such pack, %d more pushes, want 1", got-before)
+	}
+
+	if got := h.session(t, next.ID); got.State != browser.StateRunning {
+		t.Errorf("the session reads %s, want running", got.State)
+	}
+}
+
+// A START ASKED AGAIN WITHOUT A PUSH IS STILL HELD TO EVERYTHING A PUSH IS (#1187): its version
+// found kept in another store since releases it, though its node holds the pack; and what was
+// pushed for a session is forgotten once it is no longer open.
+func TestAStartAskedAgainWithoutAPushIsHeldToItsVersion(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	saver, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Persist: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.pass(t)
+
+	if err := h.c.Release(t.Context(), saver.ID, browser.ReleaseExplicit, "application"); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	h.pass(t)
+
+	h.wire.mu.Lock()
+	h.wire.answer[nodeapi.CommandBrowserLaunch] = func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
+		return nodeapi.CommandResult{Error: "the start's answer was lost", Workspace: &nodeapi.WorkspaceResult{}}
+	}
+	h.wire.mu.Unlock()
+
+	next, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+	if err != nil {
+		t.Fatalf("Start from the saved context: %v", err)
+	}
+
+	h.advance(time.Second)
+
+	if err := h.passed(t); err == nil {
+		t.Fatal("a pass whose start's answer was lost said nothing")
+	}
+
+	h.c.mu.Lock()
+	_, remembered := h.c.pushed[next.ID]
+	h.c.mu.Unlock()
+
+	if !remembered {
+		t.Fatal("the push of a start whose answer was lost was not remembered")
+	}
+
+	h.profiles.mu.Lock()
+	h.profiles.pushErr = fmt.Errorf("version: %w", ErrAnotherStore)
+	h.profiles.mu.Unlock()
+
+	h.advance(time.Second)
+
+	if err := h.passed(t); err == nil || !errors.Is(err, ErrAnotherStore) {
+		t.Errorf("a start asked again of another store's version met %v, want ErrAnotherStore", err)
+	}
+
+	if got := h.session(t, next.ID); got.Request != browser.RequestRelease ||
+		got.Reason != browser.ReleaseContextUnavailable {
+		t.Errorf("the start reads request %q reason %q, want a release as its context unavailable", got.Request,
+			got.Reason)
+	}
+
+	// ONCE IT IS NO LONGER OPEN, WHAT WAS PUSHED FOR IT IS FORGOTTEN.
+	h.wire.mu.Lock()
+	delete(h.wire.answer, nodeapi.CommandBrowserLaunch)
+	h.wire.mu.Unlock()
+
+	for range 4 {
+		h.advance(time.Minute)
+
+		if err := h.passed(t); err != nil {
+			t.Logf("a pass ending the released start: %v", err)
+		}
+	}
+
+	if got := h.session(t, next.ID); got.State == browser.StateStarting || got.State == browser.StateReleasing ||
+		got.State == browser.StateRunning {
+		t.Fatalf("the released start reads %s, want it ended", got.State)
+	}
+
+	h.c.mu.Lock()
+	_, remembered = h.c.pushed[next.ID]
+	h.c.mu.Unlock()
+
+	if remembered {
+		t.Error("what was pushed for a session no longer open is still remembered")
 	}
 }
 
