@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/version"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -55,6 +57,10 @@ type BackupRequest struct {
 	// key and not another's restores a control plane that serves half its
 	// owners, and the half it does not serve fails hours later with a bare 401.
 	Targets []TargetKey
+	// SecondAppKeys are the keys of the targets' second Apps (workspaces, comments) this
+	// host holds in files, each already validated by the caller. One the host does not hold
+	// is not here, and the command says so; none beside KeysWithBroker, which config refuses.
+	SecondAppKeys []SecondAppKey
 	// ConfigBody is the billet.yaml as it stands. Copied for REFERENCE; restore
 	// never installs it, because these paths are the source host's.
 	ConfigBody []byte
@@ -280,6 +286,26 @@ func (req BackupRequest) validate() error {
 			orUnnamed(req.ExternalLedger.Backend))
 	case req.Now == nil:
 		return errors.New("deployarchive: a backup needs a clock")
+	case req.KeysWithBroker && len(req.SecondAppKeys) > 0:
+		// A SECOND APP BESIDE A BROKER is a configuration config refuses, and an archive that
+		// listed one would contradict its own claim that a broker holds every key.
+		return errors.New("deployarchive: a broker holds this deployment's App keys, and the backup was " +
+			"handed a second App's key, which a brokered deployment holds none of")
+	}
+
+	secondApps := make([]SecondAppIdentity, 0, len(req.SecondAppKeys))
+
+	for _, k := range req.SecondAppKeys {
+		if len(k.PEM) == 0 || len(k.PEM) > github.MaxKeySize {
+			return fmt.Errorf("deployarchive: %s was handed with no key, or one larger than any key billet reads",
+				k.SecondAppIdentity)
+		}
+
+		secondApps = append(secondApps, k.SecondAppIdentity)
+	}
+
+	if err := checkSecondAppIdentities(secondApps); err != nil {
+		return fmt.Errorf("deployarchive: the backup's second Apps: %w", err)
 	}
 
 	seen := make(map[string]bool, len(req.Targets))
@@ -479,6 +505,13 @@ func writeLocked(ctx context.Context, req BackupRequest) (Manifest, error) {
 		targets = append(targets, TargetIdentity{Name: target.Name, GitHubIdentity: target.GitHub})
 	}
 
+	secondApps := make([]SecondAppIdentity, 0, len(req.SecondAppKeys))
+
+	for _, k := range req.SecondAppKeys {
+		secondApps = append(secondApps, k.SecondAppIdentity)
+		files = append(files, entry{name: k.Entry(), body: k.PEM})
+	}
+
 	for name, body := range authority.Present {
 		files = append(files, entry{name: AuthorityEntry(name), body: body})
 	}
@@ -569,7 +602,7 @@ func writeLocked(ctx context.Context, req BackupRequest) (Manifest, error) {
 	}
 
 	m := Manifest{
-		Schema:         schemaFor(ledger, req.KeysWithBroker),
+		Schema:         schemaFor(ledger, req.KeysWithBroker, len(secondApps) > 0),
 		Kind:           Kind,
 		KeysWithBroker: req.KeysWithBroker,
 		CreatedAt:      req.Now().UTC().Format(time.RFC3339),
@@ -580,11 +613,12 @@ func writeLocked(ctx context.Context, req BackupRequest) (Manifest, error) {
 			ConfigPath: req.ConfigPath,
 			StateDir:   req.StateDir,
 		},
-		GitHub:    req.GitHub,
-		Targets:   targets,
-		Authority: facts,
-		Ledger:    ledger,
-		Files:     records,
+		GitHub:        req.GitHub,
+		Targets:       targets,
+		SecondAppKeys: secondApps,
+		Authority:     facts,
+		Ledger:        ledger,
+		Files:         records,
 	}
 
 	body, err := m.encode()
@@ -717,18 +751,34 @@ func authorityFacts(a wirecert.Authority) (AuthorityFacts, error) {
 
 // syncArchiveDirs persists every directory entry the archive created.
 func syncArchiveDirs(dest string, records []FileRecord) error {
+	// ONE SPELLING OF THE ROOT for the whole walk, as entryPath cleans the entries' own.
+	dest = filepath.Clean(dest)
 	seen := map[string]bool{dest: true}
 
+	// EVERY DIRECTORY BETWEEN AN ENTRY AND THE ROOT, never only its parent: an entry two deep
+	// (github-second-apps/<kind>/<target>.pem, github/<target>/app-private-key.pem) is reachable
+	// only once the directory above its parent records it too.
 	for _, r := range records {
 		path, err := entryPath(dest, r.Path)
 		if err != nil {
 			return err
 		}
 
-		seen[filepath.Dir(path)] = true
+		for dir := filepath.Dir(path); dir != dest && strings.HasPrefix(dir, dest+string(filepath.Separator)); dir =
+			filepath.Dir(dir) {
+			seen[dir] = true
+		}
 	}
 
+	dirs := make([]string, 0, len(seen))
 	for dir := range seen {
+		dirs = append(dirs, dir)
+	}
+
+	// DEEPEST FIRST, so a directory is synced only once the ones it records are.
+	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+
+	for _, dir := range dirs {
 		if err := syncDir(dir); err != nil {
 			return err
 		}

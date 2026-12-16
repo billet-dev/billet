@@ -73,14 +73,22 @@ import (
 // 5 ADDS A DEPLOYMENT WHOSE APP KEYS ARE HELD BY A TOKEN BROKER, whose archive carries
 // none, and only such an archive is written at 5. Earlier schemas require the keys, so
 // an older billet refuses this one by version rather than as incomplete.
-const Schema = 5
+//
+// 6 ADDS THE KEYS OF A TARGET'S SECOND APPS (#991), its workspaces App's and its comments
+// App's, listed in the manifest and carried under EntrySecondAppKeyFor, and only an archive
+// that carries one is written at 6. An older billet refuses it by version, never by an entry
+// it cannot place; a broker's archive carries none, since config refuses a second App beside
+// a broker.
+const Schema = 6
 
 // schemaFor is the schema an archive with this ledger is written at: the lowest
 // that can express it.
-func schemaFor(l LedgerFacts, keysWithBroker bool) int {
+func schemaFor(l LedgerFacts, keysWithBroker, secondAppKeys bool) int {
 	switch {
 	case keysWithBroker:
 		return 5
+	case secondAppKeys:
+		return 6
 	case l.Dump != nil:
 		return 4
 	default:
@@ -101,7 +109,7 @@ func schemaFor(l LedgerFacts, keysWithBroker bool) int {
 // identity-only archive would meet "an archive is not an archive without
 // ledger/billet.db" and send an operator looking for a file that was never
 // supposed to be there.
-var readableSchemas = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true}
+var readableSchemas = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
 
 // externalBackends is every engine an archive may name as holding its ledger.
 //
@@ -147,9 +155,10 @@ const (
 // adds these entries and nothing else.
 func EntryAppKeyFor(target string) string { return appKeyPrefix + target + appKeySuffix }
 
-// isAppKeyEntry reports whether an entry is any target's App key.
+// isAppKeyEntry reports whether an entry is any target's App key, its runner App's or a
+// second App's: each is installed through the same no-clobber installer.
 func isAppKeyEntry(entry string) bool {
-	if entry == EntryAppKey {
+	if entry == EntryAppKey || isSecondAppKeyEntry(entry) {
 		return true
 	}
 

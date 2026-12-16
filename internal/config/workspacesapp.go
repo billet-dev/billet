@@ -24,7 +24,7 @@ type WorkspacesAppConfig struct {
 	InstallationID int64  `yaml:"installation_id"`
 	// PrivateKeyPath is the App's private key, under the file identity backend; under
 	// aws-ssm the key is the store's parameter and this is refused (#991). A token
-	// broker carries none yet (#2149), and the backup archive no file key (#991).
+	// broker carries none yet (#2149); a file key travels in the backup archive (#991).
 	PrivateKeyPath string `yaml:"private_key_path"`
 }
 
