@@ -530,8 +530,9 @@ func (c *Computes) stop(ctx context.Context, cmp workspace.Compute, session stri
 	case workspace.KindWorkspace:
 		dispatch.MinWire = nodeapi.VersionWorkspaceStore
 	case workspace.KindBrowserSession:
-		// A BROWSER SESSION'S VMM BY A PROCESS THAT KNOWS ONE (#1022), whose destroy holds
-		// the instance to the session its restore recorded.
+		// A BROWSER SESSION'S VMM BY A PROCESS THAT KNOWS ONE (#1022); from
+		// VersionBrowserTeardown its destroy holds the instance to the session its restore
+		// recorded (#1138).
 		dispatch.MinWire = nodeapi.VersionBrowserSessions
 	}
 

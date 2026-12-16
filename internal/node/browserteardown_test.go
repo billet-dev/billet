@@ -80,7 +80,7 @@ func TestABrowserSessionsTeardownIsHeldToItsSession(t *testing.T) {
 				false)
 
 			stopped := res.Workspace != nil && res.Workspace.Stopped
-			if stopped != c.stopped || (c.stopped && !res.OK) {
+			if stopped != c.stopped || res.OK != c.stopped {
 				t.Errorf("the destroy answered OK %v, stopped %v (%s), want stopped %v", res.OK, stopped, res.Error,
 					c.stopped)
 			}

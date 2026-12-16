@@ -198,23 +198,32 @@ func (p *Provider) servesAsAsked(spec provider.Spec) bool {
 var _ provider.BrowserTeardown = (*Provider)(nil)
 
 // DestroyBrowser ends instance only while its record, read under the same hold of the lease's
-// lock that stops its VMM, says it is session's fork (#1138), as a launch's own teardown is held
-// (destroyUnserved, destroyUnproved): an instance recorded as another session's, or as no
-// session's, is left as it is, its charge with it. No jail is nothing to hold it to, and its
-// leftovers are cleaned up as Destroy cleans them.
+// lock that stops its VMM, is not another's (#1138), as a launch's own teardown is held
+// (destroyUnserved, destroyUnproved): an instance recorded as another session's, a workspace's,
+// or with a checkout, is left as it is, its charge with it. A RECORD THAT NAMES NOTHING (no
+// workspace, no session, no checkout, or no record at all) is this compute's own restore cut off
+// before it recorded its session, under the compute's own name, and is ended as Destroy would end
+// it: refusing it would leave its compute charged for good, with nothing else to clear it. No jail
+// is nothing to hold it to, and its leftovers are cleaned up as Destroy cleans them.
 func (p *Provider) DestroyBrowser(ctx context.Context, instance, session string) (provider.Teardown, error) {
-	// A TEARDOWN NAMING NO SESSION NAMES NONE A RECORD HOLDS, and is refused as another's is.
+	// A TEARDOWN NAMING NO SESSION IS REFUSED BEFORE ANYTHING, since a record naming nothing would
+	// otherwise be ended by it.
+	if !provider.SessionID(session) {
+		return provider.TeardownRequested, fmt.Errorf("firecracker: %w: the teardown names no session",
+			provider.ErrNotWorkspace)
+	}
+
 	err := p.destroyGuarded(ctx, instance, func(j jail) error {
 		res, err := resourcesOf(j)
 		if err != nil {
 			return err
 		}
 
-		if !sessionsFork(res, session) {
-			return fmt.Errorf("firecracker: %w: %s %w", provider.ErrNotWorkspace, instance, errNotThisSession)
+		if namesNothing(res) || sessionsFork(res, session) {
+			return nil
 		}
 
-		return nil
+		return fmt.Errorf("firecracker: %w: %s %w", provider.ErrNotWorkspace, instance, errNotThisSession)
 	})
 	if err != nil {
 		return provider.TeardownRequested, err
@@ -371,6 +380,12 @@ func (p *Provider) browserConn(ctx context.Context, instance, session string) (n
 	}
 
 	return conn, res, nil
+}
+
+// namesNothing is whether res names no workspace, no session and no checkout: a restore cut off
+// before it recorded what it was for, or a jail whose record is gone.
+func namesNothing(res resources) bool {
+	return res.Workspace == nil && res.Browser == "" && res.Checkout == ""
 }
 
 // sessionsFork is whether res records a fork of session, in a namespace of its own and

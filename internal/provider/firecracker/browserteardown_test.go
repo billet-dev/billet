@@ -2,6 +2,7 @@ package firecracker
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/provider"
@@ -23,7 +24,7 @@ func TestABrowserSessionsTeardownIsHeldToTheSessionItsRestoreRecorded(t *testing
 
 	const another = "0123456789abcdef0123456789abcdef"
 
-	for name, session := range map[string]string{"another session's": another, "no session": "not-a-session"} {
+	for name, session := range map[string]string{"another session's": another, "no session": "", "a session that is none": "not-a-session"} {
 		teardown, err := h.p.DestroyBrowser(t.Context(), theInstance, session)
 		if !errors.Is(err, provider.ErrNotWorkspace) || teardown != provider.TeardownRequested {
 			t.Errorf("a teardown naming %s answered %v, %v, want it refused, nothing stopped", name, teardown, err)
@@ -46,5 +47,65 @@ func TestABrowserSessionsTeardownIsHeldToTheSessionItsRestoreRecorded(t *testing
 
 	if _, found, err := h.p.findJail(theInstance); err != nil || found {
 		t.Errorf("a stopped session left its jail: found %v, %v", found, err)
+	}
+}
+
+// A RECORD THAT NAMES NOTHING IS ENDED BY ITS SESSION'S TEARDOWN (#1138): a restore cut off before it
+// recorded its session, or a jail whose record is gone, under the compute's own name, is ended as a
+// plain destroy would end it, never left charged for good; a teardown naming no session is still
+// refused, since such a record would otherwise be ended by it.
+func TestARecordThatNamesNothingIsEndedByItsSessionsTeardown(t *testing.T) {
+	t.Parallel()
+
+	for name, cutOff := range map[string]func(t *testing.T, h *harness){
+		"a restore cut off before its session": func(t *testing.T, h *harness) {
+			t.Helper()
+
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res.Workspace, res.Browser = nil, ""
+			if err := h.p.writeResources(j, res); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a jail whose record is gone": func(t *testing.T, h *harness) {
+			t.Helper()
+
+			if err := os.Remove(h.p.jailFor(theInstance).resourceFile()); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _ := checkoutHarness(t)
+			want := publishWorkspaceGolden(t, h)
+
+			if _, err := launchBrowser(t, h, aBrowserSpec(), want); err != nil {
+				t.Fatalf("LaunchBrowser: %v", err)
+			}
+
+			cutOff(t, h)
+
+			if teardown, err := h.p.DestroyBrowser(t.Context(), theInstance, ""); !errors.Is(err, provider.ErrNotWorkspace) ||
+				teardown != provider.TeardownRequested {
+				t.Errorf("a teardown naming no session answered %v, %v, want it refused", teardown, err)
+			}
+
+			teardown, err := h.p.DestroyBrowser(t.Context(), theInstance, theSession)
+			if err != nil || teardown != provider.TeardownStopped {
+				t.Fatalf("its session's teardown answered %v, %v, want it stopped", teardown, err)
+			}
+
+			if _, found, err := h.p.findJail(theInstance); err != nil || found {
+				t.Errorf("the teardown left its jail: found %v, %v", found, err)
+			}
+		})
 	}
 }
