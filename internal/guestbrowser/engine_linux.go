@@ -1635,7 +1635,7 @@ type pageStep struct {
 
 // setupPage gives an attached page what every page gets before it runs: its page
 // events, which a screencast needs, the hook's scripts and a compact device's
-// emulation, and then lets it run. A page any of that failed for is closed rather than
+// emulation, its lifecycle events best-effort (#2191), and then lets it run. A page any of that failed for is closed rather than
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
 	steps := []pageStep{{"Page.enable", nil}}
@@ -1678,7 +1678,7 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 	// page without them has its held frames take input at the cap, and runs all the same.
 	if prepared {
 		if err := b.cdp.Call(sctx, session, "Page.setLifecycleEventsEnabled", map[string]any{"enabled": true},
-			nil); err != nil {
+			nil); err != nil && ctx.Err() == nil && !closedChan(b.cdp.Done()) {
 			e.cfg.Log.Warn("a page's lifecycle events were not enabled: its live view's held frames take input at "+
 				"their cap", "error", err)
 		}
@@ -3102,5 +3102,15 @@ func closeListeners(ls *Listeners) {
 		if l != nil {
 			_ = l.Close()
 		}
+	}
+}
+
+// closedChan says whether ch is closed, without waiting.
+func closedChan(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
