@@ -60,6 +60,7 @@
    operating/measurement-validation
    operating/nodes
    operating/root-pool
+   operating/jail-uids
    operating/losing-a-node-system-drive
    operating/bare-metal-pool
    operating/guest-images

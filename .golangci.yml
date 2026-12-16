@@ -869,6 +869,19 @@ linters:
             - github.com/billet-dev/billet/internal/durablefile$
             - github.com/billet-dev/billet/internal/regularfile$
 
+        # The host's registry of its Firecracker deployments' jail-uid ranges
+        # (#1336): a leaf, since a node's start, an image's probe and the host's
+        # commands all read it.
+        jailuid:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/jailuid/**"
+          allow:
+            - $gostd
+            - github.com/billet-dev/billet/internal/deploymentid$
+            - github.com/billet-dev/billet/internal/durablefile$
+            - github.com/billet-dev/billet/internal/regularfile$
+
         # THE WORDS A COMMAND DECLARES ITS HOST PATHS IN (#174), which every
         # command family and the host family's `local unit-paths` share: a leaf,
         # so a declaration can be imported by any family without importing
