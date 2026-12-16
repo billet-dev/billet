@@ -382,6 +382,12 @@ type edgeBrowserCDP struct {
 	// closes writes streams' close-time use (#1171), made with the first close.
 	closesOnce sync.Once
 	closes     *cdpCloses
+
+	// watchCalls are the slots every open stream's watch makes its ledger calls in (#2176),
+	// watchBound of them (cdpWatchCalls when zero, which a test shortens), made with the first.
+	watchOnce  sync.Once
+	watchCalls chan struct{}
+	watchBound int
 }
 
 var _ edge.CDPSource = (*edgeBrowserCDP)(nil)
@@ -786,18 +792,32 @@ func (e *edgeBrowserCDP) watch(life context.Context, end func(), id string) {
 		case <-tick.C:
 		}
 
-		read, cancel := context.WithTimeout(life, cdpLedgerWait)
-		deadline, _ := read.Deadline()
-		s, err := e.a.BrowserSession(read, id)
+		var (
+			s      browser.Session
+			err    error
+			timely bool
+		)
 
-		// AN ANSWER PAST ITS BOUND RENEWS NOTHING: the session may have been released while
-		// it was read. One that says it no longer runs is believed however late.
-		timely := read.Err() == nil && time.Now().Before(deadline)
+		// IN ONE OF THE WATCHES' SLOTS (#2176): a ledger that ignores its context holds a slot, never
+		// this watch past its stream, and a pass that finds no slot free in time is a pass unread.
+		answered := e.bounded(life, func() {
+			read, cancel := context.WithTimeout(life, cdpLedgerWait)
+			defer cancel()
 
-		cancel()
+			deadline, _ := read.Deadline()
+			s, err = e.a.BrowserSession(read, id)
+
+			// AN ANSWER PAST ITS BOUND RENEWS NOTHING: the session may have been released while
+			// it was read. One that says it no longer runs is believed however late.
+			timely = read.Err() == nil && time.Now().Before(deadline)
+		})
 
 		if life.Err() != nil {
 			return
+		}
+
+		if !answered {
+			continue
 		}
 
 		switch {
@@ -811,8 +831,58 @@ func (e *edgeBrowserCDP) watch(life context.Context, end func(), id string) {
 				return
 			}
 
-			e.used(life, id)
+			e.bounded(life, func() { e.used(life, id) })
 		}
+	}
+}
+
+// cdpWatchCalls bounds the ledger calls every open stream's watch makes at once (#2176): a
+// ledger that ignores its context holds at most these goroutines, however many streams come and
+// go. Each call is bounded at cdpLedgerWait, and a stream's watch calls every cdpRecheck, so
+// these serve more streams than the edge admits even when every call takes its whole bound.
+const cdpWatchCalls = 256
+
+// bounded runs call on a goroutine of its own holding one of the watches' slots, waiting at most
+// cdpLedgerWait for one, and answers whether call returned: false when no slot came free in time
+// or life ended first, in which case call's goroutine finishes alone, holding its slot until it
+// does, and nothing it wrote may be read.
+func (e *edgeBrowserCDP) bounded(life context.Context, call func()) bool {
+	e.watchOnce.Do(func() {
+		bound := e.watchBound
+		if bound == 0 {
+			bound = cdpWatchCalls
+		}
+
+		e.watchCalls = make(chan struct{}, bound)
+	})
+
+	wait := time.NewTimer(cdpLedgerWait)
+	defer wait.Stop()
+
+	select {
+	case e.watchCalls <- struct{}{}:
+	case <-life.Done():
+		return false
+	case <-wait.C:
+		e.log.Warn("a browser stream's ledger call waited for a slot past its bound; its pass is unread")
+
+		return false
+	}
+
+	done := make(chan struct{})
+
+	go func() {
+		defer func() { <-e.watchCalls }()
+		defer close(done)
+
+		call()
+	}()
+
+	select {
+	case <-done:
+		return true
+	case <-life.Done():
+		return false
 	}
 }
 

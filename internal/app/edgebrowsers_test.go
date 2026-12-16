@@ -279,6 +279,8 @@ type cdpLedgerFake struct {
 	// read fails, or with lateRunning answers the session running.
 	hang        chan struct{}
 	lateRunning bool
+	// held is how many reads hang holds now, and mostHeld the most it held at once (#2176).
+	held, mostHeld int
 	// onUse runs, under the fake's lock, as each use is recorded.
 	onUse func(*cdpLedgerFake)
 	// views are the live views' tokens by their hash, and keys the keys that minted
@@ -426,7 +428,16 @@ func (l *cdpLedgerFake) BrowserSession(ctx context.Context, id string) (browser.
 
 	// A READ THAT WAITS ON SOMETHING NO CONTEXT REACHES.
 	if hang != nil {
+		l.mu.Lock()
+		l.held++
+		l.mostHeld = max(l.mostHeld, l.held)
+		l.mu.Unlock()
+
 		<-hang
+
+		l.mu.Lock()
+		l.held--
+		l.mu.Unlock()
 
 		if lateRunning {
 			return session, nil
