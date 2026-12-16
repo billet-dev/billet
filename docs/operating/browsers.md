@@ -13,6 +13,17 @@ Sessions run where the control plane has `server.browsers` ([configuration](../r
 
 A timeout only asks for the session's release: it ends when its VMM is proved gone, never on the clock.
 
+### A deployment that runs browser sessions alone
+
+A control plane that runs no GitHub Actions job says `server.jobs: false` and names no tier ([configuration](../reference/configuration.md)): it runs no scale-set listener and nothing of GitHub's, rather than refusing to run with nothing to listen for, but still reaps abandoned leases, keeps its retention, delivers owed alert notices and drives its rollouts, and `billet check` says `jobs     none`. Everything else of a control plane is as it is: its ledger, its edge and the applications' API, browser sessions and contexts, events and webhooks, and its nodes over the wire. A `github:` target is still required: an application's owner is a GitHub account its installation proves, and people sign in to the edge through GitHub or an issuer ([#2198](https://github.com/billet-dev/billet/issues/2198)); a deployment with no GitHub at all is [#2199](https://github.com/billet-dev/billet/issues/2199)'s. A tier named beside `server.jobs: false` is refused, since a tier no listener runs would strand its scale set unseen.
+
+```yaml
+server:
+  jobs: false
+  browsers:
+    golden_images: [ubuntu-2404-x64@verified]
+```
+
 ## The nodes that run them
 
 A session runs only on a Firecracker node at wire 90 or newer, the first that refuses it what a workspace is refused ([#1469](https://github.com/billet-dev/billet/issues/1469)), that said it runs them; a session an older node started runs on there until it is released, refused only what the host's rules around every workspace refuse. A node works that out once, when it starts, and says the same at every registration until it restarts; it checks again before each launch, and refuses one it cannot start. It runs them when all of these hold:
