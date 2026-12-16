@@ -307,7 +307,8 @@ func (a *Allocator) createApplication(ctx context.Context, n NewApplication) (Ap
 		}
 
 		// AN OPERATOR OWNER'S ID IN ITS OWN SPACE, the name's own if it ever owned one: read in the
-		// transaction that writes, so two registrations at once cannot give two names one id.
+		// transaction that writes, which the ledger's one writer (its lock) serialises, so two
+		// registrations at once cannot give two names one id.
 		if n.Owner.Type == OperatorOwnerType {
 			ownerID, err := q.ReadApplicationOwnerID(ctx, ledgerdb.ReadApplicationOwnerIDParams{
 				OwnerLogin: n.Owner.Login, OwnerType: OperatorOwnerType})

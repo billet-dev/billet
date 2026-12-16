@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -25,9 +26,10 @@ func TestAnOperatorOwnerIsANameItsOperatorGivesWithAnIDOfItsOwn(t *testing.T) {
 		}
 	}
 
-	for _, owner := range []string{"", "Platform", "plat--form", "-platform", "platform-", "plat_form", "two\nlines",
+	for i, owner := range []string{"", "Platform", "plat--form", "-platform", "platform-", "plat_form", "two\nlines",
 		"a-name-far-longer-than-github-ever-allows-one"} {
-		if _, err := a.CreateOperatorApplication(ctx, "bad", owner, appQuotas, appCeilings, "operator ops"); err == nil {
+		if _, err := a.CreateOperatorApplication(ctx, fmt.Sprintf("bad-%d", i), owner, appQuotas, appCeilings,
+			"operator ops"); err == nil {
 			t.Errorf("an application owned by operator owner %q was made", owner)
 		}
 	}
@@ -52,10 +54,17 @@ func TestAnOperatorOwnerIsANameItsOperatorGivesWithAnIDOfItsOwn(t *testing.T) {
 		t.Fatalf("CreateOperatorApplication: %v", err)
 	}
 
+	// A NEW NAME AFTER A REUSE IS THE NEXT ABOVE EVERY ID, never counted by the applications held.
+	fourth, err := a.CreateOperatorApplication(ctx, "fourth", "ops", appQuotas, appCeilings, "operator ops")
+	if err != nil {
+		t.Fatalf("CreateOperatorApplication: %v", err)
+	}
+
 	for _, tc := range []struct {
 		id   string
 		want ApplicationOwner
 	}{
+		{fourth.ID, ApplicationOwner{ID: 3, Login: "ops", Type: OperatorOwnerType}},
 		{first.ID, ApplicationOwner{ID: 1, Login: "platform", Type: OperatorOwnerType}},
 		{second.ID, ApplicationOwner{ID: 2, Login: "research-1", Type: OperatorOwnerType}},
 		{third.ID, ApplicationOwner{ID: 1, Login: "platform", Type: OperatorOwnerType}},

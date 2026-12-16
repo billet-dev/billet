@@ -366,7 +366,7 @@ func cmdApplicationsList(ctx context.Context, env cli.Env, args []string) error 
 			state = "removed"
 		}
 		fmt.Fprintf(env.Stdout, "%-32s  %-8s  %-24s  %-20s  %d contexts, %d at once, %d a minute\n", ap.ID, state,
-			strconv.Quote(ap.Name), strconv.Quote(ap.Owner.Login), ap.Quotas.Contexts, ap.Quotas.ConcurrentSessions,
+			strconv.Quote(ap.Name), ownerWords(ap.Owner), ap.Quotas.Contexts, ap.Quotas.ConcurrentSessions,
 			ap.Quotas.SessionsPerMinute)
 	}
 	if more != "" {
@@ -537,8 +537,10 @@ func ownerWords(o alloc.ApplicationOwner) string {
 		return "operator owner " + strconv.Quote(o.Login)
 	case alloc.LocalOwnerType:
 		return "local owner " + strconv.Quote(o.Login)
-	default:
+	case "User", "Organization":
 		return "GitHub " + o.Type + " " + strconv.Quote(o.Login) + " (" + strconv.FormatInt(o.ID, 10) + ")"
+	default:
+		return "owner of an unknown type " + strconv.Quote(o.Type) + ", " + strconv.Quote(o.Login)
 	}
 }
 
