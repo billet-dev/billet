@@ -51,6 +51,20 @@ type fakeBrowsers struct {
 	records  []bool
 	recorded RecordedHosts
 	hostsErr error
+	// mode is the launches mode it answers (#2156).
+	mode LaunchMode
+}
+
+// LaunchMode is the fake's mode (#2156), the sweep's where it says none.
+func (f *fakeBrowsers) LaunchMode() LaunchMode {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.mode == "" {
+		return LaunchesSwept
+	}
+
+	return f.mode
 }
 
 func (f *fakeBrowsers) Hosts(_ context.Context, launch string) (RecordedHosts, error) {

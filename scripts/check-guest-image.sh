@@ -516,6 +516,7 @@ check_browser_engine() {
 			if (section == "[Unit]" && key == "Description") next
 			if (section == "[Service]" && ((key == "Type" && value == "exec") || (key == "Restart" && value == "no") ||
 				(key == "StandardOutput" && value == "journal") || (key == "StandardError" && value == "journal") ||
+				(key == "Delegate" && value == "yes") || (key == "DelegateSubgroup" && value == "engine") ||
 				(key == "ExecStart" && value == "/usr/libexec/billet/billet guest browser serve"))) next
 			bad = "key " key
 		}
@@ -523,7 +524,8 @@ check_browser_engine() {
 			if (bad != "") print bad
 			else if (count["[Service]/ExecStart"] != 1) print "commands " count["[Service]/ExecStart"] + 0
 			else if (count["[Service]/Type"] != 1 || count["[Service]/Restart"] != 1 ||
-				count["[Service]/StandardOutput"] != 1 || count["[Service]/StandardError"] != 1) print "a key missing"
+				count["[Service]/StandardOutput"] != 1 || count["[Service]/StandardError"] != 1 ||
+				count["[Service]/Delegate"] != 1 || count["[Service]/DelegateSubgroup"] != 1) print "a key missing"
 			else print "ok"
 		}' "$unit"); then
 		verdict="unreadable"

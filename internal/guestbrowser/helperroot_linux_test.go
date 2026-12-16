@@ -56,7 +56,7 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 
 	browserDir, helper := helperAndBrowserDir(t)
 
-	e := NewEngine(Config{State: t.TempDir(), Launches: subtree, BrowserDir: browserDir, Helper: helper})
+	e := NewEngine(Config{State: t.TempDir(), Launches: subtree, MicroVM: true, BrowserDir: browserDir, Helper: helper})
 	e.browser = ids{testAccount, testAccount}
 
 	// A PROFILE'S PACK.

@@ -2,6 +2,30 @@ package guestcgroup
 
 import "testing"
 
+// /PROC/SELF/CGROUP IS READ FOR ITS ONE CGROUP V2 PATH (#2156): absolute and clean, none on a host
+// on cgroup v1 alone, and anything else refused, never taken for none.
+func TestTheEnginesCgroupIsReadStrictly(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"0::/system.slice/billet-guest-browser.service/engine\n": "/system.slice/billet-guest-browser.service/engine",
+		"0::/\n": "/",
+		"12:pids:/x\n0::/system.slice/a.service/engine\n": "/system.slice/a.service/engine",
+		"12:pids:/x\n1:name=systemd:/y\n":                 "",
+		"":                                                "",
+	} {
+		if got, err := parseSelfCgroup(in); err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
+		}
+	}
+
+	for _, in := range []string{"0::system.slice\n", "0::/a/../b\n", "0::/a//b\n", "0::/a\n0::/b\n", "0::/a/\n"} {
+		if got, err := parseSelfCgroup(in); err == nil {
+			t.Errorf("%q: %q, want refused", in, got)
+		}
+	}
+}
+
 // A KERNEL THAT ACCOUNTS NO SWAP IS ADMITTED ONLY ON A HOST WITH NONE: /proc/swaps' header
 // alone, never an area, an empty file or anything else.
 func TestSwapItCannotChargeIsRefused(t *testing.T) {
