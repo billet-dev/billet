@@ -258,8 +258,10 @@ func (b *bounded) Read(p []byte) (int, error) { return b.r.Read(p) }
 func (b *bounded) Close() error               { return b.c.Close() }
 
 // Delete removes key's object. S3 answers a delete of an absent key as it answers one
-// it removed, so either is proof the key holds nothing now; on a versioned bucket the
-// older versions stay, which the shredded data key leaves unopenable.
+// it removed, so either is proof the key holds nothing now; on a bucket that was ever
+// versioned the object stays as a noncurrent version, which the shredded data key leaves
+// unopenable and only a lifecycle rule expires (#1185: Retention says which, and
+// `billet check` warns of a bucket that keeps them).
 func (s S3) Delete(ctx context.Context, key string) error {
 	name, err := s.object(key)
 	if err != nil {

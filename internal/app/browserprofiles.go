@@ -62,6 +62,26 @@ func NewContextStore(block *config.BrowserContextsConfig) (contextstore.Store, e
 	return contextstore.NewDirectory(block.Store.Directory)
 }
 
+// ContextBucketRetention is what server.browsers.contexts' bucket keeps of a deleted
+// version's object (#1185), asked of the bucket itself; bucket is false for a store that is
+// no bucket, which keeps nothing a delete removed.
+func ContextBucketRetention(ctx context.Context, block *config.BrowserContextsConfig,
+) (contextstore.Retention, bool, error) {
+	s3 := block.ContextStoreS3()
+	if s3 == nil {
+		return contextstore.Retention{}, false, nil
+	}
+
+	store, err := contextstore.NewS3(*s3, awscreds.Default())
+	if err != nil {
+		return contextstore.Retention{}, true, err
+	}
+
+	retention, err := store.Retention(ctx)
+
+	return retention, true, err
+}
+
 // contextsKept says server.browsers.contexts names a store.
 func contextsKept(cfg *config.Config) bool {
 	return cfg.Server != nil && cfg.Server.Browsers != nil && cfg.Server.Browsers.Contexts != nil
