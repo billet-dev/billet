@@ -78,6 +78,19 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 		t.Fatalf("a report that installed no Chrome answered %+v, %v, want its digest dropped", got, err)
 	}
 
+	// A REFUSED DIGEST, kept once Chrome installed, and only then (#2168).
+	got, err = checkCompletionReport(completionReport("installed=google-chrome 1", "installed=codeql 1",
+		"chrome_refused=1"), reportSecret, plan)
+	if err != nil || !got.ChromeRefused || got.Chrome != "" {
+		t.Fatalf("a report of a refused digest answered %+v, %v, want the refusal kept", got, err)
+	}
+
+	got, err = checkCompletionReport(completionReport("installed=codeql 1", "chrome_refused=1"),
+		reportSecret, completionPlan{LeftOut: plan.LeftOut, Install: []imagesource.Component{{Name: "codeql"}}})
+	if err != nil || got.ChromeRefused {
+		t.Fatalf("a report that installed no Chrome answered %+v, %v, want its refusal dropped", got, err)
+	}
+
 	for name, tc := range map[string]struct {
 		body string
 		want string
@@ -127,6 +140,12 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 			"chrome=hello"), "a digest of Chrome's directory that is not one"},
 		"a digest in upper case": {completionReport("installed=google-chrome 1", "installed=codeql 1",
 			"chrome="+strings.ToUpper(testChromeDigest)), "a digest of Chrome's directory that is not one"},
+		"two refusals": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome_refused=1", "chrome_refused=1"), "a refused digest of Chrome's directory in a form"},
+		"a refusal of another word": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome_refused=hello"), "a refused digest of Chrome's directory in a form"},
+		"a digest and its refusal": {completionReport("installed=google-chrome 1", "installed=codeql 1",
+			"chrome="+testChromeDigest, "chrome_refused=1"), "both a digest of Chrome's directory and its refusal"},
 		"a line past its bound": {completionReport("installed=google-chrome 1",
 			"failed=codeql"+strings.Repeat(" ", maxReportLineBytes), "installed=codeql 1"),
 			"past the 256 one may be"},
@@ -158,6 +177,8 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		notRan     []string
 		// chrome is the one chrome= line the report must carry, none where empty.
 		chrome string
+		// refused is whether the report carries chrome_refused=1 (#2168).
+		refused bool
 		// inOrder is what must have run, in this order.
 		inOrder []string
 	}{
@@ -176,6 +197,30 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		"the image's billet cannot digest": {
 			env:        []string{"DIGEST=" + testChromeDigest, "DIGEST_STATUS=2"},
 			wantPosted: []string{"prepared=0", "unmounted=0", "fsck=0", "installed=google-chrome 155.0.8059.84"},
+		},
+		// A STATUS SAYS WHICH (#2168): a refusal only on its own, and a billet before the digest,
+		// whose usage error is 1 as every failure, or none at all, reports nothing.
+		"the digest is refused": {
+			env:        []string{"DIGEST=", "DIGEST_STATUS=3"},
+			wantPosted: []string{"prepared=0", "unmounted=0", "fsck=0", "installed=google-chrome 155.0.8059.84"},
+			refused:    true,
+		},
+		"the digest is refused having printed one": {
+			env:        []string{"DIGEST=" + testChromeDigest, "DIGEST_STATUS=3"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+			refused:    true,
+		},
+		"the image's billet predates the digest": {
+			env:        []string{"DIGEST=usage: billet guest browser serve", "DIGEST_STATUS=1"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"the image's billet takes no version 1": {
+			env:        []string{"DIGEST=", "DIGEST_STATUS=4"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
+		},
+		"the image has no billet": {
+			env:        []string{"DIGEST=", "DIGEST_STATUS=127"},
+			wantPosted: []string{"prepared=0", "fsck=0"},
 		},
 		"the digest printed is not one": {
 			env:        []string{"DIGEST=" + testChromeDigest + " rm -rf"},
@@ -196,7 +241,8 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 		"Chrome is not asked for": {
 			env:        []string{"DIGEST=" + testChromeDigest},
 			components: []string{"codeql"},
-			wantPosted: []string{"prepared=0", "fsck=0"},
+			// AND THE REST OF THE REPORT FOLLOWS, past the case a digest never asked for reads.
+			wantPosted: []string{"prepared=0", "fsck=0", "installed=google-chrome 155.0.8059.84", "why=codeql installer"},
 			notRan:     []string{"guest browser digest"},
 		},
 		"the image does not mount": {
@@ -227,7 +273,7 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 			// THE COMPLETER'S OWN REPORT NAMES A DIGEST, which no report may carry from it.
 			stub(t, bin, "chroot", `echo "chroot $*" >>"$LOG"
 case "$*" in *"guest browser digest"*) printf "$DIGEST\n"; exit "${DIGEST_STATUS:-0}" ;; esac
-printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\nchrome=`+
+printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\nchrome_refused=1\nchrome=`+
 				strings.Repeat("e", 64)+`\n' >"$BILLET_COMPLETION_REPORT"`)
 			stub(t, bin, "curl", `cat >"$POSTED"`)
 
@@ -269,6 +315,11 @@ printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql install
 				if v, ok := strings.CutPrefix(line, "chrome="); ok {
 					chrome = append(chrome, v)
 				}
+			}
+
+			if got := slices.Contains(strings.Split(strings.TrimSpace(string(body)), "\n"),
+				"chrome_refused=1"); got != tc.refused || strings.Count(string(body), "chrome_refused") > 1 {
+				t.Errorf("the report says refused=%v of Chrome's digest, want %v:\n%s", got, tc.refused, body)
 			}
 
 			if want := []string{tc.chrome}; (tc.chrome == "" && len(chrome) > 0) ||

@@ -538,6 +538,12 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 		t.Fatalf("the components were not recorded as %s, the digest kept out of them; billet ran %v", want, f.calls)
 	}
 
+	for _, call := range f.calls {
+		if strings.Contains(strings.Join(call, " "), ChromeRefusedKey+".") {
+			t.Fatalf("a completion that said a digest recorded a refusal: %v", call)
+		}
+	}
+
 	raw, device = stageRaw(t, "content")
 	f = &importFake{device: device}
 
@@ -547,8 +553,12 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 	}
 
 	for _, call := range f.calls {
-		if strings.Contains(strings.Join(call, " "), ChromeKey) {
+		if strings.Contains(strings.Join(call, " "), ChromeKey+".") {
 			t.Fatalf("a completion that said nothing of Chrome recorded a digest: %v", call)
+		}
+
+		if strings.Contains(strings.Join(call, " "), ChromeRefusedKey+".") {
+			t.Fatalf("a completion that said nothing of Chrome recorded a refusal: %v", call)
 		}
 	}
 }
@@ -605,6 +615,121 @@ func TestAChromeDigestThatIsNotOneIsRefusedBeforeTheCluster(t *testing.T) {
 			}
 			if len(f.calls) != 0 {
 				t.Fatalf("a refused digest still reached the cluster: %v", f.calls)
+			}
+		})
+	}
+}
+
+// A REFUSED DIGEST IS RECORDED UNDER A KEY OF ITS OWN (#2168), never in the components record or the
+// digest's key, and a generation whose refusal cannot be recorded is withdrawn with the rest.
+func TestACompletedGenerationRecordsItsRefusedChromeDigestApart(t *testing.T) {
+	const generation = "g20260815041709"
+
+	refused := GenerationComponents{LeftOut: []string{"google-chrome"},
+		Installed: map[string]string{"google-chrome": "155.0.8059.84"}, ChromeRefused: true}
+
+	raw, device := stageRaw(t, "content")
+	f := &importFake{device: device}
+
+	gen, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+		"2.336.0", "", "7", &refused, importAt)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	if !f.ranWith("image-meta", "set", ChromeRefusedKey+"."+gen, "refused") {
+		t.Fatalf("the refusal was not recorded; billet ran %v", f.calls)
+	}
+
+	want := `{"left_out":["google-chrome"],"installed":{"google-chrome":"155.0.8059.84"}}`
+	if !f.ranWith("image-meta", "set", ComponentsKey+"."+gen, want) {
+		t.Fatalf("the components were not recorded as %s, the refusal kept out of them; billet ran %v", want, f.calls)
+	}
+
+	for _, call := range f.calls {
+		if strings.Contains(strings.Join(call, " "), ChromeKey+".") {
+			t.Fatalf("a refused digest recorded a digest: %v", call)
+		}
+	}
+
+	raw, device = stageRaw(t, "content")
+	f = &importFake{device: device, failMetaSetKey: ChromeRefusedKey + "." + generation}
+
+	_, err = importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64", raw, "x86_64",
+		"2.336.0", "vmlinux-6.1.155-ea1d42638d13", "7", &refused, importAt)
+	if err == nil || !strings.Contains(err.Error(), "its Chrome digest's refusal could not be recorded") {
+		t.Fatalf("got %v, want the import refused for its refusal", err)
+	}
+	if !f.ranWith("snap", "rm", "ubuntu-2404-x64@"+generation) {
+		t.Fatalf("the generation was not withdrawn; billet ran %v", f.calls)
+	}
+	for _, key := range []string{ArchKey, KernelKey, RunnerVersionKey, GuestContractKey, ComponentsKey,
+		ChromeRefusedKey} {
+		if !f.ranWith("image-meta", "remove", key+"."+generation) {
+			t.Errorf("the withdrawn generation kept %s; billet ran %v", key, f.calls)
+		}
+	}
+}
+
+// A REFUSAL IS RECORDED ONLY FOR A CHROME INSTALLED, AND NEVER BESIDE A DIGEST (#2168).
+func TestARefusedChromeDigestIsRefusedWhereItCannotBe(t *testing.T) {
+	for name, c := range map[string]struct {
+		record GenerationComponents
+		want   string
+	}{
+		"no Chrome installed": {GenerationComponents{LeftOut: []string{"google-chrome", "codeql"},
+			Installed: map[string]string{"codeql": "1"}, ChromeRefused: true}, "installed no Chrome"},
+		"beside a digest": {GenerationComponents{LeftOut: []string{"google-chrome"},
+			Installed: map[string]string{"google-chrome": "1"}, Chrome: testChromeDigest, ChromeRefused: true},
+			"both a digest of Chrome's directory and its refusal"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, device := stageRaw(t, "content")
+			f := &importFake{device: device}
+
+			_, err := importClient(t, f).ImportCompletedGeneration(t.Context(), "ubuntu-2404-x64",
+				raw, "x86_64", "2.336.0", "", "7", &c.record, importAt)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want the record refused: %s", err, c.want)
+			}
+			if len(f.calls) != 0 {
+				t.Fatalf("a refused record still reached the cluster: %v", f.calls)
+			}
+		})
+	}
+}
+
+// A REFUSAL IS READ BACK THREE WAYS (#2168): recorded, absent where rbd says no such key, and an
+// error for anything else, never an absence.
+func TestARefusedChromeDigestIsReadBackThreeWays(t *testing.T) {
+	for name, tc := range map[string]struct {
+		out     string
+		err     error
+		refused bool
+		fails   bool
+	}{
+		"recorded":   {out: "refused\n", refused: true},
+		"absent":     {err: errors.New("rbd: failed to get metadata: (2) No such file or directory")},
+		"unreadable": {err: errors.New("rbd: (110) Connection timed out"), fails: true},
+		"another":    {out: "hello\n", fails: true},
+		"two lines":  {out: "refused\nrefused\n", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := componentsClient(t, func(_ context.Context, _ string, args []string) ([]byte, error) {
+				if !slices.Contains(args, ChromeRefusedKey+".g20260815041709") {
+					t.Errorf("read %v, want the generation's refusal", args)
+				}
+
+				return []byte(tc.out), tc.err
+			})
+
+			refused, err := c.ChromeRefused(t.Context(), "ubuntu-2404-x64", "g20260815041709")
+			if refused != tc.refused || (err != nil) != tc.fails {
+				t.Fatalf("got refused=%v err=%v, want refused=%v failing=%v", refused, err, tc.refused, tc.fails)
+			}
+
+			if err != nil && strings.Contains(err.Error(), "hello") {
+				t.Fatalf("the error quotes what the record held: %v", err)
 			}
 		})
 	}
