@@ -20,6 +20,9 @@ func TestClaimMakesTheDeploymentMarkerDurableBeforeReturning(t *testing.T) {
 	t.Parallel()
 
 	var synced []string
+
+	var published string
+
 	h := newHarness(t, withDurability(
 		func(file *os.File) error {
 			synced = append(synced, "file:"+filepath.Base(file.Name()))
@@ -27,12 +30,13 @@ func TestClaimMakesTheDeploymentMarkerDurableBeforeReturning(t *testing.T) {
 			return file.Sync()
 		},
 		func(path string) error {
-			synced = append(synced, "dir:"+path)
+			synced = append(synced, durabilityOfDirectory(path, published))
 
 			return syncTestDirectory(path)
 		},
 	))
 	j := h.p.jailFor(theInstance)
+	published = j.dir()
 
 	if err := h.p.claim(j); err != nil {
 		t.Fatalf("claim: %v", err)
@@ -143,20 +147,124 @@ func TestAClaimRefusesAJailThatAppearedBeforeItsPublication(t *testing.T) {
 func TestAStagingDirectoryHoldingMoreThanAClaimIsLeft(t *testing.T) {
 	t.Parallel()
 
+	regular := func(name string) func(string) error {
+		return func(dir string) error { return os.WriteFile(filepath.Join(dir, name), nil, 0o600) }
+	}
+
+	for _, tc := range []struct {
+		name    string
+		make    func(dir string) error
+		removed bool
+	}{
+		// A CRASH RIGHT AFTER ITS DIRECTORY WAS MADE, before its marker.
+		{name: "empty", make: func(string) error { return nil }, removed: true},
+		{name: "a marker alone", make: regular("billet-owner"), removed: true},
+		{name: "a staged boot alone", make: regular(pendingCgroupFile + ".new"), removed: true},
+		{name: "a whole claim", make: func(dir string) error {
+			return errors.Join(regular("billet-owner")(dir), regular(pendingCgroupFile)(dir))
+		}, removed: true},
+		{name: "a chroot", make: func(dir string) error { return os.Mkdir(filepath.Join(dir, "root"), 0o755) }},
+		{name: "a directory named as the marker", make: func(dir string) error {
+			return os.Mkdir(filepath.Join(dir, "billet-owner"), 0o755)
+		}},
+		{name: "a link named as the marker", make: func(dir string) error {
+			return os.Symlink("/etc/hostname", filepath.Join(dir, "billet-owner"))
+		}},
+		{name: "another file ending .new", make: regular("rootfs.new")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			j := h.p.jailFor(theInstance)
+			staging := filepath.Join(filepath.Dir(j.dir()), claimStagingPrefix+j.id+"-left")
+
+			if err := os.MkdirAll(staging, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := tc.make(staging); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := h.p.List(t.Context()); err != nil {
+				t.Fatalf("List beside a staging directory: %v", err)
+			}
+
+			_, err := os.Lstat(staging)
+
+			switch {
+			case tc.removed && !errors.Is(err, os.ErrNotExist):
+				t.Errorf("List left a staging directory a claim left: %v", err)
+			case !tc.removed && err != nil:
+				t.Errorf("List removed a staging directory holding more than a claim writes: %v", err)
+			}
+		})
+	}
+}
+
+// A JAIL WHOSE PUBLICATION COULD NOT BE MADE DURABLE IS TAKEN BACK (#1086): this call published it, so
+// there is no previous microVM to keep, and leaving it would refuse the lease's next launch as ErrJailExists.
+func TestAJailWhosePublicationCouldNotBeSyncedIsTakenBack(t *testing.T) {
+	t.Parallel()
+
+	var published string
+
+	failing := true
+	injected := errors.New("injected sync failure after the publication")
+
+	h := newHarness(t, withDurability(nil, func(path string) error {
+		if failing && strings.HasPrefix(durabilityOfDirectory(path, published), "published:") {
+			return injected
+		}
+
+		return syncTestDirectory(path)
+	}))
+	j := h.p.jailFor(theInstance)
+	published = j.dir()
+
+	if err := h.p.claim(j); !errors.Is(err, injected) {
+		t.Fatalf("claim = %v, want the injected sync failure", err)
+	}
+
+	if _, err := os.Lstat(j.dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a jail whose publication could not be synced was left: %v", err)
+	}
+
+	failing = false
+
+	if err := h.p.claim(j); err != nil {
+		t.Fatalf("the lease's next claim: %v", err)
+	}
+}
+
+// A LINK NAMED AS A STAGING DIRECTORY IS NOT ONE (#1086): List neither follows it nor removes it.
+func TestAStagingLinkIsLeft(t *testing.T) {
+	t.Parallel()
+
 	h := newHarness(t)
 	j := h.p.jailFor(theInstance)
-	foreign := filepath.Join(filepath.Dir(j.dir()), claimStagingPrefix+j.id+"-elsewhere")
+	target := t.TempDir()
+	link := filepath.Join(filepath.Dir(j.dir()), claimStagingPrefix+j.id+"-link")
 
-	if err := os.MkdirAll(filepath.Join(foreign, "root"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
 
 	if _, err := h.p.List(t.Context()); err != nil {
-		t.Fatalf("List beside a staging directory that is not a claim's: %v", err)
+		t.Fatalf("List beside a staging link: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(foreign, "root")); err != nil {
-		t.Errorf("List removed a staging directory holding more than a claim writes: %v", err)
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("List removed a link named as a staging directory: %v", err)
+	}
+
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("List removed what a staging link points at: %v", err)
 	}
 }
 
@@ -164,6 +272,9 @@ func TestClaimMakesNewChrootAncestorsDurable(t *testing.T) {
 	t.Parallel()
 
 	var synced []string
+
+	var published string
+
 	h := newHarness(t, withDurability(
 		func(file *os.File) error {
 			synced = append(synced, "file:"+filepath.Base(file.Name()))
@@ -171,7 +282,7 @@ func TestClaimMakesNewChrootAncestorsDurable(t *testing.T) {
 			return file.Sync()
 		},
 		func(path string) error {
-			synced = append(synced, "dir:"+path)
+			synced = append(synced, durabilityOfDirectory(path, published))
 
 			return syncTestDirectory(path)
 		},
@@ -179,6 +290,7 @@ func TestClaimMakesNewChrootAncestorsDurable(t *testing.T) {
 	existing := t.TempDir()
 	h.p.cfg.ChrootBase = filepath.Join(existing, "site", "jailer")
 	j := h.p.jailFor(theInstance)
+	published = j.dir()
 
 	if err := h.p.claim(j); err != nil {
 		t.Fatalf("claim: %v", err)
@@ -220,6 +332,9 @@ func TestResourceRecordIsDurableBeforeAllocationContinues(t *testing.T) {
 	t.Parallel()
 
 	var synced []string
+
+	var published string
+
 	h := newHarness(t, withDurability(
 		func(file *os.File) error {
 			synced = append(synced, "file:"+filepath.Base(file.Name()))
@@ -227,7 +342,7 @@ func TestResourceRecordIsDurableBeforeAllocationContinues(t *testing.T) {
 			return file.Sync()
 		},
 		func(path string) error {
-			synced = append(synced, "dir:"+path)
+			synced = append(synced, durabilityOfDirectory(path, published))
 
 			return syncTestDirectory(path)
 		},
@@ -1227,7 +1342,8 @@ func ownerDurabilityOperations(j jail, staging string) []string {
 		"dir:" + filepath.Dir(j.dir()),
 		"file:" + pendingCgroupFile + ".new",
 		"dir:" + staging,
-		"dir:" + filepath.Dir(j.dir()),
+		// SYNCED ONCE THE JAIL'S NAME EXISTS, so the rename's entry is what is made durable.
+		"published:" + filepath.Dir(j.dir()),
 	}
 
 	for current := j.base; ; current = filepath.Dir(current) {
@@ -1236,6 +1352,18 @@ func ownerDurabilityOperations(j jail, staging string) []string {
 			return operations
 		}
 	}
+}
+
+// durabilityOfDirectory names a directory's sync for a durability log, saying whether the
+// jail's published name already existed in it when it was synced.
+func durabilityOfDirectory(path, published string) string {
+	if published != "" && path == filepath.Dir(published) {
+		if _, err := os.Lstat(published); err == nil {
+			return "published:" + path
+		}
+	}
+
+	return "dir:" + path
 }
 
 // claimStaging is the staging directory a claim of j synced, read from the durability log, which

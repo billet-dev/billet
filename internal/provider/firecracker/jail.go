@@ -206,19 +206,14 @@ var ErrJailExists = errors.New("a previous microVM for this lease was not cleane
 func (p *Provider) claim(j jail) error {
 	execDir := filepath.Dir(j.dir())
 
-	// os.Mkdir RATHER THAN Stat-THEN-MkdirAll. The check and the create have to be
-	// one operation or two concurrent launches of one lease both pass the check:
-	// MkdirAll tolerates an existing directory, so both would proceed and the race
-	// would surface later and messily, as the jailer's mknod refusing an existing
-	// /dev/net/tun. EEXIST here is exactly the refusal wanted, atomically.
 	if err := os.MkdirAll(execDir, 0o755); err != nil {
 		return fmt.Errorf("firecracker: create the chroot base at %s: %w",
 			execDir, err)
 	}
 
-	// EVERY DIRECTORY A JAILER HAS BUILT IN, not just this binary's. The Mkdir below
-	// is atomic and is what settles a race between two launches of one lease, but it
-	// only sees the CURRENT exec directory — so after a binary bump a lease whose
+	// EVERY DIRECTORY A JAILER HAS BUILT IN, not just this binary's. The publication's
+	// rename refuses a name that exists, atomically, and is what settles a race between
+	// two launches of one lease, but it only sees the CURRENT exec directory — so after a binary bump a lease whose
 	// old jail survived would be allowed a second one, and then two jails share one
 	// clone name and one device while Find and Destroy act on whichever sorts first.
 	if existing, found, err := p.findJail(j.id); err != nil {
@@ -259,7 +254,11 @@ func (p *Provider) claim(j jail) error {
 		}
 	}
 
-	if err := p.publishClaim(execDir, filepath.Base(stagingDir), j.id); err != nil {
+	// RENAMED ONLY IF THE NAME IS FREE, atomically: two launches of one lease both staging
+	// end with one jail, and the other refused. A plain Mkdir and Stat-then-create both lose
+	// that race, and it would surface later and messily, as the jailer's mknod refusing an
+	// existing /dev/net/tun.
+	if err := publishClaim(execDir, filepath.Base(stagingDir), j.id); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			// Reusing an id whose chroot survived fails inside the jailer with
 			// `Failed to create /dev/net/tun via mknod inside the jail: File
@@ -273,7 +272,12 @@ func (p *Provider) claim(j jail) error {
 			p.dropClaimStaging(stagingDir))
 	}
 
-	if err := p.syncDirectoryAncestors(execDir); err != nil {
+	syncErr := p.syncDir(execDir)
+	if syncErr == nil {
+		syncErr = p.syncDirectoryAncestors(execDir)
+	}
+
+	if syncErr != nil {
 		// THIS CALL PUBLISHED THE JAIL, so unlike ErrJailExists there is no previous microVM
 		// to preserve. Leaving it with its parent's entry unsynced would let a crash undo the
 		// claim after anything was allocated on it.
@@ -282,7 +286,8 @@ func (p *Provider) claim(j jail) error {
 			removeErr = p.syncDir(execDir)
 		}
 
-		return errors.Join(err, removeErr)
+		return errors.Join(fmt.Errorf("firecracker: sync the jail published at %s: %w", j.dir(), syncErr),
+			removeErr)
 	}
 
 	return nil
@@ -292,13 +297,16 @@ func (p *Provider) claim(j jail) error {
 // (claim): a dot, so it names no lease (provider.LeaseOf) and no inventory reads it.
 const claimStagingPrefix = ".claim-"
 
-// claimStagingFiles is everything a claim writes before it publishes: a staging
-// directory holding anything else is not one a claim left, and is not removed.
-var claimStagingFiles = map[string]bool{"billet-owner": true, pendingCgroupFile: true}
+// claimStagingFiles is everything a claim writes before it publishes, each a regular
+// file: a staging directory holding anything else is not one a claim left, and is not
+// removed.
+var claimStagingFiles = map[string]bool{
+	"billet-owner": true, pendingCgroupFile: true, pendingCgroupFile + ".new": true,
+}
 
 // publishClaim renames a staged jail to the lease's name in execDir, refusing a name
-// that exists (os.ErrExist), and syncs execDir.
-func (p *Provider) publishClaim(execDir, staging, id string) error {
+// that exists (os.ErrExist). The caller syncs execDir.
+func publishClaim(execDir, staging, id string) error {
 	dir, err := os.Open(execDir)
 	if err != nil {
 		return err
@@ -311,10 +319,17 @@ func (p *Provider) publishClaim(execDir, staging, id string) error {
 			return fmt.Errorf("%w: %w", os.ErrExist, err)
 		}
 
+		if errors.Is(err, unix.EINVAL) {
+			// A FILESYSTEM WITHOUT A RENAME THAT REFUSES ITS TARGET answers EINVAL, which would
+			// otherwise read as a bad argument from billet.
+			return fmt.Errorf("the filesystem under %s cannot rename without replacing, "+
+				"which a jail's publication needs: %w", execDir, err)
+		}
+
 		return err
 	}
 
-	return p.syncDir(execDir)
+	return nil
 }
 
 // dropClaimStaging removes a staging directory this process made and never published.
@@ -330,6 +345,10 @@ func (p *Provider) dropClaimStaging(stagingDir string) error {
 // one cut short by a crash before its rename. The caller holds the whole lifecycle
 // gate, so no claim is in flight. One holding anything a claim does not write is left,
 // and said: it is not a claim's.
+//
+// WHOEVER'S DEPLOYMENT STAGED IT, without reading its marker: nothing is allocated for
+// a jail before its publication, so a staging directory holds nothing of anyone's but
+// the claim's own files.
 func (p *Provider) sweepClaimStaging(execDir string, entries []os.DirEntry) {
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), claimStagingPrefix) {
@@ -346,7 +365,7 @@ func (p *Provider) sweepClaimStaging(execDir string, entries []os.DirEntry) {
 		}
 
 		foreign := slices.ContainsFunc(inside, func(e os.DirEntry) bool {
-			return !claimStagingFiles[e.Name()] && !strings.HasSuffix(e.Name(), ".new")
+			return !claimStagingFiles[e.Name()] || !e.Type().IsRegular()
 		})
 		if foreign {
 			p.log.Warn("left a staged jail that holds more than a claim writes", "path", path)

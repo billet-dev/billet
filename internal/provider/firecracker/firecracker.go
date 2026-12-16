@@ -1207,13 +1207,13 @@ func (p *Provider) start(
 	// would say "not found", the caller would conclude nothing started and free the
 	// lease, and the clone would hold pool space with no way left to attribute it.
 	// A jail with a durable owner marker exists first, so every later clone can be
-	// attributed. A crash before that marker becomes durable leaves an ambiguous
-	// directory that inventory and teardown refuse rather than adopting.
+	// attributed. The jail appears under the lease's name only with its marker, by a
+	// rename (#1086): a crash before it leaves a staging directory that List removes.
 	//
 	// ErrJailExists MUST NOT UNWIND. Refusing a jail that already exists is a refusal
 	// to touch a previous microVM's state, so tearing it down would destroy exactly
-	// what the error says was left alone. claim cleans up only a directory whose
-	// successful Mkdir proved this call created it.
+	// what the error says was left alone. claim cleans up only its own staging
+	// directory, and a jail only once its own rename proved this call published it.
 	//
 	// NOR IS ONE CLAIMED BESIDE A CGROUP ALREADY AT ITS PATH (#1392): its stop would read
 	// that cgroup as its own VMM's, and it is another jail's of the same id (another chroot
