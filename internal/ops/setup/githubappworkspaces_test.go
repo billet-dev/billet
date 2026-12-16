@@ -1034,9 +1034,9 @@ func TestAPrintedStoreKeyRefusesAConfigThatNowNamesAnotherStore(t *testing.T) {
 // taken after the link, never cleaned away before it.
 func TestAConfigPathIsResolvedAsAnOpenResolvesIt(t *testing.T) {
 	dir := t.TempDir()
-	real := filepath.Join(dir, "deploy", "prod", "run")
+	realDir := filepath.Join(dir, "deploy", "prod", "run")
 
-	if err := os.MkdirAll(real, 0o755); err != nil {
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1049,7 +1049,7 @@ func TestAConfigPathIsResolvedAsAnOpenResolvesIt(t *testing.T) {
 	}
 
 	link := filepath.Join(dir, "current")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(realDir, link); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1066,7 +1066,7 @@ func TestAConfigPathIsResolvedAsAnOpenResolvesIt(t *testing.T) {
 	}
 
 	if got != want {
-		t.Errorf("resolvedPath(../billet.yaml) below a link to %s = %s, want %s", real, got, want)
+		t.Errorf("resolvedPath(../billet.yaml) below a link to %s = %s, want %s", realDir, got, want)
 	}
 }
 
@@ -1200,10 +1200,10 @@ func TestAPrintedStoreKeyRefusesAConfigLinkSwitchedSince(t *testing.T) {
 
 	stubWorkspacesOnboard(t, "acme", &out)
 	ks := stubSecondKeyStore(t, errors.New("AccessDenied"))
-	real := storeFixture(t)
+	realConfig := storeFixture(t)
 
 	link := filepath.Join(t.TempDir(), "billet.yaml")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(realConfig, link); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1214,7 +1214,7 @@ func TestAPrintedStoreKeyRefusesAConfigLinkSwitchedSince(t *testing.T) {
 	// THE LINK NOW NAMES ANOTHER RELEASE'S CONFIG, the same in every other way.
 	other := filepath.Join(t.TempDir(), "billet.yaml")
 
-	body, err := os.ReadFile(real)
+	body, err := os.ReadFile(realConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1239,7 +1239,12 @@ func TestAPrintedStoreKeyRefusesAConfigLinkSwitchedSince(t *testing.T) {
 		t.Errorf("the printed command against a switched link: %v, published %v\n%s", err, ks.put, again)
 	}
 
-	if after, _ := os.ReadFile(real); !bytes.Equal(after, body) {
+	after, err := os.ReadFile(realConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(after, body) {
 		t.Errorf("the config the command was made for was written:\n%s", after)
 	}
 }

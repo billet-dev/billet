@@ -130,9 +130,14 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 	// staged beside and replaced. A link switched at any moment after this names nothing it acts on.
 	if installing {
 		resolved, err := resolvedPath(*configPath)
-		if err != nil || resolved != *expectConfig {
-			return fmt.Errorf("--config %s now resolves to %s (%v), and the command was made for %s; nothing was "+
-				"published or written", *configPath, resolved, err, *expectConfig)
+		if err != nil {
+			return fmt.Errorf("where --config %s resolves could not be told, so nothing was published or written: %w",
+				*configPath, err)
+		}
+
+		if resolved != *expectConfig {
+			return fmt.Errorf("--config %s now resolves to %s, and the command was made for %s; nothing was "+
+				"published or written", *configPath, resolved, *expectConfig)
 		}
 
 		*configPath = resolved
@@ -528,9 +533,12 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 	// STILL THE FILE THE COMMAND WAS MADE FOR, through every directory, just before it is replaced: a
 	// directory swapped for a link to another release meanwhile is refused here. Closing the last window,
 	// between this and the rename, is #2166's lock.
-	if now, err := resolvedPath(plan.path); err != nil || now != want.config {
-		return fmt.Errorf("the key is in %s, and %s now resolves to %s (%v), not %s; its block was not written",
-			param, plan.path, now, err, want.config)
+	if now, err := resolvedPath(plan.path); err != nil {
+		return fmt.Errorf("the key is in %s, and where %s resolves now could not be told, so its block was not "+
+			"written: %w", param, plan.path, err)
+	} else if now != want.config {
+		return fmt.Errorf("the key is in %s, and %s now resolves to %s, not %s; its block was not written", param,
+			plan.path, now, want.config)
 	}
 
 	if err := ReplaceConfig(env, plan.path, plan.body, rendered); err != nil {
