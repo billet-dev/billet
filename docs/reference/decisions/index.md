@@ -69,6 +69,7 @@ adr-061-pull-request-comments
 adr-062-measured-session-egress
 adr-063-web-push
 adr-064-chrome-at-a-browser-goldens-hold
+adr-065-a-deployment-with-no-github
 ```
 
 | Record | Decides |
@@ -136,4 +137,5 @@ adr-064-chrome-at-a-browser-goldens-hold
 | [ADR-061](adr-061-pull-request-comments.md) | why a pull request's comment of its own jobs is written by a third App holding `pull_requests: write` alone, whose installation is the opt-in; why which pull request a run belongs to is read once by the runner App from the record its proof already reads, and "not read" is never "none"; why a job is in a comment only by its proved ids, its run's listing and the same base repository id; and why every name GitHub gave is inert text |
 | [ADR-062](adr-062-measured-session-egress.md) | why a browser session's egress address is the edge's measurement of a connection its node makes from the session's own network namespace as it starts, before its list or its guest exists, and not a node's declaration, a registration's probe or a dial from the host; why the operator turns it on as their word that the edge sees its peers; and why it is bounded and never holds a start |
 | [ADR-064](adr-064-chrome-at-a-browser-goldens-hold.md) | why a browser golden's build checks Chrome's directory once, at its hold, against the digest its generation's completion said, and is unfit on anything but a match where it was given one; why a build given none holds unverified; and why what it found is recorded and shown as the guest's word, never billet's proof |
+| [ADR-065](adr-065-a-deployment-with-no-github.md) | why a jobs-less deployment may configure no GitHub at all, and then refuses what is GitHub's by nature; why an application's owner may be one its operator names, proved by the operator's word on the deployment's host; why its edge signs in application keys alone, with an issuer's `operator` grant reserved; and why a deployment trusts nothing of any other |
 | [ADR-063](adr-063-web-push.md) | why a person's device is told when their workspace's agent finishes or waits by web push from the controller, reading the guest's word through the page's own reader with a baseline first and one push a minute; why a subscription is sealed for its person and lives as long as the session that made it; why the deployment's VAPID key is sealed in the ledger rather than a file; and why only the operator's allowed push services are sent to |
