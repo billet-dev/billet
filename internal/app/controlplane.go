@@ -772,12 +772,16 @@ func (c *Controller) Schedule(
 		serverOpts = append(serverOpts, server.WithForegroundLaunches())
 	}
 
-	if opts.DryRun {
+	switch {
+	case opts.DryRun:
 		serverOpts = append(serverOpts, server.AdvertiseNothing())
 
 		fmt.Fprintf(cp.host.Out, "billet server (DRY RUN): %d tiers, advertising ZERO capacity.\n", len(cp.cfg.Tiers))
 		fmt.Fprintf(cp.host.Out, "Scale sets are created and polled; no job will be accepted.\n")
-	} else {
+	case !cp.cfg.Server.RunsJobs():
+		fmt.Fprintf(cp.host.Out, "billet server: no jobs (server.jobs is false), ceiling %d vCPU / %s\n",
+			cp.cfg.Server.MaxVCPU, cp.cfg.Server.MaxMemory)
+	default:
 		fmt.Fprintf(cp.host.Out, "billet server: %d tiers, ceiling %d vCPU / %s\n",
 			len(cp.cfg.Tiers), cp.cfg.Server.MaxVCPU, cp.cfg.Server.MaxMemory)
 	}
