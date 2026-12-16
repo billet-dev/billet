@@ -469,10 +469,12 @@ func (p *Provider) heldRevision(ctx context.Context, id string) int {
 
 // heldChrome asks a golden build's guest, at its hold, what it found of Chrome's directory
 // (#1109): its word and the digest it says it matched. A guest whose billet predates the question
-// answers none (guesthold.ErrChromeUnanswered), which is said as nothing. AN ANSWER LOST WHERE A
-// DIGEST WAS GIVEN FAILS THIS ATTEMPT, asked again on the next, rather than a golden recorded
-// unverified for good on a word it never heard; one given none compared nothing, and its answer
-// lost is said as nothing.
+// answers none (guesthold.ErrChromeUnanswered), and one that answers what is not an answer
+// (guesthold.ErrNotHeld) answers so on every asking: each is said as nothing, so its golden reads
+// unverified, never asked for ever. A guest unfit at its hold is that, through the unfit grace. AN
+// ANSWER LOST IN TRANSIT WHERE A DIGEST WAS GIVEN FAILS THIS ATTEMPT, asked again on the next,
+// rather than a golden recorded unverified for good on a word it never heard; one given none
+// compared nothing, and its answer lost is said as nothing.
 func (p *Provider) heldChrome(ctx context.Context, id string) (string, string, error) {
 	// ONLY A BROWSER GOLDEN'S BUILD IS ASKED, as its record says it was launched: the record is
 	// written before its guest starts, and judged again under the lease's lock.
@@ -512,7 +514,10 @@ func (p *Provider) heldChrome(ctx context.Context, id string) (string, string, e
 	switch {
 	case err == nil:
 		return word, digest, nil
-	case errors.Is(err, guesthold.ErrChromeUnanswered) || res.BrowserBuild.Chrome == "":
+	case errors.Is(err, guesthold.ErrUnfit):
+		return "", "", fmt.Errorf("firecracker: capture %s: %w", id, err)
+	case errors.Is(err, guesthold.ErrChromeUnanswered) || errors.Is(err, guesthold.ErrNotHeld) ||
+		res.BrowserBuild.Chrome == "":
 		p.log.Info("a browser golden build's guest did not say what it found of Chrome's directory; its golden "+
 			"reads unverified", "builder", id, "error", err)
 

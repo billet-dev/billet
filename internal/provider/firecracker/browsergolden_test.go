@@ -142,6 +142,15 @@ func TestABrowserGoldensBuildWhoseDigestCouldNotBeReadIsRefused(t *testing.T) {
 	if _, found, err := h.p.findJail(theInstance); err != nil || found {
 		t.Errorf("a refused build left its jail: found %v, %v", found, err)
 	}
+
+	// AND ITS ROOT, CLONED BEFORE THE DIGEST WAS READ, DISCARDED.
+	h.disk.mu.Lock()
+	discarded := slices.Clone(h.disk.discarded)
+	h.disk.mu.Unlock()
+
+	if !slices.Contains(discarded, theInstance) {
+		t.Errorf("a refused build's root was not discarded: %v", discarded)
+	}
 }
 
 // ONLY A GOLDEN BUILD BUILDS A BROWSER GOLDEN, and never an application's too.
@@ -271,11 +280,13 @@ func TestACaptureWhoseChromeAnswerWasNotHeard(t *testing.T) {
 
 	for name, c := range map[string]struct {
 		given, answer string
-		fails         bool
+		cut, fails    bool
 	}{
-		"not one, given a digest": {given: browserDigest, answer: guesthold.Chrome + " maybe", fails: true},
-		"an older guest":          {given: browserDigest},
-		"not one, given none":     {answer: guesthold.Chrome + " maybe"},
+		"cut short, given a digest": {given: browserDigest, answer: guesthold.Chrome + " verif", cut: true, fails: true},
+		"cut short, given none":     {answer: guesthold.Chrome + " verif", cut: true},
+		"not one, given a digest":   {given: browserDigest, answer: guesthold.Chrome + " maybe"},
+		"an older guest":            {given: browserDigest},
+		"not one, given none":       {answer: guesthold.Chrome + " maybe"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -288,7 +299,7 @@ func TestACaptureWhoseChromeAnswerWasNotHeard(t *testing.T) {
 			h.launchSpec(t, aBrowserGoldenBuild())
 
 			h.hold.mu.Lock()
-			h.hold.chrome = c.answer
+			h.hold.chrome, h.hold.chromeCut = c.answer, c.cut
 			h.hold.mu.Unlock()
 
 			ev, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
@@ -344,5 +355,47 @@ func TestANotDurableCaptureSaysWhatItsGuestFoundOfChrome(t *testing.T) {
 
 	if ev.Chrome != provider.ChromeVerified {
 		t.Errorf("a capture not yet durable said %q of Chrome, want %q", ev.Chrome, provider.ChromeVerified)
+	}
+}
+
+// AN ALIAS THAT TAKES THE NEXT GENERATION AT ITS CLONE IS GIVEN THAT GENERATION'S DIGEST (#1109): the
+// generation first resolved was gone when its root was cloned, and the digest is read only once the
+// clone has settled which generation the build boots.
+func TestABrowserGoldensBuildIsGivenTheDigestOfTheGenerationItsAliasTook(t *testing.T) {
+	t.Parallel()
+
+	const next = "ubuntu-2404-x64@g20261022000000"
+
+	h := newHarness(t)
+	h.disk.mu.Lock()
+	h.disk.chrome = browserDigest
+	h.disk.resolved, h.disk.cloneGone, h.disk.resolvedAfter = resolvedGeneration, 1, next
+	h.disk.mu.Unlock()
+
+	spec := aBrowserGoldenBuild()
+	spec.Image = "ubuntu-2404-x64@verified"
+
+	h.launchSpec(t, spec)
+
+	j, found, err := h.p.findJail(theInstance)
+	if err != nil || !found {
+		t.Fatalf("findJail: %v, %v", found, err)
+	}
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.BrowserBuild == nil || res.BrowserBuild.Generation != next {
+		t.Errorf("the build recorded %+v, want the generation its alias took at the clone, %s", res.BrowserBuild, next)
+	}
+
+	h.disk.mu.Lock()
+	asked := slices.Clone(h.disk.chromeAsked)
+	h.disk.mu.Unlock()
+
+	if !slices.Equal(asked, []string{next}) {
+		t.Errorf("the build asked its generation's digest of %v, want of %s alone", asked, next)
 	}
 }

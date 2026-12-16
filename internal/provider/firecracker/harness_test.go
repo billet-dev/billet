@@ -1268,8 +1268,10 @@ type fakeHold struct {
 	// it hangs up, as a guest whose billet predates the question does.
 	says int
 	// chrome is the line a guest answers when asked what it found of Chrome's directory (#1109);
-	// empty, it hangs up, as a guest whose billet predates the question does.
-	chrome string
+	// empty, it hangs up, as a guest whose billet predates the question does. chromeCut writes it
+	// without its newline and hangs up, a line cut short in transit.
+	chrome    string
+	chromeCut bool
 	// steps is the line a proved guest answers when asked its barrier's steps (#1910); empty, it hangs
 	// up, as a guest whose billet predates the question does.
 	steps string
@@ -1472,13 +1474,17 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 		// WHAT IT FOUND OF CHROME'S DIRECTORY, answered where it says something (#1109).
 		if err == nil && line == guesthold.Chrome {
 			f.mu.Lock()
-			chrome := f.chrome
+			chrome, cut := f.chrome, f.chromeCut
 			f.mu.Unlock()
 
 			f.record("chrome " + instance)
 
 			if chrome != "" {
-				if _, err := io.WriteString(guest, chrome+"\n"); err != nil {
+				if !cut {
+					chrome += "\n"
+				}
+
+				if _, err := io.WriteString(guest, chrome); err != nil {
 					f.record("unanswered " + instance)
 				}
 			}
