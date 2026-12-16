@@ -1754,6 +1754,11 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 const resize2fsBinary = "resize2fs"
 
 // checkSpec refuses a spec that would produce a microVM which cannot run the job.
+// MinBrowserMemory is the least memory a browser golden's guest is built with (#2156): its engine
+// holds back 512 MiB for the rest of the guest and 256 MiB for itself, and its launches need 256 MiB
+// at least, within what the guest's kernel leaves of it.
+const MinBrowserMemory = 1536 * config.MiB
+
 func checkSpec(spec provider.Spec) error {
 	if spec.Name == "" {
 		return errors.New("firecracker: a spec needs a name")
@@ -1793,6 +1798,14 @@ func checkSpec(spec provider.Spec) error {
 	if spec.GoldenBrowser && spec.Workload != provider.WorkloadGoldenBuild {
 		return fmt.Errorf("firecracker: %s says it builds a browser golden but asks to run a %s", spec.Name,
 			spec.Workload)
+	}
+
+	// A BROWSER GOLDEN'S GUEST HOLDS ITS LAUNCHES' LIMITS (#2156): its engine bounds them within
+	// the guest's memory, the rest of the guest's and the engine's own held back, and refuses to
+	// serve where they would be less than a launch's floor, which a guest below this would be.
+	if spec.GoldenBrowser && spec.Memory < MinBrowserMemory {
+		return fmt.Errorf("firecracker: %s builds a browser golden of %s, less than the %s a browser guest needs",
+			spec.Name, spec.Memory, MinBrowserMemory)
 	}
 
 	switch spec.Workload {

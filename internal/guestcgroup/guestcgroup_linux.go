@@ -144,8 +144,9 @@ const delegateMarker = "trusted.delegate"
 
 // Adopt is a Firecracker guest's engine's own, as root (#2156): the subtree its unit's cgroup is,
 // where systemd started the engine with Delegate=yes and DelegateSubgroup=engine, laid out as
-// Delegate lays one out (the engine in its leaf, the launches beside it with their limits and the
-// subtree's, no swap), each limit read back as written. It answers the subtree's directory;
+// Delegate lays one out but for where its bounds are (the engine in its leaf and the launches
+// beside it, each with its own limits and no swap, since systemd owns the unit's own), each limit
+// read back as written. It answers the subtree's directory;
 // ErrNotDelegated where the engine's cgroup is in no subtree systemd delegated (an image whose
 // unit asks for none, a container), which keeps the engine's sweep; and anything else, a
 // delegation it found and could not take up or a cgroup it could not read, is ErrNotDelegable, so
@@ -218,16 +219,23 @@ func Adopt(mount, selfCgroup string, lim Limits) (string, error) {
 		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
 	}
 
+	engine := filepath.Join(dir, EngineLeaf)
+
+	// EACH BOUND ON A CGROUP BELOW THE UNIT'S, never on the unit's own: systemd puts a unit's own
+	// limits back to its own at a daemon-reload or a set-property, and leaves its subgroups' and its
+	// subtree_control as they are (measured 2026-12-16, systemd 255: pids.max, memory.max and
+	// memory.swap.max written on the unit read back as its defaults after either, and as written on
+	// its subgroup). So the engine's leaf and the launches each hold their own limits and no swap,
+	// and the unit's subtree_control, which delegation makes the engine's, alone is written above.
 	steps := []func() error{
 		func() error { return enable(dir) },
 		func() error { return enable(launches) },
-		func() error { return limit(dir, "pids.max", strconv.Itoa(lim.Pids+lim.EnginePids)) },
-		func() error {
-			return limit(dir, "memory.max", strconv.FormatInt(lim.MemoryBytes+lim.EngineMemoryBytes, 10))
-		},
+		func() error { return limit(engine, "pids.max", strconv.Itoa(lim.EnginePids)) },
+		func() error { return limit(engine, "memory.max", strconv.FormatInt(lim.EngineMemoryBytes, 10)) },
+		func() error { return swapOff(engine, "/proc/swaps") },
 		func() error { return limit(launches, "pids.max", strconv.Itoa(lim.Pids)) },
 		func() error { return limit(launches, "memory.max", strconv.FormatInt(lim.MemoryBytes, 10)) },
-		func() error { return swapOff(dir, "/proc/swaps") },
+		func() error { return swapOff(launches, "/proc/swaps") },
 	}
 
 	for _, step := range steps {

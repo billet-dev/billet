@@ -104,8 +104,9 @@ type Engine struct {
 	// error is one that would not end, or could not be told. A unit test stands in for
 	// it, since its own account is no browser's.
 	accountEnded func(uid uint32) error
-	// reapOrphans reaps every child of the engine that has exited, in a MicroVM, where the
-	// engine is a child subreaper; a test whose process is none stands in for it.
+	// reapOrphans reaps every child of the engine that has exited, where its launches have
+	// leaves and the engine is their child subreaper; a test whose process is none stands in for
+	// it.
 	reapOrphans func()
 
 	op       sync.Mutex
@@ -1251,7 +1252,8 @@ func (e *Engine) devtoolsEndpoint(ctx context.Context, b *browser) error {
 	return e.readPortFile(ctx, b)
 }
 
-// makeLeaf makes b's leaf of the delegated subtree, in a MicroVM; elsewhere it makes nothing.
+// makeLeaf makes b's leaf of the delegated subtree, where there is one (a MicroVM's, or a
+// Firecracker guest's own unit's, #2156); elsewhere it makes nothing.
 // The leaf is named for the launch, which no other launch shares. It refuses unless the engine
 // is a child subreaper, as ServeOn makes it.
 func (e *Engine) makeLeaf(b *browser) error {
@@ -1282,7 +1284,7 @@ func (e *Engine) makeLeaf(b *browser) error {
 }
 
 // attr is how a process of b's launch is started as cred: in a group of its own, killed with
-// the engine. In a MicroVM it starts in a session of its own instead, so nothing of it shares
+// the engine. Given a leaf it starts in a session of its own instead, so nothing of it shares
 // the engine's session or its terminal; a session's leader leads a group of its own too, which
 // signalGroup's kill reaches (a group asked as well is refused, as setpgid always is of a
 // session's leader). And it is cloned into the launch's leaf, so it is never outside it.
@@ -1339,9 +1341,9 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 
 // reapExited reaps every child of the process that has exited, and returns once none that
 // has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
-// reaps is only what those left behind, which came to the engine as their subreaper: in a
-// MicroVM the process the engine runs in starts nothing but a launch's processes and its
-// helpers, which is what makes a wait for any child safe there. A helper is asked for the same
+// reaps is only what those left behind, which came to the engine as their subreaper: the
+// engine starts nothing but a launch's processes and, in a MicroVM, its helpers, which is what
+// makes a wait for any child safe wherever its launches have leaves. A helper is asked for the same
 // way, after its own run is reaped, and so runs only while no launch's process is unreaped
 // (prepare before Xvfb, save and removal after Chrome and its display are reaped): a helper
 // beside Chrome would let this reap what Chrome's watch waits on.

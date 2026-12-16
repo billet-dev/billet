@@ -26,6 +26,8 @@ const (
 	asBusyAdopter   = "BILLET_GUESTCGROUP_BUSY_ADOPTER"
 	asNestedAdopter = "BILLET_GUESTCGROUP_NESTED_ADOPTER"
 	asForgedAdopter = "BILLET_GUESTCGROUP_FORGED_ADOPTER"
+	// asUnboundAdopter adopts with no limits at all, which only a delegation found may judge.
+	asUnboundAdopter = "BILLET_GUESTCGROUP_UNBOUND_ADOPTER"
 )
 
 // adoptLimits are the adopter's: a launch of 20 processes, the engine 64 more.
@@ -94,7 +96,12 @@ func adopter() {
 		}
 	}
 
-	subtree, err := Adopt(mount, string(raw), adoptLimits)
+	lim := adoptLimits
+	if os.Getenv(asUnboundAdopter) != "" {
+		lim = Limits{}
+	}
+
+	subtree, err := Adopt(mount, string(raw), lim)
 
 	switch {
 	case errors.Is(err, ErrNotDelegated):
@@ -113,8 +120,9 @@ func adopter() {
 
 	fmt.Println("adopt: ok", strings.TrimPrefix(subtree, mount))
 
-	for _, f := range []string{"cgroup.subtree_control", "pids.max", "memory.max", "memory.swap.max",
-		Launches + "/cgroup.subtree_control", Launches + "/pids.max", Launches + "/memory.max"} {
+	for _, f := range []string{"cgroup.subtree_control", EngineLeaf + "/pids.max", EngineLeaf + "/memory.max",
+		EngineLeaf + "/memory.swap.max", Launches + "/cgroup.subtree_control", Launches + "/pids.max",
+		Launches + "/memory.max", Launches + "/memory.swap.max"} {
 		v, err := os.ReadFile(filepath.Join(subtree, f))
 		fmt.Printf("%s: %s %s\n", f, strings.TrimSpace(string(v)), errText(err))
 	}
@@ -193,12 +201,13 @@ func TestAnEngineAdoptsItsUnitsDelegation(t *testing.T) {
 	for _, want := range []string{
 		"adopt: ok /system.slice/billet-adopt-",
 		"cgroup.subtree_control: memory pids ok",
-		"pids.max: 84 ok",
-		fmt.Sprintf("memory.max: %d ok", adoptLimits.MemoryBytes+adoptLimits.EngineMemoryBytes),
-		"memory.swap.max: 0 ok",
+		EngineLeaf + "/pids.max: 64 ok",
+		fmt.Sprintf("%s/memory.max: %d ok", EngineLeaf, adoptLimits.EngineMemoryBytes),
+		EngineLeaf + "/memory.swap.max: 0 ok",
 		Launches + "/cgroup.subtree_control: memory pids ok",
 		Launches + "/pids.max: 20 ok",
 		fmt.Sprintf("%s/memory.max: %d ok", Launches, adoptLimits.MemoryBytes),
+		Launches + "/memory.swap.max: 0 ok",
 		"new launch: ok",
 		"start into the launch: ok",
 		"limit reached: true",
@@ -229,6 +238,17 @@ func TestAnEngineAdoptsItsUnitsDelegation(t *testing.T) {
 
 	if out := run(asForgedAdopter); !strings.Contains(out, "adopt: not delegable") {
 		t.Errorf("an engine subgroup of a unit marked as systemd never does answered:\n%s\nwant refused", out)
+	}
+
+	// LIMITS ARE JUDGED ONLY ONCE A DELEGATION IS FOUND: none at all keep an undelegated engine's
+	// sweep, and refuse a delegated one.
+	if out := run(asUnboundAdopter); !strings.Contains(out, "adopt: not delegated") {
+		t.Errorf("an undelegated unit with no limits answered:\n%s\nwant not delegated", out)
+	}
+
+	if out := run(asUnboundAdopter, "Delegate=yes", "DelegateSubgroup="+EngineLeaf); !strings.Contains(out,
+		"adopt: not delegable") {
+		t.Errorf("a delegated unit with no limits answered:\n%s\nwant refused", out)
 	}
 
 	if out := run(""); !strings.Contains(out, "adopt: not delegated") {

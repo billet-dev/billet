@@ -10,8 +10,10 @@ import (
 )
 
 // A FORK'S ENGINE KEEPS ITS SWEEP WHERE NOTHING WAS DELEGATED, AND REFUSES WHAT IT CANNOT READ (#2156):
-// no cgroup v2 mount where it looks is no delegation, whatever its memory reads; a cgroup it cannot
-// read, or one that is no cgroup path, refuses the engine rather than serve it unbounded.
+// no cgroup v2 mount where it looks, or a host on cgroup v1 alone, is no delegation, whatever its
+// memory reads; a cgroup it cannot read, or one that is no cgroup path, refuses the engine rather
+// than serve it unbounded. A unit's marker, and limits judged only once one is found, are held by
+// guestcgroup's root test under systemd.
 func TestAForksEngineKeepsItsSweepOnlyWhereNothingWasDelegated(t *testing.T) {
 	t.Parallel()
 
@@ -31,9 +33,9 @@ func TestAForksEngineKeepsItsSweepOnlyWhereNothingWasDelegated(t *testing.T) {
 	engine := file("engine", "0::/system.slice/billet-guest-browser.service/engine\n")
 
 	for name, c := range map[string]struct{ self, meminfo string }{
-		"no delegation":                    {engine, meminfo},
-		"no delegation, too little memory": {engine, tiny},
-		"cgroup v1 alone":                  {file("v1", "12:pids:/x\n"), meminfo},
+		"no cgroup v2 mount":                    {engine, meminfo},
+		"no cgroup v2 mount, too little memory": {engine, tiny},
+		"cgroup v1 alone":                       {file("v1", "12:pids:/x\n"), meminfo},
 	} {
 		if got, err := forkLaunches(dir, c.self, c.meminfo); got != "" || err != nil {
 			t.Errorf("%s: %q, %v; want the sweep kept", name, got, err)

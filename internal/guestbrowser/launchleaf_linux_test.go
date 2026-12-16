@@ -209,6 +209,128 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	}
 }
 
+// A FIRECRACKER GUEST'S LAUNCH IS ENDED WHOLE BY ITS LEAF TOO (#2156): an engine given a subtree
+// and no MicroVM makes its launch's tree itself, starts its display and its browser into the
+// launch's leaf as the browser account, each leaving a process behind, the browser exiting at once;
+// its stop ends what is left, reaps it and removes the leaf, and the browser was started with no
+// MicroVM's relay as its proxy.
+func TestAFirecrackerLaunchIsEndedWholeByItsLeaf(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which delegates the subtree")
+	}
+
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:])
+
+	dir, err := guestcgroup.Delegate("/sys/fs/cgroup", "billet-test-"+hex.EncodeToString(suffix[:]), 0, 0,
+		guestcgroup.Limits{Pids: 64, MemoryBytes: 256 << 20, EnginePids: 64, EngineMemoryBytes: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		leaves, _ := os.ReadDir(filepath.Join(dir, guestcgroup.Launches)) //nolint:errcheck // none, if it went
+
+		for _, l := range leaves {
+			leaf := filepath.Join(dir, guestcgroup.Launches, l.Name())
+			_ = os.WriteFile(filepath.Join(leaf, "cgroup.kill"), []byte("1"), 0) //nolint:errcheck // a leaf already gone has nothing to kill
+
+			for range 100 {
+				if events, err := os.ReadFile(filepath.Join(leaf, "cgroup.events")); err != nil ||
+					strings.Contains(string(events), "populated 0") {
+					break
+				}
+
+				time.Sleep(20 * time.Millisecond)
+			}
+
+			_ = os.Remove(leaf)
+		}
+
+		for _, d := range []string{guestcgroup.Launches, guestcgroup.EngineLeaf, ""} {
+			_ = os.Remove(filepath.Join(dir, d))
+		}
+	})
+
+	asSubreaper(t)
+
+	bin := filepath.Join(t.TempDir(), "xvfb")
+	chrome := filepath.Join(filepath.Dir(bin), "chrome")
+
+	for _, d := range []string{filepath.Dir(bin), filepath.Dir(filepath.Dir(bin))} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	leaves := "setsid sleep 1000 </dev/null >/dev/null 2>&1 &\n"
+	if err := forkSafeWriteFile(bin, []byte("#!/bin/sh\necho 7 >&3\n"+leaves+"exec sleep 1000\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	said := filepath.Join(t.TempDir(), "args")
+	if err := os.Chmod(filepath.Dir(said), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := forkSafeWriteFile(chrome, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+said+"'\n"+leaves+"exit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	launch, err := newLaunch()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir})
+	e.accountEnded = func(uint32) error { return nil }
+
+	// THE LAUNCH'S TREE, made by the engine itself and given to the account, as a fork's is.
+	work := filepath.Join(t.TempDir(), "launch-1")
+	home, profile := filepath.Join(work, "home"), filepath.Join(work, "profile")
+
+	for _, d := range []string{filepath.Dir(work), work, home, profile} {
+		if err := os.MkdirAll(d, 0o755); err != nil || os.Chown(d, testAccount, testAccount) != nil {
+			t.Fatalf("make %s for the account: %v", d, err)
+		}
+	}
+
+	b := &browser{id: validIdentity(), uid: testAccount, gid: testAccount, launch: launch, dir: work, home: home,
+		profile: profile, exited: make(chan struct{}), reaped: make(chan struct{}), attached: map[string]string{},
+		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
+		order: map[string]uint64{}}
+
+	if _, err := e.launch(t.Context(), b, Addition{}); !errors.Is(err, ErrStartFailed) {
+		t.Fatalf("a launch whose browser exited at once: %v, want ErrStartFailed", err)
+	}
+
+	if args, err := os.ReadFile(said); err != nil || strings.Contains(string(args), "--proxy-server") {
+		t.Errorf("the browser was started with %q, %v; want no MicroVM's relay as its proxy", args, err)
+	}
+
+	leaf := filepath.Join(dir, guestcgroup.Launches, launch)
+	if procs := strings.Fields(readTrimmed(t, filepath.Join(leaf, "cgroup.procs"))); len(procs) < 2 {
+		t.Fatalf("the launch's leaf holds %v, want its display and what both left", procs)
+	}
+
+	if !e.stopProcesses(t.Context(), b) {
+		t.Fatal("the launch was not proved ended")
+	}
+
+	if _, err := os.Stat(leaf); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the launch's leaf is still there: %v", err)
+	}
+
+	if got := readTrimmed(t, filepath.Join(dir, guestcgroup.Launches, "pids.current")); got != "0" {
+		t.Errorf("the launches still hold %s processes", got)
+	}
+
+	var ws unix.WaitStatus
+	if pid, err := unix.Wait4(-1, &ws, unix.WNOHANG, nil); !errors.Is(err, unix.ECHILD) {
+		t.Errorf("the engine still has a child to reap: %d, %v", pid, err)
+	}
+}
+
 func readTrimmed(t *testing.T, path string) string {
 	t.Helper()
 
