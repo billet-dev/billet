@@ -20,8 +20,7 @@ func TestTheSubjectIndexesDropOnlyOverlongSubjects(t *testing.T) {
 
 	// THE FIXTURE IS WRITTEN JUST BEFORE THAT MIGRATION, never after: rewindNewest takes
 	// back the newest (166, context_blob_attempt), and this test takes back the rest (165,
-	// golden_chrome, 164,
-	// keepalive_runs_application, 163,
+	// golden_chrome, 164, keepalive_runs_application, 163,
 	// browser_strict_egress, 162,
 	// job_run_windows, 161, node_egress, 160, browser_session_context_runs, 159,
 	// web_push, 158, job_guest_memory, 157, browser_session_egress, 156, pull_request_comments, 155,

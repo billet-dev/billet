@@ -3,13 +3,13 @@ package app
 import (
 	"context"
 	"errors"
-	"os"
+	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/metrics"
+	"github.com/billet-dev/billet/internal/server"
 )
 
 // contextObjectsFake counts what a test sets, and says which store it was asked of.
@@ -25,19 +25,63 @@ func (f *contextObjectsFake) ContextBlobsFailing(_ context.Context, store string
 	return f.n, f.err
 }
 
-// THE CONTROL PLANE SERVES THE GAUGE: its ledger source is wrapped with it, over its own
-// allocator and configuration.
+// THE CONTROL PLANE'S LEDGER SOURCE SERVES THE GAUGE WHERE IT KEEPS CONTEXTS, and not
+// otherwise: the family is in the source the role serves, not only in a helper.
 func TestTheControlPlaneServesTheContextObjectsGauge(t *testing.T) {
 	t.Parallel()
 
-	src, err := os.ReadFile("metricsledger.go")
-	if err != nil {
-		t.Fatal(err)
+	a := newHomesAllocator(t)
+	tier := metricsTestTier()
+
+	declares := func(cfg *config.Config) bool {
+		cfg.Tiers = []config.Tier{tier}
+		cp := &ControlPlane{allocator: a, cfg: cfg, listenerTimings: &server.ListenerTimings{}}
+
+		for _, f := range cp.LedgerMetrics().families {
+			if f.Name == familyContextObjectsFailing {
+				return true
+			}
+		}
+
+		return false
 	}
 
-	if !strings.Contains(string(src), "return withContextObjects(withEFSTunnels(") ||
-		!strings.Contains(string(src), "cp.allocator, cp.cfg, time.Now), cp.allocator, cp.cfg)") {
-		t.Error("LedgerMetrics does not serve the contexts' objects a sweep cannot remove")
+	kept := &config.Config{Server: &config.ServerConfig{Browsers: &config.BrowsersConfig{
+		Contexts: &config.BrowserContextsConfig{Store: config.BrowserContextStore{Directory: "/srv/contexts"}}}}}
+
+	if !declares(kept) {
+		t.Error("the control plane's ledger metrics do not serve the contexts' objects gauge where it keeps contexts")
+	}
+
+	if declares(&config.Config{Server: &config.ServerConfig{Browsers: &config.BrowsersConfig{}}}) {
+		t.Error("the control plane's ledger metrics serve the contexts' objects gauge where it keeps none")
+	}
+}
+
+// THE GAUGE NAMES THE STORE AS THE STORE NAMES ITSELF: the identity it asks by, made without
+// the store, is the one a store made from the same block records on its versions, which the
+// sweep lists by.
+func TestTheGaugesStoreIsTheStoresOwnIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "contexts")
+
+	for name, block := range map[string]*config.BrowserContextsConfig{
+		"a bucket": {Store: config.BrowserContextStore{S3: &config.ObjectStoreS3{Bucket: "billet-contexts",
+			Region: "us-west-2"}}},
+		"a bucket behind an endpoint, with a trailing slash": {Store: config.BrowserContextStore{
+			S3: &config.ObjectStoreS3{Bucket: " billet-contexts ", Region: "us-west-2", Prefix: "pilot",
+				Endpoint: "https://objects.example.internal/"}}},
+		"a directory": {Store: config.BrowserContextStore{Directory: dir}},
+	} {
+		store, err := NewContextStore(block)
+		if err != nil {
+			t.Fatalf("%s: NewContextStore: %v", name, err)
+		}
+
+		if got, want := contextStoreIdentity(block), store.Identity(); got != want {
+			t.Errorf("%s: the gauge asks by %q, the store records %q", name, got, want)
+		}
 	}
 }
 
