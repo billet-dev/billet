@@ -268,7 +268,16 @@ func runLocalUp(ctx context.Context, env cli.Env, o upOptions) error {
 	if err != nil {
 		return err
 	}
-	if req.WantServer && report.github != githubVerified {
+	// A CONTROL PLANE THAT SERVES NO GITHUB (ADR-065) has nothing to verify, which its
+	// configuration says and nothing else may; and none starts on a check maintenance softened.
+	if req.WantServer && report.noGitHub && !serverMayStart(report) {
+		return fmt.Errorf("this control plane serves no GitHub, and `billet local up` will not start it on a "+
+			"check that did not run whole (GitHub's verdict: %s). BILLET_MAINTENANCE=1 skips the network and "+
+			"softens the failure of a billet unit file any account can write; unset it and run again",
+			report.github)
+	}
+
+	if req.WantServer && !serverMayStart(report) {
 		return fmt.Errorf("the GitHub App was not verified (%s), and `billet local up` will not "+
 			"start a control plane on a credential nothing has proved. `billet check` reports "+
 			"this as advisory because it is a diagnostic; starting a service is not. Re-run when "+
