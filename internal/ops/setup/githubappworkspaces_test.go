@@ -145,7 +145,13 @@ func TestAWorkspacesAppIsRecordedUnderItsTarget(t *testing.T) {
 			}
 
 			target, _ := cfg.GitHubTarget(tc.target)
-			keyPath := filepath.Join(filepath.Dir(path), tc.keyFile)
+			// BESIDE THE CONFIG AS THE FILESYSTEM RESOLVES IT, where the create reads it.
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			keyPath := filepath.Join(dir, tc.keyFile)
 
 			if w := target.WorkspacesApp; w == nil || *w != (config.WorkspacesAppConfig{AppID: 4242, ClientID: "Iv1.ws",
 				InstallationID: 8484, PrivateKeyPath: keyPath}) {
@@ -267,7 +273,12 @@ func TestTheRecoveryBlockFallsBackToStdout(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	keyPath := filepath.Join(filepath.Dir(path), "workspaces-app-private-key-beta.pem")
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keyPath := filepath.Join(dir, "workspaces-app-private-key-beta.pem")
 	want := "    workspaces_app:\n      app_id: 4242\n      client_id: \"Iv1.ws\"\n      installation_id: 8484\n" +
 		"      private_key_path: \"" + keyPath + "\"\n"
 
@@ -1127,9 +1138,14 @@ func TestTheInstallingStoreKeyWritesNothingUnproved(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	args := []string{"--workspaces", "--config", path, "--target", config.DefaultTargetName, "--from", from,
-		"--app-id", "4242", "--installation-id", "8484", "--expect-parameter", "/billet/prod/github-workspaces-app-key",
-		"--expect-target", "acme", "--expect-region", "us-west-2"}
+		"--app-id", "4242", "--installation-id", "8484", "--expect-config", resolved, "--expect-parameter",
+		"/billet/prod/github-workspaces-app-key", "--expect-target", "acme", "--expect-region", "us-west-2"}
 
 	for name, stage := range map[string]func(*keyStore){
 		"unproved":      func(ks *keyStore) { ks.unproved = errors.New("the key signs for no such App") },
@@ -1170,5 +1186,56 @@ func TestTheInstallingStoreKeyWritesNothingUnproved(t *testing.T) {
 	if err := githubAppStoreKey(t.Context(), env, []string{"--workspaces", "--config", path, "--from", from,
 		"--app-id", "4242"}); err == nil || !strings.Contains(err.Error(), "are all required") {
 		t.Errorf("--app-id alone: %v", err)
+	}
+}
+
+// A PRINTED COMMAND WHOSE CONFIG LINK NOW NAMES ANOTHER FILE ACTS ON NEITHER: the file it was made for may
+// be a retired release's, and the live one is not the one it checked.
+func TestAPrintedStoreKeyRefusesAConfigLinkSwitchedSince(t *testing.T) {
+	var out bytes.Buffer
+
+	stubWorkspacesOnboard(t, "acme", &out)
+	ks := stubSecondKeyStore(t, errors.New("AccessDenied"))
+	real := storeFixture(t)
+
+	link := filepath.Join(t.TempDir(), "billet.yaml")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runCreate(t, &out, "--workspaces", "--config", link); err != nil {
+		t.Fatalf("create: %v\n%s", err, out.String())
+	}
+
+	// THE LINK NOW NAMES ANOTHER RELEASE'S CONFIG, the same in every other way.
+	other := filepath.Join(t.TempDir(), "billet.yaml")
+
+	body, err := os.ReadFile(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(other, body, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+
+	ks.err = nil
+	ks.put = nil
+
+	again, err := runPrintedStoreKey(t, out.String())
+	if err == nil || !strings.Contains(err.Error(), "the command was made for") || len(ks.put) != 0 {
+		t.Errorf("the printed command against a switched link: %v, published %v\n%s", err, ks.put, again)
+	}
+
+	if after, _ := os.ReadFile(real); !bytes.Equal(after, body) {
+		t.Errorf("the config the command was made for was written:\n%s", after)
 	}
 }

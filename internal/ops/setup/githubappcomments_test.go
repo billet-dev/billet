@@ -53,7 +53,13 @@ func TestACommentsAppIsRecordedUnderItsTarget(t *testing.T) {
 				t.Fatalf("the edited config does not load: %v", err)
 			}
 
-			keyPath := filepath.Join(filepath.Dir(path), tc.keyFile)
+			// BESIDE THE CONFIG AS THE FILESYSTEM RESOLVES IT, where the create reads it.
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			keyPath := filepath.Join(dir, tc.keyFile)
 			if c, ok := cfg.CommentsAppOf(tc.target); !ok || *c != (config.CommentsAppConfig{AppID: 4242,
 				ClientID: "Iv1.ws", InstallationID: 8484, PrivateKeyPath: keyPath}) {
 				t.Errorf("target %s's comments App is %+v", tc.target, c)

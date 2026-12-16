@@ -84,6 +84,8 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		"as github-app create printed it; refused where the config now names another")
 	expectRegion := fs.String("expect-region", "", "with --app-id: the identity store's region as github-app "+
 		"create printed it; refused where the config now names another")
+	expectConfig := fs.String("expect-config", "", "with --app-id: the file --config resolved to when github-app "+
+		"create printed it; refused where --config now resolves to another")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -103,7 +105,7 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "app-id", "installation-id", "expect-parameter", "expect-target", "expect-region":
+		case "app-id", "installation-id", "expect-parameter", "expect-target", "expect-region", "expect-config":
 			installing = true
 		}
 	})
@@ -112,9 +114,10 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 	case installing && !*workspaces && !*comments:
 		return errors.New("--app-id, --installation-id and the --expect- flags go with --workspaces or --comments")
 	case installing && (*appID <= 0 || *installationID <= 0 || *expectParameter == "" || *expectTarget == "" ||
-		*expectRegion == ""):
-		return errors.New("--app-id and --installation-id (both positive), --expect-parameter, --expect-target and " +
-			"--expect-region are all required to write the App's block; github-app create prints them together")
+		*expectRegion == "" || *expectConfig == ""):
+		return errors.New("--app-id and --installation-id (both positive), --expect-config, --expect-parameter, " +
+			"--expect-target and --expect-region are all required to write the App's block; github-app create " +
+			"prints them together")
 	}
 
 	// A KEY PASTED WHERE ITS PATH GOES is refused naming the flag alone, never echoed into an error.
@@ -184,7 +187,7 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		if installing {
 			return installSecondKey(ctx, env, *configPath, k, target, pem, SecondAppBlock{Target: target.Name,
 				AppID: *appID, InstallationID: *installationID}, expectation{parameter: *expectParameter,
-				target: *expectTarget, region: *expectRegion})
+				target: *expectTarget, region: *expectRegion, config: *expectConfig})
 		}
 
 		// THIS APP'S KEY, PROVED BY GITHUB, before anything is published: another App's key in this
@@ -440,6 +443,13 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 		return errors.New("--app-id writes the App's block into --config, which names no file")
 	}
 
+	// THE FILE THE COMMAND WAS MADE FOR: --config resolved now, through every link, is the file it
+	// resolved to then, or nothing is done; a link switched to another release is not acted on.
+	if now, err := resolvedPath(cfgPath); err != nil || now != want.config {
+		return fmt.Errorf("--config %s now resolves to %s (%v), and the command was made for %s; nothing was "+
+			"published or written", cfgPath, now, err, want.config)
+	}
+
 	planned, err := config.Parse(plan.path, plan.body)
 	if err != nil {
 		return fmt.Errorf("%s changed while it was read, and no longer loads: %w", plan.path, err)
@@ -515,4 +525,4 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 
 // expectation is what a printed recovery was made for: the identity store's region, the parameter
 // the key was to be published at, and the target's organisation or repository.
-type expectation struct{ parameter, target, region string }
+type expectation struct{ parameter, target, region, config string }

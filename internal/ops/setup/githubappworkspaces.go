@@ -181,8 +181,23 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	probeApp++
 
+	// THE CONFIG AS THE FILESYSTEM RESOLVES IT, before anything is placed beside it: `link/..` is not where
+	// `..` would take a lexical clean, nor is a relative path below a symlinked working directory, and a
+	// key placed or a recovery naming another file would land on another filesystem or deployment.
+	absConfig, err := resolvedPath(plan.path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", plan.path, err)
+	}
+
+	// AND AS THE OPERATOR NAMED IT, absolute and uncleaned, which a recovery resolves again: a link
+	// switched to another file since is refused there rather than acted on.
+	givenConfig, err := absoluteAsGiven(o.cfgPath)
+	if err != nil {
+		return fmt.Errorf("%s: %w", o.cfgPath, err)
+	}
+
 	if o.keyPath == "" {
-		o.keyPath = filepath.Join(filepath.Dir(plan.path), k.keyFile(target.Name))
+		o.keyPath = filepath.Join(filepath.Dir(absConfig), k.keyFile(target.Name))
 	}
 
 	// ABSOLUTE, because the service reads it from its own working directory, which
@@ -223,16 +238,6 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	}
 	if err := keyPathDistinctOnHost(o.keyPath, declared); err != nil {
 		return err
-	}
-
-	// THE CONFIG BY ITS ABSOLUTE PATH in every command printed, from before the App exists: one run
-	// from another directory would otherwise publish to another deployment's store.
-	// RESOLVED BY THE FILESYSTEM, never cleaned by its spelling: `link/..` is not where `..` would take
-	// a lexical clean, nor is a relative path below a symlinked working directory, and a recovery naming
-	// another file would act on another deployment.
-	absConfig, err := resolvedPath(plan.path)
-	if err != nil {
-		return fmt.Errorf("%s: %w", plan.path, err)
 	}
 
 	keyFile, err := ReserveKeyFile(o.keyPath)
@@ -294,7 +299,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 				fmt.Fprintf(env.Stderr, ".\nFix the problem above and install it on %s; then publish its key and "+
 					"write its block in one step:\n  %s\n", target.Path(),
-					installCommand(k, absConfig, target, planned.Server.IdentitySSM().Region, k.keyParam(planned.Server.IdentitySSM(), target.Name), from,
+					installCommand(k, givenConfig, absConfig, target, planned.Server.IdentitySSM().Region, k.keyParam(planned.Server.IdentitySSM(), target.Name), from,
 						SecondAppBlock{AppID: created.ID}))
 			} else {
 				fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
@@ -329,7 +334,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 			say := fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but its publication to %s is not "+
 				"confirmed:\n  %v\n\n%s is not changed. Do not run this command again. Once the problem above is "+
 				"fixed, publish its key and write its block in one step:\n  %s\n", k.noun, result.App.ID, o.keyPath,
-				param, err, plan.path, installCommand(k, absConfig, target, planned.Server.IdentitySSM().Region, param, o.keyPath, block))
+				param, err, plan.path, installCommand(k, givenConfig, absConfig, target, planned.Server.IdentitySSM().Region, param, o.keyPath, block))
 			if _, werr := io.WriteString(env.Stderr, say); werr != nil {
 				fmt.Fprint(env.Stdout, say)
 			}
@@ -356,7 +361,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 			say := fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this command again. Its key "+
 				"is published at %s; write its block, against %s as it now is, with:\n  %s\n", plan.path, err,
 				k.keyParam(planned.Server.IdentitySSM(), target.Name), plan.path,
-				installCommand(k, absConfig, target, planned.Server.IdentitySSM().Region, k.keyParam(planned.Server.IdentitySSM(), target.Name), o.keyPath,
+				installCommand(k, givenConfig, absConfig, target, planned.Server.IdentitySSM().Region, k.keyParam(planned.Server.IdentitySSM(), target.Name), o.keyPath,
 					block))
 			if _, werr := io.WriteString(env.Stderr, say); werr != nil {
 				fmt.Fprint(env.Stdout, say)
@@ -602,7 +607,7 @@ func printSecondBlock(k secondApp, w io.Writer, b SecondAppBlock) error {
 //
 // IT CARRIES WHAT IT WAS MADE FOR, the parameter and the target's organisation or repository, which the
 // command holds the config it then reads to: one changed meanwhile publishes nothing.
-func installCommand(k secondApp, cfgPath string, target config.GitHubTarget, region, param, keyPath string,
+func installCommand(k secondApp, given, resolved string, target config.GitHubTarget, region, param, keyPath string,
 	b SecondAppBlock,
 ) string {
 	installation := "<its installation id>"
@@ -610,23 +615,35 @@ func installCommand(k secondApp, cfgPath string, target config.GitHubTarget, reg
 		installation = strconv.FormatInt(b.InstallationID, 10)
 	}
 
-	return cli.ShellArgs([]string{"billet", "github-app", "store-key", k.flag, "--config", cfgPath, "--target",
+	return cli.ShellArgs([]string{"billet", "github-app", "store-key", k.flag, "--config", given, "--target",
 		target.Name, "--from", keyPath, "--app-id", strconv.FormatInt(b.AppID, 10), "--installation-id", installation,
-		"--expect-parameter", param, "--expect-target", target.Path(), "--expect-region", region})
+		"--expect-config", resolved, "--expect-parameter", param, "--expect-target", target.Path(),
+		"--expect-region", region})
+}
+
+// absoluteAsGiven is path made absolute below the working directory as the process holds it, never
+// cleaned and never resolved: as the operator named it, for a later run to resolve again.
+func absoluteAsGiven(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+
+	return wd + string(filepath.Separator) + path, nil
 }
 
 // resolvedPath is path as the filesystem resolves it, absolute: a relative one is spelled below the
 // working directory as the process holds it, never cleaned, and every link and `..` along it is
 // resolved in order, as an open of it would.
 func resolvedPath(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-
-		path = wd + string(filepath.Separator) + path
+	abs, err := absoluteAsGiven(path)
+	if err != nil {
+		return "", err
 	}
 
-	return filepath.EvalSymlinks(path)
+	return filepath.EvalSymlinks(abs)
 }
