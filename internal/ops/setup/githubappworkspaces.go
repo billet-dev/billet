@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 
 	"github.com/billet-dev/billet/internal/app"
@@ -39,13 +42,11 @@ type secondApp struct {
 	say func(w io.Writer, target config.GitHubTarget) error
 	// keyParam is where the App's key lives in an identity store, for a target (#991).
 	keyParam func(ssm *config.IdentitySSMConfig, target string) string
-	// checkWord is the word `billet check` begins this App's line with.
-	checkWord string
 }
 
 var workspacesApp = secondApp{
 	role: github.RoleWorkspaces, flag: "--workspaces", noun: "workspaces App", block: "workspaces_app",
-	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions, keyParam: app.WorkspacesKeyPath, checkWord: "workspaces",
+	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions, keyParam: app.WorkspacesKeyPath,
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		t, ok := cfg.GitHubTarget(target)
 		if !ok || t.WorkspacesApp == nil {
@@ -61,7 +62,7 @@ var workspacesApp = secondApp{
 
 var commentsApp = secondApp{
 	role: github.RoleComments, flag: "--comments", noun: "comments App", block: "comments_app",
-	keyFile: commentsKeyFile, say: sayCommentsPermissions, keyParam: app.CommentsKeyPath, checkWord: "comments",
+	keyFile: commentsKeyFile, say: sayCommentsPermissions, keyParam: app.CommentsKeyPath,
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		c, ok := cfg.CommentsAppOf(target)
 		if !ok {
@@ -106,6 +107,22 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	if o.cfgPath == "" {
 		return fmt.Errorf("%s needs --config: a %s belongs to a target the config declares", k.flag, k.noun)
 	}
+
+	// THE CONFIG AS THE OPERATOR NAMED IT, absolute and uncleaned, which a printed recovery names and
+	// resolves again; and AS THE FILESYSTEM RESOLVES IT, once, here, before anything is read: every read,
+	// the plan, the key's default place, the write and the recovery's --expect-config are that one file,
+	// so a link moved during the flow names nothing this run acts on.
+	givenConfig, err := absoluteAsGiven(o.cfgPath)
+	if err != nil {
+		return fmt.Errorf("%s: %w", o.cfgPath, err)
+	}
+
+	absConfig, err := resolvedPath(o.cfgPath)
+	if err != nil {
+		return fmt.Errorf("%s: %w", o.cfgPath, err)
+	}
+
+	o.cfgPath = absConfig
 
 	cfg, err := loadWorkspacesConfig(o.cfgPath)
 	if err != nil {
@@ -182,14 +199,24 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	probeApp++
 
+	// THE PLAN READ THE FILE RESOLVED ABOVE, or this run stops before anything is spent.
+	// BY PATH AND BY FILE: a parent redirected while the plan read it keeps the path's spelling and names
+	// another file.
+	if plan.path != absConfig || sameFile(plan.path, absConfig) != nil {
+		return fmt.Errorf("%s is planned as %s, not the file it resolved to, %s; run it again", givenConfig,
+			plan.path, absConfig)
+	}
+
 	if o.keyPath == "" {
-		o.keyPath = filepath.Join(filepath.Dir(plan.path), k.keyFile(target.Name))
+		o.keyPath = filepath.Join(filepath.Dir(absConfig), k.keyFile(target.Name))
 	}
 
 	// ABSOLUTE, because the service reads it from its own working directory, which
 	// is not the operator's.
-	if abs, err := filepath.Abs(o.keyPath); err == nil {
-		o.keyPath = abs
+	// AND RESOLVED AS THE FILESYSTEM WOULD PLACE IT: its parent through every link and `..` in order, never
+	// a lexical clean that may be another directory or filesystem.
+	if placed, err := resolvedNewFile(o.keyPath); err == nil {
+		o.keyPath = placed
 	} else {
 		return fmt.Errorf("--key-path %s: %w", o.keyPath, err)
 	}
@@ -224,13 +251,6 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	}
 	if err := keyPathDistinctOnHost(o.keyPath, declared); err != nil {
 		return err
-	}
-
-	// THE CONFIG BY ITS ABSOLUTE PATH in every command printed, from before the App exists: one run
-	// from another directory would otherwise publish to another deployment's store.
-	absConfig, err := filepath.Abs(plan.path)
-	if err != nil {
-		return fmt.Errorf("%s: %w", plan.path, err)
 	}
 
 	keyFile, err := ReserveKeyFile(o.keyPath)
@@ -282,17 +302,18 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 				fmt.Fprintf(env.Stderr, " and its key saved to %s", o.keyPath)
 			}
 
-			// UNDER A STORE THE KEY IS PUBLISHED BEFORE THE LIVE CONFIG NAMES THE APP: through a copy alone,
-			// whether or not the key reached its path; one kept elsewhere is where the error above says.
+			// UNDER A STORE ONE COMMAND PUBLISHES THE KEY AND WRITES THE BLOCK, whether or not the key reached
+			// its path; one kept elsewhere is where the error above says.
 			if stored {
 				from := o.keyPath
 				if !keyWritten {
 					from = "<the file the error above says holds the key>"
 				}
 
-				fmt.Fprintf(env.Stderr, ".\nFix the problem above and install it on %s; its %s block, with the "+
-					"installation's id, goes under %s.\n%s", target.Path(), k.block, target.Where(),
-					storedRecovery(k, absConfig, target.Name, from, created.ID))
+				fmt.Fprintf(env.Stderr, ".\nFix the problem above and install it on %s; then publish its key and "+
+					"write its block in one step:\n  %s\n", target.Path(),
+					installCommand(k, givenConfig, absConfig, target, planned.Server.IdentitySSM().Region, k.keyParam(planned.Server.IdentitySSM(), target.Name), from,
+						SecondAppBlock{AppID: created.ID}))
 			} else {
 				fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
 					"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
@@ -323,10 +344,13 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		param := k.keyParam(planned.Server.IdentitySSM(), target.Name)
 
 		if err := publishSecondKey(ctx, planned, k, target.Name, issued); err != nil {
-			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but its "+
-				"publication to %s is not confirmed:\n  %v\n\n%s is not changed. Do not run this command again.\n%s",
-				k.noun, result.App.ID, o.keyPath, param, err, plan.path,
-				storedRecovery(k, absConfig, target.Name, o.keyPath, result.App.ID)), env.Stderr, env.Stdout)
+			say := fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but its publication to %s is not "+
+				"confirmed:\n  %v\n\n%s is not changed. Do not run this command again. Once the problem above is "+
+				"fixed, publish its key and write its block in one step:\n  %s\n", k.noun, result.App.ID, o.keyPath,
+				param, err, plan.path, installCommand(k, givenConfig, absConfig, target, planned.Server.IdentitySSM().Region, param, o.keyPath, block))
+			if _, werr := io.WriteString(env.Stderr, say); werr != nil {
+				fmt.Fprint(env.Stdout, say)
+			}
 
 			return nil
 		}
@@ -343,18 +367,18 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// THE FILE AS IT WAS PLANNED: one another run or an operator changed meanwhile is
 	// left as it is, never overwritten with an edit of what it used to say.
 	if err := writeSecondApp(env, k, plan.path, plan.body, block); err != nil {
-		// A KEY PUBLISHED IS WHERE THE PLANNED FILE READS IT, and a file changed meanwhile may name another
-		// store: so under a store the block reaches the live file only through a copy store-key confirms.
-		// ITS KEY IS PUBLISHED AND READ BACK, so nothing is left to publish: the block reaches the live file
-		// only where it still names the store, the target and the vacant slot the key was published for.
+		// UNDER A STORE THE SAME ONE STEP WRITES THE BLOCK, against the file as it now is: it proves the key
+		// again, publishes it only where the command was made for, or finds it there, and writes the block
+		// only where the file still takes it.
 		if published {
-			reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
-				"command again. Its key is published, and was read back, at %s, where %s read it before it "+
-				"changed.\nAdd the block below to %s only if it still names %s, the same organisation or repository "+
-				"for target %s, and no %s for it; if anything of that changed, publish the key through a copy of it "+
-				"as `billet github-app create` prints when a publication is not confirmed.\n", plan.path, err,
-				k.keyParam(planned.Server.IdentitySSM(), target.Name), plan.path, plan.path,
-				identityStoreWords(planned), target.Name, k.block), env.Stderr, env.Stdout)
+			say := fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this command again. Its key "+
+				"is published at %s; write its block, against %s as it now is, with:\n  %s\n", plan.path, err,
+				k.keyParam(planned.Server.IdentitySSM(), target.Name), plan.path,
+				installCommand(k, givenConfig, absConfig, target, planned.Server.IdentitySSM().Region, k.keyParam(planned.Server.IdentitySSM(), target.Name), o.keyPath,
+					block))
+			if _, werr := io.WriteString(env.Stderr, say); werr != nil {
+				fmt.Fprint(env.Stdout, say)
+			}
 
 			return nil
 		}
@@ -590,49 +614,132 @@ func printSecondBlock(k secondApp, w io.Writer, b SecondAppBlock) error {
 	return err
 }
 
-// storeKeyCommand is the store-key command that publishes target's key for k from keyPath, for the
-// config at cfgPath, quoted for pasting into a shell.
-func storeKeyCommand(k secondApp, cfgPath, target, keyPath string) string {
-	return cli.ShellArgs([]string{"billet", "github-app", "store-key", k.flag, "--config", cfgPath, "--target", target,
-		"--from", keyPath})
-}
-
-// storedRecovery says how a second App's key is published, and its block added, when the create
-// could not confirm its publication: the block into a copy of the config, store-key against the
-// copy, and the block into the live config only once store-key has published, so the live config
-// never names the App over a value that is not its key.
+// installCommand is the one store-key that publishes target's key for k from keyPath and writes its
+// block into the config at cfgPath, quoted for pasting into a shell. An installation not known yet
+// is a placeholder the operator fills in.
 //
-// THE COPY'S NAME IS ITS OWN, by the App's id, never the key's: a copy made over the key file would
-// destroy the only saved key before it is published.
-func storedRecovery(k secondApp, cfgPath, target, keyPath string, appID int64) string {
-	copied := fmt.Sprintf("%s.publish-%d", cfgPath, appID)
-	if copied == keyPath {
-		copied += ".yaml"
+// IT CARRIES WHAT IT WAS MADE FOR, the parameter and the target's organisation or repository, which the
+// command holds the config it then reads to: one changed meanwhile publishes nothing.
+func installCommand(k secondApp, given, resolved string, target config.GitHubTarget, region, param, keyPath string,
+	b SecondAppBlock,
+) string {
+	installation := "<its installation id>"
+	if b.InstallationID > 0 {
+		installation = strconv.FormatInt(b.InstallationID, 10)
 	}
 
-	return fmt.Sprintf("To finish, once the problem above is fixed (and the App is installed):\n"+
-		"  1. copy %s to %s, a file that does not exist yet (never the key's own file), and add the %s block "+
-		"below (or with its installation id) to the copy;\n"+
-		"  2. publish the key against the copy:\n       %s\n"+
-		"     If it says the parameter already holds a value that reads as this key (an earlier attempt "+
-		"published it), it is this App's only once BOTH hold: `%s` prints this target's %s line as verified, "+
-		"and the parameter's KMS key is the one server.identity.aws_ssm.kms_key_id names (`aws ssm "+
-		"describe-parameters`; billet does not check it yet, #2162);\n"+
-		"  3. only once one of those holds, and only if %s still names the same identity store "+
-		"(server.identity), the same organisation or repository for the target, and no %s for it, as the copy "+
-		"did, add the same block to it, then remove the copy; if anything of that changed, start again at 1 "+
-		"from it.\n",
-		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath),
-		cli.ShellArgs([]string{"billet", "check", "--config", copied}), k.checkWord, cfgPath, k.block)
+	return cli.ShellArgs([]string{"billet", "github-app", "store-key", k.flag, "--config", given, "--target",
+		target.Name, "--from", keyPath, "--app-id", strconv.FormatInt(b.AppID, 10), "--installation-id", installation,
+		"--expect-config", resolved, "--expect-parameter", param, "--expect-target", target.Path(),
+		"--expect-region", region})
 }
 
-// identityStoreWords names the identity store cfg reads keys from, for an operator to compare.
-func identityStoreWords(cfg *config.Config) string {
-	if cfg.Server == nil || cfg.Server.IdentitySSM() == nil {
-		return "the same identity store"
+// absoluteAsGiven is path made absolute below the working directory as the kernel holds it, never
+// cleaned and never resolved: as the operator named it, for a later run to resolve again.
+//
+// THE KERNEL'S WORKING DIRECTORY, never $PWD's spelling: os.Getwd answers $PWD where it names the same
+// directory, which through a bind mount can be another parent than the one `..` takes.
+func absoluteAsGiven(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
 	}
 
-	ssm := cfg.Server.IdentitySSM()
+	wd, err := unix.Getwd()
+	if err != nil {
+		return "", err
+	}
 
-	return fmt.Sprintf("the identity store in %s under %s", ssm.Region, ssm.Prefix)
+	return wd + string(filepath.Separator) + path, nil
+}
+
+// resolvedPath is path as the filesystem resolves it, absolute: a relative one is spelled below the
+// working directory as the process holds it, never cleaned, and every link and `..` along it is
+// resolved in order, as an open of it would.
+//
+// AND THE SAME FILE AS THE PATH OPENS, by device and inode: a working directory reached through a bind
+// mount can spell a parent the open does not take, and a name resolved off another parent is refused.
+func resolvedPath(path string) (string, error) {
+	abs, err := absoluteAsGiven(path)
+	if err != nil {
+		return "", err
+	}
+
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+
+	if err := sameFile(path, resolved); err != nil {
+		return "", err
+	}
+
+	return resolved, nil
+}
+
+// sameFile refuses two names that are not one file, by device and inode, each stat'd as the process
+// opens it.
+func sameFile(given, resolved string) error {
+	a, err := os.Stat(given)
+	if err != nil {
+		return err
+	}
+
+	b, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+
+	if !os.SameFile(a, b) {
+		return fmt.Errorf("%s opens another file than %s, which it resolves to", given, resolved)
+	}
+
+	return nil
+}
+
+// resolvedNewFile is a file not yet made, named by path, as the filesystem would place it: the deepest
+// part of its path that exists resolved through every link and `..` in order, never cleaned lexically
+// first, and the rest, which does not exist and so holds no link, appended as it was spelled.
+func resolvedNewFile(path string) (string, error) {
+	abs, err := absoluteAsGiven(path)
+	if err != nil {
+		return "", err
+	}
+
+	if name := abs[strings.LastIndexByte(abs, filepath.Separator)+1:]; name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("%s names no file", path)
+	}
+
+	// THE DEEPEST PREFIX THAT EXISTS, walked up a component at a time. The part that does not exist is
+	// appended as spelled, so it may hold no `..` (which would cancel a component the kernel could not
+	// have walked), and a component that is a link whose target is missing is refused, never walked past.
+	head, rest := abs, ""
+
+	for {
+		resolved, err := filepath.EvalSymlinks(head)
+		if err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+
+		if info, lerr := os.Lstat(head); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s passes through %s, a link to something that does not exist", path, head)
+		}
+
+		i := strings.LastIndexByte(head, filepath.Separator)
+
+		component := head[i+1:]
+		if component == ".." {
+			return "", fmt.Errorf("%s holds .. in a part of its path that does not exist yet", path)
+		}
+
+		if i <= 0 {
+			return filepath.Join(string(filepath.Separator), component, rest), nil
+		}
+
+		rest = filepath.Join(component, rest)
+		head = head[:i]
+	}
 }
