@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -60,6 +61,10 @@ var (
 	crashUndoSteps = []string{"undo-invalidated", "undo-resumed"}
 )
 
+// crashMatrixBudget is the least time the matrix starts with: nineteen rows of up to a five
+// minute crash and a nine minute recovery each, a setup and a teardown.
+const crashMatrixBudget = 4 * time.Hour
+
 // crashUndoneBefore are the suspension's steps before its record is durable: one killed there is
 // undone, its original VMM kept running, never a generation.
 var crashUndoneBefore = []string{"suspend-begun", "suspend-barrier", "suspend-snapshots", "suspend-scratch",
@@ -76,8 +81,22 @@ type crashRun struct {
 	// Generation is the generation a resume's crash was asked to load: whatever became of it, it
 	// is never eligible again once the resume was asked.
 	Generation string `json:"generation,omitempty"`
+	// VMM is the process the workspace's VMM ran as before a suspension's crash, by its pid and
+	// its start time: a suspension undone keeps that very VMM, never one started again.
+	VMM vmmProcess `json:"vmm"`
+	// Before are the generations recorded before a suspension's crash: the one it makes is the
+	// one not among them.
+	Before []string `json:"before,omitempty"`
 	// Spent are the generations ever seen claimed or consumed: each must stay spent.
 	Spent []string `json:"spent"`
+}
+
+// vmmProcess is one VMM process in the sandbox: its jail (its instance's name), its pid, and its
+// start time in clock ticks since boot, which tell it from a process given the pid since.
+type vmmProcess struct {
+	Jail  string `json:"jail"`
+	PID   int    `json:"pid"`
+	Start string `json:"start"`
 }
 
 func readCrashRun(t *testing.T, dir string) crashRun {
@@ -147,6 +166,13 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 
 	if _, ok := requireRealWorkspaceHost(t); !ok {
 		return
+	}
+
+	// SEVENTEEN ROWS AND TWO TWO-STAGE ONES, each a crash and a recovery of minutes: a deadline
+	// shorter than this ends the binary mid-row, with no teardown run. Refused before the setup
+	// makes anything.
+	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < crashMatrixBudget {
+		t.Fatalf("the crash matrix needs %s; run it with -timeout 5h", crashMatrixBudget)
 	}
 
 	dir := t.TempDir()
@@ -351,7 +377,7 @@ func TestRealFirecrackerSuspendCrashPhase(t *testing.T) {
 	case "setup":
 		crashSetup(t, s, dir)
 	case "crash":
-		crashAtStep(t, s, dir, step)
+		crashAtStep(t, env, s, dir, step)
 	case "recover":
 		crashRecover(t, env, s, dir, step)
 	case "teardown":
@@ -498,7 +524,7 @@ func crashSetup(t *testing.T, s *stack, dir string) {
 // suspended for a resume's), records what the recovery is to hold against, then arms the step
 // and asks the operation that passes it. The process is killed there; one that outlives the wait
 // never reached the step, which fails it.
-func crashAtStep(t *testing.T, s *stack, dir, step string) {
+func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string) {
 	t.Helper()
 
 	run := readCrashRun(t, dir)
@@ -520,10 +546,26 @@ func crashAtStep(t *testing.T, s *stack, dir, step string) {
 	}
 
 	ws := workspaceIn(t, s, run.Workspace)
-	run.Compute, run.Generation = "", ""
+	run.Compute, run.Generation, run.VMM, run.Before = "", "", vmmProcess{}, nil
 
 	if suspending {
 		run.Compute = ws.CurrentCompute
+
+		vmms := sandboxVMMs(t, env.sandbox.ChrootBase)
+		if len(vmms) != 1 || vmms[0].Jail != provider.InstanceName(ws.CurrentCompute) {
+			t.Fatalf("the workspace runs on %s and the sandbox's VMMs are %v", ws.CurrentCompute, vmms)
+		}
+
+		run.VMM = vmms[0]
+
+		gens, err := s.alloc.Generations(t.Context(), run.Workspace)
+		if err != nil {
+			t.Fatalf("read the generations: %v", err)
+		}
+
+		for i := range gens {
+			run.Before = append(run.Before, gens[i].ID)
+		}
 	} else {
 		run.Generation = eligibleGeneration(t, s, run.Workspace)
 	}
@@ -609,22 +651,7 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 	t.Logf("after the crash at %s the workspace is %s on %s (request %q)", step, ws.State, ws.CurrentCompute,
 		ws.Request)
 
-	// THE SUSPENSION'S ROW: undone, the original VMM kept, before its record is durable; a
-	// complete, eligible generation holding the checkout after it.
-	if strings.HasPrefix(step, "suspend-") {
-		switch {
-		case slices.Contains(crashUndoneBefore, step):
-			if ws.State != workspace.StateRunning || ws.CurrentCompute != run.Compute {
-				t.Errorf("a suspension killed at %s left the workspace %s on %s; want it running on %s", step,
-					ws.State, ws.CurrentCompute, run.Compute)
-			}
-		case ws.State != workspace.StateSuspended:
-			t.Errorf("a suspension killed at %s, after its record was durable, left the workspace %s; want "+
-				"suspended", step, ws.State)
-		default:
-			eligibleGeneration(t, s, run.Workspace)
-		}
-	}
+	crashOutcome(t, env, s, &run, step, ws)
 
 	crashCheck(t, env, s, &run, ws)
 
@@ -647,6 +674,83 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 	writeCrashRun(t, dir, run)
 }
 
+// crashOutcome holds a row to what ADR-017 and ADR-059 say its crash leaves, before any owner's
+// recovery could hide it. A suspension killed before its record is durable is undone: the very
+// VMM it began on (its pid and start time) runs on, holding the checkout, and the generation it
+// made is invalid. One killed after it is complete: the generation it made is the one eligible,
+// holding the checkout. A resume never leaves its workspace suspended, its generation claimed; one
+// killed once its guest was recorded woken in its jail runs, never needing recovery. A resume's
+// other rows may run or need recovery, which is logged.
+func crashOutcome(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, step string, ws workspace.Workspace) {
+	t.Helper()
+
+	if !strings.HasPrefix(step, "suspend-") {
+		switch {
+		case ws.State == workspace.StateSuspended:
+			t.Errorf("a resume killed at %s left the workspace suspended, its generation %s asked to load", step,
+				run.Generation)
+		case step == "resume-woken" && ws.State != workspace.StateRunning:
+			t.Errorf("a resume killed once its guest was recorded woken left the workspace %s; want running", ws.State)
+		}
+
+		return
+	}
+
+	gens, err := s.alloc.Generations(t.Context(), run.Workspace)
+	if err != nil {
+		t.Fatalf("read the generations: %v", err)
+	}
+
+	var made []workspace.Generation
+
+	for i := range gens {
+		if !slices.Contains(run.Before, gens[i].ID) {
+			made = append(made, gens[i])
+		}
+	}
+
+	if len(made) != 1 {
+		t.Errorf("a suspension killed at %s made generations %s; want one", step, describeGenerations(made))
+
+		return
+	}
+
+	if !slices.Contains(crashUndoneBefore, step) {
+		if ws.State != workspace.StateSuspended {
+			t.Errorf("a suspension killed at %s, after its record was durable, left the workspace %s; want "+
+				"suspended", step, ws.State)
+
+			return
+		}
+
+		if got := eligibleGeneration(t, s, run.Workspace); got != made[0].ID {
+			t.Errorf("a suspension killed at %s made %s, and %s is the eligible one", step, made[0].ID, got)
+		}
+
+		return
+	}
+
+	if ws.State != workspace.StateRunning || ws.CurrentCompute != run.Compute {
+		t.Errorf("a suspension killed at %s left the workspace %s on %s; want it running on %s", step, ws.State,
+			ws.CurrentCompute, run.Compute)
+	}
+
+	if ws.VolumeHolder != run.Compute {
+		t.Errorf("a suspension killed at %s, undone, left the checkout held by %s; want %s", step, ws.VolumeHolder,
+			run.Compute)
+	}
+
+	if made[0].State != workspace.GenerationInvalid {
+		t.Errorf("a suspension killed at %s, undone, left its generation %s %s; want invalid", step, made[0].ID,
+			made[0].State)
+	}
+
+	if vmms := sandboxVMMs(t, env.sandbox.ChrootBase); len(vmms) != 1 || vmms[0] != run.VMM {
+		t.Errorf("a suspension killed at %s, undone, left the sandbox's VMMs %v; want the one it began on, %v",
+			step, vmms, run.VMM)
+	}
+}
+
 // chargeOf is what a settled workspace in ws's state is charged.
 func chargeOf(ws workspace.Workspace) int {
 	if ws.State == workspace.StateRunning {
@@ -667,15 +771,15 @@ func crashCheck(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, ws
 	running := ws.State == workspace.StateRunning
 	name := provider.InstanceName(ws.CurrentCompute)
 
-	procs := firecrackerProcesses(t, env.sandbox.ChrootBase)
+	vmms := sandboxVMMs(t, env.sandbox.ChrootBase)
 
 	switch {
-	case len(procs) > 1:
-		t.Errorf("%d Firecracker processes run in the sandbox: %v", len(procs), procs)
-	case running && (len(procs) != 1 || !strings.Contains(procs[0], name)):
-		t.Errorf("the workspace runs on %s and the sandbox's Firecracker processes are %v", ws.CurrentCompute, procs)
-	case !running && len(procs) != 0:
-		t.Errorf("the workspace is %s and the sandbox's Firecracker processes are %v", ws.State, procs)
+	case len(vmms) > 1:
+		t.Errorf("%d VMM processes run in the sandbox: %v", len(vmms), vmms)
+	case running && (len(vmms) != 1 || vmms[0].Jail != name):
+		t.Errorf("the workspace runs on %s and the sandbox's VMM processes are %v", ws.CurrentCompute, vmms)
+	case !running && len(vmms) != 0:
+		t.Errorf("the workspace is %s and the sandbox's VMM processes are %v", ws.State, vmms)
 	}
 
 	instances, err := s.provider.List(t.Context())
@@ -745,31 +849,89 @@ func crashCheck(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, ws
 	t.Logf("generations: %s", describeGenerations(gens))
 }
 
-// firecrackerProcesses is every Firecracker or jailer process under the sandbox's chroot base, by
-// its command line: the sandbox runs this matrix's VMMs and nothing else, so this is read apart
-// from the ledger and the provider's listing.
-func firecrackerProcesses(t *testing.T, base string) []string {
+// sandboxVMMs is every process whose root directory is a jail's root under the sandbox's chroot
+// base, by the kernel's identities (the root's device and inode), never by its arguments: a
+// jailed VMM is pivoted into its jail, whatever its executable is called. Each is named by its
+// jail, which is its instance's name. A read that fails for anything but a process gone fails
+// the test: an inventory that left something out is could-not-tell, never none.
+func sandboxVMMs(t *testing.T, base string) []vmmProcess {
 	t.Helper()
+
+	type identity struct{ dev, ino uint64 }
+
+	roots := map[identity]string{}
+
+	execs, err := os.ReadDir(base)
+	if err != nil {
+		t.Fatalf("read the sandbox's chroot base: %v", err)
+	}
+
+	for _, e := range execs {
+		if !e.IsDir() {
+			continue
+		}
+
+		jails, err := os.ReadDir(filepath.Join(base, e.Name()))
+		if err != nil {
+			t.Fatalf("read the jails under %s: %v", e.Name(), err)
+		}
+
+		for _, j := range jails {
+			var st syscall.Stat_t
+
+			switch err := syscall.Lstat(filepath.Join(base, e.Name(), j.Name(), "root"), &st); {
+			case errors.Is(err, syscall.ENOENT):
+				continue
+			case err != nil:
+				t.Fatalf("read jail %s's root: %v", j.Name(), err)
+			case st.Mode&syscall.S_IFMT == syscall.S_IFDIR:
+				roots[identity{st.Dev, st.Ino}] = j.Name()
+			}
+		}
+	}
 
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		t.Fatalf("read /proc: %v", err)
 	}
 
-	var found []string
+	var found []vmmProcess
 
 	for _, e := range entries {
-		raw, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
-		if err != nil || len(bytes.TrimRight(raw, "\x00")) == 0 {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
 			continue
 		}
 
-		line := strings.ReplaceAll(string(bytes.TrimRight(raw, "\x00")), "\x00", " ")
-		exe := filepath.Base(strings.Fields(line)[0])
+		var root syscall.Stat_t
 
-		if (exe == "firecracker" || exe == "jailer") && strings.Contains(line, base) {
-			found = append(found, line)
+		switch err := syscall.Stat("/proc/"+e.Name()+"/root", &root); {
+		case errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ESRCH):
+			continue
+		case err != nil:
+			t.Fatalf("read process %d's root: %v", pid, err)
 		}
+
+		jail, ok := roots[identity{root.Dev, root.Ino}]
+		if !ok {
+			continue
+		}
+
+		stat, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			t.Fatalf("read process %d's start time: %v", pid, err)
+		}
+
+		// THE START TIME IS THE 22ND FIELD, counted after the command's closing parenthesis, since
+		// the command may hold spaces.
+		_, rest, _ := bytes.Cut(stat, []byte(") "))
+
+		fields := strings.Fields(string(rest))
+		if len(fields) < 20 {
+			t.Fatalf("process %d's stat is %q", pid, stat)
+		}
+
+		found = append(found, vmmProcess{Jail: jail, PID: pid, Start: fields[19]})
 	}
 
 	return found
@@ -810,7 +972,19 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 				"octocat"); err != nil {
 				t.Errorf("request destroy: %v", err)
 			} else {
-				awaitRealWorkspace(t, s, run.Workspace, workspace.StateDestroyed)
+				// A DESTROY THAT STALLS IS SAID, and everything below still runs.
+				deadline := time.Now().Add(5 * time.Minute)
+
+				for workspaceIn(t, s, run.Workspace).State != workspace.StateDestroyed {
+					if time.Now().After(deadline) {
+						t.Errorf("the workspace was not destroyed within five minutes; it is %s",
+							workspaceIn(t, s, run.Workspace).State)
+
+						break
+					}
+
+					time.Sleep(2 * time.Second)
+				}
 			}
 		}
 
