@@ -75,7 +75,6 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 	targetName := fs.String("target", "", "the target this key belongs to (default: the only one)")
 	workspaces := fs.Bool("workspaces", false, "the key is the target's workspaces App's")
 	comments := fs.Bool("comments", false, "the key is the target's comments App's")
-<<<<<<< HEAD
 	appID := fs.Int64("app-id", 0, "with --workspaces or --comments, for a target that declares no such App yet: "+
 		"the App's id, so its block is written once its key is published")
 	installationID := fs.Int64("installation-id", 0, "with --app-id: the App's installation's id")
@@ -87,8 +86,6 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		"create printed it; refused where the config now names another")
 	expectConfig := fs.String("expect-config", "", "with --app-id: the file --config resolved to when github-app "+
 		"create printed it; refused where --config now resolves to another")
-=======
->>>>>>> origin/main
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -102,7 +99,6 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--workspaces and --comments name two Apps; publish one key at a time")
 	}
 
-<<<<<<< HEAD
 	// ANY INSTALLING FLAG GIVEN, whatever its value: an explicit zero is a recovery asked for, never
 	// one that falls through to publishing some other App's key.
 	installing := false
@@ -124,14 +120,11 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 			"prints them together")
 	}
 
-=======
->>>>>>> origin/main
 	// A KEY PASTED WHERE ITS PATH GOES is refused naming the flag alone, never echoed into an error.
 	if config.KeyPathHoldsAKey(*from) {
 		return errors.New("--from holds what looks like a key rather than the path to its file; pass the path")
 	}
 
-<<<<<<< HEAD
 	// A RECOVERY ACTS ON ONE FILE: --config resolved once, here, before anything is read, through every
 	// link, held to the file the command was made for, and only that resolved file read, planned,
 	// staged beside and replaced. A link switched at any moment after this names nothing it acts on.
@@ -145,8 +138,6 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		*configPath = resolved
 	}
 
-=======
->>>>>>> origin/main
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		return err
@@ -190,7 +181,6 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 			k = commentsApp
 		}
 
-<<<<<<< HEAD
 		_, has := k.of(cfg, target.Name)
 
 		switch {
@@ -200,11 +190,6 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		case !installing && !has:
 			return fmt.Errorf("target %s declares no %s; create one with `billet github-app create %s`, or name "+
 				"the one created with --app-id and --installation-id", target.Name, k.noun, k.flag)
-=======
-		if _, has := k.of(cfg, target.Name); !has {
-			return fmt.Errorf("target %s declares no %s; create one with `billet github-app create %s`", target.Name,
-				k.noun, k.flag)
->>>>>>> origin/main
 		}
 
 		pem, err := github.ReadPrivateKeyFile(*from)
@@ -212,15 +197,12 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
-<<<<<<< HEAD
 		if installing {
 			return installSecondKey(ctx, env, *configPath, k, target, pem, SecondAppBlock{Target: target.Name,
 				AppID: *appID, InstallationID: *installationID}, expectation{parameter: *expectParameter,
 				target: *expectTarget, region: *expectRegion, config: *expectConfig})
 		}
 
-=======
->>>>>>> origin/main
 		// THIS APP'S KEY, PROVED BY GITHUB, before anything is published: another App's key in this
 		// parameter would hold it against the right one for good. Could-not-tell publishes nothing.
 		if err := proveSecondKey(ctx, cfg, k, target, pem); err != nil {
@@ -322,14 +304,11 @@ var errKeyNameTaken = errors.New("its parameter holds another value")
 // Neither published nor another's: could-not-tell.
 var errKeyUnconfirmed = errors.New("whether its parameter holds this key could not be told")
 
-<<<<<<< HEAD
 // errKeyReadsAsThis is a value already at the parameter that reads as this very key, as a
 // SecureString: unconfirmed, since a read may be stale, and taken by an installing store-key only
 // beside GitHub's proof that the key is the App's (#2162 holds the rest).
 var errKeyReadsAsThis = fmt.Errorf("%w: it reads as this key", errKeyUnconfirmed)
 
-=======
->>>>>>> origin/main
 // knownTypes are Parameter Store's types; an answer naming none of them is not a whole one.
 var knownTypes = map[string]bool{"SecureString": true, "String": true, "StringList": true}
 
@@ -406,15 +385,8 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			return fmt.Errorf("%w: %s already holds a value, and the store's answer about it was not whole; "+
 				"nothing was replaced", errKeyUnconfirmed, name)
 		case held.Type == "SecureString" && held.Value == string(pem):
-<<<<<<< HEAD
 			return fmt.Errorf("%w: %s already holds a value that reads as this key, which a read cannot prove "+
 				"current", errKeyReadsAsThis, name)
-=======
-			return fmt.Errorf("%w: %s already holds a value that reads as this key, which a read cannot "+
-				"prove current; run `billet check` against the config holding this App's block, which reads the "+
-				"key from the store and proves it to GitHub as this App's, before the live config names it",
-				errKeyUnconfirmed, name)
->>>>>>> origin/main
 		}
 
 		return fmt.Errorf("%w: %s already holds a value that is not this key as a SecureString, and billet will "+
@@ -460,7 +432,6 @@ func onlyOneKey(raw []byte) error {
 
 	return nil
 }
-<<<<<<< HEAD
 
 // installSecondKey publishes target's key for k and then writes its block, in one run against one
 // snapshot of the config at cfgPath (#991): the block is rendered into the snapshot and loaded back,
@@ -575,5 +546,3 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 // expectation is what a printed recovery was made for: the identity store's region, the parameter
 // the key was to be published at, and the target's organisation or repository.
 type expectation struct{ parameter, target, region, config string }
-=======
->>>>>>> origin/main
