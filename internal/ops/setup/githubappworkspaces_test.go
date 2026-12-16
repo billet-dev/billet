@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,7 +146,13 @@ func TestAWorkspacesAppIsRecordedUnderItsTarget(t *testing.T) {
 			}
 
 			target, _ := cfg.GitHubTarget(tc.target)
-			keyPath := filepath.Join(filepath.Dir(path), tc.keyFile)
+			// BESIDE THE CONFIG AS THE FILESYSTEM RESOLVES IT, where the create reads it.
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			keyPath := filepath.Join(dir, tc.keyFile)
 
 			if w := target.WorkspacesApp; w == nil || *w != (config.WorkspacesAppConfig{AppID: 4242, ClientID: "Iv1.ws",
 				InstallationID: 8484, PrivateKeyPath: keyPath}) {
@@ -267,7 +274,12 @@ func TestTheRecoveryBlockFallsBackToStdout(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	keyPath := filepath.Join(filepath.Dir(path), "workspaces-app-private-key-beta.pem")
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keyPath := filepath.Join(dir, "workspaces-app-private-key-beta.pem")
 	want := "    workspaces_app:\n      app_id: 4242\n      client_id: \"Iv1.ws\"\n      installation_id: 8484\n" +
 		"      private_key_path: \"" + keyPath + "\"\n"
 
@@ -405,6 +417,19 @@ type keyStore struct {
 	unproved error
 	// deny refuses every put before the parameter is looked at, as AccessDenied does.
 	deny error
+	// proved is each App a key was proved against, by its block in the config it was proved with.
+	proved []SecondAppBlock
+}
+
+// provedWith reports whether a key was proved against the App and installation named.
+func (ks *keyStore) provedWith(appID, installationID int64) bool {
+	for _, b := range ks.proved {
+		if b.AppID == appID && b.InstallationID == installationID {
+			return true
+		}
+	}
+
+	return false
 }
 
 // stubSecondKeyStore stubs the publication seams over a keyStore answering err to each put that
@@ -417,7 +442,13 @@ func stubSecondKeyStore(t *testing.T, err error) *keyStore {
 	prevPut, prevGet, prevProve := putSecondKey, getSecondKey, proveSecondKey
 	t.Cleanup(func() { putSecondKey, getSecondKey, proveSecondKey = prevPut, prevGet, prevProve })
 
-	proveSecondKey = func(context.Context, *config.Config, secondApp, config.GitHubTarget, []byte) error {
+	proveSecondKey = func(_ context.Context, cfg *config.Config, k secondApp, target config.GitHubTarget,
+		_ []byte,
+	) error {
+		if b, ok := k.of(cfg, target.Name); ok {
+			ks.proved = append(ks.proved, b)
+		}
+
 		return ks.unproved
 	}
 
@@ -523,7 +554,7 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 			"workspaces-app-private-key.pem", github.RoleWorkspaces, "noversion", nil, false,
 			"answered /billet/prod/github-workspaces-app-key's publication with no version"},
 		{"the store failing", "--comments", "/billet/prod/github-comments-app-key", "comments-app-private-key.pem",
-			github.RoleComments, "", errors.New("AccessDenied"), false, "still names the same identity store (server.identity), the same organisation or repository"},
+			github.RoleComments, "", errors.New("AccessDenied"), false, "publish its key and write its block in one step:\n  billet github-app store-key --comments --config "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -591,37 +622,37 @@ func TestASecondAppUnderTheStoreIsPublished(t *testing.T) {
 					t.Errorf("a key that was not published got its block written:\n%s", after)
 				}
 
-				// THE RECOVERY IT PRINTED WORKS AS SAID where the parameter is free: the block in a copy,
-				// store-key against the copy, and the key published.
+				// THE ONE COMMAND IT PRINTED WORKS AS SAID where the parameter is free: run against the live
+				// config, it publishes the key and writes the block.
 				if tc.err != nil {
 					ks.err = nil
+
+					again, err := runPrintedStoreKey(t, out.String())
+					if err != nil {
+						t.Fatalf("the printed command, run: %v\n%s", err, again)
+					}
+
+					if !ks.provedWith(4242, 8484) {
+						t.Errorf("the key was proved against %+v, not the block the command writes", ks.proved)
+					}
+
+					if _, held := ks.held[tc.param]; !held {
+						t.Errorf("the printed command did not publish %s", tc.param)
+					}
+
+					cfg, err := config.Load(path)
+					if err != nil {
+						t.Fatal(err)
+					}
 
 					k := workspacesApp
 					if tc.flag == "--comments" {
 						k = commentsApp
 					}
 
-					withBlock, err := renderSecondApp(k, before, SecondAppBlock{Target: config.DefaultTargetName,
-						AppID: 4242, ClientID: "Iv1.ws", InstallationID: 8484})
-					if err != nil {
-						t.Fatal(err)
-					}
-
-					copied := path + ".publish"
-					if err := os.WriteFile(copied, withBlock, 0o640); err != nil {
-						t.Fatal(err)
-					}
-
-					var again bytes.Buffer
-
-					env := cli.Env{Stdout: &again, Stderr: &again, Getenv: func(string) string { return "" }}
-					if err := githubAppStoreKey(t.Context(), env, []string{tc.flag, "--config", copied, "--target",
-						config.DefaultTargetName, "--from", ks.file}); err != nil {
-						t.Errorf("the printed store-key, run against the copy: %v\n%s", err, again.String())
-					}
-
-					if _, held := ks.held[tc.param]; !held {
-						t.Errorf("the printed store-key did not publish %s", tc.param)
+					if b, ok := k.of(cfg, config.DefaultTargetName); !ok || b.AppID != 4242 || b.InstallationID != 8484 ||
+						b.PrivateKeyPath != "" {
+						t.Errorf("the printed command wrote %+v (%v), want App 4242 at installation 8484", b, ok)
 					}
 				}
 
@@ -686,7 +717,8 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 			return path
 		}, nil, "already has a workspaces App"},
 		{"the runner App's own key path", plainFixture,
-			[]string{"--key-path", "APPKEY"}, "cannot take the workspaces App"},
+			// THE RENDER REFUSES ONE SPELLING, the host's file check another (a temp dir is a link on macOS).
+			[]string{"--key-path", "APPKEY"}, "cannot take the workspaces App|are one file on this host"},
 		{"a broker", func(t *testing.T) string {
 			t.Helper()
 
@@ -727,7 +759,9 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 			}
 
 			err := runCreate(t, &out, args...)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !slices.ContainsFunc(strings.Split(tc.want, "|"), func(w string) bool {
+				return strings.Contains(err.Error(), w)
+			}) {
 				t.Fatalf("create = %v, want it to say %q\n%s", err, tc.want, out.String())
 			}
 
@@ -902,9 +936,9 @@ func TestAPublicationWhoseHeldValueCannotBeReadSaysSo(t *testing.T) {
 	}
 }
 
-// A KEY PUBLISHED AND READ BACK, WHOSE CONFIG CHANGED DURING THE FLOW, IS NOT PUBLISHED AGAIN: the
-// recovery says to add the block where the file still names what the key was published for, and
-// points at no store-key, which would find its own key and confirm nothing.
+// A KEY PUBLISHED AND READ BACK, WHOSE CONFIG CHANGED DURING THE FLOW, IS FINISHED BY THE ONE COMMAND: run
+// against the file as it now is, it finds its own key there, which GitHub proves the App's, and writes
+// the block.
 func TestAPublishedKeyWhoseConfigChangedNeedsNoPublicationAgain(t *testing.T) {
 	var out bytes.Buffer
 
@@ -931,9 +965,314 @@ func TestAPublishedKeyWhoseConfigChangedNeedsNoPublicationAgain(t *testing.T) {
 		t.Fatalf("create: %v\n%s", err, out.String())
 	}
 
-	if len(ks.put) != 1 || !strings.Contains(out.String(), "Its key is published, and was read back") ||
-		!strings.Contains(out.String(), "the identity store in us-west-2 under /billet/prod") ||
-		strings.Contains(out.String(), "store-key") {
-		t.Errorf("published %v; the recovery said:\n%s", ks.put, out.String())
+	if len(ks.put) != 1 || !strings.Contains(out.String(), "billet github-app store-key --workspaces --config ") ||
+		!strings.Contains(out.String(), "--app-id 4242 --installation-id 8484") {
+		t.Fatalf("published %v; the recovery said:\n%s", ks.put, out.String())
+	}
+
+	// THE FILE AS IT NOW IS STILL NAMES WHAT THE COMMAND WAS MADE FOR: it finds its own key and writes.
+	again, err := runPrintedStoreKey(t, out.String())
+	if err != nil {
+		t.Fatalf("the printed command, run: %v\n%s", err, again)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if w := cfg.GitHub.WorkspacesApp; w == nil || w.AppID != 4242 || !strings.Contains(again, "already holds this key") {
+		t.Errorf("the block written is %+v; the command said:\n%s", w, again)
+	}
+}
+
+// A PRINTED COMMAND RUN AFTER ITS CONFIG CHANGED STORE PUBLISHES NOTHING: it carries the region and the
+// parameter it was made for, which GitHub's proof alone would not catch.
+func TestAPrintedStoreKeyRefusesAConfigThatNowNamesAnotherStore(t *testing.T) {
+	for name, tc := range map[string]struct{ from, to, says string }{
+		"another prefix": {"prefix: /billet/prod", "prefix: /billet/staging",
+			"the command was made for /billet/prod/github-workspaces-app-key"},
+		"another region": {"region: us-west-2", "region: us-east-1", "the command was made for us-west-2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+
+			stubWorkspacesOnboard(t, "acme", &out)
+			ks := stubSecondKeyStore(t, errors.New("AccessDenied"))
+			path := storeFixture(t)
+
+			if err := runCreate(t, &out, "--workspaces", "--config", path); err != nil {
+				t.Fatalf("create: %v\n%s", err, out.String())
+			}
+
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			moved := strings.Replace(string(body), tc.from, tc.to, 1)
+			if moved == string(body) {
+				t.Fatalf("the fixture holds no %q", tc.from)
+			}
+
+			if err := os.WriteFile(path, []byte(moved), 0o640); err != nil {
+				t.Fatal(err)
+			}
+
+			ks.err = nil
+			ks.put = nil
+
+			again, err := runPrintedStoreKey(t, out.String())
+			if err == nil || !strings.Contains(err.Error(), tc.says) || len(ks.put) != 0 {
+				t.Errorf("the printed command against a moved store: %v, published %v\n%s", err, ks.put, again)
+			}
+		})
+	}
+}
+
+// A CONFIG NAMED RELATIVE TO A SYMLINKED WORKING DIRECTORY IS THE FILE AN OPEN OF IT READS: `..` is
+// taken after the link, never cleaned away before it.
+func TestAConfigPathIsResolvedAsAnOpenResolvesIt(t *testing.T) {
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "deploy", "prod", "run")
+
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "deploy", "prod", "billet.yaml"), []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "billet.yaml"), []byte("decoy"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "current")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(link)
+
+	got, err := resolvedPath("../billet.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := filepath.EvalSymlinks(filepath.Join(dir, "deploy", "prod", "billet.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got != want {
+		t.Errorf("resolvedPath(../billet.yaml) below a link to %s = %s, want %s", realDir, got, want)
+	}
+}
+
+// AN EXPLICIT ZERO IS STILL A RECOVERY ASKED FOR, never a fall through to another App's parameter.
+func TestAnInstallingFlagOfZeroIsRefused(t *testing.T) {
+	ks := stubSecondKeyStore(t, nil)
+	path := storeFixture(t)
+
+	from := filepath.Join(t.TempDir(), "ws.pem")
+	if err := os.WriteFile(from, testKey(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+
+	env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
+
+	for _, args := range [][]string{
+		{"--config", path, "--target", config.DefaultTargetName, "--from", from, "--app-id", "0", "--installation-id", "0"},
+		{"--workspaces", "--config", path, "--target", config.DefaultTargetName, "--from", from, "--app-id", "0",
+			"--installation-id", "0", "--expect-parameter", "x", "--expect-target", "acme"},
+	} {
+		if err := githubAppStoreKey(t.Context(), env, args); err == nil {
+			t.Errorf("store-key %v succeeded", args)
+		}
+	}
+
+	if len(ks.put) != 0 {
+		t.Errorf("a refused store-key published %v", ks.put)
+	}
+}
+
+// runPrintedStoreKey runs the billet github-app store-key command printed in out, word for word as a
+// POSIX shell would split it, and answers what it said.
+func runPrintedStoreKey(t *testing.T, out string) (string, error) {
+	t.Helper()
+
+	var line string
+
+	for _, l := range strings.Split(out, "\n") {
+		if i := strings.Index(l, "billet github-app store-key "); i >= 0 {
+			line = l[i:]
+		}
+	}
+
+	if line == "" {
+		t.Fatalf("no store-key command was printed:\n%s", out)
+	}
+
+	words := shellWords(t, line)
+
+	var said bytes.Buffer
+
+	env := cli.Env{Stdout: &said, Stderr: &said, Getenv: func(string) string { return "" }}
+	err := githubAppStoreKey(t.Context(), env, words[3:])
+
+	return said.String(), err
+}
+
+// THE ONE COMMAND WRITES NOTHING IT CANNOT PROVE: a key GitHub does not prove the App's, another's
+// value at the parameter, or a config that already declares the App leaves the store and the file as
+// they were.
+func TestTheInstallingStoreKeyWritesNothingUnproved(t *testing.T) {
+	path := storeFixture(t)
+
+	from := filepath.Join(t.TempDir(), "ws.pem")
+	if err := os.WriteFile(from, testKey(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"--workspaces", "--config", path, "--target", config.DefaultTargetName, "--from", from,
+		"--app-id", "4242", "--installation-id", "8484", "--expect-config", resolved, "--expect-parameter",
+		"/billet/prod/github-workspaces-app-key", "--expect-target", "acme", "--expect-region", "us-west-2"}
+
+	for name, stage := range map[string]func(*keyStore){
+		"unproved":      func(ks *keyStore) { ks.unproved = errors.New("the key signs for no such App") },
+		"another value": func(ks *keyStore) { ks.held["/billet/prod/github-workspaces-app-key"] = string(testKey(t)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ks := stubSecondKeyStore(t, nil)
+			stage(ks)
+
+			var out bytes.Buffer
+
+			env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
+			if err := githubAppStoreKey(t.Context(), env, args); err == nil {
+				t.Fatalf("the command succeeded:\n%s", out.String())
+			}
+
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !bytes.Equal(before, after) {
+				t.Errorf("the config was written:\n%s", after)
+			}
+
+			if name == "unproved" && len(ks.put) != 0 {
+				t.Errorf("an unproved key was published: %v", ks.put)
+			}
+		})
+	}
+
+	// HALF THE FLAGS, OR THE FLAGS FOR AN APP ALREADY DECLARED, ARE REFUSED.
+	stubSecondKeyStore(t, nil)
+
+	var out bytes.Buffer
+
+	env := cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}
+	if err := githubAppStoreKey(t.Context(), env, []string{"--workspaces", "--config", path, "--from", from,
+		"--app-id", "4242"}); err == nil || !strings.Contains(err.Error(), "are all required") {
+		t.Errorf("--app-id alone: %v", err)
+	}
+}
+
+// A PRINTED COMMAND WHOSE CONFIG LINK NOW NAMES ANOTHER FILE ACTS ON NEITHER: the file it was made for may
+// be a retired release's, and the live one is not the one it checked.
+func TestAPrintedStoreKeyRefusesAConfigLinkSwitchedSince(t *testing.T) {
+	var out bytes.Buffer
+
+	stubWorkspacesOnboard(t, "acme", &out)
+	ks := stubSecondKeyStore(t, errors.New("AccessDenied"))
+	realConfig := storeFixture(t)
+
+	link := filepath.Join(t.TempDir(), "billet.yaml")
+	if err := os.Symlink(realConfig, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runCreate(t, &out, "--workspaces", "--config", link); err != nil {
+		t.Fatalf("create: %v\n%s", err, out.String())
+	}
+
+	// THE LINK NOW NAMES ANOTHER RELEASE'S CONFIG, the same in every other way.
+	other := filepath.Join(t.TempDir(), "billet.yaml")
+
+	body, err := os.ReadFile(realConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(other, body, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+
+	ks.err = nil
+	ks.put = nil
+
+	again, err := runPrintedStoreKey(t, out.String())
+	if err == nil || !strings.Contains(err.Error(), "the command was made for") || len(ks.put) != 0 {
+		t.Errorf("the printed command against a switched link: %v, published %v\n%s", err, ks.put, again)
+	}
+
+	after, err := os.ReadFile(realConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(after, body) {
+		t.Errorf("the config the command was made for was written:\n%s", after)
+	}
+}
+
+// A KEY PATH IS PLACED ONLY WHERE THE KERNEL WOULD PLACE IT: through a link whose target is missing, or with
+// a `..` in the part that does not exist yet, it is refused rather than cancelled lexically onto another
+// directory; an absent parent is placed below the deepest one that exists.
+func TestAKeyPathIsPlacedOnlyWhereTheKernelWould(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "vault")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, refused := range []string{
+		filepath.Join(dir, "vault") + "/../app.pem",
+		filepath.Join(dir, "absent") + "/../app.pem",
+	} {
+		if got, err := resolvedNewFile(refused); err == nil {
+			t.Errorf("resolvedNewFile(%s) = %s, want it refused", refused, got)
+		}
+	}
+
+	got, err := resolvedNewFile(filepath.Join(dir, "absent", "keys", "app.pem"))
+	if err != nil || got != filepath.Join(dir, "absent", "keys", "app.pem") {
+		t.Errorf("an absent parent: %s, %v", got, err)
 	}
 }
