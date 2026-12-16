@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,8 +26,10 @@ func TestMain(m *testing.M) {
 	// BEFORE ANYTHING DIALS, because net.DefaultResolver is read without a lock.
 	resolveRouterNames()
 
-	// A CRASH MATRIX'S PHASE runs a Firecracker stack alone, and asks the host's Docker nothing.
-	if _, err := exec.LookPath("docker"); err == nil && os.Getenv("BILLET_TEST_CRASH_PHASE") == "" {
+	// A RUN OF REAL FIRECRACKER TESTS ALONE asks the host's Docker nothing: it runs on a prepared
+	// host, which may be a production node's, and a crash matrix's phase is one of them.
+	if _, err := exec.LookPath("docker"); err == nil && !realFirecrackerOnly(os.Args[1:]) &&
+		os.Getenv("BILLET_TEST_CRASH_PHASE") == "" {
 		if err := pullTestImage(); err != nil {
 			fmt.Fprintf(os.Stderr, "billet e2e: could not pull %s: %v\n", testImage, err)
 			fmt.Fprintln(os.Stderr, "tests that need a container will fail rather than skip, "+
@@ -35,6 +38,23 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(m.Run())
+}
+
+// realFirecrackerOnly says whether args select real Firecracker tests alone: a -test.run pattern
+// anchored at TestRealFirecracker with no alternation, which nothing but those tests can match.
+func realFirecrackerOnly(args []string) bool {
+	for i, arg := range args {
+		pattern, ok := strings.CutPrefix(arg, "-test.run=")
+		if !ok && arg == "-test.run" && i+1 < len(args) {
+			pattern, ok = args[i+1], true
+		}
+
+		if ok {
+			return strings.HasPrefix(pattern, "^TestRealFirecracker") && !strings.Contains(pattern, "|")
+		}
+	}
+
+	return false
 }
 
 func pullTestImage() error {
