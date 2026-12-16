@@ -1957,6 +1957,15 @@ func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
 	// A DIRECTORY THAT COULD NOT BE READ is said as that, never as one the engine distrusts: one its
 	// owner may not search, below which nothing can be looked up (#1139: a file above it is one the
 	// engine distrusts, and is said so).
+	if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := trustedFresh(filepath.Join(base, "file", "x"), owner); !errors.Is(err, ErrFreshSockets) {
+		t.Errorf("a directory under a file: %v, want ErrFreshSockets", err)
+	}
+
+	// AS ROOT NO DIRECTORY IS UNSEARCHABLE, so the unread case is its owner's alone.
 	if os.Getuid() == 0 {
 		return
 	}
@@ -1978,14 +1987,6 @@ func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
 
 	if err := trustedFresh(filepath.Join(shut, "x"), owner); err == nil || errors.Is(err, ErrFreshSockets) {
 		t.Errorf("an unreadable directory: %v, want it said as unread", err)
-	}
-
-	if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := trustedFresh(filepath.Join(base, "file", "x"), owner); !errors.Is(err, ErrFreshSockets) {
-		t.Errorf("a directory under a file: %v, want ErrFreshSockets", err)
 	}
 }
 
