@@ -213,9 +213,19 @@ func TestAJailWhosePublicationCouldNotBeSyncedIsTakenBack(t *testing.T) {
 	failing := true
 	injected := errors.New("injected sync failure after the publication")
 
+	// THE EXEC DIRECTORY'S SYNCS AFTER THE INJECTED ONE: the taken-back jail's removal is made durable.
+	var after []string
+
 	h := newHarness(t, withDurability(nil, func(path string) error {
-		if failing && strings.HasPrefix(durabilityOfDirectory(path, published), "published:") {
+		op := durabilityOfDirectory(path, published)
+		if failing && strings.HasPrefix(op, "published:") {
+			after = []string{}
+
 			return injected
+		}
+
+		if after != nil && failing {
+			after = append(after, op)
 		}
 
 		return syncTestDirectory(path)
@@ -229,6 +239,10 @@ func TestAJailWhosePublicationCouldNotBeSyncedIsTakenBack(t *testing.T) {
 
 	if _, err := os.Lstat(j.dir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a jail whose publication could not be synced was left: %v", err)
+	}
+
+	if want := []string{"dir:" + filepath.Dir(j.dir())}; !slices.Equal(after, want) {
+		t.Errorf("syncs after the failed one = %q, want the taken-back jail's removal synced: %q", after, want)
 	}
 
 	failing = false
@@ -332,9 +346,6 @@ func TestResourceRecordIsDurableBeforeAllocationContinues(t *testing.T) {
 	t.Parallel()
 
 	var synced []string
-
-	var published string
-
 	h := newHarness(t, withDurability(
 		func(file *os.File) error {
 			synced = append(synced, "file:"+filepath.Base(file.Name()))
@@ -342,7 +353,7 @@ func TestResourceRecordIsDurableBeforeAllocationContinues(t *testing.T) {
 			return file.Sync()
 		},
 		func(path string) error {
-			synced = append(synced, durabilityOfDirectory(path, published))
+			synced = append(synced, "dir:"+path)
 
 			return syncTestDirectory(path)
 		},
@@ -378,6 +389,18 @@ func TestAFailedOwnerSyncLeavesNoAmbiguousJail(t *testing.T) {
 	}
 	if _, err := os.Stat(j.dir()); !os.IsNotExist(err) {
 		t.Fatalf("failed claim left an ownerless jail that blocks inventory: %v", err)
+	}
+
+	// AND ITS OWN STAGING GONE WITH IT (#1086), not left for List to sweep.
+	entries, err := os.ReadDir(filepath.Dir(j.dir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), claimStagingPrefix) {
+			t.Errorf("a claim that failed before its publication left its staging directory %s", e.Name())
+		}
 	}
 }
 

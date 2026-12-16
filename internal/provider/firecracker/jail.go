@@ -213,9 +213,10 @@ func (p *Provider) claim(j jail) error {
 
 	// EVERY DIRECTORY A JAILER HAS BUILT IN, not just this binary's. The publication's
 	// rename refuses a name that exists, atomically, and is what settles a race between
-	// two launches of one lease, but it only sees the CURRENT exec directory — so after a binary bump a lease whose
-	// old jail survived would be allowed a second one, and then two jails share one
-	// clone name and one device while Find and Destroy act on whichever sorts first.
+	// two launches of one lease, but it only sees the CURRENT exec directory — so after
+	// a binary bump a lease whose old jail survived would be allowed a second one, and
+	// then two jails share one clone name and one device while Find and Destroy act on
+	// whichever sorts first.
 	if existing, found, err := p.findJail(j.id); err != nil {
 		return err
 	} else if found {
