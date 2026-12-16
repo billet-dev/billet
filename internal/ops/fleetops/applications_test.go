@@ -306,6 +306,73 @@ func TestAnIDShapedNameAsksGitHubNothing(t *testing.T) {
 	}
 }
 
+// AN OPERATOR REGISTERS AN APPLICATION AN OWNER IT NAMES OWNS, ASKING GITHUB NOTHING (ADR-065): the
+// owner is the operator's word, of type Operator, said by its name and never as a GitHub account; one
+// of --owner and --operator-owner, never both; and a name an operator owner may not have is refused
+// before anything is written.
+func TestAnOperatorNamesAnApplicationsOwnerAskingGitHubNothing(t *testing.T) {
+	cfg := writeJobsConfig(t, t.TempDir())
+
+	asked := 0
+	resolve := func(ctx context.Context, cfg *config.Config, login string) (github.Account, error) {
+		asked++
+
+		return acmeOwner(ctx, cfg, login)
+	}
+
+	run := func(args ...string) (string, error) {
+		env, out, _ := appsEnv("")
+		err := runApplications(t.Context(), env, append(args, "--config", cfg), resolve)
+
+		return out.String(), err
+	}
+
+	out, err := run("create", "--name", "backend", "--operator-owner", "platform", "--json")
+	if err != nil {
+		t.Fatalf("create with an operator owner: %v", err)
+	}
+
+	var created applicationJSON
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+
+	if created.OwnerLogin != "platform" || created.OwnerType != alloc.OperatorOwnerType || created.OwnerID != 1 {
+		t.Fatalf("registered %+v", created)
+	}
+
+	said, err := run("create", "--name", "worker", "--operator-owner", "platform")
+	if err != nil || !strings.Contains(said, `owned by operator owner "platform"`) || strings.Contains(said, "GitHub") {
+		t.Errorf("create said %q (%v); want the operator owner by name, never GitHub", said, err)
+	}
+
+	shown, err := run("show", "backend")
+	if err != nil || !strings.Contains(shown, `owner:  operator owner "platform"`) || strings.Contains(shown, "GitHub") {
+		t.Errorf("show printed (%v):\n%s", err, shown)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"create", "--name", "both", "--owner", "acme", "--operator-owner", "platform"}, "not both"},
+		{[]string{"create", "--name", "neither"}, "--operator-owner"},
+		{[]string{"create", "--name", "shouty", "--operator-owner", "Platform"}, "lower-case"},
+	} {
+		if _, err := run(tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v, want a refusal naming %q", tc.args, err, tc.want)
+		}
+	}
+
+	if asked != 0 {
+		t.Errorf("GitHub was asked %d times about an operator owner", asked)
+	}
+
+	if _, err := ledgerOf(t, cfg).ApplicationNamed(t.Context(), "shouty"); err == nil {
+		t.Error("a refused operator owner's application was written")
+	}
+}
+
 // failingWriter is a stdout whose every write fails, as a full disk's does.
 type failingWriter struct{}
 

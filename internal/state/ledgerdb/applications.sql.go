@@ -941,6 +941,27 @@ func (q *Queries) ReadApplicationKeysByID(ctx context.Context, packed string) ([
 	return items, nil
 }
 
+const readApplicationOwnerID = `-- name: ReadApplicationOwnerID :one
+SELECT CAST(COALESCE(MAX(CASE WHEN owner_login = $1 THEN owner_id END), MAX(owner_id) + 1, 1)
+            AS BIGINT) AS owner_id
+  FROM applications
+ WHERE owner_type = $2
+`
+
+type ReadApplicationOwnerIDParams struct {
+	OwnerLogin string
+	OwnerType  string
+}
+
+// The id an owner of a type that is billet's own space (an operator owner, ADR-065) holds: the one an
+// application ever owned by that login was given, or the next above every id of the type, from 1.
+func (q *Queries) ReadApplicationOwnerID(ctx context.Context, arg ReadApplicationOwnerIDParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, readApplicationOwnerID, arg.OwnerLogin, arg.OwnerType)
+	var owner_id int64
+	err := row.Scan(&owner_id)
+	return owner_id, err
+}
+
 const readBrowserSessionEmbedOrigins = `-- name: ReadBrowserSessionEmbedOrigins :many
 SELECT a.embed_origins
   FROM browser_sessions s
