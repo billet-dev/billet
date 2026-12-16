@@ -127,8 +127,13 @@ func writeCrashRun(t *testing.T, dir string, run crashRun) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "run.json"), raw, 0o600); err != nil {
+	// RENAMED INTO PLACE, so a phase killed mid-write leaves the last whole record for the teardown.
+	if err := os.WriteFile(filepath.Join(dir, "run.json.new"), raw, 0o600); err != nil {
 		t.Fatalf("write the matrix's run: %v", err)
+	}
+
+	if err := os.Rename(filepath.Join(dir, "run.json.new"), filepath.Join(dir, "run.json")); err != nil {
+		t.Fatalf("publish the matrix's run: %v", err)
 	}
 }
 
@@ -581,6 +586,10 @@ func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string
 		}
 	} else {
 		run.Generation = eligibleGeneration(t, s, run.Workspace)
+
+		if slices.Contains(run.Spent, run.Generation) {
+			t.Fatalf("generation %s, spent before, is eligible again", run.Generation)
+		}
 	}
 
 	writeCrashRun(t, dir, run)
@@ -721,9 +730,10 @@ func crashOutcome(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, 
 		}
 
 		for i := range gens {
-			if gens[i].ID == run.Generation && gens[i].State != workspace.GenerationConsumed {
-				t.Errorf("a resume killed once woken runs, and its generation %s is %s; want consumed", gens[i].ID,
-					gens[i].State)
+			if gens[i].ID == run.Generation && (gens[i].State != workspace.GenerationConsumed ||
+				gens[i].ClaimedBy != ws.CurrentCompute) {
+				t.Errorf("a resume killed once woken runs on %s, and its generation %s is %s, claimed by %s; want "+
+					"consumed by the compute it runs on", ws.CurrentCompute, gens[i].ID, gens[i].State, gens[i].ClaimedBy)
 			}
 		}
 
@@ -967,11 +977,7 @@ func sandboxVMMs(t *testing.T, base string) []vmmProcess {
 			t.Fatalf("read process %d's start time: %v", pid, err)
 		}
 
-		// THE START TIME IS THE 22ND FIELD, counted after the command's closing parenthesis, since
-		// the command may hold spaces.
-		_, rest, _ := bytes.Cut(stat, []byte(") "))
-
-		fields := strings.Fields(string(rest))
+		fields := statFields(stat)
 		if len(fields) < 20 {
 			t.Fatalf("process %d's stat is %q", pid, stat)
 		}
@@ -999,14 +1005,24 @@ func processRuns(t *testing.T, p vmmProcess) bool {
 		t.Fatalf("read process %d: %v", p.PID, err)
 	}
 
-	_, rest, _ := bytes.Cut(stat, []byte(") "))
-
-	fields := strings.Fields(string(rest))
+	fields := statFields(stat)
 	if len(fields) < 20 {
 		t.Fatalf("process %d's stat is %q", p.PID, stat)
 	}
 
-	return fields[19] == p.Start
+	// A ZOMBIE HAS ENDED: it runs nothing and holds nothing, waiting only to be reaped.
+	return fields[19] == p.Start && fields[0] != "Z"
+}
+
+// statFields are a /proc/<pid>/stat's fields after the command, which ends at the last ')' since
+// the command may hold one: the state first, the start time twentieth.
+func statFields(stat []byte) []string {
+	i := bytes.LastIndexByte(stat, ')')
+	if i < 0 {
+		return nil
+	}
+
+	return strings.Fields(string(stat[i+1:]))
 }
 
 func describeGenerations(gens []workspace.Generation) string {
