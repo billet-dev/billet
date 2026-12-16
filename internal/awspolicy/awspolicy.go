@@ -1698,6 +1698,12 @@ func browserContextStatements(partition, suffix, region, owner string, b Browser
 		Action: contextstore.ObjectIAMActions(),
 		Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s/%s/browser-contexts/*", partition, b.Bucket, prefix,
 			deployment)},
+	}, {
+		// THE BUCKET'S VERSIONING AND LIFECYCLE, read alone (#1185): `billet check` says whether a
+		// deleted version's object stays behind.
+		Sid: "BilletBrowserContextBucketRetention", Effect: "Allow",
+		Action:   contextstore.BucketIAMActions(),
+		Resource: []string{fmt.Sprintf("arn:%s:s3:::%s", partition, b.Bucket)},
 	}}
 
 	if b.KMSKeyARN != "" {

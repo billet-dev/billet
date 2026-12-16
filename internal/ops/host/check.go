@@ -481,6 +481,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		reportEdgePreviews(env, cfg)
 		reportPreviewContract(ctx, env, cfg, skipNetworkProbes, scrapeStripped)
 		reportBackupAge(ctx, env, cfg, skipNetworkProbes)
+		reportContextBucket(ctx, env, cfg, skipNetworkProbes, readContextBucket)
 		reportBedrockPrincipal(ctx, env, cfg, skipNetworkProbes, bedrockWhoami)
 
 		reportTimer(ctx, env, "updates", deploy.UpgradeTimerName,

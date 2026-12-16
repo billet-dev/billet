@@ -77,15 +77,20 @@ func (s S3) GoString() string { return s.String() }
 
 // Identity is the bucket, where it is reached and its prefix, which a version records it
 // was kept in.
-func (s S3) Identity() string {
+func (s S3) Identity() string { return S3Identity(s.cfg) }
+
+// S3Identity is the identity of the store in cfg's bucket, without making it: what its
+// versions record, as its Identity says it. cfg is as config's ContextStoreS3 answers it, its
+// prefix defaulted.
+func S3Identity(cfg config.ObjectStoreS3) string {
 	// THE ENDPOINT AS ITS REQUESTS NAME IT, so one written with a trailing slash is the same
 	// store.
-	where := s.cfg.Region
-	if s.cfg.Endpoint != "" {
-		where = strings.TrimSuffix(s.cfg.Endpoint, "/")
+	where := cfg.Region
+	if cfg.Endpoint != "" {
+		where = strings.TrimSuffix(cfg.Endpoint, "/")
 	}
 
-	return "s3:" + where + "/" + s.cfg.Bucket + "/" + s.cfg.Prefix
+	return "s3:" + where + "/" + cfg.Bucket + "/" + cfg.Prefix
 }
 
 // Format covers every other verb.
@@ -258,8 +263,10 @@ func (b *bounded) Read(p []byte) (int, error) { return b.r.Read(p) }
 func (b *bounded) Close() error               { return b.c.Close() }
 
 // Delete removes key's object. S3 answers a delete of an absent key as it answers one
-// it removed, so either is proof the key holds nothing now; on a versioned bucket the
-// older versions stay, which the shredded data key leaves unopenable.
+// it removed, so either is proof the key holds nothing now; on a bucket that was ever
+// versioned the object stays as a noncurrent version, which the shredded data key leaves
+// unopenable and only a lifecycle rule expires (#1185: Retention says which, and
+// `billet check` warns of a bucket that keeps them).
 func (s S3) Delete(ctx context.Context, key string) error {
 	name, err := s.object(key)
 	if err != nil {

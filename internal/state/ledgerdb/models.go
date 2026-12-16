@@ -113,24 +113,25 @@ type BrowserContext struct {
 }
 
 type BrowserContextVersion struct {
-	ID          string
-	ContextID   string
-	SessionID   string
-	State       string
-	GoldenID    string
-	Chrome      string
-	Identity    string
-	ObjectKey   string
-	Store       string
-	DataKeyID   string
-	PlainSize   int64
-	PlainDigest string
-	SealedSize  int64
-	Reason      string
-	SaveBy      string
-	CreatedAt   string
-	SettledAt   string
-	BlobGoneAt  string
+	ID                  string
+	ContextID           string
+	SessionID           string
+	State               string
+	GoldenID            string
+	Chrome              string
+	Identity            string
+	ObjectKey           string
+	Store               string
+	DataKeyID           string
+	PlainSize           int64
+	PlainDigest         string
+	SealedSize          int64
+	Reason              string
+	SaveBy              string
+	CreatedAt           string
+	SettledAt           string
+	BlobGoneAt          string
+	BlobAttemptFailedAt string
 }
 
 type BrowserKeepaliveRun struct {

@@ -68,6 +68,9 @@ type Profiles interface {
 	// Push opens the READY version v and writes it over a profile stream to the node that
 	// runs session s, answering the pack once the node verified it.
 	Push(ctx context.Context, node string, s browser.Session, v browser.Version) (nodeapi.BrowserProfile, error)
+	// Restorable answers the pack s restores from v once everything Push holds it to holds
+	// now, writing nothing: what a start asks of a node that already holds the pack (#1187).
+	Restorable(ctx context.Context, s browser.Session, v browser.Version) (nodeapi.BrowserProfile, error)
 	// Pull reads s's saved pack from node, seals it into v's object, reads the object back
 	// and verifies it is the pack v recorded, and answers the object's size.
 	Pull(ctx context.Context, node string, s browser.Session, v browser.Version) (int64, error)
@@ -362,7 +365,21 @@ func (c *Controller) pushProfile(ctx context.Context, s browser.Session, cmp wor
 	pushCtx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 
-	p, err := c.profiles.Push(pushCtx, cmp.Node, s, v)
+	// A PACK THIS PROCESS ALREADY PUSHED TO THE SESSION'S NODE IS NAMED, NOT SENT AGAIN (#1187):
+	// the node verified it and holds it, and a start it cannot restore from what it holds is
+	// answered ProfileAbsent, after which the next asking pushes it again. Everything a push is
+	// held to (its context standing, its store this plane's) is still asked every time.
+	var pack nodeapi.BrowserProfile
+
+	if held, ok := c.pushedTo(s.ID); ok && held == (nodeapi.BrowserProfile{Size: v.PlainSize,
+		Digest: v.PlainDigest}) {
+		pack, err = c.profiles.Restorable(pushCtx, s, v)
+	} else {
+		pack, err = c.profiles.Push(pushCtx, cmp.Node, s, v)
+		if err == nil {
+			c.markPushed(s.ID, pack)
+		}
+	}
 
 	switch {
 	case errors.Is(err, ErrAnotherStore):
@@ -385,7 +402,35 @@ func (c *Controller) pushProfile(ctx context.Context, s browser.Session, cmp wor
 		return nil, fmt.Errorf("push context %s's version %s to %s: %w", s.ContextID, v.ID, cmp.Node, err)
 	}
 
-	return &p, nil
+	return &pack, nil
+}
+
+// pushedTo is the pack this process pushed for session to its node, which is its compute's and
+// never another, if it did.
+func (c *Controller) pushedTo(session string) (nodeapi.BrowserProfile, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	p, ok := c.pushed[session]
+
+	return p, ok
+}
+
+// markPushed records that session's node verified and holds pack.
+func (c *Controller) markPushed(session string, pack nodeapi.BrowserProfile) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.pushed[session] = pack
+}
+
+// forgetPushed forgets what was pushed for session, so its next asking pushes it again: its
+// node answered that it did not take the start, or holds no such pack.
+func (c *Controller) forgetPushed(session string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.pushed, session)
 }
 
 // transferTimeout bounds one push of a profile.
@@ -620,7 +665,12 @@ const (
 func (c *Controller) sweep(ctx context.Context) error {
 	// ONLY THIS STORE'S OBJECTS ARE LISTED: one kept in another is never proved gone through
 	// this one, and its row stays until a control plane configured with that store removes it.
-	blobs, err := c.alloc.ContextBlobsToRemove(ctx, c.profiles.Store(), blobsAPass)
+	batch := c.sweepBatch
+	if batch == 0 {
+		batch = blobsAPass
+	}
+
+	blobs, err := c.alloc.ContextBlobsToRemove(ctx, c.profiles.Store(), batch)
 	if err != nil {
 		return err
 	}
@@ -637,6 +687,15 @@ func (c *Controller) sweep(ctx context.Context) error {
 
 		if err != nil {
 			errs = append(errs, fmt.Errorf("remove version %s's object: %w", b.VersionID, err))
+
+			// A FAILED DELETE GOES BEHIND THE OTHERS (#1186), so a batch of versions whose deletes
+			// keep failing never holds back those after them; one cut off by the controller's stop
+			// is no failure of its store.
+			if ctx.Err() == nil {
+				if err := c.alloc.MarkContextBlobAttemptFailed(ctx, b.VersionID); err != nil {
+					errs = append(errs, err)
+				}
+			}
 
 			continue
 		}

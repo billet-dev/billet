@@ -211,6 +211,8 @@ Where `server.browsers.contexts` names a store ([configuration](../reference/con
 
 Another application's context is answered as one that does not exist, and a lookup of its external id as an empty list.
 
+A context's versions are kept in the store as ciphertext, and a deleted context's or a superseded version's object is deleted from it. A bucket that is versioned keeps each deleted object as a noncurrent version unless a lifecycle rule over the store's prefix, or the deployment's own part of it, expires them, and one now suspended keeps those written while it was enabled; `billet check` reads the bucket's versioning and lifecycle and warns of one that keeps them ([#1185](https://github.com/billet-dev/billet/issues/1185)). What it keeps cannot be opened once its context's data key is shredded, but it is stored and listed until it expires.
+
 ### The re-login report
 
 How often a site signed the application's contexts out, against whether each context's address had changed ([#1565](https://github.com/billet-dev/billet/issues/1565), [ADR-062](../reference/decisions/adr-062-measured-session-egress.md)). It correlates an address's change with a sign-out and does not prove one caused the other: a site signs a context out for its own reasons too (an expired session, a password change, a new device), and a context whose address changed often may differ in other ways too.

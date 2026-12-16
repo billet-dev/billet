@@ -857,18 +857,20 @@ func TestABrowserContextPolicyIsScopedToItsPrefix(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	var objects, kms *Statement
+	var objects, bucket, kms *Statement
 
 	for i := range p.Statement {
 		switch p.Statement[i].Sid {
 		case "BilletBrowserContextObjects":
 			objects = &p.Statement[i]
+		case "BilletBrowserContextBucketRetention":
+			bucket = &p.Statement[i]
 		case "BilletBrowserContextKMSUse":
 			kms = &p.Statement[i]
 		}
 	}
 
-	if objects == nil || kms == nil {
+	if objects == nil || bucket == nil || kms == nil {
 		t.Fatalf("the policy has no browser context statements: %+v", p.Statement)
 	}
 
@@ -879,6 +881,13 @@ func TestABrowserContextPolicyIsScopedToItsPrefix(t *testing.T) {
 
 	if want := []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"}; !slices.Equal(objects.Action, want) {
 		t.Errorf("the objects' actions are %v, want %v", objects.Action, want)
+	}
+
+	// THE BUCKET'S OWN CONFIGURATION, READ ALONE (#1185): its versioning and lifecycle, on the
+	// bucket, and nothing of its objects.
+	if !slices.Equal(bucket.Resource, []string{"arn:aws:s3:::billet-contexts"}) ||
+		!slices.Equal(bucket.Action, []string{"s3:GetBucketVersioning", "s3:GetLifecycleConfiguration"}) {
+		t.Errorf("the bucket's statement is %+v, want its versioning and lifecycle read on the bucket alone", bucket)
 	}
 
 	condition, err := json.Marshal(kms.Condition)
