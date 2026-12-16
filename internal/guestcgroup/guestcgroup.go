@@ -9,6 +9,8 @@
 // engine makes. The engine owns the subtree's cgroup.procs, so it may clone a child into a
 // launch's leaf (the common ancestor's cgroup.procs is what that needs), and the launches
 // directory, so it may make leaves there; it owns no limit and no subtree_control above a leaf.
+// A Firecracker guest's engine, root, lays the same out itself below its unit's cgroup and moves
+// itself into its leaf (Adopt); the ownership above is the agent's delegation's.
 //
 // A LEAF: the standard library and x/sys/unix.
 package guestcgroup

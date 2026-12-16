@@ -61,11 +61,12 @@ func guestLimits(meminfo string, held int64) (guestcgroup.Limits, error) {
 	return guestcgroup.Limits{}, errors.New("billet guest: the guest's memory reads as nothing it can bound")
 }
 
-// forkLaunches is a Firecracker guest's engine's launches' subtree (#2156): its unit's cgroup,
-// which systemd delegated with the engine in its own subgroup, laid out with the limits its
-// guest's memory leaves. It answers "" where systemd delegated nothing, which keeps the engine's
-// sweep, and refuses anything else: a delegation it found and could not take up, or a cgroup it
-// could not read, so the engine never serves a browser it was meant to bound unbounded.
+// forkLaunches is a Firecracker guest's engine's launches' subtree (#2156): laid out below its
+// unit's cgroup, which systemd delegated with the engine in its own subgroup, with the limits its
+// guest's memory leaves, the engine moved into it. It answers "" where systemd delegated
+// nothing, which keeps the engine's sweep, and refuses anything else: a delegation it found and
+// could not take up, or a cgroup it could not read, so the engine never serves a browser it was
+// meant to bound unbounded.
 func forkLaunches(mount, selfCgroup, meminfo string) (string, error) {
 	raw, err := os.ReadFile(selfCgroup)
 	if err != nil {

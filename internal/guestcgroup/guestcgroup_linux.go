@@ -203,7 +203,7 @@ func Adopt(mount, selfCgroup string, lim Limits) (string, error) {
 		return "", fmt.Errorf("%w: memory limits %+v are not multiples of the page size, %d", ErrNotDelegable, lim, page)
 	}
 
-	// NO PROCESS IN THE SUBTREE'S OWN CGROUP, where the controllers are enabled.
+	// NO PROCESS IN THE UNIT'S OWN CGROUP, where the controllers are enabled for the subtree below.
 	procs, err := os.ReadFile(filepath.Join(dir, "cgroup.procs")) //nolint:gosec // G703: the kernel's own path, absolute and clean, under the cgroup mount
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
@@ -221,7 +221,8 @@ func Adopt(mount, selfCgroup string, lim Limits) (string, error) {
 	// and memory.swap.max written on the unit read back as its defaults after either, and as
 	// written below it). The unit's subtree_control, which delegation makes the engine's, alone is
 	// written on it. The engine is moved into its leaf last, so a refusal leaves it where systemd
-	// started it.
+	// started it; what memory it touched before the move stays charged there, as cgroup v2 moves
+	// no charge, which its first act keeps small.
 	subtree := filepath.Join(dir, AdoptedSubtree)
 	if err := os.Mkdir(subtree, 0o755); err != nil { //nolint:gosec // G703: the kernel's own path, absolute and clean, under the cgroup mount
 		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)

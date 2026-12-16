@@ -223,13 +223,14 @@ func TestAnEngineAdoptsItsUnitsDelegation(t *testing.T) {
 	for _, want := range []string{
 		"adopt: ok /system.slice/billet-adopt-",
 		".service/" + AdoptedSubtree + "\n",
-		"cgroup.subtree_control: memory pids ok",
-		"pids.max: 84 ok",
-		fmt.Sprintf("memory.max: %d ok", adoptLimits.MemoryBytes+adoptLimits.EngineMemoryBytes),
-		"memory.swap.max: 0 ok",
-		Launches + "/cgroup.subtree_control: memory pids ok",
-		Launches + "/pids.max: 20 ok",
-		fmt.Sprintf("%s/memory.max: %d ok", Launches, adoptLimits.MemoryBytes),
+		// EACH AS IT WAS LAID OUT, a line of its own, apart from what follows a set-property.
+		"\ncgroup.subtree_control: memory pids ok",
+		"\npids.max: 84 ok",
+		fmt.Sprintf("\nmemory.max: %d ok", adoptLimits.MemoryBytes+adoptLimits.EngineMemoryBytes),
+		"\nmemory.swap.max: 0 ok",
+		"\n" + Launches + "/cgroup.subtree_control: memory pids ok",
+		"\n" + Launches + "/pids.max: 20 ok",
+		fmt.Sprintf("\n%s/memory.max: %d ok", Launches, adoptLimits.MemoryBytes),
 		"/" + AdoptedSubtree + "/" + EngineLeaf + "\n",
 		// THE SUBTREE'S LIMITS OUTLIVE SYSTEMD'S RE-APPLYING ITS UNIT'S, which it did.
 		"after set-property: pids.max: 84 ok",
