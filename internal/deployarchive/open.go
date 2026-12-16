@@ -76,7 +76,9 @@ func requiredEntries(m Manifest) []string {
 		required = append(required, EntryAppKeyFor(target.Name))
 	}
 
-	return required
+	// AND EVERY SECOND APP'S KEY THE MANIFEST LISTS: the list is the claim, so an
+	// archive missing one is truncated, never one that chose not to carry it.
+	return append(required, secondAppEntries(m)...)
 }
 
 // knownEntries is the COMPLETE set schema 1 may declare.
@@ -127,6 +129,11 @@ func knownEntries(m Manifest) map[string]bool {
 	// something this archive cannot account for.
 	for _, target := range m.Targets {
 		out[EntryAppKeyFor(target.Name)] = true
+	}
+
+	// A second App's key is known only when the manifest lists it.
+	for _, entry := range secondAppEntries(m) {
+		out[entry] = true
 	}
 
 	return out
@@ -448,6 +455,12 @@ func (a *Archive) crossCheck() error {
 		if err := github.ValidatePrivateKey(a.small[EntryAppKeyFor(target.Name)]); err != nil {
 			return fmt.Errorf("deployarchive: the GitHub App private key for target %q in this "+
 				"backup does not parse: %w", target.Name, err)
+		}
+	}
+
+	for _, s := range a.Manifest.SecondAppKeys {
+		if err := github.ValidatePrivateKey(a.small[s.Entry()]); err != nil {
+			return fmt.Errorf("deployarchive: the private key for %s in this backup does not parse: %w", s, err)
 		}
 	}
 

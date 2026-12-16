@@ -527,8 +527,9 @@ func repairRestoredOwnership(env cli.Env, plan deployarchive.Plan) {
 	}
 }
 
-// restoredKeyPaths is every App key path a plan installs: the default target's
-// and each further target's.
+// restoredKeyPaths is every App key path a plan installs: the default target's,
+// each further target's, and every second App's key the plan acts on, never one the
+// archive did not carry, which would be no file at all.
 func restoredKeyPaths(plan deployarchive.Plan) []string {
 	var paths []string
 
@@ -542,7 +543,7 @@ func restoredKeyPaths(plan deployarchive.Plan) []string {
 		}
 	}
 
-	return paths
+	return append(paths, plan.SecondAppKeyPaths()...)
 }
 
 // archiveIdentity is a config target's App identity as an archive records it.
@@ -588,6 +589,37 @@ func archiveTargets(cfg *config.Config, target *deployarchive.Target) {
 			GitHub:     archiveIdentity(further),
 		})
 	}
+
+	target.SecondApps = archiveSecondApps(cfg)
+}
+
+// archiveSecondApps is every second App (workspaces, comments) the config declares, as a restore
+// holds an archive's keys to them: its identity, where its key lands, and whether the identity
+// store keeps it instead (#991).
+func archiveSecondApps(cfg *config.Config) []deployarchive.SecondAppPath {
+	stored := cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM
+
+	var out []deployarchive.SecondAppPath
+
+	for _, t := range cfg.GitHubTargets() {
+		if w := t.WorkspacesApp; w != nil {
+			out = append(out, deployarchive.SecondAppPath{
+				SecondAppIdentity: deployarchive.SecondAppIdentity{Target: t.Name,
+					Kind: deployarchive.SecondAppWorkspaces, AppID: w.AppID, InstallationID: w.InstallationID},
+				KeyPath: w.PrivateKeyPath, Field: t.Where() + ".workspaces_app.private_key_path", InStore: stored,
+			})
+		}
+
+		if c, ok := cfg.CommentsAppOf(t.Name); ok {
+			out = append(out, deployarchive.SecondAppPath{
+				SecondAppIdentity: deployarchive.SecondAppIdentity{Target: t.Name,
+					Kind: deployarchive.SecondAppComments, AppID: c.AppID, InstallationID: c.InstallationID},
+				KeyPath: c.PrivateKeyPath, Field: t.Where() + ".comments_app.private_key_path", InStore: stored,
+			})
+		}
+	}
+
+	return out
 }
 
 // restoredStateTargets is every entry inside the state directory this restore

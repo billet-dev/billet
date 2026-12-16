@@ -95,7 +95,8 @@ func checkWorkspacesApp(ctx context.Context, keys *keyReadBudget, env cli.Env, c
 
 // missingKeyRemedy says how a second App's missing key is put back: under an identity store, a
 // copy saved beside the config published with store-key, or a new key generated on the App's
-// page; under the file backend, a new key written to its path, since backups do not carry it yet.
+// page; under the file backend, its copy in a backup that carried it (#991), or a new key
+// written to its path.
 func missingKeyRemedy(cfg *config.Config, flag, target string) string {
 	if cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM {
 		return fmt.Sprintf("publish a saved copy with `billet github-app store-key %s --config <billet.yaml> "+
@@ -103,8 +104,9 @@ func missingKeyRemedy(cfg *config.Config, flag, target string) string {
 			target)
 	}
 
-	return fmt.Sprintf("generate a new key on the App's settings page; backups do not carry it yet, %s",
-		config.WorkspacesAppKeyFollowUp)
+	return "copy it from a backup that carried it (its github-second-apps/ entry, " +
+		"owned by the service account, mode 0600), or generate a new key on the App's settings page and " +
+		"write it there"
 }
 
 // secondKeyRead bounds a second App's key's read from the identity store in a check.

@@ -15,6 +15,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deployarchive"
+	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/hostauthority"
 	"github.com/billet-dev/billet/internal/pgdump"
 	"github.com/billet-dev/billet/internal/state"
@@ -192,6 +193,13 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		further[len(further)-1].AppKeyPEM = pem
 	}
 
+	// AND EVERY SECOND APP'S KEY THIS HOST HOLDS IN A FILE (#991), read before anything is
+	// written: one that is absent is said and left out, one that cannot be read refuses.
+	secondKeys, secondNotes, err := secondAppKeys(cfg)
+	if err != nil {
+		return err
+	}
+
 	// COPIED FOR REFERENCE AND NEVER INSTALLED BY A RESTORE. It records what the
 	// deployment looked like, and its paths belong to this host.
 	configBody, err := os.ReadFile(o.configPath)
@@ -284,6 +292,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		DeploymentID:   deployment,
 		GitHub:         archiveIdentity(targets[0]),
 		Targets:        further,
+		SecondAppKeys:  secondKeys,
 		AppKeyPEM:      appKey,
 		KeysWithBroker: keysWithBroker,
 		ConfigBody:     configBody,
@@ -299,7 +308,10 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	}
 
 	printBackup(env, m, dest)
-	noteWorkspacesKeys(env, cfg)
+
+	for _, note := range secondNotes {
+		fmt.Fprintf(env.Stdout, "note     %s\n", note)
+	}
 
 	// THE KEYS BESIDE THE LEDGER, NEVER IN ITS ARCHIVE, under the exclusion this
 	// backup already holds. A failure here is reported after the ledger's archive is
@@ -608,49 +620,78 @@ func ledgerSource(ctx context.Context, cfg *config.Config, db *state.DB) (ledger
 	return ledgerCopy{dump: dump, dumped: dumped}, nil
 }
 
-// noteWorkspacesKeys says, one line a target, that a workspaces App's key is not in
-// the archive (#991): a restore leaves it missing, which refuses workspaces until a
-// new key is generated on the App's page, and nothing else.
-func noteWorkspacesKeys(env cli.Env, cfg *config.Config) {
-	// UNDER AN IDENTITY STORE THE STORE KEEPS THEM (#991), as it keeps the runner App's key: a restore
-	// pointed at the same prefix finds them there.
+// secondAppKeys reads every second App's key (workspaces, comments) this host holds in a file,
+// for the archive (#991), and the notes a backup prints for each it does not carry.
+//
+// THE FILE THROUGH THE VALIDATING READER the runner App's key goes through, and its three
+// answers kept apart: a key that is there is carried; a file that is not there is said and
+// left out, since nothing reads it until a workspace is created or a pull request commented on,
+// and the nightly backup must not stop for it; a file that is there and cannot be read, or is
+// not a key, refuses the backup before anything is written, as the runner App's key does.
+// UNDER AN IDENTITY STORE the store keeps them, as it keeps the runner App's key, and a restore
+// pointed at the same prefix finds them there; under a broker there are none, which config
+// refuses at load.
+func secondAppKeys(cfg *config.Config) ([]deployarchive.SecondAppKey, []string, error) {
+	if cfg.Server != nil && cfg.Server.TokenBroker != nil {
+		return nil, nil, nil
+	}
+
 	stored := cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM
 
-	for _, t := range cfg.GitHubTargets() {
-		if t.WorkspacesApp == nil {
-			continue
-		}
+	var (
+		keys  []deployarchive.SecondAppKey
+		notes []string
+	)
 
+	take := func(id deployarchive.SecondAppIdentity, path, where, without string) error {
 		if stored {
-			fmt.Fprintf(env.Stdout, "note     target %s's workspaces App key is expected in %s, not in this "+
-				"backup (`billet check` says whether it is there)\n", t.Name, app.WorkspacesKeyLocation(cfg, t))
+			notes = append(notes, fmt.Sprintf("target %s's %s App key is expected in %s, not in this backup "+
+				"(`billet check` says whether it is there)", id.Target, id.Kind, where))
 
-			continue
+			return nil
 		}
 
-		fmt.Fprintf(env.Stdout, "note     target %s's workspaces App key (%s) is NOT in this backup (%s): a "+
-			"restore refuses workspaces until a new key is generated on the App's page\n", t.Name,
-			t.WorkspacesApp.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
+		key, err := github.ReadPrivateKeyFile(path)
+
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			notes = append(notes, fmt.Sprintf("target %s's %s App key is NOT in this backup: there is no key at "+
+				"%s, so a restore of it %s until a new key is generated on the App's page", id.Target, id.Kind,
+				path, without))
+
+			return nil
+		case err != nil:
+			return fmt.Errorf("target %s's %s App key at %s cannot be read, so it would be missing from this "+
+				"backup; replace it, or remove the App from the config, and back up again: %w", id.Target, id.Kind,
+				path, err)
+		}
+
+		keys = append(keys, deployarchive.SecondAppKey{SecondAppIdentity: id, PEM: []byte(key)})
+
+		return nil
 	}
 
-	// A COMMENTS APP'S KEY IS NOT CARRIED EITHER (#519), and a restore without it comments on nothing.
 	for _, t := range cfg.GitHubTargets() {
-		c, ok := cfg.CommentsAppOf(t.Name)
-		if !ok {
-			continue
+		if w := t.WorkspacesApp; w != nil {
+			id := deployarchive.SecondAppIdentity{Target: t.Name, Kind: deployarchive.SecondAppWorkspaces,
+				AppID: w.AppID, InstallationID: w.InstallationID}
+			if err := take(id, w.PrivateKeyPath, app.WorkspacesKeyLocation(cfg, t),
+				"refuses workspaces"); err != nil {
+				return nil, nil, err
+			}
 		}
 
-		if stored {
-			fmt.Fprintf(env.Stdout, "note     target %s's comments App key is expected in %s, not in this "+
-				"backup (`billet check` says whether it is there)\n", t.Name, app.CommentsKeyLocation(cfg, t.Name))
-
-			continue
+		if c, ok := cfg.CommentsAppOf(t.Name); ok {
+			id := deployarchive.SecondAppIdentity{Target: t.Name, Kind: deployarchive.SecondAppComments,
+				AppID: c.AppID, InstallationID: c.InstallationID}
+			if err := take(id, c.PrivateKeyPath, app.CommentsKeyLocation(cfg, t.Name),
+				"comments on no pull request"); err != nil {
+				return nil, nil, err
+			}
 		}
-
-		fmt.Fprintf(env.Stdout, "note     target %s's comments App key (%s) is NOT in this backup (%s): a "+
-			"restore comments on no pull request until a new key is generated on the App's page\n", t.Name,
-			c.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
 	}
+
+	return keys, notes, nil
 }
 
 // printBackup reports what was captured, and what an archive is not.
