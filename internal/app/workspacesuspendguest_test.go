@@ -169,6 +169,96 @@ func TestANewerSuspensionRefusedForAGuestNotReadyHasABoundOfItsOwn(t *testing.T)
 		t.Errorf("past the older suspension's bound the owner's newer one was asked %d times more, want it "+
 			"still asked within its own", got-before)
 	}
+
+	// AND ITS OWN BOUND ENDS IT.
+	for clock.now().Sub(start) < 16*time.Minute {
+		clock.advance(30 * time.Second)
+		passes(t, ctl, 4)
+	}
+
+	ended := wire.count(nodeapi.CommandWorkspaceSuspend)
+
+	clock.advance(30 * time.Minute)
+	passes(t, ctl, 8)
+
+	if got := wire.count(nodeapi.CommandWorkspaceSuspend); got != ended {
+		t.Errorf("past its own bound the owner's newer suspension was asked %d times more, want none", got-ended)
+	}
+}
+
+// A USE MADE WHILE A RETRY'S REQUEST IS OUTSTANDING ENDS THE RETRIES (#2186): its owner's task or
+// preview, which waits on no request, made after the retry's request was recorded and before its
+// suspension was begun, while its workspace still runs, is the owner's newer word, and the retry's
+// refusal, whether for a guest not ready or for its agent, is the last.
+func TestAUseWhileARetryIsAskedEndsTheRetries(t *testing.T) {
+	t.Parallel()
+
+	for name, then := range map[string]string{
+		"refused again for a guest not ready": nodeapi.AbortedForGuest,
+		"refused for its agent":               nodeapi.AbortedForAgent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := newTestClock()
+			ctl, a, wire := controllerOver(t, workspacectl.WithClock(clock.now))
+			ws := runningWorkspace(t, ctl, a)
+
+			sealable(t, a)
+			atAgentWire(t, a, wire, nodeapi.Version)
+
+			wire.mu.Lock()
+			wire.suspendAborts, wire.suspendAbortedFor = true, nodeapi.AbortedForGuest
+			wire.mu.Unlock()
+
+			if err := ctl.Suspend(t.Context(), ws.ID, "operator", false); err != nil {
+				t.Fatalf("request a suspend: %v", err)
+			}
+
+			passes(t, ctl, 4)
+
+			wire.mu.Lock()
+			wire.suspendAbortedFor = then
+			wire.mu.Unlock()
+
+			// ITS RETRY RECORDED by the pass it falls due in, the suspension not yet begun, its owner uses
+			// it.
+			clock.advance(5 * time.Second)
+			passes(t, ctl, 1)
+
+			before, err := a.Workspace(t.Context(), ws.ID)
+			if err != nil || before.Request != workspace.RequestSuspend || before.State != workspace.StateRunning {
+				t.Fatalf("the retry is %s asking %q (%v), want running with its suspend outstanding", before.State,
+					before.Request, err)
+			}
+
+			if err := a.RecordWorkspaceActivity(t.Context(), ws.ID, time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("its owner's use: %v", err)
+			}
+
+			if used, err := a.Workspace(t.Context(), ws.ID); err != nil || used.LastActivityAt == before.LastActivityAt {
+				t.Fatalf("its owner's use was not recorded (%v)", err)
+			}
+
+			passes(t, ctl, 4)
+
+			asked := wire.count(nodeapi.CommandWorkspaceSuspend)
+
+			for range 30 {
+				clock.advance(30 * time.Second)
+				passes(t, ctl, 4)
+			}
+
+			if got := wire.count(nodeapi.CommandWorkspaceSuspend); got != asked {
+				t.Errorf("after its owner's use the host was asked %d suspends more, want none", got-asked)
+			}
+
+			if got := settleTo(t, ctl, ws.ID, a, workspace.StateRunning); got.State != workspace.StateRunning ||
+				got.Request != workspace.RequestNone {
+				t.Errorf("the workspace is %s asking %q, want running asking nothing", got.State, got.Request)
+			}
+		})
+	}
 }
 
 // secs is each of ns seconds as a duration.

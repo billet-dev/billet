@@ -2378,6 +2378,16 @@ func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Worksp
 		return
 	}
 
+	// A USE MADE WHILE A RETRY'S REQUEST WAS OUTSTANDING (a task, an agent's start, a preview's use,
+	// none of which waits on a request) overtook it as one made between retries does: the chain goes on
+	// only from the use the retry's own request left, read once it was recorded (askRetry).
+	if (continued || handoff) && after.LastActivityAt != prior.used {
+		c.log.Info("a suspension asked again was refused again and its workspace was used meanwhile; it is not "+
+			"asked again", "workspace", ws.ID, "refused_for", refusedFor(why))
+
+		return
+	}
+
 	r.epoch, r.used = after.Epoch, after.LastActivityAt
 	r.due = c.now().Add(wait)
 
@@ -2393,9 +2403,9 @@ func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Worksp
 		"after", wait, "attempt", r.attempt)
 }
 
-// retrySuspends asks again each suspension due its one retry, while its workspace still runs and
-// nothing has been asked of it since its refusal, and forgets each retry once its request was
-// answered or the workspace was overtaken.
+// retrySuspends asks again each suspension due a retry, while its workspace still runs and nothing
+// has been asked of it since its refusal, and forgets each retry once its request was answered or
+// the workspace was overtaken.
 func (c *Controller) retrySuspends(ctx context.Context) error {
 	c.retryMu.Lock()
 	ids := make([]string, 0, len(c.agentRetries))
@@ -2433,6 +2443,12 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 			// refusal, whenever its host answers, is known as the retry's own.
 			if ws.Request != workspace.RequestSuspend {
 				c.forgetRetry(id)
+
+				// ONE WHOSE REFUSAL WAS NEVER NOTED (its record's commit not told) is gone, said.
+				if ws.State == workspace.StateRunning {
+					c.log.Info("a suspension asked again was answered without its refusal noted; it is not asked "+
+						"again", "workspace", id)
+				}
 			}
 		case ws.State != workspace.StateRunning || ws.Request != workspace.RequestNone || ws.Epoch != r.epoch ||
 			ws.LastActivityAt != r.used:
@@ -2461,6 +2477,13 @@ func (c *Controller) askRetry(ctx context.Context, id string, r agentRetry) {
 
 			return
 		}
+	}
+
+	// THE USE ITS OWN REQUEST LEFT, a request being recorded as its workspace's use: what its
+	// refusal is held to. One that cannot be read leaves the use before it, which its refusal then
+	// finds moved, and goes on no further.
+	if after, err := c.alloc.Workspace(ctx, id); err == nil {
+		r.used = after.LastActivityAt
 	}
 
 	c.retryMu.Lock()
