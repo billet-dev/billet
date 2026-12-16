@@ -130,9 +130,10 @@ type livePage struct {
 	title   string
 	// hold is where the first frame read after a commit of the cast page stands (#2155).
 	hold frameHold
-	// mainFrame is the frame its last commit named, and painted whether that frame's first paint
-	// since was read (#2191).
+	// mainFrame and loader are the frame and the document its last commit named, and painted
+	// whether that document's first paint since was read, or it was restored having painted (#2191).
 	mainFrame string
+	loader    string
 	painted   bool
 }
 
@@ -501,7 +502,8 @@ func (h *hub) pagesJSONLocked() []byte {
 
 	// THE NEWEST maxPages ARE LISTED, and every page is kept: one left off the list
 	// comes onto it when another goes.
-	for _, p := range h.pages[max(0, len(h.pages)-maxPages):] {
+	for i := max(0, len(h.pages)-maxPages); i < len(h.pages); i++ {
+		p := &h.pages[i]
 		out.Pages = append(out.Pages, entry{ID: p.target, URL: clip(p.url),
 			Title: clip(p.title), Watched: h.casting != "" && p.session == h.casting})
 	}
@@ -595,11 +597,12 @@ func (h *hub) updatePage(target, address, title string) {
 // noDoc is a frame read for a page the hub did not then have, which matches none.
 const noDoc uint64 = math.MaxUint64
 
-// navigated is a commit of session's page's main frame, frame: a new document, whatever
-// its address. What was sent for the last one is dropped, no input is taken until a
-// frame of the new one is shown, and nothing of the last is shown or kept. The cast page's
-// first frame after it is held (frameHold), until the new document's first paint.
-func (h *hub) navigated(session, frame string) {
+// navigated is a commit of session's page's main frame, frame, to document loader: a new
+// document, whatever its address. What was sent for the last one is dropped, no input is taken
+// until a frame of the new one is shown, and nothing of the last is shown or kept. The cast page's
+// first frame after it is held (frameHold), until the new document's first paint; restored, from
+// the back-forward cache, it has painted already and says no first paint again.
+func (h *hub) navigated(session, frame, loader string, restored bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -612,7 +615,7 @@ func (h *hub) navigated(session, frame string) {
 	h.pages[i].doc = h.docs
 	h.pages[i].shown = false
 	h.pages[i].hold = holdNone
-	h.pages[i].mainFrame, h.pages[i].painted = frame, false
+	h.pages[i].mainFrame, h.pages[i].loader, h.pages[i].painted = frame, loader, restored
 
 	if session == h.casting {
 		h.pages[i].hold = holdFirst
@@ -645,14 +648,17 @@ func (h *hub) frameDocOf(session string) uint64 {
 	return h.pages[i].doc
 }
 
-// painted is the first paint of frame in session's page: once it is its last commit's main frame,
-// a frame held now takes input firstPaintMargin later, unless another frame replaces it first.
-func (h *hub) painted(session, frame string) {
+// painted is the first paint of document loader in frame of session's page: once it is the
+// document its last commit named in its main frame, a frame held now takes input firstPaintMargin
+// later, unless another frame replaces it first. A late paint of a document a later commit replaced
+// releases nothing.
+func (h *hub) painted(session, frame, loader string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session })
-	if i < 0 || frame == "" || h.pages[i].mainFrame != frame || h.pages[i].painted {
+	if i < 0 || frame == "" || h.pages[i].mainFrame != frame || h.pages[i].loader != loader ||
+		h.pages[i].painted {
 		return
 	}
 

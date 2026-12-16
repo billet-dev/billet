@@ -1149,10 +1149,6 @@ func TestALostWatchIsAnsweredByOneWaitOnTheProcess(t *testing.T) {
 	}
 }
 
-// A FRAME CHROME WROTE BEFORE A COMMIT IS STAMPED WITH THE LAST DOCUMENT AS IT IS READ:
-// the engine's own events loop, reaching it after the commit, hands the hub that stamp,
-// and the frame is acknowledged and never counted as showing the new document. A frame
-// written after the commit shows it.
 // THE READER RELEASES A HELD FRAME ON ITS PAGE'S FIRST PAINT (#2191): a commit, the one frame after
 // it, and its main frame's firstPaint, as Chrome writes them, have the frame take input long before
 // the cap, as only a reader that keeps lifecycle events and tells the hub of the paint can.
@@ -1202,7 +1198,7 @@ func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
 		return b.hub.casting == "S1"
 	})
 
-	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","url":"https://b.example/"}}}`)
+	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","loaderId":"L1","url":"https://b.example/"},"type":"Navigation"}}`)
 	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"b25lIGZyYW1l","sessionId":1,"metadata":{}}}`)
 	waitFor("the frame after the commit was never acknowledged", 10*time.Second, func() bool {
 		return slices.Contains(caller.of("Page.screencastFrameAck"), "S1")
@@ -1221,8 +1217,20 @@ func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
 		t.Errorf("the held frame took input %s after its page's first paint, within the margin %s", took,
 			firstPaintMargin)
 	}
+
+	// A DOCUMENT RESTORED FROM THE BACK-FORWARD CACHE, as Chrome says it, has painted: its one frame
+	// takes input after its margin with no first paint said.
+	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","loaderId":"L2","url":"https://a.example/"},"type":"BackForwardCacheRestore"}}`)
+	waitFor("the restore was not taken as a commit", 10*time.Second, func() bool { return !shown() })
+
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"cmVzdG9yZWQ=","sessionId":2,"metadata":{}}}`)
+	waitFor("a restored document's held frame waited for a first paint it never says", firstFrameCap/2, shown)
 }
 
+// A FRAME CHROME WROTE BEFORE A COMMIT IS STAMPED WITH THE LAST DOCUMENT AS IT IS READ:
+// the engine's own events loop, reaching it after the commit, hands the hub that stamp,
+// and the frame is acknowledged and never counted as showing the new document. A frame
+// written after the commit shows it.
 func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 	f := newFakeChrome(t)
 	caller := &fakeCaller{}

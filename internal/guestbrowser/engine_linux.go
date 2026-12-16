@@ -1562,12 +1562,13 @@ func (b *browser) watchCommits() {
 		// main frame, which the commit before it named.
 		if ev.Method == "Page.lifecycleEvent" && ev.Session != "" {
 			var p struct {
-				FrameID string `json:"frameId"`
-				Name    string `json:"name"`
+				FrameID  string `json:"frameId"`
+				LoaderID string `json:"loaderId"`
+				Name     string `json:"name"`
 			}
 
 			if json.Unmarshal(ev.Params, &p) == nil && p.Name == "firstPaint" {
-				b.hub.painted(ev.Session, p.FrameID)
+				b.hub.painted(ev.Session, p.FrameID, p.LoaderID)
 			}
 
 			return
@@ -1581,11 +1582,14 @@ func (b *browser) watchCommits() {
 			Frame struct {
 				ID       string `json:"id"`
 				ParentID string `json:"parentId"`
+				LoaderID string `json:"loaderId"`
 			} `json:"frame"`
+			Type string `json:"type"`
 		}
 
+		// A DOCUMENT RESTORED FROM THE BACK-FORWARD CACHE has painted, and says no first paint again.
 		if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ParentID == "" {
-			b.hub.navigated(ev.Session, p.Frame.ID)
+			b.hub.navigated(ev.Session, p.Frame.ID, p.Frame.LoaderID, p.Type == "BackForwardCacheRestore")
 		}
 	})
 }
@@ -1634,9 +1638,7 @@ type pageStep struct {
 // emulation, and then lets it run. A page any of that failed for is closed rather than
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
-	// ITS LIFECYCLE EVENTS (#2191): a page's first paint after its commit releases its held frame,
-	// which Chrome says only once they are enabled; nothing a page runs sees them.
-	steps := []pageStep{{"Page.enable", nil}, {"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}}}
+	steps := []pageStep{{"Page.enable", nil}}
 
 	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS AND ITS CHILDREN (#1587), best-effort and
 	// before anything of the identity, so a page whose recording failed still runs with all of
@@ -1668,6 +1670,17 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 			prepared = false
 
 			break
+		}
+	}
+
+	// ITS LIFECYCLE EVENTS, best-effort (#2191): a page's first paint after its commit releases its
+	// held frame, which Chrome says only once they are enabled, and nothing a page runs sees them; a
+	// page without them has its held frames take input at the cap, and runs all the same.
+	if prepared {
+		if err := b.cdp.Call(sctx, session, "Page.setLifecycleEventsEnabled", map[string]any{"enabled": true},
+			nil); err != nil {
+			e.cfg.Log.Warn("a page's lifecycle events were not enabled: its live view's held frames take input at "+
+				"their cap", "error", err)
 		}
 	}
 

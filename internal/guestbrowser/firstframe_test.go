@@ -37,7 +37,7 @@ func TestTheFirstFrameAfterACommitTakesNoInput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx, holder, f := heldPage(t)
 
-		h.navigated("S1", "F1")
+		h.navigated("S1", "F1", "L1", false)
 
 		held := h.frameDocOf("S1")
 		h.onFrame(ctx, "S1", frameParams(t, []byte("maybe the old page"), 1), held)
@@ -71,7 +71,7 @@ func TestTheFirstFrameAfterACommitTakesNoInput(t *testing.T) {
 		h.dispatch(ctx, holder, inputTarget{"T1", next}, "Input.insertText", typed("on-the-new-page"))
 
 		// NOR ONCE ITS DOCUMENT HAS PAINTED, OR ITS CAP HAS PASSED.
-		h.painted("S1", "F1")
+		h.painted("S1", "F1", "L1")
 		time.Sleep(firstFrameCap + firstPaintMargin)
 		synctest.Wait()
 
@@ -97,10 +97,10 @@ func TestAHeldFrameTakesInputOnceItsDocumentHasPainted(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h, ctx, holder, f := heldPage(t)
 
-				h.navigated("S1", "F1")
+				h.navigated("S1", "F1", "L1", false)
 
 				if paintFirst {
-					h.painted("S1", "F1")
+					h.painted("S1", "F1", "L1")
 				}
 
 				held := h.frameDocOf("S1")
@@ -108,14 +108,14 @@ func TestAHeldFrameTakesInputOnceItsDocumentHasPainted(t *testing.T) {
 
 				if !paintFirst {
 					// AN IFRAME'S FIRST PAINT IS NOT ITS PAGE'S, NOR ANOTHER PAGE'S.
-					h.painted("S1", "F2")
-					h.painted("S9", "F1")
+					h.painted("S1", "F2", "L1")
+					h.painted("S9", "F1", "L1")
 					time.Sleep(2 * firstPaintMargin)
 					synctest.Wait()
 
 					h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("before-its-paint"))
 
-					h.painted("S1", "F1")
+					h.painted("S1", "F1", "L1")
 				}
 
 				time.Sleep(firstPaintMargin / 2)
@@ -136,6 +136,32 @@ func TestAHeldFrameTakesInputOnceItsDocumentHasPainted(t *testing.T) {
 	}
 }
 
+// A DOCUMENT RESTORED FROM THE BACK-FORWARD CACHE HAS PAINTED (#2191): it says no first paint again,
+// so its held frame takes input firstPaintMargin after it is read, never left waiting for the cap.
+func TestARestoredDocumentsHeldFrameWaitsOnlyItsMargin(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h, ctx, holder, f := heldPage(t)
+
+		h.navigated("S1", "F1", "L1", true)
+
+		held := h.frameDocOf("S1")
+		h.onFrame(ctx, "S1", frameParams(t, []byte("restored"), 1), held)
+
+		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("on-the-held-frame"))
+
+		time.Sleep(firstPaintMargin)
+		synctest.Wait()
+
+		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("after-the-margin"))
+
+		if got := f.texts(); !slices.Equal(got, []string{"after-the-margin"}) {
+			t.Errorf("the page was typed %q, want only what came after the restored frame's margin", got)
+		}
+	})
+}
+
 // A HELD FRAME WHOSE DOCUMENT'S PAINT IS NEVER READ TAKES INPUT AT THE CAP (#2191), so a view is
 // never left taking nothing.
 func TestAHeldFrameWithNoPaintTakesInputAtTheCap(t *testing.T) {
@@ -144,7 +170,7 @@ func TestAHeldFrameWithNoPaintTakesInputAtTheCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx, holder, f := heldPage(t)
 
-		h.navigated("S1", "F1")
+		h.navigated("S1", "F1", "L1", false)
 
 		held := h.frameDocOf("S1")
 		h.onFrame(ctx, "S1", frameParams(t, []byte("no paint said"), 1), held)
@@ -173,17 +199,20 @@ func TestAnEarlierHoldsReleaseReleasesNoLaterHold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx, holder, f := heldPage(t)
 
-		h.navigated("S1", "F1")
+		h.navigated("S1", "F1", "L1", false)
 		h.onFrame(ctx, "S1", frameParams(t, []byte("first document"), 1), h.frameDocOf("S1"))
-		h.painted("S1", "F1")
+		h.painted("S1", "F1", "L1")
 
 		time.Sleep(firstPaintMargin / 2)
 		synctest.Wait()
 
-		h.navigated("S1", "F1")
+		h.navigated("S1", "F1", "L2", false)
 
 		held := h.frameDocOf("S1")
 		h.onFrame(ctx, "S1", frameParams(t, []byte("second document"), 2), held)
+
+		// A LATE PAINT OF THE FIRST DOCUMENT IS NOT THE SECOND'S.
+		h.painted("S1", "F1", "L1")
 
 		// PAST THE FIRST HOLD'S MARGIN, THE SECOND DOCUMENT NOT YET PAINTED.
 		time.Sleep(firstPaintMargin)
@@ -191,7 +220,7 @@ func TestAnEarlierHoldsReleaseReleasesNoLaterHold(t *testing.T) {
 
 		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", typed("before-its-own-paint"))
 
-		h.painted("S1", "F1")
+		h.painted("S1", "F1", "L2")
 		time.Sleep(firstPaintMargin)
 		synctest.Wait()
 
@@ -211,11 +240,11 @@ func TestAHoldsReleaseReleasesNothingOnceItsCastStartedAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, ctx, holder, f := heldPage(t)
 
-		h.navigated("S1", "F1")
+		h.navigated("S1", "F1", "L1", false)
 
 		held := h.frameDocOf("S1")
 		h.onFrame(ctx, "S1", frameParams(t, []byte("held"), 1), held)
-		h.painted("S1", "F1")
+		h.painted("S1", "F1", "L1")
 
 		// THE CAST STARTED AGAIN WITHIN THE MARGIN, its frames not yet come.
 		h.mu.Lock()
@@ -266,13 +295,13 @@ func TestOnlyTheCastPagesCommitHoldsAFrame(t *testing.T) {
 			return h.pages[i].hold
 		}
 
-		h.navigated(other, "F-other")
+		h.navigated(other, "F-other", "L-other", false)
 
 		if got := holdOf(other); got != holdNone {
 			t.Errorf("a commit of a page not cast holds %d", got)
 		}
 
-		h.navigated(casting, "F-cast")
+		h.navigated(casting, "F-cast", "L-cast", false)
 
 		if got := holdOf(casting); got != holdFirst {
 			t.Fatalf("a commit of the cast page holds %d, want its first frame held", got)

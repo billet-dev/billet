@@ -175,6 +175,40 @@ func TestEventsArriveInOrderWithTheirSession(t *testing.T) {
 	}
 }
 
+// A LIFECYCLE EVENT IS TOLD AS IT IS READ AND NEVER QUEUED (#2191): the read hook sees it in its
+// place, and the events loop is handed only what it acts on.
+func TestALifecycleEventIsToldAsReadAndNeverQueued(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeChrome(t)
+
+	told := make(chan string, 4)
+	f.conn.tellOnRead(func(ev *cdpEvent) { told <- ev.Method })
+
+	f.write(t, `{"method":"Page.lifecycleEvent","sessionId":"S1","params":{"name":"firstPaint"}}`)
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"n":1}}`)
+
+	select {
+	case ev := <-f.conn.Events():
+		if ev.Method != "Page.screencastFrame" {
+			t.Errorf("the events loop was handed %s first, want the frame: a lifecycle event is not its", ev.Method)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no event arrived")
+	}
+
+	for _, want := range []string{"Page.lifecycleEvent", "Page.screencastFrame"} {
+		select {
+		case got := <-told:
+			if got != want {
+				t.Errorf("the read hook was told %s, want %s", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the read hook was never told %s", want)
+		}
+	}
+}
+
 // A CALL WAITING WHEN CHROME GOES IS ENDED, and so is every call after.
 func TestCallsEndWhenChromeGoes(t *testing.T) {
 	t.Parallel()

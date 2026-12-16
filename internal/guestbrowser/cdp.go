@@ -39,8 +39,6 @@ var engineEvents = map[string]bool{
 	"Target.targetInfoChanged":  true,
 	"Page.screencastFrame":      true,
 	"Page.frameNavigated":       true,
-	// A page's first paint after its commit, which releases its held frame (#2191).
-	"Page.lifecycleEvent": true,
 	// A recording launch's network events (#1587), which only its Network.enable makes
 	// Chrome send.
 	"Network.requestWillBeSent": true,
@@ -51,6 +49,13 @@ var engineEvents = map[string]bool{
 	"Network.webSocketCreated":                   true,
 	"Network.webSocketHandshakeResponseReceived": true,
 	"Network.webSocketClosed":                    true,
+}
+
+// hookEvents are the events the engine reads only as they are read (tellOnRead), never queued: a
+// page's lifecycle, whose first paint releases its held frame (#2191), and whose every other event
+// costs the engine its decoding alone.
+var hookEvents = map[string]bool{
+	"Page.lifecycleEvent": true,
 }
 
 // cdpCaller is what the engine asks Chrome through: a command in a session ("" is the
@@ -173,11 +178,15 @@ func (c *cdpConn) read(r io.Reader) {
 			continue
 		}
 
-		if engineEvents[m.Method] {
+		if engineEvents[m.Method] || hookEvents[m.Method] {
 			ev := cdpEvent{Session: m.SessionID, Method: m.Method, Params: m.Params}
 
 			if f := c.onRead.Load(); f != nil {
 				(*f)(&ev)
+			}
+
+			if hookEvents[m.Method] {
+				continue
 			}
 
 			c.events <- ev
