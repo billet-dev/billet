@@ -931,8 +931,9 @@ func (c *Controller) Schedule(
 			NewControllerCredentialSweep(cp.allocator, cp.db, awscreds.Default(), slog.Default())),
 	)
 
-	// A DEVELOPER'S PLANE RUNS NO JOB (#1031): with no tier it waits for its stop.
-	if cp.dev {
+	// A DEVELOPER'S PLANE RUNS NO JOB (#1031), and NOR DOES ONE CONFIGURED TO RUN NONE (#2198): with
+	// no tier it waits for its stop.
+	if cp.dev || !cp.cfg.Server.RunsJobs() {
 		serverOpts = append(serverOpts, server.WithoutJobs())
 	}
 

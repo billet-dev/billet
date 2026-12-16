@@ -61,7 +61,7 @@ type Server struct {
 	prov  Provisioner
 	tiers []config.Tier
 	log   *slog.Logger
-	// noJobs is a control plane that runs no job at all, `billet dev browsers`' (WithoutJobs):
+	// noJobs is a control plane that runs no job at all (WithoutJobs):
 	// with no tier, Run waits for its stop rather than refusing one.
 	noJobs bool
 	// detailRetention is how long a job's destinations, egress report and guest
@@ -177,9 +177,10 @@ type Server struct {
 // ControlPlaneOption configures a Server.
 type ControlPlaneOption func(*Server)
 
-// WithoutJobs is a control plane that runs no job and serves no GitHub target, `billet dev
-// browsers`' alone (#1031), which internal/app sets for that command and nothing else: with no
-// tier, Run waits for its stop. A plane with tiers runs them as any does.
+// WithoutJobs is a control plane that runs no job: `billet dev browsers`' (#1031), and one whose
+// configuration says `server.jobs: false` (#2198), which internal/app sets for those alone: with
+// no tier, Run waits for its stop. A plane with tiers runs them as any does, which the
+// configuration refuses beside `server.jobs: false`.
 func WithoutJobs() ControlPlaneOption {
 	return func(s *Server) { s.noJobs = true }
 }

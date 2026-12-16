@@ -66,6 +66,11 @@
 # machines can reach, and the wire becomes mTLS.
 
 server:
+  # WHETHER THIS CONTROL PLANE RUNS GITHUB ACTIONS JOBS: true when absent. A
+  # deployment that runs applications' browser sessions alone says false, and
+  # holds no tier; a tier beside it is refused. A github: target is still required.
+  # jobs: false
+
   # Nodes dial the server; the server never dials out except to GitHub. On a
   # single box this stays on loopback, so billet exposes nothing to the network.
   #

@@ -864,6 +864,12 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		fmt.Fprintf(env.Stdout, "  policy %-14s %-12s %-24s %s\n", p.Name, backend, guests, macOS)
 	}
 
+	// A PLANE THAT RUNS NO JOB (#2198) says so, rather than leaving its tierless file to read as one
+	// missing its tiers.
+	if cfg.Server != nil && !cfg.Server.RunsJobs() {
+		fmt.Fprintln(env.Stdout, "jobs     none: server.jobs is false, so this control plane runs no GitHub Actions job")
+	}
+
 	fmt.Fprintf(env.Stdout, "tiers    %d\n", len(cfg.Tiers))
 
 	// ONE VERDICT PER RUNNER GROUP PER TARGET, shared across the tiers that name
