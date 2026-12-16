@@ -83,7 +83,7 @@ An interrupted recovery leaves the directory fenced with a journal, and re-runni
 
 A control plane that starts on an empty state directory does not fail; it creates a **new deployment**, indistinguishable afterwards from a genuine new install, and every node trusting the old CA stops authenticating. The state has to arrive on the new host after its ledger volume is mounted and proved, and before anything starts a server on it. The Ansible host role's `billet_server_prepare_only: true` is that stopping point: it mounts and proves the volume, installs the units with their mount fence, and leaves both services installed, disabled and refused by their own units, so nothing can mint an identity until you have copied one in.
 
-1. Stage the existing App key first (`billet_github_private_key_src`, and `billet_github_target_key_srcs` for every further target); the role refuses a converge without them, and each must be the same key.
+1. Stage the existing App key first (`billet_github_private_key_src`, and `billet_github_target_key_srcs` for every further target); the role refuses a converge without them, and each must be the same key. A target's workspaces and comments App keys are staged the same way (`billet_workspaces_app_key_srcs`, `billet_comments_app_key_srcs`), or put back by the restore itself from an archive that carried them.
 2. Converge the new host with `billet_server_prepare_only: true`.
 3. Drain the old control plane and wait for the barrier; an interrupted `billet drain --wait` exits 2 and means *not drained*.
 4. Stop the old controller and **disable** it, so a reboot cannot resurrect it.

@@ -94,6 +94,7 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/account.yml / Install the billet systemd units | loop:billet_unit_operands |
 | tasks/account.yml / Install the GitHub App private key without replacing an existing identity | parity:E removes github and targets; no credential copy is selected |
 | tasks/account.yml / Install the further targets' GitHub App private keys without replacing an existing identity | parity:E removes github and targets; no credential copy is selected |
+| tasks/account.yml / Install the second Apps' private keys without replacing an existing identity | parity:E removes github and targets; no credential copy is selected |
 | tasks/account.yml / Stage candidate configuration for the upgrade transaction | parity:binary transaction only; retained binary changes refuse before ordinary work |
 | tasks/account.yml / Preview whether this converge changes the billet configuration | parity:read-only observation or node validation; exact full module arguments and definitions are bound |
 | tasks/account.yml / Record the drain the billet node owes before its configuration changes | parity:node ending judgement (#127); the owed drain names the node state directory whose record must prove it, is written before what needs the drain changes the host, and is removed only after a proof |
