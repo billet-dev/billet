@@ -1243,3 +1243,31 @@ func TestAPrintedStoreKeyRefusesAConfigLinkSwitchedSince(t *testing.T) {
 		t.Errorf("the config the command was made for was written:\n%s", after)
 	}
 }
+
+// A KEY PATH IS PLACED ONLY WHERE THE KERNEL WOULD PLACE IT: through a link whose target is missing, or with
+// a `..` in the part that does not exist yet, it is refused rather than cancelled lexically onto another
+// directory; an absent parent is placed below the deepest one that exists.
+func TestAKeyPathIsPlacedOnlyWhereTheKernelWould(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "vault")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, refused := range []string{
+		filepath.Join(dir, "vault") + "/../app.pem",
+		filepath.Join(dir, "absent") + "/../app.pem",
+	} {
+		if got, err := resolvedNewFile(refused); err == nil {
+			t.Errorf("resolvedNewFile(%s) = %s, want it refused", refused, got)
+		}
+	}
+
+	got, err := resolvedNewFile(filepath.Join(dir, "absent", "keys", "app.pem"))
+	if err != nil || got != filepath.Join(dir, "absent", "keys", "app.pem") {
+		t.Errorf("an absent parent: %s, %v", got, err)
+	}
+}

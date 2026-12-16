@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 
 	"github.com/billet-dev/billet/internal/app"
@@ -633,14 +634,17 @@ func installCommand(k secondApp, given, resolved string, target config.GitHubTar
 		"--expect-region", region})
 }
 
-// absoluteAsGiven is path made absolute below the working directory as the process holds it, never
+// absoluteAsGiven is path made absolute below the working directory as the kernel holds it, never
 // cleaned and never resolved: as the operator named it, for a later run to resolve again.
+//
+// THE KERNEL'S WORKING DIRECTORY, never $PWD's spelling: os.Getwd answers $PWD where it names the same
+// directory, which through a bind mount can be another parent than the one `..` takes.
 func absoluteAsGiven(path string) (string, error) {
 	if filepath.IsAbs(path) {
 		return path, nil
 	}
 
-	wd, err := os.Getwd()
+	wd, err := unix.Getwd()
 	if err != nil {
 		return "", err
 	}
@@ -705,7 +709,9 @@ func resolvedNewFile(path string) (string, error) {
 		return "", fmt.Errorf("%s names no file", path)
 	}
 
-	// THE DEEPEST PREFIX THAT EXISTS, walked up a component at a time.
+	// THE DEEPEST PREFIX THAT EXISTS, walked up a component at a time. The part that does not exist is
+	// appended as spelled, so it may hold no `..` (which would cancel a component the kernel could not
+	// have walked), and a component that is a link whose target is missing is refused, never walked past.
 	head, rest := abs, ""
 
 	for {
@@ -718,12 +724,22 @@ func resolvedNewFile(path string) (string, error) {
 			return "", err
 		}
 
-		i := strings.LastIndexByte(head, filepath.Separator)
-		if i <= 0 {
-			return filepath.Join(string(filepath.Separator), head[i+1:], rest), nil
+		if info, lerr := os.Lstat(head); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s passes through %s, a link to something that does not exist", path, head)
 		}
 
-		rest = filepath.Join(head[i+1:], rest)
+		i := strings.LastIndexByte(head, filepath.Separator)
+
+		component := head[i+1:]
+		if component == ".." {
+			return "", fmt.Errorf("%s holds .. in a part of its path that does not exist yet", path)
+		}
+
+		if i <= 0 {
+			return filepath.Join(string(filepath.Separator), component, rest), nil
+		}
+
+		rest = filepath.Join(component, rest)
 		head = head[:i]
 	}
 }
