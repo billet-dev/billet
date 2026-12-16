@@ -39,6 +39,8 @@ var engineEvents = map[string]bool{
 	"Target.targetInfoChanged":  true,
 	"Page.screencastFrame":      true,
 	"Page.frameNavigated":       true,
+	// A page's first paint after its commit, which releases its held frame (#2191).
+	"Page.lifecycleEvent": true,
 	// A recording launch's network events (#1587), which only its Network.enable makes
 	// Chrome send.
 	"Network.requestWillBeSent": true,

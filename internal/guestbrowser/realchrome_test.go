@@ -909,7 +909,7 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 	// frame after a commit is held, and the next is stamped a document of its own as the engine reads
 	// it, a moment before a viewer is sent it; so the view is let settle, no frame read for twice the
 	// hold, before what it shows is typed into.
-	for deadline := time.Now().Add(30 * time.Second); time.Since(time.Unix(0, shownAt.Load())) < 2*firstFrameHold; {
+	for deadline := time.Now().Add(30 * time.Second); time.Since(time.Unix(0, shownAt.Load())) < 4*firstPaintMargin; {
 		if time.Now().After(deadline) {
 			t.Fatal("the view never went a moment without a new frame")
 		}

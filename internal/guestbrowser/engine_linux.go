@@ -1558,18 +1558,34 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		// A FIRST PAINT, read in its place among the frames (#2191): the hub holds it to its page's
+		// main frame, which the commit before it named.
+		if ev.Method == "Page.lifecycleEvent" && ev.Session != "" {
+			var p struct {
+				FrameID string `json:"frameId"`
+				Name    string `json:"name"`
+			}
+
+			if json.Unmarshal(ev.Params, &p) == nil && p.Name == "firstPaint" {
+				b.hub.painted(ev.Session, p.FrameID)
+			}
+
+			return
+		}
+
 		if ev.Method != "Page.frameNavigated" || ev.Session == "" {
 			return
 		}
 
 		var p struct {
 			Frame struct {
+				ID       string `json:"id"`
 				ParentID string `json:"parentId"`
 			} `json:"frame"`
 		}
 
 		if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ParentID == "" {
-			b.hub.navigated(ev.Session)
+			b.hub.navigated(ev.Session, p.Frame.ID)
 		}
 	})
 }
@@ -1618,7 +1634,9 @@ type pageStep struct {
 // emulation, and then lets it run. A page any of that failed for is closed rather than
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
-	steps := []pageStep{{"Page.enable", nil}}
+	// ITS LIFECYCLE EVENTS (#2191): a page's first paint after its commit releases its held frame,
+	// which Chrome says only once they are enabled; nothing a page runs sees them.
+	steps := []pageStep{{"Page.enable", nil}, {"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}}}
 
 	// A RECORDING LAUNCH'S PAGE GIVES ITS NETWORK EVENTS AND ITS CHILDREN (#1587), best-effort and
 	// before anything of the identity, so a page whose recording failed still runs with all of

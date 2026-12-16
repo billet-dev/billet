@@ -1153,6 +1153,76 @@ func TestALostWatchIsAnsweredByOneWaitOnTheProcess(t *testing.T) {
 // the engine's own events loop, reaching it after the commit, hands the hub that stamp,
 // and the frame is acknowledged and never counted as showing the new document. A frame
 // written after the commit shows it.
+// THE READER RELEASES A HELD FRAME ON ITS PAGE'S FIRST PAINT (#2191): a commit, the one frame after
+// it, and its main frame's firstPaint, as Chrome writes them, have the frame take input long before
+// the cap, as only a reader that keeps lifecycle events and tells the hub of the paint can.
+func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
+	f := newFakeChrome(t)
+	caller := &fakeCaller{}
+
+	b := &browser{cdp: f.conn, hub: newHub(caller, quiet()), attached: map[string]string{},
+		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
+		order: map[string]uint64{}}
+	b.hub.addPage("S1", "T1", "https://a.example/", "")
+	b.watchCommits()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go b.hub.run(ctx)
+	go NewEngine(Config{}).events(ctx, b)
+
+	if v, _ := b.hub.join(false); v == nil {
+		t.Fatal("no viewer joined")
+	}
+
+	shown := func() bool {
+		b.hub.mu.Lock()
+		defer b.hub.mu.Unlock()
+
+		p, ok := b.hub.castingLocked()
+
+		return ok && p.shown
+	}
+
+	waitFor := func(what string, within time.Duration, cond func() bool) {
+		t.Helper()
+
+		for deadline := time.Now().Add(within); !cond(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+
+	waitFor("the page was never cast", 10*time.Second, func() bool {
+		b.hub.mu.Lock()
+		defer b.hub.mu.Unlock()
+
+		return b.hub.casting == "S1"
+	})
+
+	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","url":"https://b.example/"}}}`)
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"b25lIGZyYW1l","sessionId":1,"metadata":{}}}`)
+	waitFor("the frame after the commit was never acknowledged", 10*time.Second, func() bool {
+		return slices.Contains(caller.of("Page.screencastFrameAck"), "S1")
+	})
+
+	if shown() {
+		t.Fatal("the one frame after a commit took input before its page painted")
+	}
+
+	painted := time.Now()
+
+	f.write(t, `{"method":"Page.lifecycleEvent","sessionId":"S1","params":{"frameId":"F1","loaderId":"L1","name":"firstPaint","timestamp":1}}`)
+	waitFor("the held frame took no input after its page's first paint", firstFrameCap/2, shown)
+
+	if took := time.Since(painted); took < firstPaintMargin {
+		t.Errorf("the held frame took input %s after its page's first paint, within the margin %s", took,
+			firstPaintMargin)
+	}
+}
+
 func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 	f := newFakeChrome(t)
 	caller := &fakeCaller{}

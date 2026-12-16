@@ -262,7 +262,7 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 
 		if count > 0 {
 			if !found {
-				deadline = time.Now().Add(2 * firstFrameHold)
+				deadline = time.Now().Add(4 * firstPaintMargin)
 			}
 
 			found, foundMeta = true, meta
@@ -273,7 +273,7 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 
 	if found {
 		// PAST THE HOLD'S BOUND, whatever frame was last.
-		time.Sleep(firstFrameHold)
+		time.Sleep(2 * firstPaintMargin)
 
 		return foundMeta, foundCentre, foundDim
 	}
