@@ -2444,10 +2444,10 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 			if ws.Request != workspace.RequestSuspend {
 				c.forgetRetry(id)
 
-				// ONE WHOSE REFUSAL WAS NEVER NOTED (its record's commit not told) is gone, said.
-				if ws.State == workspace.StateRunning {
-					c.log.Info("a suspension asked again was answered without its refusal noted; it is not asked "+
-						"again", "workspace", id)
+				// ONE WHOSE REQUEST IS GONE WITH NOTHING ASKED SINCE is said as it is forgotten.
+				if ws.State == workspace.StateRunning && ws.Request == workspace.RequestNone {
+					c.log.Info("a suspension asked again has no request any more; it is not asked again",
+						"workspace", id)
 				}
 			}
 		case ws.State != workspace.StateRunning || ws.Request != workspace.RequestNone || ws.Epoch != r.epoch ||
