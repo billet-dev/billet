@@ -3,6 +3,9 @@
 package e2e
 
 import (
+	"bytes"
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,38 +25,58 @@ import (
 	"github.com/billet-dev/billet/internal/egress"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
+	"github.com/billet-dev/billet/internal/realsandbox"
 	"github.com/billet-dev/billet/internal/store/ceph"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // The environment a crash matrix's phase process reads: which phase it is, the directory every
-// phase's stack lives in, and the step a crash phase is killed at (crashAt reads
-// BILLET_CRASH_AT itself, in a build with the billetcrash tag).
+// phase's stack lives in, the step a crash phase is to be killed at, the step a recovery is
+// armed with from its start (killed during its own reconciliation), and where the hook writes
+// its receipt and the matrix's nonce it carries. crashAt itself reads BILLET_CRASH_AT,
+// BILLET_CRASH_RECEIPT and BILLET_CRASH_NONCE, in a build with the billetcrash tag.
 const (
-	crashPhaseEnv = "BILLET_TEST_CRASH_PHASE"
-	crashDirEnv   = "BILLET_TEST_CRASH_DIR"
-	crashStepEnv  = "BILLET_TEST_CRASH_STEP"
-	crashAtEnv    = "BILLET_CRASH_AT"
+	crashPhaseEnv   = "BILLET_TEST_CRASH_PHASE"
+	crashDirEnv     = "BILLET_TEST_CRASH_DIR"
+	crashStepEnv    = "BILLET_TEST_CRASH_STEP"
+	crashArmEnv     = "BILLET_TEST_CRASH_ARMED"
+	crashSandboxEnv = "BILLET_TEST_CRASH_SANDBOX"
+	crashAtEnv      = "BILLET_CRASH_AT"
+	crashReceiptEnv = "BILLET_CRASH_RECEIPT"
+	crashNonceEnv   = "BILLET_CRASH_NONCE"
 )
 
-// The steps the matrix kills a node at: internal/provider/firecracker's closed list of a
-// suspension's and a resume's (crash.go's crashSteps), by the selector each answers to. A
-// failed suspension's undo's two steps are not driven here: nothing this harness can do makes a
-// suspension fail after its barrier without breaking the host it runs on.
+// The rows of the matrix: internal/provider/firecracker's closed list of crash steps (crash.go's
+// crashSteps), by the selector each answers to. A suspension's are driven from a running
+// workspace, a resume's from a suspended one. A suspension killed before its record is durable
+// is undone at the next ask, so an undo's two steps are driven in two stages: killed at
+// suspend-sealed, then killed again at the undo's step during the recovery's reconciliation.
 var (
 	crashSuspendSteps = []string{"suspend-begun", "suspend-barrier", "suspend-snapshots", "suspend-scratch",
 		"suspend-captured", "suspend-sealed", "suspend-recorded", "suspend-complete", "suspend-renamed"}
 	crashResumeSteps = []string{"resume-claimed", "resume-root", "resume-placed", "resume-loading", "resume-loaded",
 		"resume-waking", "resume-claim-woken", "resume-woken"}
+	crashUndoSteps = []string{"undo-invalidated", "undo-resumed"}
 )
 
-// crashRun is what every phase of one matrix shares, written by its setup and by each recovery.
+// crashUndoneBefore are the suspension's steps before its record is durable: one killed there is
+// undone, its original VMM kept running, never a generation.
+var crashUndoneBefore = []string{"suspend-begun", "suspend-barrier", "suspend-snapshots", "suspend-scratch",
+	"suspend-captured", "suspend-sealed"}
+
+// crashRun is what every phase of one matrix shares, written by its setup, by each crash before
+// it arms its step, and by each recovery.
 type crashRun struct {
 	Workspace string `json:"workspace"`
 	Golden    string `json:"golden"`
-	// Spent are the generations a recovery has seen claimed or consumed: each must stay spent,
-	// and none may ever be eligible again (ADR-017's at most once).
+	// Compute is the workspace's running compute before a suspension's crash: the one a crash
+	// before the suspension's record is durable must leave it running on.
+	Compute string `json:"compute,omitempty"`
+	// Generation is the generation a resume's crash was asked to load: whatever became of it, it
+	// is never eligible again once the resume was asked.
+	Generation string `json:"generation,omitempty"`
+	// Spent are the generations ever seen claimed or consumed: each must stay spent.
 	Spent []string `json:"spent"`
 }
 
@@ -87,21 +110,30 @@ func writeCrashRun(t *testing.T, dir string, run crashRun) {
 }
 
 // ADR-017'S CRASH MATRIX ON A REAL FIRECRACKER HOST, INSIDE ITS OWN SANDBOX (#514): a workspace
-// is suspended and resumed through the control plane, and the node process is killed (SIGKILL,
-// nothing deferred runs) at each step of a suspension and of a resume in turn. After each, the
-// whole stack is started again over the same state and must recover: the workspace settles
-// running, suspended or needing recovery; at most one VMM of it runs, and one exactly when it
-// runs; it is charged exactly when it runs; no generation once claimed or consumed is ever
-// eligible again; and one needing recovery is recovered through its owner's request.
+// is suspended and resumed through the control plane, and its stack's process is killed
+// (SIGKILL, nothing deferred runs) at each step of a suspension, of a resume and of a failed
+// suspension's undo in turn. After each, the whole stack is started again over the same state
+// and must recover:
+//   - a suspension killed before its record is durable leaves the original VMM running, and one
+//     killed after it leaves a complete, eligible generation holding the checkout;
+//   - the workspace settles running, suspended or needing recovery, and one needing recovery is
+//     recovered through its owner, its checkout kept;
+//   - at most one Firecracker process runs in the sandbox, and one exactly when the workspace
+//     runs, the one its ledger names, read from the processes and from the provider both;
+//   - it is charged exactly when it runs, once any compute left is proved gone;
+//   - a generation a resume was asked to load is never eligible again, nor is any once spent.
 //
 // Each phase is this test binary run again as a process of its own, by exact name, inside the
-// same sandbox (its environment carries it): the setup, each crash, each recovery and the
-// teardown. A crash phase dies at its step; the binary must be built with -tags billetcrash, and
-// a build without it skips. Nothing here touches a production node: the sandbox's chroot base,
-// jail uids, network and Ceph pools are its own (requireRealWorkspaceHost).
+// same sandbox: the setup, each crash, each recovery and the teardown. A crash phase's death is
+// credited only on the hook's own receipt (its step and this matrix's nonce) and a SIGKILL; any
+// other phase must exit cleanly and its sandbox's record of its outcome say it passed. The binary must be built with -tags
+// billetcrash, and a build without it skips. Nothing here touches a production node or
+// production's Ceph: the sandbox's chroot base, jail uids, network and test pools are its own,
+// and the production override is refused.
 //
-// NOT MEASURED HERE: a host's reboot, a Ceph outage mid-suspension, and a failed suspension's
-// undo (see crashSuspendSteps).
+// NOT MEASURED HERE: a host's reboot, a Ceph outage mid-suspension, and how many times a
+// generation's snapshot was loaded across processes (the ledger's states and the one running
+// VMM are what is held).
 func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 	if os.Getenv(crashPhaseEnv) != "" {
 		t.Skip("this process runs one phase of the matrix (TestRealFirecrackerSuspendCrashPhase)")
@@ -111,76 +143,167 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 		t.Skip("build the e2e tests with -tags billetcrash to run the crash matrix")
 	}
 
+	refuseProductionCeph(t)
+
 	if _, ok := requireRealWorkspaceHost(t); !ok {
 		return
 	}
 
 	dir := t.TempDir()
+	nonce := rand.Text()
 
-	// THE TEARDOWN RUNS WHATEVER BECAME OF THE MATRIX, its workspace destroyed and its golden removed.
+	// THE TEARDOWN RUNS WHATEVER BECAME OF THE MATRIX, on a context of its own, since the test's
+	// is cancelled before its cleanups run.
 	t.Cleanup(func() {
-		if _, err := runCrashPhase(t, dir, "teardown", ""); err != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 20*time.Minute)
+		defer cancel()
+
+		if err := runCrashPhase(ctx, t, dir, nonce, "teardown", "", "", false); err != nil {
 			t.Errorf("teardown: %v", err)
 		}
 	})
 
-	if _, err := runCrashPhase(t, dir, "setup", ""); err != nil {
+	if err := runCrashPhase(t.Context(), t, dir, nonce, "setup", "", "", false); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 
-	for _, step := range slices.Concat(crashSuspendSteps, crashResumeSteps) {
+	row := func(step, armed string) {
 		began := time.Now()
 
-		killed, err := runCrashPhase(t, dir, "crash", step)
-		if err != nil {
-			t.Fatalf("step %s: the crash phase failed rather than dying at the step: %v", step, err)
+		if err := runCrashPhase(t.Context(), t, dir, nonce, "crash", step, "", true); err != nil {
+			t.Fatalf("step %s: %v", step, err)
 		}
 
-		if !killed {
-			t.Fatalf("step %s: the node was never killed there; the step was not reached", step)
+		label := step
+
+		// A RECOVERY ARMED with a step is killed during its own reconciliation, at that step.
+		if armed != "" {
+			label += ", then " + armed
+
+			if err := runCrashPhase(t.Context(), t, dir, nonce, "recover", step, armed, true); err != nil {
+				t.Fatalf("step %s: %v", label, err)
+			}
 		}
 
-		if _, err := runCrashPhase(t, dir, "recover", step); err != nil {
-			t.Fatalf("step %s: the recovery after the crash failed: %v", step, err)
+		if err := runCrashPhase(t.Context(), t, dir, nonce, "recover", step, "", false); err != nil {
+			t.Fatalf("step %s: the recovery after the crash failed: %v", label, err)
 		}
 
-		t.Logf("step %s: killed, recovered and checked in %s", step, time.Since(began).Round(time.Second))
+		t.Logf("step %s: killed, recovered and checked in %s", label, time.Since(began).Round(time.Second))
+	}
+
+	for _, step := range slices.Concat(crashSuspendSteps, crashResumeSteps) {
+		row(step, "")
+	}
+
+	for _, undo := range crashUndoSteps {
+		row("suspend-sealed", undo)
 	}
 }
 
-// runCrashPhase runs one phase as a process of its own and answers whether it was killed by
-// SIGKILL, as a crash phase is at its step; any other end but a pass is an error.
-func runCrashPhase(t *testing.T, dir, phase, step string) (bool, error) {
+// refuseProductionCeph refuses the production override the real tests otherwise take: the
+// matrix kills processes mid-write, and only a throwaway cluster may take that.
+func refuseProductionCeph(t *testing.T) {
 	t.Helper()
 
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRealFirecrackerSuspendCrashPhase$",
-		"-test.v", "-test.timeout=30m", "-test.count=1")
-	cmd.Env = append(os.Environ(), crashPhaseEnv+"="+phase, crashDirEnv+"="+dir, crashStepEnv+"="+step)
+	if os.Getenv("BILLET_TEST_CEPH_PRODUCTION") != "" {
+		t.Fatal("the crash matrix never runs against production's Ceph; unset BILLET_TEST_CEPH_PRODUCTION")
+	}
+}
 
-	// NEVER THE STEP FROM THE START: a phase sets it only once it has brought its workspace to
-	// where the step is reached from.
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, crashAtEnv+"=") })
+// runCrashPhase runs one phase as a process of its own, which enters the matrix's sandbox as
+// its own inner run does (realsandbox.Enter), recording its outcome in a file of the phase's
+// own rather than the matrix's. A phase that must die is credited only on its receipt, naming
+// the step it was killed at and this matrix's nonce, and a SIGKILL; any other phase must exit
+// cleanly and its outcome say it passed. Its temporary files are the matrix directory's, so a
+// killed one leaves none elsewhere.
+func runCrashPhase(ctx context.Context, t *testing.T, dir, nonce, phase, step, armed string, dies bool) error {
+	t.Helper()
+
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return err
+	}
+
+	// ROOT'S ALONE, as Enter requires of the directory an outcome is recorded in.
+	outcomes := filepath.Join(dir, "outcomes")
+	if err := os.MkdirAll(outcomes, 0o700); err != nil {
+		return err
+	}
+
+	receipt := filepath.Join(dir, "receipt")
+	outcome := filepath.Join(outcomes, "outcome")
+
+	for _, f := range []string{receipt, outcome} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRealFirecrackerSuspendCrashPhase$", "-test.v",
+		"-test.timeout=30m", "-test.count=1")
+
+	// NEVER A STEP FROM THE START: a crash phase arms its own only once it has brought its
+	// workspace to where the step is reached from, and an armed recovery arms its own.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, crashAtEnv+"=") || strings.HasPrefix(kv, realsandbox.EnvResult+"=") ||
+			strings.HasPrefix(kv, "TMPDIR=") || strings.HasPrefix(kv, "GOTMPDIR=")
+	})
+	cmd.Env = append(cmd.Env, crashPhaseEnv+"="+phase, crashDirEnv+"="+dir, crashStepEnv+"="+step,
+		crashArmEnv+"="+armed, crashReceiptEnv+"="+receipt, crashNonceEnv+"="+nonce,
+		crashSandboxEnv+"="+os.Getenv(realsandbox.EnvName), realsandbox.EnvResult+"="+outcome, "TMPDIR="+tmp,
+		"GOTMPDIR="+tmp)
 
 	out, err := cmd.CombinedOutput()
 
-	t.Logf("phase %s %s:\n%s", phase, step, tail(out, 4000))
+	t.Logf("phase %s %s %s:\n%s", phase, step, armed, tail(out, 4000))
+
+	killed := false
 
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
-			return true, nil
+			killed = true
 		}
 	}
 
+	if dies {
+		want := step
+		if armed != "" {
+			want = armed
+		}
+
+		got, rerr := os.ReadFile(receipt)
+
+		switch {
+		case !killed && err == nil:
+			return fmt.Errorf("the phase was meant to die at %s, and exited 0", want)
+		case !killed:
+			return fmt.Errorf("the phase was meant to die at %s, and ended: %w", want, err)
+		case rerr != nil:
+			return fmt.Errorf("the phase was killed with no receipt from the hook at %s, so not at that step: %w",
+				want, rerr)
+		case string(bytes.TrimSpace(got)) != want+" "+nonce:
+			return fmt.Errorf("the phase was killed at %q, not at %s of this matrix", bytes.TrimSpace(got), want)
+		}
+
+		return nil
+	}
+
 	if err != nil {
-		return false, err
+		return err
 	}
 
-	if strings.Contains(string(out), "--- SKIP") {
-		return false, errors.New("the phase skipped")
+	said, err := os.ReadFile(outcome)
+	if err != nil {
+		return fmt.Errorf("the phase exited 0 with no record of its outcome: %w", err)
 	}
 
-	return false, nil
+	if string(said) != "pass" {
+		return fmt.Errorf("the phase exited 0 and recorded %q, not a pass", said)
+	}
+
+	return nil
 }
 
 // tail is the last n bytes of out.
@@ -193,11 +316,20 @@ func tail(out []byte, n int) string {
 }
 
 // TestRealFirecrackerSuspendCrashPhase is one phase of the crash matrix, run only by
-// TestRealFirecrackerSuspendCrashMatrix as a process of its own.
+// TestRealFirecrackerSuspendCrashMatrix as a process of its own inside its sandbox, which it
+// enters as an inner run (it is already inside), its outcome recorded where the matrix named.
 func TestRealFirecrackerSuspendCrashPhase(t *testing.T) {
-	phase, dir, step := os.Getenv(crashPhaseEnv), os.Getenv(crashDirEnv), os.Getenv(crashStepEnv)
+	phase, dir := os.Getenv(crashPhaseEnv), os.Getenv(crashDirEnv)
 	if phase == "" || dir == "" {
 		t.Skip("run by TestRealFirecrackerSuspendCrashMatrix")
+	}
+
+	refuseProductionCeph(t)
+
+	// NEVER A SANDBOX OF ITS OWN, refused before Enter could make one: a phase outside the
+	// matrix's would find none of its state.
+	if name := os.Getenv(realsandbox.EnvName); name == "" || name != os.Getenv(crashSandboxEnv) {
+		t.Fatal("a crash matrix's phase runs only inside the matrix's own sandbox")
 	}
 
 	env, ok := requireRealWorkspaceHost(t)
@@ -205,8 +337,15 @@ func TestRealFirecrackerSuspendCrashPhase(t *testing.T) {
 		return
 	}
 
-	s, stop := crashStack(t, env, dir)
+	// A RECOVERY ARMED FROM ITS START is killed during its own reconciliation.
+	if armed := os.Getenv(crashArmEnv); armed != "" {
+		t.Setenv(crashAtEnv, armed)
+	}
+
+	s, stop := crashStack(t, env, dir, phase != "teardown")
 	defer stop()
+
+	step := os.Getenv(crashStepEnv)
 
 	switch phase {
 	case "setup":
@@ -214,7 +353,7 @@ func TestRealFirecrackerSuspendCrashPhase(t *testing.T) {
 	case "crash":
 		crashAtStep(t, s, dir, step)
 	case "recover":
-		crashRecover(t, s, dir)
+		crashRecover(t, env, s, dir, step)
 	case "teardown":
 		crashTeardown(t, env, s, dir)
 	default:
@@ -225,7 +364,9 @@ func TestRealFirecrackerSuspendCrashPhase(t *testing.T) {
 // crashStack is the stack every phase runs over the matrix's one directory: a node whose
 // Firecracker keeps its generations and scratch under that directory, as a node's state
 // directory holds them, and an egress host whose records it reuses, as a restarted node does.
-func crashStack(t *testing.T, env realWorkspaceHost, dir string) (*stack, func()) {
+// A phase's stack leaves its VMMs running when it ends (keep), since the next phase is to find
+// them; the teardown's sweeps what is left.
+func crashStack(t *testing.T, env realWorkspaceHost, dir string, keep bool) (*stack, func()) {
 	t.Helper()
 
 	build := func(t *testing.T, deployment string) provider.Provider {
@@ -262,21 +403,41 @@ func crashStack(t *testing.T, env realWorkspaceHost, dir string) (*stack, func()
 		t.Fatal(err)
 	}
 
-	s := newStackIn(t, filepath.Join(dir, "stack"), newPlane(t), overTheWire,
-		withBackend(config.ProviderFirecracker, build), withConfigure(func(c *config.Config) {
+	opts := []stackOpt{overTheWire, withBackend(config.ProviderFirecracker, build),
+		withConfigure(func(c *config.Config) {
 			c.Server.Workspaces = &config.WorkspacesConfig{
 				GoldenImages: []string{env.image}, MaxVCPU: 2, MaxMemory: config.GiB,
 				Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{"example.com"}}},
 			}
-		}))
+		})}
+	if keep {
+		opts = append(opts, func(c *stackConfig) { c.keepInstances = true })
+	}
 
+	s := newStackIn(t, filepath.Join(dir, "stack"), newPlane(t), opts...)
 	stop := s.run(t)
 
 	return s, stop
 }
 
-// crashSetup builds the matrix's golden through the plane and a workspace from it, and waits
-// for the workspace to run.
+// awaitRealWorkspace is awaitWorkspace with a real host's bound: a Firecracker start, a capture
+// or a load takes longer than the simulated backend's.
+func awaitRealWorkspace(t *testing.T, s *stack, id string, want workspace.State) workspace.Workspace {
+	t.Helper()
+
+	var ws workspace.Workspace
+
+	waitUntilWithin(t, 3*time.Minute, "workspace "+id+" to be "+string(want), func() bool {
+		ws = workspaceIn(t, s, id)
+
+		return ws.State == want
+	})
+
+	return ws
+}
+
+// crashSetup builds the matrix's golden through the plane and a workspace from it, once the
+// node's fingerprint for the golden is recorded, and waits for the workspace to run.
 func crashSetup(t *testing.T, s *stack, dir string) {
 	t.Helper()
 
@@ -293,6 +454,8 @@ func crashSetup(t *testing.T, s *stack, dir string) {
 	// THE GOLDEN IS RECORDED BEFORE ITS BUILD IS WAITED FOR, so the teardown removes one that stalled.
 	writeCrashRun(t, dir, crashRun{Golden: g.ID})
 
+	var published workspace.Golden
+
 	waitUntilWithin(t, 5*time.Minute, "golden "+g.ID+" to be published", func() bool {
 		got, err := s.alloc.Golden(t.Context(), g.ID)
 		if err != nil {
@@ -303,7 +466,19 @@ func crashSetup(t *testing.T, s *stack, dir string) {
 			t.Fatalf("golden %s failed", got.ID)
 		}
 
+		published = got
+
 		return got.State == workspace.GoldenPublished
+	})
+
+	// A HOST IS PLACED ON ONLY ONCE ITS FINGERPRINT FOR THE GOLDEN IS RECORDED.
+	waitUntilWithin(t, time.Minute, "the node's fingerprint for "+published.Image, func() bool {
+		known, err := s.alloc.NodeFingerprints(t.Context(), published.FingerprintKey())
+		if err != nil {
+			t.Fatalf("read fingerprints: %v", err)
+		}
+
+		return known[s.node] == published.Evidence.Fingerprint
 	})
 
 	ws, err := ctl.Create(t.Context(), workspacectl.CreateRequest{
@@ -316,12 +491,13 @@ func crashSetup(t *testing.T, s *stack, dir string) {
 
 	writeCrashRun(t, dir, crashRun{Golden: g.ID, Workspace: ws.ID})
 
-	awaitWorkspace(t, s, ws.ID, workspace.StateRunning)
+	awaitRealWorkspace(t, s, ws.ID, workspace.StateRunning)
 }
 
 // crashAtStep brings the workspace to where step is reached from (running for a suspension's,
-// suspended for a resume's), then sets the step and asks the operation that passes it. The
-// process is killed there; one that outlives the wait never reached the step, which fails it.
+// suspended for a resume's), records what the recovery is to hold against, then arms the step
+// and asks the operation that passes it. The process is killed there; one that outlives the wait
+// never reached the step, which fails it.
 func crashAtStep(t *testing.T, s *stack, dir, step string) {
 	t.Helper()
 
@@ -330,23 +506,29 @@ func crashAtStep(t *testing.T, s *stack, dir, step string) {
 
 	suspending := strings.HasPrefix(step, "suspend-")
 
-	from, ask := workspace.StateSuspended, workspace.RequestResume
+	from, ask, toward := workspace.StateSuspended, workspace.RequestResume, workspace.RequestSuspend
 	if suspending {
-		from, ask = workspace.StateRunning, workspace.RequestSuspend
+		from, ask, toward = workspace.StateRunning, workspace.RequestSuspend, workspace.RequestResume
 	}
 
 	if got := workspaceIn(t, s, run.Workspace); got.State != from {
-		other := workspace.RequestSuspend
-		if suspending {
-			other = workspace.RequestResume
+		if err := ctl.Request(t.Context(), run.Workspace, toward, "octocat"); err != nil {
+			t.Fatalf("bring the workspace from %s to %s: %v", got.State, from, err)
 		}
 
-		if err := ctl.Request(t.Context(), run.Workspace, other, "octocat"); err != nil {
-			t.Fatalf("bring the workspace from %s toward %s: %v", got.State, from, err)
-		}
-
-		awaitWorkspace(t, s, run.Workspace, from)
+		awaitRealWorkspace(t, s, run.Workspace, from)
 	}
+
+	ws := workspaceIn(t, s, run.Workspace)
+	run.Compute, run.Generation = "", ""
+
+	if suspending {
+		run.Compute = ws.CurrentCompute
+	} else {
+		run.Generation = eligibleGeneration(t, s, run.Workspace)
+	}
+
+	writeCrashRun(t, dir, run)
 
 	// FROM HERE THE NODE DIES AT THE STEP.
 	t.Setenv(crashAtEnv, step)
@@ -361,10 +543,38 @@ func crashAtStep(t *testing.T, s *stack, dir, step string) {
 		workspaceIn(t, s, run.Workspace).State)
 }
 
-// crashRecover starts the stack again over what the crash left, lets it recover, and checks
-// what ADR-017's matrix holds; a workspace needing recovery is recovered through its owner's
-// request, so the next step starts from a workspace that runs or is suspended.
-func crashRecover(t *testing.T, s *stack, dir string) {
+// eligibleGeneration is the one eligible generation of a suspended workspace, which must hold
+// its checkout.
+func eligibleGeneration(t *testing.T, s *stack, id string) string {
+	t.Helper()
+
+	gens, err := s.alloc.Generations(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read the generations: %v", err)
+	}
+
+	ws := workspaceIn(t, s, id)
+
+	var eligible []string
+
+	for i := range gens {
+		if gens[i].State == workspace.GenerationEligible {
+			eligible = append(eligible, gens[i].ID)
+		}
+	}
+
+	if len(eligible) != 1 || eligible[0] != ws.VolumeHolder {
+		t.Fatalf("a suspended workspace has eligible generations %v and its checkout is held by %s; want one, "+
+			"holding it", eligible, ws.VolumeHolder)
+	}
+
+	return eligible[0]
+}
+
+// crashRecover starts the stack again over what the crash left, lets it recover, and checks what
+// ADR-017's matrix holds for step; a workspace needing recovery is recovered through its owner,
+// and checked again.
+func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step string) {
 	t.Helper()
 
 	run := readCrashRun(t, dir)
@@ -373,86 +583,127 @@ func crashRecover(t *testing.T, s *stack, dir string) {
 		t.Fatalf("Recover: %v", err)
 	}
 
-	// SETTLED: in a state a recovery ends in, with nothing asked of it outstanding.
-	settled := func(ws workspace.Workspace) bool {
-		switch ws.State {
-		case workspace.StateRunning, workspace.StateSuspended, workspace.StateNeedsRecovery:
-			return ws.Request == workspace.RequestNone
-		}
-
-		return false
-	}
-
+	// SETTLED: in a state a recovery ends in, unchanged for twenty seconds (a stale request the
+	// allocator keeps for its recovery to supersede is allowed), and charged as its state says,
+	// so any compute left is proved gone.
 	var ws workspace.Workspace
 
-	waitUntilWithin(t, 5*time.Minute, "the workspace to settle after the crash", func() bool {
+	stableSince, last := time.Now(), workspace.State("")
+
+	waitUntilWithin(t, 6*time.Minute, "the workspace to settle after the crash", func() bool {
 		ws = workspaceIn(t, s, run.Workspace)
 
-		return settled(ws)
-	})
-
-	t.Logf("after the crash the workspace is %s on %s", ws.State, ws.CurrentCompute)
-
-	crashCheck(t, s, &run, ws)
-
-	if ws.State == workspace.StateNeedsRecovery {
-		if err := s.scheduler.Workspaces().Request(t.Context(), run.Workspace, workspace.RequestRecover,
-			"octocat"); err != nil {
-			t.Fatalf("request recover: %v", err)
+		if ws.State != last {
+			last, stableSince = ws.State, time.Now()
 		}
 
-		ws = awaitWorkspace(t, s, run.Workspace, workspace.StateRunning)
+		switch ws.State {
+		case workspace.StateRunning, workspace.StateSuspended, workspace.StateNeedsRecovery:
+		default:
+			return false
+		}
 
-		crashCheck(t, s, &run, ws)
+		return time.Since(stableSince) > 20*time.Second && usedVCPU(t, s) == chargeOf(ws)
+	})
+
+	t.Logf("after the crash at %s the workspace is %s on %s (request %q)", step, ws.State, ws.CurrentCompute,
+		ws.Request)
+
+	// THE SUSPENSION'S ROW: undone, the original VMM kept, before its record is durable; a
+	// complete, eligible generation holding the checkout after it.
+	if strings.HasPrefix(step, "suspend-") {
+		switch {
+		case slices.Contains(crashUndoneBefore, step):
+			if ws.State != workspace.StateRunning || ws.CurrentCompute != run.Compute {
+				t.Errorf("a suspension killed at %s left the workspace %s on %s; want it running on %s", step,
+					ws.State, ws.CurrentCompute, run.Compute)
+			}
+		case ws.State != workspace.StateSuspended:
+			t.Errorf("a suspension killed at %s, after its record was durable, left the workspace %s; want "+
+				"suspended", step, ws.State)
+		default:
+			eligibleGeneration(t, s, run.Workspace)
+		}
+	}
+
+	crashCheck(t, env, s, &run, ws)
+
+	if ws.State == workspace.StateNeedsRecovery {
+		volume := ws.Volume
+
+		if err := s.scheduler.Workspaces().Recover(t.Context(), run.Workspace, "octocat"); err != nil {
+			t.Fatalf("recover: %v", err)
+		}
+
+		ws = awaitRealWorkspace(t, s, run.Workspace, workspace.StateRunning)
+
+		if ws.Volume != volume {
+			t.Errorf("the recovery moved the workspace's checkout from %s to %s", volume, ws.Volume)
+		}
+
+		crashCheck(t, env, s, &run, ws)
 	}
 
 	writeCrashRun(t, dir, run)
 }
 
-// crashCheck holds what the matrix's rows require of a settled workspace: at most one VMM of it
-// runs, and one exactly when it runs; it is charged exactly when it runs; and no generation once
-// spent is eligible again, the spent ones recorded for every later phase.
-func crashCheck(t *testing.T, s *stack, run *crashRun, ws workspace.Workspace) {
+// chargeOf is what a settled workspace in ws's state is charged.
+func chargeOf(ws workspace.Workspace) int {
+	if ws.State == workspace.StateRunning {
+		return 2
+	}
+
+	return 0
+}
+
+// crashCheck holds what the matrix's rows require of a settled workspace: at most one Firecracker
+// process runs in the sandbox, one exactly when the workspace runs, and it is the one the ledger
+// names, read from the processes themselves and from the provider's word both; it is charged
+// exactly when it runs; a generation a resume was asked to load is never eligible again, nor is
+// any once spent; and the spent ones are recorded for every later phase.
+func crashCheck(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, ws workspace.Workspace) {
 	t.Helper()
+
+	running := ws.State == workspace.StateRunning
+	name := provider.InstanceName(ws.CurrentCompute)
+
+	procs := firecrackerProcesses(t, env.sandbox.ChrootBase)
+
+	switch {
+	case len(procs) > 1:
+		t.Errorf("%d Firecracker processes run in the sandbox: %v", len(procs), procs)
+	case running && (len(procs) != 1 || !strings.Contains(procs[0], name)):
+		t.Errorf("the workspace runs on %s and the sandbox's Firecracker processes are %v", ws.CurrentCompute, procs)
+	case !running && len(procs) != 0:
+		t.Errorf("the workspace is %s and the sandbox's Firecracker processes are %v", ws.State, procs)
+	}
 
 	instances, err := s.provider.List(t.Context())
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
 
-	computes, err := s.alloc.WorkspaceComputesOf(t.Context(), run.Workspace)
-	if err != nil {
-		t.Fatalf("read the workspace's computes: %v", err)
-	}
-
-	var ours []string
+	listed := false
 
 	for _, inst := range instances {
-		for i := range computes {
-			if inst.Name == provider.InstanceName(computes[i].ID) {
-				ours = append(ours, inst.Name)
-			}
+		executing := inst.Running && !inst.Ended
+
+		if executing && inst.Name == name {
+			listed = true
+		}
+
+		if executing && (!running || inst.Name != name) {
+			t.Errorf("the provider lists %s executing, and the workspace is %s on %s", inst.Name, ws.State,
+				ws.CurrentCompute)
 		}
 	}
 
-	running := ws.State == workspace.StateRunning
-
-	switch {
-	case len(ours) > 1:
-		t.Errorf("%d VMMs of the workspace are listed: %v", len(ours), ours)
-	case running && (len(ours) != 1 || ours[0] != provider.InstanceName(ws.CurrentCompute)):
-		t.Errorf("the workspace runs on %s and the host lists %v", ws.CurrentCompute, ours)
-	case !running && len(ours) != 0:
-		t.Errorf("the workspace is %s and the host lists %v", ws.State, ours)
+	if running && !listed {
+		t.Errorf("the workspace runs on %s, which the provider does not list executing", ws.CurrentCompute)
 	}
 
-	charged := 0
-	if running {
-		charged = 2
-	}
-
-	if got := usedVCPU(t, s); got != charged {
-		t.Errorf("the workspace is %s and %d vCPU are charged, want %d", ws.State, got, charged)
+	if got, want := usedVCPU(t, s), chargeOf(ws); got != want {
+		t.Errorf("the workspace is %s and %d vCPU are charged, want %d", ws.State, got, want)
 	}
 
 	gens, err := s.alloc.Generations(t.Context(), run.Workspace)
@@ -460,8 +711,19 @@ func crashCheck(t *testing.T, s *stack, run *crashRun, ws workspace.Workspace) {
 		t.Fatalf("read the generations: %v", err)
 	}
 
+	asked := run.Generation == ""
+
 	for i := range gens {
 		g := &gens[i]
+
+		if g.ID == run.Generation {
+			asked = true
+
+			if g.State == workspace.GenerationEligible {
+				t.Errorf("generation %s, which a resume was asked to load, is eligible again", g.ID)
+			}
+		}
+
 		spent := slices.Contains(run.Spent, g.ID)
 
 		switch g.State {
@@ -476,7 +738,41 @@ func crashCheck(t *testing.T, s *stack, run *crashRun, ws workspace.Workspace) {
 		}
 	}
 
+	if !asked {
+		t.Errorf("generation %s, which a resume was asked to load, is no longer recorded", run.Generation)
+	}
+
 	t.Logf("generations: %s", describeGenerations(gens))
+}
+
+// firecrackerProcesses is every Firecracker or jailer process under the sandbox's chroot base, by
+// its command line: the sandbox runs this matrix's VMMs and nothing else, so this is read apart
+// from the ledger and the provider's listing.
+func firecrackerProcesses(t *testing.T, base string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatalf("read /proc: %v", err)
+	}
+
+	var found []string
+
+	for _, e := range entries {
+		raw, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil || len(bytes.TrimRight(raw, "\x00")) == 0 {
+			continue
+		}
+
+		line := strings.ReplaceAll(string(bytes.TrimRight(raw, "\x00")), "\x00", " ")
+		exe := filepath.Base(strings.Fields(line)[0])
+
+		if (exe == "firecracker" || exe == "jailer") && strings.Contains(line, base) {
+			found = append(found, line)
+		}
+	}
+
+	return found
 }
 
 func describeGenerations(gens []workspace.Generation) string {
@@ -488,8 +784,9 @@ func describeGenerations(gens []workspace.Generation) string {
 	return strings.Join(parts, " ")
 }
 
-// crashTeardown destroys the matrix's workspace through its owner's request and removes its
-// golden, whatever state they were left in.
+// crashTeardown destroys the matrix's workspace through its owner's request, sweeps whatever its
+// stack still lists, and removes what it left in Ceph: the workspace's checkout and every clone
+// of its computes in the trash, before its golden, which a trashed clone would otherwise hold.
 func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 	t.Helper()
 
@@ -500,21 +797,51 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 
 	run := readCrashRun(t, dir)
 
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Minute)
+	defer cancel()
+
+	var computes []workspace.Compute
+
 	if run.Workspace != "" {
 		ws := workspaceIn(t, s, run.Workspace)
 
 		if ws.State != workspace.StateDestroyed {
-			if err := s.scheduler.Workspaces().Request(t.Context(), run.Workspace, workspace.RequestDestroy,
+			if err := s.scheduler.Workspaces().Request(ctx, run.Workspace, workspace.RequestDestroy,
 				"octocat"); err != nil {
 				t.Errorf("request destroy: %v", err)
 			} else {
-				awaitWorkspace(t, s, run.Workspace, workspace.StateDestroyed)
+				awaitRealWorkspace(t, s, run.Workspace, workspace.StateDestroyed)
 			}
+		}
+
+		var err error
+		if computes, err = s.alloc.WorkspaceComputesOf(ctx, run.Workspace); err != nil {
+			t.Errorf("read the workspace's computes: %v", err)
+		}
+
+		if ws.Volume != "" {
+			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+ws.Volume)
+			env.purgeTrashed(t, ctx, ws.Volume)
 		}
 	}
 
+	// WHATEVER THE STACK STILL LISTS: the sweep every phase's stack left to this one.
+	if instances, err := s.provider.List(ctx); err == nil {
+		for _, inst := range instances {
+			if _, err := s.provider.Destroy(ctx, inst.ID); err != nil {
+				t.Errorf("sweep %s: %v", inst.ID, err)
+			}
+		}
+	} else {
+		t.Errorf("list what the matrix left: %v", err)
+	}
+
+	for i := range computes {
+		env.purgeTrashed(t, ctx, provider.InstanceName(computes[i].ID))
+	}
+
 	if run.Golden != "" {
-		g, err := s.alloc.Golden(t.Context(), run.Golden)
+		g, err := s.alloc.Golden(ctx, run.Golden)
 		if err != nil {
 			t.Errorf("read the golden: %v", err)
 
