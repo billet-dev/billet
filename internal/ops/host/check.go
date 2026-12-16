@@ -65,7 +65,9 @@ type checkOptions struct {
 // admits only where that configuration says so itself (serverMayStart).
 //
 // The zero value is githubNotConfigured, which is the safe direction: a caller
-// that forgets to set it cannot read a pass out of it.
+// that forgets to set it cannot read a pass out of it, since "not configured"
+// passes only beside the configuration's own word that it serves no GitHub
+// (checkReport.noGitHub), outside maintenance (serverMayStart).
 type githubVerdict int
 
 const (
@@ -115,18 +117,27 @@ func (v githubVerdict) String() string {
 // says plainly what it did not prove.
 type checkReport struct {
 	github githubVerdict
+	// noGitHub is the configuration this check read saying it is a control plane that serves no
+	// GitHub (ADR-065): no github section and no target.
+	noGitHub bool
+	// maintenance says this check softened what it would otherwise fail on (a unit file any
+	// account can write, #2023): nothing may be started on it.
+	maintenance bool
 }
 
-// serverMayStart says whether `billet local up` may start a control plane on verdict: only once its
-// App is verified, or where its configuration names no GitHub at all (noGitHub) and so there was
-// nothing to verify. A control plane with an App that could not be verified, for whatever reason,
-// is never started.
-func serverMayStart(verdict githubVerdict, noGitHub bool) bool {
-	if noGitHub {
-		return verdict == githubNotConfigured
+// serverMayStart says whether `billet local up` may start a control plane on what check established:
+// never on a check that softened its verdicts (maintenance); otherwise only once its App is
+// verified, or where its configuration names no GitHub at all and so there was nothing to verify. A
+// control plane with an App that could not be verified, for whatever reason, is never started.
+func serverMayStart(r checkReport) bool {
+	switch {
+	case r.maintenance:
+		return false
+	case r.noGitHub:
+		return r.github == githubNotConfigured
+	default:
+		return r.github == githubVerified
 	}
-
-	return verdict == githubVerified
 }
 
 // cmdCheck is the explicit "is this deployment sane" command.
@@ -270,6 +281,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			opts.maintenanceProbe || env.Getenv("BILLET_MAINTENANCE") == "1")
 	}
 
+	// WHAT MAINTENANCE SOFTENS, NOTHING IS STARTED ON (serverMayStart).
+	report.maintenance = opts.maintenanceProbe || env.Getenv("BILLET_MAINTENANCE") == "1"
+
 	// THE FLAG ALONE, not BILLET_MAINTENANCE: an operator who exported that would
 	// lose a real mismatch, and every billet that reads this lists the flag, which
 	// the Ansible role passes to any that does.
@@ -303,11 +317,12 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// holds one App per owner, and a check that verified one and reported "the
 	// App is fine" would be vouching for a credential it never tested.
 	targets := cfg.GitHubTargets()
+	report.noGitHub = cfg.Server != nil && len(targets) == 0
 
 	// A CONTROL PLANE THAT SERVES NO GITHUB SAYS SO (ADR-065): it runs applications' browser
 	// sessions alone, and there is no App to verify, which its configuration says, never a
 	// GitHub that did not answer.
-	if cfg.Server != nil && len(targets) == 0 {
+	if report.noGitHub {
 		fmt.Fprintf(env.Stdout, "github   none: this control plane serves no GitHub, and runs applications alone\n")
 	}
 
