@@ -1,0 +1,424 @@
+// Package jailuid is the host's registry of the jail-uid ranges its Firecracker
+// deployments run microVMs as (#1336): one file a deployment, in a directory every
+// billet node on the host shares, so two deployments never hand one uid to two
+// microVMs. Two VMMs under one uid are not isolated from each other by the boundary the
+// jailer relies on: either may signal or trace the other and read what it owns.
+//
+// A node registers its range at its start, under the registry's lock, and refuses to
+// start where another deployment's range intersects it. A range is a deployment's until
+// its node registers another and no uid claim of its own holds a uid in it, until an
+// operator forgets it on proof that no process runs under any of its uids, or until the
+// host reboots, which ends every microVM and empties the registry with them.
+//
+// A leaf: the standard library, deploymentid, durablefile and regularfile.
+package jailuid
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/billet-dev/billet/internal/deploymentid"
+	"github.com/billet-dev/billet/internal/durablefile"
+	"github.com/billet-dev/billet/internal/regularfile"
+)
+
+// Dir is the host's registry: beside the egress exclusion, under the host's lock
+// directory, which billet's tmpfiles entry makes at boot and the node unit names
+// writable. A FIXED PATH, never node.lock_dir or node.state_dir: two deployments with
+// directories of their own must still meet here. On tmpfs, so a reboot, which ends every
+// microVM, ends every registration with them.
+const Dir = "/run/billet/locks/jail-uids"
+
+// lockName is the file a registration and a forget take the registry's lock on.
+const lockName = ".lock"
+
+// lockWait bounds waiting for the registry's lock, polled every lockPoll.
+var lockWait, lockPoll = 30 * time.Second, 50 * time.Millisecond
+
+// maxEntry bounds reading one deployment's file.
+const maxEntry = 4096
+
+// maxRanges bounds how many ranges one deployment may hold at once: its current one and
+// those it held before whose uids its microVMs may still run as.
+const maxRanges = 16
+
+// Range is a half-open range of uids, [Min, Min+Count).
+type Range struct {
+	Min   int `json:"min"`
+	Count int `json:"count"`
+}
+
+// End is the first uid past the range.
+func (r Range) End() int { return r.Min + r.Count }
+
+// Intersects says r and o share a uid.
+func (r Range) Intersects(o Range) bool { return r.Min < o.End() && o.Min < r.End() }
+
+// String is the range as an operator writes it.
+func (r Range) String() string { return fmt.Sprintf("%d-%d", r.Min, r.End()-1) }
+
+// check refuses a range billet never registers: empty, below the first unprivileged uid
+// or past what a uid holds.
+func (r Range) check() error {
+	if r.Min < 1 || r.Count < 1 || r.Min > maxUID-r.Count+1 {
+		return fmt.Errorf("jailuid: %d uids from %d is not a range of uids", r.Count, r.Min)
+	}
+
+	return nil
+}
+
+// maxUID is the highest uid a range may hold: the kernel's uids are 32 bits and
+// 4294967295 is (uid_t)-1.
+const maxUID = 1<<32 - 2
+
+// Entry is one deployment's registration.
+type Entry struct {
+	Deployment string  `json:"deployment"`
+	Ranges     []Range `json:"ranges"`
+}
+
+// check refuses an entry billet does not write.
+func (e Entry) check() error {
+	if err := deploymentid.Validate(e.Deployment); err != nil {
+		return fmt.Errorf("jailuid: %w", err)
+	}
+
+	if len(e.Ranges) == 0 || len(e.Ranges) > maxRanges {
+		return fmt.Errorf("jailuid: %s registers %d ranges", e.Deployment, len(e.Ranges))
+	}
+
+	for _, r := range e.Ranges {
+		if err := r.check(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// OverlapError is a registration refused for another deployment's range.
+type OverlapError struct {
+	Deployment string
+	Range      Range
+	Other      string
+	Theirs     Range
+}
+
+func (e *OverlapError) Error() string {
+	return fmt.Sprintf("jailuid: deployment %s's jail uids %s intersect deployment %s's %s on this host; "+
+		"two deployments' microVMs must never share a uid, so give node.firecracker.jail_uid_min a "+
+		"range no other deployment here holds, or, if %s no longer runs here, "+
+		"`billet node forget-jail-uids %s` once nothing runs as its uids",
+		e.Deployment, e.Range, e.Other, e.Theirs, e.Other, e.Other)
+}
+
+// ErrNotRegistered is Forget's answer for a deployment with no registration.
+var ErrNotRegistered = errors.New("jailuid: no range is registered for that deployment")
+
+// Registry is the registry in one directory: Dir on a host, another in a test.
+type Registry struct {
+	Dir string
+}
+
+// Host is the host's registry.
+func Host() Registry { return Registry{Dir: Dir} }
+
+// Read answers every registration. A registry whose directory is not there holds none;
+// anything else billet cannot read whole, or that it did not write, is an error and never
+// an empty registry.
+func (g Registry) Read() ([]Entry, error) {
+	if err := g.proveDir(); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	return g.read()
+}
+
+// Register records deployment's range r, refusing (*OverlapError) where another
+// deployment's range intersects it. Each range deployment registered before stays its
+// own while held says a uid claim of its may still hold a uid in it, or cannot tell:
+// a node whose range changed under running microVMs still owns the uids they run as.
+func (g Registry) Register(deployment string, r Range, held func(Range) (bool, error)) error {
+	if err := deploymentid.Validate(deployment); err != nil {
+		return fmt.Errorf("jailuid: %w", err)
+	}
+
+	if err := r.check(); err != nil {
+		return err
+	}
+
+	if err := g.makeDir(); err != nil {
+		return err
+	}
+
+	unlock, err := g.lock()
+	if err != nil {
+		return err
+	}
+
+	defer unlock()
+
+	entries, err := g.read()
+	if err != nil {
+		return err
+	}
+
+	mine := Entry{Deployment: deployment, Ranges: []Range{r}}
+
+	for _, e := range entries {
+		if e.Deployment != deployment {
+			for _, theirs := range e.Ranges {
+				if theirs.Intersects(r) {
+					return &OverlapError{Deployment: deployment, Range: r, Other: e.Deployment, Theirs: theirs}
+				}
+			}
+
+			continue
+		}
+
+		for _, before := range e.Ranges {
+			if before == r {
+				continue
+			}
+
+			stillHeld, err := held(before)
+			if err != nil || stillHeld {
+				mine.Ranges = append(mine.Ranges, before)
+			}
+		}
+	}
+
+	if len(mine.Ranges) > maxRanges {
+		return fmt.Errorf("jailuid: %s would hold %d ranges, each still held by a uid claim; "+
+			"let its microVMs end before its range changes again", deployment, len(mine.Ranges))
+	}
+
+	return g.write(mine)
+}
+
+// Forget removes deployment's registration once unused says, for each of its ranges,
+// that nothing on the host runs as any uid in it: an error from it, could-not-tell
+// included, keeps the registration.
+func (g Registry) Forget(deployment string, unused func(Range) error) error {
+	if err := deploymentid.Validate(deployment); err != nil {
+		return fmt.Errorf("jailuid: %w", err)
+	}
+
+	if err := g.proveDir(); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ErrNotRegistered
+		}
+
+		return err
+	}
+
+	unlock, err := g.lock()
+	if err != nil {
+		return err
+	}
+
+	defer unlock()
+
+	entries, err := g.read()
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(entries, func(e Entry) bool { return e.Deployment == deployment })
+	if i < 0 {
+		return ErrNotRegistered
+	}
+
+	for _, r := range entries[i].Ranges {
+		if err := unused(r); err != nil {
+			return fmt.Errorf("jailuid: %s's uids %s may still be in use: %w", deployment, r, err)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(g.Dir, deployment)); err != nil {
+		return fmt.Errorf("jailuid: forget %s: %w", deployment, err)
+	}
+
+	return durablefile.Installer{}.SyncDirectory(g.Dir)
+}
+
+// makeDir makes the registry's directory where it is not, its parent being the host's,
+// and proves it billet's.
+func (g Registry) makeDir() error {
+	if err := os.Mkdir(g.Dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("jailuid: make the registry %s: %w", g.Dir, err)
+	}
+
+	return g.proveDir()
+}
+
+// proveDir proves the registry's directory a directory, not a link, owned by this
+// process's account and writable by no other: what another account could write into
+// would register ranges for it.
+func (g Registry) proveDir() error {
+	info, err := os.Lstat(g.Dir)
+	if err != nil {
+		return fmt.Errorf("jailuid: read the registry %s: %w", g.Dir, err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+
+	switch {
+	case !info.IsDir():
+		return fmt.Errorf("jailuid: the registry %s is not a directory", g.Dir)
+	case !ok:
+		return fmt.Errorf("jailuid: could not tell who owns the registry %s", g.Dir)
+	case int(st.Uid) != os.Geteuid():
+		return fmt.Errorf("jailuid: the registry %s is uid %d's, not this process's", g.Dir, st.Uid)
+	case info.Mode().Perm()&0o022 != 0:
+		return fmt.Errorf("jailuid: the registry %s is writable by another account (%v)", g.Dir, info.Mode().Perm())
+	}
+
+	return nil
+}
+
+// lock takes the registry's lock, answering its release.
+func (g Registry) lock() (func(), error) {
+	f, err := os.OpenFile(filepath.Join(g.Dir, lockName), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("jailuid: open the registry's lock: %w", err)
+	}
+
+	// BOUNDED, never a blocking flock: another node holds the lock for a read and a write,
+	// and one that holds it past lockWait is a process stopped with it, which this start
+	// cannot see past. Could-not-tell refuses.
+	deadline := time.Now().Add(lockWait)
+
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, errors.Join(fmt.Errorf("jailuid: lock the registry: %w", err), f.Close())
+		}
+
+		if time.Now().After(deadline) {
+			return nil, errors.Join(fmt.Errorf("jailuid: the registry %s stayed locked for %s", g.Dir, lockWait),
+				f.Close())
+		}
+
+		time.Sleep(lockPoll)
+	}
+}
+
+// read answers every entry in the registry's directory, refusing anything billet did
+// not write there.
+func (g Registry) read() ([]Entry, error) {
+	names, err := os.ReadDir(g.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("jailuid: list the registry %s: %w", g.Dir, err)
+	}
+
+	var entries []Entry
+
+	for _, n := range names {
+		name := n.Name()
+		if name == lockName || durablefile.IsStagingName(name) {
+			continue
+		}
+
+		e, err := g.readEntry(name)
+		if err != nil {
+			return nil, err
+		}
+
+		entries = append(entries, e)
+	}
+
+	return entries, nil
+}
+
+// readEntry reads one deployment's file strictly: one JSON object, no field billet does
+// not write, naming the deployment its file is named for.
+func (g Registry) readEntry(name string) (Entry, error) {
+	if err := deploymentid.Validate(name); err != nil {
+		return Entry{}, fmt.Errorf("jailuid: %s in the registry is not a deployment's: %w", name, err)
+	}
+
+	raw, err := regularfile.ReadFile(filepath.Join(g.Dir, name), maxEntry, regularfile.Options{NoFollow: true})
+	if err != nil {
+		return Entry{}, fmt.Errorf("jailuid: read %s's registration: %w", name, err)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	var e Entry
+	if err := dec.Decode(&e); err != nil {
+		return Entry{}, fmt.Errorf("jailuid: %s's registration is not one billet wrote: %w", name, err)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Entry{}, fmt.Errorf("jailuid: %s's registration holds more than one object", name)
+	}
+
+	if e.Deployment != name {
+		return Entry{}, fmt.Errorf("jailuid: the registration named %s says it is %q's", name, e.Deployment)
+	}
+
+	if err := e.check(); err != nil {
+		return Entry{}, err
+	}
+
+	return e, nil
+}
+
+// write installs e as its deployment's file, whole or not at all.
+func (g Registry) write(e Entry) error {
+	if err := e.check(); err != nil {
+		return err
+	}
+
+	encoded, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("jailuid: encode %s's registration: %w", e.Deployment, err)
+	}
+
+	_, err = durablefile.Installer{}.Install(g.Dir, e.Deployment, 0o600, func(w io.Writer) error {
+		_, err := w.Write(append(encoded, '\n'))
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("jailuid: record %s's jail uids: %w", e.Deployment, err)
+	}
+
+	return nil
+}
+
+// Describe is the registry for an operator: one line a deployment, its ranges.
+func Describe(entries []Entry) string {
+	var b strings.Builder
+
+	for _, e := range entries {
+		ranges := make([]string, len(e.Ranges))
+		for i, r := range e.Ranges {
+			ranges[i] = r.String()
+		}
+
+		fmt.Fprintf(&b, "%s %s\n", e.Deployment, strings.Join(ranges, ","))
+	}
+
+	return b.String()
+}

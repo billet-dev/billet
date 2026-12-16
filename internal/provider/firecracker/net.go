@@ -376,6 +376,10 @@ func sysTapOwner(tap string) (int, bool, error) {
 // that failed any other way is could-not-tell.
 func sysDeviceOwners() (map[int][]string, error) { return sysDeviceOwnersIn(sysNetDir) }
 
+// DeviceOwners is sysDeviceOwners for a command outside the provider: what
+// `billet node jail-uids forget` proves no uid of a forgotten range holds (#1336).
+func DeviceOwners() (map[int][]string, error) { return sysDeviceOwners() }
+
 // sysDeviceOwnersIn is sysDeviceOwners against a device directory of the caller's
 // choosing.
 func sysDeviceOwnersIn(root string) (map[int][]string, error) {

@@ -46,6 +46,41 @@ func (p *Provider) claimsDir(kind string) string {
 	return filepath.Join(p.cfg.ChrootBase, ".billet-"+kind)
 }
 
+// UIDClaimedIn says whether a uid claim under chrootBase holds a uid in [minUID,
+// minUID+count): what a node registering a new jail-uid range asks of the range it held
+// before (#1336), since its microVMs may still run as that range's uids. No claims
+// directory holds none; a name that is neither a uid nor a claim's staging is
+// could-not-tell.
+func UIDClaimedIn(chrootBase string, minUID, count int) (bool, error) {
+	dir := filepath.Join(chrootBase, ".billet-uids")
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("firecracker: list the uid claims under %s: %w", dir, err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".staging-") {
+			continue
+		}
+
+		uid, err := strconv.Atoi(e.Name())
+		if err != nil || strconv.Itoa(uid) != e.Name() {
+			return false, fmt.Errorf("firecracker: %s under %s is not a uid's claim", e.Name(), dir)
+		}
+
+		if uid >= minUID && uid < minUID+count {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 // lockClaims serializes every reading-then-deleting of a claim on the host.
 //
 // THE LINK MAKES TAKING A NAME ATOMIC; IT DOES NOT MAKE FREEING ONE ATOMIC. A

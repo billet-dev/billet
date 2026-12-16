@@ -26,6 +26,7 @@ import (
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/hosttype"
 	"github.com/billet-dev/billet/internal/hostupgrade"
+	"github.com/billet-dev/billet/internal/jailuid"
 	"github.com/billet-dev/billet/internal/macoslimit"
 	"github.com/billet-dev/billet/internal/metrics"
 	"github.com/billet-dev/billet/internal/node"
@@ -59,6 +60,10 @@ type NodeOptions struct {
 	// (systemd's INVOCATION_ID), empty where there is none: what a stop's
 	// judgement binds this process's ending to.
 	InvocationID string
+	// JailUIDs is the registry a Firecracker node registers its jail-uid range in
+	// (#1336); the zero value is the host's. A harness names one of its own, so a
+	// test's node never registers on the host it runs on.
+	JailUIDs jailuid.Registry
 }
 
 // Node is a compute host that holds this deployment's identity and has built
@@ -73,6 +78,8 @@ type Node struct {
 	upgrader   node.ExecUpgrader
 	ending     *nodeending.Handle
 	probe      bool
+	// jailUIDs is the registry this node's jail-uid range is registered in (#1336).
+	jailUIDs jailuid.Registry
 	// sampled is what the job sampler reports to, set by UsageMetrics' source
 	// when the node serves metrics and nil, which reports nowhere, when not.
 	sampled jobusage.Observer
@@ -129,7 +136,7 @@ func OpenNode(ctx context.Context, cfg *config.Config, opts NodeOptions) (*Node,
 	}
 
 	n := &Node{cfg: cfg, deployment: deployment, lock: lock, upgrader: opts.Upgrader, probe: opts.Probe,
-		leftoverPower: leftover}
+		leftoverPower: leftover, jailUIDs: opts.JailUIDs}
 
 	// THE ENDING RECORD BEFORE THE PROVIDER (#127): no process touches compute
 	// without an entry, because a stop is later proved by this process's ending
@@ -256,6 +263,14 @@ func (n *Node) open(ctx context.Context, bundle *wirecert.Bundle) error {
 	client, err := NewNodeClient(cfg, identity)
 	if err != nil {
 		return err
+	}
+
+	// BEFORE THE PROVIDER, which may start nothing until the host has said this
+	// deployment's jail uids are its own (#1336).
+	if !n.probe {
+		if err := registerJailUIDs(cfg, n.deployment, n.jailUIDs); err != nil {
+			return err
+		}
 	}
 
 	p, err := nodeProvider(ctx, cfg, n.deployment)
