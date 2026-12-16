@@ -49,6 +49,14 @@ SELECT CAST(COUNT(*) AS BIGINT) AS applications
   FROM applications
  WHERE owner_type = @owner_type;
 
+-- name: ReadApplicationOwnerID :one
+-- The id an owner of a type that is billet's own space (an operator owner, ADR-065) holds: the one an
+-- application ever owned by that login was given, or the next above every id of the type, from 1.
+SELECT CAST(COALESCE(MAX(CASE WHEN owner_login = @owner_login THEN owner_id END), MAX(owner_id) + 1, 1)
+            AS BIGINT) AS owner_id
+  FROM applications
+ WHERE owner_type = @owner_type;
+
 -- name: SetApplicationQuotas :execrows
 -- Sets a standing application's quotas; a removed one keeps what it had.
 UPDATE applications
