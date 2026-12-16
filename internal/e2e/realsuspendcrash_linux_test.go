@@ -361,7 +361,7 @@ func runCrashPhase(ctx context.Context, t *testing.T, dir, nonce, phase, step, a
 
 	out, err := cmd.CombinedOutput()
 
-	t.Logf("phase %s %s %s:\n%s", phase, step, armed, tail(out, 4000))
+	t.Logf("phase %s %s %s:\n%s", phase, step, armed, tail(out, 64<<10))
 
 	killed := false
 
@@ -630,11 +630,7 @@ func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string
 			}
 		}
 
-		if err := ctl.Request(t.Context(), run.Workspace, toward, "octocat"); err != nil {
-			t.Fatalf("bring the workspace from %s to %s: %v", got.State, from, err)
-		}
-
-		now := awaitRealWorkspace(t, s, run.Workspace, from)
+		now := requestUntil(t, s, run.Workspace, toward, got.State, from)
 
 		if resumed != "" {
 			g := generationNamed(t, s, run.Workspace, resumed)
@@ -685,10 +681,72 @@ func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string
 		t.Fatalf("request %s: %v", ask, err)
 	}
 
-	time.Sleep(5 * time.Minute)
+	// ASKED AGAIN WHILE REFUSED: a suspend asked before the guest's hold listens comes back
+	// undone, the workspace where it was with nothing outstanding, and is asked once more.
+	deadline := time.Now().Add(5 * time.Minute)
+
+	for time.Now().Before(deadline) {
+		time.Sleep(5 * time.Second)
+
+		if now := workspaceIn(t, s, run.Workspace); now.State == from && now.Request == workspace.RequestNone {
+			t.Logf("the %s came back refused, the workspace %s; asking again", ask, now.State)
+
+			// THE REFUSED ATTEMPT'S GENERATION IS NOT THE ROW'S: recorded among those there before,
+			// and the run written again, so the recovery holds the row to the one its crash made.
+			gens, err := s.alloc.Generations(t.Context(), run.Workspace)
+			if err != nil {
+				t.Fatalf("read the generations: %v", err)
+			}
+
+			for i := range gens {
+				if !slices.Contains(run.Before, gens[i].ID) {
+					run.Before = append(run.Before, gens[i].ID)
+				}
+			}
+
+			writeCrashRun(t, dir, run)
+
+			if err := ctl.Request(t.Context(), run.Workspace, ask, "octocat"); err != nil {
+				t.Fatalf("request %s again: %v", ask, err)
+			}
+		}
+	}
 
 	t.Fatalf("the node was not killed at %s within five minutes of asking %s; the workspace is %s", step, ask,
 		workspaceIn(t, s, run.Workspace).State)
+}
+
+// requestUntil asks ask of the workspace until it reaches want, asking again while it comes
+// back refused: still in the state it was asked from (was), with nothing outstanding. A suspend
+// asked before the guest's hold listens is refused and undone, and nothing asks it again; the
+// matrix's own moves are not what it tests.
+func requestUntil(t *testing.T, s *stack, id string, ask workspace.Request, was, want workspace.State,
+) workspace.Workspace {
+	t.Helper()
+
+	ctl := s.scheduler.Workspaces()
+
+	if err := ctl.Request(t.Context(), id, ask, "octocat"); err != nil {
+		t.Fatalf("bring the workspace from %s to %s: %v", was, want, err)
+	}
+
+	var ws workspace.Workspace
+
+	waitUntilWithin(t, 5*time.Minute, "workspace "+id+" to be "+string(want), func() bool {
+		ws = workspaceIn(t, s, id)
+
+		if ws.State == was && ws.Request == workspace.RequestNone {
+			t.Logf("the %s came back refused, the workspace %s; asking again", ask, ws.State)
+
+			if err := ctl.Request(t.Context(), id, ask, "octocat"); err != nil {
+				t.Fatalf("ask %s again: %v", ask, err)
+			}
+		}
+
+		return ws.State == want
+	})
+
+	return ws
 }
 
 // eligibleGeneration is the one eligible generation of a suspended workspace, which must hold
@@ -1236,7 +1294,21 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Minute)
 	defer cancel()
 
-	var computes []workspace.Compute
+	var (
+		computes    []workspace.Compute
+		generations []string
+	)
+
+	// EVERY GENERATION THE WORKSPACE EVER HAD, read before its destroy, which discards them.
+	if run.Workspace != "" {
+		if gens, err := s.alloc.Generations(ctx, run.Workspace); err == nil {
+			for i := range gens {
+				generations = append(generations, gens[i].ID)
+			}
+		} else {
+			t.Errorf("read the workspace's generations: %v", err)
+		}
+	}
 
 	// WHATEVER THE STACK STILL LISTS, swept once the workspace's destroy has had its chance and
 	// before its checkout is removed, which a VMM's mapping would hold.
@@ -1304,6 +1376,13 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 		env.purgeTrashed(t, ctx, provider.InstanceName(computes[i].ID))
 	}
 
+	// EACH SUSPENSION'S ROOT, renamed suspended-<generation> and left in the trash or the pool by a
+	// row the matrix never resumed, which holds the golden's snapshot until it goes; trash rm
+	// refuses an image with snapshots, so it is put back, its snapshots purged and removed.
+	for _, g := range generations {
+		purgeSuspended(t, ctx, env, "suspended-"+g)
+	}
+
 	if run.Golden != "" {
 		g, err := s.alloc.Golden(ctx, run.Golden)
 		if err != nil {
@@ -1314,4 +1393,32 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 
 		env.removeGolden(t, g)
 	}
+
+	// THE STORE'S OWN MARKERS, made in the test pool by this run's suspensions and discards.
+	for _, marker := range []string{".captures", ".discards"} {
+		env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+marker)
+	}
+}
+
+// purgeSuspended removes a suspension's root by its name, from the pool's trash or the pool:
+// put back from the trash where it is there, its snapshots purged, then removed.
+func purgeSuspended(t *testing.T, ctx context.Context, env realWorkspaceHost, name string) {
+	t.Helper()
+
+	full := append(realsandbox.CephArgs(env.ceph), "--format", "json", "trash", "ls", "--all", env.ceph.CachePool)
+
+	if out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output(); err == nil {
+		var entries []struct{ ID, Name string }
+		if json.Unmarshal(out, &entries) == nil {
+			for _, e := range entries {
+				if e.Name == name {
+					env.tidy(t, ctx, "trash", "restore", env.ceph.CachePool+"/"+e.ID)
+				}
+			}
+		}
+	}
+
+	image := env.ceph.CachePool + "/" + name
+	env.tidy(t, ctx, "snap", "purge", image)
+	env.tidy(t, ctx, "rm", image)
 }
