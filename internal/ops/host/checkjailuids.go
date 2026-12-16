@@ -36,8 +36,8 @@ func checkJailUIDs(env cli.Env, cfg *config.Config, registry jailuid.Registry) e
 
 	entries, err := registry.CheckStart(deployment, r, base)
 	if err != nil {
-		if _, refused := errors.AsType[*jailuid.OverlapError](err); refused {
-			return fmt.Errorf("billet check: this node would be refused at its start: %w", err)
+		if overlap, refused := errors.AsType[*jailuid.OverlapError](err); refused {
+			return fmt.Errorf("billet check: this node would be refused at its start: %w", overlap)
 		}
 
 		return couldNotTellJailUIDs(env, r, fmt.Errorf("read this host's jail-uid registry: %w", err))
