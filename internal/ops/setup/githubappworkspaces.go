@@ -106,6 +106,22 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		return fmt.Errorf("%s needs --config: a %s belongs to a target the config declares", k.flag, k.noun)
 	}
 
+	// THE CONFIG AS THE OPERATOR NAMED IT, absolute and uncleaned, which a printed recovery names and
+	// resolves again; and AS THE FILESYSTEM RESOLVES IT, once, here, before anything is read: every read,
+	// the plan, the key's default place, the write and the recovery's --expect-config are that one file,
+	// so a link moved during the flow names nothing this run acts on.
+	givenConfig, err := absoluteAsGiven(o.cfgPath)
+	if err != nil {
+		return fmt.Errorf("%s: %w", o.cfgPath, err)
+	}
+
+	absConfig, err := resolvedPath(o.cfgPath)
+	if err != nil {
+		return fmt.Errorf("%s: %w", o.cfgPath, err)
+	}
+
+	o.cfgPath = absConfig
+
 	cfg, err := loadWorkspacesConfig(o.cfgPath)
 	if err != nil {
 		return fmt.Errorf("%s needs a config that loads, with the target's runner App in it: %w", k.flag, err)
@@ -181,19 +197,10 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	probeApp++
 
-	// THE CONFIG AS THE FILESYSTEM RESOLVES IT, before anything is placed beside it: `link/..` is not where
-	// `..` would take a lexical clean, nor is a relative path below a symlinked working directory, and a
-	// key placed or a recovery naming another file would land on another filesystem or deployment.
-	absConfig, err := resolvedPath(plan.path)
-	if err != nil {
-		return fmt.Errorf("%s: %w", plan.path, err)
-	}
-
-	// AND AS THE OPERATOR NAMED IT, absolute and uncleaned, which a recovery resolves again: a link
-	// switched to another file since is refused there rather than acted on.
-	givenConfig, err := absoluteAsGiven(o.cfgPath)
-	if err != nil {
-		return fmt.Errorf("%s: %w", o.cfgPath, err)
+	// THE PLAN READ THE FILE RESOLVED ABOVE, or this run stops before anything is spent.
+	if plan.path != absConfig {
+		return fmt.Errorf("%s is planned as %s, not the file it resolved to, %s; run it again", givenConfig,
+			plan.path, absConfig)
 	}
 
 	if o.keyPath == "" {

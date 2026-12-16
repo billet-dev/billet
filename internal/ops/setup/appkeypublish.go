@@ -525,6 +525,14 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 		return fmt.Errorf("%w; %s is not changed", err, plan.path)
 	}
 
+	// STILL THE FILE THE COMMAND WAS MADE FOR, through every directory, just before it is replaced: a
+	// directory swapped for a link to another release meanwhile is refused here. Closing the last window,
+	// between this and the rename, is #2166's lock.
+	if now, err := resolvedPath(plan.path); err != nil || now != want.config {
+		return fmt.Errorf("the key is in %s, and %s now resolves to %s (%v), not %s; its block was not written",
+			param, plan.path, now, err, want.config)
+	}
+
 	if err := ReplaceConfig(env, plan.path, plan.body, rendered); err != nil {
 		return fmt.Errorf("the key is in %s, and %s could not take its block: %w; run this again", param,
 			plan.path, err)
