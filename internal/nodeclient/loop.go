@@ -2644,6 +2644,13 @@ func execute(
 				out.Workspace.AbortedFor = ""
 			}
 
+			// A GUEST NOT READY ONLY ON THE WIRE THAT NAMES IT (#2186): a plane below it reads the abort
+			// with no reason, as any other refusal, and asks nothing again, as before.
+			if out.Workspace != nil && negotiated < nodeapi.VersionSuspendGuestNotReady &&
+				out.Workspace.AbortedFor == nodeapi.AbortedForGuest {
+				out.Workspace.AbortedFor = ""
+			}
+
 			// AN INSTANCE PROVED ENDED ONLY ON THE WIRE THAT CARRIES IT (#1798): a plane below it would
 			// refuse the whole answer, and reads the instance as found, as before. A suspend aborted for
 			// its VMM's end (#1800) is no abort there, which a plane below reads as its VMM running on: it

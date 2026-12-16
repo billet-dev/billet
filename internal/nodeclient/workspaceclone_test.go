@@ -265,6 +265,41 @@ func TestASuspendsRefusalForItsAgentIsSaidOnlyOnTheWireThatCarriesIt(t *testing.
 	}
 }
 
+// notReadyCompute answers every workspace command as a suspend aborted because its guest was not ready.
+type notReadyCompute struct{ workspaceCompute }
+
+func (notReadyCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	return nodeapi.CommandResult{Error: "the suspend failed and the workspace runs on: the guest's barrier was not asked",
+		Workspace: &nodeapi.WorkspaceResult{Aborted: true, AbortedFor: nodeapi.AbortedForGuest}}
+}
+
+// A GUEST NOT READY IS SAID ONLY ON THE WIRE THAT NAMES IT (#2186): a plane below it, even one that reads
+// the agent's reason, hears the abort with no reason and asks nothing again; at it, the reason. And the
+// agent's reason is still said between the two wires.
+func TestASuspendsRefusalForAGuestNotReadyIsSaidOnlyOnTheWireThatNamesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "s1", Kind: nodeapi.CommandWorkspaceSuspend,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), &notReadyCompute{}, cmd, false, nodeapi.VersionSuspendGuestNotReady-1)
+	if below.Workspace == nil || !below.Workspace.Aborted || below.Workspace.AbortedFor != "" {
+		t.Errorf("below the guest's wire answered %+v, want aborted with no reason", below.Workspace)
+	}
+
+	at := execute(t.Context(), &notReadyCompute{}, cmd, false, nodeapi.VersionSuspendGuestNotReady)
+	if at.Workspace == nil || !at.Workspace.Aborted || at.Workspace.AbortedFor != nodeapi.AbortedForGuest {
+		t.Errorf("at the guest's wire answered %+v, want aborted for a guest not ready", at.Workspace)
+	}
+
+	between := execute(t.Context(), &holdingCompute{}, cmd, false, nodeapi.VersionSuspendGuestNotReady-1)
+	if between.Workspace == nil || between.Workspace.AbortedFor != nodeapi.AbortedForAgent {
+		t.Errorf("between the two wires the agent's refusal answered %+v, want its reason kept", between.Workspace)
+	}
+}
+
 // THE HOLDERS OF A HOME ARE NAMED ONLY ON THE WIRE THAT CARRIES THEM (#514 (d)): a plane below it would
 // refuse the whole answer, so it hears only the error, which counts them; at it, the holders.
 func TestAHomesHoldersAreNamedOnlyOnTheWireThatCarriesThem(t *testing.T) {

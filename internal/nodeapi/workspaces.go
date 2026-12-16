@@ -1302,7 +1302,8 @@ type WorkspaceResult struct {
 	// Aborted says a failed suspend was undone and the original VMM runs on.
 	Aborted bool `json:"aborted,omitempty"`
 	// AbortedFor, from VersionSuspendAgentBusy, is why an aborted suspend's guest refused it,
-	// from a closed set: AbortedForAgent alone, or empty for any other reason (#1682).
+	// from a closed set: AbortedForAgent (#1682), AbortedForGuest from VersionSuspendGuestNotReady
+	// (#2186), or empty for any other reason.
 	AbortedFor string `json:"aborted_for,omitempty"`
 	// Holders, from VersionSuspendHolders, are the processes holding its owner's home that a
 	// suspend's guest refused it for, and EndedHolders those it ended at its asking, whether or
