@@ -538,6 +538,12 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 		t.Fatalf("the components were not recorded as %s, the digest kept out of them; billet ran %v", want, f.calls)
 	}
 
+	for _, call := range f.calls {
+		if strings.Contains(strings.Join(call, " "), ChromeRefusedKey+".") {
+			t.Fatalf("a completion that said a digest recorded a refusal: %v", call)
+		}
+	}
+
 	raw, device = stageRaw(t, "content")
 	f = &importFake{device: device}
 
@@ -549,6 +555,10 @@ func TestACompletedGenerationRecordsItsChromeDigestBesideItsComponents(t *testin
 	for _, call := range f.calls {
 		if strings.Contains(strings.Join(call, " "), ChromeKey+".") {
 			t.Fatalf("a completion that said nothing of Chrome recorded a digest: %v", call)
+		}
+
+		if strings.Contains(strings.Join(call, " "), ChromeRefusedKey+".") {
+			t.Fatalf("a completion that said nothing of Chrome recorded a refusal: %v", call)
 		}
 	}
 }
