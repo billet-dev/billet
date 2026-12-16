@@ -132,6 +132,8 @@ type scriptedWire struct {
 	// of the golden's components (#1230); unset, a capture answers no evidence.
 	captures bool
 	captured *[]string
+	// chrome is what a capture says its builder said of Chrome's directory (#1109).
+	chrome string
 	// revision is the barrier revision a capture and a launch refused for a golden too old
 	// say its forks prove (#1321); zero says none. launchRevision is what every other launch's
 	// answer says beside it, which no answer but a refusal for a golden too old stands behind.
@@ -387,6 +389,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			}
 			res.Workspace.GoldenComponents = w.captured
 			res.Workspace.GoldenRevision = w.revision
+			res.Workspace.GoldenChrome = w.chrome
 		}
 	case nodeapi.CommandGoldenDisks:
 		res.Workspace.Disks = w.disks

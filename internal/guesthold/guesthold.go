@@ -81,6 +81,23 @@ const (
 	// yet proved, or one whose hold times nothing, answers "steps" alone. Asked only of a fork whose
 	// proof names StepsRevision or later; an older guest would not answer it.
 	Steps = "steps"
+	// Chrome asks a browser golden's build at its hold what it found of Chrome's directory
+	// (#1109), and is answered "chrome" and one of ChromeVerified and the digest it matched,
+	// ChromeUnverified, or ChromeNone: the guest's word, which a node records as such. A guest
+	// whose billet predates it answers nothing and ends the connection, and stays held.
+	Chrome = "chrome"
+)
+
+// What a golden build's guest says of Chrome's directory at its hold (#1109), a closed set.
+const (
+	// ChromeVerified: the guest took Chrome's path and digested its directory, and the digest
+	// was the one its node gave it, from what its image's completion said. It carries the digest.
+	ChromeVerified = "verified"
+	// ChromeUnverified: a browser golden's build its node gave no digest to compare, so it
+	// compared nothing.
+	ChromeUnverified = "unverified"
+	// ChromeNone: a build that is no browser golden's.
+	ChromeNone = "none"
 )
 
 // StepNames are the steps of a fork's barrier, in the order it runs them (#1910): the kernel's
@@ -135,13 +152,17 @@ const (
 	RefusedTimedOut     = "timed-out"
 	RefusedToken        = "token"
 	RefusedWarm         = "warm"
+	// RefusedChrome: a browser golden's build (#1109) whose Chrome's directory is not the one its
+	// image's completion said, or could not be taken or digested, or whose node's digest could not
+	// be read.
+	RefusedChrome = "chrome"
 )
 
 // refusals is the closed set a node reads.
 var refusals = map[string]bool{
 	RefusedReseed: true, RefusedClock: true, RefusedIdentity: true, RefusedServices: true,
 	RefusedUnsupported: true, RefusedUnsettled: true, RefusedBuild: true, RefusedUnclassified: true,
-	RefusedUnhealthy: true, RefusedTimedOut: true, RefusedToken: true, RefusedWarm: true,
+	RefusedUnhealthy: true, RefusedTimedOut: true, RefusedToken: true, RefusedWarm: true, RefusedChrome: true,
 }
 
 // maxLine bounds a line either end reads: the other end is not trusted to stop. A
@@ -355,6 +376,10 @@ var (
 	// ErrRevisionUnanswered is a guest at its hold that ended the connection before a byte
 	// of its revision: one whose billet predates the question, or whose connection was cut.
 	ErrRevisionUnanswered = errors.New("the guest's hold answered no revision")
+	// ErrChromeUnanswered is a guest at its hold that ended the connection before a byte of what
+	// it found of Chrome's directory: one whose billet predates the question, or whose connection
+	// was cut.
+	ErrChromeUnanswered = errors.New("the guest's hold answered nothing of Chrome's directory")
 	// ErrStepsUnanswered is a guest whose hold ended the connection before answering Steps.
 	ErrStepsUnanswered = errors.New("the guest's hold answered no steps")
 	// ErrReleasedUnproved is a fork asked to prove itself that was already released,
@@ -611,6 +636,53 @@ func askClaimAfter(first string, r *bufio.Reader, stream io.Writer) (string, str
 	return commit, digest, true, nil
 }
 
+// AskChrome reads a guest's "held" from stream and asks what it found of Chrome's directory
+// (#1109): ChromeVerified and the digest it matched, ChromeUnverified with none, or ChromeNone. A
+// guest that ends the connection before a byte of its answer is ErrChromeUnanswered, its billet
+// older than the question or its connection cut; one that answers anything else is ErrNotHeld.
+// What it says is its word, never checked here against anything but its shape. The guest stays
+// held whatever it answers.
+func AskChrome(stream io.ReadWriter) (string, string, error) {
+	r := bufio.NewReader(stream)
+
+	first, err := ReadLine(r)
+	if err != nil {
+		return "", "", fmt.Errorf("guesthold: read %q: %w", Held, err)
+	}
+
+	if err := refusalIn(first); err != nil {
+		return "", "", err
+	}
+
+	if first != Held {
+		// NEVER QUOTED: the line is the guest's.
+		return "", "", fmt.Errorf("%w: expected %q", ErrNotHeld, Held)
+	}
+
+	if _, err := io.WriteString(stream, Chrome+"\n"); err != nil {
+		return "", "", fmt.Errorf("guesthold: write %q: %w", Chrome, err)
+	}
+
+	answer, err := ReadLine(r)
+
+	switch {
+	case errors.Is(err, io.EOF):
+		return "", "", ErrChromeUnanswered
+	case err != nil:
+		return "", "", fmt.Errorf("guesthold: read what the guest found of Chrome's directory: %w", err)
+	}
+
+	switch fields := strings.Split(answer, " "); {
+	case len(fields) == 3 && fields[0] == Chrome && fields[1] == ChromeVerified && IsChromeDigest(fields[2]):
+		return ChromeVerified, fields[2], nil
+	case len(fields) == 2 && fields[0] == Chrome && (fields[1] == ChromeUnverified || fields[1] == ChromeNone):
+		return fields[1], "", nil
+	default:
+		// NEVER QUOTED: the line is the guest's.
+		return "", "", fmt.Errorf("%w: what it found of Chrome's directory is not one", ErrNotHeld)
+	}
+}
+
 // maxRevision bounds a revision a guest may say: far past any this billet will reach, and
 // short enough that no number it reads overflows.
 const maxRevision = 1 << 16
@@ -755,6 +827,10 @@ func parseSteps(answer string) ([]StepTime, error) {
 
 // isCommit is a whole commit's name as git writes one.
 func isCommit(s string) bool { return len(s) == 40 && lowerHex(s) }
+
+// IsChromeDigest reports whether s is version 1 of a digest of Chrome's directory (#1109): a SHA-256
+// in lower-case hex, bare.
+func IsChromeDigest(s string) bool { return len(s) == 64 && lowerHex(s) }
 
 // isFileDigest is a declaration's digest: sha256 and 64 lowercase hexadecimal digits.
 func isFileDigest(s string) bool {
@@ -1132,6 +1208,9 @@ type Fork struct {
 	// Output answers what an unfit golden build said (its transcript's last bytes, at most
 	// MaxOutput), asked only once it answered unfit. Nil, or nothing, says none.
 	Output func() []byte
+	// Chrome answers what a golden build found of Chrome's directory (#1109): ChromeVerified and
+	// the digest it matched, ChromeUnverified, or ChromeNone, and nothing else. Nil is ChromeNone.
+	Chrome func() (word, digest string)
 
 	mu      sync.Mutex
 	asked   bool
@@ -1296,6 +1375,25 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 		// WHICH CHECK REFUSED IT, once its barrier ran and refused (#2065): the guest's word.
 		if _, err := io.WriteString(stream, encodeRefusal(fork)+"\n"); err != nil {
 			return false, fmt.Errorf("guesthold: write %q: %w", Refusal, err)
+		}
+
+		return false, nil
+	case got == Chrome:
+		// WHAT A GOLDEN'S BUILD FOUND OF CHROME'S DIRECTORY (#1109), only before it is proved: a
+		// fork's is its golden's, said at the golden's capture.
+		answer := Chrome + " " + ChromeNone
+
+		if fork.Chrome != nil && !fork.ran() {
+			switch word, digest := fork.Chrome(); {
+			case word == ChromeVerified && IsChromeDigest(digest):
+				answer = Chrome + " " + ChromeVerified + " " + digest
+			case word == ChromeUnverified:
+				answer = Chrome + " " + ChromeUnverified
+			}
+		}
+
+		if _, err := io.WriteString(stream, answer+"\n"); err != nil {
+			return false, fmt.Errorf("guesthold: write %q: %w", Chrome, err)
 		}
 
 		return false, nil

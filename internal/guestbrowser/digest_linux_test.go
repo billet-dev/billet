@@ -381,3 +381,29 @@ func TestTheDigestTakesSixtyFourDirectoriesDeepAndNoMore(t *testing.T) {
 		}
 	}
 }
+
+// A FILE ANOTHER HOLDS OPEN FOR WRITING IS REFUSED, never digested past (#1109): it could change after
+// the digest, whatever its path's modes say; closed, it is digested.
+func TestTheDigestRefusesAFileOpenForWriting(t *testing.T) {
+	t.Parallel()
+
+	dir := digestTree(t)
+
+	f, err := os.OpenFile(filepath.Join(dir, "locales", "fr.pak"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := Digest(dir)
+	if err == nil || sum != "" || !strings.Contains(err.Error(), "open for writing") {
+		t.Errorf("a directory with a file open for writing answered %q, %v, want it refused", sum, err)
+	}
+
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Digest(dir); err != nil {
+		t.Errorf("once the writer closed, the directory answered %v, want it digested", err)
+	}
+}

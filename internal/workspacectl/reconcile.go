@@ -202,6 +202,22 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		components = res.Workspace.GoldenComponents
 	}
 
+	// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY (#1109), BEFORE ITS EVIDENCE, so a write
+	// that failed is asked again with the capture, which answers the same once it published: verified
+	// only where a process whose pairing carries the word says it, unverified for anything else, an
+	// older node's or guest's silence among it.
+	if checksChrome(g) {
+		chrome := workspace.GoldenChromeUnverified
+		if target.Wire >= nodeapi.VersionChromeCheck && res.Workspace.GoldenChrome == nodeapi.ChromeVerified {
+			chrome = workspace.GoldenChromeVerified
+		}
+
+		if _, err := c.alloc.RecordGoldenChrome(ctx, g.ID, chrome); err != nil {
+			return fmt.Errorf("capture of %s on %s: record what its builder said of Chrome's directory: %w",
+				b.ID, b.Node, err)
+		}
+	}
+
 	err = c.alloc.RecordGoldenEvidenceWith(ctx, b.ID, b.Epoch, incarnation, c.deployment, workspace.GoldenEvidence{
 		Deployment: ev.Deployment, Builder: ev.Builder, Scope: ev.Scope, Disk: ev.Disk,
 		Fingerprint: ev.Fingerprint, Record: ev.Record, State: ev.State, Memory: ev.Memory,
@@ -220,6 +236,13 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	}
 
 	return err
+}
+
+// checksChrome reports whether g's build checks Chrome's directory at its hold (#1109): a browser
+// golden's, on Firecracker, whose builder holds for its capture. Another backend's browser golden
+// has no such hold, and records nothing of Chrome.
+func checksChrome(g workspace.Golden) bool {
+	return g.Kind == workspace.GoldenBrowser && g.Provider == config.ProviderFirecracker
 }
 
 // launchBuild asks a golden build's host to start it: an application's through its own
@@ -242,8 +265,11 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		}
 	}
 
+	// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY AT ITS HOLD (#1109), on a backend whose hold
+	// does; a node below VersionChromeCheck ignores it, and its golden records unverified.
 	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
-		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk}, minWire)
+		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
+			BrowserGolden: checksChrome(g)}, minWire)
 
 	return err
 }

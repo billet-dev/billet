@@ -35,14 +35,38 @@ func TestTheAgentReadsNothingPerLeaseUntilItsHoldIsReleased(t *testing.T) {
 		app        string
 		keysUnread bool
 		goldenExit int
-		want       []string
-		wantExit   int
+		// browser and chrome are what the metadata says for golden-browser and golden-chrome, as
+		// hold is (#1109).
+		browser  string
+		chrome   string
+		want     []string
+		wantExit int
 	}{
 		{name: "a released golden build", hold: "1",
-			want: []string{"fetch hold-for-capture", "fetch golden-application", "billet guest hold",
-				"mint until-answered", "contract until-read", "after"}},
+			want: []string{"fetch hold-for-capture", "fetch golden-application", "fetch golden-browser",
+				"billet guest hold", "mint until-answered", "contract until-read", "after"}},
 		{name: "a hold that ends without a release", hold: "1", holdExit: 1,
-			want: []string{"fetch hold-for-capture", "fetch golden-application", "billet guest hold"}, wantExit: 1},
+			want: []string{"fetch hold-for-capture", "fetch golden-application", "fetch golden-browser",
+				"billet guest hold"}, wantExit: 1},
+		// A BROWSER GOLDEN'S BUILD (#1109): its digest given, none given, or one unread.
+		{name: "a browser golden's build", hold: "1", browser: "1", chrome: chromeDigest,
+			want: append(browserReads(), "billet guest hold --browser --chrome-digest "+chromeDigest,
+				"mint until-answered", "contract until-read", "after")},
+		{name: "a browser golden's build given no digest", hold: "1", browser: "1",
+			want: append(browserReads(), "billet guest hold --browser", "mint until-answered",
+				"contract until-read", "after")},
+		{name: "a browser golden's build whose digest could not be read", hold: "1", browser: "1", chrome: "?",
+			want: append(browserReads(), "billet guest hold --browser --chrome-unread", "mint until-answered",
+				"contract until-read", "after")},
+		{name: "a browser golden's build whose digest reads empty", hold: "1", browser: "1", chrome: "-",
+			want: append(browserReads(), "billet guest hold --browser --chrome-unread", "mint until-answered",
+				"contract until-read", "after")},
+		{name: "a build whose browser key could not be read", hold: "1", browser: "?",
+			want: []string{"fetch hold-for-capture", "fetch golden-application", "fetch golden-browser",
+				"billet guest hold --browser --chrome-unread", "mint until-answered", "contract until-read", "after"}},
+		{name: "a build whose browser key reads anything but 1", hold: "1", browser: "yes",
+			want: []string{"fetch hold-for-capture", "fetch golden-application", "fetch golden-browser",
+				"billet guest hold --browser --chrome-unread", "mint until-answered", "contract until-read", "after"}},
 		{name: "a job's guest", want: []string{"fetch hold-for-capture", "after"}},
 		{name: "a value that is not 1", hold: "yes", want: []string{"fetch hold-for-capture", "after"}},
 		{name: "a key that could not be read", hold: "?", want: []string{"fetch hold-for-capture"}, wantExit: 1},
@@ -96,6 +120,23 @@ fetch() {
 		printf '%s' "$APP"
 		return 0
 	fi
+	if [ "$1" = golden-browser ] && [ "$BROWSER" = "?" ]; then
+		return 1
+	fi
+	if [ "$1" = golden-browser ] && [ -n "$BROWSER" ]; then
+		printf '%s' "$BROWSER"
+		return 0
+	fi
+	if [ "$1" = golden-chrome ] && [ "$CHROME" = "?" ]; then
+		return 1
+	fi
+	if [ "$1" = golden-chrome ] && [ "$CHROME" = "-" ]; then
+		return 0
+	fi
+	if [ "$1" = golden-chrome ] && [ -n "$CHROME" ]; then
+		printf '%s' "$CHROME"
+		return 0
+	fi
 	case "$1" in golden-repository|golden-commit|golden-digest|golden-build-timeout)
 		if [ "$KEYS_UNREAD" = 1 ]; then return 1; fi
 	esac
@@ -117,7 +158,8 @@ echo after >>"$CALLS"
 			cmd.Env = append(os.Environ(), "CALLS="+calls, "HOLD="+tc.hold,
 				"HOLD_EXIT="+strconv.Itoa(tc.holdExit), "GUEST_BILLET="+billet, "APP="+tc.app,
 				"KEYS_UNREAD="+map[bool]string{false: "0", true: "1"}[tc.keysUnread],
-				"GOLDEN_EXIT="+strconv.Itoa(tc.goldenExit), "COMMIT="+holdCommit, "DIGEST="+holdDigest)
+				"GOLDEN_EXIT="+strconv.Itoa(tc.goldenExit), "COMMIT="+holdCommit, "DIGEST="+holdDigest,
+				"BROWSER="+tc.browser, "CHROME="+tc.chrome)
 
 			out, err := cmd.CombinedOutput()
 
@@ -151,6 +193,15 @@ const (
 
 // nothingToBuild is the build run with nothing to build, which records it unfit.
 const nothingToBuild = "billet guest golden build --repository  --commit  --digest  --timeout "
+
+// chromeDigest is a digest of Chrome's directory as a node gives one (#1109).
+const chromeDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// browserReads is what a browser golden's build reads before it holds (#1109).
+func browserReads() []string {
+	return []string{"fetch hold-for-capture", "fetch golden-application", "fetch golden-browser",
+		"fetch golden-chrome"}
+}
 
 // appReads is what an application's build reads before it builds.
 func appReads() []string {
