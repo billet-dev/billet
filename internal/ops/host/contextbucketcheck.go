@@ -15,17 +15,26 @@ import (
 // codeAccessDenied is S3's refusal of a request its caller is not granted.
 const codeAccessDenied = "AccessDenied"
 
+// contextBucketAnswer is what the context store's bucket answered: whether it keeps a
+// deleted version's object, its versioning and the keys judged, and whether it is a bucket.
+type contextBucketAnswer struct {
+	kept       bool
+	versioning string
+	scope      string
+	bucket     bool
+}
+
 // contextBucketRead is what reportContextBucket asks of the context store's bucket:
 // app.ContextBucketRetention, or a test's.
 type contextBucketRead func(ctx context.Context, block *config.BrowserContextsConfig, deployment string) (
-	kept bool, versioning string, bucket bool, err error)
+	contextBucketAnswer, error)
 
 // readContextBucket is the bucket's own answer, through internal/app.
 func readContextBucket(ctx context.Context, block *config.BrowserContextsConfig, deployment string,
-) (bool, string, bool, error) {
+) (contextBucketAnswer, error) {
 	r, bucket, err := app.ContextBucketRetention(ctx, block, deployment)
 
-	return r.Kept(), r.Versioning, bucket, err
+	return contextBucketAnswer{kept: r.Kept(), versioning: r.Versioning, scope: r.Scope, bucket: bucket}, err
 }
 
 // reportContextBucket says whether server.browsers.contexts' bucket keeps the objects of
@@ -59,16 +68,23 @@ func reportContextBucket(ctx context.Context, env cli.Env, cfg *config.Config, s
 		return
 	}
 
-	scope := s3.Prefix + "/"
-
 	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
-	if err != nil || !found {
+
+	switch {
+	case err != nil:
+		// UNREAD IS SAID: every deployment's versions are judged instead, which only a rule over
+		// the whole prefix expires, so a rule over this deployment's alone may warn.
+		fmt.Fprintf(env.Stdout, "contexts this host's deployment identity could not be read (%v), so its context "+
+			"bucket is judged\n", err)
+		fmt.Fprintf(env.Stdout, "         over every deployment's versions under %s/\n", s3.Prefix)
+
 		deployment = ""
-	} else {
-		scope += deployment + "/browser-contexts/"
+	case !found:
+		deployment = ""
 	}
 
-	kept, versioning, bucket, err := read(ctx, block, deployment)
+	answer, err := read(ctx, block, deployment)
+	kept, versioning, scope, bucket := answer.kept, answer.versioning, answer.scope, answer.bucket
 
 	refusal, refused := errors.AsType[*awss3.Refusal](err)
 

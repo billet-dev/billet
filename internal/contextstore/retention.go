@@ -52,6 +52,8 @@ type Retention struct {
 	// Expired is whether an enabled lifecycle rule expires every noncurrent version under
 	// the store's prefix.
 	Expired bool
+	// Scope is the keys judged: the deployment's own, or every deployment's under the prefix.
+	Scope string
 }
 
 // Kept is whether a deleted version's object may stay in the bucket for good: a bucket that
@@ -86,7 +88,7 @@ func (s S3) Retention(ctx context.Context, deployment string) (Retention, error)
 		return Retention{}, err
 	}
 
-	r := Retention{}
+	r := Retention{Scope: scope}
 
 	if versioning.Status != nil {
 		switch *versioning.Status {

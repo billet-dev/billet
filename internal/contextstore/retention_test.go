@@ -1,12 +1,14 @@
 package contextstore_test
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/awscreds"
+	"github.com/billet-dev/billet/internal/awss3"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/contextstore"
 )
@@ -42,6 +44,12 @@ func TestAContextBucketSaysWhatADeletedVersionLeaves(t *testing.T) {
 		"a rule over this deployment's versions": {versioning: enabled, deployment: deployment,
 			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/" + deployment + "/</Prefix></Filter>" +
 				"<Status>Enabled</Status>" + expire), want: expired},
+		"a rule over this deployment's contexts": {versioning: enabled, deployment: deployment,
+			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/" + deployment + "/browser-contexts/</Prefix>" +
+				"</Filter><Status>Enabled</Status>" + expire), want: expired},
+		"a rule beside this deployment's contexts": {versioning: enabled, deployment: deployment,
+			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/" + deployment + "/browser-contextsX</Prefix>" +
+				"</Filter><Status>Enabled</Status>" + expire), want: kept},
 		"a rule over one deployment's, asked of every one's": {versioning: enabled,
 			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/" + deployment + "/</Prefix></Filter>" +
 				"<Status>Enabled</Status>" + expire), want: kept},
@@ -180,14 +188,27 @@ func TestAContextBucketSaysWhatADeletedVersionLeaves(t *testing.T) {
 
 			got, err := newS3(t, f).Retention(t.Context(), c.deployment)
 
+			wantScope := "billet-browser-contexts/"
+			if c.deployment != "" {
+				wantScope += c.deployment + "/browser-contexts/"
+			}
+
 			switch {
 			case c.refused != "":
 				if err == nil || !strings.Contains(err.Error(), c.refused) {
 					t.Errorf("Retention answered %+v, %v, want an error naming %q", got, err, c.refused)
 				}
+
+				// S3'S OWN REFUSAL TRAVELS AS ITSELF, which billet check names the grant by.
+				if refusal, ok := errors.AsType[*awss3.Refusal](err); c.refused == "AccessDenied" &&
+					(!ok || refusal.Code != "AccessDenied") {
+					t.Errorf("Retention's refusal %v does not carry S3's AccessDenied", err)
+				}
 			case err != nil:
 				t.Errorf("Retention: %v", err)
-			case got != c.want:
+			case got.Scope != wantScope:
+				t.Errorf("Retention judged %q, want %q", got.Scope, wantScope)
+			case got != func() contextstore.Retention { w := c.want; w.Scope = got.Scope; return w }():
 				t.Errorf("Retention answered %+v, want %+v", got, c.want)
 			}
 		})

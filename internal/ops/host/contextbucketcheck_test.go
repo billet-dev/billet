@@ -62,6 +62,7 @@ func TestCheckSaysWhatTheContextBucketKeeps(t *testing.T) {
 	for name, c := range map[string]struct {
 		cfg         *config.Config
 		identity    bool
+		damaged     bool
 		maintenance bool
 		kept        bool
 		versioning  string
@@ -76,7 +77,11 @@ func TestCheckSaysWhatTheContextBucketKeeps(t *testing.T) {
 				"under billet-browser-contexts/:"},
 			never: []string{"UNCHECKED"}},
 		"kept, this deployment's": {cfg: bucketed(""), identity: true, kept: true, versioning: "Enabled",
-			asked: true, want: []string{"under billet-browser-contexts/" + checkedDeployment + "/browser-contexts/:"}},
+			asked: true, want: []string{"under billet-browser-contexts/" + checkedDeployment + "/browser-contexts/:"},
+			never: []string{"could not be read"}},
+		"an identity that cannot be read": {cfg: bucketed(""), damaged: true, kept: true, versioning: "Enabled",
+			asked: true, want: []string{"deployment identity could not be read",
+				"over every deployment's versions under billet-browser-contexts/", "under billet-browser-contexts/:"}},
 		"suspended and kept": {cfg: bucketed(""), kept: true, versioning: "Suspended", asked: true,
 			want: []string{"contexts warning: billet-contexts is versioned (Suspended)"}},
 		"never versioned": {cfg: bucketed(""), asked: true,
@@ -111,9 +116,14 @@ func TestCheckSaysWhatTheContextBucketKeeps(t *testing.T) {
 			if c.cfg.Server != nil {
 				c.cfg.Server.IdentityDir = t.TempDir()
 
-				if c.identity {
+				written := map[bool]string{true: checkedDeployment + "\n"}[c.identity]
+				if c.damaged {
+					written = "not an id\n"
+				}
+
+				if written != "" {
 					if err := os.WriteFile(filepath.Join(c.cfg.Server.IdentityDir, "deployment-id"),
-						[]byte(checkedDeployment+"\n"), 0o600); err != nil {
+						[]byte(written), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -124,10 +134,17 @@ func TestCheckSaysWhatTheContextBucketKeeps(t *testing.T) {
 			asked, handed := false, "unasked"
 
 			reportContextBucket(t.Context(), cli.Env{Stdout: &out}, c.cfg, c.maintenance,
-				func(_ context.Context, _ *config.BrowserContextsConfig, deployment string) (bool, string, bool, error) {
+				func(_ context.Context, b *config.BrowserContextsConfig, deployment string) (contextBucketAnswer, error) {
 					asked, handed = true, deployment
 
-					return c.kept, c.versioning, !c.notBucket, c.err
+					// THE SCOPE THE STORE WOULD JUDGE, as its own Retention builds it.
+					scope := b.ContextStoreS3().Prefix + "/"
+					if deployment != "" {
+						scope += deployment + "/browser-contexts/"
+					}
+
+					return contextBucketAnswer{kept: c.kept, versioning: c.versioning, scope: scope,
+						bucket: !c.notBucket}, c.err
 				})
 
 			if asked != c.asked {
