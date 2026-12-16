@@ -756,10 +756,11 @@ type captureRecord struct {
 	Record string `json:"record,omitempty"`
 }
 
-// browserBuildRecord is a browser golden's build (#1109): the digest of Chrome's directory its
-// generation's completion said, empty where it said none.
+// browserBuildRecord is a browser golden's build (#1109): the generation its root was cloned from,
+// and the digest of Chrome's directory that generation's completion said, empty where it said none.
 type browserBuildRecord struct {
-	Chrome string `json:"chrome,omitempty"`
+	Generation string `json:"generation,omitempty"`
+	Chrome     string `json:"chrome,omitempty"`
 }
 
 // applicationRecord is the application a golden build's guest was started to bring up, by

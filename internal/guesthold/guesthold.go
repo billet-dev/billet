@@ -673,7 +673,7 @@ func AskChrome(stream io.ReadWriter) (string, string, error) {
 	}
 
 	switch fields := strings.Split(answer, " "); {
-	case len(fields) == 3 && fields[0] == Chrome && fields[1] == ChromeVerified && isChromeDigest(fields[2]):
+	case len(fields) == 3 && fields[0] == Chrome && fields[1] == ChromeVerified && IsChromeDigest(fields[2]):
 		return ChromeVerified, fields[2], nil
 	case len(fields) == 2 && fields[0] == Chrome && (fields[1] == ChromeUnverified || fields[1] == ChromeNone):
 		return fields[1], "", nil
@@ -828,11 +828,11 @@ func parseSteps(answer string) ([]StepTime, error) {
 // isCommit is a whole commit's name as git writes one.
 func isCommit(s string) bool { return len(s) == 40 && lowerHex(s) }
 
-// isFileDigest is a declaration's digest: sha256 and 64 lowercase hexadecimal digits.
-// isChromeDigest reports whether s is version 1 of a digest of Chrome's directory: a SHA-256 in
-// lower-case hex, bare.
-func isChromeDigest(s string) bool { return len(s) == 64 && lowerHex(s) }
+// IsChromeDigest reports whether s is version 1 of a digest of Chrome's directory (#1109): a SHA-256
+// in lower-case hex, bare.
+func IsChromeDigest(s string) bool { return len(s) == 64 && lowerHex(s) }
 
+// isFileDigest is a declaration's digest: sha256 and 64 lowercase hexadecimal digits.
 func isFileDigest(s string) bool {
 	hex, ok := strings.CutPrefix(s, "sha256:")
 
@@ -1385,7 +1385,7 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 
 		if fork.Chrome != nil && !fork.ran() {
 			switch word, digest := fork.Chrome(); {
-			case word == ChromeVerified && isChromeDigest(digest):
+			case word == ChromeVerified && IsChromeDigest(digest):
 				answer = Chrome + " " + ChromeVerified + " " + digest
 			case word == ChromeUnverified:
 				answer = Chrome + " " + ChromeUnverified

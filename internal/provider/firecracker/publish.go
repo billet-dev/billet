@@ -138,7 +138,10 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 
 	// AND WHAT IT FOUND OF CHROME'S DIRECTORY (#1109), its word, asked before the lock as its
 	// revision is, and judged under it against what this node recorded it was given.
-	chromeWord, chromeDigest := p.heldChrome(ctx, id)
+	chromeWord, chromeDigest, err := p.heldChrome(ctx, id)
+	if err != nil {
+		return provider.SnapshotEvidence{}, err
+	}
 
 	unlock, err := p.lockLease(ctx, id)
 	if err != nil {
@@ -326,7 +329,7 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 	// that carries one; with its name in the jail's record, the builder's teardown removes
 	// it by that name before the clone goes. One an earlier attempt recorded is settled
 	// first, so a retry never carries it into the golden.
-	chrome := judgeChrome(res.BrowserBuild, chromeWord, chromeDigest)
+	chrome := judgeChrome(res.BrowserBuild, shape.Image, chromeWord, chromeDigest)
 
 	generation, err := p.recordCaptureGeneration(ctx, goldens, j, res,
 		captureRecord{Snapshot: snapshot, Scope: scope, Revision: revision, Chrome: chrome})
@@ -465,19 +468,32 @@ func (p *Provider) heldRevision(ctx context.Context, id string) int {
 }
 
 // heldChrome asks a golden build's guest, at its hold, what it found of Chrome's directory
-// (#1109): its word and the digest it says it matched. One connection, never asked again, as its
-// revision is: a guest whose billet predates the question answers none, and an answer lost is
-// could-not-tell, which fails nothing and records nothing.
-func (p *Provider) heldChrome(ctx context.Context, id string) (string, string) {
+// (#1109): its word and the digest it says it matched. A guest whose billet predates the question
+// answers none (guesthold.ErrChromeUnanswered), which is said as nothing. AN ANSWER LOST WHERE A
+// DIGEST WAS GIVEN FAILS THIS ATTEMPT, asked again on the next, rather than a golden recorded
+// unverified for good on a word it never heard; one given none compared nothing, and its answer
+// lost is said as nothing.
+func (p *Provider) heldChrome(ctx context.Context, id string) (string, string, error) {
 	// ONLY A BROWSER GOLDEN'S BUILD IS ASKED, as its record says it was launched: the record is
 	// written before its guest starts, and judged again under the lease's lock.
+	// A RECORD THAT COULD NOT BE READ IS COULD-NOT-TELL, which fails the attempt as the capture's own
+	// read under the lock would; no jail is the capture's own to refuse.
 	j, found, err := p.findJail(id)
-	if err != nil || !found {
-		return "", ""
+	if err != nil {
+		return "", "", err
 	}
 
-	if res, err := resourcesOf(j); err != nil || res.BrowserBuild == nil {
-		return "", ""
+	if !found {
+		return "", "", nil
+	}
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		return "", "", err
+	}
+
+	if res.BrowserBuild == nil {
+		return "", "", nil
 	}
 
 	var word, digest string
@@ -493,23 +509,28 @@ func (p *Provider) heldChrome(ctx context.Context, id string) (string, string) {
 
 		return err
 	})
-	if err != nil {
-		p.log.Info("a golden build's guest did not say what it found of Chrome's directory; the golden records "+
-			"nothing of it", "builder", id, "error", err)
+	switch {
+	case err == nil:
+		return word, digest, nil
+	case errors.Is(err, guesthold.ErrChromeUnanswered) || res.BrowserBuild.Chrome == "":
+		p.log.Info("a browser golden build's guest did not say what it found of Chrome's directory; its golden "+
+			"reads unverified", "builder", id, "error", err)
 
-		return "", ""
+		return "", "", nil
+	default:
+		return "", "", fmt.Errorf("firecracker: capture %s: what its guest found of Chrome's directory, which it "+
+			"was given a digest of, was not heard, so the capture is asked again: %w", id, err)
 	}
-
-	return word, digest
 }
 
 // judgeChrome is what a capture records of Chrome's directory (provider.SnapshotEvidence.Chrome,
-// #1109): verified only where the build is a browser golden's this node gave a digest, and its
-// guest said it matched that digest and no other; unverified only where it was given none and its
-// guest said it compared none; nothing for any other answer, or no browser golden's build.
-func judgeChrome(build *browserBuildRecord, word, digest string) string {
+// #1109): verified only where the build is a browser golden's this node gave a digest, read for
+// the generation the build booted, and its guest said it matched that digest and no other;
+// unverified only where it was given none and its guest said it compared none; nothing for any
+// other answer, or no browser golden's build.
+func judgeChrome(build *browserBuildRecord, booted, word, digest string) string {
 	switch {
-	case build == nil:
+	case build == nil || build.Generation != booted:
 		return ""
 	case build.Chrome != "" && word == guesthold.ChromeVerified && digest == build.Chrome:
 		return provider.ChromeVerified

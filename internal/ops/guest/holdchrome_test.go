@@ -32,13 +32,14 @@ func TestABrowserGoldensBuildIsFitOnlyOnTheDigestItWasGiven(t *testing.T) {
 		fit                bool
 		hardened, digested bool
 	}{
-		"a match":                     {expected: want, got: want, word: guesthold.ChromeVerified, fit: true, hardened: true, digested: true},
-		"a mismatch":                  {expected: want, got: strings.Repeat("b", 64), word: guesthold.ChromeUnverified, hardened: true, digested: true},
-		"a digest not made":           {expected: want, digestErr: errors.New("a fifo"), word: guesthold.ChromeUnverified, hardened: true, digested: true},
-		"a path not taken":            {expected: want, hardenErr: errors.New("not root's"), word: guesthold.ChromeUnverified, hardened: true},
-		"a digest given that is none": {expected: "sha256:" + want, word: guesthold.ChromeUnverified},
-		"a digest unread":             {unread: true, word: guesthold.ChromeUnverified},
-		"none given":                  {word: guesthold.ChromeUnverified, fit: true},
+		"a match":                               {expected: want, got: want, word: guesthold.ChromeVerified, fit: true, hardened: true, digested: true},
+		"a mismatch":                            {expected: want, got: strings.Repeat("b", 64), word: guesthold.ChromeUnverified, hardened: true, digested: true},
+		"a digest not made":                     {expected: want, digestErr: errors.New("a fifo"), word: guesthold.ChromeUnverified, hardened: true, digested: true},
+		"a path not taken":                      {expected: want, hardenErr: errors.New("not root's"), word: guesthold.ChromeUnverified, hardened: true},
+		"a digest given its length and not hex": {expected: strings.Repeat("g", 64), word: guesthold.ChromeUnverified},
+		"a digest given that is none":           {expected: "sha256:" + want, word: guesthold.ChromeUnverified},
+		"a digest unread":                       {unread: true, word: guesthold.ChromeUnverified},
+		"none given":                            {word: guesthold.ChromeUnverified, fit: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -96,16 +97,21 @@ func TestABrowserGoldensBuildIsFitOnlyOnTheDigestItWasGiven(t *testing.T) {
 func TestTheHoldRefusesFlagsThatSayTwoBuilds(t *testing.T) {
 	t.Parallel()
 
-	for name, args := range map[string][]string{
-		"both kinds":                  {"--browser", "--application"},
-		"a digest for no browser":     {"--chrome-digest", strings.Repeat("a", 64)},
-		"an unread digest for no one": {"--chrome-unread"},
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"both kinds":                  {[]string{"--browser", "--application"}, "never both"},
+		"a digest for no browser":     {[]string{"--chrome-digest", strings.Repeat("a", 64)}, "are given only with --browser"},
+		"an unread digest for no one": {[]string{"--chrome-unread"}, "are given only with --browser"},
 	} {
 		env, _, _ := testEnv()
 
-		err := hold(t.Context(), env, args)
-		if err == nil || !strings.Contains(err.Error(), "billet guest hold:") {
-			t.Errorf("%s: the hold answered %v, want its flags refused", name, err)
+		// EACH REFUSED BY ITS OWN GUARD, before anything listens: a hold that carried on would fail
+		// later, for another reason, saying something else.
+		err := hold(t.Context(), env, c.args)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the hold answered %v, want it refused saying %q", name, err, c.want)
 		}
 	}
 }

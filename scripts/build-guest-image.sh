@@ -1745,8 +1745,11 @@ if [ "$hold_read" -eq 0 ] && [ "$hold" = 1 ]; then
 			else
 				chrome_read=0
 				chrome=$(fetch golden-chrome) || chrome_read=$?
-				if [ "$chrome_read" -eq 0 ]; then
+				if [ "$chrome_read" -eq 0 ] && [ -n "$chrome" ]; then
 					hold_args+=(--chrome-digest "$chrome")
+				elif [ "$chrome_read" -eq 0 ]; then
+					log "the digest of Chrome's directory this build compares read empty, so it holds unfit"
+					hold_args+=(--chrome-unread)
 				elif [ "$chrome_read" -ne 3 ]; then
 					log "could not read the digest of Chrome's directory this build compares, so it holds unfit"
 					hold_args+=(--chrome-unread)

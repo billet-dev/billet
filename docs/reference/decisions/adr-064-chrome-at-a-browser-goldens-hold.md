@@ -15,8 +15,8 @@ Part A ([#2164](https://github.com/billet-dev/billet/pull/2164)) records what a 
 **The build's guest checks Chrome's directory once, at its hold, before it answers anything.**
 
 - A browser golden's build on Firecracker is launched saying so (`WorkspaceCommand.BrowserGolden`, wire 126).
-- Its node reads the digest the build's own generation recorded, for the exact generation its root is cloned from. It records that digest in the build's jail and gives it to the guest in its metadata (`golden-chrome`).
-- At its hold, the guest takes Chrome's path (harden), digests the directory and compares the result with the digest it was given. It does this once, before it answers its first connection, because a cold digest of Chrome's 479 MB took 3.1–4.3 s on billet-testenv's local disk (2026-12-16). That is past what the hold may spend on one connection, and nothing of a lease runs in a build to change the directory afterwards.
+- Its node reads the digest the build's own generation recorded, for the exact generation its root is cloned from. It reads only once the clone has settled which generation that is: a browser golden names its image by an alias such as `chrome@verified`, which resolves at the clone and may take the next generation. The node records the generation and its digest in the build's jail, and gives the digest to the guest in its metadata (`golden-chrome`).
+- At its hold, the guest takes Chrome's path (harden), digests the directory and compares the result with the digest it was given. The digest refuses a file that any process still holds open for writing, by a read lease, since harden changes modes and revokes no open descriptor; a process that opened one before the path was taken could otherwise write after the digest. It does this once, before it answers its first connection, because a cold digest of Chrome's 479 MB took 3.1–4.3 s on billet-testenv's local disk (2026-12-16). That is past what the hold may spend on one connection, and nothing of a lease runs in a build to change the directory afterwards.
 
 **Anything but a match is unfit, where a digest was given.** The build is unfit (`guesthold.RefusedChrome`, `nodeapi.UnfitChrome`), and the golden fails once it is still unfit past the capture's grace (#2157). Each of these counts:
 
@@ -30,8 +30,8 @@ Part A ([#2164](https://github.com/billet-dev/billet/pull/2164)) records what a 
 
 **What the guest said is recorded on the golden as its word.**
 
-- The capture asks the hold what it found (`guesthold.AskChrome`). It counts the answer as verified only where the guest says it matched, and the digest it names is the one the node recorded giving it.
-- The plane records `verified` only from a node at wire 126 or later that says so, and `unverified` for anything else, the silence of an older node or guest among it (migration 165, `goldens.chrome`, written once).
+- The capture asks the hold what it found (`guesthold.AskChrome`). It counts the answer as verified only where the guest says it matched, the digest it names is the one the node recorded giving it, and that digest was read for the generation the build booted. Where a digest was given and the answer was not heard, the capture attempt fails and is asked again, rather than a golden recorded unverified for good on a word it never heard. A guest whose billet predates the question is told apart by its silence, and its golden reads unverified.
+- The plane records `verified` only from a node at wire 126 or later that says so, and `unverified` for anything else, the silence of an older node or guest among it (migration 165, `goldens.chrome`, written once). It records the word before the golden's evidence, so a write that failed is asked again with the capture.
 - A browser golden on another backend records nothing, since its build has no such hold. The same goes for one recorded before migration 165.
 - `billet workspaces goldens show` says it as the guest's word, never as billet's proof. `billet check` says, for each generation that installed Chrome, whether its completion's guest said a digest.
 

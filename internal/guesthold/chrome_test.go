@@ -97,8 +97,10 @@ func TestWhatAGuestFoundOfChromeIsReadWholeOrNotAtAll(t *testing.T) {
 		"not held":                 {first: Released, want: ErrNotHeld},
 	} {
 		node, guest := net.Pipe()
+		done := make(chan struct{})
 
 		go func() {
+			defer close(done)
 			defer guest.Close()
 
 			if _, err := io.WriteString(guest, c.first+"\n"); err != nil {
@@ -124,5 +126,6 @@ func TestWhatAGuestFoundOfChromeIsReadWholeOrNotAtAll(t *testing.T) {
 		}
 
 		_ = node.Close()
+		<-done
 	}
 }

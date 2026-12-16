@@ -58,6 +58,9 @@ func TestTheAgentReadsNothingPerLeaseUntilItsHoldIsReleased(t *testing.T) {
 		{name: "a browser golden's build whose digest could not be read", hold: "1", browser: "1", chrome: "?",
 			want: append(browserReads(), "billet guest hold --browser --chrome-unread", "mint until-answered",
 				"contract until-read", "after")},
+		{name: "a browser golden's build whose digest reads empty", hold: "1", browser: "1", chrome: "-",
+			want: append(browserReads(), "billet guest hold --browser --chrome-unread", "mint until-answered",
+				"contract until-read", "after")},
 		{name: "a build whose browser key could not be read", hold: "1", browser: "?",
 			want: []string{"fetch hold-for-capture", "fetch golden-application", "fetch golden-browser",
 				"billet guest hold --browser --chrome-unread", "mint until-answered", "contract until-read", "after"}},
@@ -126,6 +129,9 @@ fetch() {
 	fi
 	if [ "$1" = golden-chrome ] && [ "$CHROME" = "?" ]; then
 		return 1
+	fi
+	if [ "$1" = golden-chrome ] && [ "$CHROME" = "-" ]; then
+		return 0
 	fi
 	if [ "$1" = golden-chrome ] && [ -n "$CHROME" ]; then
 		printf '%s' "$CHROME"

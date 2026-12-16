@@ -202,6 +202,22 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		components = res.Workspace.GoldenComponents
 	}
 
+	// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY (#1109), BEFORE ITS EVIDENCE, so a write
+	// that failed is asked again with the capture, which answers the same once it published: verified
+	// only where a process whose pairing carries the word says it, unverified for anything else, an
+	// older node's or guest's silence among it.
+	if checksChrome(g) {
+		chrome := workspace.GoldenChromeUnverified
+		if target.Wire >= nodeapi.VersionChromeCheck && res.Workspace.GoldenChrome == nodeapi.ChromeVerified {
+			chrome = workspace.GoldenChromeVerified
+		}
+
+		if _, err := c.alloc.RecordGoldenChrome(ctx, g.ID, chrome); err != nil {
+			return fmt.Errorf("capture of %s on %s: record what its builder said of Chrome's directory: %w",
+				b.ID, b.Node, err)
+		}
+	}
+
 	err = c.alloc.RecordGoldenEvidenceWith(ctx, b.ID, b.Epoch, incarnation, c.deployment, workspace.GoldenEvidence{
 		Deployment: ev.Deployment, Builder: ev.Builder, Scope: ev.Scope, Disk: ev.Disk,
 		Fingerprint: ev.Fingerprint, Record: ev.Record, State: ev.State, Memory: ev.Memory,
@@ -217,21 +233,6 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	// a process whose pairing carries it, and only once its evidence is recorded.
 	if err == nil && target.Wire >= nodeapi.VersionGoldenRevision {
 		recordRevision(ctx, c.alloc, c.log, g.ID, res.Workspace.GoldenRevision)
-	}
-
-	// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY (#1109), once its evidence is
-	// recorded: verified only where a process whose pairing carries the word says it, unverified for
-	// anything else, an older node's or guest's silence among it.
-	if err == nil && checksChrome(g) {
-		chrome := workspace.GoldenChromeUnverified
-		if target.Wire >= nodeapi.VersionChromeCheck && res.Workspace.GoldenChrome == nodeapi.ChromeVerified {
-			chrome = workspace.GoldenChromeVerified
-		}
-
-		if _, rerr := c.alloc.RecordGoldenChrome(ctx, g.ID, chrome); rerr != nil {
-			c.log.Warn("could not record what a browser golden's builder said of Chrome's directory; the golden "+
-				"shows nothing said", "golden", g.ID, "error", rerr)
-		}
 	}
 
 	return err

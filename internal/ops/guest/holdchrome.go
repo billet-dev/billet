@@ -15,21 +15,6 @@ type chromeAtHold struct {
 	unfit  bool
 }
 
-// isChromeDigest reports whether s is version 1 of a digest of Chrome's directory.
-func isChromeDigest(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-
-	return true
-}
-
 // checkChromeAtHold takes Chrome's path and digests its directory, once, before the hold answers
 // anything (#1109), comparing the digest with expected, the one the node gave from what the
 // image's completion said.
@@ -56,7 +41,7 @@ func checkChromeAtHold(
 			"holds unverified")
 
 		return chromeAtHold{word: guesthold.ChromeUnverified}
-	case !isChromeDigest(expected):
+	case !guesthold.IsChromeDigest(expected):
 		log.Warn("the digest of Chrome's directory given is not one, so this browser golden's build is unfit")
 
 		return unfit

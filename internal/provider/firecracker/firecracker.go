@@ -1258,22 +1258,6 @@ func (p *Provider) start(
 		}
 	}
 
-	// A BROWSER GOLDEN'S BUILD, RECORDED BEFORE ITS GUEST STARTS (#1109): the digest of Chrome's
-	// directory its generation's completion said, which its guest compares at its hold and its
-	// capture compares the guest's word with. A record that could not be read refuses the build,
-	// never builds it unverified.
-	if spec.Workload == provider.WorkloadGoldenBuild && spec.GoldenBrowser {
-		rec, err := p.browserBuildOf(ctx, spec)
-		if err == nil {
-			res.BrowserBuild = &rec
-			err = p.writeResources(j, res)
-		}
-
-		if err != nil {
-			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
-		}
-	}
-
 	// AND A WORKSPACE'S NETWORK, RECORDED BEFORE ANY OF IT IS MADE, so a teardown after a
 	// crash knows the veth there may be to find.
 	if spec.Workspace != nil {
@@ -1480,6 +1464,23 @@ func (p *Provider) start(
 		return nil, errors.Join(
 			fmt.Errorf("firecracker: root disk for %s: %w", spec.Name, err),
 			p.unwind(ctx, j, spec, res, err))
+	}
+
+	// A BROWSER GOLDEN'S BUILD, RECORDED BEFORE ITS GUEST STARTS (#1109): the digest of Chrome's
+	// directory the completion of the generation its root was cloned from said, read only once the
+	// clone has settled which generation that is (an alias resolves at the clone, and may take the
+	// next), and that generation with it, which its capture holds the guest's word to. A record that
+	// could not be read refuses the build, never builds it unverified.
+	if spec.Workload == provider.WorkloadGoldenBuild && spec.GoldenBrowser {
+		rec, err := p.browserBuildOf(ctx, spec)
+		if err == nil {
+			res.BrowserBuild = &rec
+			err = p.writeResources(j, res)
+		}
+
+		if err != nil {
+			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+		}
 	}
 
 	// THE FILESYSTEM, NOT ONLY ITS DEVICE. RBD resize makes blocks addressable by
@@ -2013,10 +2014,10 @@ func (p *Provider) browserBuildOf(ctx context.Context, spec provider.Spec) (brow
 		p.log.Info("a browser golden's generation records no digest of Chrome's directory, so its build "+
 			"compares none and its golden reads unverified", "builder", spec.Name, "image", spec.Image)
 
-		return browserBuildRecord{}, nil
+		return browserBuildRecord{Generation: spec.Image}, nil
 	}
 
-	return browserBuildRecord{Chrome: digest}, nil
+	return browserBuildRecord{Generation: spec.Image, Chrome: digest}, nil
 }
 
 // checkGoldenBuild refuses a golden build that would carry anything per-lease into
