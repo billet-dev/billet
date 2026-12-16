@@ -111,6 +111,15 @@ type BrowserHost interface {
 	DialBrowser(ctx context.Context, instance, session string, port int) (io.ReadWriteCloser, error)
 }
 
+// BrowserTeardown is a BrowserHost that holds a teardown to the session its restore recorded
+// (#1138), as its own launch's teardown is held.
+type BrowserTeardown interface {
+	// DestroyBrowser is Destroy of instance only while its record, read under the same hold of the
+	// lease's lock that stops it, says it is session's fork: an instance recorded as another's, or
+	// as no session's, is left as it is, and answered an error with TeardownRequested.
+	DestroyBrowser(ctx context.Context, instance, session string) (Teardown, error)
+}
+
 // CheckBrowser refuses a browser session's spec that is not one: one naming no session
 // or no namespace, one whose namespace carries a volume or a preview port, which only a
 // workspace has, or one carrying a runner registration.

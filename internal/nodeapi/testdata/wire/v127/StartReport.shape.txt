@@ -1,0 +1,6 @@
+StartReport.restored tag omitempty
+StartReport.restored bool
+StartReport.golden tag omitempty
+StartReport.golden string
+StartReport.cold tag omitempty
+StartReport.cold string

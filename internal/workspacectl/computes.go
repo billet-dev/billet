@@ -477,6 +477,17 @@ func forkRefusal(kind nodeapi.CommandKind, res *nodeapi.WorkspaceResult) error {
 // Stop asks a compute's host to stop it, and releases its charge only on the host's
 // proof it is gone.
 func (c *Computes) Stop(ctx context.Context, cmp workspace.Compute) error {
+	return c.stop(ctx, cmp, "")
+}
+
+// StopBrowserSession is Stop of a browser session's compute, naming its session to a node that
+// holds the teardown to it (#1138), so an instance under the compute's name recorded as another
+// session's is never stopped.
+func (c *Computes) StopBrowserSession(ctx context.Context, cmp workspace.Compute, session string) error {
+	return c.stop(ctx, cmp, session)
+}
+
+func (c *Computes) stop(ctx context.Context, cmp workspace.Compute, session string) error {
 	if cmp.Phase == workspace.PhasePlaced {
 		// NEVER ASKED OF ANY HOST, so nothing can have started for it.
 		return c.ledger.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, "stopped before any host was asked to start it", false)
@@ -519,16 +530,24 @@ func (c *Computes) Stop(ctx context.Context, cmp workspace.Compute) error {
 	case workspace.KindWorkspace:
 		dispatch.MinWire = nodeapi.VersionWorkspaceStore
 	case workspace.KindBrowserSession:
-		// A BROWSER SESSION'S VMM BY A PROCESS THAT KNOWS ONE (#1022), whose destroy holds
-		// the instance to the session its restore recorded.
+		// A BROWSER SESSION'S VMM BY A PROCESS THAT KNOWS ONE (#1022); from
+		// VersionBrowserTeardown its destroy holds the instance to the session its restore
+		// recorded (#1138).
 		dispatch.MinWire = nodeapi.VersionBrowserSessions
 	}
 
 	// COULD-NOT-TELL UNTIL ITS NODE SAYS (#1316), as a removal's is.
 	c.homeUnanswered(ctx, cmp.WorkspaceID, cmp, home)
 
-	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceDestroy,
-		nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Home: home}, dispatch)
+	cmd := nodeapi.WorkspaceCommand{Compute: cmp.ID, Provider: cmp.Provider, Home: home}
+
+	// ITS SESSION, TO A NODE THAT HOLDS THE TEARDOWN TO IT (#1138); an older one destroys by the
+	// compute's name, as it always did.
+	if cmp.Kind == workspace.KindBrowserSession && target.Wire >= nodeapi.VersionBrowserTeardown {
+		cmd.BrowserSession = session
+	}
+
+	res, _, err := c.Ask(ctx, cmp.Node, nodeapi.CommandWorkspaceDestroy, cmd, dispatch)
 	if err != nil {
 		return err
 	}
