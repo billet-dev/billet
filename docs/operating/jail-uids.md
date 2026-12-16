@@ -41,7 +41,11 @@ Anything else, or anything it could not read, refuses and says which, leaving th
 
 ## Choosing a range
 
-Two deployments on one host need either one chroot base or ranges that do not intersect, such as 900000 with a count of 1024 for one and 901024 with a count of 1024 for the other. A range must lie within 100000 to 2000000, as `node.firecracker.jail_uid_min` and `jail_uid_count` are checked at load: below it are root's, the distribution's and people's own uids. A real Firecracker test's sandbox on a shared host takes a chroot base and a range of its own and registers nothing.
+Two deployments on one host need either one chroot base or ranges that do not intersect, such as 900000 with a count of 1024 for one and 901024 with a count of 1024 for the other. A range must lie within 100000 to 2000000, as `node.firecracker.jail_uid_min` and `jail_uid_count` are checked at load: below it are root's, the distribution's and people's own uids.
+
+- **`billet init`** for a Firecracker host reads the registry. Where the default range intersects one registered under another chroot base than `/srv/jailer`, it writes the lowest free block of 1024 as `jail_uid_min`, and says so. It writes none where the default is free, or held on the same base. A registry it cannot read, which needs root, refuses the generation, and so does a host with no block left.
+- **`billet check`** on a Firecracker host says what the node's start would be told: it fails where another deployment's range on another chroot base intersects the node's, and where it cannot read the registry.
+- **A real Firecracker test's sandbox** on a shared host takes a chroot base and a range of its own. It refuses to run where its range intersects any registered one, and registers nothing.
 
 ## Not covered
 

@@ -30,6 +30,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/jailuid"
 	"github.com/billet-dev/billet/internal/regularfile"
 )
 
@@ -281,6 +282,28 @@ func sameNamespace(a, b string) (bool, error) {
 
 // chrootBase is the sandbox's own, under DefaultChrootPrefix: never one an operator
 // names, since what its teardown ends is judged by a jail under it.
+// refuseRegisteredUIDs refuses r where any deployment registered in reg holds a range
+// intersecting it, whatever its base, since a sandbox's base is no deployment's; and
+// where reg cannot be read, which is never an empty registry.
+func refuseRegisteredUIDs(reg jailuid.Registry, r jailuid.Range) error {
+	entries, err := reg.Read()
+	if err != nil {
+		return fmt.Errorf("could not read this host's jail-uid registry, so cannot tell whether its jail uids "+
+			"%s are a deployment's: %w", r, err)
+	}
+
+	for _, e := range entries {
+		for _, theirs := range e.Ranges {
+			if theirs.Intersects(r) {
+				return fmt.Errorf("its jail uids %s intersect deployment %s's %s on this host; name another "+
+					"block with %s", r, e.Deployment, theirs, EnvJailUIDMin)
+			}
+		}
+	}
+
+	return nil
+}
+
 func chrootBase(tag string) string {
 	return DefaultChrootPrefix + tag
 }
@@ -649,6 +672,14 @@ func build(setup context.Context, t *testing.T) Sandbox {
 	s := Sandbox{
 		Name: "billet-selftest-" + tag, Bridge: "bst" + tag, ChrootBase: chrootBase(tag), JailUIDMin: uidMin,
 		JailUIDCount: DefaultJailUIDCount,
+	}
+
+	// NEVER A UID A DEPLOYMENT ON THIS HOST HOLDS (#1336): the sandbox's chroot base is its own,
+	// so its claims are apart from every deployment's, and a range it shares with one could hand
+	// a uid that deployment's microVM runs as to one of its own. Checked, never registered: a
+	// sandbox is no deployment, and leaves nothing in the host's registry.
+	if err := refuseRegisteredUIDs(jailuid.Host(), jailuid.Range{Min: s.JailUIDMin, Count: s.JailUIDCount}); err != nil {
+		t.Fatalf("realsandbox: %v", err)
 	}
 
 	// THE UPLINK IS NAMED FOR ITS /30, not the tag, so its exclusive add in the host's namespace

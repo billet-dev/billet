@@ -19,6 +19,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/jailuid"
 	"github.com/billet-dev/billet/internal/ops/cache"
 	"github.com/billet-dev/billet/internal/provider"
 	"github.com/billet-dev/billet/internal/provider/ec2"
@@ -631,6 +632,10 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 	fmt.Fprintf(env.Stdout, "microvm  %s, %s\n", report.Firecracker, report.Jailer)
 	fmt.Fprintf(env.Stdout, "         jails in %s, one uid per guest from %d (%d available)\n",
 		report.JailDir, report.JailUIDMin, report.JailUIDCount)
+
+	if err := checkJailUIDs(env, cfg, jailuid.Host()); err != nil {
+		return err
+	}
 
 	untrusted := "untrusted work will be refused: no untrusted_bridge"
 	if report.UntrustedBridge != "" {

@@ -1089,6 +1089,10 @@ type HostInputs struct {
 	// and the cache endpoint, since that store backs nothing else.
 	Site  string
 	EBSS3 *config.EBSS3Config
+	// JailUIDMin is node.firecracker.jail_uid_min, which `billet init` chooses from the
+	// host's jail-uid registry where the default's range is another deployment's (#1336);
+	// zero writes none, and the default applies.
+	JailUIDMin int
 }
 
 // empty reports whether the operator supplied nothing.
@@ -1200,6 +1204,21 @@ func cephIdentityYAML(h HostInputs) string {
 }
 
 // cacheBlockYAML renders node.cache when a host supplied one.
+// jailUIDYAML is node.firecracker.jail_uid_min where `billet init` chose one (#1336): a
+// range no deployment on another chroot base on this host holds, written only where the
+// default's would intersect one, so a host with none generates exactly what it did.
+func jailUIDYAML(h HostInputs) string {
+	if h.JailUIDMin == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf(`    # The first of the %d uids this node's microVMs run as, one each: chosen so no
+    # other deployment on this host, claiming its uids under another chroot base,
+    # holds any of them (`+"`billet node jail-uids`"+` lists what each holds).
+    jail_uid_min: %d
+`, config.DefaultJailUIDCount, h.JailUIDMin)
+}
+
 func cacheBlockYAML(h HostInputs) string {
 	if h.CacheListen == "" {
 		return ""
@@ -1237,13 +1256,13 @@ func firecrackerNodeBlocks(trusted bool, h HostInputs) string {
     # The host bridge trusted guests attach to.
     bridge: %s
 %s    untrusted_bridge: %s
-
+%s
 %s
   ceph:
     image_pool: %s
     cache_pool: %s
 %s`, yamlScalar(kernel),
-		defaultBridge, untrustedBridgeComment(trusted), defaultUntrustedBridge,
+		defaultBridge, untrustedBridgeComment(trusted), defaultUntrustedBridge, jailUIDYAML(h),
 		cephPurposeComment(h), defaultImagePool, defaultCachePool, cephIdentityYAML(h)) + cacheBlockYAML(h)
 }
 
