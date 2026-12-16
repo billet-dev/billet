@@ -521,6 +521,47 @@ func TestABrowserSessionRunsAndIsChargedUntilItsVMMIsGone(t *testing.T) {
 	}
 }
 
+// A PLANE THAT RUNS NO JOB SERVES A SESSION OVER THE WIRE (#2198): `server.jobs: false` and no tier,
+// its scheduler waiting rather than refusing to run with nothing to listen for, and a session
+// started on its node, running and released on its VMM's proof as any plane's.
+func TestAPlaneThatRunsNoJobServesABrowserSession(t *testing.T) {
+	host := simulated.NewHost()
+	engines := newSessionEngines(t)
+	host.ServeBrowsers(engines.serve)
+
+	noJobs := false
+	s := newStack(t, browserStackOpts(host, &gatedProvider{}, withTiers([]config.Tier{}),
+		withAlsoConfigure(func(c *config.Config) { c.Server.Jobs = &noJobs }))...)
+	stop := s.run(t)
+	defer stop()
+
+	// ITS SCHEDULER WAITS, never stopping on its own, which the stack's watchdog fails the test for.
+	if len(s.tiers) != 0 {
+		t.Fatalf("the plane holds %d tiers, want none", len(s.tiers))
+	}
+
+	buildBrowserGolden(t, s)
+	app := anApplication(t, s)
+
+	sess, err := s.scheduler.Browsers().Start(t.Context(), browserctl.StartRequest{ApplicationID: app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	sess = awaitSession(t, s, sess.ID, sessions.StateRunning)
+
+	if !listed(t, s.provider, provider.InstanceName(sess.ComputeID)) {
+		t.Fatalf("a running session's VMM is not on its host")
+	}
+
+	if err := s.scheduler.Browsers().Release(t.Context(), sess.ID, sessions.ReleaseExplicit,
+		"application "+app.ID); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	awaitSession(t, s, sess.ID, sessions.StateReleased)
+}
+
 // TIME ASKS, AND THE RELEASE IT ASKS ENDS THE SESSION ONLY ON ITS VMM'S PROOF: a session
 // left idle past its timeout is released for being idle, its charge held until then.
 func TestAnIdleSessionIsReleasedOnlyOnItsVMMsProof(t *testing.T) {

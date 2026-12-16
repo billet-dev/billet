@@ -61,7 +61,7 @@ type Server struct {
 	prov  Provisioner
 	tiers []config.Tier
 	log   *slog.Logger
-	// noJobs is a control plane that runs no job at all, `billet dev browsers`' (WithoutJobs):
+	// noJobs is a control plane that runs no job at all (WithoutJobs):
 	// with no tier, Run waits for its stop rather than refusing one.
 	noJobs bool
 	// detailRetention is how long a job's destinations, egress report and guest
@@ -177,9 +177,11 @@ type Server struct {
 // ControlPlaneOption configures a Server.
 type ControlPlaneOption func(*Server)
 
-// WithoutJobs is a control plane that runs no job and serves no GitHub target, `billet dev
-// browsers`' alone (#1031), which internal/app sets for that command and nothing else: with no
-// tier, Run waits for its stop. A plane with tiers runs them as any does.
+// WithoutJobs is a control plane that runs no job: `billet dev browsers`' (#1031), and one whose
+// configuration says `server.jobs: false` (#2198), which internal/app sets for those alone: with
+// no tier, Run starts no listener and nothing of GitHub's, but still reaps, retains, delivers
+// owed notices and drives its rollouts, until its stop. A plane with tiers runs them as any does, which the
+// configuration refuses beside `server.jobs: false`.
 func WithoutJobs() ControlPlaneOption {
 	return func(s *Server) { s.noJobs = true }
 }
@@ -500,15 +502,11 @@ func New(
 // both exits ask state.StoppedBy, so a fault joined to the stop, or a
 // cancellation while ctx is still live, is returned.
 func (s *Server) Run(ctx context.Context) error {
-	// A CONTROL PLANE THAT RUNS NO JOB (WithoutJobs) has nothing to listen for, and nothing it
-	// should reconcile: it waits for its stop, and a stop is no fault.
-	if len(s.tiers) == 0 && s.noJobs {
-		<-ctx.Done()
+	// A CONTROL PLANE THAT RUNS NO JOB (WithoutJobs) has nothing to listen for, and nothing it should
+	// reconcile with GitHub; everything else it runs below, as any plane does (runWithoutJobs).
+	jobless := len(s.tiers) == 0 && s.noJobs
 
-		return nil
-	}
-
-	if len(s.tiers) == 0 {
+	if len(s.tiers) == 0 && !jobless {
 		// REPORTED EVEN HERE, and especially here. Removing the LAST tier is the
 		// config edit most likely to strand a scale set, and returning first made
 		// the one case that guarantees an orphan the one case that never named it.
@@ -563,6 +561,10 @@ func (s *Server) Run(ctx context.Context) error {
 		group.Background("rollout starter", func(ctx context.Context) {
 			s.starter.Run(ctx, s.startEvery)
 		})
+	}
+
+	if jobless {
+		return s.runWithoutJobs(ctx, group)
 	}
 
 	sets, targets, err := s.reconcile(ctx)
@@ -665,6 +667,65 @@ func (s *Server) Run(ctx context.Context) error {
 	// live is never a stop: every tier returning a cancellation while nobody
 	// asked this process to stop is a failure, and reporting it as a clean stop
 	// would leave the service manager nothing to restart.
+	if errs := group.Wait(); !allStopped(ctx, errs) {
+		return errors.Join(errs...)
+	}
+
+	return nil
+}
+
+// runWithoutJobs is Run's for a control plane that runs no job (#2198), in the group Run made, its
+// keep-alive and its rollouts already started: no listener and nothing of GitHub's, but what any
+// plane must still do, reaping, retention and owed alert notices, so a plane that ran jobs and was
+// told to run none leaves nothing of them held, and still upgrades.
+func (s *Server) runWithoutJobs(ctx context.Context, group *supervise.Group) error {
+	// REPORTED, as removing the last tier is: a plane told to run no job strands the scale sets
+	// its tiers had, which nothing will listen for or remove (scaleset_provenance.go).
+	if err := s.judgeUndeclaredScaleSets(ctx, nil); err != nil {
+		if state.StoppedBy(ctx, err) {
+			return nil
+		}
+
+		return err
+	}
+
+	// REAPED ONCE BEFORE ANYTHING ELSE, then on its timer, as Run's reconcile does: a job lease
+	// open when its plane was told to run none has no listener renewing it, and only a reap
+	// gives its capacity back.
+	if n, err := s.alloc.Reap(ctx); err != nil {
+		if state.StoppedBy(ctx, err) {
+			return nil
+		}
+
+		return fmt.Errorf("server: reclaim abandoned capacity: %w", err)
+	} else if n > 0 {
+		s.log.Info("reclaimed capacity from leases with no live holder", "leases", n)
+	}
+
+	// WHAT IS OWED TO A DESTINATION IS DELIVERED, and what is owed to one removed given up on;
+	// nothing new is evaluated, since no job runs here.
+	group.Background("alert notices of removed destinations", s.settleRemovedDestinations)
+
+	if s.alerts != nil {
+		for _, name := range slices.Sorted(maps.Keys(s.alerts.Destinations)) {
+			sender := s.alerts.Destinations[name].Sender
+			group.Background("alert delivery to "+name, func(ctx context.Context) {
+				s.deliverAlerts(ctx, name, sender)
+			})
+		}
+	}
+
+	group.Background("job detail retention", s.retireJobDetail)
+	group.Background("test results retention", s.retireTestResults)
+	group.Background("usage numbering", s.numberUsage)
+	group.Background("job run windows", s.deriveRunWindows)
+
+	group.Essential(func(ctx context.Context) error {
+		s.reapPeriodically(ctx)
+
+		return nil
+	})
+
 	if errs := group.Wait(); !allStopped(ctx, errs) {
 		return errors.Join(errs...)
 	}

@@ -167,6 +167,12 @@ const (
 
 // ServerConfig configures the control plane.
 type ServerConfig struct {
+	// Jobs says whether this control plane runs GitHub Actions jobs (#2198): absent or true, it
+	// listens for its tiers' jobs; false, it runs none and holds no tier, for a deployment that
+	// runs applications' browser sessions alone, and it runs no listener rather than refusing to
+	// run with nothing to listen for, but all else a control plane runs. It says nothing of GitHub: a target is served for
+	// whatever else asks one, as before.
+	Jobs *bool `yaml:"jobs,omitempty"`
 	// Listen is the address nodes dial. Nodes always connect outbound, so on a
 	// single-box deployment this stays on loopback and billet needs no open port
 	// reachable from anywhere else.
@@ -728,11 +734,24 @@ func CheckDSNEnv(name string) error {
 	return nil
 }
 
+// RunsJobs says whether the control plane runs GitHub Actions jobs (ServerConfig.Jobs): absent,
+// it does.
+func (s *ServerConfig) RunsJobs() bool {
+	return s == nil || s.Jobs == nil || *s.Jobs
+}
+
 func (c *Config) validateServer() []error {
 	if c.Server == nil {
 		return nil
 	}
 	var errs []error
+
+	// A PLANE THAT RUNS NO JOB HOLDS NO TIER: one it would never listen for would strand its
+	// scale set, and its capacity, unseen.
+	if !c.Server.RunsJobs() && len(c.Tiers) > 0 {
+		errs = append(errs, fmt.Errorf("server.jobs is false, so this control plane runs no job, and it "+
+			"names %d tiers; remove them, or the key", len(c.Tiers)))
+	}
 
 	errs = append(errs, c.Server.validateState()...)
 	// AFTER validateState, because what a controller layout is allowed to be
