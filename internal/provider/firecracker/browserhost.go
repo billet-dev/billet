@@ -328,9 +328,16 @@ func (p *Provider) browserConn(ctx context.Context, instance, session string) (n
 	dial, cancel := context.WithTimeout(ctx, browserConnectBound)
 	defer cancel()
 
-	var d net.Dialer
+	connect := p.vsockConnect
+	if connect == nil {
+		connect = func(ctx context.Context, path string) (net.Conn, error) {
+			var d net.Dialer
 
-	conn, err := d.DialContext(dial, "unix", j.vsockPath())
+			return d.DialContext(ctx, "unix", path)
+		}
+	}
+
+	conn, err := connect(dial, j.vsockPath())
 	if err != nil {
 		return nil, resources{}, fmt.Errorf("firecracker: reach %s's vsock: %w", instance, err)
 	}

@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -336,6 +337,9 @@ type Provider struct {
 	// holdDialer reaches a guest's hold for a test; nil is the guest's own vsock
 	// (dialHold).
 	holdDialer func(ctx context.Context, instance string) (io.ReadWriteCloser, error)
+	// vsockConnect connects a browser session's dial to its VMM's vsock socket for a test, which
+	// asks what holds what at the connect; nil is a plain dial of the socket's path.
+	vsockConnect func(ctx context.Context, path string) (net.Conn, error)
 	// secretsDialer reaches a guest's secrets' receiver for a test; nil is the guest's
 	// own vsock (dialReceiver).
 	secretsDialer func(ctx context.Context, instance string) (io.ReadWriteCloser, error)
