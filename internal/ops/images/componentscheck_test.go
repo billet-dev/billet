@@ -34,6 +34,18 @@ type fakeComponentsChecker struct {
 	// chromeErr fails reading any.
 	chrome    map[string]string
 	chromeErr error
+	// refused is each generation whose completion said its digest was refused (#2168), and
+	// refusedErr fails reading any.
+	refused    map[string]bool
+	refusedErr error
+}
+
+func (f fakeComponentsChecker) ChromeRefused(_ context.Context, _, generation string) (bool, error) {
+	if f.refusedErr != nil {
+		return false, f.refusedErr
+	}
+
+	return f.refused[generation], nil
 }
 
 func (f fakeComponentsChecker) GuestContract(_ context.Context, _, generation string) (string, bool, error) {
@@ -414,7 +426,8 @@ func TestCheckSaysWhetherThisBilletCanTakeUpTheChannelsImage(t *testing.T) {
 }
 
 // WHAT A GENERATION'S COMPLETION SAID OF CHROME'S DIRECTORY IS SAID AS ITS GUEST'S WORD (#1109): a
-// digest said, none said, or could-not-tell, and nothing for a generation that installed no Chrome.
+// digest said, its refusal said (#2168), none said, or could-not-tell, and nothing for a generation
+// that installed no Chrome.
 func TestCheckSaysWhatAGenerationsCompletionSaidOfChrome(t *testing.T) {
 	chrome := map[string]ceph.GenerationComponents{completedGeneration: {
 		LeftOut: []string{"google-chrome"}, Installed: map[string]string{"google-chrome": "155.0.8059.84"},
@@ -431,7 +444,14 @@ func TestCheckSaysWhatAGenerationsCompletionSaidOfChrome(t *testing.T) {
 				"it compares at its hold (the guest's word, not billet's proof)", not: strings.Repeat("a", 64)},
 		"none said": {store: fakeComponentsChecker{verified: completedGeneration, records: chrome},
 			want: "whose completion said no digest of Chrome's directory, so a browser golden built from it reads " +
-				"Chrome unverified"},
+				"Chrome unverified", not: "was refused"},
+		"refused": {store: fakeComponentsChecker{verified: completedGeneration, records: chrome,
+			refused: map[string]bool{completedGeneration: true}},
+			want: "whose completion's guest said its digest of Chrome's directory was refused", not: "said no digest"},
+		"could not tell whether refused": {store: fakeComponentsChecker{verified: completedGeneration,
+			records: chrome, refusedErr: errors.New("rbd: timed out")},
+			want: "could not tell what its completion said of Chrome's directory: rbd: timed out",
+			not:  "said no digest"},
 		"could not tell": {store: fakeComponentsChecker{verified: completedGeneration, records: chrome,
 			chromeErr: errors.New("rbd: timed out")},
 			want: "could not tell what its completion said of Chrome's directory: rbd: timed out"},

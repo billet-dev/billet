@@ -467,6 +467,22 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 					"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
 			}
 		}
+
+		// AND A REFUSAL OF IT (#2168), withdrawn without it the same way: a generation whose
+		// digest was refused and does not say so reads as one whose completion said nothing.
+		if components.ChromeRefused {
+			attemptedMetadata = append(attemptedMetadata, ChromeRefusedKey)
+			if setErr := c.SetChromeRefused(ctx, image, generation); setErr != nil {
+				if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
+					return "", fmt.Errorf("ceph: %s@%s was published, its Chrome digest's refusal could "+
+						"not be recorded (%w), and it could not be withdrawn (%w)",
+						image, generation, setErr, rmErr)
+				}
+
+				return "", fmt.Errorf("ceph: %s could not be published because its Chrome digest's "+
+					"refusal could not be recorded; the snapshot has been withdrawn: %w", image, setErr)
+			}
+		}
 	}
 
 	return generation, nil
