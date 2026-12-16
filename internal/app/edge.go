@@ -130,8 +130,10 @@ type edgeTerminals struct {
 }
 
 // edgeForApplicationsAlone says cfg's edge serves applications' keys alone (ADR-065): its
-// configuration names no GitHub target and nothing a person signs in with, neither the sign-in
-// App nor an issuer. Read from the configuration alone, never from a GitHub that did not answer.
+// configuration names applications' keys, no GitHub target and nothing a person signs in with,
+// neither the sign-in App nor an issuer. Read from the configuration alone, never from a GitHub that
+// did not answer. One naming no applications is no edge for them, and edge.New refuses it as one
+// with nothing to sign anybody in with.
 func edgeForApplicationsAlone(cfg *config.Config) bool {
 	if cfg.Server == nil || cfg.Server.Edge == nil {
 		return false
@@ -139,7 +141,7 @@ func edgeForApplicationsAlone(cfg *config.Config) bool {
 
 	e := cfg.Server.Edge
 
-	return len(cfg.GitHubTargets()) == 0 && e.GitHub == nil && len(e.OIDC) == 0
+	return e.Applications != nil && len(cfg.GitHubTargets()) == 0 && e.GitHub == nil && len(e.OIDC) == 0
 }
 
 // serveEdge builds the edge from cfg over the allocator, binds it, and runs it

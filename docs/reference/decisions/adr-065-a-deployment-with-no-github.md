@@ -29,7 +29,7 @@ Every step before it still assumes GitHub. A server's configuration is refused w
 
 **4. Sign-in: application keys alone by default, and people only through an issuer that grants in the deployment's own terms.**
 
-- **Keys alone.** `server.edge` with `applications` and no sign-in becomes a configuration production takes, where no GitHub is configured. It serves the application routes, the live views and the anonymous viewer page; every person's route answers that nobody signs in here. This amends ADR-044's "an edge for applications alone is not a configuration billet takes".
+- **Keys alone.** `server.edge` with `applications` and no sign-in becomes a configuration production takes, where no GitHub is configured. It serves the application routes, the live views and the anonymous viewer page. Nobody signs in: the edge's root and its sign-in routes answer that there is nothing to sign in with, and the API answers a person's request as unauthenticated. This amends ADR-044's "an edge for applications alone is not a configuration billet takes".
 - **An issuer without GitHub.** An OIDC issuer's grant's word for a subject who is one of this deployment's operators, `grant: {operator: true}`, is reserved, and refused by the configuration until what it signs a person in to is built: a read-only view of the deployment's applications, sessions and audit, its own issue ([#2203](https://github.com/billet-dev/billet/issues/2203)). So a deployment with no GitHub signs no person in, for now. Administration through the edge is refused for good: an operator's authority stays on the deployment's host (decision 3).
 - **The people who watch a session** sign in nowhere. Their credential is the live-view token, as ADR-050 decided, and this decision changes nothing of it.
 
