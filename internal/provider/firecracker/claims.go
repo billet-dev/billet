@@ -107,6 +107,20 @@ func claimedJailIsThere(chrootBase, claim string) (bool, error) {
 		return false, fmt.Errorf("firecracker: the claim %s names no jail", claim)
 	}
 
+	// ONE NAME, NEVER A PATH: a claim's id is read from a file, and LeaseOf holds only its
+	// prefix, so it is looked up as a single name beneath the base, which os.Root refuses
+	// to leave.
+	if strings.ContainsAny(jailID, `/\`) || jailID == "." || jailID == ".." {
+		return false, fmt.Errorf("firecracker: the claim %s names no jail", claim)
+	}
+
+	base, err := os.OpenRoot(chrootBase)
+	if err != nil {
+		return false, fmt.Errorf("firecracker: open %s: %w", chrootBase, err)
+	}
+
+	defer base.Close()
+
 	execs, err := os.ReadDir(chrootBase)
 	if err != nil {
 		return false, fmt.Errorf("firecracker: list %s: %w", chrootBase, err)
@@ -117,7 +131,7 @@ func claimedJailIsThere(chrootBase, claim string) (bool, error) {
 			continue
 		}
 
-		_, err := os.Lstat(filepath.Join(chrootBase, x.Name(), jailID))
+		_, err := base.Lstat(x.Name() + "/" + jailID)
 		if err == nil {
 			return true, nil
 		}

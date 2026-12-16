@@ -33,6 +33,7 @@ func TestUIDClaimedInReadsTheLiveClaimsByTheirUIDs(t *testing.T) {
 		"a stray name":         {claims: []claim{{"lost+found", jail}}, unknown: true},
 		"a uid spelled twice":  {claims: []claim{{"0900001", jail}}, unknown: true},
 		"a claim of no jail":   {claims: []claim{{"900001", "nothing"}}, unknown: true},
+		"a claim of a path":    {claims: []claim{{"900001", "billet-../../etc"}}, jailed: true, unknown: true},
 		"an exec dir not ours": {claims: []claim{{"900001", jail}}},
 	} {
 		t.Run(name, func(t *testing.T) {

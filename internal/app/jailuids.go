@@ -20,7 +20,7 @@ import (
 // and does neither.
 func registerJailUIDs(cfg *config.Config, deployment string, registry jailuid.Registry, probe bool) (func(), error) {
 	if cfg.Node.Provider != config.ProviderFirecracker || cfg.Node.Firecracker == nil {
-		return nil, nil
+		return noRelease, nil
 	}
 
 	if registry.Dir == "" {
@@ -47,7 +47,7 @@ func registerJailUIDs(cfg *config.Config, deployment string, registry jailuid.Re
 			return nil, fmt.Errorf("billet: this deployment's jail uids on the host: %w", err)
 		}
 
-		return nil, nil
+		return noRelease, nil
 	}
 
 	release, err := registry.Hold(deployment)
@@ -78,3 +78,6 @@ func checkJailUIDs(cfg *config.Config, deployment string) error {
 
 // probeJailUIDs is the registry an image's probe checks: the host's, or a test's.
 var probeJailUIDs = jailuid.Host
+
+// noRelease is the release of nothing held: a probe's, or a node of another backend's.
+func noRelease() {}
