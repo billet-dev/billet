@@ -222,10 +222,15 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 
 	refuseProductionCeph(t)
 
+	// READ IN THE OUTER RUN TOO, before the sandbox: the test cache keys a run on what its process
+	// read, so a shake-out of a few rows is never replayed as the whole matrix.
+	t.Logf("%s=%q (every row when empty)", crashRowsEnv, os.Getenv(crashRowsEnv))
+
 	if _, ok := requireRealWorkspaceHost(t); !ok {
 		return
 	}
 
+	// A NAME THAT IS NO ROW IS REFUSED before the setup makes anything.
 	rows, err := crashRows()
 	if err != nil {
 		t.Fatal(err)
