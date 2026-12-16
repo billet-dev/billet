@@ -117,12 +117,16 @@ func TestCheckSaysWhatTheJailUIDRegistryWouldTellTheNode(t *testing.T) {
 	}{
 		"an empty registry": {prepare: func(*testing.T, jailuid.Registry, string) {}},
 		"another base intersecting": {prepare: func(t *testing.T, reg jailuid.Registry, _ string) {
+			t.Helper()
 			registerOther(t, reg, t.TempDir())
 		}, refused: "would be refused at its start"},
 		"the same base intersecting": {prepare: func(t *testing.T, reg jailuid.Registry, nodeBase string) {
+			t.Helper()
 			registerOther(t, reg, nodeBase)
 		}},
 		"an unreadable registry": {prepare: func(t *testing.T, reg jailuid.Registry, _ string) {
+			t.Helper()
+
 			if err := os.Mkdir(reg.Dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +216,11 @@ func TestCheckWithoutRootCouldNotTellTheJailUIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = os.Chmod(reg.Dir, 0o700) })
+	t.Cleanup(func() {
+		if err := os.Chmod(reg.Dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
 
 	cfg := &config.Config{Node: &config.NodeConfig{StateDir: t.TempDir(), Firecracker: &config.FirecrackerConfig{
 		ChrootBase: t.TempDir(), JailUIDMin: config.DefaultJailUIDMin, JailUIDCount: config.DefaultJailUIDCount,
