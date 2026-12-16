@@ -28,6 +28,13 @@
 # billet_github_target_key_srcs.<name>. The target cases keep the github block
 # on its owned path with a key supplied, so the only thing that can refuse is
 # the target's own rule.
+#
+# AND FOR A TARGET'S SECOND APPS (#991), whose owned paths are
+# /etc/billet/workspaces-app-private-key.pem and comments-app-private-key.pem for
+# the github block, and whose sources are billet_workspaces_app_key_srcs and
+# billet_comments_app_key_srcs. One difference from the runner key's policy: a
+# second App's key with nothing there and nothing supplied converges, since billet
+# refuses that App's work alone until it is there.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -121,9 +128,21 @@ cat >"$work/site.yml" <<'EOF'
           - billet_github_key_managed is defined
           - billet_github_key_path is defined
           - billet_github_target_keys is defined
+          - billet_second_app_keys is defined
         fail_msg: >-
           The role did not reach its GitHub App key preflight, so a converge
           that succeeded here proves nothing about the policy.
+    # A SECOND APP'S CASE PROVES THE ROLE SAW THAT APP, at the path it manages
+    # for it; every other case passes no expectation.
+    - name: Prove the role decided the second App this case declares
+      ansible.builtin.assert:
+        that:
+          - >-
+            (expected_second_managed | default('')) | length == 0
+            or (billet_second_app_keys | map(attribute='managed') | list) == [expected_second_managed]
+        fail_msg: >-
+          The role decided second App keys at {{ billet_second_app_keys | map(attribute='managed') | list }},
+          and this case expected exactly {{ expected_second_managed | default('none') }}.
     # A SHARING CASE PROVES THE ROLE SAW THE SHARER AS ONE, and gave it no key
     # fact of its own; every other case passes no expectation.
     - name: Prove the role told a sharing target from one holding its own key
@@ -373,6 +392,61 @@ EOF
     run_play "$name" "$expect" "$@"
 }
 
+# run_second_case is run_case for a SECOND APP of the github block: the block's
+# own key stays on its owned path with its key supplied, a <kind>_app block is
+# added under it naming the given key path (none for an empty one), and the
+# remaining arguments are extra -e arguments. SECOND_IN_STORE=1 also puts the
+# deployment's keys in the identity store (server.identity.backend: aws-ssm).
+run_second_case() {
+    name=$1; kind=$2; path=$3; supply=$4; expect=$5; shift 5
+
+    case $supply in
+        yes|no) ;;
+        *) echo "key-policy-check: $name: supply must be yes or no, got '$supply'" >&2; exit 1 ;;
+    esac
+    if [ -z "$expect" ]; then
+        echo "key-policy-check: $name: an empty expectation matches any failure" >&2
+        exit 1
+    fi
+
+    rm -rf "$work/gv"; mkdir -p "$work/gv"
+    awk -v kind="$kind" -v p="$path" -v store="${SECOND_IN_STORE:-0}" '
+        /^[[:space:]]*private_key_path:/ && !done {
+            print
+            match($0, /^[[:space:]]*/)
+            ind = substr($0, 1, RLENGTH)
+            printf "%s%s_app:\n%s  app_id: 4722350\n%s  installation_id: 156647707\n", ind, kind, ind, ind
+            if (p != "") printf "%s  private_key_path: %s\n", ind, p
+            done = 1
+            next
+        }
+        /^[[:space:]]*server:[[:space:]]*$/ && store == 1 && !stored {
+            print
+            match($0, /^[[:space:]]*/)
+            ind = substr($0, 1, RLENGTH) "  "
+            printf "%sidentity:\n%s  backend: aws-ssm\n", ind, ind
+            stored = 1
+            next
+        }
+        { print }
+        END { if (!done || (store == 1 && !stored)) { printf "done=%d stored=%d\n", done, stored > "/dev/stderr"; exit 3 } }
+    ' "$work/base.yml" >"$work/gv/all.yml" || {
+        echo "key-policy-check: $name: the second App's fixture could not be built from the block" >&2
+        exit 1
+    }
+    if [ "$(grep -Fc -- "${kind}_app:" "$work/gv/all.yml")" != 1 ]; then
+        echo "key-policy-check: $name: the fixture does not declare the $kind App exactly once" >&2
+        exit 1
+    fi
+
+    set -- -e "expected_key_path=$owned" -e "billet_github_private_key_src=$key" "$@"
+    if [ "$supply" = yes ]; then
+        set -- "$@" -e "{\"billet_${kind}_app_key_srcs\": {\"default\": \"$key\"}}"
+    fi
+
+    run_play "$name" "$expect" "$@"
+}
+
 target_owned=/etc/billet/app-private-key-personal.pem
 target_foreign=$work/operator/personal-key.pem
 target_absent_says="no readable file is there for target personal"
@@ -465,3 +539,31 @@ awk '
     exit 1
 }
 run_play "a broker's config names no key" pass -e expected_key_path=
+
+# A TARGET'S SECOND APPS' OWN CASES (#991). Each runs with the github block's key
+# satisfied, so a refusal is the second App's rule's and nothing else's.
+ws_owned=/etc/billet/workspaces-app-private-key.pem
+c_owned=/etc/billet/comments-app-private-key.pem
+
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+run_second_case "workspaces on its managed path, key supplied" workspaces "$ws_owned" yes pass \
+    -e "expected_second_managed=$ws_owned"
+
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+run_second_case "comments on its managed path, nothing supplied" comments "$c_owned" no pass \
+    -e "expected_second_managed=$c_owned"
+
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+run_second_case "workspaces on a foreign path, key supplied" workspaces "$work/operator/ws.pem" yes \
+    "installs that App's key only to $ws_owned"
+
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+run_second_case "a workspaces key for a target with no workspaces App" comments "$c_owned" no \
+    "declares no workspaces_app for that target" \
+    -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$key\"}}"
+
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+SECOND_IN_STORE=1 run_second_case "a workspaces key the identity store keeps" workspaces "" yes \
+    "where the identity store keeps"
+
+echo "key-policy-check: every second App case behaved as the policy requires"

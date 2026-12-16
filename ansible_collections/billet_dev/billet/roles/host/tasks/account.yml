@@ -498,6 +498,50 @@
   loop_control:
     label: "{{ item.name }}"
 
+# A TARGET'S SECOND APPS' KEYS (#991), under exactly the rule above, at the path
+# the config names and this role manages, and only where a source was passed. A
+# key that is not there and was not passed is left for billet, which refuses the
+# App's work alone until it is.
+- name: Inspect the installed second Apps' private keys
+  ansible.builtin.stat:
+    path: "{{ item.managed }}"
+    checksum_algorithm: sha256
+  register: billet_installed_second_keys
+  become: true
+  no_log: true
+  loop: "{{ billet_second_app_keys | default([]) | selectattr('supplied') | list }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.kind }}"
+  when: item.path == item.managed
+
+- name: Refuse to replace an installed second App's private key implicitly
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or item.stat.checksum == (lookup('ansible.builtin.file', (billet_workspaces_app_key_srcs if item.item.kind == 'workspaces' else billet_comments_app_key_srcs)[item.item.name], rstrip=false) | hash('sha256'))
+    fail_msg: >-
+      {{ item.item.managed }} already contains a different key. Rotate that
+      credential explicitly before converging the host; the reusable role will
+      not overwrite a live GitHub App identity.
+  no_log: true
+  loop: "{{ billet_installed_second_keys.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.name }} {{ item.item.kind }}"
+
+- name: Install the second Apps' private keys without replacing an existing identity
+  ansible.builtin.copy:
+    src: "{{ (billet_workspaces_app_key_srcs if item.kind == 'workspaces' else billet_comments_app_key_srcs)[item.name] }}"
+    dest: "{{ item.managed }}"
+    owner: "{{ billet_service_user }}"
+    group: "{{ billet_service_group }}"
+    mode: "0600"
+    force: false
+  become: true
+  no_log: true
+  loop: "{{ billet_second_app_keys | default([]) | selectattr('supplied') | list }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.kind }}"
+  when: item.path == item.managed
+
 - name: Stage candidate configuration for the upgrade transaction
   vars:
     billet_config_document: "{{ billet_effective_config }}"
