@@ -77,7 +77,18 @@ func trusted(dir string, owner uint32) error {
 		return errors.New("guestbrowser: the state directory is not a clean absolute path")
 	}
 
-	for p := dir; ; p = filepath.Dir(p) {
+	// FROM / DOWN, each name judged before anything below it is looked up (#1139): a name above dir
+	// that is a file or a link is a directory the engine does not trust, never a lookup that failed
+	// on its way past it (ENOTDIR, ELOOP), which would answer could-not-tell for what is no proof.
+	paths := []string{dir}
+	for p := dir; p != "/"; {
+		p = filepath.Dir(p)
+		paths = append(paths, p)
+	}
+
+	for i := len(paths) - 1; i >= 0; i-- {
+		p := paths[i]
+
 		info, err := os.Lstat(p)
 		if err != nil {
 			return err
@@ -92,11 +103,9 @@ func trusted(dir string, owner uint32) error {
 		if info.Mode().Perm()&0o022 != 0 && (p == dir || info.Mode()&fs.ModeSticky == 0) {
 			return fmt.Errorf("guestbrowser: %s may be written by another account: %w", p, errUntrustedDir)
 		}
-
-		if p == "/" {
-			return nil
-		}
 	}
+
+	return nil
 }
 
 // pathStep is one name a path is resolved through: a directory, a link or what it ends at.
