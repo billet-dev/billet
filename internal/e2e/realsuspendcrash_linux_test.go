@@ -698,8 +698,10 @@ func crashAtStep(t *testing.T, env realWorkspaceHost, s *stack, dir, step string
 				t.Fatalf("read the generations: %v", err)
 			}
 
+			// ONLY THE REFUSED ONES, INVALID: one the controller may already be writing again on its own
+			// is the crash's, never a baseline.
 			for i := range gens {
-				if !slices.Contains(run.Before, gens[i].ID) {
+				if gens[i].State == workspace.GenerationInvalid && !slices.Contains(run.Before, gens[i].ID) {
 					run.Before = append(run.Before, gens[i].ID)
 				}
 			}
@@ -1394,10 +1396,8 @@ func crashTeardown(t *testing.T, env realWorkspaceHost, s *stack, dir string) {
 		env.removeGolden(t, g)
 	}
 
-	// THE STORE'S OWN MARKERS, made in the test pool by this run's suspensions and discards.
-	for _, marker := range []string{".captures", ".discards"} {
-		env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+marker)
-	}
+	// NOT THE STORE'S .captures AND .discards: registries every deployment using the pool shares,
+	// which the store keeps for itself.
 }
 
 // purgeSuspended removes a suspension's root by its name, from the pool's trash or the pool:
@@ -1421,4 +1421,43 @@ func purgeSuspended(t *testing.T, ctx context.Context, env realWorkspaceHost, na
 	image := env.ceph.CachePool + "/" + name
 	env.tidy(t, ctx, "snap", "purge", image)
 	env.tidy(t, ctx, "rm", image)
+
+	// PROVED GONE, from the pool and its trash, or said: a cleanup that only logged its failures
+	// would leave the next run's golden held.
+	if present, err := rbdHolds(ctx, env, name); err != nil || present {
+		t.Errorf("suspension root %s is still in %s, or that could not be read: %v", name, env.ceph.CachePool, err)
+	}
+}
+
+// rbdHolds says whether the cache pool, or its trash, holds an image named name.
+func rbdHolds(ctx context.Context, env realWorkspaceHost, name string) (bool, error) {
+	base := realsandbox.CephArgs(env.ceph)
+
+	out, err := exec.CommandContext(ctx, env.sandbox.RBD, append(slices.Clone(base), "--format", "json", "ls",
+		env.ceph.CachePool)...).Output()
+	if err != nil {
+		return false, err
+	}
+
+	var images []string
+	if err := json.Unmarshal(out, &images); err != nil {
+		return false, err
+	}
+
+	if slices.Contains(images, name) {
+		return true, nil
+	}
+
+	out, err = exec.CommandContext(ctx, env.sandbox.RBD, append(slices.Clone(base), "--format", "json", "trash", "ls",
+		"--all", env.ceph.CachePool)...).Output()
+	if err != nil {
+		return false, err
+	}
+
+	var trashed []struct{ ID, Name string }
+	if err := json.Unmarshal(out, &trashed); err != nil {
+		return false, err
+	}
+
+	return slices.ContainsFunc(trashed, func(e struct{ ID, Name string }) bool { return e.Name == name }), nil
 }
