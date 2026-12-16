@@ -688,11 +688,25 @@ func TestAProfileIsPushedAgainOnlyWhenItsNodeLacksIt(t *testing.T) {
 		t.Errorf("the start asked again named %+v, want the pack its node verified %+v", body.Browser, want)
 	}
 
-	// A NODE THAT NO LONGER HOLDS IT ANSWERS SO, AND IS PUSHED IT AGAIN.
-	answer(nodeapi.CommandResult{Error: "this node holds no verified pack of the profile",
-		Workspace: &nodeapi.WorkspaceResult{NotAttempted: true, ProfileAbsent: true}})
+	// NOT ATTEMPTED FOR ANOTHER REASON, ITS NODE STILL HOLDING THE PACK: named again, not pushed.
+	answer(nodeapi.CommandResult{Error: "the engine is not ready",
+		Workspace: &nodeapi.WorkspaceResult{NotAttempted: true}})
 	h.advance(time.Second)
 	h.pass(t)
+
+	if pushed, _ := counts(); pushed != 1 {
+		t.Fatalf("a start not attempted for another reason pushed %d times in all, want still 1", pushed)
+	}
+
+	// A NODE THAT TOOK THE START AND NO LONGER HOLDS THE PACK (its engine lost the launch, its spool
+	// gone once the engine started) says so beside an error, and is pushed it again.
+	answer(nodeapi.CommandResult{Error: "this node holds no verified pack of the profile",
+		Workspace: &nodeapi.WorkspaceResult{ProfileAbsent: true}})
+	h.advance(time.Second)
+
+	if err := h.passed(t); err == nil {
+		t.Fatal("a start whose node holds no pack was taken as one")
+	}
 
 	h.wire.mu.Lock()
 	h.wire.answer[nodeapi.CommandBrowserLaunch] = aStartedBrowser

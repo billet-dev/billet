@@ -300,7 +300,9 @@ func (c *Computes) Start(ctx context.Context, cmp workspace.Compute, kind nodeap
 
 // StartAt is Start held to a process at minWire at least, whatever the body says: a start
 // whose later commands only that wire carries (a browser context's save) never runs on a
-// process that could not take them.
+// process that could not take them. A start its node answered and did not take answers what
+// the node said beside it, for a caller that reads it (a browser start's ProfileAbsent, #1187);
+// only a start it took answers started.
 func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind nodeapi.CommandKind,
 	body nodeapi.WorkspaceCommand, minWire int,
 ) (*nodeapi.WorkspaceResult, bool, error) {
@@ -373,7 +375,7 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 			"reason", res.Error)
 
 		if cmp.Phase != workspace.PhasePlaced {
-			return nil, false, nil
+			return res.Workspace, false, nil
 		}
 
 		// RECORDED THOUGH THE PASS WAS CANCELLED: a stop that cancels a queued start is
@@ -383,7 +385,7 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
 		defer cancel()
 
-		return nil, false, c.ledger.MarkComputeUnattempted(recordCtx, cmp.ID, epoch)
+		return res.Workspace, false, c.ledger.MarkComputeUnattempted(recordCtx, cmp.ID, epoch)
 	case res.Workspace.Stopped:
 		// NO VMM, AND A CHECKOUT THAT MAY HOLD A GUEST'S WRITES (#976): a start whose
 		// answer was lost after its guest ran, and whose VMM then ended. The compute is
@@ -420,8 +422,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		return nil, false, errors.Join(c.ledger.MarkComputeRefused(ctx, cmp.ID, epoch, detail, goldenAbsent),
 			forkRefusal(kind, res.Workspace))
 	default:
-		return nil, false, errors.Join(fmt.Errorf("%s of %s on %s did not answer whether anything started: %s",
-			kind, cmp.ID, cmp.Node, res.Error), forkRefusal(kind, res.Workspace))
+		return res.Workspace, false, errors.Join(fmt.Errorf("%s of %s on %s did not answer whether anything "+
+			"started: %s", kind, cmp.ID, cmp.Node, res.Error), forkRefusal(kind, res.Workspace))
 	}
 }
 

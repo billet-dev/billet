@@ -1132,9 +1132,10 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch,
 		c.launchBody(s, g, profile, record, probe), recordingWire(launchWireOf(s), record))
 
-	// A START ITS NODE DID NOT TAKE MAY BE ONE WHOSE PACK IT NO LONGER HOLDS (#1187): its next
-	// asking pushes the pack again.
-	if err == nil && !started && profile != nil {
+	// A NODE THAT HOLDS NO SUCH PACK IS PUSHED IT AGAIN NEXT TIME (#1187), whether or not it says
+	// it attempted the start: one that took it and whose engine has since lost the launch says
+	// so beside an error, its spool gone once its engine started.
+	if !started && res != nil && res.ProfileAbsent {
 		c.forgetPushed(s.ID)
 	}
 

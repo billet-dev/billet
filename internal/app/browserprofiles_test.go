@@ -526,9 +526,6 @@ func mustStore(t *testing.T, f *contextFixture) contextstore.Store {
 	return s
 }
 
-// A DELETED CONTEXT OPENS FROM NO COPY OF ITS OBJECTS: its data key is shredded with it, so
-// its object, copied aside before the deletion, opens under nothing this ledger holds; no
-// data key is made for it again; and a push of it fails before the node is written.
 // A START NAMING A PACK ITS NODE HOLDS IS HELD TO WHAT A PUSH IS (#1187): Restorable answers
 // the pack a push would send, refuses whatever a push refuses (another store's version, another
 // context's, a deleted context's), and writes nothing to a node.
@@ -584,6 +581,9 @@ func TestARestorableVersionIsHeldToWhatAPushIs(t *testing.T) {
 	}
 }
 
+// A DELETED CONTEXT OPENS FROM NO COPY OF ITS OBJECTS: its data key is shredded with it, so
+// its object, copied aside before the deletion, opens under nothing this ledger holds; no
+// data key is made for it again; and a push of it fails before the node is written.
 func TestADeletedContextOpensFromNoCopyOfItsObjects(t *testing.T) {
 	t.Parallel()
 
