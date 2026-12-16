@@ -114,9 +114,16 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 		"a trailing separator": {kp("github.workspaces_app.private_key_path", filepath.Join(realDir, "slash.pem")+"/"),
 			kp("github.comments_app.private_key_path", filepath.Join(realDir, "slash.pem"))},
 	} {
+		// BOTH OF AN AMBIGUOUS PAIR, never one: either could be the other's file. A path naming a directory
+		// is could-not-tell alone, its partner a file's path like any other.
+		want := []string{"github.comments_app.private_key_path", "github.workspaces_app.private_key_path"}
+		if name == "a trailing separator" {
+			want = []string{"github.workspaces_app.private_key_path"}
+		}
+
 		shared, unread := SharedKeyFiles(paths)
-		if len(shared) != 0 || !slices.Contains(unread, "github.workspaces_app.private_key_path") {
-			t.Errorf("%s: shared %q, unread %v; want could-not-tell", name, shared, unread)
+		if len(shared) != 0 || !slices.Equal(unread, want) {
+			t.Errorf("%s: shared %q, unread %v; want could-not-tell for exactly %v", name, shared, unread, want)
 		}
 	}
 }
