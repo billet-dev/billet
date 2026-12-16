@@ -584,18 +584,6 @@ func (h *hub) updatePage(target, address, title string) {
 // noDoc is a frame read for a page the hub did not then have, which matches none.
 const noDoc uint64 = math.MaxUint64
 
-// docOf is the document session's page is now, or noDoc.
-func (h *hub) docOf(session string) uint64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if i := slices.IndexFunc(h.pages, func(p livePage) bool { return p.session == session }); i >= 0 {
-		return h.pages[i].doc
-	}
-
-	return noDoc
-}
-
 // navigated is a commit of the main frame of session's page: a new document, whatever
 // its address. What was sent for the last one is dropped, no input is taken until a
 // frame of the new one is shown, and nothing of the last is shown or kept. The cast page's
@@ -616,9 +604,6 @@ func (h *hub) navigated(session string) {
 
 	if session == h.casting {
 		h.pages[i].hold = holdFirst
-	}
-
-	if session == h.casting {
 		h.forgetDocumentLocked()
 	}
 }

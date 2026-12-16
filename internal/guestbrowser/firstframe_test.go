@@ -151,6 +151,44 @@ func TestAnEarlierHoldsBoundReleasesNoLaterHold(t *testing.T) {
 	})
 }
 
+// A HOLD'S BOUND RELEASES NOTHING ONCE ITS CAST STARTED AGAIN (#2155): a cast started is no commit,
+// and its page takes input once a frame of the new cast is shown, never at an earlier hold's bound.
+func TestAHoldsBoundReleasesNothingOnceItsCastStartedAgain(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeCaller{}
+		h, ctx := startedHub(t, f)
+
+		h.addPage("S1", "T1", "https://a.example/", "")
+
+		holder, _ := h.join(true)
+		synctest.Wait()
+		show(t, ctx, h, "S1")
+
+		text := func(s string) map[string]any { return map[string]any{"text": s} }
+
+		h.navigated("S1")
+
+		held := h.frameDocOf("S1")
+		h.onFrame(ctx, "S1", frameParams(t, []byte("held"), 1), held)
+
+		// THE CAST STARTED AGAIN WITHIN THE HOLD'S BOUND, its frames not yet come.
+		h.mu.Lock()
+		h.castLocked("S1")
+		h.mu.Unlock()
+
+		time.Sleep(2 * firstFrameHold)
+		synctest.Wait()
+
+		h.dispatch(ctx, holder, inputTarget{"T1", held}, "Input.insertText", text("before-a-frame-of-the-cast"))
+
+		if got := f.texts(); len(got) != 0 {
+			t.Errorf("the page was typed %q before a frame of its new cast was shown", got)
+		}
+	})
+}
+
 // NOTHING IS HELD BUT THE CAST PAGE'S FIRST FRAME AFTER ITS COMMIT (#2155): a page committed while
 // another is cast holds nothing, and a cast started is no commit.
 func TestOnlyTheCastPagesCommitHoldsAFrame(t *testing.T) {

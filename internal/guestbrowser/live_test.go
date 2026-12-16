@@ -220,6 +220,18 @@ func show(t *testing.T, ctx context.Context, h *hub, session string) {
 	}
 }
 
+// castDoc is the document of the page being cast now, or noDoc.
+func castDoc(h *hub) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if p, ok := h.castingLocked(); ok {
+		return p.doc
+	}
+
+	return noDoc
+}
+
 // frameOf is the frame waiting for v, if one is.
 func frameOf(v *viewer) ([]byte, bool) {
 	select {
@@ -880,7 +892,7 @@ func TestInputForADocumentThePageLeftIsDropped(t *testing.T) {
 		h.dispatch(ctx, holder, inputTarget{"T1", 2}, "Input.insertText", text("before-a-frame"))
 
 		show(t, ctx, h, "S1")
-		h.dispatch(ctx, holder, inputTarget{"T1", h.docOf("S1")}, "Input.insertText", text("b"))
+		h.dispatch(ctx, holder, inputTarget{"T1", castDoc(h)}, "Input.insertText", text("b"))
 
 		if got := f.texts(); !slices.Equal(got, []string{"a", "same-document", "after-another-session", "b"}) {
 			t.Errorf("the page was typed %q, want nothing for the last document or before a frame", got)

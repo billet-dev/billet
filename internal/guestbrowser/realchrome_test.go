@@ -905,7 +905,7 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 		}
 	}
 
-	// THE DOCUMENT OF THE FRAME SHOWN NOW, as a viewer types into what it shows (#2155): the first
+	// THE DOCUMENT OF THE FRAME SHOWN ONCE THE VIEW HAS SETTLED (#2155): the first
 	// frame after a commit is held, and the next is stamped a document of its own as the engine reads
 	// it, a moment before a viewer is sent it; so the view is let settle, no frame read for twice the
 	// hold, before what it shows is typed into.

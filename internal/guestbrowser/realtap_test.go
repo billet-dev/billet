@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
@@ -202,7 +203,7 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 
 	deadline := time.Now().Add(30 * time.Second)
 
-	// THE NEWEST SUCH FRAME, as a viewer acts on what it shows now (#2155): once one shows the square,
+	// THE NEWEST SUCH FRAME, once the view has settled (#2155): once one shows the square,
 	// frames are read for twice the first frame's hold after a commit, and the last that shows it is
 	// the one tapped, a frame the engine takes input on.
 	var (
@@ -217,7 +218,7 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 		}
 
 		kind, payload, err := readLiveFrame(view, maxEngineFrame)
-		if found && err != nil {
+		if found && errors.Is(err, os.ErrDeadlineExceeded) {
 			break
 		}
 
