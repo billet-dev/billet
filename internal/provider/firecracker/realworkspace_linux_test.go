@@ -57,6 +57,9 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 
 	cfg := env.cfg
 	cfg.WorkspaceNetwork = pool
+	// A CHECKOUT OF A GIBIBYTE, which the guest's agent waits for before it runs anything (#976,
+	// #1083): a fork launched as a workspace is given one, as a node gives every workspace.
+	cfg.WorkspaceVolume = config.GiB
 
 	host := egress.NewHost(t.TempDir(), slog.Default())
 	t.Cleanup(host.Close)
@@ -66,7 +69,9 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 		t.Fatalf("this host cannot apply a workspace's list: %v", err)
 	}
 
-	p, err := New(selftestDeployment, cfg, env.disk, WithBootWait(20*time.Second), WithEgress(host))
+	disk := checkoutDisk{rbdDisk: env.disk}
+
+	p, err := New(selftestDeployment, cfg, disk, WithBootWait(20*time.Second), WithEgress(host))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -126,7 +131,21 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	names := []string{provider.InstanceName(freshLease(t)), provider.InstanceName(freshLease(t))}
+	// EACH FORK A WORKSPACE OF ITS OWN, its id its lease's and its checkout the volume derived from it,
+	// discarded after its fork is gone (cleanups run in reverse).
+	ids := []string{freshLease(t), freshLease(t)}
+	names := []string{provider.InstanceName(ids[0]), provider.InstanceName(ids[1])}
+
+	t.Cleanup(func() {
+		ctx, cancel := teardownContext(t)
+		defer cancel()
+
+		for _, id := range ids {
+			if err := disk.DiscardWorkspaceVolume(ctx, workspaceVolumePrefix+id, p.owner); err != nil {
+				t.Errorf("discard the checkout of %s: %v", id, err)
+			}
+		}
+	})
 
 	t.Cleanup(func() {
 		for _, name := range names {
@@ -146,11 +165,12 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 			defer wg.Done()
 
 			began := time.Now()
-			_, errs[i] = p.Restore(t.Context(), provider.Spec{
+			_, errs[i] = p.LaunchWorkspace(t.Context(), provider.Spec{
 				Name: name, Image: env.image, VCPU: 2, Memory: 1 * config.GiB, Command: serve,
 				Trust: provider.TrustTrusted, Egress: policy, Workload: provider.WorkloadWorkspace,
 				Workspace: &provider.WorkspaceSpec{
-					WorkspaceID: name, PreviewPorts: []uint16{8080}, Repository: "acme/widgets",
+					WorkspaceID: ids[i], Volume: workspaceVolumePrefix + ids[i], PreviewPorts: []uint16{8080},
+					Repository: "acme/widgets",
 				},
 			}, snapshot, evidence)
 			took[i] = time.Since(began)
@@ -161,7 +181,7 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("Restore of fork %d (%s): %v", i, names[i], err)
+			t.Fatalf("LaunchWorkspace of fork %d (%s): %v", i, names[i], err)
 		}
 	}
 
@@ -228,11 +248,9 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 		t.Errorf("with two workspaces running, a node would not start: %v", err)
 	}
 
-	// WHAT FOLLOWS NEEDS EACH FORK'S AGENT TO RUN ITS COMMAND, which a workspace's agent
-	// does only once it holds its checkout (#976), and a bare Restore attaches none: the
-	// preview would be refused for want of a server, and every refusal below would pass
-	// for the same reason. #1083 gives this test a checkout.
-	t.Skip("the rest needs the forks' command to run, which waits for a checkout this test does not attach (#1083)")
+	// WHAT FOLLOWS NEEDS EACH FORK'S AGENT TO RUN ITS COMMAND, which a workspace's agent does
+	// only once it holds its checkout (#976): each was launched with one (#1083), so the
+	// preview's server is the guest's own and a refusal below is the namespace's.
 
 	// THE RELAY REACHES EACH FORK'S PREVIEW PORT, the same address in each, through its
 	// own namespace.
@@ -609,4 +627,134 @@ func newWorkspacePeer(t *testing.T, tag string, pool netip.Prefix) string {
 	sh(t, "ip", "-n", ns, "route", "add", pool.String(), "via", "198.18.231.1")
 
 	return ns
+}
+
+// checkoutDisk is the real tests' root disk with a workspace's checkout volumes beside it (#1083), in the
+// throwaway cluster's cache pool, through the same rbd the root disk drives. A LOCAL TYPE RATHER THAN
+// internal/store/ceph, as rbdDisk is: a provider does not import the store. A volume is labelled for the
+// deployment that claimed it and marked once its guest is told it, in its image metadata.
+type checkoutDisk struct {
+	rbdDisk
+}
+
+// A CHECKOUT DISK IS A NODE'S WORKSPACE VOLUMES, or LaunchWorkspace refuses it for keeping none.
+var _ WorkspaceVolumes = checkoutDisk{}
+
+// Keys of a checkout volume's image metadata.
+const (
+	checkoutOwnerKey    = "billet.test.deployment"
+	checkoutAttachedKey = "billet.test.attached"
+)
+
+// rbdOut runs rbd against the throwaway cluster, answering its output and an error naming what it said.
+func (d checkoutDisk) rbdOut(ctx context.Context, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, d.bin, d.args(args...)...).CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("rbd %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+
+	return string(out), nil
+}
+
+// ClaimWorkspaceVolume creates the volume at sizeBytes, labelled for deployment, and refuses one labelled
+// for another.
+func (d checkoutDisk) ClaimWorkspaceVolume(ctx context.Context, name, deployment string, sizeBytes int64) error {
+	spec := d.cache + "/" + name
+
+	if out, err := d.rbdOut(ctx, "info", spec); err != nil {
+		if !strings.Contains(out, "No such file or directory") {
+			return err
+		}
+
+		if _, err := d.rbdOut(ctx, "create", "--size", strconv.FormatInt((sizeBytes+(1<<20)-1)>>20, 10)+"M",
+			spec); err != nil {
+			return err
+		}
+
+		_, err := d.rbdOut(ctx, "image-meta", "set", spec, checkoutOwnerKey, deployment)
+
+		return err
+	}
+
+	owner, err := d.rbdOut(ctx, "image-meta", "get", spec, checkoutOwnerKey)
+	if err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(owner) != deployment {
+		return fmt.Errorf("the checkout %s is another deployment's", spec)
+	}
+
+	return nil
+}
+
+// MapWorkspaceVolume maps the volume here and answers its device.
+func (d checkoutDisk) MapWorkspaceVolume(ctx context.Context, name, _ string) (string, error) {
+	out, err := d.rbdOut(ctx, "device", "map", d.cache+"/"+name)
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(out), nil
+}
+
+// UnmapWorkspaceVolume lets go of the volume's mapping here, waiting out the kernel client's moment of
+// holding it after its VMM exits, as rbdDisk.DiscardRoot does; one not mapped is done.
+func (d checkoutDisk) UnmapWorkspaceVolume(ctx context.Context, name, _ string) error {
+	spec := d.cache + "/" + name
+
+	for attempt := 0; ; attempt++ {
+		out, err := d.rbdOut(ctx, "device", "unmap", spec)
+		if err == nil || !strings.Contains(out, "Device or resource busy") {
+			return nil
+		}
+
+		if attempt == 19 {
+			return err
+		}
+
+		timer := time.NewTimer(250 * time.Millisecond)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+// DiscardWorkspaceVolume unmaps and removes the volume; one already gone is done.
+func (d checkoutDisk) DiscardWorkspaceVolume(ctx context.Context, name, deployment string) error {
+	if err := d.UnmapWorkspaceVolume(ctx, name, deployment); err != nil {
+		return err
+	}
+
+	if out, err := d.rbdOut(ctx, "rm", d.cache+"/"+name); err != nil && !strings.Contains(out, "No such file or directory") {
+		return err
+	}
+
+	return nil
+}
+
+// MarkWorkspaceVolumeAttached records that the volume's guest is about to be told it.
+func (d checkoutDisk) MarkWorkspaceVolumeAttached(ctx context.Context, name, _ string) error {
+	_, err := d.rbdOut(ctx, "image-meta", "set", d.cache+"/"+name, checkoutAttachedKey, "1")
+
+	return err
+}
+
+// WorkspaceVolumeAttached says whether the volume was ever marked: false for one never marked or gone.
+func (d checkoutDisk) WorkspaceVolumeAttached(ctx context.Context, name, _ string) (bool, error) {
+	out, err := d.rbdOut(ctx, "image-meta", "get", d.cache+"/"+name, checkoutAttachedKey)
+	if err != nil {
+		if strings.Contains(out, "No such file or directory") || strings.Contains(out, "failed to get metadata") {
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	return strings.TrimSpace(out) == "1", nil
 }
