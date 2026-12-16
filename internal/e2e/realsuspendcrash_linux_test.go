@@ -128,6 +128,10 @@ var crashUndoneBefore = []string{"suspend-begun", "suspend-barrier", "suspend-sn
 type crashRun struct {
 	Workspace string `json:"workspace"`
 	Golden    string `json:"golden"`
+	// Baseline is the vCPU the stack charges with the golden published and before the workspace
+	// is created, read as the real workspace test reads it: what the workspace charges is
+	// counted above it, never from zero.
+	Baseline int `json:"baseline"`
 	// Compute is the workspace's running compute before a suspension's crash: the one a crash
 	// before the suspension's record is durable must leave it running on.
 	Compute string `json:"compute,omitempty"`
@@ -582,6 +586,9 @@ func crashSetup(t *testing.T, s *stack, dir string) {
 		return known[s.node] == published.Evidence.Fingerprint
 	})
 
+	baseline := usedVCPU(t, s)
+	writeCrashRun(t, dir, crashRun{Golden: g.ID, Baseline: baseline})
+
 	ws, err := ctl.Create(t.Context(), workspacectl.CreateRequest{
 		Owner: "octocat", Organisation: "acme", Repository: "acme/test", Name: "crash-matrix", GoldenID: g.ID,
 		By: "octocat",
@@ -590,7 +597,7 @@ func crashSetup(t *testing.T, s *stack, dir string) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	writeCrashRun(t, dir, crashRun{Golden: g.ID, Workspace: ws.ID})
+	writeCrashRun(t, dir, crashRun{Golden: g.ID, Workspace: ws.ID, Baseline: baseline})
 
 	awaitRealWorkspace(t, s, ws.ID, workspace.StateRunning)
 }
@@ -743,7 +750,7 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 			return false
 		}
 
-		return time.Since(stableSince) > 20*time.Second && usedVCPU(t, s) == chargeOf(ws)
+		return time.Since(stableSince) > 20*time.Second && usedVCPU(t, s) == chargeOf(&run, ws)
 	})
 
 	t.Logf("after the crash at %s the workspace is %s on %s (request %q)", step, ws.State, ws.CurrentCompute,
@@ -977,13 +984,14 @@ func crashOutcome(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, 
 	}
 }
 
-// chargeOf is what a settled workspace in ws's state is charged.
-func chargeOf(ws workspace.Workspace) int {
+// chargeOf is what the stack charges with the workspace settled in ws's state: the setup's
+// baseline, and the workspace's two vCPU only while it runs.
+func chargeOf(run *crashRun, ws workspace.Workspace) int {
 	if ws.State == workspace.StateRunning {
-		return 2
+		return run.Baseline + 2
 	}
 
-	return 0
+	return run.Baseline
 }
 
 // crashCheck holds what the matrix's rows require of a settled workspace: at most one Firecracker
@@ -1032,8 +1040,9 @@ func crashCheck(t *testing.T, env realWorkspaceHost, s *stack, run *crashRun, ws
 		t.Errorf("the workspace runs on %s, which the provider does not list executing", ws.CurrentCompute)
 	}
 
-	if got, want := usedVCPU(t, s), chargeOf(ws); got != want {
-		t.Errorf("the workspace is %s and %d vCPU are charged, want %d", ws.State, got, want)
+	if got, want := usedVCPU(t, s), chargeOf(run, ws); got != want {
+		t.Errorf("the workspace is %s and %d vCPU are charged, want %d (its setup's baseline %d, and 2 while it "+
+			"runs)", ws.State, got, want, run.Baseline)
 	}
 
 	gens, err := s.alloc.Generations(t.Context(), run.Workspace)

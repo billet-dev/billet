@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -377,6 +378,10 @@ type edgeBrowserCDP struct {
 	// what its use is stamped with; nil is the wall clock.
 	now func() time.Time
 	log *slog.Logger
+
+	// closes writes streams' close-time use (#1171), made with the first close.
+	closesOnce sync.Once
+	closes     *cdpCloses
 }
 
 var _ edge.CDPSource = (*edgeBrowserCDP)(nil)
@@ -737,10 +742,12 @@ func (e *edgeBrowserCDP) openStream(ctx context.Context, applicationID, id strin
 
 		// AND AT ITS CLOSE, so the idle timeout runs from the last use, at the moment it
 		// closed: within the edge's life, since the request that opened it is ending, and
-		// beside the handler's release, which waits for nothing the ledger does.
+		// beside the handler's release, which waits for nothing the ledger does. BY A BOUNDED
+		// WRITER (#1171), merged per session, so a ledger that ignores its context holds a fixed
+		// number of writes, never one per close.
 		closed := e.clock()
 
-		go e.usedAt(e.base, id, closed)
+		e.closeWrites().record(e.base, id, closed)
 	}}, nil
 }
 
@@ -807,6 +814,13 @@ func (e *edgeBrowserCDP) watch(life context.Context, end func(), id string) {
 			e.used(life, id)
 		}
 	}
+}
+
+// closeWrites is the edge's writer of close-time use, made with the first close.
+func (e *edgeBrowserCDP) closeWrites() *cdpCloses {
+	e.closesOnce.Do(func() { e.closes = newCDPCloses(e.usedAt, e.log) })
+
+	return e.closes
 }
 
 // used records that session id was used now, within cdpLedgerWait; a record that fails
