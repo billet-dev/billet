@@ -141,7 +141,7 @@ if [ -r "${host_mirrors}" ] && [ "$(dpkg --print-architecture)" = amd64 ]; then
     sed -i -e "s,^URIs: http://\(archive\|security\)[.]ubuntu[.]com/ubuntu/\$,URIs: mirror+file:${host_mirrors}," /etc/apt/sources.list.d/ubuntu.sources
     echo "apt: the host's own mirrors, in order: $(cut -f1 "${host_mirrors}" | tr '\n' ' ')"
 else
-    sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
+    sed -i -e 's,^URIs: http://archive[.]ubuntu[.]com/ubuntu/$,URIs: https://archive.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://security[.]ubuntu[.]com/ubuntu/$,URIs: https://security.ubuntu.com/ubuntu/ https://mirrors.edge.kernel.org/ubuntu/,' -e 's,^URIs: http://ports[.]ubuntu[.]com/ubuntu-ports/$,URIs: https://ports.ubuntu.com/ubuntu-ports/,' /etc/apt/sources.list.d/ubuntu.sources
     echo "apt: the archive and the kernel.org mirror"
 fi
 ${APT} update >/dev/null
