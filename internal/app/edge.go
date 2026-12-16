@@ -129,6 +129,21 @@ type edgeTerminals struct {
 	book    *attachSessions
 }
 
+// edgeForApplicationsAlone says cfg's edge serves applications' keys alone (ADR-065): its
+// configuration names applications' keys, no GitHub target and nothing a person signs in with,
+// neither the sign-in App nor an issuer. Read from the configuration alone, never from a GitHub that
+// did not answer. One naming no applications is no edge for them, and edge.New refuses it as one
+// with nothing to sign anybody in with.
+func edgeForApplicationsAlone(cfg *config.Config) bool {
+	if cfg.Server == nil || cfg.Server.Edge == nil {
+		return false
+	}
+
+	e := cfg.Server.Edge
+
+	return e.Applications != nil && len(cfg.GitHubTargets()) == 0 && e.GitHub == nil && len(e.OIDC) == 0
+}
+
 // serveEdge builds the edge from cfg over the allocator, binds it, and runs it
 // and its loops through background until their context ends.
 func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
@@ -154,8 +169,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		return nil, err
 	}
 
-	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031): no person signs in to it.
-	opts.ApplicationsOnly = applicationsOnly
+	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031), AND SO IS A DEPLOYMENT'S THAT SERVES NO
+	// GITHUB AND SIGNS NOBODY IN (ADR-065): no person signs in to it.
+	opts.ApplicationsOnly = applicationsOnly || edgeForApplicationsAlone(cfg)
 
 	// EACH ISSUER'S GRANT RESOLVED TO GITHUB'S IDS (#519), now and every few minutes, read by the
 	// edge without waiting on GitHub.
