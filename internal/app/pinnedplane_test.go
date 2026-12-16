@@ -53,7 +53,7 @@ func TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn(t *testing.T) {
 			Release: &config.ReleaseConfig{Version: "v0.79.0"}}
 
 		ctx, cancel := context.WithCancel(t.Context())
-		t.Cleanup(cancel)
+		defer cancel()
 
 		run := func(cfg *config.Config) (*countingTransport, chan error) {
 			db, err := state.Open(ctx, ledgertest.Dir(t))

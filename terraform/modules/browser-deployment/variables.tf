@@ -34,7 +34,7 @@ variable "vpc_cidr" {
 }
 
 variable "availability_zones" {
-  description = "Two availability zones for the connector's subnets; the host is in the first, which must sell host_instance_type. Empty takes the first standard zone that sells it, then the next standard zone. Kept once applied: moving the host is a migration of its state volume."
+  description = "Two availability zones for the connector's subnets; the host is in the first, which must sell host_instance_type. Empty takes the first standard zone that sells it, then the next standard zone. Read only when the subnets are created: once applied they keep their zones, and moving the host is a migration of its state volume."
   type        = list(string)
   default     = []
 

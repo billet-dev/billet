@@ -19,7 +19,7 @@ A browser-only deployment shares nothing with any other billet deployment: no ho
 - **Two buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from, and the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks.
 - **A KMS key** for the control plane's sealing key.
 - **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
-- **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, so the ledger is never pulled from under a running one): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
+- **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, through its own shutdown, so drain it before any apply that replaces the host or the volume and before a destroy; replacing the attachment alone leaves the host stopped, to be started again): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
 
 ## It upgrades only when its operator's pin moves
 
@@ -41,4 +41,4 @@ Install or converge billet on the host (ADR-004 keeps that out of Terraform), mi
 
 ## Outputs
 
-`billet_config` is the `node.lambda_microvm` block, `server.jobs: false`, the `server.browsers.contexts` block and the `release` block pinned to `billet_version`, to merge into the host's `billet.yaml`; the rest (the node's name and budgets, the gateway's socket and account, the `linux/amd64` billet's path) is the operator's. The other outputs name each resource.
+`billet_config` is `node.provider: lambda-microvm` and the `node.lambda_microvm` block, `server.jobs: false`, the `server.browsers.contexts` block and the `release` block pinned to `billet_version`, to merge into the host's `billet.yaml`; the rest (the node's name and budgets, the gateway's socket and account, the `linux/amd64` billet's path) is the operator's. The other outputs name each resource.

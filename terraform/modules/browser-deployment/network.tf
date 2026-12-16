@@ -86,14 +86,12 @@ resource "aws_subnet" "host" {
   lifecycle {
     ignore_changes = [availability_zone]
 
+    # WHETHER THE HOST'S ZONE SELLS ITS TYPE is the instance's precondition, on the zone this subnet
+    # kept; this one judges only the zones the module would create in.
     precondition {
-      condition     = contains(local.host_zones, try(local.zones[0], ""))
-      error_message = "The host's zone ${try(local.zones[0], "(none)")} does not offer ${var.host_instance_type}. Zones that do: ${join(", ", local.host_zones)}."
-    }
-
-    precondition {
-      condition     = length(local.zones) >= 2 && try(local.zones[0], "") != try(local.zones[1], "")
-      error_message = "The connector needs subnets in two different zones, and these name fewer than that."
+      condition = (length(local.zones) >= 2 && try(local.zones[0], "") != try(local.zones[1], "") &&
+      alltrue([for z in local.zones : contains(local.standard_zones, z)]))
+      error_message = "The connector needs subnets in two different standard zones of this region, and these name fewer than that: ${join(", ", local.zones)}."
     }
   }
 }

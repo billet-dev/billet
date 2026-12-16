@@ -38,8 +38,9 @@ resource "aws_instance" "host" {
     # THE ZONE THE SUBNET KEPT must sell the host's type, not only the zone the module would pick
     # now: a type changed after the first apply is refused at the plan, not by RunInstances.
     precondition {
-      condition     = contains(local.host_zones, aws_subnet.host.availability_zone)
-      error_message = "The host's subnet is in ${aws_subnet.host.availability_zone}, which does not offer ${var.host_instance_type}. Zones that do: ${join(", ", local.host_zones)}."
+      condition = contains(local.host_zones, aws_subnet.host.availability_zone)
+      error_message = (length(local.host_zones) == 0 ? "No standard zone in this region offers ${var.host_instance_type}." :
+      "The host's subnet is in ${aws_subnet.host.availability_zone}, which does not offer ${var.host_instance_type}. Zones that do: ${join(", ", local.host_zones)}.")
     }
   }
 }
@@ -67,12 +68,19 @@ resource "aws_ebs_volume" "state" {
 
 # A DETACH STOPS THE HOST FIRST: a replacement or a destroy detaches the volume before the instance
 # goes, and a detach under a mounted ledger either sticks busy or pulls the disk from under SQLite's
-# writes. Stopping the host stops billet's units and unmounts the volume cleanly first.
+# writes. The stop is the host's own shutdown, which waits on billet's units, and a node's stop
+# drains what it holds for as long as that takes; so a host is drained (`billet drain`, waited out)
+# before any apply that replaces it or its volume, and before a destroy, and the stop is then quick.
+# Replacing the attachment alone leaves the host stopped, to be started again.
 resource "aws_volume_attachment" "state" {
   device_name                    = "/dev/sdf"
   volume_id                      = aws_ebs_volume.state.id
   instance_id                    = aws_instance.host.id
   stop_instance_before_detaching = true
+
+  timeouts {
+    delete = "30m"
+  }
 }
 
 # THE DEPLOYMENT'S FIXED EGRESS ADDRESS: every session's traffic leaves through the gateway, from this.

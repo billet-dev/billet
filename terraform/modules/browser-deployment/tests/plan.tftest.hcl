@@ -376,7 +376,7 @@ run "the_state_volume_is_kept_with_the_host" {
   }
 
   assert {
-    condition     = aws_volume_attachment.state.stop_instance_before_detaching && aws_volume_attachment.state.device_name == "/dev/sdf"
+    condition     = aws_volume_attachment.state.stop_instance_before_detaching && aws_volume_attachment.state.device_name == "/dev/sdf" && aws_volume_attachment.state.timeouts.delete == "30m"
     error_message = "the state volume can be detached from a running host"
   }
 }
@@ -401,6 +401,16 @@ run "a_host_zone_that_sells_no_host_is_refused" {
     availability_zones = ["eu-west-1a", "eu-west-1b"]
   }
 
+  expect_failures = [aws_instance.host]
+}
+
+run "a_zone_not_of_the_region_is_refused" {
+  command = plan
+
+  variables {
+    availability_zones = ["eu-west-1b", "eu-west-1-lax-1a"]
+  }
+
   expect_failures = [aws_subnet.host]
 }
 
@@ -422,7 +432,7 @@ run "a_type_sold_nowhere_is_refused_in_words" {
     values = { locations = [] }
   }
 
-  expect_failures = [aws_subnet.host]
+  expect_failures = [aws_instance.host]
 }
 
 run "an_edge_on_the_gateways_port_is_refused" {
