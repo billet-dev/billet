@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -198,7 +199,9 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	probeApp++
 
 	// THE PLAN READ THE FILE RESOLVED ABOVE, or this run stops before anything is spent.
-	if plan.path != absConfig {
+	// BY PATH AND BY FILE: a parent redirected while the plan read it keeps the path's spelling and names
+	// another file.
+	if plan.path != absConfig || sameFile(plan.path, absConfig) != nil {
 		return fmt.Errorf("%s is planned as %s, not the file it resolved to, %s; run it again", givenConfig,
 			plan.path, absConfig)
 	}
@@ -209,8 +212,10 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	// ABSOLUTE, because the service reads it from its own working directory, which
 	// is not the operator's.
-	if abs, err := filepath.Abs(o.keyPath); err == nil {
-		o.keyPath = abs
+	// AND RESOLVED AS THE FILESYSTEM WOULD PLACE IT: its parent through every link and `..` in order, never
+	// a lexical clean that may be another directory or filesystem.
+	if placed, err := resolvedNewFile(o.keyPath); err == nil {
+		o.keyPath = placed
 	} else {
 		return fmt.Errorf("--key-path %s: %w", o.keyPath, err)
 	}
@@ -646,11 +651,79 @@ func absoluteAsGiven(path string) (string, error) {
 // resolvedPath is path as the filesystem resolves it, absolute: a relative one is spelled below the
 // working directory as the process holds it, never cleaned, and every link and `..` along it is
 // resolved in order, as an open of it would.
+//
+// AND THE SAME FILE AS THE PATH OPENS, by device and inode: a working directory reached through a bind
+// mount can spell a parent the open does not take, and a name resolved off another parent is refused.
 func resolvedPath(path string) (string, error) {
 	abs, err := absoluteAsGiven(path)
 	if err != nil {
 		return "", err
 	}
 
-	return filepath.EvalSymlinks(abs)
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+
+	if err := sameFile(path, resolved); err != nil {
+		return "", err
+	}
+
+	return resolved, nil
+}
+
+// sameFile refuses two names that are not one file, by device and inode, each stat'd as the process
+// opens it.
+func sameFile(given, resolved string) error {
+	a, err := os.Stat(given)
+	if err != nil {
+		return err
+	}
+
+	b, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+
+	if !os.SameFile(a, b) {
+		return fmt.Errorf("%s opens another file than %s, which it resolves to", given, resolved)
+	}
+
+	return nil
+}
+
+// resolvedNewFile is a file not yet made, named by path, as the filesystem would place it: the deepest
+// part of its path that exists resolved through every link and `..` in order, never cleaned lexically
+// first, and the rest, which does not exist and so holds no link, appended as it was spelled.
+func resolvedNewFile(path string) (string, error) {
+	abs, err := absoluteAsGiven(path)
+	if err != nil {
+		return "", err
+	}
+
+	if name := abs[strings.LastIndexByte(abs, filepath.Separator)+1:]; name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("%s names no file", path)
+	}
+
+	// THE DEEPEST PREFIX THAT EXISTS, walked up a component at a time.
+	head, rest := abs, ""
+
+	for {
+		resolved, err := filepath.EvalSymlinks(head)
+		if err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+
+		i := strings.LastIndexByte(head, filepath.Separator)
+		if i <= 0 {
+			return filepath.Join(string(filepath.Separator), head[i+1:], rest), nil
+		}
+
+		rest = filepath.Join(head[i+1:], rest)
+		head = head[:i]
+	}
 }

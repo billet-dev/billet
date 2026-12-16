@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -716,7 +717,8 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 			return path
 		}, nil, "already has a workspaces App"},
 		{"the runner App's own key path", plainFixture,
-			[]string{"--key-path", "APPKEY"}, "cannot take the workspaces App"},
+			// THE RENDER REFUSES ONE SPELLING, the host's file check another (a temp dir is a link on macOS).
+			[]string{"--key-path", "APPKEY"}, "cannot take the workspaces App|are one file on this host"},
 		{"a broker", func(t *testing.T) string {
 			t.Helper()
 
@@ -757,7 +759,9 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 			}
 
 			err := runCreate(t, &out, args...)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !slices.ContainsFunc(strings.Split(tc.want, "|"), func(w string) bool {
+				return strings.Contains(err.Error(), w)
+			}) {
 				t.Fatalf("create = %v, want it to say %q\n%s", err, tc.want, out.String())
 			}
 
