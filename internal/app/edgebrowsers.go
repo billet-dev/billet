@@ -799,18 +799,20 @@ func (e *edgeBrowserCDP) watch(life context.Context, end func(), id string) {
 		)
 
 		// IN ONE OF THE WATCHES' SLOTS (#2176): a ledger that ignores its context holds a slot, never
-		// this watch past its stream, and a pass that finds no slot free in time is a pass unread.
-		answered := e.bounded(life, func() {
-			read, cancel := context.WithTimeout(life, cdpLedgerWait)
-			defer cancel()
+		// this watch past its stream. ONE BOUND FOR THE PASS, its wait for a slot and its read
+		// together, so a pass takes no longer than it did; one that finds no slot in it is unread.
+		read, cancel := context.WithTimeout(life, cdpLedgerWait)
+		deadline, _ := read.Deadline()
 
-			deadline, _ := read.Deadline()
+		answered := e.bounded(life, read, func() {
 			s, err = e.a.BrowserSession(read, id)
 
 			// AN ANSWER PAST ITS BOUND RENEWS NOTHING: the session may have been released while
 			// it was read. One that says it no longer runs is believed however late.
 			timely = read.Err() == nil && time.Now().Before(deadline)
 		})
+
+		cancel()
 
 		if life.Err() != nil {
 			return
@@ -831,22 +833,22 @@ func (e *edgeBrowserCDP) watch(life context.Context, end func(), id string) {
 				return
 			}
 
-			e.bounded(life, func() { e.used(life, id) })
+			// ITS USE IN A SLOT ONLY IF ONE IS FREE NOW, never waited for: a use not recorded costs at
+			// most an idle timeout run from the next recheck's.
+			e.tryBounded(func() { e.used(life, id) })
 		}
 	}
 }
 
 // cdpWatchCalls bounds the ledger calls every open stream's watch makes at once (#2176): a
 // ledger that ignores its context holds at most these goroutines, however many streams come and
-// go. Each call is bounded at cdpLedgerWait, and a stream's watch calls every cdpRecheck, so
-// these serve more streams than the edge admits even when every call takes its whole bound.
-const cdpWatchCalls = 256
+// go. One a stream the edge holds open: a watch has at most one read in flight, bounded at
+// cdpLedgerWait, and takes its use's slot only when one is free, so a ledger that answers,
+// however slowly within its bound, never leaves a read without a slot.
+const cdpWatchCalls = edge.MaxBrowserStreams
 
-// bounded runs call on a goroutine of its own holding one of the watches' slots, waiting at most
-// cdpLedgerWait for one, and answers whether call returned: false when no slot came free in time
-// or life ended first, in which case call's goroutine finishes alone, holding its slot until it
-// does, and nothing it wrote may be read.
-func (e *edgeBrowserCDP) bounded(life context.Context, call func()) bool {
+// slots are the watches' slots, made with the first.
+func (e *edgeBrowserCDP) slots() chan struct{} {
 	e.watchOnce.Do(func() {
 		bound := e.watchBound
 		if bound == 0 {
@@ -856,24 +858,30 @@ func (e *edgeBrowserCDP) bounded(life context.Context, call func()) bool {
 		e.watchCalls = make(chan struct{}, bound)
 	})
 
-	wait := time.NewTimer(cdpLedgerWait)
-	defer wait.Stop()
+	return e.watchCalls
+}
+
+// bounded runs call on a goroutine of its own holding one of the watches' slots, waiting for one
+// until pass or life ends, and answers whether call returned: false when no slot came free in time
+// or life ended first, in which case call's goroutine finishes alone, holding its slot until it
+// does, and nothing it wrote may be read.
+func (e *edgeBrowserCDP) bounded(life, pass context.Context, call func()) bool {
+	slots := e.slots()
 
 	select {
-	case e.watchCalls <- struct{}{}:
-	case <-life.Done():
+	case slots <- struct{}{}:
+	case <-pass.Done():
 		return false
-	case <-wait.C:
-		e.log.Warn("a browser stream's ledger call waited for a slot past its bound; its pass is unread")
-
+	case <-life.Done():
 		return false
 	}
 
 	done := make(chan struct{})
 
 	go func() {
-		defer func() { <-e.watchCalls }()
+		// THE SLOT FREE BEFORE ITS CALL IS SAID DONE, so the watch's next call finds it.
 		defer close(done)
+		defer func() { <-slots }()
 
 		call()
 	}()
@@ -884,6 +892,24 @@ func (e *edgeBrowserCDP) bounded(life context.Context, call func()) bool {
 	case <-life.Done():
 		return false
 	}
+}
+
+// tryBounded runs call on a goroutine of its own holding one of the watches' slots when one is
+// free now, and otherwise not at all; it waits for nothing.
+func (e *edgeBrowserCDP) tryBounded(call func()) {
+	slots := e.slots()
+
+	select {
+	case slots <- struct{}{}:
+	default:
+		return
+	}
+
+	go func() {
+		defer func() { <-slots }()
+
+		call()
+	}()
 }
 
 // closeWrites is the edge's writer of close-time use, made with the first close.

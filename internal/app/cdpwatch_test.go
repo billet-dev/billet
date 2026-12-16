@@ -6,7 +6,57 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/billet-dev/billet/internal/edge"
 )
+
+// A WATCH'S SLOT IS FREE AGAIN ONCE ITS CALL RETURNS (#2176): one stream and one slot, its every
+// recheck read and its use recorded, pass after pass, never a slot held by a call that returned.
+func TestAWatchsSlotIsFreeAgainOnceItsCallReturns(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		base, stop := context.WithCancel(t.Context())
+		defer stop()
+
+		l := newCDPLedger()
+		e := &edgeBrowserCDP{a: l, plane: &cdpStreamsFake{}, base: base, every: cdpRecheck,
+			log: slog.New(slog.DiscardHandler), watchBound: 1}
+
+		st, refused := e.OpenCDP(t.Context(), applicationGrant("app1"), "s1")
+		if refused != nil {
+			t.Fatalf("OpenCDP: %v", refused)
+		}
+
+		defer st.End()
+
+		const passes = 5
+
+		time.Sleep(passes*cdpRecheck + time.Second)
+		synctest.Wait()
+
+		l.edit(func(l *cdpLedgerFake) {
+			if l.uses != 1+passes {
+				t.Errorf("a stream open for %d rechecks with one slot recorded %d uses, want its opening's and %d",
+					passes, l.uses, passes)
+			}
+		})
+
+		if st.Life.Err() != nil {
+			t.Error("a stream whose every recheck was read ended")
+		}
+	})
+}
+
+// THE WATCHES' SLOTS ARE ONE A STREAM THE EDGE HOLDS (#2176): a ledger that answers, however
+// slowly within its bound, never leaves a stream's read without a slot.
+func TestTheWatchesHaveASlotForEveryStreamTheEdgeHolds(t *testing.T) {
+	t.Parallel()
+
+	if cdpWatchCalls < edge.MaxBrowserStreams {
+		t.Errorf("the watches have %d slots for the edge's %d streams", cdpWatchCalls, edge.MaxBrowserStreams)
+	}
+}
 
 // EVERY STREAM'S WATCH CALLS THE LEDGER IN ONE BOUNDED SET OF SLOTS (#2176): against a ledger that
 // ignores its context, however many streams are open, no more reads are held at once than the

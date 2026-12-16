@@ -57,6 +57,10 @@ const (
 	cdpAll            = 512
 )
 
+// MaxBrowserStreams is the most streams to applications' browser sessions the edge holds open
+// at once, its CDP connections and its live views together, each of which its CDPSource watches.
+const MaxBrowserStreams = cdpAll + viewAll
+
 // cdps is the edge's CDP state, on its own lock, and the bound on an engine's answer to
 // its handshake.
 type cdps struct {
