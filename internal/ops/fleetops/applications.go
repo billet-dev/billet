@@ -455,19 +455,30 @@ func cmdApplicationsCreate(ctx context.Context, env cli.Env, args []string, reso
 	cfgPath := cli.AddConfigFlag(fs)
 	name := fs.String("name", "", "the application's name, unique among those standing")
 	owner := fs.String("owner", "", "the GitHub organisation or user this deployment serves that owns it")
+	operatorOwner := fs.String("operator-owner", "", "a name this deployment's operator gives the owner, "+
+		"never a GitHub account (ADR-065); instead of --owner")
 	asJSON := fs.Bool("json", false, "print the application as JSON")
 	quotas := addQuotaFlags(fs, "; absent, server.edge.applications.defaults")
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("billet applications create takes --name and --owner, and no other argument")
+		return errors.New("billet applications create takes --name and --owner or --operator-owner, and no other " +
+			"argument")
 	}
 	if err := alloc.CheckApplicationName(*name); err != nil {
 		return fmt.Errorf("billet applications create --name: %w", err)
 	}
-	if *owner == "" {
-		return errors.New("billet applications create needs --owner, the account this deployment serves that owns it")
+	switch {
+	case *owner != "" && *operatorOwner != "":
+		return errors.New("billet applications create takes --owner or --operator-owner, not both")
+	case *owner == "" && *operatorOwner == "":
+		return errors.New("billet applications create needs --owner, the account this deployment serves that owns " +
+			"it, or --operator-owner, a name this deployment's operator gives its owner")
+	case *operatorOwner != "":
+		if err := alloc.CheckOperatorOwner(*operatorOwner); err != nil {
+			return fmt.Errorf("billet applications create --operator-owner: %w", err)
+		}
 	}
 
 	cfg, a, closeDB, err := openApplications(ctx, env, *cfgPath, forWriting)
@@ -479,16 +490,25 @@ func cmdApplicationsCreate(ctx context.Context, env cli.Env, args []string, reso
 	block := applicationsBlock(cfg)
 	q := quotas.over(fs, quotasOf(block.EffectiveDefaults()))
 
-	// THE OWNER BY GITHUB'S ID, read through the installation that serves it, before
-	// anything is written.
-	account, err := resolve(ctx, cfg, *owner)
-	if err != nil {
-		return fmt.Errorf("billet applications create --owner %s: %w", strconv.Quote(*owner), err)
+	var created alloc.Application
+
+	if *operatorOwner != "" {
+		// AN OPERATOR OWNER ON THE OPERATOR'S WORD, asked of nobody (ADR-065).
+		created, err = a.CreateOperatorApplication(ctx, *name, *operatorOwner, q,
+			quotasOf(block.EffectiveCeilings()), operatorBy())
+	} else {
+		// THE OWNER BY GITHUB'S ID, read through the installation that serves it, before
+		// anything is written.
+		account, rerr := resolve(ctx, cfg, *owner)
+		if rerr != nil {
+			return fmt.Errorf("billet applications create --owner %s: %w", strconv.Quote(*owner), rerr)
+		}
+
+		created, err = a.CreateApplication(ctx, alloc.NewApplication{Name: *name,
+			Owner:  alloc.ApplicationOwner{ID: account.ID, Login: account.Login, Type: string(account.Type)},
+			Quotas: q, Ceilings: quotasOf(block.EffectiveCeilings()), By: operatorBy()})
 	}
 
-	created, err := a.CreateApplication(ctx, alloc.NewApplication{Name: *name,
-		Owner:  alloc.ApplicationOwner{ID: account.ID, Login: account.Login, Type: string(account.Type)},
-		Quotas: q, Ceilings: quotasOf(block.EffectiveCeilings()), By: operatorBy()})
 	if err != nil {
 		return err
 	}
@@ -501,11 +521,25 @@ func cmdApplicationsCreate(ctx context.Context, env cli.Env, args []string, reso
 		return nil
 	}
 
-	fmt.Fprintf(env.Stdout, "Registered application %s, %s, owned by GitHub %s %s (%d). Make it a key with `billet "+
+	fmt.Fprintf(env.Stdout, "Registered application %s, %s, owned by %s. Make it a key with `billet "+
 		"applications keys create %s --scopes ...`.\n", created.ID, strconv.Quote(created.Name),
-		created.Owner.Type, strconv.Quote(created.Owner.Login), created.Owner.ID, created.ID)
+		ownerWords(created.Owner), created.ID)
 
 	return nil
+}
+
+// ownerWords is an application's owner as the commands say it, by its type: a GitHub account by
+// GitHub's id, and an operator's or a developer's local name by its name alone, since its id is in a
+// space of its own.
+func ownerWords(o alloc.ApplicationOwner) string {
+	switch o.Type {
+	case alloc.OperatorOwnerType:
+		return "operator owner " + strconv.Quote(o.Login)
+	case alloc.LocalOwnerType:
+		return "local owner " + strconv.Quote(o.Login)
+	default:
+		return "GitHub " + o.Type + " " + strconv.Quote(o.Login) + " (" + strconv.FormatInt(o.ID, 10) + ")"
+	}
 }
 
 func cmdApplicationsShow(ctx context.Context, env cli.Env, args []string) error {
@@ -566,7 +600,7 @@ func cmdApplicationsShow(ctx context.Context, env cli.Env, args []string) error 
 		state = "removed " + appStamp(ap.RemovedAt) + " by " + strconv.Quote(ap.RemovedBy)
 	}
 	fmt.Fprintf(env.Stdout, "Application %s %s (%s)\n", ap.ID, strconv.Quote(ap.Name), state)
-	fmt.Fprintf(env.Stdout, "  owner:  %s, GitHub %s %d\n", strconv.Quote(ap.Owner.Login), ap.Owner.Type, ap.Owner.ID)
+	fmt.Fprintf(env.Stdout, "  owner:  %s\n", ownerWords(ap.Owner))
 	fmt.Fprintf(env.Stdout, "  quotas: %d contexts, %d sessions at once, %d sessions a minute\n",
 		ap.Quotas.Contexts, ap.Quotas.ConcurrentSessions, ap.Quotas.SessionsPerMinute)
 	embeds := embedWords(ap.EmbedOrigins)

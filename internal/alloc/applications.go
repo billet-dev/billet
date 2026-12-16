@@ -178,6 +178,17 @@ var ownerTypes = []string{"User", "Organization"}
 // one, and a control plane that is not `billet dev browsers`' refuses a ledger holding one.
 const LocalOwnerType = "Local"
 
+// OperatorOwnerType is the owner of an application a deployment's operator named (ADR-065, #2199):
+// a name the operator gives, never a GitHub account, proved by the operator's word where the ledger
+// is. Its id is in the operator owners' own space, the one the ledger gave the name first, which no
+// GitHub id is compared with: a reader of an owner's id reads its type first. Only
+// CreateOperatorApplication makes one; it is never LocalOwnerType and never stands in for it.
+const OperatorOwnerType = "Operator"
+
+// operatorOwnerShape is an operator owner's name: a GitHub login's shape, lower-case, so every reader
+// that prints an owner prints one.
+var operatorOwnerShape = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
 // MaxOwnerLogin is the longest owner's login an application takes: GitHub's, and a Local owner's too.
 const MaxOwnerLogin = 39
 
@@ -238,7 +249,34 @@ func (a *Allocator) CreateLocalApplication(ctx context.Context, name, login stri
 		Quotas: quotas, Ceilings: ceilings, By: by})
 }
 
-// createApplication is an application's registration, its owner already held to its kind.
+// CheckOperatorOwner says owner is a name an operator owner may have: lower-case letters and digits
+// in words joined by single hyphens, at most MaxOwnerLogin.
+func CheckOperatorOwner(owner string) error {
+	if len(owner) > MaxOwnerLogin || !operatorOwnerShape.MatchString(owner) {
+		return fmt.Errorf("alloc: an operator owner's name is lower-case letters and digits, in words joined by "+
+			"single hyphens, at most %d", MaxOwnerLogin)
+	}
+
+	return nil
+}
+
+// CreateOperatorApplication registers an application owned by owner, a name its deployment's
+// operator gives, never a GitHub account (ADR-065, #2199): its owner is OperatorOwnerType, with the
+// id the ledger gave that name first, read in the transaction that writes.
+func (a *Allocator) CreateOperatorApplication(ctx context.Context, name, owner string, quotas,
+	ceilings application.Quotas, by string,
+) (Application, error) {
+	if err := CheckOperatorOwner(owner); err != nil {
+		return Application{}, err
+	}
+
+	return a.createApplication(ctx, NewApplication{Name: name,
+		Owner:  ApplicationOwner{Login: owner, Type: OperatorOwnerType},
+		Quotas: quotas, Ceilings: ceilings, By: by})
+}
+
+// createApplication is an application's registration, its owner already held to its kind; an
+// operator owner's id is read in its transaction.
 func (a *Allocator) createApplication(ctx context.Context, n NewApplication) (Application, error) {
 	switch {
 	case CheckApplicationName(n.Name) != nil:
@@ -266,6 +304,18 @@ func (a *Allocator) createApplication(ctx context.Context, n NewApplication) (Ap
 			return fmt.Errorf("%w: %s", ErrApplicationNameTaken, strconv.Quote(n.Name))
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("alloc: read the application named %s: %w", strconv.Quote(n.Name), err)
+		}
+
+		// AN OPERATOR OWNER'S ID IN ITS OWN SPACE, the name's own if it ever owned one: read in the
+		// transaction that writes, so two registrations at once cannot give two names one id.
+		if n.Owner.Type == OperatorOwnerType {
+			ownerID, err := q.ReadApplicationOwnerID(ctx, ledgerdb.ReadApplicationOwnerIDParams{
+				OwnerLogin: n.Owner.Login, OwnerType: OperatorOwnerType})
+			if err != nil {
+				return fmt.Errorf("alloc: read operator owner %s's id: %w", strconv.Quote(n.Owner.Login), err)
+			}
+
+			n.Owner.ID = ownerID
 		}
 
 		now := a.now()
