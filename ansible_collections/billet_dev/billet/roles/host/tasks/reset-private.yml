@@ -60,6 +60,7 @@
     billet_github_target_keys: []
     billet_github_sharing_targets: []
     billet_second_app_keys: []
+    billet_second_key_sources: []
     billet_identity_store_keeps_keys: false
     billet_effective_paths: []
     billet_service_types_by_unit: {}

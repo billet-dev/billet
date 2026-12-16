@@ -514,6 +514,25 @@
     label: "{{ item.name }} {{ item.kind }}"
   when: item.path == item.managed
 
+# A FILE THERE THAT BILLET WOULD NOT READ, whatever its bytes: a copy that finds a
+# file in place changes nothing, so one that is not a regular file the service owns
+# at 0600 is refused, said rather than repaired. Before the digest, which a
+# directory or a link has none of.
+- name: Refuse an installed second App's private key billet would not read
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg and item.stat.mode == '0600' and item.stat.pw_name == billet_service_user)
+    fail_msg: >-
+      {{ item.item.managed }} is there, {{ 'a regular file' if item.stat.isreg | default(false)
+      else 'not a regular file' }} owned by {{ item.stat.pw_name | default('?') }} with mode
+      {{ item.stat.mode | default('?') }}, and billet reads a key only as a regular file its service
+      account ({{ billet_service_user }}) owns at 0600. Correct it, then converge again.
+  # SAID, NOT HIDDEN: each item is the host's managed path and its stat, never a
+  # controller's source, which the policy fact carries only as whether one was passed.
+  loop: "{{ billet_installed_second_keys.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.name }} {{ item.item.kind }}"
+
 - name: Refuse to replace an installed second App's private key implicitly
   ansible.builtin.assert:
     that:
@@ -523,24 +542,6 @@
       credential explicitly before converging the host; the reusable role will
       not overwrite a live GitHub App identity.
   no_log: true
-  loop: "{{ billet_installed_second_keys.results | default([]) | rejectattr('skipped', 'defined') | list }}"
-  loop_control:
-    label: "{{ item.item.name }} {{ item.item.kind }}"
-
-# THE SAME KEY, AND STILL NOT THE ONE BILLET READS when it is not the service's
-# alone: a copy that finds the bytes in place changes nothing, so a key there
-# with another owner or mode is refused, said rather than repaired.
-- name: Refuse an installed second App's private key billet would not read
-  ansible.builtin.assert:
-    that:
-      - not item.stat.exists or (item.stat.isreg and item.stat.mode == '0600' and item.stat.pw_name == billet_service_user)
-    fail_msg: >-
-      {{ item.item.managed }} holds this key, owned by {{ item.stat.pw_name | default('?') }} with
-      mode {{ item.stat.mode | default('?') }}, and billet reads a key only as a regular file its
-      service account ({{ billet_service_user }}) owns at 0600. Correct its owner and mode, then
-      converge again.
-  # SAID, NOT HIDDEN: each item is the host's managed path and its stat, never a
-  # controller's source, which the policy fact carries only as whether one was passed.
   loop: "{{ billet_installed_second_keys.results | default([]) | rejectattr('skipped', 'defined') | list }}"
   loop_control:
     label: "{{ item.item.name }} {{ item.item.kind }}"

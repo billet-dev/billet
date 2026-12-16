@@ -441,8 +441,35 @@ run_second_case() {
 
     set -- -e "expected_key_path=$owned" -e "billet_github_private_key_src=$key" "$@"
     if [ "$supply" = yes ]; then
-        set -- "$@" -e "{\"billet_${kind}_app_key_srcs\": {\"default\": \"$key\"}}"
+        set -- "$@" -e "{\"billet_${kind}_app_key_srcs\": {\"default\": \"$second_key\"}}"
     fi
+
+    run_play "$name" "$expect" "$@"
+}
+
+# run_second_target_case is run_second_case for a FURTHER target named personal, its
+# workspaces App on the given key path with a key supplied for it, so the destination
+# the role manages is the target's own -personal.pem, never the github block's.
+run_second_target_case() {
+    name=$1; path=$2; expect=$3; shift 3
+
+    rm -rf "$work/gv"; mkdir -p "$work/gv"
+    cp "$work/base.yml" "$work/gv/all.yml"
+    cat >>"$work/gv/all.yml" <<EOF
+  targets:
+    - name: personal
+      repository: someone/widgets
+      app_id: 4722348
+      installation_id: 156647705
+      private_key_path: $target_owned
+      workspaces_app:
+        app_id: 4722351
+        installation_id: 156647708
+        private_key_path: $path
+EOF
+    set -- -e "expected_key_path=$owned" -e "billet_github_private_key_src=$key" \
+        -e "{\"billet_github_target_key_srcs\": {\"personal\": \"$key\"}}" \
+        -e "{\"billet_workspaces_app_key_srcs\": {\"personal\": \"$second_key\"}}" "$@"
 
     run_play "$name" "$expect" "$@"
 }
@@ -545,6 +572,13 @@ run_play "a broker's config names no key" pass -e expected_key_path=
 ws_owned=/etc/billet/workspaces-app-private-key.pem
 c_owned=/etc/billet/comments-app-private-key.pem
 
+# A SECOND APP'S SOURCE IS HELD TO BEING ONE PEM PRIVATE KEY, so its cases supply one
+# of that shape; its bytes are never read by anything but the role's own check.
+second_key=$work/second.pem
+printf '%s\n' '-----BEGIN RSA PRIVATE KEY-----' 'MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu' \
+    '-----END RSA PRIVATE KEY-----' >"$second_key"
+chmod 600 "$second_key"
+
 rm -rf "$work/operator"; mkdir -p "$work/operator"
 run_second_case "workspaces on its managed path, key supplied" workspaces "$ws_owned" yes pass \
     -e "expected_second_managed=$ws_owned"
@@ -561,6 +595,24 @@ rm -rf "$work/operator"; mkdir -p "$work/operator"
 run_second_case "a workspaces key for a target with no workspaces App" comments "$c_owned" no \
     "declares no workspaces_app for that target" \
     -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$key\"}}"
+
+# AN EMPTY FILE, the placeholder an interrupted create leaves, and a relative path,
+# which a copy would search the role's files/ for, are each refused by name.
+rm -rf "$work/operator"; mkdir -p "$work/operator"; : >"$work/operator/empty.pem"
+run_second_case "a workspaces key source that is an empty file" workspaces "$ws_owned" no \
+    "not one PEM private key" \
+    -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$work/operator/empty.pem\"}}"
+
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+run_second_case "a workspaces key source given relatively" workspaces "$ws_owned" no \
+    "not an absolute path" \
+    -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"second.pem\"}}"
+
+# A FURTHER TARGET'S SECOND APP lands at its own -<name>.pem.
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+run_second_target_case "a further target's workspaces App on its managed path" \
+    /etc/billet/workspaces-app-private-key-personal.pem pass \
+    -e "expected_second_managed=/etc/billet/workspaces-app-private-key-personal.pem"
 
 # A DIRECTORY PASSED AS A KEY would be copied whole beneath the key's path.
 rm -rf "$work/operator"; mkdir -p "$work/operator/keys"

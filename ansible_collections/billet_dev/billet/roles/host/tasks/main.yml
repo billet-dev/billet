@@ -437,20 +437,62 @@
           billet never reads. Publish each with `billet github-app store-key
           --workspaces|--comments` instead, and drop it here.
 
-    # ONE REGULAR FILE ON THE CONTROLLER, never a directory, which a copy would
-    # carry whole beneath the key's path, nor nothing at all.
-    - name: Refuse a second App's key source that is not one file
+    # A NODE PREPARED FOR `billet join` holds no control plane's key: the join writes
+    # its config, which names none, so a key installed here is one nothing reads.
+    - name: Refuse a second App's key on a node prepared for billet join
       ansible.builtin.assert:
         that:
           - >-
-            ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
-              else billet_comments_app_key_srcs).get(item.name, '')) is file
+            not (billet_node_prepare_only | default(false) | bool)
+            or ((billet_workspaces_app_key_srcs | length) == 0 and (billet_comments_app_key_srcs | length) == 0)
+        fail_msg: >-
+          billet_node_prepare_only prepares a node for `billet join`, which writes a node's
+          config with no App in it, so a key passed as billet_workspaces_app_key_srcs or
+          billet_comments_app_key_srcs would be a control plane's secret on a compute host.
+          Drop them for this host.
+
+    # EACH SOURCE'S SHAPE, worked out once without saying it: an absolute path, so
+    # the file checked is the file copied (a relative one is searched for in the
+    # role's files/ too), one regular file, never a directory a copy would carry
+    # whole, and one PEM private key no larger than billet reads, never the empty
+    # placeholder an interrupted create leaves. Read with errors ignored, so a file
+    # that cannot be read is a refusal below and never an exception naming it.
+    - name: Decide the shape of each second App's key source
+      no_log: true
+      ansible.builtin.set_fact:
+        billet_second_key_sources: >-
+          {{ billet_second_key_sources | default([]) + [{
+               'kind': item.kind,
+               'name': item.name,
+               'absolute': src is abs,
+               'file': src is abs and src is file,
+               'key': src is abs and src is file
+                      and (lookup('ansible.builtin.file', src, errors='ignore', rstrip=false) | default('', true)
+                           | string) is search('^-----BEGIN (RSA |EC )?PRIVATE KEY-----')
+                      and (lookup('ansible.builtin.file', src, errors='ignore', rstrip=false) | default('', true)
+                           | string | length) <= 65536
+             }] }}
+      vars:
+        src: >-
+          {{ (billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+              else billet_comments_app_key_srcs).get(item.name, '') }}
+      loop: "{{ billet_second_app_keys | selectattr('supplied') | list }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.kind }}"
+
+    - name: Refuse a second App's key source that is not one key file
+      ansible.builtin.assert:
+        that:
+          - item.absolute
+          - item.file
+          - item.key
         fail_msg: >-
           The {{ item.kind }} App key passed for target {{ item.name }}
-          (billet_{{ item.kind }}_app_key_srcs.{{ item.name }}) is not one regular file on
-          the controller.
-      no_log: true
-      loop: "{{ billet_second_app_keys | selectattr('supplied') | list }}"
+          (billet_{{ item.kind }}_app_key_srcs.{{ item.name }}) is
+          {{ 'not an absolute path' if not item.absolute
+             else ('not one regular file on the controller' if not item.file
+                   else 'not one PEM private key of at most 64 KiB that the controller can read') }}.
+      loop: "{{ billet_second_key_sources | default([]) }}"
       loop_control:
         label: "{{ item.name }} {{ item.kind }}"
 
