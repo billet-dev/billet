@@ -122,6 +122,60 @@ func closeTimeUseIsWrittenByABoundedWriter(t *testing.T) {
 	}
 }
 
+// A WRITER WHOSE EDGE HAS ENDED takes no close, and one that drops warns once as it begins
+// to, not once a close.
+func TestAWriterDropsQuietly(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		logged := &countingHandler{wrote: make(chan struct{}, 8)}
+
+		h := newHeldWrites()
+		defer close(h.release)
+
+		w := newCDPCloses(h.write, slog.New(logged))
+		w.workers, w.bound = 1, 1
+
+		base, stop := context.WithCancel(t.Context())
+
+		w.record(base, "s1", time.Time{})
+		<-h.started
+		w.record(base, "s2", time.Time{})
+
+		for _, id := range []string{"s3", "s4", "s5"} {
+			w.record(base, id, time.Time{})
+		}
+
+		if n := len(logged.wrote); n != 1 {
+			t.Errorf("three closes dropped in a row logged %d warnings, want 1", n)
+		}
+
+		stop()
+		synctest.Wait()
+
+		w.record(base, "s6", time.Time{})
+
+		if n := len(logged.wrote); n != 1 {
+			t.Errorf("a close after the edge ended logged; %d warnings, want 1", n)
+		}
+
+		// ONE WITH ROOM, ASKED AFTER ITS EDGE ENDED, takes nothing and starts nothing.
+		ended := newCDPCloses(h.write, slog.New(logged))
+		ended.bound = 1
+
+		ended.record(base, "s7", time.Time{})
+		ended.record(base, "s8", time.Time{})
+
+		ended.mu.Lock()
+		defer ended.mu.Unlock()
+
+		if len(ended.pending) != 0 || ended.started || len(logged.wrote) != 1 {
+			t.Errorf("a writer whose edge ended took %v, started %v and logged %d warnings, want nothing",
+				ended.pending, ended.started, len(logged.wrote))
+		}
+	})
+}
+
 // A CLOSE AFTER A SESSION'S WRITE BEGAN is written again, after it: the newest close is
 // never lost to a write already under way with an older one.
 func TestACloseDuringItsSessionsWriteIsWrittenAfter(t *testing.T) {
@@ -174,17 +228,28 @@ func TestAStreamsCloseRecordsItsUseThroughTheWriter(t *testing.T) {
 			t.Fatalf("OpenCDP: %v", refused)
 		}
 
+		// THE EDGE'S WRITER WRITES THROUGH A LEDGER THAT HOLDS, so what it was handed is seen.
+		h := newHeldWrites()
+		defer close(h.release)
+
+		e.closesOnce.Do(func() { e.closes = newCDPCloses(h.write, e.log) })
+
 		st.End()
 		synctest.Wait()
 
+		select {
+		case id := <-h.started:
+			if id != "s1" {
+				t.Errorf("the writer was handed %s's close, want s1's", id)
+			}
+		default:
+			t.Error("the stream's close was not recorded through the edge's writer")
+		}
+
 		l.edit(func(l *cdpLedgerFake) {
-			if l.uses != 2 {
-				t.Errorf("a stream opened and closed recorded %d uses, want its opening's and its close's", l.uses)
+			if l.uses != 1 {
+				t.Errorf("the ledger recorded %d uses beside the writer, want only the opening's", l.uses)
 			}
 		})
-
-		if e.closes == nil {
-			t.Error("the close was not recorded through the edge's writer")
-		}
 	})
 }
