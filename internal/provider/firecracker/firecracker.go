@@ -231,6 +231,9 @@ type Provider struct {
 	lifecycleGate *semaphore.Weighted
 	// gateBurst, set only by a test, replaces lifecycleGateBurst (gateBurstFor).
 	gateBurst time.Duration
+	// claimStagedHook, set only by a test, runs between a claim's staging and its publication,
+	// and an error from it stands for the process dying there: nothing is undone (#1086).
+	claimStagedHook func(id string) error
 	// lifecycleWaits, set only by a test before the call it observes, is told each
 	// lifecycle or lease lock found held, by its path and mode: once per wait, and once
 	// per List however many times it tries.
@@ -3799,6 +3802,10 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			return nil, fmt.Errorf("firecracker: list the microVMs under %s: %w",
 				filepath.Join(p.cfg.ChrootBase, dir), err)
 		}
+
+		// WHAT A CLAIM CUT SHORT LEFT, REMOVED UNDER THE WHOLE GATE (#1086): it names no lease,
+		// and no claim is in flight while List holds the gate.
+		p.sweepClaimStaging(filepath.Join(p.cfg.ChrootBase, dir), entries)
 
 		for _, entry := range entries {
 			if !entry.IsDir() {

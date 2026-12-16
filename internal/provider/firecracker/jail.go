@@ -194,9 +194,15 @@ var ErrJailExists = errors.New("a previous microVM for this lease was not cleane
 //
 // FIRST, AND SEPARATE FROM THE REST, because the marker is what makes a half-built
 // jail attributable. It is synced with both directory entries before claim returns,
-// so anything allocated after this call has durable deployment ownership. A crash
-// before it returns may leave an ownerless directory, which inventory and teardown
-// refuse rather than claiming on the strength of an ambiguous path.
+// so anything allocated after this call has durable deployment ownership.
+//
+// PUBLISHED WITH ITS MARKER IN ONE STEP (#1086): the directory and its marker are made
+// under a staging name (claimStagingPrefix, which names no lease, so no inventory reads
+// it), synced, and renamed to the jail's name, refusing one that exists. A crash before
+// the rename leaves only a staging directory, which List removes (sweepClaimStaging);
+// one after it leaves a whole claim. Before, a crash between the directory and its
+// marker left a jail named for a lease with no marker, which List refuses, so the whole
+// node took no work until an operator removed it.
 func (p *Provider) claim(j jail) error {
 	execDir := filepath.Dir(j.dir())
 
@@ -222,42 +228,136 @@ func (p *Provider) claim(j jail) error {
 			ErrJailExists, existing.dir())
 	}
 
-	if err := os.Mkdir(j.dir(), 0o755); err != nil {
+	stagingDir, err := os.MkdirTemp(execDir, claimStagingPrefix+j.id+"-")
+	if err != nil {
+		return fmt.Errorf("firecracker: stage the jail for %s: %w", j.id, err)
+	}
+
+	if err := os.Chmod(stagingDir, 0o755); err != nil {
+		return errors.Join(fmt.Errorf("firecracker: stage the jail for %s: %w", j.id, err),
+			p.dropClaimStaging(stagingDir))
+	}
+
+	staged := jail{base: j.base, execName: j.execName, id: filepath.Base(stagingDir)}
+
+	claimErr := p.writeOwner(staged)
+	if claimErr == nil {
+		// THE BOOT THE CLAIM IS MADE IN, WHOLE AND SYNCED BEFORE ANY VMM EXISTS (#1392), which
+		// a stop that finds the VMM's cgroup publishes by a rename (markCgroup).
+		claimErr = p.writeCgroupPending(staged)
+	}
+
+	if claimErr != nil {
+		// THIS CALL MADE THE STAGING DIRECTORY, and no jail of the lease's name exists.
+		return errors.Join(claimErr, p.dropClaimStaging(stagingDir))
+	}
+
+	// A SEAM FOR A TEST, which stands for the process dying here: nothing is undone.
+	if p.claimStagedHook != nil {
+		if err := p.claimStagedHook(j.id); err != nil {
+			return err
+		}
+	}
+
+	if err := p.publishClaim(execDir, filepath.Base(stagingDir), j.id); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			// Reusing an id whose chroot survived fails inside the jailer with
 			// `Failed to create /dev/net/tun via mknod inside the jail: File
 			// exists` — measured — which names a device rather than the leftover
 			// that caused it.
-			return fmt.Errorf("firecracker: %w: %s already exists, and the jailer cannot reuse it",
-				ErrJailExists, j.dir())
+			return errors.Join(fmt.Errorf("firecracker: %w: %s already exists, and the jailer cannot reuse it",
+				ErrJailExists, j.dir()), p.dropClaimStaging(stagingDir))
 		}
 
-		return fmt.Errorf("firecracker: create the jail at %s: %w", j.dir(), err)
+		return errors.Join(fmt.Errorf("firecracker: publish the jail at %s: %w", j.dir(), err),
+			p.dropClaimStaging(stagingDir))
 	}
 
-	claimErr := p.writeOwner(j)
-	if claimErr == nil {
-		// THE BOOT THE CLAIM IS MADE IN, WHOLE AND SYNCED BEFORE ANY VMM EXISTS (#1392), which
-		// a stop that finds the VMM's cgroup publishes by a rename (markCgroup).
-		claimErr = p.writeCgroupPending(j)
-	}
-	if claimErr == nil {
-		claimErr = p.syncDirectoryAncestors(execDir)
-	}
-	if claimErr != nil {
-		// THIS CALL CREATED THE DIRECTORY, so unlike ErrJailExists there is no
-		// previous microVM to preserve. Leaving a failed marker write behind would
-		// make the next inventory correctly fail closed until an operator removed a
-		// jail that never held any allocation.
+	if err := p.syncDirectoryAncestors(execDir); err != nil {
+		// THIS CALL PUBLISHED THE JAIL, so unlike ErrJailExists there is no previous microVM
+		// to preserve. Leaving it with its parent's entry unsynced would let a crash undo the
+		// claim after anything was allocated on it.
 		removeErr := j.remove()
 		if removeErr == nil {
-			removeErr = p.syncDir(filepath.Dir(j.dir()))
+			removeErr = p.syncDir(execDir)
 		}
 
-		return errors.Join(claimErr, removeErr)
+		return errors.Join(err, removeErr)
 	}
 
 	return nil
+}
+
+// claimStagingPrefix begins the name a jail is built under before it is published
+// (claim): a dot, so it names no lease (provider.LeaseOf) and no inventory reads it.
+const claimStagingPrefix = ".claim-"
+
+// claimStagingFiles is everything a claim writes before it publishes: a staging
+// directory holding anything else is not one a claim left, and is not removed.
+var claimStagingFiles = map[string]bool{"billet-owner": true, pendingCgroupFile: true}
+
+// publishClaim renames a staged jail to the lease's name in execDir, refusing a name
+// that exists (os.ErrExist), and syncs execDir.
+func (p *Provider) publishClaim(execDir, staging, id string) error {
+	dir, err := os.Open(execDir)
+	if err != nil {
+		return err
+	}
+
+	defer dir.Close()
+
+	if err := renameNoReplace(int(dir.Fd()), staging, int(dir.Fd()), id); err != nil {
+		if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) {
+			return fmt.Errorf("%w: %w", os.ErrExist, err)
+		}
+
+		return err
+	}
+
+	return p.syncDir(execDir)
+}
+
+// dropClaimStaging removes a staging directory this process made and never published.
+func (p *Provider) dropClaimStaging(stagingDir string) error {
+	if err := os.RemoveAll(stagingDir); err != nil {
+		return fmt.Errorf("firecracker: remove the staged jail %s: %w", stagingDir, err)
+	}
+
+	return p.syncDir(filepath.Dir(stagingDir))
+}
+
+// sweepClaimStaging removes every staging directory a claim left in execDir (#1086):
+// one cut short by a crash before its rename. The caller holds the whole lifecycle
+// gate, so no claim is in flight. One holding anything a claim does not write is left,
+// and said: it is not a claim's.
+func (p *Provider) sweepClaimStaging(execDir string, entries []os.DirEntry) {
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), claimStagingPrefix) {
+			continue
+		}
+
+		path := filepath.Join(execDir, entry.Name())
+
+		inside, err := os.ReadDir(path)
+		if err != nil {
+			p.log.Warn("could not read a staged jail a claim left", "path", path, "error", err)
+
+			continue
+		}
+
+		foreign := slices.ContainsFunc(inside, func(e os.DirEntry) bool {
+			return !claimStagingFiles[e.Name()] && !strings.HasSuffix(e.Name(), ".new")
+		})
+		if foreign {
+			p.log.Warn("left a staged jail that holds more than a claim writes", "path", path)
+
+			continue
+		}
+
+		if err := p.dropClaimStaging(path); err != nil {
+			p.log.Warn("could not remove a staged jail a claim left", "path", path, "error", err)
+		}
+	}
 }
 
 // syncDirectoryAncestors persists every parent edge to the filesystem root. An

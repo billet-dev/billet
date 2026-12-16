@@ -38,9 +38,125 @@ func TestClaimMakesTheDeploymentMarkerDurableBeforeReturning(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 
-	want := ownerDurabilityOperations(j)
+	want := ownerDurabilityOperations(j, claimStaging(t, j, synced))
 	if strings.Join(synced, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("durability operations = %q, want %q", synced, want)
+	}
+}
+
+// A CLAIM CUT SHORT BEFORE ITS PUBLICATION BLOCKS NOTHING (#1086): the process dying between a jail's
+// staging and its rename leaves no jail named for the lease, only a staging directory, which the next List
+// removes and does not refuse over, and the lease's next launch succeeds. Before, a crash between the
+// directory and its marker left a jail with no marker, which every List refused until an operator
+// removed it.
+func TestAClaimCutShortBeforeItsPublicationBlocksNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	j := h.p.jailFor(theInstance)
+	died := errors.New("the node process died here")
+
+	h.p.claimStagedHook = func(string) error { return died }
+
+	if err := h.p.claim(j); !errors.Is(err, died) {
+		t.Fatalf("claim = %v, want it cut short", err)
+	}
+
+	if _, err := os.Lstat(j.dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a claim cut short before its publication left the jail's name: %v", err)
+	}
+
+	execDir := filepath.Dir(j.dir())
+
+	staged := func() []string {
+		entries, err := os.ReadDir(execDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var names []string
+
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), claimStagingPrefix) {
+				names = append(names, e.Name())
+			}
+		}
+
+		return names
+	}
+
+	if got := staged(); len(got) != 1 {
+		t.Fatalf("a claim cut short left %v, want its one staging directory", got)
+	}
+
+	h.p.claimStagedHook = nil
+
+	if _, err := h.p.List(t.Context()); err != nil {
+		t.Fatalf("List after a claim cut short: %v", err)
+	}
+
+	if got := staged(); len(got) != 0 {
+		t.Errorf("List left the staging directories %v", got)
+	}
+
+	h.launch(t)
+
+	if owner, err := ownerOf(j); err != nil || owner != h.p.owner {
+		t.Errorf("the lease's next launch holds a jail owned by %q (%v)", owner, err)
+	}
+}
+
+// A JAIL OF THE LEASE'S NAME THAT APPEARS BEFORE THE PUBLICATION IS LEFT AS IT IS (#1086): the rename
+// refuses an existing name, even an empty directory a plain rename would replace, the claim answers
+// ErrJailExists, and its own staging goes.
+func TestAClaimRefusesAJailThatAppearedBeforeItsPublication(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	j := h.p.jailFor(theInstance)
+
+	h.p.claimStagedHook = func(string) error { return os.Mkdir(j.dir(), 0o755) }
+
+	if err := h.p.claim(j); !errors.Is(err, ErrJailExists) {
+		t.Fatalf("claim = %v, want ErrJailExists", err)
+	}
+
+	left, err := os.ReadDir(j.dir())
+	if err != nil || len(left) != 0 {
+		t.Errorf("the jail that appeared first was not left as it was, empty: %v (%v)", left, err)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(j.dir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), claimStagingPrefix) {
+			t.Errorf("the refused claim left its staging directory %s", e.Name())
+		}
+	}
+}
+
+// A STAGING DIRECTORY HOLDING MORE THAN A CLAIM WRITES IS NOT REMOVED (#1086), and List does not refuse
+// over it: it is not a claim's, and nothing of billet's knows what it is.
+func TestAStagingDirectoryHoldingMoreThanAClaimIsLeft(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	j := h.p.jailFor(theInstance)
+	foreign := filepath.Join(filepath.Dir(j.dir()), claimStagingPrefix+j.id+"-elsewhere")
+
+	if err := os.MkdirAll(filepath.Join(foreign, "root"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.List(t.Context()); err != nil {
+		t.Fatalf("List beside a staging directory that is not a claim's: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(foreign, "root")); err != nil {
+		t.Errorf("List removed a staging directory holding more than a claim writes: %v", err)
 	}
 }
 
@@ -68,7 +184,7 @@ func TestClaimMakesNewChrootAncestorsDurable(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 
-	want := ownerDurabilityOperations(j)
+	want := ownerDurabilityOperations(j, claimStaging(t, j, synced))
 	if strings.Join(synced, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("durability operations = %q, want %q", synced, want)
 	}
@@ -1102,15 +1218,16 @@ func syncTestDirectory(path string) error {
 	return dir.Close()
 }
 
-func ownerDurabilityOperations(j jail) []string {
-	// AND THE BOOT THE CLAIM IS MADE IN, synced with its directory before the chroot's
-	// ancestors (#1392).
+func ownerDurabilityOperations(j jail, staging string) []string {
+	// THE CLAIM BUILT UNDER ITS STAGING NAME (#1086): the owner and its directory, the boot the
+	// claim is made in (#1392), then the rename's directory, and the chroot's ancestors.
 	operations := []string{
 		"file:" + filepath.Base(j.ownerFile()),
-		"dir:" + j.dir(),
+		"dir:" + staging,
 		"dir:" + filepath.Dir(j.dir()),
 		"file:" + pendingCgroupFile + ".new",
-		"dir:" + j.dir(),
+		"dir:" + staging,
+		"dir:" + filepath.Dir(j.dir()),
 	}
 
 	for current := j.base; ; current = filepath.Dir(current) {
@@ -1119,4 +1236,21 @@ func ownerDurabilityOperations(j jail) []string {
 			return operations
 		}
 	}
+}
+
+// claimStaging is the staging directory a claim of j synced, read from the durability log, which
+// must name one under j's exec directory with the claim's prefix.
+func claimStaging(t *testing.T, j jail, synced []string) string {
+	t.Helper()
+
+	prefix := "dir:" + filepath.Join(filepath.Dir(j.dir()), claimStagingPrefix+j.id+"-")
+	for _, op := range synced {
+		if strings.HasPrefix(op, prefix) {
+			return strings.TrimPrefix(op, "dir:")
+		}
+	}
+
+	t.Fatalf("the claim synced no staging directory under %s: %q", prefix, synced)
+
+	return ""
 }
