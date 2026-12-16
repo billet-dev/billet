@@ -62,11 +62,14 @@ func TestWhatIsGitHubsIsRefusedWhereThereIsNoGitHub(t *testing.T) {
 	t.Parallel()
 
 	for block, extra := range map[string]string{
-		"server.workspaces":   "  workspaces: {}\n",
-		"server.token_broker": "  token_broker: {}\n",
-		"server.edge.github":  keysOnlyEdge + "    github: {client_id: Iv1.abc}\n",
-		"server.edge.tokens":  keysOnlyEdge + "    tokens: {}\n",
-		"server.edge.fleet":   keysOnlyEdge + "    fleet: {}\n",
+		"server.workspaces":            "  workspaces:\n    golden_images: [ubuntu-2404-x64]\n",
+		"server.pull_request_comments": "  pull_request_comments: {}\n",
+		"server.agent_auth":            "  agent_auth: {}\n",
+		"server.ssh_gateway":           "  ssh_gateway: {listen: 0.0.0.0:2222}\n",
+		"server.token_broker":          "  token_broker: {}\n",
+		"server.edge.github":           keysOnlyEdge + "    github: {client_id: Iv1.abc}\n",
+		"server.edge.tokens":           keysOnlyEdge + "    tokens: {}\n",
+		"server.edge.fleet":            keysOnlyEdge + "    fleet: {}\n",
 		"server.edge.oidc": keysOnlyEdge + "    oidc:\n      - name: corp\n        issuer: https://id.example.com\n" +
 			"        audience: billet\n        grant: {owners: [acme]}\n",
 	} {
@@ -107,7 +110,20 @@ func TestAnEdgeThatServesNoGitHubServesApplicationsAlone(t *testing.T) {
 		}
 	}
 
-	// WITH GITHUB, AN EDGE SIGNING NOBODY IN IS STILL REFUSED.
+	// A WORKSPACES BLOCK HOLDING ITS NETWORK ALONE IS KEPT, for the sessions' egress.
+	network := keysOnlyEdge + "  workspaces:\n    network:\n      egress:\n        deny: [10.0.0.0/8]\n"
+	if _, err := Load(writeConfig(t, noGitHubConfig(t, network))); err != nil {
+		t.Errorf("a workspaces block holding its network alone was refused: %v", err)
+	}
+
+	// WITH GITHUB, AN EDGE SIGNING NOBODY IN IS STILL REFUSED, whether its plane runs jobs or not.
+	withGitHubNoJobs := strings.Replace(noGitHubConfig(t, keysOnlyEdge), "node:\n",
+		"github:\n  org: acme\n  app_id: 12345\n  installation_id: 67890\n"+
+			"  private_key_path: /etc/billet/app.pem\nnode:\n", 1)
+	if _, err := Load(writeConfig(t, withGitHubNoJobs)); err == nil || !strings.Contains(err.Error(), "neither github nor") {
+		t.Errorf("an edge with GitHub, no job and no sign-in answered %v; want refused", err)
+	}
+
 	withGitHub := strings.Replace(validConfig, "  max_memory: 480GiB\n", "  max_memory: 480GiB\n"+keysOnlyEdge, 1)
 	if _, err := Load(writeConfig(t, withGitHub)); err == nil || !strings.Contains(err.Error(), "neither github nor") {
 		t.Errorf("an edge with GitHub targets and no sign-in answered %v; want refused", err)
@@ -122,9 +138,13 @@ func TestAnIssuersOperatorGrantIsReserved(t *testing.T) {
 		"      - name: corp\n        issuer: https://id.example.com\n        audience: billet\n" +
 		"        grant: {operator: true}\n"
 
-	_, err := Load(writeConfig(t, strings.Replace(validConfig, "  max_memory: 480GiB\n",
-		"  max_memory: 480GiB\n"+issuer, 1)))
-	if err == nil || !strings.Contains(err.Error(), "grant.operator is reserved") {
-		t.Errorf("an operator grant answered %v; want it refused as reserved", err)
+	for name, grant := range map[string]string{"alone": "{operator: true}",
+		"beside owners": "{operator: true, owners: [acme]}"} {
+		text := strings.Replace(validConfig, "  max_memory: 480GiB\n", "  max_memory: 480GiB\n"+
+			strings.Replace(issuer, "{operator: true}", grant, 1), 1)
+
+		if _, err := Load(writeConfig(t, text)); err == nil || !strings.Contains(err.Error(), "grant.operator is reserved") {
+			t.Errorf("%s: an operator grant answered %v; want it refused as reserved", name, err)
+		}
 	}
 }

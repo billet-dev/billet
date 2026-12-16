@@ -195,28 +195,21 @@ func (c *Config) appHolderOf(app string) (GitHubTarget, bool) {
 	return GitHubTarget{}, false
 }
 
-// GitHubTargets is every target this config serves, the `github:` block first
-// as DefaultTargetName and then the `targets:` list in its written order.
-//
-// EVERY READER OF cfg.GitHub GOES THROUGH HERE. A reader of the block alone
-// serves one target and silently ignores the rest, which for a backup is a
-// credential never captured and for a check is a target never verified.
-//
-// A `targets:` entry writing `app` is RESOLVED here, so every reader sees the App
-// that serves it: its holder's app_id, client_id, installation_id and key path,
-// with AppHolder naming whose they are. A reference that does not resolve leaves
-// them zero, which validation refuses and nothing can mint with.
-// ServesNoGitHub reports a control plane whose configuration names no github section and no
-// target (ADR-065), which only one that runs no job may be: it runs applications' browser
-// sessions alone, owned by its operator's names, and its edge signs nobody in.
+// ServesNoGitHub reports a control plane that runs no job and whose configuration names no github
+// section and no target (ADR-065): it runs applications' browser sessions alone, owned by its
+// operator's names, and its edge signs nobody in. The one answer to whether a deployment serves no
+// GitHub; a control plane that runs jobs with no target is a configuration validation refuses,
+// never this.
 func (c *Config) ServesNoGitHub() bool {
-	return c.Server != nil && c.GitHub == nil && len(c.Targets) == 0
+	return c.Server != nil && !c.Server.RunsJobs() && c.GitHub == nil && len(c.Targets) == 0
 }
 
 // noGitHubErrors refuses, on a control plane that serves no GitHub, every block that is GitHub's by
-// nature: a workspace is a repository's, a broker mints GitHub's tokens, the sign-in App, the edge's
-// own tokens and the fleet's view act for GitHub people, and an issuer's grant names what GitHub
-// serves, which is nothing; the issuer's grant for this deployment's operators is reserved (#2203).
+// nature: a workspace is a repository's, a broker mints GitHub's tokens, a comment goes on a pull
+// request, a model credential is a workspace's agent's, the SSH gateway knows a person by the keys
+// their GitHub account lists, the sign-in App, the edge's own tokens and the fleet's view act for
+// GitHub people, and an issuer's grant names what GitHub serves, which is nothing; the issuer's
+// grant for this deployment's operators is reserved (#2203).
 func (c *Config) noGitHubErrors() []error {
 	var errs []error
 
@@ -225,8 +218,22 @@ func (c *Config) noGitHubErrors() []error {
 			"and no targets, ADR-065), which it needs; remove it, or configure GitHub", block))
 	}
 
-	if c.Server.Workspaces != nil {
-		refuse("server.workspaces")
+	// A WORKSPACES BLOCK HOLDING ITS NETWORK ALONE IS KEPT: a browser session takes its deny list and
+	// its node's own-address rule from it. Anything else in it is a workspace's, a repository's.
+	if w := c.Server.Workspaces; w != nil && !w.networkOnly() {
+		refuse("server.workspaces (beyond its network)")
+	}
+
+	if c.Server.PullRequestComments != nil {
+		refuse("server.pull_request_comments")
+	}
+
+	if c.Server.AgentAuth != nil {
+		refuse("server.agent_auth")
+	}
+
+	if c.Server.SSHGateway != nil {
+		refuse("server.ssh_gateway")
 	}
 
 	if c.Server.TokenBroker != nil {
@@ -256,6 +263,17 @@ func (c *Config) noGitHubErrors() []error {
 	return errs
 }
 
+// GitHubTargets is every target this config serves, the `github:` block first
+// as DefaultTargetName and then the `targets:` list in its written order.
+//
+// EVERY READER OF cfg.GitHub GOES THROUGH HERE. A reader of the block alone
+// serves one target and silently ignores the rest, which for a backup is a
+// credential never captured and for a check is a target never verified.
+//
+// A `targets:` entry writing `app` is RESOLVED here, so every reader sees the App
+// that serves it: its holder's app_id, client_id, installation_id and key path,
+// with AppHolder naming whose they are. A reference that does not resolve leaves
+// them zero, which validation refuses and nothing can mint with.
 func (c *Config) GitHubTargets() []GitHubTarget {
 	out := make([]GitHubTarget, 0, 1+len(c.Targets))
 

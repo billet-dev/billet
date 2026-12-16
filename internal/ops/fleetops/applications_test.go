@@ -392,6 +392,11 @@ func TestADeploymentWithNoGitHubRegistersItsOperatorsOwners(t *testing.T) {
 		t.Errorf("create printed %q", out)
 	}
 
+	if got, err := ledgerOf(t, cfg).ApplicationNamed(t.Context(), "backend"); err != nil ||
+		got.Owner != (alloc.ApplicationOwner{ID: 1, Login: "platform", Type: alloc.OperatorOwnerType}) {
+		t.Errorf("the ledger holds its owner as %+v (%v), want operator owner platform", got.Owner, err)
+	}
+
 	env, _, _ := appsEnv("")
 	err := runApplications(t.Context(), env, []string{"create", "--name", "other", "--owner", "acme",
 		"--config", cfg}, billetapp.ResolveServedOwner)

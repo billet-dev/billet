@@ -13,12 +13,14 @@ import (
 func TestAnEdgeWithNoGitHubAndNoSignInServesApplicationsAlone(t *testing.T) {
 	t.Parallel()
 
+	noJobs := false
+
 	edgeOf := func(e config.EdgeConfig, github *config.GitHubConfig) *config.Config {
 		if e.Applications == nil {
 			e.Applications = &config.EdgeApplicationsConfig{}
 		}
 
-		return &config.Config{GitHub: github, Server: &config.ServerConfig{Edge: &e}}
+		return &config.Config{GitHub: github, Server: &config.ServerConfig{Jobs: &noJobs, Edge: &e}}
 	}
 
 	issuer := []config.EdgeOIDCIssuer{{Name: "corp", Issuer: "https://id.example.com", Audience: "billet"}}
@@ -33,7 +35,10 @@ func TestAnEdgeWithNoGitHubAndNoSignInServesApplicationsAlone(t *testing.T) {
 		"an issuer":                {edgeOf(config.EdgeConfig{OIDC: issuer}, nil), false},
 		"a further target alone": {&config.Config{Targets: []config.GitHubConfig{{Org: "acme", AppID: 1}},
 			Server: &config.ServerConfig{Edge: &config.EdgeConfig{Applications: &config.EdgeApplicationsConfig{}}}}, false},
-		"no applications":  {&config.Config{Server: &config.ServerConfig{Edge: &config.EdgeConfig{}}}, false},
+		"no applications": {&config.Config{Server: &config.ServerConfig{Jobs: &noJobs,
+			Edge: &config.EdgeConfig{}}}, false},
+		"a plane that runs jobs": {&config.Config{Server: &config.ServerConfig{
+			Edge: &config.EdgeConfig{Applications: &config.EdgeApplicationsConfig{}}}}, false},
 		"no edge":          {&config.Config{Server: &config.ServerConfig{}}, false},
 		"no control plane": {&config.Config{}, false},
 	} {

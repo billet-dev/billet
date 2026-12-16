@@ -110,9 +110,30 @@ func TestADeploymentWithNoGitHubServesASessionThroughItsEdge(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// NOBODY SIGNS IN HERE.
-	if code, body := call(http.MethodGet, "/auth/github/start", "", ""); code != http.StatusNotFound {
-		t.Errorf("a person's sign-in answered %d %s, want 404", code, body)
+	// NOBODY SIGNS IN HERE: the edge's root says to a browser there is nothing to sign in with, and
+	// the API answers a person's request, with no key, as unauthenticated.
+	page, err := http.NewRequestWithContext(t.Context(), http.MethodGet, origin+"/", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page.Header.Set("Accept", "text/html")
+
+	resp, err := client.Do(page)
+	if err != nil {
+		t.Fatalf("the edge's root: %v", err)
+	}
+
+	home, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if err != nil || resp.StatusCode != http.StatusNotFound || !strings.Contains(string(home), "Nothing to sign in with") {
+		t.Errorf("the edge's root answered a browser %d %s (%v), want 404 with nothing to sign in with",
+			resp.StatusCode, home, err)
+	}
+
+	if code, body := call(http.MethodGet, "/api/v1/workspaces", "", ""); code != http.StatusUnauthorized {
+		t.Errorf("a person's request answered %d %s, want 401", code, body)
 	}
 
 	// THE OPERATOR'S APPLICATION STARTS A SESSION THROUGH THE EDGE, which runs and is released.
