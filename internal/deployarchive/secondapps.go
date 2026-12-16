@@ -242,7 +242,7 @@ func (p *Plan) checkKeyDestinationsDistinct() {
 		}
 	}
 
-	if !p.Target.KeysWithBroker {
+	if !p.Target.KeysWithBroker && !p.Target.NoGitHub {
 		add("github.private_key_path", p.Target.AppKeyPath)
 
 		for _, t := range p.Target.Targets {

@@ -62,9 +62,9 @@ func requiredEntries(m Manifest) []string {
 		required = append(required, EntryLedger)
 	}
 
-	// A BROKER HOLDS THE KEYS, which the manifest has to say; every other archive
-	// is not one without them.
-	if m.KeysWithBroker {
+	// A BROKER HOLDS THE KEYS, or the deployment serves no GitHub, which the manifest has to
+	// say; every other archive is not one without them.
+	if m.KeysWithBroker || m.NoGitHub {
 		return required
 	}
 
@@ -116,9 +116,9 @@ func knownEntries(m Manifest) map[string]bool {
 		out[AuthorityEntry(f.Name)] = true
 	}
 
-	// AN ARCHIVE SAYING A BROKER HOLDS THE KEYS MAY NOT CARRY ONE: the manifest
-	// contradicts it, and a deployment that holds no key would be handed one.
-	if m.KeysWithBroker {
+	// AN ARCHIVE SAYING A BROKER HOLDS THE KEYS, OR THAT THERE IS NO GITHUB, MAY NOT CARRY ONE:
+	// the manifest contradicts it, and a deployment that holds no key would be handed one.
+	if m.KeysWithBroker || m.NoGitHub {
 		return out
 	}
 
@@ -439,7 +439,7 @@ func (a *Archive) crossCheck() error {
 		}
 	}
 
-	if a.Manifest.KeysWithBroker {
+	if a.Manifest.KeysWithBroker || a.Manifest.NoGitHub {
 		return nil
 	}
 
