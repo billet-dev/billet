@@ -36,7 +36,7 @@ A session's node need not be bare metal. A Firecracker node on an EC2 nested-vir
 
 ## Browser goldens
 
-A session is restored from a browser golden, built once from one of `golden_images` and captured at its hold, as a workspace's golden is ([Workspaces](workspaces.md#goldens)); it has no repository, and no workspace is restored from it.
+A session is restored from a browser golden, built once from one of `golden_images` and captured at its hold, as a workspace's golden is ([Workspaces](workspaces.md#goldens)); it has no repository, and no workspace is restored from it. On Firecracker a browser golden is built with at least 1.5 GiB of memory: a guest from an image since #2156 runs each launch in a cgroup of its own, bounded by the guest's memory less 512 MiB for the rest of the guest and 256 MiB for the engine, and its engine refuses to serve where that leaves a launch less than 256 MiB. Each session's node logs whether its engine ends its launches by their cgroups or by its older sweep of the browser account.
 
 ```bash
 billet workspaces goldens build --browser --image ubuntu-2404-x64@verified --vcpu 2 --memory 4GiB --by alice

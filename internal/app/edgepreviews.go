@@ -78,6 +78,13 @@ const (
 	previewBindRead    = 10 * time.Second
 	previewTouchEvery  = time.Minute
 	previewTouchBudget = 10 * time.Second
+
+	// terminalTouchEvery is how often a terminal's input marks its workspace active (#2209), and
+	// terminalInputEvery how often a terminal asks whether that is due, so a burst of frames takes
+	// no shared lock: together under the first of a refused suspension's retries (5 s, #2186), so
+	// someone typing has marked the workspace used before a retry is asked under them.
+	terminalTouchEvery = 3 * time.Second
+	terminalInputEvery = time.Second
 )
 
 // previewLedger is what a preview reads and writes of the ledger (*alloc.Allocator).
@@ -294,6 +301,11 @@ func (p *edgePreviews) Dial(ctx context.Context, t edge.PreviewTarget, port uint
 // The write runs beside the request, bounded, and one that fails is logged: it decides
 // nothing.
 func (p *edgePreviews) Used(ctx context.Context, t edge.PreviewTarget) {
+	p.usedEvery(ctx, t, previewTouchEvery)
+}
+
+// usedEvery marks t's workspace active, as Used does, at most once every every.
+func (p *edgePreviews) usedEvery(ctx context.Context, t edge.PreviewTarget, every time.Duration) {
 	now := p.now()
 
 	p.mu.Lock()
@@ -307,7 +319,7 @@ func (p *edgePreviews) Used(ctx context.Context, t edge.PreviewTarget) {
 
 	// ADMITTED UNDER THE LOCK Run closes, so no write starts after Run has waited for the
 	// last.
-	due := !p.closed && now.Sub(p.touched[t.Workspace]) >= previewTouchEvery
+	due := !p.closed && now.Sub(p.touched[t.Workspace]) >= every
 	if due {
 		p.touched[t.Workspace] = now
 		p.writes.Add(1)
