@@ -35,6 +35,10 @@ type Target struct {
 	// KeysWithBroker says this host's config takes its tokens from a broker, so no
 	// App key is installed here, whatever the archive carries.
 	KeysWithBroker bool
+	// SecondApps are the second Apps (workspaces, comments) the config declares, each
+	// with where its key lands. Every one the archive carries must be here with the
+	// same identity; one here the archive does not carry plans nothing.
+	SecondApps []SecondAppPath
 
 	// LedgerBackend is what THIS host's config says its ledger is — "sqlite",
 	// "postgres", or empty for a config that names none (which is sqlite).
@@ -329,6 +333,8 @@ func planFor(ctx context.Context, a *Archive, t Target, intent Intent) (Plan, er
 
 	p.planAuthority()
 	p.planAppKey()
+	p.planSecondAppKeys()
+	p.checkKeyDestinationsDistinct()
 
 	return p, nil
 }
@@ -1243,6 +1249,18 @@ func (p *Plan) planOneAppKey(entry, field, path, what string) {
 			What: fmt.Sprintf("%s names no %s, so billet has nowhere to put "+
 				"this deployment's %s", p.Target.ConfigPath, field, what),
 			Remedy: fmt.Sprintf("set %s in that config and run this again", field),
+		})
+
+		return
+	}
+
+	// A PATH THAT CLIMBS WITH ".." can name one directory to the check below, which cleans it, and
+	// another to the kernel, which resolves it after any link before it.
+	if hasParentElement(path) {
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("%s names %s as %s, which climbs with \"..\"", p.Target.ConfigPath, path, field),
+			Remedy: fmt.Sprintf("name %s without \"..\"; billet will not install a key where a link and the "+
+				"spelling could disagree on the directory", field),
 		})
 
 		return
