@@ -165,13 +165,31 @@ func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*ed
 	}
 
 	// IN USE: a terminal is work in the workspace, as a preview's request is, so idle
-	// warnings see it (and again at every recheck, below).
-	e.bindings.Used(ctx, edge.PreviewTarget{Workspace: ws.ID, Compute: ws.CurrentCompute})
+	// warnings and a suspension's retries see it: when it opens, at every recheck (below),
+	// and whenever its person's input reaches it (#2209), as often as a preview's use is
+	// recorded.
+	target := edge.PreviewTarget{Workspace: ws.ID, Compute: ws.CurrentCompute}
+	e.bindings.Used(ctx, target)
 
 	opened = true
 
-	return &edge.Attachment{Stream: stream, Life: life, End: func() { end(); held.release() }, Abort: abort,
-		Shared: !access.Owner()}, nil
+	return &edge.Attachment{Stream: &usedOnInput{ReadWriteCloser: stream, used: func() {
+		e.bindings.Used(e.base, target)
+	}}, Life: life, End: func() { end(); held.release() }, Abort: abort, Shared: !access.Owner()}, nil
+}
+
+// usedOnInput is a terminal's stream whose every write, its person's input, marks its workspace
+// used; what the guest writes back, read from it, is not use.
+type usedOnInput struct {
+	io.ReadWriteCloser
+
+	used func()
+}
+
+func (u *usedOnInput) Write(p []byte) (int, error) {
+	u.used()
+
+	return u.ReadWriteCloser.Write(p)
 }
 
 // allowanceHeld is what an open or a preflight took of its installation's allowance (#2102): done gives back
