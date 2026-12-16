@@ -818,8 +818,30 @@ func TestADeletedContextsObjectsAndRowsAreRemoved(t *testing.T) {
 		t.Fatalf("a deleted context with its object unproved gone was forgotten: %d, %v", n, err)
 	}
 
+	// A FAILED DELETE IS COUNTED WHILE ITS OBJECT IS NOT PROVED GONE (#1186), in its own store
+	// alone, and no longer once it is, before its row is forgotten. One only waiting is none.
+	if n, err := a.ContextBlobsFailing(t.Context(), testStore); err != nil || n != 0 {
+		t.Errorf("an object waiting to be removed, never failed, is counted failing: %d, %v", n, err)
+	}
+
+	if err := a.MarkContextBlobAttemptFailed(t.Context(), v.ID); err != nil {
+		t.Fatalf("MarkContextBlobAttemptFailed: %v", err)
+	}
+
+	if n, err := a.ContextBlobsFailing(t.Context(), testStore); err != nil || n != 1 {
+		t.Errorf("a failed delete is counted %d, %v; want 1", n, err)
+	}
+
+	if n, err := a.ContextBlobsFailing(t.Context(), testStore+"-other"); err != nil || n != 0 {
+		t.Errorf("another store counts %d, %v; want 0", n, err)
+	}
+
 	if err := a.MarkContextBlobGone(t.Context(), v.ID); err != nil {
 		t.Fatalf("MarkContextBlobGone: %v", err)
+	}
+
+	if n, err := a.ContextBlobsFailing(t.Context(), testStore); err != nil || n != 0 {
+		t.Errorf("an object proved gone is still counted failing: %d, %v", n, err)
 	}
 
 	if n, err := a.ForgetGoneContexts(t.Context(), 10); err != nil || n != 1 {

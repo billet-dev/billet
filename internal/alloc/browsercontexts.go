@@ -1454,6 +1454,38 @@ func (a *Allocator) MarkContextBlobGone(ctx context.Context, versionID string) e
 	})
 }
 
+// MarkContextBlobAttemptFailed records that a sweep's delete of a version's object failed
+// (#1186), which lists it behind every version whose delete never failed.
+func (a *Allocator) MarkContextBlobAttemptFailed(ctx context.Context, versionID string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).MarkBrowserContextBlobAttemptFailed(ctx,
+			ledgerdb.MarkBrowserContextBlobAttemptFailedParams{At: ts(a.now()), ID: versionID}); err != nil {
+			return fmt.Errorf("alloc: record version %s's failed delete: %w", versionID, err)
+		}
+
+		return nil
+	})
+}
+
+// ContextBlobsFailing is how many versions kept in store a sweep last failed to delete and
+// that are not yet proved gone (#1186).
+func (a *Allocator) ContextBlobsFailing(ctx context.Context, store string) (int, error) {
+	var n int64
+
+	err := a.db.View(ctx, func(tx querier) error {
+		var err error
+
+		n, err = state.ReadQueries(tx).CountBrowserContextBlobsFailing(ctx, store)
+		if err != nil {
+			return fmt.Errorf("alloc: count the browser context objects a sweep cannot remove: %w", err)
+		}
+
+		return nil
+	})
+
+	return int(n), err
+}
+
 // ForgetGoneContexts removes the rows of versions whose objects are proved gone and that
 // nothing reads, then of deleted contexts with no version left, at most limit contexts a
 // call, and answers how many contexts it removed.

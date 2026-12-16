@@ -77,15 +77,20 @@ func (s S3) GoString() string { return s.String() }
 
 // Identity is the bucket, where it is reached and its prefix, which a version records it
 // was kept in.
-func (s S3) Identity() string {
+func (s S3) Identity() string { return S3Identity(s.cfg) }
+
+// S3Identity is the identity of the store in cfg's bucket, without making it: what its
+// versions record, as its Identity says it. cfg is as config's ContextStoreS3 answers it, its
+// prefix defaulted.
+func S3Identity(cfg config.ObjectStoreS3) string {
 	// THE ENDPOINT AS ITS REQUESTS NAME IT, so one written with a trailing slash is the same
 	// store.
-	where := s.cfg.Region
-	if s.cfg.Endpoint != "" {
-		where = strings.TrimSuffix(s.cfg.Endpoint, "/")
+	where := cfg.Region
+	if cfg.Endpoint != "" {
+		where = strings.TrimSuffix(cfg.Endpoint, "/")
 	}
 
-	return "s3:" + where + "/" + s.cfg.Bucket + "/" + s.cfg.Prefix
+	return "s3:" + where + "/" + cfg.Bucket + "/" + cfg.Prefix
 }
 
 // Format covers every other verb.

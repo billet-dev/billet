@@ -87,21 +87,21 @@ VALUES (@id, @context_id, @session_id, @state, @golden_id, @chrome, @identity, @
 -- name: ReadBrowserContextVersion :one
 SELECT id, context_id, session_id, state, golden_id, chrome, identity, object_key, store, data_key_id,
        plain_size, plain_digest, sealed_size, reason, save_by, created_at, settled_at,
-       blob_gone_at
+       blob_gone_at, blob_attempt_failed_at
   FROM browser_context_versions WHERE id = @id;
 
 -- name: ReadBrowserContextVersionOfSession :one
 -- The version a persisting session saves: one a session.
 SELECT id, context_id, session_id, state, golden_id, chrome, identity, object_key, store, data_key_id,
        plain_size, plain_digest, sealed_size, reason, save_by, created_at, settled_at,
-       blob_gone_at
+       blob_gone_at, blob_attempt_failed_at
   FROM browser_context_versions WHERE session_id = @session_id;
 
 -- name: ReadNewestBrowserContextVersion :one
 -- A context's newest version, whose state its status reads.
 SELECT id, context_id, session_id, state, golden_id, chrome, identity, object_key, store, data_key_id,
        plain_size, plain_digest, sealed_size, reason, save_by, created_at, settled_at,
-       blob_gone_at
+       blob_gone_at, blob_attempt_failed_at
   FROM browser_context_versions
  WHERE context_id = @context_id
  ORDER BY created_at DESC, id DESC
@@ -134,7 +134,8 @@ UPDATE browser_context_versions
 -- name: ListBrowserContextBlobsToRemove :many
 -- The versions kept in a store whose objects nothing needs: a superseded version no open session started
 -- from, a version failed before failed_before, and every settled version of a deleted
--- context, none of them proved gone yet.
+-- context, none of them proved gone yet. Those whose delete never failed first, then the least
+-- recently failed (#1186), so a version whose delete keeps failing never holds the others back.
 SELECT v.id, v.object_key, v.store FROM browser_context_versions v
   JOIN browser_contexts c ON c.id = v.context_id
  WHERE v.blob_gone_at = '' AND v.state <> 'saving' AND v.store = @store
@@ -144,7 +145,7 @@ SELECT v.id, v.object_key, v.store FROM browser_context_versions v
      OR (v.state = 'failed' AND v.settled_at < @failed_before AND v.save_by < @failed_before)
      OR (c.deleted_at <> '' AND (v.state <> 'failed'
                                  OR (v.settled_at < @failed_before AND v.save_by < @failed_before))))
- ORDER BY v.created_at, v.id
+ ORDER BY v.blob_attempt_failed_at, v.created_at, v.id
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: MarkBrowserContextBlobGone :execrows
@@ -152,6 +153,17 @@ SELECT v.id, v.object_key, v.store FROM browser_context_versions v
 UPDATE browser_context_versions
    SET blob_gone_at = @at
  WHERE id = @id AND blob_gone_at = '' AND state <> 'saving';
+
+-- name: MarkBrowserContextBlobAttemptFailed :execrows
+-- A sweep's delete of a version's object failed (#1186), while it is not yet proved gone.
+UPDATE browser_context_versions
+   SET blob_attempt_failed_at = @at
+ WHERE id = @id AND blob_gone_at = '' AND state <> 'saving';
+
+-- name: CountBrowserContextBlobsFailing :one
+-- The versions kept in a store whose last delete failed and that are not yet proved gone (#1186).
+SELECT CAST(COUNT(*) AS BIGINT) FROM browser_context_versions
+ WHERE store = @store AND blob_gone_at = '' AND blob_attempt_failed_at <> '';
 
 -- name: RemoveGoneBrowserContextVersions :execrows
 -- Forgets the versions whose objects are proved gone and that nothing reads: superseded

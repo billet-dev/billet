@@ -620,7 +620,12 @@ const (
 func (c *Controller) sweep(ctx context.Context) error {
 	// ONLY THIS STORE'S OBJECTS ARE LISTED: one kept in another is never proved gone through
 	// this one, and its row stays until a control plane configured with that store removes it.
-	blobs, err := c.alloc.ContextBlobsToRemove(ctx, c.profiles.Store(), blobsAPass)
+	batch := c.sweepBatch
+	if batch == 0 {
+		batch = blobsAPass
+	}
+
+	blobs, err := c.alloc.ContextBlobsToRemove(ctx, c.profiles.Store(), batch)
 	if err != nil {
 		return err
 	}
@@ -637,6 +642,15 @@ func (c *Controller) sweep(ctx context.Context) error {
 
 		if err != nil {
 			errs = append(errs, fmt.Errorf("remove version %s's object: %w", b.VersionID, err))
+
+			// A FAILED DELETE GOES BEHIND THE OTHERS (#1186), so a batch of versions whose deletes
+			// keep failing never holds back those after them; one cut off by the controller's stop
+			// is no failure of its store.
+			if ctx.Err() == nil {
+				if err := c.alloc.MarkContextBlobAttemptFailed(ctx, b.VersionID); err != nil {
+					errs = append(errs, err)
+				}
+			}
 
 			continue
 		}

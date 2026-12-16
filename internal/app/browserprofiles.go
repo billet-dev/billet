@@ -83,6 +83,16 @@ func ContextBucketRetention(ctx context.Context, block *config.BrowserContextsCo
 	return retention, true, err
 }
 
+// contextStoreIdentity is the identity of the store server.browsers.contexts names, as its
+// versions record it, without making the store (a directory's is created when made).
+func contextStoreIdentity(block *config.BrowserContextsConfig) string {
+	if s3 := block.ContextStoreS3(); s3 != nil {
+		return contextstore.S3Identity(*s3)
+	}
+
+	return contextstore.DirectoryIdentity(block.Store.Directory)
+}
+
 // contextsKept says server.browsers.contexts names a store.
 func contextsKept(cfg *config.Config) bool {
 	return cfg.Server != nil && cfg.Server.Browsers != nil && cfg.Server.Browsers.Contexts != nil
