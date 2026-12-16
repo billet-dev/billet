@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -382,6 +383,18 @@ type edgeBrowserCDP struct {
 	// closes writes streams' close-time use (#1171), made with the first close.
 	closesOnce sync.Once
 	closes     *cdpCloses
+
+	// watchCalls are the slots every open stream's watch reads its session in, and useCalls those
+	// its uses are recorded in, apart so a slow write never leaves a read without one (#2176):
+	// watchBound of each (cdpWatchCalls when zero, which a test shortens), made with the first.
+	watchOnce  sync.Once
+	watchCalls chan struct{}
+	useCalls   chan struct{}
+	watchBound int
+	// usesDropped counts the uses no slot was free for, and usesDroppedSaid when that was last
+	// logged, in unix nanoseconds.
+	usesDropped     atomic.Int64
+	usesDroppedSaid atomic.Int64
 }
 
 var _ edge.CDPSource = (*edgeBrowserCDP)(nil)
@@ -786,18 +799,34 @@ func (e *edgeBrowserCDP) watch(life context.Context, end func(), id string) {
 		case <-tick.C:
 		}
 
+		var (
+			s      browser.Session
+			err    error
+			timely bool
+		)
+
+		// IN ONE OF THE WATCHES' SLOTS (#2176): a ledger that ignores its context holds a slot, never
+		// this watch past its stream. ONE BOUND FOR THE PASS, its wait for a slot and its read
+		// together, so a pass takes no longer than it did; one that finds no slot in it is unread.
 		read, cancel := context.WithTimeout(life, cdpLedgerWait)
 		deadline, _ := read.Deadline()
-		s, err := e.a.BrowserSession(read, id)
 
-		// AN ANSWER PAST ITS BOUND RENEWS NOTHING: the session may have been released while
-		// it was read. One that says it no longer runs is believed however late.
-		timely := read.Err() == nil && time.Now().Before(deadline)
+		answered := e.bounded(life, read, func() {
+			s, err = e.a.BrowserSession(read, id)
+
+			// AN ANSWER PAST ITS BOUND RENEWS NOTHING: the session may have been released while
+			// it was read. One that says it no longer runs is believed however late.
+			timely = read.Err() == nil && time.Now().Before(deadline)
+		})
 
 		cancel()
 
 		if life.Err() != nil {
 			return
+		}
+
+		if !answered {
+			continue
 		}
 
 		switch {
@@ -811,9 +840,98 @@ func (e *edgeBrowserCDP) watch(life context.Context, end func(), id string) {
 				return
 			}
 
-			e.used(life, id)
+			// ITS USE IN A SLOT OF ITS OWN ONLY IF ONE IS FREE NOW, never waited for: a use not recorded
+			// moves its session's idle timeout back to the last that was, so uses dropped recheck after
+			// recheck could idle a session out, which the log says.
+			e.tryUse(func() { e.used(life, id) })
 		}
 	}
+}
+
+// cdpWatchCalls bounds the reads every open stream's watch makes at once, and apart the uses it
+// records (#2176): a ledger that ignores its context holds at most twice these goroutines,
+// however many streams come and go. One a stream the edge holds open: a watch has at most one
+// read in flight, bounded at cdpLedgerWait, so a ledger that answers, however slowly within its
+// bound, never leaves a read without a slot.
+const cdpWatchCalls = edge.MaxBrowserStreams
+
+// usesDroppedEvery is how often at most the uses no slot was free for are said.
+const usesDroppedEvery = time.Minute
+
+// slots are the watches' read slots, made with the first, and their use slots.
+func (e *edgeBrowserCDP) slots() chan struct{} {
+	e.watchOnce.Do(func() {
+		bound := e.watchBound
+		if bound == 0 {
+			bound = cdpWatchCalls
+		}
+
+		e.watchCalls, e.useCalls = make(chan struct{}, bound), make(chan struct{}, bound)
+	})
+
+	return e.watchCalls
+}
+
+// bounded runs call on a goroutine of its own holding one of the watches' slots, waiting for one
+// until pass or life ends, and answers whether call returned: false when no slot came free in time
+// or life ended first, in which case call's goroutine finishes alone, holding its slot until it
+// does, and nothing it wrote may be read.
+func (e *edgeBrowserCDP) bounded(life, pass context.Context, call func()) bool {
+	slots := e.slots()
+
+	select {
+	case slots <- struct{}{}:
+	case <-pass.Done():
+		return false
+	case <-life.Done():
+		return false
+	}
+
+	done := make(chan struct{})
+
+	go func() {
+		// THE SLOT FREE BEFORE ITS CALL IS SAID DONE, so the watch's next call finds it.
+		defer close(done)
+		defer func() { <-slots }()
+
+		call()
+	}()
+
+	select {
+	case <-done:
+		return true
+	case <-life.Done():
+		return false
+	}
+}
+
+// tryUse runs call on a goroutine of its own holding one of the use slots when one is free now,
+// and otherwise not at all, counting it and saying how many at most every usesDroppedEvery; it
+// waits for nothing.
+func (e *edgeBrowserCDP) tryUse(call func()) {
+	e.slots()
+	uses := e.useCalls
+
+	select {
+	case uses <- struct{}{}:
+	default:
+		dropped := e.usesDropped.Add(1)
+		now := time.Now().UnixNano()
+
+		if said := e.usesDroppedSaid.Load(); now-said >= int64(usesDroppedEvery) &&
+			e.usesDroppedSaid.CompareAndSwap(said, now) {
+			e.log.Warn("browser streams' uses were not recorded: every slot to record them in was held, so "+
+				"their sessions' idle timeouts run from the last that was", "dropped", dropped)
+		}
+
+		return
+	}
+
+	go func() {
+		defer func() { <-uses }()
+
+		call()
+	}()
 }
 
 // closeWrites is the edge's writer of close-time use, made with the first close.
