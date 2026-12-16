@@ -1395,8 +1395,15 @@ func TestRulesWhoseGuestLostItsDispatchKeepTheStaleOneUntilAdopted(t *testing.T)
 		t.Fatalf("the record's read = %v, want one that failed, so this proves nothing", err)
 	}
 
-	if err := h.NameFree(t.Context(), "bt-2", BridgePort); !errors.Is(err, ErrNameHeld) {
+	// AND SAYS WHY (#1344): the record could not be read, not that the guest runs on another name.
+	err := h.NameFree(t.Context(), "bt-2", BridgePort)
+	if !errors.Is(err, ErrNameHeld) {
 		t.Fatalf("the owner offered the stale name of a guest whose file could not be read: %v", err)
+	}
+
+	if !strings.Contains(err.Error(), "its record could not be read") ||
+		strings.Contains(err.Error(), "whose guest may still run on") {
+		t.Errorf("the refusal gives another reason than the record that could not be read: %v", err)
 	}
 }
 

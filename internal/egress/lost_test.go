@@ -2017,3 +2017,39 @@ func TestAnAdoptionForgetsConnectionsBeforeItOpens(t *testing.T) {
 		t.Fatal("connections made while its rules went in were not deleted")
 	}
 }
+
+// A LISTED GUEST THAT CANNOT BE GIVEN A MARK IS CLOSED, NEVER LEFT WITHOUT A DISPATCH (#1344): its
+// rules all gone (a flush), it is judged from its record running with every mark in use, so its
+// restore cannot reserve one and serves nothing; it is lost and closed whole on the interface its
+// record names, a drop that needs no mark, rather than its traffic falling through to the base
+// chain's accept. One still found under another name is adopted, and a failed adopt loses it the
+// same way (unserved).
+func TestAListedGuestNoMarkCanServeIsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		h.slots[markBase|slot] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	lost := a != nil && a.lost
+	h.mu.Unlock()
+
+	if !lost {
+		t.Fatalf("a guest no mark could serve is not lost: %+v\n%s", a, strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	if closesWritten(f, bridgeTable, guestTap) == 0 {
+		t.Fatalf("a guest no mark could serve was not closed on its recorded interface:\n%s",
+			strings.Join(f.allScripts(), "\n---\n"))
+	}
+}
