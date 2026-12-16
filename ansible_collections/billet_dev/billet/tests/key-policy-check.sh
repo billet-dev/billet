@@ -621,6 +621,18 @@ run_second_target_case "a further target's workspaces App on its managed path" \
     /etc/billet/workspaces-app-private-key-personal.pem pass \
     -e "expected_second_managed=/etc/billet/workspaces-app-private-key-personal.pem"
 
+# A KEY WHOSE BODY IS ONE LINE is a usable key, and converges.
+rm -rf "$work/operator"; mkdir -p "$work/operator"
+awk 'NR == 1 || /^-----END/ { if (body != "") { print body; body = "" } print; next } { body = body $0 }' \
+    "$second_key" >"$work/operator/oneline.pem"
+if [ "$(wc -l <"$work/operator/oneline.pem")" != 3 ]; then
+    echo "key-policy-check: the one-line key fixture is not three lines" >&2
+    exit 1
+fi
+run_second_case "a workspaces key whose body is one line" workspaces "$ws_owned" no pass \
+    -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$work/operator/oneline.pem\"}}" \
+    -e "expected_second_managed=$ws_owned"
+
 # A DIRECTORY PASSED AS A KEY would be copied whole beneath the key's path.
 rm -rf "$work/operator"; mkdir -p "$work/operator/keys"
 run_second_case "a workspaces key source that is a directory" workspaces "$ws_owned" no \

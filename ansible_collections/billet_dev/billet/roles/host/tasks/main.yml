@@ -487,8 +487,8 @@
              }] }}
       vars:
         # ONE KEY, WHOLE: its header and footer name the same form, and only base64
-        # lines of at most 76 characters lie between them.
-        billet_second_key_pem: '^-----BEGIN ((?:RSA )?)PRIVATE KEY-----\r?\n([A-Za-z0-9+/=]{1,76}\r?\n)+-----END \1PRIVATE KEY-----\s*$'
+        # lines lie between them, however long (a body on one line is a usable key).
+        billet_second_key_pem: '^-----BEGIN ((?:RSA )?)PRIVATE KEY-----\r?\n([A-Za-z0-9+/=]+\r?\n)+-----END \1PRIVATE KEY-----\s*$'
       loop: "{{ billet_second_app_keys | selectattr('supplied') | list }}"
       loop_control:
         label: "{{ item.name }} {{ item.kind }}"
