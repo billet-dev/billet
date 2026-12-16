@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -32,9 +33,15 @@ import (
 //     target;
 //   - a namespace with a route into the first's, through another of its devices, is refused:
 //     the listener is bound to its guest's device, so a connection to the gateway arriving
-//     on any other is not its.
+//     on any other is not its; a listener in the same namespace bound to no device is
+//     reached by the same route, so the refusal is the binding's and not the route's;
+//   - the first's guest, routed to another of its namespace's addresses, is refused: the
+//     listener is bound to the gateway, not to every address the namespace holds.
 //
-// Needs root, to make namespaces; it makes nothing in the test's own namespace.
+// The namespace's own nft rules are not laid, so what is measured is the listener and the
+// tunnel alone. Needs root, to make namespaces, and CI runs its tests as an account that
+// is not, so it skips there: its record is credential-homes.md's. It makes nothing in the
+// test's own namespace.
 func TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("making network namespaces needs root")
@@ -58,6 +65,9 @@ func TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest(t *testing.T) {
 		t.Fatalf("ListenHome in the first workspace's namespace: %v", err)
 	}
 
+	// CLOSED SHOULD THE TEST END BEFORE THE TUNNEL CARRIES IT; a second close is nothing.
+	t.Cleanup(func() { _ = ln.Close() })
+
 	mFirst := newMountTarget(t, identity().ServerName())
 	tFirst := testTunnel(t, mFirst, true)
 
@@ -71,14 +81,28 @@ func TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest(t *testing.T) {
 	}
 
 	// FROM AN UNRESERVED PORT, which any process in the guest can bind: taken, and closed unread.
+	// The deadline is a guard: the tunnel's close ends the read at once, and a read that waits
+	// it out is a connection left open.
 	if c, err := dialFrom(t.Context(), firstGuest, 0, home); err != nil {
 		t.Errorf("the first workspace's guest could not reach its listener from an unreserved port: %v", err)
 	} else {
-		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-		_, _ = c.Write([]byte("hello\n"))
+		if err := c.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 
-		if line, err := bufio.NewReader(c).ReadString('\n'); err == nil {
+		// A WRITE THE CLOSE OUTRAN fails as the read would: the connection is ended.
+		_, err := c.Write([]byte("hello\n"))
+
+		line := ""
+		if err == nil {
+			line, err = bufio.NewReader(c).ReadString('\n')
+		}
+
+		switch {
+		case err == nil:
 			t.Errorf("a connection from an unreserved port was carried: it answered %q", line)
+		case !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, syscall.EPIPE):
+			t.Errorf("a connection from an unreserved port was not closed by the tunnel: its read ended %v", err)
 		}
 
 		_ = c.Close()
@@ -97,13 +121,40 @@ func TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest(t *testing.T) {
 		t.Errorf("the second workspace's guest dialling the gateway = %v, want it refused", err)
 	}
 
-	// A NAMESPACE WITH A ROUTE INTO THE FIRST'S, through a device that is not its guest's.
-	if c, err := dialFrom(t.Context(), elsewhere, 713, home); !errors.Is(err, syscall.ECONNREFUSED) {
+	// A NAMESPACE WITH A ROUTE INTO THE FIRST'S, through a device that is not its guest's: the
+	// route reaches the first's namespace, as a listener there bound to no device shows, and
+	// the home's listener refuses it.
+	open, err := listenIn(first, netip.AddrPortFrom(gateway, 2050))
+	if err != nil {
+		t.Fatalf("listen in the first workspace's namespace on no device: %v", err)
+	}
+
+	t.Cleanup(func() { _ = open.Close() })
+
+	if c, err := dialFrom(t.Context(), elsewhere, 713, netip.AddrPortFrom(gateway, 2050)); err != nil {
+		t.Fatalf("the routed namespace does not reach the first workspace's namespace at all: %v", err)
+	} else {
+		_ = c.Close()
+	}
+
+	if c, err := dialFrom(t.Context(), elsewhere, 714, home); !errors.Is(err, syscall.ECONNREFUSED) {
 		if c != nil {
 			_ = c.Close()
 		}
 
 		t.Errorf("a namespace routed into the first's, on another of its devices = %v, want it refused", err)
+	}
+
+	// THE FIRST'S GUEST, ROUTED TO ANOTHER OF ITS NAMESPACE'S ADDRESSES, on its own device.
+	ipIn(t, firstGuest, "route", "add", "10.99.0.0/30", "via", gateway.String())
+
+	other := netip.AddrPortFrom(netip.MustParseAddr("10.99.0.1"), workspacenet.HomePort)
+	if c, err := dialFrom(t.Context(), firstGuest, 715, other); !errors.Is(err, syscall.ECONNREFUSED) {
+		if c != nil {
+			_ = c.Close()
+		}
+
+		t.Errorf("the first workspace's guest at another of its namespace's addresses = %v, want it refused", err)
 	}
 
 	// AND ONCE THE SECOND HAS A TUNNEL OF ITS OWN, its guest reaches that one's mount target alone.
@@ -112,13 +163,15 @@ func TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest(t *testing.T) {
 		t.Fatalf("ListenHome in the second workspace's namespace: %v", err)
 	}
 
+	t.Cleanup(func() { _ = lnSecond.Close() })
+
 	mSecond := newMountTarget(t, identity().ServerName())
 
 	if err := testTunnel(t, mSecond, true).Carry(t.Context(), lnSecond); err != nil {
 		t.Fatalf("Carry the second: %v", err)
 	}
 
-	if err := echoes(t, secondGuest, 714, home); err != nil {
+	if err := echoes(t, secondGuest, 716, home); err != nil {
 		t.Fatalf("the second workspace's guest was not carried to its own mount target: %v", err)
 	}
 
@@ -194,6 +247,37 @@ func dialFrom(ctx context.Context, ns *workspacenet.Namespace, port int, to neti
 	return conn, err
 }
 
+// listenIn listens on at in ns, bound to no device.
+func listenIn(ns *workspacenet.Namespace, at netip.AddrPort) (net.Listener, error) {
+	var ln net.Listener
+
+	err := ns.Do(func() error {
+		var err error
+
+		// THE SOCKET IS MADE ON THIS THREAD, IN THE NAMESPACE.
+		ln, err = net.Listen("tcp4", at.String())
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// TAKEN AND CLOSED, so the dial that reaches it completes.
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			_ = c.Close()
+		}
+	}()
+
+	return ln, nil
+}
+
 // echoes says a line written from ns's reserved port came back from a mount target.
 func echoes(t *testing.T, ns *workspacenet.Namespace, port int, to netip.AddrPort) error {
 	t.Helper()
@@ -205,7 +289,9 @@ func echoes(t *testing.T, ns *workspacenet.Namespace, port int, to netip.AddrPor
 
 	defer func() { _ = c.Close() }()
 
-	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
 
 	if _, err := c.Write([]byte("hello\n")); err != nil {
 		return err
