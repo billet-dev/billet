@@ -1347,6 +1347,58 @@ func pathOfLen(n int) string {
 	return s
 }
 
+// A STALE NAME HELD BECAUSE A DEVICE COULD NOT BE PROBED SAYS SO, AND ONE PROVED PRESENT OUTRANKS IT
+// (#1344): every other name the guest's rules and record hold is asked before a reason is given, so
+// the reason never depends on the order they are asked in.
+func TestAHeldNameSaysWhichProbeCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		tapPresent bool
+		says       string
+		notSays    string
+	}{
+		"another name present": {tapPresent: true, says: "whose guest may still run on", notSays: "could not be told"},
+		"no name proved":       {says: "whether bt-5 is there could not be told"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			probe := func(iface string) (bool, error) {
+				switch iface {
+				case guestTap:
+					if tc.tapPresent {
+						return true, nil
+					}
+
+					return false, errors.New("probe failed")
+				case "bt-5":
+					return false, errors.New("probe failed")
+				}
+
+				return false, nil
+			}
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+			f.guests = guestsMap("bt-2", "job_"+guestKey, "bt-5", "job_"+guestKey)
+
+			h := aHost(t, f, WithLinkProbe(probe))
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+
+			err := h.NameFree(t.Context(), "bt-2", BridgePort)
+			if !errors.Is(err, ErrNameHeld) {
+				t.Fatalf("NameFree on a stale name = %v, want it held", err)
+			}
+
+			if !strings.Contains(err.Error(), tc.says) || (tc.notSays != "" && strings.Contains(err.Error(), tc.notSays)) {
+				t.Fatalf("the refusal %q, want it to say %q and not %q", err, tc.says, tc.notSays)
+			}
+		})
+	}
+}
+
 // RULES WHOSE GUEST'S OWN DISPATCH A FLUSH TOOK KEEP THEIR STALE ONE WHILE THE GUEST'S DEVICE
 // IS THERE (#1296): its file, naming where it runs, is all that restores it, so an attach on
 // the stale name before the guest is adopted is refused, and takes neither rules nor file.

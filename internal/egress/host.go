@@ -1214,6 +1214,14 @@ func (h *Host) findExisting(ctx context.Context) error {
 			a.detached = a.detached || before.detached
 			a.removalOnly = a.removalOnly || before.removalOnly
 			a.reported = a.reported || before.reported
+			a.mayByMain = a.mayByMain || before.mayByMain
+			a.unknown = a.unknown || before.unknown
+
+			// THE KERNEL'S ANSWER OF WHETHER THEY WERE A LIST, which it stops being able to give as
+			// they are removed.
+			if before.judged && !a.judged {
+				a.listed, a.judged = before.listed, true
+			}
 
 			if a.rec == nil {
 				a.rec = before.rec
@@ -2998,15 +3006,23 @@ func (h *Host) heldBeside(key, iface string) (*attached, error) {
 			return x, fmt.Errorf("its record could not be read: %w", err)
 		}
 
+		// EVERY NAME ASKED BEFORE A REASON IS GIVEN: one present proves the guest holds it, whatever
+		// another's probe could not tell.
+		var unknown error
+
 		for _, other := range others {
 			present, err := h.linkPresent(other)
-			if err != nil {
-				return x, fmt.Errorf("whether %s is there could not be told: %w", other, err)
-			}
-
 			if present {
 				return x, nil
 			}
+
+			if err != nil && unknown == nil {
+				unknown = fmt.Errorf("whether %s is there could not be told: %w", other, err)
+			}
+		}
+
+		if unknown != nil {
+			return x, unknown
 		}
 	}
 

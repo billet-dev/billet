@@ -2018,6 +2018,48 @@ func TestAnAdoptionForgetsConnectionsBeforeItOpens(t *testing.T) {
 	}
 }
 
+// AND ONE ITS SCAN FOUND, WHOSE MARK WENT WITH THE FLUSH, IS ADOPTED, AND A FAILED ADOPT LOSES AND
+// CLOSES IT (#1344, the Codex P1): its dispatch is still there and no map names its mark, so adopt
+// must reserve one, and with every mark in use it cannot; it is closed whole, never left as found
+// with nothing serving it.
+func TestAFoundGuestNoMarkCanServeIsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	f.guests = guestsMap(guestTap, "job_"+guestKey)
+
+	h := aHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	found := h.foundOnStart[guestKey]
+	if found == nil || validMark(found.mark) {
+		h.mu.Unlock()
+		t.Fatalf("the guest was not found without a mark, so this proves nothing: %+v", found)
+	}
+
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		h.slots[markBase|slot] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	lost := a != nil && a.lost
+	h.mu.Unlock()
+
+	if !lost {
+		t.Fatalf("a found guest no mark could serve is not lost: %+v\n%s", a, strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	if closesWritten(f, bridgeTable, guestTap) == 0 {
+		t.Fatalf("a found guest no mark could serve was not closed:\n%s", strings.Join(f.allScripts(), "\n---\n"))
+	}
+}
+
 // WHAT THIS PROCESS DECIDED OF A FOUND KEY SURVIVES A RE-PREPARE (#1344): a host not ready asks the
 // kernel again, and its scan books the key afresh from the rules still there; a detach it refused
 // (the guest ended, so no inventory serves it again), a removal owed and a report kept stay as they
@@ -2039,6 +2081,9 @@ func TestAFoundKeysDecisionsSurviveARescan(t *testing.T) {
 	}
 
 	before.detached, before.removalOnly, before.reported = true, true, true
+	before.mayByMain, before.unknown, before.judged, before.listed = true, true, true, true
+	rec := newRecorder(true, false)
+	before.rec = rec
 	h.mu.Unlock()
 
 	if err := h.findExisting(t.Context()); err != nil {
@@ -2057,6 +2102,11 @@ func TestAFoundKeysDecisionsSurviveARescan(t *testing.T) {
 	case !after.detached || !after.removalOnly || !after.reported:
 		t.Fatalf("a rescan forgot what was decided of the key: detached %v, removal only %v, reported %v",
 			after.detached, after.removalOnly, after.reported)
+	case !after.mayByMain || !after.unknown || !after.judged || !after.listed:
+		t.Fatalf("a rescan forgot what was known of the key: by main %v, unknown %v, judged %v, listed %v",
+			after.mayByMain, after.unknown, after.judged, after.listed)
+	case after.rec != rec:
+		t.Fatal("a rescan dropped the key's report")
 	}
 }
 
