@@ -105,6 +105,12 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 	for name, paths := range map[string][]KeyPath{
 		"names differing in case": {kp("github.workspaces_app.private_key_path", filepath.Join(realDir, "Case.pem")),
 			kp("github.comments_app.private_key_path", filepath.Join(realDir, "case.pem"))},
+		"a case-folded directory of another": {kp("github.workspaces_app.private_key_path",
+			filepath.Join(realDir, "keys", "App")), kp("github.comments_app.private_key_path",
+			filepath.Join(realDir, "keys", "app", "comments.pem"))},
+		"names a volume may normalize as one": {kp("github.workspaces_app.private_key_path",
+			realDir+"/caf\u00e9.pem"), kp("github.comments_app.private_key_path",
+			realDir+"/cafe\u0301.pem")},
 		"a trailing separator": {kp("github.workspaces_app.private_key_path", filepath.Join(realDir, "slash.pem")+"/"),
 			kp("github.comments_app.private_key_path", filepath.Join(realDir, "slash.pem"))},
 	} {
