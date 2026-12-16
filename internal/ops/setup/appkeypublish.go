@@ -74,6 +74,10 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 	targetName := fs.String("target", "", "the target this key belongs to (default: the only one)")
 	workspaces := fs.Bool("workspaces", false, "the key is the target's workspaces App's")
 	comments := fs.Bool("comments", false, "the key is the target's comments App's")
+	appID := fs.Int64("app-id", 0, "with --workspaces or --comments, for a target that declares no such App yet: "+
+		"the App's id, so its block is written once its key is published")
+	installationID := fs.Int64("installation-id", 0, "with --app-id: the App's installation's id")
+	clientID := fs.String("client-id", "", "with --app-id: the App's client id, if it has one")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -85,6 +89,15 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 
 	if *workspaces && *comments {
 		return errors.New("--workspaces and --comments name two Apps; publish one key at a time")
+	}
+
+	installing := *appID != 0 || *installationID != 0 || *clientID != ""
+
+	switch {
+	case installing && !*workspaces && !*comments:
+		return errors.New("--app-id, --installation-id and --client-id go with --workspaces or --comments")
+	case installing && (*appID <= 0 || *installationID <= 0):
+		return errors.New("--app-id and --installation-id are both required to write the App's block")
 	}
 
 	// A KEY PASTED WHERE ITS PATH GOES is refused naming the flag alone, never echoed into an error.
@@ -135,14 +148,25 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 			k = commentsApp
 		}
 
-		if _, has := k.of(cfg, target.Name); !has {
-			return fmt.Errorf("target %s declares no %s; create one with `billet github-app create %s`", target.Name,
-				k.noun, k.flag)
+		_, has := k.of(cfg, target.Name)
+
+		switch {
+		case installing && has:
+			return fmt.Errorf("target %s already declares a %s; publish its key without --app-id", target.Name,
+				k.noun)
+		case !installing && !has:
+			return fmt.Errorf("target %s declares no %s; create one with `billet github-app create %s`, or name "+
+				"the one created with --app-id and --installation-id", target.Name, k.noun, k.flag)
 		}
 
 		pem, err := github.ReadPrivateKeyFile(*from)
 		if err != nil {
 			return err
+		}
+
+		if installing {
+			return installSecondKey(ctx, env, *configPath, k, target, pem, SecondAppBlock{Target: target.Name,
+				AppID: *appID, ClientID: *clientID, InstallationID: *installationID})
 		}
 
 		// THIS APP'S KEY, PROVED BY GITHUB, before anything is published: another App's key in this
@@ -246,6 +270,11 @@ var errKeyNameTaken = errors.New("its parameter holds another value")
 // Neither published nor another's: could-not-tell.
 var errKeyUnconfirmed = errors.New("whether its parameter holds this key could not be told")
 
+// errKeyReadsAsThis is a value already at the parameter that reads as this very key, as a
+// SecureString: unconfirmed, since a read may be stale, and taken by an installing store-key only
+// beside GitHub's proof that the key is the App's (#2162 holds the rest).
+var errKeyReadsAsThis = fmt.Errorf("%w: it reads as this key", errKeyUnconfirmed)
+
 // knownTypes are Parameter Store's types; an answer naming none of them is not a whole one.
 var knownTypes = map[string]bool{"SecureString": true, "String": true, "StringList": true}
 
@@ -322,10 +351,8 @@ func publishSecondKey(ctx context.Context, cfg *config.Config, k secondApp, targ
 			return fmt.Errorf("%w: %s already holds a value, and the store's answer about it was not whole; "+
 				"nothing was replaced", errKeyUnconfirmed, name)
 		case held.Type == "SecureString" && held.Value == string(pem):
-			return fmt.Errorf("%w: %s already holds a value that reads as this key, which a read cannot "+
-				"prove current; run `billet check` against the config holding this App's block, which reads the "+
-				"key from the store and proves it to GitHub as this App's, before the live config names it",
-				errKeyUnconfirmed, name)
+			return fmt.Errorf("%w: %s already holds a value that reads as this key, which a read cannot prove "+
+				"current", errKeyReadsAsThis, name)
 		}
 
 		return fmt.Errorf("%w: %s already holds a value that is not this key as a SecureString, and billet will "+
@@ -368,6 +395,88 @@ func onlyOneKey(raw []byte) error {
 	if block == nil || len(bytes.TrimSpace(rest)) != 0 {
 		return errors.New("the key file holds more than one key, or something around it; publish one key at a time")
 	}
+
+	return nil
+}
+
+// installSecondKey publishes target's key for k and then writes its block, in one run against one
+// snapshot of the config at cfgPath (#991): the block is rendered into the snapshot and loaded back,
+// the key proved by GitHub as that App's with the role verifier billet check judges the live block
+// by, published and read back, and only then the snapshot replaced, which refuses a file that
+// changed since it was read. Nothing is written where anything is not proved, so the live config
+// never names the App over a parameter that does not hold its key.
+//
+// A VALUE ALREADY THERE READING AS THIS KEY is taken here, beside GitHub's proof, since an earlier
+// attempt that published it is what this recovers; the store's reads are eventually consistent,
+// which #2162 is to hold.
+func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k secondApp, target config.GitHubTarget,
+	pem []byte, block SecondAppBlock,
+) error {
+	plan, err := planConfigEdit(cfgPath, GitHubBlock{Target: target.Name, Org: target.Org,
+		Repository: target.Repository})
+	if err != nil {
+		return err
+	}
+
+	if plan.path == "" {
+		return errors.New("--app-id writes the App's block into --config, which names no file")
+	}
+
+	planned, err := config.Parse(plan.path, plan.body)
+	if err != nil {
+		return fmt.Errorf("%s changed while it was read, and no longer loads: %w", plan.path, err)
+	}
+
+	again, ok := planned.GitHubTarget(target.Name)
+
+	switch {
+	case !ok || again.Org != target.Org || again.Repository != target.Repository || again.AppID != target.AppID:
+		return fmt.Errorf("%s changed while it was read: its target %s is not the one this run decided on; "+
+			"run it again", plan.path, target.Name)
+	case planned.Server == nil || planned.Server.IdentityBackendKind() != config.IdentitySSM:
+		return fmt.Errorf("%s changed while it was read: it no longer keeps its keys in Parameter Store", plan.path)
+	}
+
+	if _, has := k.of(planned, target.Name); has {
+		return fmt.Errorf("%s changed while it was read: its target %s now declares a %s; nothing was published",
+			plan.path, target.Name, k.noun)
+	}
+
+	rendered, err := renderSecondApp(k, plan.body, block)
+	if err != nil {
+		return fmt.Errorf("%s cannot take the %s: %w", plan.path, k.noun, err)
+	}
+
+	candidate, err := config.Parse(plan.path, rendered)
+	if err != nil {
+		return fmt.Errorf("%s would not load with the %s in it: %w", plan.path, k.noun, err)
+	}
+
+	if err := proveSecondKey(ctx, candidate, k, target, pem); err != nil {
+		return fmt.Errorf("the key is not proved target %s's %s %d at installation %d, so nothing was published "+
+			"or written: %w", target.Name, k.noun, block.AppID, block.InstallationID, err)
+	}
+
+	param := k.keyParam(candidate.Server.IdentitySSM(), target.Name)
+
+	err = publishSecondKey(ctx, candidate, k, target.Name, pem)
+
+	switch {
+	case err == nil:
+		fmt.Fprintf(env.Stdout, "Published the %s private key to AWS Parameter Store %s\n", k.noun, param)
+	case errors.Is(err, errKeyReadsAsThis):
+		fmt.Fprintf(env.Stdout, "%s already holds this key, which GitHub proves is %s %d's\n", param, k.noun,
+			block.AppID)
+	default:
+		return fmt.Errorf("%w; %s is not changed", err, plan.path)
+	}
+
+	if err := ReplaceConfig(env, plan.path, plan.body, rendered); err != nil {
+		return fmt.Errorf("the key is in %s, and %s could not take its block: %w; run this again", param,
+			plan.path, err)
+	}
+
+	fmt.Fprintf(env.Stdout, "Wrote the %s block for target %s into %s\n", k.block, target.Name, plan.path)
 
 	return nil
 }
