@@ -804,7 +804,11 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 	}
 
 	// THE INPUT PORT'S FRAMES ARE READ ON, the latest document they show kept.
-	var shownDoc atomic.Uint64
+	var (
+		shownDoc atomic.Uint64
+		// shownAt is when the view last read a frame, in unix nanoseconds.
+		shownAt atomic.Int64
+	)
 
 	go func() {
 		for {
@@ -820,6 +824,7 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 			var meta frameMeta
 			if n := binary.BigEndian.Uint32(payload[:4]); json.Unmarshal(payload[4:4+n], &meta) == nil {
 				shownDoc.Store(meta.Doc)
+				shownAt.Store(time.Now().UnixNano())
 			}
 		}
 	}()
@@ -884,8 +889,6 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	next := shownDoc.Load()
-
 	// THE NEW DOCUMENT'S FIELD HAS ITS FOCUS before anything is typed: a frame of it can
 	// come before autofocus is applied, and text inserted then lands nowhere.
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
@@ -901,6 +904,20 @@ func TestRealChromeServesCDPAndALiveView(t *testing.T) {
 			t.Fatal("the new document's field never took the focus")
 		}
 	}
+
+	// THE DOCUMENT OF THE FRAME SHOWN ONCE THE VIEW HAS SETTLED (#2155): the first
+	// frame after a commit is held, and the next is stamped a document of its own as the engine reads
+	// it, a moment before a viewer is sent it; so the view is let settle, no frame read for twice the
+	// hold, before what it shows is typed into.
+	for deadline := time.Now().Add(30 * time.Second); time.Since(time.Unix(0, shownAt.Load())) < 2*firstFrameHold; {
+		if time.Now().After(deadline) {
+			t.Fatal("the view never went a moment without a new frame")
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	next := shownDoc.Load()
 
 	for _, ev := range []map[string]any{{"page": page, "doc": doc, "text": "for-the-last-document"},
 		{"page": page, "doc": next, "text": "fresh"}} {

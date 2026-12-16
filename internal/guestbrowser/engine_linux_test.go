@@ -1199,13 +1199,15 @@ func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 		return b.hub.casting == "S1"
 	})
 
-	before := b.hub.docOf("S1")
+	before := castDoc(b.hub)
 	frame := `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"cGl4ZWxz","sessionId":%d,"metadata":{}}}`
 
 	// BOTH ARE READ BEFORE ANYTHING HANDLES EITHER: no events loop runs yet.
 	f.write(t, fmt.Sprintf(frame, 1))
 	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","url":"https://b.example/"}}}`)
-	waitUntil("the commit was not taken as it was read", func() bool { return b.hub.docOf("S1") != before })
+	waitUntil("the commit was not taken as it was read", func() bool { return castDoc(b.hub) != before })
+
+	committed := castDoc(b.hub)
 
 	go NewEngine(Config{}).events(ctx, b)
 
@@ -1230,11 +1232,20 @@ func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 		t.Fatal("a frame read before the commit was sent to a viewer")
 	}
 
-	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"ZnJlc2g=","sessionId":2,"metadata":{}}}`)
+	// TWO FRAMES AFTER THE COMMIT, AS THE READER STAMPS THEM (#2155): the first is held, and the
+	// second, read before the hold's bound, is stamped a document of its own, which the view shows.
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"aGVsZA==","sessionId":2,"metadata":{}}}`)
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"ZnJlc2g=","sessionId":3,"metadata":{}}}`)
 	waitUntil("a frame of the new document did not show it", shown)
 
-	if got, ok := frameOf(v); !ok || !bytes.Contains(got, []byte("fresh")) {
-		t.Errorf("the viewer was sent %q, want the new document's frame", got)
+	got, ok := frameOf(v)
+	if !ok || !bytes.Contains(got, []byte("fresh")) {
+		t.Fatalf("the viewer was sent %q, want the new document's second frame", got)
+	}
+
+	if meta, _ := parseFrame(t, got); meta.Doc == committed || meta.Doc != castDoc(b.hub) {
+		t.Errorf("the second frame after the commit names document %d, want one of its own past the commit's %d",
+			meta.Doc, committed)
 	}
 }
 

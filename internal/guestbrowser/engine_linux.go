@@ -1547,7 +1547,7 @@ func (b *browser) observe(exited, watchLost <-chan struct{}) {
 func (b *browser) watchCommits() {
 	b.cdp.tellOnRead(func(ev *cdpEvent) {
 		if ev.Method == "Page.screencastFrame" {
-			ev.Doc = b.hub.docOf(ev.Session)
+			ev.Doc = b.hub.frameDocOf(ev.Session)
 
 			return
 		}
