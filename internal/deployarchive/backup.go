@@ -51,6 +51,9 @@ type BackupRequest struct {
 	// KeysWithBroker says a token broker holds this deployment's App keys, so there
 	// are none to capture.
 	KeysWithBroker bool
+	// NoGitHub says this deployment serves no GitHub at all (ADR-065): its config names no App
+	// and no target, so there is no App key to capture, and the archive says so.
+	NoGitHub bool
 	// Targets are the further targets the deployment serves, each with its key.
 	//
 	// ALL OR NONE, like every other piece: a backup that captured one target's
@@ -260,7 +263,13 @@ func (req BackupRequest) validate() error {
 	case req.KeysWithBroker && len(req.AppKeyPEM) > 0:
 		return errors.New("deployarchive: a deployment whose keys a broker holds has no App key to capture, " +
 			"and one was supplied")
-	case !req.KeysWithBroker && len(req.AppKeyPEM) == 0:
+	case req.NoGitHub && (len(req.AppKeyPEM) > 0 || !req.GitHub.IsZero() || len(req.Targets) > 0 ||
+		req.KeysWithBroker || len(req.SecondAppKeys) > 0):
+		// A DEPLOYMENT WITH NO GITHUB names no App, so an archive that said so beside one would
+		// contradict itself.
+		return errors.New("deployarchive: a deployment that serves no GitHub has no App, target, broker or App " +
+			"key to capture, and one was supplied")
+	case !req.KeysWithBroker && !req.NoGitHub && len(req.AppKeyPEM) == 0:
 		return errors.New(
 			"deployarchive: the GitHub App private key is part of the deployment unit and none " +
 				"was supplied; GitHub issues it exactly once and will not reissue it")
@@ -491,7 +500,7 @@ func writeLocked(ctx context.Context, req BackupRequest) (Manifest, error) {
 	}
 
 	files := []entry{{name: EntryIdentity, body: []byte(req.DeploymentID + "\n")}}
-	if !req.KeysWithBroker {
+	if !req.KeysWithBroker && !req.NoGitHub {
 		files = append(files, entry{name: EntryAppKey, body: req.AppKeyPEM})
 	}
 
@@ -602,9 +611,10 @@ func writeLocked(ctx context.Context, req BackupRequest) (Manifest, error) {
 	}
 
 	m := Manifest{
-		Schema:         schemaFor(ledger, req.KeysWithBroker, len(secondApps) > 0),
+		Schema:         schemaFor(ledger, req.KeysWithBroker, len(secondApps) > 0, req.NoGitHub),
 		Kind:           Kind,
 		KeysWithBroker: req.KeysWithBroker,
+		NoGitHub:       req.NoGitHub,
 		CreatedAt:      req.Now().UTC().Format(time.RFC3339),
 		BilletVersion:  version.Version(),
 		DeploymentID:   req.DeploymentID,

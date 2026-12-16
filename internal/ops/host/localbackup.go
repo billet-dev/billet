@@ -100,12 +100,10 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 			o.configPath)
 	}
 
+	// A DEPLOYMENT THAT SERVES NO GITHUB (ADR-065) has no App key to capture, and its archive says
+	// so: read from its configuration alone, which names no github section and no target.
 	targets := cfg.GitHubTargets()
-	if len(targets) == 0 {
-		return fmt.Errorf("%s has no github section and no targets, so there is no App key to "+
-			"capture — and the key is part of the deployment unit, not an extra. Run `billet "+
-			"github-app create` first", o.configPath)
-	}
+	noGitHub := len(targets) == 0
 
 	dest, err := filepath.Abs(o.out)
 	if err != nil {
@@ -156,7 +154,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 
 	var appKey []byte
 
-	if !keysWithBroker {
+	if !keysWithBroker && !noGitHub {
 		held, err := app.ResolveAppKey(ctx, cfg, targets[0])
 		if err != nil {
 			return err
@@ -174,7 +172,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	// ONE KEY PER APP: a target sharing another's App has no key of its own, so
 	// it is not a further target of the archive. Its key is its holder's entry,
 	// and the config the archive carries says which App serves it.
-	for _, target := range targets[1:] {
+	for _, target := range further1(targets) {
 		if !target.HoldsOwnApp() {
 			continue
 		}
@@ -290,11 +288,12 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 		StateDir:       cfg.Server.IdentityDir,
 		ConfigPath:     o.configPath,
 		DeploymentID:   deployment,
-		GitHub:         archiveIdentity(targets[0]),
+		GitHub:         defaultIdentity(targets),
 		Targets:        further,
 		SecondAppKeys:  secondKeys,
 		AppKeyPEM:      appKey,
 		KeysWithBroker: keysWithBroker,
+		NoGitHub:       noGitHub,
 		ConfigBody:     configBody,
 		Snapshot:       src.snapshot,
 		Dump:           src.dump,

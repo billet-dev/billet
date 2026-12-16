@@ -79,12 +79,19 @@ import (
 // that carries one is written at 6. An older billet refuses it by version, never by an entry
 // it cannot place; a broker's archive carries none, since config refuses a second App beside
 // a broker.
-const Schema = 6
+//
+// 7 ADDS A DEPLOYMENT THAT SERVES NO GITHUB AT ALL (ADR-065, #2199): no App, no target and no
+// App key, which the manifest says (NoGitHub), and only such an archive is written at 7. Every
+// earlier schema requires an App key, so an older billet refuses it by version rather than as
+// truncated.
+const Schema = 7
 
 // schemaFor is the schema an archive with this ledger is written at: the lowest
 // that can express it.
-func schemaFor(l LedgerFacts, keysWithBroker, secondAppKeys bool) int {
+func schemaFor(l LedgerFacts, keysWithBroker, secondAppKeys, noGitHub bool) int {
 	switch {
+	case noGitHub:
+		return 7
 	case keysWithBroker:
 		return 5
 	case secondAppKeys:
@@ -109,7 +116,7 @@ func schemaFor(l LedgerFacts, keysWithBroker, secondAppKeys bool) int {
 // identity-only archive would meet "an archive is not an archive without
 // ledger/billet.db" and send an operator looking for a file that was never
 // supposed to be there.
-var readableSchemas = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
+var readableSchemas = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true}
 
 // externalBackends is every engine an archive may name as holding its ledger.
 //

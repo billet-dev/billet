@@ -547,6 +547,25 @@ func restoredKeyPaths(plan deployarchive.Plan) []string {
 }
 
 // archiveIdentity is a config target's App identity as an archive records it.
+// further1 is every target after the default, none where there is none.
+func further1(targets []config.GitHubTarget) []config.GitHubTarget {
+	if len(targets) == 0 {
+		return nil
+	}
+
+	return targets[1:]
+}
+
+// defaultIdentity is the default target's App identity, the zero identity where the deployment
+// serves no GitHub.
+func defaultIdentity(targets []config.GitHubTarget) deployarchive.GitHubIdentity {
+	if len(targets) == 0 {
+		return deployarchive.GitHubIdentity{}
+	}
+
+	return archiveIdentity(targets[0])
+}
+
 func archiveIdentity(target config.GitHubTarget) deployarchive.GitHubIdentity {
 	return deployarchive.GitHubIdentity{
 		Org:            target.Org,
@@ -562,6 +581,10 @@ func archiveIdentity(target config.GitHubTarget) deployarchive.GitHubIdentity {
 func archiveTargets(cfg *config.Config, target *deployarchive.Target) {
 	targets := cfg.GitHubTargets()
 	if len(targets) == 0 {
+		// A CONTROL PLANE'S CONFIG WITH NO GITHUB serves none (ADR-065), which the plan holds an
+		// archive to.
+		target.NoGitHub = cfg.Server != nil
+
 		return
 	}
 
