@@ -136,6 +136,130 @@ func Delegate(mount, name string, uid, gid int, lim Limits) (string, error) {
 	return dir, nil
 }
 
+// delegateMarker is the attribute systemd sets on the cgroup of a unit it delegated (measured
+// 2026-12-16, systemd 255: trusted.delegate and user.delegate, each "1", on the unit's cgroup and
+// not on its DelegateSubgroup=); only a process holding CAP_SYS_ADMIN sets a trusted one, so no
+// process of the browser account can mark a cgroup delegated.
+const delegateMarker = "trusted.delegate"
+
+// Adopt is a Firecracker guest's engine's own, as root (#2156): the subtree its unit's cgroup is,
+// where systemd started the engine with Delegate=yes and DelegateSubgroup=engine, laid out as
+// Delegate lays one out (the engine in its leaf, the launches beside it with their limits and the
+// subtree's, no swap), each limit read back as written. It answers the subtree's directory;
+// ErrNotDelegated where the engine's cgroup is in no subtree systemd delegated (an image whose
+// unit asks for none, a container), which keeps the engine's sweep; and anything else, a
+// delegation it found and could not take up or a cgroup it could not read, is ErrNotDelegable, so
+// the engine serves no browser it cannot bound. selfCgroup is /proc/self/cgroup's text.
+func Adopt(mount, selfCgroup string, lim Limits) (string, error) {
+	path, err := parseSelfCgroup(selfCgroup)
+	if err != nil {
+		return "", errors.Join(ErrNotDelegable, err)
+	}
+
+	if path == "" {
+		return "", ErrNotDelegated
+	}
+
+	var fs unix.Statfs_t
+	if err := unix.Statfs(mount, &fs); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
+	}
+
+	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return "", ErrNotDelegated
+	}
+
+	own := filepath.Join(mount, path)
+
+	// THE ENGINE IN ITS UNIT'S OWN CGROUP, not its subgroup: a delegation there cannot be laid out
+	// (no controller is enabled where a process is), so it is refused, never taken for none.
+	if filepath.Base(own) != EngineLeaf || own == filepath.Join(mount, EngineLeaf) {
+		switch marked, err := delegated(own); {
+		case err != nil:
+			return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
+		case marked:
+			return "", fmt.Errorf("%w: %s is delegated without the engine's own subgroup", ErrNotDelegable, own)
+		default:
+			return "", ErrNotDelegated
+		}
+	}
+
+	dir := filepath.Dir(own)
+
+	switch marked, err := delegated(dir); {
+	case err != nil:
+		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
+	case !marked:
+		return "", ErrNotDelegated
+	}
+
+	// ITS LIMITS ARE JUDGED ONLY ONCE A DELEGATION IS FOUND: an engine with none keeps its sweep
+	// whatever limits it could make.
+	if lim.Pids <= 0 || lim.MemoryBytes <= 0 || lim.EnginePids <= 0 || lim.EngineMemoryBytes <= 0 {
+		return "", fmt.Errorf("%w: limits %+v", ErrNotDelegable, lim)
+	}
+
+	if page := int64(os.Getpagesize()); lim.MemoryBytes%page != 0 || lim.EngineMemoryBytes%page != 0 {
+		return "", fmt.Errorf("%w: memory limits %+v are not multiples of the page size, %d", ErrNotDelegable, lim, page)
+	}
+
+	// NO PROCESS IN THE SUBTREE'S OWN CGROUP, where the controllers are enabled.
+	procs, err := os.ReadFile(filepath.Join(dir, "cgroup.procs")) //nolint:gosec // G703: the kernel's own path, absolute and clean, under the cgroup mount
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
+	}
+
+	if len(strings.Fields(string(procs))) != 0 {
+		return "", fmt.Errorf("%w: %s holds processes beside the engine's leaf", ErrNotDelegable, dir)
+	}
+
+	launches := filepath.Join(dir, Launches)
+	if err := os.Mkdir(launches, 0o755); err != nil { //nolint:gosec // G703: the kernel's own path, absolute and clean, under the cgroup mount
+		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
+	}
+
+	steps := []func() error{
+		func() error { return enable(dir) },
+		func() error { return enable(launches) },
+		func() error { return limit(dir, "pids.max", strconv.Itoa(lim.Pids+lim.EnginePids)) },
+		func() error {
+			return limit(dir, "memory.max", strconv.FormatInt(lim.MemoryBytes+lim.EngineMemoryBytes, 10))
+		},
+		func() error { return limit(launches, "pids.max", strconv.Itoa(lim.Pids)) },
+		func() error { return limit(launches, "memory.max", strconv.FormatInt(lim.MemoryBytes, 10)) },
+		func() error { return swapOff(dir, "/proc/swaps") },
+	}
+
+	for _, step := range steps {
+		if err := step(); err != nil {
+			_ = os.Remove(launches) //nolint:gosec // G703: the launches it made, under the cgroup mount
+
+			return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
+		}
+	}
+
+	return dir, nil
+}
+
+// delegated reads dir's delegateMarker three ways: "1" is delegated; absent, or on a filesystem
+// that keeps no such attribute, is not; anything else is an error, never either.
+func delegated(dir string) (bool, error) {
+	buf := make([]byte, 8)
+
+	n, err := unix.Getxattr(dir, delegateMarker, buf)
+
+	switch {
+	case errors.Is(err, unix.ENODATA), errors.Is(err, unix.EOPNOTSUPP):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read %s's %s: %w", dir, delegateMarker, err)
+	case string(buf[:n]) != "1":
+		return false, fmt.Errorf("%s's %s is not one systemd writes", dir, delegateMarker)
+	}
+
+	return true, nil
+}
+
 // vacateRounds bounds how often Vacate reads the mount's root again: a process there may fork
 // while the others are moved, and its child is born where its parent was.
 const vacateRounds = 10
@@ -227,7 +351,7 @@ func limit(dir, file, value string) error {
 		return err
 	}
 
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // G703: a cgroup file under the mount and a validated name or the kernel's own path
 	if err != nil {
 		return err
 	}

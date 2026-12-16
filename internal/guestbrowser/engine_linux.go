@@ -484,7 +484,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 	// MicroVM the barrier is the agent's proof of a fork, which it makes before it starts the
 	// engine at all (guestmicrovm); a marker of root's could not be told from another's there.
 	switch {
-	case e.cfg.Launches != "":
+	case e.cfg.MicroVM:
 		if !e.namespaced {
 			e.cfg.Log.Warn("a MicroVM's engine not proved in its agent's namespace starts nothing")
 
@@ -572,7 +572,7 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 	// id, which proves nothing.
 	// What it may still read is whether they are there: a Chrome absent is said as absent, so its
 	// node ends the fork rather than asking again.
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		switch ok, err := present(e.cfg.Chrome); {
 		case err != nil:
 			e.cfg.Log.Warn("could not tell whether Chrome is installed", "error", ioClass(err))
@@ -661,7 +661,7 @@ func (e *Engine) admitAccount(id Identity, learn bool, hosts []string) (*browser
 	}
 
 	// IN A MICROVM, THE ACCOUNT ITS NAMESPACE WAS PROVED FOR, and no other.
-	if e.cfg.Launches != "" && (ids{uid, gid}) != e.browser {
+	if e.cfg.MicroVM && (ids{uid, gid}) != e.browser {
 		e.cfg.Log.Warn("the browser account is not the one the engine's namespace maps")
 
 		return nil, Addition{}, ErrInternal
@@ -730,7 +730,7 @@ func (e *Engine) admitAccount(id Identity, learn bool, hosts []string) (*browser
 // prepare makes the launch's directory, its profile and a home of its own, and restores
 // pack into the profile.
 func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error {
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return e.prepareMicroVM(ctx, b, pack)
 	}
 
@@ -827,7 +827,7 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 
 	// A MICROVM'S DEVTOOLS PORT IS FIXED, below the ephemeral range, so no connection the guest
 	// makes is ever given it first.
-	if e.cfg.Launches != "" && !fixedPort(e.cfg.DevToolsPort) {
+	if e.cfg.MicroVM && !fixedPort(e.cfg.DevToolsPort) {
 		e.cfg.Log.Warn("a MicroVM's DevTools port is not a fixed one below the ephemeral range")
 
 		return Started{}, ErrStartFailed
@@ -1008,13 +1008,13 @@ func (e *Engine) launchArgs(b *browser, add Addition) []string {
 	// IN A MICROVM CHROME'S ONE WAY OUT is the engine's relay: its proxy names it; the loopback
 	// stays direct, as Chrome keeps it by default (a loopback page loaded under a proxy nothing
 	// served, measured 2026-12-09).
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
 	}
 
 	// A FRESH CONTAINER'S ONE WAY OUT is its deployment's gateway, where it names one: its container's
 	// network reaches nothing else (#1031).
-	if e.freshBoot && e.cfg.Launches == "" && e.cfg.Proxy != "" {
+	if e.freshBoot && !e.cfg.MicroVM && e.cfg.Proxy != "" {
 		// WEBRTC'S UDP NEVER GOES AROUND IT: Chrome sends none it cannot proxy.
 		args = append(args, "--proxy-server="+e.cfg.Proxy, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 	}
@@ -1244,7 +1244,7 @@ func identityPair(m string, a, b, overflow uint32) bool {
 // devtoolsEndpoint finds where Chrome's DevTools listens: in a MicroVM, its fixed port, proved its
 // pipe's Chrome's (provePort); elsewhere, as Chrome writes it in its DevToolsActivePort.
 func (e *Engine) devtoolsEndpoint(ctx context.Context, b *browser) error {
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return e.provePort(ctx, b)
 	}
 
@@ -1369,7 +1369,7 @@ func (e *Engine) firstStart(d time.Duration) time.Duration { return max(d, e.cfg
 func (e *Engine) readPortFile(ctx context.Context, b *browser) error {
 	// IN A MICROVM THE PROFILE IS THE BROWSER ACCOUNT'S, which the engine cannot read, and no
 	// helper runs beside Chrome: Chrome's DevTools endpoint is found another way there.
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return errNoPortFile
 	}
 
@@ -2402,7 +2402,7 @@ func (e *Engine) removeDir(ctx context.Context, b *browser) {
 	}
 
 	// IN A MICROVM THE LAUNCH'S TREE IS THE BROWSER ACCOUNT'S, removed as it by the helper.
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		if err := e.runHelper(ctx, b.uid, b.gid, HelperRemove, filepath.Base(b.dir), nil, nil); err != nil {
 			e.cfg.Log.Warn("a launch directory was not removed", "error", ioClass(err))
 		}
@@ -2439,7 +2439,7 @@ func (e *Engine) save(ctx context.Context, b *browser) error {
 
 	var size int64
 
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		size, err = e.packByHelper(ctx, b, f)
 	} else {
 		size, err = packInto(b.profile, f)
@@ -2525,7 +2525,7 @@ func (e *Engine) stateDir() error { return e.proveDir(e.cfg.State, stateDirMode)
 // itself the engine's own account's and written by no other, its ancestors the agent's to prove,
 // as real root, before it started the engine.
 func (e *Engine) proveDir(dir string, mode os.FileMode) error {
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return ownDir(dir, e.stateOwner, e.browser)
 	}
 
@@ -2573,7 +2573,7 @@ func (e *Engine) sweep(ctx context.Context) error {
 		}
 	}
 
-	if e.cfg.Launches == "" || first != nil {
+	if !e.cfg.MicroVM || first != nil {
 		return first
 	}
 
@@ -2687,39 +2687,49 @@ func (e *Engine) liveHub() *hub {
 // ServeOn serves the engine on ls until ctx ends or one of them fails, then ends any
 // browser without saving. What an earlier engine left is removed first.
 func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
-	// IN A MICROVM THE ENGINE REAPS what a launch leaves: the agent above it, PID 1, reaps only
-	// what it started, so a launch's orphans would otherwise stay zombies charged to the
-	// launches' pids.max until no launch could start (measured 2026-12-09).
-	if e.cfg.Launches != "" {
+	closeAll := func() {
+		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+			_ = l.Close()
+		}
+	}
+
+	// A MICROVM'S ENGINE HAS ITS LAUNCHES' LEAVES ALWAYS: its agent delegated them.
+	if e.cfg.MicroVM && e.cfg.Launches == "" {
+		closeAll()
+
+		return errors.New("guestbrowser: a MicroVM's engine is given no launches' subtree")
+	}
+
+	if e.cfg.MicroVM {
 		if err := e.relayConfig(); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return err
 		}
 
 		if err := e.proveNamespace(); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return err
 		}
 
 		// ITS NETWORK IS ITS OWN LOOPBACK ALONE before the relay binds there.
 		if err := e.proveNetwork(); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return err
 		}
+	}
 
+	// WHERE LAUNCHES HAVE LEAVES THE ENGINE REAPS what a launch leaves: in a MicroVM the agent
+	// above it, PID 1, reaps only what it started, so a launch's orphans would otherwise stay
+	// zombies charged to the launches' pids.max until no launch could start (measured
+	// 2026-12-09), and in a Firecracker guest they would go to systemd, out of the engine's
+	// reach while its leaf still counts them. The engine starts nothing but a launch's processes
+	// (and, in a MicroVM, its helpers), so a wait for any child takes no other's.
+	if e.cfg.Launches != "" {
 		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return fmt.Errorf("guestbrowser: become the launches' subreaper: %w", err)
 		}
@@ -2733,7 +2743,7 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 		return err
 	}
 
-	if e.cfg.Launches == "" {
+	if !e.cfg.MicroVM {
 		return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown)
 	}
 
@@ -2878,6 +2888,16 @@ func (b *browser) recordNetwork(ev cdpEvent) {
 	}
 }
 
+// LaunchMode is how the engine ends a launch's processes (#2156): by its leaf, given a delegated
+// subtree, or by its sweep of the browser account.
+func (e *Engine) LaunchMode() LaunchMode {
+	if e.cfg.Launches != "" {
+		return LaunchesInLeaves
+	}
+
+	return LaunchesSwept
+}
+
 // Hosts is what launch's requests named so far, for a recording launch (#1587).
 func (e *Engine) Hosts(_ context.Context, launch string) (RecordedHosts, error) {
 	e.mu.Lock()
@@ -2935,7 +2955,9 @@ type freshPlace struct {
 
 // serveFresh is ServeFresh, in place, with what serves the engine its caller's.
 func serveFresh(ctx context.Context, cfg Config, place freshPlace, serve func(context.Context, *Engine, Listeners) error) error {
-	if cfg.Launches != "" {
+	// A FRESH ENGINE IS NEITHER A MICROVM'S NOR GIVEN LEAVES: its container's processes are ended
+	// with the container.
+	if cfg.MicroVM || cfg.Launches != "" {
 		return ErrFreshMicroVM
 	}
 

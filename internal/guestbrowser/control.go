@@ -91,7 +91,20 @@ type Browsers interface {
 	// a launch that is not the engine's running one is ErrNotRunning, and one not recording
 	// is ErrNotRecording.
 	Hosts(ctx context.Context, launch string) (RecordedHosts, error)
+	// LaunchMode is how the engine ends a launch's processes (#2156), decided once when it
+	// began to serve.
+	LaunchMode() LaunchMode
 }
+
+// LaunchMode is how an engine ends a launch's processes (#2156), each from this closed set: by the
+// launch's own cgroup leaf, which its unit's delegation gives it, or by its sweep of the browser
+// account.
+type LaunchMode string
+
+const (
+	LaunchesInLeaves LaunchMode = "cgroup"
+	LaunchesSwept    LaunchMode = "sweep"
+)
 
 // The operations.
 const (
@@ -100,6 +113,9 @@ const (
 	opStatus = "status"
 	opProbe  = "probe"
 	opHosts  = "hosts"
+	// opLaunches asks how the engine ends a launch's processes (#2156): an engine older than it
+	// refuses it (strict decoding), which the node says as not said.
+	opLaunches = "launches"
 )
 
 // The control protocol's bounds. The node bounds each operation by these whatever its
@@ -167,6 +183,8 @@ type controlReply struct {
 	Reason ProbeReason `json:"reason,omitempty"`
 	// Recorded is a hosts reply's record (#1587).
 	Recorded *RecordedHosts `json:"recorded,omitempty"`
+	// Launches is a launches reply's mode (#2156).
+	Launches LaunchMode `json:"launches,omitempty"`
 }
 
 var (
@@ -347,6 +365,8 @@ func answerControl(ctx context.Context, conn net.Conn, b Browsers, log *slog.Log
 		reply = answerProbe(ctx, conn, req, b, log)
 	case req.Op == opHosts:
 		reply = answerHosts(ctx, req, b)
+	case req.Op == opLaunches:
+		reply = answerLaunches(req, b)
 	default:
 		reply = refused(ErrRequestInvalid)
 	}
@@ -578,12 +598,13 @@ var (
 
 // replyNames are a reply's members, by the one spelling each has.
 var replyNames = []string{"ok", "error", "field", "state", "product", "profile", "launch", "identity", "answer", "reason",
-	"recorded"}
+	"recorded", "launches"}
 
 // The members a refusal may carry, and a success; ok is both's.
 var (
 	refusalNames = []string{"ok", "error", "field"}
-	successNames = []string{"ok", "state", "product", "profile", "launch", "identity", "answer", "reason", "recorded"}
+	successNames = []string{"ok", "state", "product", "profile", "launch", "identity", "answer", "reason", "recorded",
+		"launches"}
 )
 
 // replyMembers answers the members line names, if it is one JSON object naming each of
@@ -728,7 +749,8 @@ func readReply(br *bufio.Reader, want expect) (controlReply, error) {
 		return controlReply{}, &Error{Code: r.Error, Field: r.Field}
 	}
 
-	if !onlyOf(seen, successNames) || !want.carries(seen) || !slices.Contains(states, r.State) ||
+	// A STATE WHERE ONE IS CARRIED: every reply but a launches reply (#2156) is held to carry one.
+	if !onlyOf(seen, successNames) || !want.carries(seen) || (seen["state"] && !slices.Contains(states, r.State)) ||
 		(r.Product != "" && !productShape.MatchString(r.Product)) ||
 		(seen["launch"] && !launchShape.MatchString(r.Launch)) || r.Profile < 0 || r.Profile > MaxPack ||
 		(seen["answer"] && !(ProbeAnswer{Result: r.Answer, Reason: r.Reason}).valid()) ||
@@ -1192,6 +1214,55 @@ func answerHosts(ctx context.Context, req controlRequest, b Browsers) controlRep
 	}
 
 	return controlReply{OK: true, State: StateRunning, Launch: req.Launch, Recorded: &recorded}
+}
+
+// answerLaunches answers how the engine ends a launch's processes (#2156); the request carries
+// nothing else.
+func answerLaunches(req controlRequest, b Browsers) controlReply {
+	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Learn || req.probing() || req.Hosts != nil ||
+		req.RecordHosts || req.Launch != "" {
+		return refused(ErrRequestInvalid)
+	}
+
+	mode := b.LaunchMode()
+	if mode != LaunchesInLeaves && mode != LaunchesSwept {
+		return refused(ErrInternal)
+	}
+
+	return controlReply{OK: true, Launches: mode}
+}
+
+// LaunchesOn asks the engine on conn how it ends a launch's processes (#2156). An engine older
+// than the request refuses it, which is ErrEngineTooOld; anything the node cannot read, a mode
+// outside the closed set among it, is ErrUnknown, and nothing of what the guest wrote is quoted.
+func LaunchesOn(ctx context.Context, conn net.Conn) (LaunchMode, error) {
+	unbind, err := bound(ctx, conn, requestBound)
+	if err != nil {
+		return "", err
+	}
+	defer unbind()
+
+	if err := sendRequest(conn, controlRequest{Op: opLaunches}); err != nil {
+		return "", err
+	}
+
+	br := bufio.NewReader(conn)
+
+	r, err := readReply(br, expect{refusals: statusRefusals, members: []string{"ok", "launches"}})
+
+	switch {
+	case errors.Is(err, ErrRequestInvalid):
+		return "", fmt.Errorf("%w: %w", ErrEngineTooOld, err)
+	case err != nil:
+		return "", err
+	}
+
+	if (r.Launches != LaunchesInLeaves && r.Launches != LaunchesSwept) || r.State != "" || r.Launch != "" ||
+		r.Product != "" || r.Profile != 0 || len(r.Identity) != 0 || !endsHere(br, false) {
+		return "", ErrUnknown
+	}
+
+	return r.Launches, nil
 }
 
 // Status asks the engine on conn what it is doing.

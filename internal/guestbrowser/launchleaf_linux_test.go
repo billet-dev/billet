@@ -119,7 +119,7 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	// THE LAUNCH'S TREE, the browser account's, made by the helper as a MicroVM's engine makes it.
 	browserDir, helper := helperAndBrowserDir(t)
 
-	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir, BrowserDir: browserDir,
+	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir, MicroVM: true, BrowserDir: browserDir,
 		Helper: helper, DevToolsPort: 9222, EgressPort: 9223})
 	e.browser = ids{testAccount, testAccount}
 	e.accountEnded = func(uint32) error { return nil }
@@ -380,6 +380,25 @@ func TestALeafWhoseChargeCannotBeReadIsNoEnd(t *testing.T) {
 
 	if e.processesEnded(t.Context(), b) {
 		t.Error("a launch whose leaf's charge could not be read was taken as ended")
+	}
+}
+
+// AN ENGINE SAYS ITS LAUNCHES ARE IN LEAVES WHERE IT WAS GIVEN A SUBTREE, AND SWEPT WHERE NOT (#2156),
+// a MicroVM's or a Firecracker guest's alike.
+func TestAnEngineSaysItsModeByTheSubtreeItWasGiven(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		cfg  Config
+		want LaunchMode
+	}{
+		{Config{Launches: "/sys/fs/cgroup/system.slice/billet-guest-browser.service"}, LaunchesInLeaves},
+		{Config{Launches: "/sys/fs/cgroup/billet-browser", MicroVM: true}, LaunchesInLeaves},
+		{Config{}, LaunchesSwept},
+	} {
+		if got := NewEngine(c.cfg).LaunchMode(); got != c.want {
+			t.Errorf("an engine given %q says %q, want %q", c.cfg.Launches, got, c.want)
+		}
 	}
 }
 

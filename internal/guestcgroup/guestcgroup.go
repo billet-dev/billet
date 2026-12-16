@@ -1,5 +1,6 @@
-// Package guestcgroup is the cgroup v2 subtree a MicroVM's browser engine (ADR-057, #1031)
-// starts every process of the browser account into: the agent's delegation of it, as root, with
+// Package guestcgroup is the cgroup v2 subtree a browser engine starts every process of the browser
+// account into, a MicroVM's (ADR-057, #1031) or, adopted by its engine where systemd delegated
+// its unit, a Firecracker guest's (Adopt, #2156): the agent's delegation of it, as root, with
 // the limits that bound a launch, and the engine's leaf per launch, whose populated flag is the
 // proof that nothing of the launch runs, and whose cgroup.kill ends it whole.
 //
@@ -15,6 +16,7 @@ package guestcgroup
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,6 +45,36 @@ type Limits struct {
 // controller it cannot enable, a subtree already there. The engine never runs the browser's
 // account without its limits, so this refuses the session.
 var ErrNotDelegable = errors.New("guestcgroup: the browser's cgroup subtree could not be delegated")
+
+// ErrNotDelegated is an engine's cgroup in no subtree systemd delegated (#2156): its unit asks for
+// none, so its launches are ended by its sweep of the browser account, as before.
+var ErrNotDelegated = errors.New("guestcgroup: the engine's cgroup is in no subtree systemd delegated")
+
+// parseSelfCgroup reads /proc/self/cgroup's text for the process's cgroup v2 path: its one
+// "0::" line, an absolute, clean path. A text with no such line, a host on cgroup v1 alone, has
+// none and answers "". Anything else that is not the kernel's shape is an error.
+func parseSelfCgroup(text string) (string, error) {
+	path := ""
+
+	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		rest, ok := strings.CutPrefix(line, "0::")
+		if !ok {
+			continue
+		}
+
+		if path != "" {
+			return "", errors.New("guestcgroup: /proc/self/cgroup names two cgroup v2 paths")
+		}
+
+		if !strings.HasPrefix(rest, "/") || filepath.Clean(rest) != rest {
+			return "", fmt.Errorf("guestcgroup: /proc/self/cgroup names %q, which is no cgroup path", rest)
+		}
+
+		path = rest
+	}
+
+	return path, nil
+}
 
 // nameShape is a subtree's or a leaf's name: a fixed vocabulary, never a path.
 var nameShape = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
