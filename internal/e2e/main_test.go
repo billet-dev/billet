@@ -25,7 +25,8 @@ func TestMain(m *testing.M) {
 	// BEFORE ANYTHING DIALS, because net.DefaultResolver is read without a lock.
 	resolveRouterNames()
 
-	if _, err := exec.LookPath("docker"); err == nil {
+	// A CRASH MATRIX'S PHASE runs a Firecracker stack alone, and asks the host's Docker nothing.
+	if _, err := exec.LookPath("docker"); err == nil && os.Getenv("BILLET_TEST_CRASH_PHASE") == "" {
 		if err := pullTestImage(); err != nil {
 			fmt.Fprintf(os.Stderr, "billet e2e: could not pull %s: %v\n", testImage, err)
 			fmt.Fprintln(os.Stderr, "tests that need a container will fail rather than skip, "+
