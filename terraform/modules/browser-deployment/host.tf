@@ -26,28 +26,41 @@ resource "aws_instance" "host" {
     delete_on_termination = true
   }
 
-  # THE VPC ANSWERS NO NAME, so the host names its resolvers itself before anything on it resolves
-  # one: SSM's agent, the node calling AWS's APIs, the gateway resolving the sites sessions reach.
-  user_data = <<-EOT
-    #cloud-config
-    write_files:
-      - path: /etc/systemd/resolved.conf.d/billet.conf
-        permissions: "0644"
-        content: |
-          [Resolve]
-          DNS=${join(" ", var.resolvers)}
-          Domains=~.
-    runcmd:
-      - [systemctl, restart, systemd-resolved]
-      - [snap, restart, amazon-ssm-agent]
-  EOT
-
   # A NEWER UBUNTU IMAGE REPLACES NO RUNNING HOST: the operator replaces it, drained, when they choose.
   lifecycle {
-    ignore_changes = [ami, user_data]
+    ignore_changes = [ami]
   }
 
   tags = merge(local.tags, { Name = "${var.name}-host" })
+
+  depends_on = [aws_vpc_dhcp_options_association.this, aws_route.host_internet]
+}
+
+# THE HOST'S STATE, kept when the host is replaced: billet's state directory and, in the beta shape,
+# its ledger and identity, which every sealed context's keys depend on. Not delete_on_termination and
+# not the root, so replacing the host is a reattachment, never a loss. No prevent_destroy, so a
+# throwaway deployment can be destroyed whole; a destroy of a real one loses its ledger, which its
+# backups (`billet local backup`) are for. Encrypted under EBS's own key, as the root is: what
+# billet seals on it is sealed under the module's KMS key already, and a key of its own would be
+# one more grant the host needs to boot.
+#trivy:ignore:AVD-AWS-0027
+resource "aws_ebs_volume" "state" {
+  availability_zone = aws_subnet.host.availability_zone
+  size              = var.state_gib
+  type              = "gp3"
+  encrypted         = true
+
+  tags = merge(local.tags, { Name = "${var.name}-state" })
+
+  lifecycle {
+    ignore_changes = [availability_zone]
+  }
+}
+
+resource "aws_volume_attachment" "state" {
+  device_name = "/dev/sdf"
+  volume_id   = aws_ebs_volume.state.id
+  instance_id = aws_instance.host.id
 }
 
 # THE DEPLOYMENT'S FIXED EGRESS ADDRESS: every session's traffic leaves through the gateway, from this.
@@ -55,9 +68,13 @@ resource "aws_eip" "host" {
   domain = "vpc"
 
   tags = merge(local.tags, { Name = var.name })
+
+  depends_on = [aws_internet_gateway.this]
 }
 
 resource "aws_eip_association" "host" {
   allocation_id = aws_eip.host.id
   instance_id   = aws_instance.host.id
+
+  depends_on = [aws_route.host_internet]
 }

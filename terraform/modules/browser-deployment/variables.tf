@@ -12,6 +12,16 @@ variable "name" {
   }
 }
 
+variable "billet_version" {
+  description = "The billet release this deployment runs, as its operator's repository pins it. The rendered billet.yaml pins it with automatic updates off, so the deployment moves only when this pin moves and the operator's own deploy applies it."
+  type        = string
+
+  validation {
+    condition     = can(regex("^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$", var.billet_version))
+    error_message = "billet_version is a release tag, vMAJOR.MINOR.PATCH, never a channel or a branch."
+  }
+}
+
 variable "vpc_cidr" {
   description = "The sessions' VPC's address range. Its DNS support is off: a session's MicroVM must resolve nothing but through the gateway."
   type        = string
@@ -24,7 +34,7 @@ variable "vpc_cidr" {
 }
 
 variable "availability_zones" {
-  description = "Two availability zones for the connector's subnets; the host is in the first. Empty takes the region's first two."
+  description = "Two availability zones for the connector's subnets; the host is in the first, which must sell host_instance_type. Empty takes the first standard zone that sells it, then the next standard zone. Kept once applied: moving the host is a migration of its state volume."
   type        = list(string)
   default     = []
 
@@ -69,13 +79,36 @@ variable "gateway_port" {
 }
 
 variable "resolvers" {
-  description = "The public resolvers the host names, since the VPC answers no name: the node calls AWS's APIs by name, and the gateway resolves the sites sessions reach."
+  description = "The public resolvers the VPC's DHCP options name, since the VPC answers no name: the host calls AWS's APIs by name, and the gateway resolves the sites sessions reach."
   type        = list(string)
   default     = ["1.1.1.1", "8.8.8.8"]
 
   validation {
     condition     = length(var.resolvers) > 0 && alltrue([for r in var.resolvers : can(cidrhost("${r}/32", 0))])
     error_message = "resolvers are IPv4 addresses, at least one."
+  }
+}
+
+variable "state_gib" {
+  description = "The host's state volume, billet's state and ledger: encrypted, attached at /dev/sdf, and kept when the host is replaced. Formatting and mounting it as billet's state directory is the host's converge's, not Terraform's."
+  type        = number
+  default     = 20
+}
+
+variable "edge_port" {
+  description = "The port the control plane's edge listens on, opened only to edge_ingress_cidrs."
+  type        = number
+  default     = 443
+}
+
+variable "edge_ingress_cidrs" {
+  description = "The addresses that may reach the edge directly. Empty, the default, opens nothing: reach it through a tunnel or Session Manager's port forwarding."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.edge_ingress_cidrs : can(cidrhost(c, 0))])
+    error_message = "edge_ingress_cidrs are IPv4 CIDRs."
   }
 }
 

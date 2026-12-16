@@ -108,12 +108,12 @@ func TestTheBrowserDeploymentModuleReplacesEveryPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	placeholders := []string{browserConnectorPlaceholder, browserBuilderPlaceholder, browserBuildRolePlaceholder,
-		browserArtifactsPlaceholder, browserContextsPlaceholder, browserSealingPlaceholder, browserAccountPlaceholder,
-		browserRegionPlaceholder}
-
-	for _, p := range placeholders {
-		if !strings.Contains(string(main), `"`+p+`"`) {
+	// THE ACCOUNT AND THE REGION ARE REPLACED FIRST, as quoted literals, and each whole ARN then by its
+	// form after them, so the ARNs appear by their tokens.
+	for _, p := range []string{`"` + browserAccountPlaceholder + `"`, `"` + browserRegionPlaceholder + `"`,
+		":network-connector:TFCONNECTOR", ":role/TFIMAGEBUILDER", ":role/TFBUILDROLE", ":key/TFSEALINGKEY",
+		`"` + browserArtifactsPlaceholder + `"`, `"` + browserContextsPlaceholder + `"`} {
+		if !strings.Contains(string(main), p) {
 			t.Errorf("iam.tf does not replace %s", p)
 		}
 	}

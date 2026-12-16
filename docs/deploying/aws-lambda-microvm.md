@@ -25,7 +25,7 @@ Prices are us-west-2's on-demand prices, read 2026-12-05 ([the record](../refere
 
 ## Terraform
 
-`terraform/modules/browser-deployment` creates everything sections 1 to 3 describe in one account of the deployment's own, and the host of section 4, which an operator reaches through SSM Session Manager: its `billet_config` output is the `node.lambda_microvm` and `server.browsers.contexts` blocks its resources fill ([its README](https://github.com/billet-dev/billet/tree/main/terraform/modules/browser-deployment)). It shares nothing with any other deployment: it takes no key, VPC, role or bucket of another's. The steps below say what it makes, for a deployment that builds them by hand.
+`terraform/modules/browser-deployment` creates everything sections 1 to 3 describe in one account of the deployment's own, and the host of section 4, which an operator reaches through SSM Session Manager: its `billet_config` output is the `node.lambda_microvm` and `server.browsers.contexts` blocks its resources fill, and a `release` block pinned to its `billet_version` input with `automatic: false`, so the deployment upgrades only when its operator's pin moves ([its README](https://github.com/billet-dev/billet/tree/main/terraform/modules/browser-deployment)). It shares nothing with any other deployment: it takes no key, VPC, role or bucket of another's. The steps below say what it makes, for a deployment that builds them by hand.
 
 ## 1. The sessions' network
 

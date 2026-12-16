@@ -43,6 +43,21 @@ output "sealing_kms_key_arn" {
   value       = aws_kms_key.sealing.arn
 }
 
+output "vpc_id" {
+  description = "The sessions' VPC, the host's too."
+  value       = aws_vpc.this.id
+}
+
+output "host_security_group_id" {
+  description = "The host's security group, which admits the gateway's port from the sessions and the edge from edge_ingress_cidrs alone."
+  value       = aws_security_group.host.id
+}
+
+output "state_volume_id" {
+  description = "The host's state volume, attached at /dev/sdf, which the host's converge formats and mounts as billet's state directory."
+  value       = aws_ebs_volume.state.id
+}
+
 output "region" {
   description = "The region every resource is in."
   value       = local.region
@@ -51,8 +66,13 @@ output "region" {
 # WHAT billet.yaml TAKES OF THIS, as a fragment an operator merges: the node's lambda_microvm block
 # and the control plane's contexts store. What the module cannot know (the node's name and budgets,
 # the gateway's control socket and account, the linux/amd64 billet's path) is left for the operator.
+output "billet_version" {
+  description = "The billet release this deployment is pinned to."
+  value       = var.billet_version
+}
+
 output "billet_config" {
-  description = "billet.yaml's blocks this module's resources fill, to merge into the host's configuration."
+  description = "billet.yaml's blocks this module's resources fill, to merge into the host's configuration: the node's lambda_microvm block, the control plane's contexts store, and its release pinned with automatic updates off."
   value = yamlencode({
     node = {
       provider = "lambda-microvm"
@@ -66,6 +86,13 @@ output "billet_config" {
           artifact_bucket = aws_s3_bucket.artifacts.bucket
         }
       }
+    }
+    # PINNED, AND NEVER UPGRADED BY ITSELF: the version is the operator's pin, automatic updates
+    # are off so the control plane starts no rollout and its upgrade timer does nothing, and no
+    # channel is named.
+    release = {
+      version   = var.billet_version
+      automatic = false
     }
     server = {
       jobs = false

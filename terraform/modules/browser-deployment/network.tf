@@ -1,9 +1,36 @@
-data "aws_availability_zones" "available" {
+# THE ZONES ARE CHOSEN AS THE billet MODULE CHOOSES ITS OWN (its network.tf records each lesson as
+# measured): standard zones alone, since a Local Zone's name sorts before a plain one's; only those
+# that sell the host's type, since a zone reporting available need not; and sorted, so an answer in
+# another order plans no replacement. Each subnet keeps the zone it was created in (ignore_changes),
+# since moving the host's is a migration of its state volume, never an edit.
+data "aws_ec2_instance_type_offerings" "host" {
+  location_type = "availability-zone"
+
+  filter {
+    name   = "instance-type"
+    values = [var.host_instance_type]
+  }
+}
+
+data "aws_availability_zones" "usable" {
   state = "available"
+
+  filter {
+    name   = "zone-type"
+    values = ["availability-zone"]
+  }
 }
 
 locals {
-  zones = length(var.availability_zones) == 2 ? var.availability_zones : slice(data.aws_availability_zones.available.names, 0, 2)
+  host_zones = sort(tolist(setintersection(
+    toset(data.aws_ec2_instance_type_offerings.host.locations),
+    toset(data.aws_availability_zones.usable.names),
+  )))
+  standard_zones = sort(data.aws_availability_zones.usable.names)
+
+  zones = (length(var.availability_zones) == 2 ? var.availability_zones :
+    concat(slice(local.host_zones, 0, min(1, length(local.host_zones))),
+  [for z in local.standard_zones : z if length(local.host_zones) == 0 || z != local.host_zones[0]]))
 
   # THREE /24s: the host's public subnet, then the connector's two.
   host_subnet_cidr      = cidrsubnet(var.vpc_cidr, 24 - tonumber(split("/", var.vpc_cidr)[1]), 0)
@@ -27,6 +54,20 @@ resource "aws_vpc" "this" {
   tags = merge(local.tags, { Name = var.name })
 }
 
+# THE HOST'S RESOLVERS, FROM ITS FIRST BOOT: the VPC answers no name, so its DHCP options name
+# public resolvers, which every instance in it is given before anything on it resolves one. This
+# leaves the VPC's DNS support off, which the node proves.
+resource "aws_vpc_dhcp_options" "this" {
+  domain_name_servers = var.resolvers
+
+  tags = merge(local.tags, { Name = var.name })
+}
+
+resource "aws_vpc_dhcp_options_association" "this" {
+  vpc_id          = aws_vpc.this.id
+  dhcp_options_id = aws_vpc_dhcp_options.this.id
+}
+
 resource "aws_internet_gateway" "this" {
   vpc_id = aws_vpc.this.id
   tags   = merge(local.tags, { Name = var.name })
@@ -39,6 +80,20 @@ resource "aws_subnet" "host" {
   map_public_ip_on_launch = false
 
   tags = merge(local.tags, { Name = "${var.name}-host" })
+
+  lifecycle {
+    ignore_changes = [availability_zone]
+
+    precondition {
+      condition     = contains(local.host_zones, local.zones[0])
+      error_message = "The host's zone ${local.zones[0]} does not offer ${var.host_instance_type}. Zones that do: ${join(", ", local.host_zones)}."
+    }
+
+    precondition {
+      condition     = length(local.zones) >= 2 && local.zones[0] != local.zones[1]
+      error_message = "The connector needs subnets in two zones, and this region offers fewer standard zones than that."
+    }
+  }
 }
 
 resource "aws_route_table" "host" {
@@ -67,6 +122,15 @@ resource "aws_subnet" "connector" {
   availability_zone = local.zones[count.index]
 
   tags = merge(local.tags, { Name = "${var.name}-connector-${count.index}" })
+
+  lifecycle {
+    ignore_changes = [availability_zone]
+  }
+
+  # THE OPERATOR'S GRANT OUTLIVES THE SUBNETS ON A DESTROY: the connector's interfaces outlive its
+  # delete by about 40 s (measured), and whatever deletes them must still hold its grant while the
+  # subnets' delete waits them out.
+  depends_on = [aws_iam_role_policy.connector]
 }
 
 # THE SESSIONS' GROUP LETS OUT TCP TO THE GATEWAY ALONE. Declared with no rule, Terraform removes the
@@ -79,6 +143,8 @@ resource "aws_security_group" "sessions" {
   revoke_rules_on_delete = true
 
   tags = merge(local.tags, { Name = "${var.name}-sessions" })
+
+  depends_on = [aws_iam_role_policy.connector]
 }
 
 resource "aws_vpc_security_group_egress_rule" "sessions_to_gateway" {
@@ -113,6 +179,21 @@ resource "aws_vpc_security_group_ingress_rule" "host_gateway" {
   cidr_ipv4         = local.connector_subnet_cidr[count.index]
 }
 
+# THE EDGE, OPEN ONLY WHERE ASKED: the control plane's applications' API and live view, from the
+# addresses edge_ingress_cidrs names. Empty, the default, opens nothing: the edge is reached through
+# a tunnel or Session Manager's port forwarding instead.
+resource "aws_vpc_security_group_ingress_rule" "host_edge" {
+  for_each = toset(var.edge_ingress_cidrs)
+
+  security_group_id = aws_security_group.host.id
+  description       = "the control plane's edge"
+  ip_protocol       = "tcp"
+  from_port         = var.edge_port
+  to_port           = var.edge_port
+  cidr_ipv4         = each.value
+}
+
+#trivy:ignore:AVD-AWS-0104
 resource "aws_vpc_security_group_egress_rule" "host_out" {
   security_group_id = aws_security_group.host.id
   description       = "AWS's APIs, SSM, the resolvers, and the sites sessions reach through the gateway"

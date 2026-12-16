@@ -9,41 +9,28 @@ locals {
   region  = data.aws_region.this.region
 
   # EVERY GRANT IS THE GENERATOR'S (internal/tfpolicy's TestTerraformBrowserDeploymentPolicyMatchesGenerator
-  # holds each file to `billet init iam`'s output), read and its placeholders replaced: each whole ARN
-  # first, then the bucket names, then the account, then the region, so no replacement reaches into a
-  # value another put in. Ownership is by the owner tag's presence, sound because this deployment is
-  # the one billet deployment in its account.
-  placeholders = {
-    "arn:aws:lambda:us-west-2:000000000000:network-connector:TFCONNECTOR" = aws_lambdacore_network_connector.sessions.arn
-    "arn:aws:iam::000000000000:role/TFIMAGEBUILDER"                       = aws_iam_role.image_builder.arn
-    "arn:aws:iam::000000000000:role/TFBUILDROLE"                          = aws_iam_role.build.arn
-    "arn:aws:kms:us-west-2:000000000000:key/TFSEALINGKEY"                 = aws_kms_key.sealing.arn
+  # holds each file to `billet init iam`'s output), read and its placeholders replaced: the account
+  # and the region FIRST, while the document holds nothing but the generator's, then each whole ARN
+  # by its form after those, and the bucket names, so a real value put in is never rewritten (a
+  # deployment named with its region's spelling among them). Ownership is by the owner tag's
+  # presence, sound because this deployment is the one billet deployment in its account.
+  located = {
+    for name in ["node", "image-builder", "build-role", "controller"] :
+    name => replace(replace(file("${path.module}/policy/${name}-policy.json"), "000000000000", local.account),
+    "us-west-2", local.region)
   }
 
   rendered = {
-    for name in ["node", "image-builder", "build-role", "controller"] : name => replace(replace(
-      replace(replace(
-        replace(replace(replace(replace(
-          file("${path.module}/policy/${name}-policy.json"),
-          "arn:aws:lambda:us-west-2:000000000000:network-connector:TFCONNECTOR", local.placeholders["arn:aws:lambda:us-west-2:000000000000:network-connector:TFCONNECTOR"]),
-          "arn:aws:iam::000000000000:role/TFIMAGEBUILDER", local.placeholders["arn:aws:iam::000000000000:role/TFIMAGEBUILDER"]),
-          "arn:aws:iam::000000000000:role/TFBUILDROLE", local.placeholders["arn:aws:iam::000000000000:role/TFBUILDROLE"]),
-        "arn:aws:kms:us-west-2:000000000000:key/TFSEALINGKEY", local.placeholders["arn:aws:kms:us-west-2:000000000000:key/TFSEALINGKEY"]),
-        "tfartifactbucket", aws_s3_bucket.artifacts.bucket),
-      "tfcontextsbucket", aws_s3_bucket.contexts.bucket),
-      "000000000000", local.account),
-    "us-west-2", local.region)
+    for name, doc in local.located : name => replace(replace(replace(replace(replace(replace(doc,
+      "arn:aws:lambda:${local.region}:${local.account}:network-connector:TFCONNECTOR", aws_lambdacore_network_connector.sessions.arn),
+      "arn:aws:iam::${local.account}:role/TFIMAGEBUILDER", aws_iam_role.image_builder.arn),
+      "arn:aws:iam::${local.account}:role/TFBUILDROLE", aws_iam_role.build.arn),
+      "arn:aws:kms:${local.region}:${local.account}:key/TFSEALINGKEY", aws_kms_key.sealing.arn),
+      "tfartifactbucket", aws_s3_bucket.artifacts.bucket),
+    "tfcontextsbucket", aws_s3_bucket.contexts.bucket)
   }
 }
 
-# A LAMBDA MICROVM'S ARNS ARE THE aws PARTITION'S ALONE (awspolicy refuses any other), so the module
-# runs in no other.
-check "partition" {
-  assert {
-    condition     = data.aws_partition.this.partition == "aws"
-    error_message = "a browser deployment runs Lambda MicroVMs, which billet's grants name in the aws partition alone."
-  }
-}
 
 # THE HOST'S ROLE carries the node's grant and, since the beta shape puts the control plane on the
 # same host, the control plane's: its browser contexts' bucket and its sealing key.
@@ -66,6 +53,15 @@ resource "aws_iam_role_policy" "host_node" {
   name   = "node"
   role   = aws_iam_role.host.id
   policy = local.rendered["node"]
+
+  # A LAMBDA MICROVM'S ARNS ARE THE aws PARTITION'S ALONE (awspolicy refuses any other), and these
+  # grants name it, so the module plans in no other.
+  lifecycle {
+    precondition {
+      condition     = data.aws_partition.this.partition == "aws"
+      error_message = "a browser deployment runs Lambda MicroVMs, whose grants billet names in the aws partition alone."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "host_controller" {
@@ -121,7 +117,6 @@ resource "aws_iam_role" "build" {
       Effect    = "Allow"
       Action    = "sts:AssumeRole"
       Principal = { Service = "lambda.${data.aws_partition.this.dns_suffix}" }
-      Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
     }]
   })
 

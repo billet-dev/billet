@@ -24,7 +24,15 @@ mock_provider "aws" {
 
   mock_data "aws_availability_zones" {
     defaults = {
-      names = ["eu-west-1a", "eu-west-1b", "eu-west-1c"]
+      names = ["eu-west-1c", "eu-west-1a", "eu-west-1b"]
+    }
+  }
+
+  # THE HOST'S TYPE IS SOLD IN b AND c ALONE, so the host's zone is b, the first that sells it
+  # sorted, and the connector's second the first other standard zone, a.
+  mock_data "aws_ec2_instance_type_offerings" {
+    defaults = {
+      locations = ["eu-west-1c", "eu-west-1b"]
     }
   }
 
@@ -76,8 +84,34 @@ override_resource {
   }
 }
 
+# DISTINCT IDS FOR WHAT THE CONNECTOR AND THE HOST NAME, so an assertion can tell one from another.
+override_resource {
+  target          = aws_security_group.sessions
+  override_during = plan
+  values          = { id = "sg-0sessions" }
+}
+
+override_resource {
+  target          = aws_security_group.host
+  override_during = plan
+  values          = { id = "sg-0host" }
+}
+
+override_resource {
+  target          = aws_subnet.host
+  override_during = plan
+  values          = { id = "subnet-0host" }
+}
+
+override_resource {
+  target          = aws_subnet.connector
+  override_during = plan
+  values          = { id = "subnet-0connector" }
+}
+
 variables {
-  name = "browsers-test"
+  name           = "browsers-test"
+  billet_version = "v0.79.0"
 }
 
 run "the_vpc_answers_no_name" {
@@ -112,8 +146,20 @@ run "the_host_is_reached_through_ssm_alone" {
   command = plan
 
   assert {
-    condition     = alltrue([for r in aws_vpc_security_group_ingress_rule.host_gateway : r.from_port == 3128 && r.to_port == 3128])
-    error_message = "the host admits something besides the gateway's port"
+    condition = alltrue([for i, r in aws_vpc_security_group_ingress_rule.host_gateway :
+      r.from_port == 3128 && r.to_port == 3128 && r.ip_protocol == "tcp" && r.cidr_ipv4 == ["10.42.1.0/24", "10.42.2.0/24"][i]
+    ])
+    error_message = "the host admits something besides TCP to the gateway's port from the connector's subnets"
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.host_edge) == 0
+    error_message = "the host's edge is open though no address was asked for"
+  }
+
+  assert {
+    condition     = aws_subnet.host.map_public_ip_on_launch == false
+    error_message = "the host's subnet gives an instance a public address of its own beside the Elastic IP"
   }
 
   assert {
@@ -193,12 +239,107 @@ run "contexts_are_versioned_and_expire" {
   }
 }
 
-run "the_host_names_its_resolvers" {
+run "the_vpc_names_its_resolvers" {
   command = plan
 
   assert {
-    condition     = strcontains(aws_instance.host.user_data, "DNS=1.1.1.1 8.8.8.8")
-    error_message = "the host names no resolver, though the VPC answers none"
+    condition     = aws_vpc_dhcp_options.this.domain_name_servers == tolist(["1.1.1.1", "8.8.8.8"])
+    error_message = "the VPC's DHCP options name no public resolver, though the VPC answers no name"
+  }
+}
+
+run "the_connector_carries_sessions_alone" {
+  command = plan
+
+  assert {
+    condition     = aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].security_group_ids == toset(["sg-0sessions"])
+    error_message = "the connector's interfaces carry a group besides the sessions'"
+  }
+
+  assert {
+    condition     = contains(aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].subnet_ids, "subnet-0connector") && !contains(aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].subnet_ids, "subnet-0host")
+    error_message = "the connector is not in two subnets of its own, apart from the host's"
+  }
+
+  assert {
+    condition     = length(aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].associated_compute_resource_types) == 1 && contains(aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].associated_compute_resource_types, "MicroVm")
+    error_message = "the connector is for something besides MicroVMs"
+  }
+}
+
+run "the_zones_are_standard_sorted_and_sell_the_host" {
+  command = plan
+
+  assert {
+    condition     = aws_subnet.host.availability_zone == "eu-west-1b" && aws_subnet.connector[0].availability_zone == "eu-west-1b" && aws_subnet.connector[1].availability_zone == "eu-west-1a"
+    error_message = "the host's zone is not the first sorted one that sells its type, or the connector's second not the next standard zone"
+  }
+}
+
+run "trust_carries_no_unmeasured_condition" {
+  command = plan
+
+  assert {
+    condition     = !strcontains(aws_iam_role.connector.assume_role_policy, "Condition") && !strcontains(aws_iam_role.build.assume_role_policy, "Condition")
+    error_message = "a trust policy carries a condition no run measured Lambda sending"
+  }
+}
+
+run "the_buckets_are_private" {
+  command = plan
+
+  assert {
+    condition = alltrue([for b in [aws_s3_bucket_public_access_block.artifacts, aws_s3_bucket_public_access_block.contexts] :
+    b.block_public_acls && b.block_public_policy && b.ignore_public_acls && b.restrict_public_buckets])
+    error_message = "a bucket's public access is not blocked"
+  }
+}
+
+run "billet_config_names_what_billet_reads" {
+  command = plan
+
+  assert {
+    condition = (
+      yamldecode(output.billet_config).node.lambda_microvm.egress_connector == "arn:aws:lambda:eu-west-1:123456789012:network-connector:browsers-test" &&
+      yamldecode(output.billet_config).node.lambda_microvm.gateway.address == "10.42.0.10:3128" &&
+      yamldecode(output.billet_config).node.lambda_microvm.build.builder_role == "arn:aws:iam::123456789012:role/browsers-test-image-builder" &&
+      yamldecode(output.billet_config).node.lambda_microvm.build.role == "arn:aws:iam::123456789012:role/browsers-test-build" &&
+      yamldecode(output.billet_config).node.lambda_microvm.build.artifact_bucket == "browsers-test-artifacts-123456789012" &&
+      yamldecode(output.billet_config).server.jobs == false &&
+      yamldecode(output.billet_config).release.version == "v0.79.0" &&
+      yamldecode(output.billet_config).release.automatic == false &&
+      !contains(keys(yamldecode(output.billet_config).release), "channel") &&
+      yamldecode(output.billet_config).server.browsers.contexts.store.s3.prefix == "contexts"
+    )
+    error_message = "billet_config does not name what billet.yaml's keys take"
+  }
+}
+
+run "the_edge_opens_only_where_asked" {
+  command = plan
+
+  variables {
+    edge_ingress_cidrs = ["198.51.100.0/24"]
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.host_edge) == 1 && aws_vpc_security_group_ingress_rule.host_edge["198.51.100.0/24"].from_port == 443
+    error_message = "the edge did not open to exactly the address asked for"
+  }
+}
+
+# A NAME SPELLED WITH THE RENDERINGS' REGION KEEPS IT: the account and the region are replaced before
+# any real value is put in, so a deployment named browsers-us-west-2 in eu-west-1 is not renamed.
+run "a_name_with_the_placeholder_region_is_kept" {
+  command = plan
+
+  variables {
+    name = "browsers-us-west-2"
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role_policy.build.policy, "arn:aws:s3:::browsers-us-west-2-artifacts-123456789012/") && strcontains(aws_iam_role_policy.host_controller.policy, "arn:aws:s3:::browsers-us-west-2-contexts-123456789012/contexts/")
+    error_message = "a deployment named with us-west-2 had its name rewritten in its grants"
   }
 }
 
@@ -210,4 +351,14 @@ run "a_name_that_is_not_one_is_refused" {
   }
 
   expect_failures = [var.name]
+}
+
+run "a_version_that_is_not_a_release_is_refused" {
+  command = plan
+
+  variables {
+    billet_version = "stable"
+  }
+
+  expect_failures = [var.billet_version]
 }

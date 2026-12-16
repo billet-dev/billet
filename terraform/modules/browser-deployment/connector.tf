@@ -1,8 +1,8 @@
 # THE CONNECTOR'S OPERATOR, the role Lambda assumes to make the connector's network interfaces in the
 # connector's subnets. The measurements' operator (2026-12-12 and 13), whose connector made its
-# interfaces and carried sessions, held these actions and was trusted by lambda.amazonaws.com; the
-# provider's documentation names network-connectors.lambda.amazonaws.com. Both are trusted, until a
-# run says which Lambda assumes it as (#2201).
+# interfaces and carried sessions, held these actions and was trusted by lambda.amazonaws.com with no
+# condition; the provider's documentation names network-connectors.lambda.amazonaws.com. Both are
+# trusted, with no condition, until a run says which Lambda assumes it as and what it sends (#2201).
 resource "aws_iam_role" "connector" {
   name        = "${var.name}-connector"
   description = "billet: makes the browser sessions' egress connector's network interfaces"
@@ -12,7 +12,6 @@ resource "aws_iam_role" "connector" {
       Effect    = "Allow"
       Action    = "sts:AssumeRole"
       Principal = { Service = ["lambda.amazonaws.com", "network-connectors.lambda.amazonaws.com"] }
-      Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
     }]
   })
 

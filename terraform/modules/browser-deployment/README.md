@@ -8,9 +8,9 @@ A browser-only deployment shares nothing with any other billet deployment: no ho
 
 ## What it creates
 
-- **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host.
+- **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver, and DHCP options naming public resolvers for the host: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host. The zones are standard zones, the host's the first that sells its type, sorted, and kept once applied.
 - **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets and nothing else (no SSH).
-- **The egress connector** (`aws_lambdacore_network_connector`) over those subnets and that group, and its operator role.
+- **The egress connector** (`aws_lambdacore_network_connector`) over those subnets and that group, and its operator role, trusted by `lambda.amazonaws.com` (measured) and `network-connectors.lambda.amazonaws.com` (the provider's documentation), with no condition, until a run says which Lambda assumes it as.
 - **Four principals**, each with what `billet init iam` prints for them, held equal to the generator by `internal/tfpolicy`'s `TestTerraformBrowserDeploymentPolicyMatchesGenerator`:
   - the host's role (the node's grant, and the control plane's for its contexts bucket and sealing key);
   - the image builder the node assumes;
@@ -18,11 +18,26 @@ A browser-only deployment shares nothing with any other billet deployment: no ho
   - the connector's operator.
 - **Two buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from, and the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks.
 - **A KMS key** for the control plane's sealing key.
-- **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, naming public resolvers since the VPC answers none, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
+- **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
+- **The host's state volume**, encrypted and attached at `/dev/sdf`, kept when the host is replaced: billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
+
+## It upgrades only when its operator's pin moves
+
+A deployment from this module never upgrades itself. `billet_version` is the release its operator's repository pins, and `billet_config` renders it as `release.version` with `release.automatic: false` and no channel, so its control plane starts no rollout (`internal/app`'s `TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn`), its host's upgrade timer does nothing (`internal/ops/host`'s `TestAPinnedPlaneWithoutJobsHoldsItsUpgradeTimer`), and its image refresh leaves guest images to the operator. billet's package enables `billet-upgrade.timer` when it installs; the host's setup disables it (`systemctl disable --now billet-upgrade.timer`), so nothing scheduled is left even to decide nothing. An upgrade is the operator moving the pin and applying it: their own apply, or a converge through `converge-aws-ssm` under the account's deploy role.
+
+## Reaching the edge
+
+The control plane's edge (the applications' API, sign-in and live view) is closed by default: the host admits the gateway's port from the sessions' subnets and nothing else. Name the addresses that may reach it in `edge_ingress_cidrs` (on `edge_port`), or reach it through a tunnel or Session Manager's port forwarding. A gateway on the control plane's own host presents no egress probe ([Browser gateway](../../../docs/deploying/browser-gateway.md)), so `server.browsers.egress_probe` is not available in this shape.
+
+## After the apply
+
+- Format and mount the state volume as billet's state directory, and install billet: the host's converge's, not Terraform's.
+- Make the control plane's sealing key in the module's KMS key: `billet sealing key init --kms $(terraform output -raw sealing_kms_key_arn)`.
+- Merge `billet_config` into the host's `billet.yaml`.
 
 ## What it does not
 
-Install or converge billet on the host (ADR-004 keeps that out of Terraform), mint the deployment's identity, or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. A destroy waits on the connector's network interfaces, which outlive its delete by about 40 s (measured).
+Install or converge billet on the host (ADR-004 keeps that out of Terraform), mint the deployment's identity, make a PostgreSQL ledger (the beta shape's is SQLite on the state volume; a deployment with two controllers uses the `billet` module's `state-rds-postgres`), or make a golden's MicroVM images: the node makes those, and they are not this module's to destroy. Before a destroy, retire the deployment's browser goldens, or delete the `billet-*` MicroVM images the node made. The connector's network interfaces outlive its delete by about 40 s (measured); the subnets and the sessions' group are deleted after them, the operator's grant kept until then, which the provider's retries on the subnets' delete wait out (inferred, not measured).
 
 ## Outputs
 
