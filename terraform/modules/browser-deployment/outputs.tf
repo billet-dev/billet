@@ -54,7 +54,7 @@ output "host_security_group_id" {
 }
 
 output "state_volume_id" {
-  description = "The host's state volume, attached at /dev/sdf, which the host's converge formats and mounts as billet's state directory."
+  description = "The host's state volume, attached as /dev/sdf (on a Nitro host /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<this id without its dash>), which the host's converge formats only while it holds no filesystem and mounts as billet's state directory."
   value       = aws_ebs_volume.state.id
 }
 
@@ -63,16 +63,17 @@ output "region" {
   value       = local.region
 }
 
-# WHAT billet.yaml TAKES OF THIS, as a fragment an operator merges: the node's lambda_microvm block
-# and the control plane's contexts store. What the module cannot know (the node's name and budgets,
-# the gateway's control socket and account, the linux/amd64 billet's path) is left for the operator.
 output "billet_version" {
   description = "The billet release this deployment is pinned to."
   value       = var.billet_version
 }
 
+# WHAT billet.yaml TAKES OF THIS, as a fragment an operator merges: the node's lambda_microvm block,
+# the control plane's server.jobs and contexts store, and its release pinned. What the module cannot
+# know (the node's name and budgets, the gateway's control socket and account, the linux/amd64
+# billet's path) is left for the operator.
 output "billet_config" {
-  description = "billet.yaml's blocks this module's resources fill, to merge into the host's configuration: the node's lambda_microvm block, the control plane's contexts store, and its release pinned with automatic updates off."
+  description = "billet.yaml's blocks this module's resources fill, to merge into the host's configuration: the node's lambda_microvm block, server.jobs false and the control plane's contexts store, and its release pinned to billet_version with automatic updates off."
   value = yamlencode({
     node = {
       provider = "lambda-microvm"

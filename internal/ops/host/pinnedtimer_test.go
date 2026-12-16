@@ -25,8 +25,10 @@ func TestAPinnedPlaneWithoutJobsHoldsItsUpgradeTimer(t *testing.T) {
 		Release: &config.ReleaseConfig{Version: "v0.79.0", Automatic: &off},
 	}
 
-	if rolloutTimerApplies(cli.Env{Stdout: &out}, pinned) {
-		t.Fatal("the upgrade timer acts on a plane pinned with release.automatic false")
+	// THROUGH THE TIMER'S OWN ENTRY, which answers before any lock or host path, so a guard dropped
+	// from it is seen here.
+	if err := hostUpgradeFromRollout(t.Context(), cli.Env{Stdout: &out}, pinned, "", false); err != nil {
+		t.Fatalf("the upgrade timer's run on a pinned plane failed: %v", err)
 	}
 
 	if !strings.Contains(out.String(), "release.automatic is false on this host") {

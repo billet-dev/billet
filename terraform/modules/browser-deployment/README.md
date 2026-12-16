@@ -8,7 +8,7 @@ A browser-only deployment shares nothing with any other billet deployment: no ho
 
 ## What it creates
 
-- **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver, and DHCP options naming public resolvers for the host: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host. The zones are standard zones, the host's the first that sells its type, sorted, and kept once applied.
+- **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver, and DHCP options naming public resolvers for the host: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host. The zones are standard zones, the host's the first that sells its type, sorted, and kept once applied; name them in `availability_zones` where Lambda's connector does not support the default pick (unmeasured outside us-west-2).
 - **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets and nothing else (no SSH).
 - **The egress connector** (`aws_lambdacore_network_connector`) over those subnets and that group, and its operator role, trusted by `lambda.amazonaws.com` (measured) and `network-connectors.lambda.amazonaws.com` (the provider's documentation), with no condition, until a run says which Lambda assumes it as.
 - **Four principals**, each with what `billet init iam` prints for them, held equal to the generator by `internal/tfpolicy`'s `TestTerraformBrowserDeploymentPolicyMatchesGenerator`:
@@ -19,7 +19,7 @@ A browser-only deployment shares nothing with any other billet deployment: no ho
 - **Two buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from, and the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks.
 - **A KMS key** for the control plane's sealing key.
 - **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
-- **The host's state volume**, encrypted and attached at `/dev/sdf`, kept when the host is replaced: billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
+- **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, so the ledger is never pulled from under a running one): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
 
 ## It upgrades only when its operator's pin moves
 
@@ -31,7 +31,7 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## After the apply
 
-- Format and mount the state volume as billet's state directory, and install billet: the host's converge's, not Terraform's.
+- Format the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mount it as billet's state directory; install billet. Both are the host's converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<state_volume_id without its dash>`, not `/dev/sdf`.
 - Make the control plane's sealing key in the module's KMS key: `billet sealing key init --kms $(terraform output -raw sealing_kms_key_arn)`.
 - Merge `billet_config` into the host's `billet.yaml`.
 
@@ -41,4 +41,4 @@ Install or converge billet on the host (ADR-004 keeps that out of Terraform), mi
 
 ## Outputs
 
-`billet_config` is the `node.lambda_microvm` and `server.browsers.contexts` blocks these resources fill, to merge into the host's `billet.yaml`; the rest (the node's name and budgets, the gateway's socket and account, the `linux/amd64` billet's path) is the operator's. The other outputs name each resource.
+`billet_config` is the `node.lambda_microvm` block, `server.jobs: false`, the `server.browsers.contexts` block and the `release` block pinned to `billet_version`, to merge into the host's `billet.yaml`; the rest (the node's name and budgets, the gateway's socket and account, the `linux/amd64` billet's path) is the operator's. The other outputs name each resource.

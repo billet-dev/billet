@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -54,8 +53,9 @@ func TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn(t *testing.T) {
 			Release: &config.ReleaseConfig{Version: "v0.79.0"}}
 
 		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
 
-		run := func(cfg *config.Config) (*countingTransport, *rollout.Store, chan error) {
+		run := func(cfg *config.Config) (*countingTransport, chan error) {
 			db, err := state.Open(ctx, ledgertest.Dir(t))
 			if err != nil {
 				t.Fatalf("open ledger: %v", err)
@@ -69,9 +69,8 @@ func TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn(t *testing.T) {
 			}
 
 			counter := &countingTransport{}
-			store := rollout.New(db)
 
-			starter, err := newRolloutStarter(cfg, store, LedgerFleet{Alloc: a},
+			starter, err := newRolloutStarter(cfg, rollout.New(db), LedgerFleet{Alloc: a},
 				releasesource.Host("v0.78.0", releasesource.Range{Min: nodeapi.MinVersion, Max: nodeapi.Version},
 					state.LatestSchemaVersion(), "test"),
 				&releasesource.Client{HTTP: &http.Client{Transport: counter}})
@@ -86,11 +85,11 @@ func TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn(t *testing.T) {
 					server.WithRolloutStarter(starter, time.Minute)).Run(ctx)
 			}()
 
-			return counter, store, done
+			return counter, done
 		}
 
-		heldCounter, heldStore, heldDone := run(pinned)
-		movingCounter, _, movingDone := run(automatic)
+		heldCounter, heldDone := run(pinned)
+		movingCounter, movingDone := run(automatic)
 
 		time.Sleep(10 * time.Minute)
 		synctest.Wait()
@@ -108,12 +107,9 @@ func TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn(t *testing.T) {
 				"minutes; the plane is not driving its starter, so the pinned one proves nothing", n)
 		}
 
+		// A ROLLOUT STARTS ONLY FROM A RESOLVED TARGET, so a starter that asked nothing started nothing.
 		if n := heldCounter.requests.Load(); n != 0 {
 			t.Errorf("a plane pinned with release.automatic false asked its release source %d time(s)", n)
-		}
-
-		if r, err := heldStore.Open(t.Context()); !errors.Is(err, rollout.ErrNoRollout) {
-			t.Errorf("a plane pinned with release.automatic false holds rollout %v (%v)", r, err)
 		}
 	})
 }

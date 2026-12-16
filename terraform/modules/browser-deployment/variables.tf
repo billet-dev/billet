@@ -7,8 +7,8 @@ variable "name" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,30}[a-z0-9]$", var.name))
-    error_message = "name is 3 to 32 lower-case letters, digits and hyphens, starting with a letter."
+    condition     = can(regex("^[a-z][a-z0-9-]{1,30}[a-z0-9]$", var.name)) && !strcontains(var.name, "tfartifactbucket") && !strcontains(var.name, "tfcontextsbucket")
+    error_message = "name is 3 to 32 lower-case letters, digits and hyphens, starting with a letter, and spells none of the grants' bucket placeholders."
   }
 }
 
@@ -90,7 +90,7 @@ variable "resolvers" {
 }
 
 variable "state_gib" {
-  description = "The host's state volume, billet's state and ledger: encrypted, attached at /dev/sdf, and kept when the host is replaced. Formatting and mounting it as billet's state directory is the host's converge's, not Terraform's."
+  description = "The host's state volume, billet's state and ledger: encrypted, kept when the host is replaced, and attached as /dev/sdf, which a Nitro host names /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<the volume id without its dash>. Formatting it (only while it holds no filesystem) and mounting it as billet's state directory is the host's converge's, not Terraform's."
   type        = number
   default     = 20
 }
@@ -99,6 +99,11 @@ variable "edge_port" {
   description = "The port the control plane's edge listens on, opened only to edge_ingress_cidrs."
   type        = number
   default     = 443
+
+  validation {
+    condition     = var.edge_port != var.gateway_port
+    error_message = "edge_port is the gateway's port, which only the sessions' subnets may reach."
+  }
 }
 
 variable "edge_ingress_cidrs" {
@@ -107,8 +112,8 @@ variable "edge_ingress_cidrs" {
   default     = []
 
   validation {
-    condition     = alltrue([for c in var.edge_ingress_cidrs : can(cidrhost(c, 0))])
-    error_message = "edge_ingress_cidrs are IPv4 CIDRs."
+    condition     = alltrue([for c in var.edge_ingress_cidrs : can(cidrnetmask(c)) && try(cidrsubnet(c, 0, 0) == c, false)])
+    error_message = "edge_ingress_cidrs are IPv4 CIDRs, each written as its network address (198.51.100.0/24, not 198.51.100.5/24)."
   }
 }
 

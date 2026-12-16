@@ -28,9 +28,11 @@ locals {
   )))
   standard_zones = sort(data.aws_availability_zones.usable.names)
 
+  # EVERY INDEX IS GUARDED BY try(), since Terraform's && and || need not short-circuit: a type sold
+  # nowhere is answered by the preconditions' words, never an invalid index.
+  host_zone = try(local.host_zones[0], "")
   zones = (length(var.availability_zones) == 2 ? var.availability_zones :
-    concat(slice(local.host_zones, 0, min(1, length(local.host_zones))),
-  [for z in local.standard_zones : z if length(local.host_zones) == 0 || z != local.host_zones[0]]))
+  concat(local.host_zone == "" ? [] : [local.host_zone], [for z in local.standard_zones : z if z != local.host_zone]))
 
   # THREE /24s: the host's public subnet, then the connector's two.
   host_subnet_cidr      = cidrsubnet(var.vpc_cidr, 24 - tonumber(split("/", var.vpc_cidr)[1]), 0)
@@ -76,7 +78,7 @@ resource "aws_internet_gateway" "this" {
 resource "aws_subnet" "host" {
   vpc_id                  = aws_vpc.this.id
   cidr_block              = local.host_subnet_cidr
-  availability_zone       = local.zones[0]
+  availability_zone       = try(local.zones[0], null)
   map_public_ip_on_launch = false
 
   tags = merge(local.tags, { Name = "${var.name}-host" })
@@ -85,13 +87,13 @@ resource "aws_subnet" "host" {
     ignore_changes = [availability_zone]
 
     precondition {
-      condition     = contains(local.host_zones, local.zones[0])
-      error_message = "The host's zone ${local.zones[0]} does not offer ${var.host_instance_type}. Zones that do: ${join(", ", local.host_zones)}."
+      condition     = contains(local.host_zones, try(local.zones[0], ""))
+      error_message = "The host's zone ${try(local.zones[0], "(none)")} does not offer ${var.host_instance_type}. Zones that do: ${join(", ", local.host_zones)}."
     }
 
     precondition {
-      condition     = length(local.zones) >= 2 && local.zones[0] != local.zones[1]
-      error_message = "The connector needs subnets in two zones, and this region offers fewer standard zones than that."
+      condition     = length(local.zones) >= 2 && try(local.zones[0], "") != try(local.zones[1], "")
+      error_message = "The connector needs subnets in two different zones, and these name fewer than that."
     }
   }
 }
@@ -119,7 +121,7 @@ resource "aws_subnet" "connector" {
 
   vpc_id            = aws_vpc.this.id
   cidr_block        = local.connector_subnet_cidr[count.index]
-  availability_zone = local.zones[count.index]
+  availability_zone = try(local.zones[count.index], null)
 
   tags = merge(local.tags, { Name = "${var.name}-connector-${count.index}" })
 

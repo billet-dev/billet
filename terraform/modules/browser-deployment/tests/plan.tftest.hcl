@@ -104,9 +104,15 @@ override_resource {
 }
 
 override_resource {
-  target          = aws_subnet.connector
+  target          = aws_subnet.connector[0]
   override_during = plan
-  values          = { id = "subnet-0connector" }
+  values          = { id = "subnet-0connector0" }
+}
+
+override_resource {
+  target          = aws_subnet.connector[1]
+  override_during = plan
+  values          = { id = "subnet-0connector1" }
 }
 
 variables {
@@ -146,7 +152,7 @@ run "the_host_is_reached_through_ssm_alone" {
   command = plan
 
   assert {
-    condition = alltrue([for i, r in aws_vpc_security_group_ingress_rule.host_gateway :
+    condition = length(aws_vpc_security_group_ingress_rule.host_gateway) == 2 && alltrue([for i, r in aws_vpc_security_group_ingress_rule.host_gateway :
       r.from_port == 3128 && r.to_port == 3128 && r.ip_protocol == "tcp" && r.cidr_ipv4 == ["10.42.1.0/24", "10.42.2.0/24"][i]
     ])
     error_message = "the host admits something besides TCP to the gateway's port from the connector's subnets"
@@ -179,9 +185,7 @@ run "every_grant_is_the_generators_with_its_placeholders_replaced" {
   assert {
     condition = alltrue([for p in [aws_iam_role_policy.host_node.policy, aws_iam_role_policy.host_controller.policy,
       aws_iam_role_policy.image_builder.policy, aws_iam_role_policy.build.policy] :
-      !strcontains(p, "000000000000") && !strcontains(p, "us-west-2") && !strcontains(p, "TFCONNECTOR") &&
-      !strcontains(p, "TFIMAGEBUILDER") && !strcontains(p, "TFBUILDROLE") && !strcontains(p, "TFSEALINGKEY") &&
-    !strcontains(p, "tfartifactbucket") && !strcontains(p, "tfcontextsbucket")])
+    !strcontains(p, "000000000000") && !strcontains(p, "us-west-2") && length(regexall("TF[A-Z]+|tf[a-z]+bucket", p)) == 0])
     error_message = "a grant still names a placeholder the module replaces"
   }
 
@@ -257,7 +261,7 @@ run "the_connector_carries_sessions_alone" {
   }
 
   assert {
-    condition     = contains(aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].subnet_ids, "subnet-0connector") && !contains(aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].subnet_ids, "subnet-0host")
+    condition     = aws_lambdacore_network_connector.sessions.configuration[0].vpc_egress_configuration[0].subnet_ids == toset(["subnet-0connector0", "subnet-0connector1"])
     error_message = "the connector is not in two subnets of its own, apart from the host's"
   }
 
@@ -361,4 +365,92 @@ run "a_version_that_is_not_a_release_is_refused" {
   }
 
   expect_failures = [var.billet_version]
+}
+
+run "the_state_volume_is_kept_with_the_host" {
+  command = plan
+
+  assert {
+    condition     = aws_ebs_volume.state.encrypted && aws_ebs_volume.state.availability_zone == aws_subnet.host.availability_zone && aws_ebs_volume.state.size == 20
+    error_message = "the state volume is not encrypted, or not in the host's zone"
+  }
+
+  assert {
+    condition     = aws_volume_attachment.state.stop_instance_before_detaching && aws_volume_attachment.state.device_name == "/dev/sdf"
+    error_message = "the state volume can be detached from a running host"
+  }
+}
+
+run "named_zones_are_used" {
+  command = plan
+
+  variables {
+    availability_zones = ["eu-west-1c", "eu-west-1a"]
+  }
+
+  assert {
+    condition     = aws_subnet.host.availability_zone == "eu-west-1c" && aws_subnet.connector[1].availability_zone == "eu-west-1a"
+    error_message = "the zones named were not the ones used"
+  }
+}
+
+run "a_host_zone_that_sells_no_host_is_refused" {
+  command = plan
+
+  variables {
+    availability_zones = ["eu-west-1a", "eu-west-1b"]
+  }
+
+  expect_failures = [aws_subnet.host]
+}
+
+run "one_zone_twice_is_refused" {
+  command = plan
+
+  variables {
+    availability_zones = ["eu-west-1b", "eu-west-1b"]
+  }
+
+  expect_failures = [aws_subnet.host]
+}
+
+run "a_type_sold_nowhere_is_refused_in_words" {
+  command = plan
+
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.host
+    values = { locations = [] }
+  }
+
+  expect_failures = [aws_subnet.host]
+}
+
+run "an_edge_on_the_gateways_port_is_refused" {
+  command = plan
+
+  variables {
+    edge_port = 3128
+  }
+
+  expect_failures = [var.edge_port]
+}
+
+run "an_edge_address_not_written_as_its_network_is_refused" {
+  command = plan
+
+  variables {
+    edge_ingress_cidrs = ["198.51.100.5/24"]
+  }
+
+  expect_failures = [var.edge_ingress_cidrs]
+}
+
+run "a_name_spelling_a_placeholder_is_refused" {
+  command = plan
+
+  variables {
+    name = "tfcontextsbucket"
+  }
+
+  expect_failures = [var.name]
 }
