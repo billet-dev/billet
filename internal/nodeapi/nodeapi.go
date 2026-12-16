@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 126
+	Version = 127
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1609,6 +1609,15 @@ const (
 	// decoder would refuse the answer, and says UnfitChrome to one as UnfitGuest. MinVersion does
 	// not move.
 	VersionChromeCheck = 126
+
+	// VersionBrowserTeardown is the version from which a workspace_destroy of a browser session's
+	// compute names its session (WorkspaceCommand.BrowserSession, #1138), and a node whose backend
+	// can hold a teardown to it destroys only that session's fork, leaving an instance recorded as
+	// another's, or as no session's, and its charge as they are.
+	//
+	// REPORTED, NEVER REFUSED: a node below it ignores the field and destroys by the compute's
+	// name, as every node did, and the name is the compute's own. MinVersion does not move.
+	VersionBrowserTeardown = 127
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

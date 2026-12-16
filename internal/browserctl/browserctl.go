@@ -942,7 +942,7 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 			return err
 		}
 
-		return c.computes.Stop(ctx, cmp)
+		return c.computes.StopBrowserSession(ctx, cmp, s.ID)
 	}
 
 	// A START IS ASKED ONLY BY A STEP COUNTED AGAINST ITS HOST'S BOUND (starting): a session a pass
@@ -983,7 +983,7 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 			return c.keepAliveStep(ctx, s, cmp)
 		}
 	case workspace.PhaseStopping:
-		return c.computes.Stop(ctx, cmp)
+		return c.computes.StopBrowserSession(ctx, cmp, s.ID)
 	}
 
 	return nil
