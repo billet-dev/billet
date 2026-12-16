@@ -2,7 +2,6 @@ package guest
 
 import (
 	"errors"
-	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -66,7 +65,7 @@ func TestABrowserGoldensBuildIsFitOnlyOnTheDigestItWasGiven(t *testing.T) {
 				return c.got, c.digestErr
 			}
 
-			got := checkChromeAtHold(c.expected, c.unread, chrome, harden, digest, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			got := checkChromeAtHold(c.expected, c.unread, chrome, harden, digest, slog.New(slog.DiscardHandler))
 
 			if got.word != c.word || got.unfit == c.fit {
 				t.Errorf("the check answered %+v, want %q and fit %v", got, c.word, c.fit)

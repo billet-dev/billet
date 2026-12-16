@@ -344,7 +344,7 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 	// a lease runs in a build to change it after. Unfit is said whatever the barrier would say.
 	if *browserBuild {
 		chrome := checkChromeAtHold(*chromeDigest, *chromeUnread, defaultBrowserChrome, guestbrowser.Harden,
-			func(dir string) (string, error) { return guestbrowser.Digest(dir) }, log)
+			guestbrowser.Digest, log)
 
 		fork.Chrome = func() (string, string) { return chrome.word, chrome.digest }
 

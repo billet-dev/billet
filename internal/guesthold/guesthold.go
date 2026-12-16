@@ -642,7 +642,7 @@ func askClaimAfter(first string, r *bufio.Reader, stream io.Writer) (string, str
 // older than the question or its connection cut; one that answers anything else is ErrNotHeld.
 // What it says is its word, never checked here against anything but its shape. The guest stays
 // held whatever it answers.
-func AskChrome(stream io.ReadWriter) (word, digest string, err error) {
+func AskChrome(stream io.ReadWriter) (string, string, error) {
 	r := bufio.NewReader(stream)
 
 	first, err := ReadLine(r)
