@@ -1622,7 +1622,7 @@ const (
 	// VersionSuspendGuestNotReady is the version from which an aborted suspend's answer says its
 	// node never reached the guest's barrier because nothing in the guest listened there yet
 	// (WorkspaceResult.AbortedFor, AbortedForGuest, #2186): a guest just started, or just recovered,
-	// whose hold is not up. The plane keeps such a suspension and asks it again, backing off, until
+	// whose checkout service is not up. The plane keeps such a suspension and asks it again, backing off, until
 	// a bound from its first refusal, rather than dropping its owner's request.
 	//
 	// REPORTED, NOT REFUSED: a node says it only to a plane at it, and below it says the abort with

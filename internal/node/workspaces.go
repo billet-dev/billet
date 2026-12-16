@@ -1549,9 +1549,11 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 			out.AbortedFor = nodeapi.AbortedForAgent
 		}
 
-		// A GUEST WHOSE HOLD DID NOT LISTEN YET IS SAID SO (#2186): its barrier was never asked, and
-		// the plane asks the suspension again, backing off, until its bound.
-		if out.AbortedFor == "" && errors.Is(err, provider.ErrNoGuestListener) {
+		// A GUEST WHOSE CHECKOUT SERVICE DID NOT LISTEN YET IS SAID SO (#2186): its barrier was never asked, and
+		// the plane asks the suspension again, backing off, until its bound. A VMM that ended listens
+		// to nothing either, and is no guest that will be ready.
+		if out.AbortedFor == "" && errors.Is(err, provider.ErrNoGuestListener) &&
+			!errors.Is(err, provider.ErrSuspendVMMEnded) {
 			out.AbortedFor = nodeapi.AbortedForGuest
 		}
 

@@ -2265,7 +2265,8 @@ const agentRetryAfter = 30 * time.Second
 
 // guestRetryBound is how long from its first refusal a suspension its node refused because nothing
 // in the guest listened at its barrier yet is asked again (#2186): a guest just started or just
-// recovered has its hold up within seconds, and past this the suspension is refused for good, said.
+// recovered has its checkout service up within seconds, and no retry is asked past this; the
+// suspension is then refused for good, said.
 const guestRetryBound = 10 * time.Minute
 
 // guestRetryAfter is how long after its attempt'th refusal a not-ready guest's suspension is asked
@@ -2278,8 +2279,8 @@ func guestRetryAfter(attempt int) time.Duration {
 // the holders of its home), when it is due, the workspace's epoch and last use once its refusal was
 // recorded, which anything asked of it or done with it since moves (a request, an agent's start, a
 // task, a preview's use), and whether it was asked. One refused for its coding agent is asked once;
-// one refused because its guest was not ready (guest) is asked until guestRetryBound from its first
-// refusal (first), backing off by its attempt.
+// one refused because its guest was not ready (guest) is asked, backing off by its attempt, while
+// within guestRetryBound of its first refusal (first).
 type agentRetry struct {
 	due        time.Time
 	by         string
@@ -2290,6 +2291,18 @@ type agentRetry struct {
 	guest      bool
 	first      time.Time
 	attempt    int
+}
+
+// refusedFor is a refusal's reason as a log line says it, from AbortedFor's closed set.
+func refusedFor(why string) string {
+	switch why {
+	case nodeapi.AbortedForAgent:
+		return "agent"
+	case nodeapi.AbortedForGuest:
+		return "guest"
+	default:
+		return "other"
+	}
 }
 
 // reason is what a retry's log lines say it was refused for.
@@ -2306,7 +2319,8 @@ func (r agentRetry) reason() string {
 // recorded; any other refusal replaces a retry held for an earlier one, since the request it
 // answered is the newer word, and is asked again once, a little later, only when its guest refused
 // it for the coding agent. One its node refused because the guest was not ready (#2186) is asked
-// again, backing off, until guestRetryBound from its first such refusal, and then refused for good.
+// again, backing off, while within guestRetryBound of its first such refusal, and then refused for
+// good; a retry of it its guest refused for the coding agent has the agent's one retry still.
 func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Workspace, why string) {
 	c.retryMu.Lock()
 	prior, held := c.agentRetries[ws.ID]
@@ -2316,10 +2330,19 @@ func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Worksp
 	guest := why == nodeapi.AbortedForGuest
 
 	// A GUEST NOT READY GOES ON BEING ASKED (#2186), its retry's own refusal for the same reason the
-	// next attempt, until its bound; any other retry's refusal is the last word.
-	continued := guest && held && prior.guest
+	// next attempt, within its bound. A REFUSAL OF A NEWER REQUEST, while a retry is held unasked,
+	// begins a chain of its own.
+	continued := guest && held && prior.guest && prior.asked
 
-	if held && prior.asked && !continued {
+	// A GUEST THAT CAME UP TO REFUSE FOR ITS AGENT has the agent's one retry still, the case #1682
+	// measured being a guest whose agent had only just started.
+	handoff := why == nodeapi.AbortedForAgent && held && prior.guest && prior.asked
+
+	// ANY OTHER RETRY'S REFUSAL IS THE LAST WORD, said.
+	if held && prior.asked && !continued && !handoff {
+		c.log.Warn("a suspension asked again was refused again; it is not asked again", "workspace", ws.ID,
+			"first_refused_for", prior.reason(), "refused_for", refusedFor(why))
+
 		return
 	}
 
@@ -2332,8 +2355,14 @@ func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Worksp
 		r.first, r.attempt = prior.first, prior.attempt+1
 	}
 
-	// PAST ITS BOUND, REFUSED FOR GOOD AND SAID: the request its owner made is not kept for ever.
-	if guest && c.now().Sub(r.first) >= guestRetryBound {
+	wait := agentRetryAfter
+	if guest {
+		wait = guestRetryAfter(r.attempt)
+	}
+
+	// PAST ITS BOUND, REFUSED FOR GOOD AND SAID: the request its owner made is not kept for ever, and
+	// no retry is asked once its bound has passed.
+	if guest && c.now().Add(wait).After(r.first.Add(guestRetryBound)) {
 		c.log.Warn("a suspension was refused: its guest was not ready to be suspended within the bound; it is not "+
 			"asked again", "workspace", ws.ID, "bound", guestRetryBound, "attempts", r.attempt)
 
@@ -2350,12 +2379,6 @@ func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Worksp
 	}
 
 	r.epoch, r.used = after.Epoch, after.LastActivityAt
-
-	wait := agentRetryAfter
-	if guest {
-		wait = guestRetryAfter(r.attempt)
-	}
-
 	r.due = c.now().Add(wait)
 
 	c.retryMu.Lock()
