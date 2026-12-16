@@ -95,8 +95,8 @@ func chromeLine(ctx context.Context, store componentsChecker, who, image, genera
 			"unverified; the guest's word, worth a look before `billet images pull` completes another", who)
 	default:
 		return fmt.Sprintf("%s, whose completion said no digest of Chrome's directory, so a browser golden built "+
-			"from it reads Chrome unverified: for example, its image's billet takes no digest, could not be run or "+
-			"answered as one that takes none, or a billet that recorded none completed it (before #1109, or a refusal "+
+			"from it reads Chrome unverified: for example, its image's billet takes no digest, answered as one that takes none, or "+
+			"could not be run, or a billet that recorded none completed it (before #1109, or a refusal "+
 			"before #2168)", who)
 	}
 }
