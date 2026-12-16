@@ -41,7 +41,13 @@ Anything else, or anything it could not read, refuses and says which, leaving th
 
 ## Choosing a range
 
-Two deployments on one host need either one chroot base or ranges that do not intersect, such as 900000 with a count of 1024 for one and 901024 with a count of 1024 for the other. A range must lie within 100000 to 2000000, as `node.firecracker.jail_uid_min` and `jail_uid_count` are checked at load: below it are root's, the distribution's and people's own uids. A real Firecracker test's sandbox on a shared host takes a chroot base and a range of its own and registers nothing.
+Two deployments on one host need either one chroot base or ranges that do not intersect, such as 900000 with a count of 1024 for one and 901024 with a count of 1024 for the other. A range must lie within 100000 to 2000000, as `node.firecracker.jail_uid_min` and `jail_uid_count` are checked at load: below it are root's, the distribution's and people's own uids.
+
+- **`billet init`** for a Firecracker host reads the registry. Where the default range intersects one registered under another chroot base than `/srv/jailer`, it writes as `jail_uid_min` the lowest free block of 1024 from 900000 upward, and says so. It writes none where the default is free, or held on the same base. A registry it cannot read, which needs root, refuses the generation, and so does a host with no block left. The choice is what the registry held when init ran: nothing reserves it, so a deployment registering since, or a reboot emptying the registry, can change the answer, and the node's start judges again.
+- **`billet check`** on a Firecracker host says what the node's start would be told: it fails where another deployment's range on another chroot base intersects the node's, and where it cannot read the registry as root. Run without root, it cannot read the registry, says so, and fails nothing, as its egress check does: the node runs as root. It passes over the node's own entry, as the start does, so it does not report an image's probe refused by the node's own entry on its old base after a `chroot_base` change before a restart.
+- **A real Firecracker test's sandbox** on a shared host takes a chroot base and a range of its own. A drawn block intersecting any registered range moves to the next free one; one named by `BILLET_TEST_JAIL_UID_MIN` is refused instead. It registers nothing.
+
+Check and init read a chroot base that does not exist yet as shared with no one, so an entry whose recorded base was that same path, removed since, is taken as another base's: they refuse, or choose another range, where the node's start, which makes the base first, would pass.
 
 ## Not covered
 

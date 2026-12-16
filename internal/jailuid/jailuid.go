@@ -250,6 +250,18 @@ func (g Registry) Check(deployment string, r Range, base Base) error {
 	return refuseOverlap(entries, deployment, r, base, false)
 }
 
+// CheckStart answers, writing nothing, what deployment's node would be told registering r
+// on base at its start (its own entry passed over, as Register passes it), and the
+// registry it read: for `billet check`, which reports a node that would be refused.
+func (g Registry) CheckStart(deployment string, r Range, base Base) ([]Entry, error) {
+	entries, err := g.Read()
+	if err != nil {
+		return nil, err
+	}
+
+	return entries, refuseOverlap(entries, deployment, r, base, true)
+}
+
 // refuseOverlap is the one rule: a range on another base must not intersect r. Another
 // deployment's, always; the deployment's own, unless ownSkipped, which a node's start asks
 // once its base is proved to hold every jail of it (#1085).
@@ -268,6 +280,24 @@ func refuseOverlap(entries []Entry, deployment string, r Range, base Base, ownSk
 	}
 
 	return nil
+}
+
+// Free is the lowest jail_uid_min from from, in steps of count, whose range of count uids
+// ends at or below highest and intersects no range registered on another base than base:
+// what `billet init` writes for a node on base. A base that does not exist yet (Base{})
+// shares nothing. False where no such range is left.
+func Free(entries []Entry, base Base, count, from, highest int) (int, bool) {
+	if count < 1 {
+		return 0, false
+	}
+
+	for minUID := from; minUID+count-1 <= highest; minUID += count {
+		if refuseOverlap(entries, "", Range{Min: minUID, Count: count}, base, false) == nil {
+			return minUID, true
+		}
+	}
+
+	return 0, false
 }
 
 // Register records deployment's range r on base, refusing (*OverlapError) where a

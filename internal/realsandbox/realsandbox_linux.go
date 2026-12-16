@@ -30,6 +30,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/egress"
+	"github.com/billet-dev/billet/internal/jailuid"
 	"github.com/billet-dev/billet/internal/regularfile"
 )
 
@@ -277,6 +278,47 @@ func sameNamespace(a, b string) (bool, error) {
 	}
 
 	return sa.Dev == sb.Dev && sa.Ino == sb.Ino, nil
+}
+
+// sandboxJailUIDs is the first uid of a block of DefaultJailUIDCount no deployment
+// registered in reg holds, whatever its base, since a sandbox's base is no deployment's:
+// the drawn block where it is free, else the next free one above it, else the lowest. A
+// block an operator pinned is never moved, only refused. A registry that cannot be read
+// refuses, never reads as empty.
+func sandboxJailUIDs(reg jailuid.Registry, drawn int, pinned bool) (int, error) {
+	entries, err := reg.Read()
+	if err != nil {
+		return 0, fmt.Errorf("could not read this host's jail-uid registry, so cannot tell whether its jail uids "+
+			"are a deployment's: %w", err)
+	}
+
+	r := jailuid.Range{Min: drawn, Count: DefaultJailUIDCount}
+
+	if pinned {
+		for _, e := range entries {
+			for _, theirs := range e.Ranges {
+				if theirs.Intersects(r) {
+					return 0, fmt.Errorf("its jail uids %s, which %s names, intersect deployment %s's %s on this "+
+						"host; name another block", r, EnvJailUIDMin, e.Deployment, theirs)
+				}
+			}
+		}
+
+		return drawn, nil
+	}
+
+	// A BASE NO DEPLOYMENT HAS, so every registered range is another base's.
+	if free, ok := jailuid.Free(entries, jailuid.Base{}, DefaultJailUIDCount, drawn, config.MaxJailUID); ok {
+		return free, nil
+	}
+
+	if free, ok := jailuid.Free(entries, jailuid.Base{}, DefaultJailUIDCount, DefaultJailUIDMin,
+		config.MaxJailUID); ok {
+		return free, nil
+	}
+
+	return 0, fmt.Errorf("no block of %d jail uids from %d is free of this host's deployments'",
+		DefaultJailUIDCount, DefaultJailUIDMin)
 }
 
 // chrootBase is the sandbox's own, under DefaultChrootPrefix: never one an operator
@@ -642,8 +684,19 @@ func build(setup context.Context, t *testing.T) Sandbox {
 	// 16384, one tag in about 120 named a block past it, and the sandbox refused itself.
 	blocks := (config.MaxJailUID + 1 - DefaultJailUIDMin) / DefaultJailUIDCount
 	uidMin := DefaultJailUIDMin + (int(raw[1]&0x3f)<<8|int(raw[2]))%blocks*DefaultJailUIDCount
-	if os.Getenv(EnvJailUIDMin) != "" {
+	pinned := os.Getenv(EnvJailUIDMin) != ""
+
+	if pinned {
 		uidMin = jailUIDMin(t)
+	}
+
+	// NEVER A UID A DEPLOYMENT ON THIS HOST HOLDS (#1336): the sandbox's chroot base is its own,
+	// so its claims are apart from every deployment's, and a range it shares with one could hand
+	// a uid that deployment's microVM runs as to one of its own. Read, never registered: a
+	// sandbox is no deployment, and leaves nothing in the host's registry.
+	uidMin, err := sandboxJailUIDs(jailuid.Host(), uidMin, pinned)
+	if err != nil {
+		t.Fatalf("realsandbox: %v", err)
 	}
 
 	s := Sandbox{
