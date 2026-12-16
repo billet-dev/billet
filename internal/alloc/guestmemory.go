@@ -133,6 +133,9 @@ type PendingGuestMemory struct {
 	Accepted      int64
 	FinalSeen     bool
 	NodeRestarted bool
+	// Unreadable says the ledger's bytes for the report are not base64, so Data is none: a row that
+	// could not be read, never one that holds no report (#2160).
+	Unreadable bool
 }
 
 // GuestReportsWithoutMemory reads the next limit kept guest reports in lease id order after after, in a read
@@ -158,14 +161,15 @@ func (a *Allocator) GuestReportsWithoutMemory(ctx context.Context, after string,
 			if r.HasMemory == 1 {
 				continue
 			}
-			// A ROW WHOSE BYTES ARE NOT BASE64 IS READ AS NO BYTES, which keeps no peak and is a reader's to
-			// judge; refusing the page would stop every backfill at it.
+			// A ROW WHOSE BYTES ARE NOT BASE64 IS READ AS NO BYTES, and said unreadable, which keeps no peak
+			// and is a reader's to judge; refusing the page would stop every backfill at it.
 			data, err := base64.StdEncoding.DecodeString(r.Data)
 			if err != nil {
 				data = nil
 			}
 			out = append(out, PendingGuestMemory{LeaseID: r.LeaseID, Codec: int(r.Codec), Data: data,
-				Accepted: r.Accepted, FinalSeen: r.FinalSeen == 1, NodeRestarted: r.NodeRestarted == 1})
+				Accepted: r.Accepted, FinalSeen: r.FinalSeen == 1, NodeRestarted: r.NodeRestarted == 1,
+				Unreadable: err != nil})
 		}
 
 		return nil

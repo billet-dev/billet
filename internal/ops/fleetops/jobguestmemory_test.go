@@ -103,6 +103,9 @@ func TestTheBackfillKeepsEveryReportsPeakByTheNodesRules(t *testing.T) {
 		case 6:
 			// AN EMPTY ROW AS THE NODE RECORDS ONE for a guest that sent nothing (#2160).
 			p.Data, p.Accepted, p.FinalSeen = []byte{}, 0, false
+		case 7:
+			// A ROW THE LEDGER COULD NOT READ BACK, whose bytes are none too: unreadable, never empty.
+			p.Data, p.Unreadable = nil, true
 		case 5:
 			p.FinalSeen = false
 		}
@@ -117,10 +120,11 @@ func TestTheBackfillKeepsEveryReportsPeakByTheNodesRules(t *testing.T) {
 		t.Fatalf("backfillGuestMemory: %v", err)
 	}
 
-	if len(store.kept) != total-4 {
-		t.Errorf("kept %d peaks, want every report but the five it cannot read", len(store.kept))
+	if len(store.kept) != total-5 {
+		t.Errorf("kept %d peaks, want every report but the two empty and the four it cannot read",
+			len(store.kept))
 	}
-	for _, i := range []int{2, 3, 4, 6} {
+	for _, i := range []int{2, 3, 4, 6, 7} {
 		if m, ok := store.kept[fmt.Sprintf("%032x", i)]; ok {
 			t.Errorf("report %d, which it cannot read, kept %+v", i, m)
 		}
@@ -143,9 +147,9 @@ func TestTheBackfillKeepsEveryReportsPeakByTheNodesRules(t *testing.T) {
 		t.Errorf("report 0 kept %+v, want its peak 1 of 10", got)
 	}
 	if !strings.Contains(out.String(), fmt.Sprintf("read %d guest reports", total+1)) ||
-		!strings.Contains(out.String(), fmt.Sprintf("kept %d", total-4)) ||
+		!strings.Contains(out.String(), fmt.Sprintf("kept %d", total-5)) ||
 		!strings.Contains(out.String(), "2 held no report") ||
-		!strings.Contains(out.String(), "3 could not be read") {
+		!strings.Contains(out.String(), "4 could not be read") {
 		t.Errorf("the backfill said %q", out.String())
 	}
 	if store.writes != 3 {
@@ -156,9 +160,10 @@ func TestTheBackfillKeepsEveryReportsPeakByTheNodesRules(t *testing.T) {
 	if err := backfillGuestMemory(t.Context(), store, &out); err != nil {
 		t.Fatalf("backfillGuestMemory (again): %v", err)
 	}
-	if !strings.Contains(out.String(), "read 5 guest reports") || !strings.Contains(out.String(), "kept 0") ||
-		!strings.Contains(out.String(), "2 held no report") {
-		t.Errorf("a second run said %q, want only the five it cannot read, read again and kept none", out.String())
+	if !strings.Contains(out.String(), "read 6 guest reports") || !strings.Contains(out.String(), "kept 0") ||
+		!strings.Contains(out.String(), "2 held no report") || !strings.Contains(out.String(), "4 could not be read") {
+		t.Errorf("a second run said %q, want the two empty and the four it cannot read, read again and kept none",
+			out.String())
 	}
 }
 

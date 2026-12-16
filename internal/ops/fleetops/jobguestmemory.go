@@ -79,8 +79,9 @@ func backfillGuestMemory(ctx context.Context, store guestMemoryStore, out io.Wri
 		for i := range page {
 			p := &page[i]
 
-			// NOTHING TO DECODE IS NOT A REPORT THAT FAILED TO: the guest said nothing the node kept.
-			if len(p.Data) == 0 {
+			// NOTHING TO DECODE IS NOT A REPORT THAT FAILED TO: the guest said nothing the node kept. A row
+			// the ledger could not read back is no such row, though its bytes are none too.
+			if len(p.Data) == 0 && !p.Unreadable {
 				empty++
 
 				continue
