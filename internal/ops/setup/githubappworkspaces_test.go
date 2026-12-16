@@ -971,36 +971,87 @@ func TestAPublishedKeyWhoseConfigChangedNeedsNoPublicationAgain(t *testing.T) {
 	}
 }
 
-// A PRINTED COMMAND RUN AFTER ITS CONFIG CHANGED STORE PUBLISHES NOTHING: it carries the parameter it was
-// made for, which GitHub's proof alone would not catch.
+// A PRINTED COMMAND RUN AFTER ITS CONFIG CHANGED STORE PUBLISHES NOTHING: it carries the region and the
+// parameter it was made for, which GitHub's proof alone would not catch.
 func TestAPrintedStoreKeyRefusesAConfigThatNowNamesAnotherStore(t *testing.T) {
-	var out bytes.Buffer
+	for name, tc := range map[string]struct{ from, to, says string }{
+		"another prefix": {"prefix: /billet/prod", "prefix: /billet/staging",
+			"the command was made for /billet/prod/github-workspaces-app-key"},
+		"another region": {"region: us-west-2", "region: us-east-1", "the command was made for us-west-2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
 
-	stubWorkspacesOnboard(t, "acme", &out)
-	ks := stubSecondKeyStore(t, errors.New("AccessDenied"))
-	path := storeFixture(t)
+			stubWorkspacesOnboard(t, "acme", &out)
+			ks := stubSecondKeyStore(t, errors.New("AccessDenied"))
+			path := storeFixture(t)
 
-	if err := runCreate(t, &out, "--workspaces", "--config", path); err != nil {
-		t.Fatalf("create: %v\n%s", err, out.String())
+			if err := runCreate(t, &out, "--workspaces", "--config", path); err != nil {
+				t.Fatalf("create: %v\n%s", err, out.String())
+			}
+
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			moved := strings.Replace(string(body), tc.from, tc.to, 1)
+			if moved == string(body) {
+				t.Fatalf("the fixture holds no %q", tc.from)
+			}
+
+			if err := os.WriteFile(path, []byte(moved), 0o640); err != nil {
+				t.Fatal(err)
+			}
+
+			ks.err = nil
+			ks.put = nil
+
+			again, err := runPrintedStoreKey(t, out.String())
+			if err == nil || !strings.Contains(err.Error(), tc.says) || len(ks.put) != 0 {
+				t.Errorf("the printed command against a moved store: %v, published %v\n%s", err, ks.put, again)
+			}
+		})
+	}
+}
+
+// A CONFIG NAMED RELATIVE TO A SYMLINKED WORKING DIRECTORY IS THE FILE AN OPEN OF IT READS: `..` is
+// taken after the link, never cleaned away before it.
+func TestAConfigPathIsResolvedAsAnOpenResolvesIt(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "deploy", "prod", "run")
+
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
 	}
 
-	body, err := os.ReadFile(path)
+	if err := os.WriteFile(filepath.Join(dir, "deploy", "prod", "billet.yaml"), []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "billet.yaml"), []byte("decoy"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "current")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(link)
+
+	got, err := resolvedPath("../billet.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	moved := strings.Replace(string(body), "prefix: /billet/prod", "prefix: /billet/staging", 1)
-	if err := os.WriteFile(path, []byte(moved), 0o640); err != nil {
+	want, err := filepath.EvalSymlinks(filepath.Join(dir, "deploy", "prod", "billet.yaml"))
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	ks.err = nil
-	ks.put = nil
-
-	again, err := runPrintedStoreKey(t, out.String())
-	if err == nil || !strings.Contains(err.Error(), "the command was made for /billet/prod/github-workspaces-app-key") ||
-		len(ks.put) != 0 {
-		t.Errorf("the printed command against a moved store: %v, published %v\n%s", err, ks.put, again)
+	if got != want {
+		t.Errorf("resolvedPath(../billet.yaml) below a link to %s = %s, want %s", real, got, want)
 	}
 }
 
@@ -1078,7 +1129,7 @@ func TestTheInstallingStoreKeyWritesNothingUnproved(t *testing.T) {
 
 	args := []string{"--workspaces", "--config", path, "--target", config.DefaultTargetName, "--from", from,
 		"--app-id", "4242", "--installation-id", "8484", "--expect-parameter", "/billet/prod/github-workspaces-app-key",
-		"--expect-target", "acme"}
+		"--expect-target", "acme", "--expect-region", "us-west-2"}
 
 	for name, stage := range map[string]func(*keyStore){
 		"unproved":      func(ks *keyStore) { ks.unproved = errors.New("the key signs for no such App") },

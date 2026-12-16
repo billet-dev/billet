@@ -82,6 +82,8 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		"published at, as github-app create printed it; refused where the config now names another")
 	expectTarget := fs.String("expect-target", "", "with --app-id: the target's organisation or repository "+
 		"as github-app create printed it; refused where the config now names another")
+	expectRegion := fs.String("expect-region", "", "with --app-id: the identity store's region as github-app "+
+		"create printed it; refused where the config now names another")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -101,18 +103,18 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "app-id", "installation-id", "expect-parameter", "expect-target":
+		case "app-id", "installation-id", "expect-parameter", "expect-target", "expect-region":
 			installing = true
 		}
 	})
 
 	switch {
 	case installing && !*workspaces && !*comments:
-		return errors.New("--app-id, --installation-id, --expect-parameter and --expect-target go with " +
-			"--workspaces or --comments")
-	case installing && (*appID <= 0 || *installationID <= 0 || *expectParameter == "" || *expectTarget == ""):
-		return errors.New("--app-id and --installation-id (both positive), --expect-parameter and --expect-target " +
-			"are all required to write the App's block; github-app create prints them together")
+		return errors.New("--app-id, --installation-id and the --expect- flags go with --workspaces or --comments")
+	case installing && (*appID <= 0 || *installationID <= 0 || *expectParameter == "" || *expectTarget == "" ||
+		*expectRegion == ""):
+		return errors.New("--app-id and --installation-id (both positive), --expect-parameter, --expect-target and " +
+			"--expect-region are all required to write the App's block; github-app create prints them together")
 	}
 
 	// A KEY PASTED WHERE ITS PATH GOES is refused naming the flag alone, never echoed into an error.
@@ -181,7 +183,8 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 
 		if installing {
 			return installSecondKey(ctx, env, *configPath, k, target, pem, SecondAppBlock{Target: target.Name,
-				AppID: *appID, InstallationID: *installationID}, *expectParameter, *expectTarget)
+				AppID: *appID, InstallationID: *installationID}, expectation{parameter: *expectParameter,
+				target: *expectTarget, region: *expectRegion})
 		}
 
 		// THIS APP'S KEY, PROVED BY GITHUB, before anything is published: another App's key in this
@@ -425,7 +428,7 @@ func onlyOneKey(raw []byte) error {
 // attempt that published it is what this recovers; the store's reads are eventually consistent,
 // which #2162 is to hold.
 func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k secondApp, target config.GitHubTarget,
-	pem []byte, block SecondAppBlock, expectParameter, expectTarget string,
+	pem []byte, block SecondAppBlock, want expectation,
 ) error {
 	plan, err := planConfigEdit(cfgPath, GitHubBlock{Target: target.Name, Org: target.Org,
 		Repository: target.Repository})
@@ -476,13 +479,16 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 
 	// WHERE THE CREATE MEANT IT, OR NOWHERE: a config changed since the command was printed may name
 	// another deployment's store or another repository for the target, which GitHub would still prove.
-	switch {
-	case param != expectParameter:
+	switch region := candidate.Server.IdentitySSM().Region; {
+	case region != want.region:
+		return fmt.Errorf("%s now keeps its keys in %s, and the command was made for %s; nothing was published "+
+			"or written", plan.path, region, want.region)
+	case param != want.parameter:
 		return fmt.Errorf("%s now publishes target %s's %s key at %s, and the command was made for %s; nothing "+
-			"was published or written", plan.path, target.Name, k.noun, param, expectParameter)
-	case target.Path() != expectTarget:
+			"was published or written", plan.path, target.Name, k.noun, param, want.parameter)
+	case target.Path() != want.target:
 		return fmt.Errorf("%s now names %s for target %s, and the command was made for %s; nothing was "+
-			"published or written", plan.path, target.Path(), target.Name, expectTarget)
+			"published or written", plan.path, target.Path(), target.Name, want.target)
 	}
 
 	err = publishSecondKey(ctx, candidate, k, target.Name, pem)
@@ -506,3 +512,7 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 
 	return nil
 }
+
+// expectation is what a printed recovery was made for: the identity store's region, the parameter
+// the key was to be published at, and the target's organisation or repository.
+type expectation struct{ parameter, target, region string }
