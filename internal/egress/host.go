@@ -1207,6 +1207,19 @@ func (h *Host) findExisting(ctx context.Context) error {
 			continue
 		}
 
+		// WHAT THIS PROCESS DECIDED OF A KEY IT FOUND BEFORE STAYS DECIDED (#1344): a detach it refused
+		// (its guest ended, so no inventory serves it again), a removal owed, a report kept. The rules
+		// found now say only which names it dispatches.
+		if before := h.foundOnStart[key]; before != nil {
+			a.detached = a.detached || before.detached
+			a.removalOnly = a.removalOnly || before.removalOnly
+			a.reported = a.reported || before.reported
+
+			if a.rec == nil {
+				a.rec = before.rec
+			}
+		}
+
 		h.bookFoundLocked(a)
 	}
 

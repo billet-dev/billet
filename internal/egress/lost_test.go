@@ -2018,6 +2018,48 @@ func TestAnAdoptionForgetsConnectionsBeforeItOpens(t *testing.T) {
 	}
 }
 
+// WHAT THIS PROCESS DECIDED OF A FOUND KEY SURVIVES A RE-PREPARE (#1344): a host not ready asks the
+// kernel again, and its scan books the key afresh from the rules still there; a detach it refused
+// (the guest ended, so no inventory serves it again), a removal owed and a report kept stay as they
+// were, so a stale inventory cannot book the guest again as one to serve.
+func TestAFoundKeysDecisionsSurviveARescan(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	aFoundGuest(f, 0xb1e70009)
+
+	h := aHost(t, f)
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	before := h.foundOnStart[guestKey]
+	if before == nil {
+		h.mu.Unlock()
+		t.Fatal("the guest's rules were not found, so this proves nothing")
+	}
+
+	before.detached, before.removalOnly, before.reported = true, true, true
+	h.mu.Unlock()
+
+	if err := h.findExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mu.Lock()
+	after := h.foundOnStart[guestKey]
+	h.mu.Unlock()
+
+	switch {
+	case after == nil:
+		t.Fatal("the rescan dropped the found guest")
+	case after == before:
+		t.Fatal("the rescan kept the same entry, so this proves nothing of a rebooking")
+	case !after.detached || !after.removalOnly || !after.reported:
+		t.Fatalf("a rescan forgot what was decided of the key: detached %v, removal only %v, reported %v",
+			after.detached, after.removalOnly, after.reported)
+	}
+}
+
 // A LISTED GUEST THAT CANNOT BE GIVEN A MARK IS CLOSED, NEVER LEFT WITHOUT A DISPATCH (#1344): its
 // rules all gone (a flush), it is judged from its record running with every mark in use, so its
 // restore cannot reserve one and serves nothing; it is lost and closed whole on the interface its
