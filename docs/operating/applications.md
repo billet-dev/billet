@@ -17,7 +17,7 @@ server:
       ceilings: {contexts: 100000, concurrent_sessions: 1000, sessions_per_minute: 600}
 ```
 
-Both maps may be left out, and each value in them: what is not written takes the built-in value shown. Without the block a key is refused as a bearer token nobody vouches for, and nothing else changes. The edge serves only with a sign-in configured ([The edge](edge.md)), so an edge for applications alone still names GitHub sign-in or an issuer.
+Both maps may be left out, and each value in them: what is not written takes the built-in value shown. Without the block a key is refused as a bearer token nobody vouches for, and nothing else changes. The edge serves people only with a sign-in configured ([The edge](edge.md)). A deployment that serves no GitHub and names neither GitHub sign-in nor an issuer serves application keys alone: the API's application routes, the live views and the anonymous viewer page, with nobody signing in ([ADR-065](../reference/decisions/adr-065-a-deployment-with-no-github.md)).
 
 ## Registering an application
 
