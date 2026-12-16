@@ -11,6 +11,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/jailuid"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // AND A FIRECRACKER HOST'S CHECK ASKS IT OF THE HOST'S REGISTRY, its error returned: a real
@@ -38,13 +39,40 @@ func TestTheFirecrackerCheckAsksTheJailUIDRegistry(t *testing.T) {
 			return true
 		}
 
+		// THE HOST'S REGISTRY, by jailuid.Host itself.
 		reg, ok := call.Args[2].(*ast.CallExpr)
-		if !ok || calleeName(reg) != "Host" || len(stmt.Body.List) != 1 {
+		if !ok {
 			return true
 		}
 
-		_, returns := stmt.Body.List[0].(*ast.ReturnStmt)
-		asked = asked || returns
+		sel, ok := reg.Fun.(*ast.SelectorExpr)
+		if pkg, isIdent := sel.X.(*ast.Ident); !ok || !isIdent || pkg.Name != "jailuid" || sel.Sel.Name != "Host" {
+			return true
+		}
+
+		// ITS ERROR, AND NOTHING ELSE: `if err := ...; err != nil { return err }`.
+		bound, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok || len(stmt.Body.List) != 1 {
+			return true
+		}
+
+		cond, ok := stmt.Cond.(*ast.BinaryExpr)
+		if !ok || cond.Op.String() != "!=" {
+			return true
+		}
+
+		if x, isIdent := cond.X.(*ast.Ident); !isIdent || x.Name != bound.Name {
+			return true
+		}
+
+		ret, ok := stmt.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return true
+		}
+
+		if got, isIdent := ret.Results[0].(*ast.Ident); isIdent && got.Name == bound.Name {
+			asked = true
+		}
 
 		return true
 	})
@@ -102,7 +130,7 @@ func TestCheckSaysWhatTheJailUIDRegistryWouldTellTheNode(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(reg.Dir, "stray"), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, refused: "could not read"},
+		}, refused: "cannot tell"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -124,5 +152,78 @@ func TestCheckSaysWhatTheJailUIDRegistryWouldTellTheNode(t *testing.T) {
 				t.Fatalf("checkJailUIDs = %v, want refused saying %q", err, tc.refused)
 			}
 		})
+	}
+}
+
+// CHECK PASSES OVER THIS NODE'S OWN ENTRY, AS ITS START DOES: its range registered on another base
+// (a chroot base moved once its jails were gone) refuses nobody's start, its own least, so check
+// passes; the identity read where the node reads it.
+func TestCheckPassesOverTheNodesOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	stateDir := t.TempDir()
+
+	deployment, err := state.DeploymentID(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := jailuid.Registry{Dir: filepath.Join(t.TempDir(), "jail-uids")}
+
+	old, err := jailuid.BaseOf(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := jailuid.Range{Min: config.DefaultJailUIDMin, Count: config.DefaultJailUIDCount}
+	if err := reg.Register(deployment, r, old, func(jailuid.Range) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Node: &config.NodeConfig{StateDir: stateDir, Firecracker: &config.FirecrackerConfig{
+		ChrootBase: t.TempDir(), JailUIDMin: r.Min, JailUIDCount: r.Count,
+	}}}
+
+	var out bytes.Buffer
+	if err := checkJailUIDs(cli.Env{Stdout: &out, Stderr: &bytes.Buffer{}}, cfg, reg); err != nil {
+		t.Fatalf("checkJailUIDs beside the node's own entry on another base = %v, want passed", err)
+	}
+
+	if !strings.Contains(out.String(), "(0 other registered") {
+		t.Errorf("checkJailUIDs printed %q, want the node's own entry not counted as another's", out.String())
+	}
+}
+
+// A CHECK WITHOUT ROOT, REFUSED THE REGISTRY, SAYS IT COULD NOT TELL AND FAILS NOTHING: the node
+// runs as root, and its egress is judged the same way.
+func TestCheckWithoutRootCouldNotTellTheJailUIDs(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory whatever its mode")
+	}
+
+	reg := jailuid.Registry{Dir: filepath.Join(t.TempDir(), "jail-uids")}
+	if err := os.Mkdir(reg.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(reg.Dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(reg.Dir, 0o700) })
+
+	cfg := &config.Config{Node: &config.NodeConfig{StateDir: t.TempDir(), Firecracker: &config.FirecrackerConfig{
+		ChrootBase: t.TempDir(), JailUIDMin: config.DefaultJailUIDMin, JailUIDCount: config.DefaultJailUIDCount,
+	}}}
+
+	var out bytes.Buffer
+	if err := checkJailUIDs(cli.Env{Stdout: &out, Stderr: &bytes.Buffer{}}, cfg, reg); err != nil {
+		t.Fatalf("checkJailUIDs refused for want of root = %v, want passed", err)
+	}
+
+	if !strings.Contains(out.String(), "could not tell") || !strings.Contains(out.String(), "needs root") {
+		t.Errorf("checkJailUIDs printed %q, want it to say it could not tell for want of root", out.String())
 	}
 }

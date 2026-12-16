@@ -1203,7 +1203,6 @@ func cephIdentityYAML(h HostInputs) string {
 	return b.String()
 }
 
-// cacheBlockYAML renders node.cache when a host supplied one.
 // jailUIDYAML is node.firecracker.jail_uid_min where `billet init` chose one (#1336): a
 // range no deployment on another chroot base on this host holds, written only where the
 // default's would intersect one, so a host with none generates exactly what it did.
@@ -1219,6 +1218,7 @@ func jailUIDYAML(h HostInputs) string {
 `, config.DefaultJailUIDCount, h.JailUIDMin)
 }
 
+// cacheBlockYAML renders node.cache when a host supplied one.
 func cacheBlockYAML(h HostInputs) string {
 	if h.CacheListen == "" {
 		return ""

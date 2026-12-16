@@ -95,6 +95,17 @@ func TestInitChoosesAJailUIDRangeNoOtherDeploymentHolds(t *testing.T) {
 		}
 	})
 
+	t.Run("the default free beside another's", func(t *testing.T) {
+		t.Parallel()
+
+		reg := jailuid.Registry{Dir: filepath.Join(t.TempDir(), "jail-uids")}
+		register(t, reg, jailuid.Range{Min: config.DefaultJailUIDMin + config.DefaultJailUIDCount, Count: 64}, t.TempDir())
+
+		if got, err := chooseJailUIDMin(reg, t.TempDir()); err != nil || got != 0 {
+			t.Fatalf("chooseJailUIDMin = %d, %v, want none written: the default is free", got, err)
+		}
+	})
+
 	t.Run("the default held on the same base", func(t *testing.T) {
 		t.Parallel()
 
