@@ -1439,9 +1439,14 @@ func rbdHolds(ctx context.Context, env realWorkspaceHost, name string) (bool, er
 		return false, err
 	}
 
+	// A LISTING, NEVER NULL: an empty pool answers [], and anything else is no proof.
 	var images []string
 	if err := json.Unmarshal(out, &images); err != nil {
 		return false, err
+	}
+
+	if images == nil {
+		return false, errors.New("rbd ls answered no listing")
 	}
 
 	if slices.Contains(images, name) {
@@ -1457,6 +1462,12 @@ func rbdHolds(ctx context.Context, env realWorkspaceHost, name string) (bool, er
 	var trashed []struct{ ID, Name string }
 	if err := json.Unmarshal(out, &trashed); err != nil {
 		return false, err
+	}
+
+	if trashed == nil || slices.ContainsFunc(trashed, func(e struct{ ID, Name string }) bool {
+		return e.ID == "" || e.Name == ""
+	}) {
+		return false, errors.New("rbd trash ls answered no listing, or an entry with no id or name")
 	}
 
 	return slices.ContainsFunc(trashed, func(e struct{ ID, Name string }) bool { return e.Name == name }), nil
