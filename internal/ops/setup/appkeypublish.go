@@ -125,6 +125,19 @@ func githubAppStoreKey(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--from holds what looks like a key rather than the path to its file; pass the path")
 	}
 
+	// A RECOVERY ACTS ON ONE FILE: --config resolved once, here, before anything is read, through every
+	// link, held to the file the command was made for, and only that resolved file read, planned,
+	// staged beside and replaced. A link switched at any moment after this names nothing it acts on.
+	if installing {
+		resolved, err := resolvedPath(*configPath)
+		if err != nil || resolved != *expectConfig {
+			return fmt.Errorf("--config %s now resolves to %s (%v), and the command was made for %s; nothing was "+
+				"published or written", *configPath, resolved, err, *expectConfig)
+		}
+
+		*configPath = resolved
+	}
+
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		return err
@@ -443,11 +456,10 @@ func installSecondKey(ctx context.Context, env cli.Env, cfgPath string, k second
 		return errors.New("--app-id writes the App's block into --config, which names no file")
 	}
 
-	// THE FILE THE COMMAND WAS MADE FOR: --config resolved now, through every link, is the file it
-	// resolved to then, or nothing is done; a link switched to another release is not acted on.
-	if now, err := resolvedPath(cfgPath); err != nil || now != want.config {
-		return fmt.Errorf("--config %s now resolves to %s (%v), and the command was made for %s; nothing was "+
-			"published or written", cfgPath, now, err, want.config)
+	// THE FILE ALREADY RESOLVED AND HELD TO THE COMMAND, which planning must not have moved off.
+	if plan.path != want.config {
+		return fmt.Errorf("--config %s is planned as %s, and the command was made for %s; nothing was published "+
+			"or written", cfgPath, plan.path, want.config)
 	}
 
 	planned, err := config.Parse(plan.path, plan.body)
