@@ -133,7 +133,7 @@ func TestAMicroVMsDevToolsPortIsProvedItsPipesChromes(t *testing.T) {
 		f := newFakeChrome(t)
 		closed := answerPipe(t, f, pipeTarget)
 
-		e := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: port})
+		e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port})
 		b := &browser{cdp: f.conn}
 
 		// AS A LAUNCH ASKS IT: a MicroVM's engine finds its endpoint by the proof alone.
@@ -165,7 +165,7 @@ func TestAPipesTargetOfAnotherShapeIsNoProof(t *testing.T) {
 	f := newFakeChrome(t)
 	closed := answerPipe(t, f, "not-an-id")
 
-	e := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: port})
+	e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port})
 
 	if err := e.provePort(t.Context(), &browser{cdp: f.conn}); !errors.Is(err, errPortUnproved) {
 		t.Errorf("a target of another shape: %v, want errPortUnproved", err)
@@ -198,7 +198,7 @@ func TestAPortNothingAnswersAtIsAskedAgainWithinItsBound(t *testing.T) {
 	f := newFakeChrome(t)
 	closed := answerPipe(t, f, pipeTarget)
 
-	e := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: port})
+	e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 600*1e6)
 	defer cancel()
@@ -279,7 +279,7 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 	}()
 
 	start := time.Now()
-	err = NewEngine(Config{Launches: t.TempDir(), DevToolsPort: addr.Port}).provePort(t.Context(), b)
+	err = NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: addr.Port}).provePort(t.Context(), b)
 
 	if lerr := <-listening; lerr != nil {
 		t.Fatalf("the late listener could not bind its port: %v", lerr)
@@ -324,7 +324,7 @@ func TestALateListenerIsProvedAndAGarbledOneRefusedAtOnce(t *testing.T) {
 	closed2 := answerPipe(t, f2, pipeTarget)
 
 	start = time.Now()
-	if err := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: gaddr.Port}).provePort(t.Context(), &browser{cdp: f2.conn}); !errors.Is(err, errPortUnproved) {
+	if err := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: gaddr.Port}).provePort(t.Context(), &browser{cdp: f2.conn}); !errors.Is(err, errPortUnproved) {
 		t.Errorf("a garbled listener: %v, want errPortUnproved", err)
 	}
 
@@ -349,7 +349,7 @@ func TestAMicroVMLaunchOnNoFixedPortStartsNothing(t *testing.T) {
 	for _, port := range []int{0, ephemeralPorts, 60000} {
 		var logged bytes.Buffer
 
-		e := NewEngine(Config{Launches: t.TempDir(), DevToolsPort: port, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+		e := NewEngine(Config{MicroVM: true, Launches: t.TempDir(), DevToolsPort: port, Log: slog.New(slog.NewTextHandler(&logged, nil))})
 		b := &browser{launch: "x"}
 
 		if _, err := e.launch(t.Context(), b, Addition{}); !errors.Is(err, ErrStartFailed) {

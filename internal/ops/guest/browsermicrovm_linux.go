@@ -115,6 +115,7 @@ func serveMicroVM(ctx context.Context, env cli.Env, o microvmServe) error {
 		State:        o.state,
 		BrowserDir:   o.browserDir,
 		Launches:     o.launches,
+		MicroVM:      true,
 		Helper:       []string{"/proc/self/exe", "guest", "browser", "helper"},
 		DevToolsPort: o.devtoolsPort,
 		EgressPort:   o.egressPort,

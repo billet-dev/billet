@@ -38,7 +38,13 @@ const rootPoolOpenTimeout = 5 * time.Minute
 // NOT NewProvider: `billet images` builds its probes' provider through that, and its
 // probes keep RBD clones, so nothing but the node makes or reclaims volumes in the
 // node's pool.
-func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (provider.Provider, error) {
+//
+// afterBase runs once a Firecracker node's chroot base is proved to hold every jail of its
+// deployment, before anything is built over it: a node's start registers its jail uids
+// there (#1336), on the base its uid claims are under.
+func nodeProvider(
+	ctx context.Context, cfg *config.Config, deployment string, afterBase ...func() error,
+) (provider.Provider, error) {
 	// NEVER WITHOUT A POOL ITS REGISTRY STILL RECORDS ROOT DISKS OR ORIGINS ON (#1573), asked
 	// before anything is recorded: only the pool's purge removes a volume and only its
 	// reclaim releases an origin, a clone in the store, so a node started without the pool
@@ -61,6 +67,12 @@ func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (p
 
 		if err := holdJailRoot(cfg.Node.StateDir, cfg.Node.Firecracker.ChrootBase, deployment); err != nil {
 			return nil, err
+		}
+
+		for _, step := range afterBase {
+			if err := step(); err != nil {
+				return nil, err
+			}
 		}
 	}
 

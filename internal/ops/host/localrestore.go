@@ -562,6 +562,10 @@ func archiveIdentity(target config.GitHubTarget) deployarchive.GitHubIdentity {
 func archiveTargets(cfg *config.Config, target *deployarchive.Target) {
 	targets := cfg.GitHubTargets()
 	if len(targets) == 0 {
+		// A CONTROL PLANE'S CONFIG WITH NO GITHUB serves none (ADR-065), which the plan holds an
+		// archive to; both callers have refused a config with no control plane.
+		target.NoGitHub = true
+
 		return
 	}
 
@@ -779,7 +783,7 @@ func printArchive(env cli.Env, a *deployarchive.Archive) {
 	fmt.Fprintf(env.Stdout, "backup   %s\n", a.Dir)
 	fmt.Fprintf(env.Stdout, "         taken %s by billet %s\n", m.CreatedAt, m.BilletVersion)
 	fmt.Fprintf(env.Stdout, "         deployment %s\n", m.DeploymentID)
-	fmt.Fprintf(env.Stdout, "         app        %s\n", m.GitHub)
+	fmt.Fprintf(env.Stdout, "         app        %s\n", appWords(m))
 	fmt.Fprintf(env.Stdout, "         ca         %s, expires %s\n", m.Authority.Fingerprint, m.Authority.NotAfter)
 
 	if m.Authority.Rotating {
