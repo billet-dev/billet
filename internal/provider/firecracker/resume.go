@@ -990,7 +990,7 @@ func (p *Provider) startAndResume(ctx context.Context, j jail, spec provider.Spe
 		return nil, err
 	}
 
-	md, err := metadata(spec)
+	md, err := metadata(spec, nil)
 	if err != nil {
 		return nil, err
 	}

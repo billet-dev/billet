@@ -236,6 +236,19 @@ func (d *digesting) file(dir *os.File, path, name string) error {
 		return err
 	}
 
+	// NONE MAY BE WRITING IT: a read lease is refused while any open file description, or a shared
+	// mapping, holds the file for writing, so a process that opened it before its path was taken,
+	// and would write after the digest, is refused here rather than digested past. The lease goes
+	// with the descriptor, closed once the file is read; a later open for writing is the path's to
+	// refuse.
+	if _, err := unix.FcntlInt(f.Fd(), unix.F_SETLEASE, unix.F_RDLCK); err != nil {
+		if errors.Is(err, unix.EAGAIN) {
+			return errors.New("guestbrowser: a file in the directory digested is open for writing")
+		}
+
+		return fmt.Errorf("guestbrowser: hold a file in the directory digested against its writers: %w", err)
+	}
+
 	size := info.Size()
 
 	d.bytes -= size

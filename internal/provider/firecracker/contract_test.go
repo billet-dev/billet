@@ -78,7 +78,7 @@ func TestGuestContractMatchesTheAgentInTheBuildScript(t *testing.T) {
 // which contract it speaks -- which reads exactly like a broken image and was a
 // broken test.
 func TestMetadataNestsUnderThePathTheGuestFetches(t *testing.T) {
-	m, err := metadata(provider.Spec{Name: "probe", JITConfig: "x", Command: []string{"./run.sh"}})
+	m, err := metadata(provider.Spec{Name: "probe", JITConfig: "x", Command: []string{"./run.sh"}}, nil)
 	if err != nil {
 		t.Fatalf("metadata: %v", err)
 	}

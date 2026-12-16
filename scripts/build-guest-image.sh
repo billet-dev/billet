@@ -1729,6 +1729,33 @@ if [ "$hold_read" -eq 0 ] && [ "$hold" = 1 ]; then
 			log "the application's build recorded nothing, so its hold answers it unfit"
 			hold_args+=(--unrecorded)
 		fi
+	else
+		# A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY BEFORE IT HOLDS (#1109), against the
+		# digest its image's completion said, which its node gives where it was recorded; a build
+		# given none holds unverified. Only an absent key is a build that is no browser golden's:
+		# one that could not be read, or reads anything but 1, holds as a browser golden's that
+		# could not read its digest, which is unfit, and so is a digest that could not be read.
+		browser_read=0
+		browser=$(fetch golden-browser) || browser_read=$?
+		if [ "$browser_read" -ne 3 ]; then
+			hold_args=(--browser)
+			if [ "$browser_read" -ne 0 ] || [ "$browser" != 1 ]; then
+				log "could not read whether this golden build is a browser golden's, so it holds unfit"
+				hold_args+=(--chrome-unread)
+			else
+				chrome_read=0
+				chrome=$(fetch golden-chrome) || chrome_read=$?
+				if [ "$chrome_read" -eq 0 ] && [ -n "$chrome" ]; then
+					hold_args+=(--chrome-digest "$chrome")
+				elif [ "$chrome_read" -eq 0 ]; then
+					log "the digest of Chrome's directory this build compares read empty, so it holds unfit"
+					hold_args+=(--chrome-unread)
+				elif [ "$chrome_read" -ne 3 ]; then
+					log "could not read the digest of Chrome's directory this build compares, so it holds unfit"
+					hold_args+=(--chrome-unread)
+				fi
+			fi
+		fi
 	fi
 	log "holding for a capture; nothing of a lease is read until this guest is released"
 	if ! "${GUEST_BILLET:-/usr/libexec/billet/billet}" guest hold ${hold_args[@]+"${hold_args[@]}"}; then

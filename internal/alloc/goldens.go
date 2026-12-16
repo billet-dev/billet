@@ -1250,6 +1250,36 @@ func readGoldenTx(ctx context.Context, q state.ReadOps, id string) (workspace.Go
 	return goldenFrom(row), nil
 }
 
+// RecordGoldenChrome records what a browser golden's builder said of Chrome's directory (#1109),
+// as its node said it: only on a browser golden, only a word of the closed set, and only over
+// nothing said, so a word once recorded is never changed. It answers whether it was written.
+func (a *Allocator) RecordGoldenChrome(ctx context.Context, id string, chrome workspace.GoldenChrome) (bool, error) {
+	if chrome != workspace.GoldenChromeVerified && chrome != workspace.GoldenChromeUnverified {
+		return false, nil
+	}
+
+	var recorded bool
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := refuseIfSealed(ctx, tx); err != nil {
+			return err
+		}
+
+		n, err := state.WriteQueries(tx).RecordGoldenChrome(ctx, ledgerdb.RecordGoldenChromeParams{
+			Chrome: string(chrome), ID: id,
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: record what golden %s's builder said of Chrome: %w", id, err)
+		}
+
+		recorded = n == 1
+
+		return nil
+	})
+
+	return recorded, err
+}
+
 // RecordGoldenRevision records the barrier revision every fork of golden id proves, as a node
 // said it (#1321), over could-not-tell alone: a revision once recorded is never changed, and a
 // zero records nothing. It answers whether it was recorded now; a golden that already holds a
@@ -1307,6 +1337,7 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
 		Rebuild: r.Rebuild, Sizes: r.Sizes, Components: components, BarrierRevision: int(r.BarrierRevision),
+		Chrome:   workspace.GoldenChrome(r.Chrome),
 		RootDisk: config.ByteSize(r.RootBytes),
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,

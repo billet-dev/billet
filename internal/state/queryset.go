@@ -855,6 +855,7 @@ type WriteOps interface {
 	MarkWorkspaceIdleWarned(ctx context.Context, arg ledgerdb.MarkWorkspaceIdleWarnedParams) (int64, error)
 	RecordGoldenEvidence(ctx context.Context, arg ledgerdb.RecordGoldenEvidenceParams) (int64, error)
 	RecordGoldenRevision(ctx context.Context, arg ledgerdb.RecordGoldenRevisionParams) (int64, error)
+	RecordGoldenChrome(ctx context.Context, arg ledgerdb.RecordGoldenChromeParams) (int64, error)
 	EnsureGoldenRebuild(ctx context.Context, arg ledgerdb.EnsureGoldenRebuildParams) error
 	RecordGoldenRebuildPoll(ctx context.Context, arg ledgerdb.RecordGoldenRebuildPollParams) (int64, error)
 	QueueGoldenRebuild(ctx context.Context, arg ledgerdb.QueueGoldenRebuildParams) (int64, error)

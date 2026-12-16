@@ -30,6 +30,10 @@ type fakeComponentsChecker struct {
 	// billet's.
 	contracts   map[string]string
 	contractErr error
+	// chrome is the digest of Chrome's directory each generation's completion said (#1109), and
+	// chromeErr fails reading any.
+	chrome    map[string]string
+	chromeErr error
 }
 
 func (f fakeComponentsChecker) GuestContract(_ context.Context, _, generation string) (string, bool, error) {
@@ -77,6 +81,16 @@ func (f fakeComponentsChecker) ResolveGeneration(_ context.Context, image, _ str
 	}
 
 	return image, nil
+}
+
+func (f fakeComponentsChecker) Chrome(_ context.Context, _, generation string) (string, bool, error) {
+	if f.chromeErr != nil {
+		return "", false, f.chromeErr
+	}
+
+	digest, found := f.chrome[generation]
+
+	return digest, found, nil
 }
 
 func (f fakeComponentsChecker) Components(_ context.Context, _, generation string,
@@ -396,5 +410,46 @@ func TestCheckSaysWhetherThisBilletCanTakeUpTheChannelsImage(t *testing.T) {
 	if !strings.Contains(out, "could not tell whether this billet can import the channel's image: "+
 		"dial tcp: i/o timeout") || strings.Contains(out, "newer billet") {
 		t.Errorf("a failed fetch was not reported as unknown:\n%s", out)
+	}
+}
+
+// WHAT A GENERATION'S COMPLETION SAID OF CHROME'S DIRECTORY IS SAID AS ITS GUEST'S WORD (#1109): a
+// digest said, none said, or could-not-tell, and nothing for a generation that installed no Chrome.
+func TestCheckSaysWhatAGenerationsCompletionSaidOfChrome(t *testing.T) {
+	chrome := map[string]ceph.GenerationComponents{completedGeneration: {
+		LeftOut: []string{"google-chrome"}, Installed: map[string]string{"google-chrome": "155.0.8059.84"},
+	}}
+
+	for name, c := range map[string]struct {
+		store fakeComponentsChecker
+		want  string
+		not   string
+	}{
+		"a digest said": {store: fakeComponentsChecker{verified: completedGeneration, records: chrome,
+			chrome: map[string]string{completedGeneration: strings.Repeat("a", 64)}},
+			want: "whose completion's guest said a digest of Chrome's directory, which a browser golden built from " +
+				"it compares at its hold (the guest's word, not billet's proof)", not: strings.Repeat("a", 64)},
+		"none said": {store: fakeComponentsChecker{verified: completedGeneration, records: chrome},
+			want: "whose completion said no digest of Chrome's directory, so a browser golden built from it reads " +
+				"Chrome unverified"},
+		"could not tell": {store: fakeComponentsChecker{verified: completedGeneration, records: chrome,
+			chromeErr: errors.New("rbd: timed out")},
+			want: "could not tell what its completion said of Chrome's directory: rbd: timed out"},
+		"no Chrome installed": {store: fakeComponentsChecker{verified: completedGeneration,
+			records: map[string]ceph.GenerationComponents{completedGeneration: {LeftOut: []string{"google-chrome"},
+				Installed: map[string]string{}}}, chrome: map[string]string{completedGeneration: strings.Repeat("a", 64)}},
+			not: "Chrome's directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := checkComponents(t, c.store, "images:\n  accept: [google-chrome]\n", "")
+
+			if c.want != "" && !strings.Contains(out, c.want) {
+				t.Errorf("the check did not say %q; it said:\n%s", c.want, out)
+			}
+
+			if c.not != "" && strings.Contains(out, c.not) {
+				t.Errorf("the check said %q; it said:\n%s", c.not, out)
+			}
+		})
 	}
 }

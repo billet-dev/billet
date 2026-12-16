@@ -318,6 +318,7 @@ type Golden struct {
 	Rebuild           string
 	RootBytes         int64
 	Sizes             string
+	Chrome            string
 }
 
 type GoldenCopy struct {
