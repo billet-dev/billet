@@ -6,8 +6,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/billet-dev/billet/internal/edge"
 )
 
 // A WATCH'S SLOT IS FREE AGAIN ONCE ITS CALL RETURNS (#2176): one stream and one slot, its every
@@ -48,14 +46,45 @@ func TestAWatchsSlotIsFreeAgainOnceItsCallReturns(t *testing.T) {
 	})
 }
 
-// THE WATCHES' SLOTS ARE ONE A STREAM THE EDGE HOLDS (#2176): a ledger that answers, however
-// slowly within its bound, never leaves a stream's read without a slot.
-func TestTheWatchesHaveASlotForEveryStreamTheEdgeHolds(t *testing.T) {
+// A USE THAT NEVER ANSWERS LEAVES NO READ WITHOUT A SLOT (#2176): uses are recorded in slots of
+// their own, so with every use slot held by a write that never returns, a stream's rechecks are
+// still read and it stays open; the uses no slot was free for are said once, not every recheck.
+func TestAHeldUseLeavesNoReadWithoutASlot(t *testing.T) {
 	t.Parallel()
 
-	if cdpWatchCalls < edge.MaxBrowserStreams {
-		t.Errorf("the watches have %d slots for the edge's %d streams", cdpWatchCalls, edge.MaxBrowserStreams)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		base, stop := context.WithCancel(t.Context())
+		defer stop()
+
+		logged := &countingHandler{wrote: make(chan struct{}, 8)}
+		l := newCDPLedger()
+		e := &edgeBrowserCDP{a: l, plane: &cdpStreamsFake{}, base: base, every: cdpRecheck,
+			log: slog.New(logged), watchBound: 1}
+
+		st, refused := e.OpenCDP(t.Context(), applicationGrant("app1"), "s1")
+		if refused != nil {
+			t.Fatalf("OpenCDP: %v", refused)
+		}
+
+		defer st.End()
+
+		useHang := make(chan struct{})
+		l.edit(func(l *cdpLedgerFake) { l.useHang = useHang })
+
+		defer close(useHang)
+
+		// PAST THE STREAM'S EXPIRY SEVERAL TIMES OVER.
+		time.Sleep(time.Duration(2*cdpUnreadPasses+1)*cdpRecheck + cdpLedgerWait)
+		synctest.Wait()
+
+		if st.Life.Err() != nil {
+			t.Error("a stream whose every recheck read its session running ended while its use was held")
+		}
+
+		if n := len(logged.wrote); n != 1 {
+			t.Errorf("the uses dropped recheck after recheck were said %d times, want once", n)
+		}
+	})
 }
 
 // EVERY STREAM'S WATCH CALLS THE LEDGER IN ONE BOUNDED SET OF SLOTS (#2176): against a ledger that

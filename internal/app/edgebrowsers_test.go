@@ -281,6 +281,8 @@ type cdpLedgerFake struct {
 	lateRunning bool
 	// held is how many reads hang holds now, and mostHeld the most it held at once (#2176).
 	held, mostHeld int
+	// useHang, when set, holds a use's record until it is closed, whatever its context says.
+	useHang chan struct{}
 	// onUse runs, under the fake's lock, as each use is recorded.
 	onUse func(*cdpLedgerFake)
 	// views are the live views' tokens by their hash, and keys the keys that minted
@@ -471,6 +473,15 @@ func (l *cdpLedgerFake) WorkspaceCompute(_ context.Context, id string) (workspac
 }
 
 func (l *cdpLedgerFake) RecordBrowserActivity(context.Context, string, time.Time) error {
+	l.mu.Lock()
+	useHang := l.useHang
+	l.mu.Unlock()
+
+	// A WRITE THAT WAITS ON SOMETHING NO CONTEXT REACHES.
+	if useHang != nil {
+		<-useHang
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
