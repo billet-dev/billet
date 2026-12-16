@@ -202,12 +202,25 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 
 	deadline := time.Now().Add(30 * time.Second)
 
+	// THE NEWEST SUCH FRAME, as a viewer acts on what it shows now (#2155): once one shows the square,
+	// frames are read for twice the first frame's hold after a commit, and the last that shows it is
+	// the one tapped, a frame the engine takes input on.
+	var (
+		found                 bool
+		foundMeta             frameMeta
+		foundCentre, foundDim [2]float64
+	)
+
 	for time.Now().Before(deadline) {
 		if err := view.SetReadDeadline(deadline); err != nil {
 			t.Fatal(err)
 		}
 
 		kind, payload, err := readLiveFrame(view, maxEngineFrame)
+		if found && err != nil {
+			break
+		}
+
 		if err != nil {
 			t.Fatalf("the view ended: %v", err)
 		}
@@ -247,8 +260,21 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 		}
 
 		if count > 0 {
-			return meta, [2]float64{sx/count + 0.5, sy/count + 0.5}, [2]float64{float64(b.Dx()), float64(b.Dy())}
+			if !found {
+				deadline = time.Now().Add(2 * firstFrameHold)
+			}
+
+			found, foundMeta = true, meta
+			foundCentre = [2]float64{sx/count + 0.5, sy/count + 0.5}
+			foundDim = [2]float64{float64(b.Dx()), float64(b.Dy())}
 		}
+	}
+
+	if found {
+		// PAST THE HOLD'S BOUND, whatever frame was last.
+		time.Sleep(firstFrameHold)
+
+		return foundMeta, foundCentre, foundDim
 	}
 
 	t.Fatalf("no frame at page scale %v and scroll (%v, %v) showed the square within 30s", scale, left, top)
