@@ -310,6 +310,9 @@ type EdgeClaim struct {
 type EdgeGrant struct {
 	Owners       []string `yaml:"owners,omitempty"`
 	Repositories []string `yaml:"repositories,omitempty"`
+	// Operator is reserved for a subject who is one of this deployment's operators, for a read-only
+	// view of what it runs (ADR-065, #2203), and refused until that view is built.
+	Operator bool `yaml:"operator,omitempty"`
 }
 
 // The edge's defaults and bounds.
@@ -426,7 +429,25 @@ func (c *Config) validateEdge() []error {
 			"lifetime of %s, so what a person may see would never be read again", recheck, lifetime))
 	}
 
-	if e.GitHub == nil && len(e.OIDC) == 0 {
+	switch {
+	// AN EDGE THAT SERVES NO GITHUB SERVES APPLICATIONS' KEYS ALONE (ADR-065): nobody signs in, so it
+	// needs their keys, and nothing a person would sign in to use.
+	case c.ServesNoGitHub():
+		if e.Applications == nil {
+			errs = append(errs, errors.New("server.edge serves no GitHub and signs nobody in, so it serves "+
+				"applications' keys alone, and names none; add server.edge.applications, or remove server.edge"))
+		}
+
+		if e.Previews != nil {
+			errs = append(errs, errors.New("server.edge.previews is set, and an edge that serves no GitHub "+
+				"signs nobody in to see a workspace's preview; remove it"))
+		}
+
+		if e.Push != nil {
+			errs = append(errs, errors.New("server.edge.push is set, and an edge that serves no GitHub signs "+
+				"nobody in to be sent a notification; remove it"))
+		}
+	case e.GitHub == nil && len(e.OIDC) == 0:
 		errs = append(errs, errors.New("server.edge names neither github nor an oidc issuer, so nobody could "+
 			"sign in and every request would be refused; name the sign-in App under github, an issuer under "+
 			"oidc, or remove server.edge"))
@@ -895,6 +916,11 @@ func assertionErrors(where string, a *EdgeAssertion) []error {
 // grantErrors refuses a grant that is empty or names what the deployment does
 // not serve: a grant can only narrow what is served, never widen it.
 func grantErrors(where string, g EdgeGrant, servedOwners, servedRepos []string) []error {
+	if g.Operator {
+		return []error{fmt.Errorf("%s: grant.operator is reserved for a read-only view of this deployment for its "+
+			"operators, which is not offered yet (#2203)", where)}
+	}
+
 	if len(g.Owners) == 0 && len(g.Repositories) == 0 {
 		return []error{fmt.Errorf("%s: grant names no owner and no repository, so every subject it vouched "+
 			"for would see nothing", where)}

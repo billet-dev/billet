@@ -206,6 +206,56 @@ func (c *Config) appHolderOf(app string) (GitHubTarget, bool) {
 // that serves it: its holder's app_id, client_id, installation_id and key path,
 // with AppHolder naming whose they are. A reference that does not resolve leaves
 // them zero, which validation refuses and nothing can mint with.
+// ServesNoGitHub reports a control plane whose configuration names no github section and no
+// target (ADR-065), which only one that runs no job may be: it runs applications' browser
+// sessions alone, owned by its operator's names, and its edge signs nobody in.
+func (c *Config) ServesNoGitHub() bool {
+	return c.Server != nil && c.GitHub == nil && len(c.Targets) == 0
+}
+
+// noGitHubErrors refuses, on a control plane that serves no GitHub, every block that is GitHub's by
+// nature: a workspace is a repository's, a broker mints GitHub's tokens, the sign-in App, the edge's
+// own tokens and the fleet's view act for GitHub people, and an issuer's grant names what GitHub
+// serves, which is nothing; the issuer's grant for this deployment's operators is reserved (#2203).
+func (c *Config) noGitHubErrors() []error {
+	var errs []error
+
+	refuse := func(block string) {
+		errs = append(errs, fmt.Errorf("%s is set, and this control plane serves no GitHub (no github section "+
+			"and no targets, ADR-065), which it needs; remove it, or configure GitHub", block))
+	}
+
+	if c.Server.Workspaces != nil {
+		refuse("server.workspaces")
+	}
+
+	if c.Server.TokenBroker != nil {
+		refuse("server.token_broker")
+	}
+
+	if e := c.Server.Edge; e != nil {
+		if e.GitHub != nil {
+			refuse("server.edge.github")
+		}
+
+		if e.Tokens != nil {
+			refuse("server.edge.tokens")
+		}
+
+		if e.Fleet != nil {
+			refuse("server.edge.fleet")
+		}
+
+		if len(e.OIDC) > 0 {
+			errs = append(errs, errors.New("server.edge.oidc names an issuer, and this control plane serves no "+
+				"GitHub, so its edge signs nobody in: an issuer's grant names what GitHub serves, and the grant for "+
+				"this deployment's operators is not offered yet (#2203); remove the issuer"))
+		}
+	}
+
+	return errs
+}
+
 func (c *Config) GitHubTargets() []GitHubTarget {
 	out := make([]GitHubTarget, 0, 1+len(c.Targets))
 
@@ -513,11 +563,16 @@ func (c *Config) validateTargets() []error {
 	var errs []error
 
 	if c.GitHub == nil && len(c.Targets) == 0 {
-		if c.Server != nil {
+		switch {
+		case c.Server == nil:
+			return nil
+		// A CONTROL PLANE THAT SERVES NO GITHUB (ADR-065) runs no job, and refuses what is
+		// GitHub's by nature: read from its configuration alone.
+		case !c.Server.RunsJobs():
+			return c.noGitHubErrors()
+		default:
 			return []error{errNoTarget}
 		}
-
-		return nil
 	}
 
 	if c.GitHub == nil && len(c.Targets) > 0 {

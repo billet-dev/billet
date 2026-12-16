@@ -206,4 +206,5 @@ func checkOwnerSegment(where, segment, what string) error {
 
 // errNoTarget is the refusal for a server-role config naming no GitHub target.
 var errNoTarget = errors.New("github section is required for the server role " +
-	"(or a targets list; a control plane serves at least one organization or repository)")
+	"(or a targets list; a control plane that runs jobs serves at least one organization or repository, " +
+	"and one that serves no GitHub runs none: server.jobs: false)")

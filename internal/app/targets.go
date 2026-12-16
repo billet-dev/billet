@@ -193,6 +193,12 @@ func NewScaleSetClientFor(ctx context.Context, cfg *config.Config, target config
 // the other would advertise nothing with nothing saying why.
 func NewScaleSetClients(ctx context.Context, cfg *config.Config) ([]Target, error) {
 	targets := cfg.GitHubTargets()
+
+	// A CONTROL PLANE THAT SERVES NO GITHUB (ADR-065) has no target, and no client to build.
+	if len(targets) == 0 && cfg.ServesNoGitHub() && !cfg.Server.RunsJobs() {
+		return nil, nil
+	}
+
 	if len(targets) == 0 {
 		return nil, errors.New("no github section or targets list in the config")
 	}

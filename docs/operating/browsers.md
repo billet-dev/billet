@@ -15,7 +15,28 @@ A timeout only asks for the session's release: it ends when its VMM is proved go
 
 ### A deployment that runs browser sessions alone
 
-A control plane that runs no GitHub Actions job says `server.jobs: false` and names no tier ([configuration](../reference/configuration.md)): it runs no scale-set listener and nothing of GitHub's, rather than refusing to run with nothing to listen for, but still reaps abandoned leases, keeps its retention, delivers owed alert notices and drives its rollouts, and `billet check` says `jobs     none`. Everything else of a control plane is as it is: its ledger, its edge and the applications' API, browser sessions and contexts, events and webhooks, and its nodes over the wire. A `github:` target is still required: an application's owner is a GitHub account its installation proves, and people sign in to the edge through GitHub or an issuer ([#2198](https://github.com/billet-dev/billet/issues/2198)); a deployment with no GitHub at all is [#2199](https://github.com/billet-dev/billet/issues/2199)'s. A tier named beside `server.jobs: false` is refused, since a tier no listener runs would strand its scale set unseen.
+A control plane that runs no GitHub Actions job says `server.jobs: false` and names no tier ([configuration](../reference/configuration.md)): it runs no scale-set listener and nothing of GitHub's, rather than refusing to run with nothing to listen for, but still reaps abandoned leases, keeps its retention, delivers owed alert notices and drives its rollouts, and `billet check` says `jobs     none`. Everything else of a control plane is as it is: its ledger, its edge and the applications' API, browser sessions and contexts, events and webhooks, and its nodes over the wire. It may keep its `github:` target, for applications owned by GitHub accounts its installation proves and an edge people sign in to ([#2198](https://github.com/billet-dev/billet/issues/2198)), or serve no GitHub at all ([ADR-065](../reference/decisions/adr-065-a-deployment-with-no-github.md)), below. A tier named beside `server.jobs: false` is refused, since a tier no listener runs would strand its scale set unseen.
+
+**A deployment with no GitHub at all** ([ADR-065](../reference/decisions/adr-065-a-deployment-with-no-github.md), [#2199](https://github.com/billet-dev/billet/issues/2199)) names `server.jobs: false` and no `github:` section and no `targets:`. It trusts nothing of any other deployment: its operators are whoever runs its host, its applications' owners are names those operators give, and its edge signs nobody in.
+
+```yaml
+server:
+  listen: 127.0.0.1:7717
+  state_dir: /var/lib/billet/server
+  max_vcpu: 64
+  max_memory: 256GiB
+  jobs: false
+  browsers:
+    golden_images: [chrome]
+  edge:
+    listen: 0.0.0.0:8443
+    allow_remote: true
+    public_url: https://browsers.example.com
+    tls: {cert_file: /etc/billet/edge.crt, key_file: /etc/billet/edge.key}
+    applications: {}
+```
+
+Register an application with an owner you name, and make it a key: `billet applications create --name backend --operator-owner platform`, then `billet applications keys create backend --scopes browser:sessions,browser:live-view`. The edge serves the application routes, the live views and the anonymous viewer page; a person's sign-in answers that there is nothing to sign in with. `billet check` says the control plane serves no GitHub, `billet local up` starts it on its configuration's word (never under `BILLET_MAINTENANCE`), and `billet local backup` writes an archive that says it has no App key, which restores only beside a configuration with no GitHub either. The configuration refuses what is GitHub's: workspaces, a token broker, the edge's GitHub sign-in, its tokens and fleet view, any issuer, and previews or push on its edge.
 
 ```yaml
 server:
