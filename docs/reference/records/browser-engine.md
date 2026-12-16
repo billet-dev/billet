@@ -101,6 +101,20 @@ Default/Session Storage/MANIFEST-000001
 Default/TransportSecurity
 ```
 
+## A frame captured before a commit
+
+Whether a live view's frame that Chrome captured before a main-frame commit and sent after it can be told from the new document's by Chrome's own clocks, measured on 2026-12-16 for #2155 on the shared Linux test host: Google Chrome 159.0.8154.107 under Xvfb in an `ubuntu:24.04` container, one page attached over `--remote-debugging-pipe` with `Page.enable`, `Page.setLifecycleEventsEnabled`, `Network.enable` and a JPEG screencast acknowledged frame by frame, navigated 300 times, 250 ms apart, between two local pages each animating a box over a background of its own colour (red, blue). Each frame's page was read from its pixels, so what a frame showed is known whatever its clocks say.
+
+| Question | Answer |
+|---|---|
+| Is a frame captured before a commit read after it? | Yes: after 64 of the 300 commits (21%), the first frame read after the commit's `Page.frameNavigated` still showed the old page; never more than one a commit. 4322 frames read after a commit showed the new page. |
+| Do Chrome's network events give one clock on two scales? | Yes: each document request's `wallTime` minus its `timestamp` (MonotonicTime) held within 0.02 ms over the run, and each was read 0.06 to 0.54 ms after its own `wallTime`, so `wallTime` is the host's wall clock. |
+| Is a frame's `metadata.timestamp` on that wall clock? | No: every frame was read 2.8 to 7.8 ms before its own timestamp (median 5.9 ms), which no frame captured before it was read could be. It runs ahead of the wall clock by an amount Chrome does not report. |
+| Does Chrome say when a commit was? | No: `Page.lifecycleEvent` never arrived, lifecycle events enabled, and `Page.frameNavigated` carries no time. The latest event before a commit with a time is the document's `Network.responseReceived`. |
+| Would a fixed threshold have told them apart? | Not soundly: against the response's time, old-page frames read after the commit were stamped 6.4 to 16.0 ms later and new-page frames 19.2 ms or more, a 3 ms gap in one run on a quiet host, between a clock whose offset is unknown and a time before the commit. |
+
+So a frame is stamped with the document current as it is read (#1067), and the residual stands as [ADR-042](../decisions/adr-042-browser-engine.md) states it: about one navigation in five shows the old page for one frame labelled the new document's, until the next frame replaces it. The probe was a throwaway test, never committed.
+
 ## The image gate on a real root
 
 `check_browser_engine`, as `check-guest-image.sh` carries it, was run on 2026-12-01 against a copy of an `ubuntu:24.04` root with `systemd`, `systemd-resolved` and `udev` installed, the build's unit and account, its masks (`getty@tty1`, `serial-getty@ttyS0`, `systemd-resolved-monitor` linked to `/dev/null`) and the gate's own minimal `/dev`, as root in a container on the shared host. It passed. Ubuntu's package also masks `systemd-gpt-auto-generator` with a link to `/dev/null` in `/etc/systemd/system-generators`, and no link under `/etc/systemd`, `/usr/lib/systemd`, `/etc/udev` or `/usr/lib/udev` led into `/run`, `/tmp`, `/var/tmp`, `/proc`, `/sys` or `/dev` but to `/dev/null`. The gate as it stood one review round earlier, which judged every name a link resolves through without excepting `/dev/null`, a character device every account may write, refused the same root: every image the build publishes would have failed it.
