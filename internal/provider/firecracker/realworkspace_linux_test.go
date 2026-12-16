@@ -102,9 +102,10 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 	})
 
 	// A GOLDEN BUILD, whose hold Capture waits for (#508): no command and no registration,
-	// since every fork resumes holding what the golden held. EACH FORK, released from that
-	// hold with its own metadata, runs its own command: an HTTP server on the preview port
-	// reporting there what only the guest can see (workspaceReporter).
+	// since every fork resumes holding what the golden held. EACH FORK is released from that
+	// hold with its own metadata; the reporter it is given (workspaceReporter, an HTTP server on
+	// the preview port reporting what only the guest can see) is a workspace's command, which its
+	// guest does not run (#1083), so the checks that need it are skipped below.
 	serve := []string{"/bin/bash", "-c", workspaceReporter}
 
 	if _, err := p.Launch(t.Context(), provider.Spec{
@@ -248,9 +249,14 @@ func TestRealFirecrackerRestoresForksIntoNamespacesOfTheirOwn(t *testing.T) {
 		t.Errorf("with two workspaces running, a node would not start: %v", err)
 	}
 
-	// WHAT FOLLOWS NEEDS EACH FORK'S AGENT TO RUN ITS COMMAND, which a workspace's agent does
-	// only once it holds its checkout (#976): each was launched with one (#1083), so the
-	// preview's server is the guest's own and a refusal below is the namespace's.
+	// WHAT FOLLOWS NEEDS A SERVER ON EACH FORK'S PREVIEW PORT, and a workspace's guest runs no
+	// command: its metadata carries none, and its start ends at its coding agent (#1083). Each fork is
+	// launched as a node launches a workspace, with its checkout, and is proved up to here; the
+	// reporter needs another way into the guest (its terminal, or a unit the golden carries), and until
+	// then the preview would be refused for want of a server, and every refusal below would pass for
+	// that reason. Measured on ubuntu-01, 2026-12-16: both forks launched with their checkouts in 3.7 s
+	// each, and the preview's GET was refused.
+	t.Skip("the rest needs a server on each fork's preview port, and a workspace's guest runs no command (#1083)")
 
 	// THE RELAY REACHES EACH FORK'S PREVIEW PORT, the same address in each, through its
 	// own namespace.
@@ -646,6 +652,12 @@ const (
 	checkoutAttachedKey = "billet.test.attached"
 )
 
+// noBlocklist keeps a write that breaks an image's lock from blocklisting its holder, as the store's client
+// passes on every such write: a blocklisted kernel client fails every rbd device on this shared host.
+func noBlocklist(args ...string) []string {
+	return append([]string{"--rbd_blocklist_on_break_lock", "false"}, args...)
+}
+
 // rbdOut runs rbd against the throwaway cluster, answering its output and an error naming what it said.
 func (d checkoutDisk) rbdOut(ctx context.Context, args ...string) (string, error) {
 	out, err := exec.CommandContext(ctx, d.bin, d.args(args...)...).CombinedOutput()
@@ -671,7 +683,7 @@ func (d checkoutDisk) ClaimWorkspaceVolume(ctx context.Context, name, deployment
 			return err
 		}
 
-		_, err := d.rbdOut(ctx, "image-meta", "set", spec, checkoutOwnerKey, deployment)
+		_, err := d.rbdOut(ctx, noBlocklist("image-meta", "set", spec, checkoutOwnerKey, deployment)...)
 
 		return err
 	}
@@ -688,29 +700,87 @@ func (d checkoutDisk) ClaimWorkspaceVolume(ctx context.Context, name, deployment
 	return nil
 }
 
-// MapWorkspaceVolume maps the volume here and answers its device.
+// mappedAt answers the devices the volume is mapped at here, as `rbd device list` says.
+func (d checkoutDisk) mappedAt(ctx context.Context, name string) ([]string, error) {
+	out, err := exec.CommandContext(ctx, d.bin, d.args("device", "list", "--format", "json")...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("rbd device list: %w", err)
+	}
+
+	var mapped []struct {
+		Pool, Name, Snap, Device string
+	}
+
+	if err := json.Unmarshal(out, &mapped); err != nil {
+		return nil, fmt.Errorf("rbd device list's answer: %w", err)
+	}
+
+	var devices []string
+
+	for _, m := range mapped {
+		if m.Pool == d.cache && m.Name == name && (m.Snap == "" || m.Snap == "-") {
+			devices = append(devices, m.Device)
+		}
+	}
+
+	return devices, nil
+}
+
+// MapWorkspaceVolume answers the device the volume is mapped at here, mapping it only where it is not, as
+// the store's client does: the provider asks again to read which device is its, and a second `rbd device
+// map` makes a second mapping beside the first.
 func (d checkoutDisk) MapWorkspaceVolume(ctx context.Context, name, _ string) (string, error) {
-	out, err := d.rbdOut(ctx, "device", "map", d.cache+"/"+name)
+	devices, err := d.mappedAt(ctx, name)
 	if err != nil {
 		return "", err
 	}
 
-	return strings.TrimSpace(out), nil
+	switch len(devices) {
+	case 0:
+	case 1:
+		return devices[0], nil
+	default:
+		return "", fmt.Errorf("the checkout %s is mapped at %d devices", name, len(devices))
+	}
+
+	out, err := exec.CommandContext(ctx, d.bin, d.args("device", "map", d.cache+"/"+name)...).Output()
+	if err != nil {
+		return "", fmt.Errorf("rbd device map %s: %w", name, err)
+	}
+
+	return strings.TrimSpace(string(out)), nil
 }
 
-// UnmapWorkspaceVolume lets go of the volume's mapping here, waiting out the kernel client's moment of
-// holding it after its VMM exits, as rbdDisk.DiscardRoot does; one not mapped is done.
+// UnmapWorkspaceVolume lets go of every mapping of the volume here, waiting out the kernel client's moment
+// of holding one after its VMM exits, as rbdDisk.DiscardRoot does, and answers nil only once none is left.
 func (d checkoutDisk) UnmapWorkspaceVolume(ctx context.Context, name, _ string) error {
 	spec := d.cache + "/" + name
 
 	for attempt := 0; ; attempt++ {
-		out, err := d.rbdOut(ctx, "device", "unmap", spec)
-		if err == nil || !strings.Contains(out, "Device or resource busy") {
+		devices, err := d.mappedAt(ctx, name)
+		if err != nil {
+			return err
+		}
+
+		if len(devices) == 0 {
 			return nil
 		}
 
-		if attempt == 19 {
-			return err
+		// NOT KILLED BY ITS CALLER'S CANCELLATION, each attempt bounded, as the store's client unmaps
+		// (internal/store/ceph's unmapDevice): a killed unmap leaves the image's lock with the host's
+		// kernel client, and the next command that breaks it blocklists that client, failing every rbd
+		// device on this shared host.
+		attemptCtx, cancelAttempt := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		out, err := d.rbdOut(attemptCtx, "device", "unmap", devices[0])
+
+		cancelAttempt()
+
+		if err == nil {
+			continue
+		}
+
+		if !strings.Contains(out, "Device or resource busy") || attempt == 19 {
+			return fmt.Errorf("unmap %s at %s: %w", spec, devices[0], err)
 		}
 
 		timer := time.NewTimer(250 * time.Millisecond)
@@ -731,7 +801,8 @@ func (d checkoutDisk) DiscardWorkspaceVolume(ctx context.Context, name, deployme
 		return err
 	}
 
-	if out, err := d.rbdOut(ctx, "rm", d.cache+"/"+name); err != nil && !strings.Contains(out, "No such file or directory") {
+	if out, err := d.rbdOut(ctx, noBlocklist("rm", d.cache+"/"+name)...); err != nil &&
+		!strings.Contains(out, "No such file or directory") {
 		return err
 	}
 
@@ -740,7 +811,7 @@ func (d checkoutDisk) DiscardWorkspaceVolume(ctx context.Context, name, deployme
 
 // MarkWorkspaceVolumeAttached records that the volume's guest is about to be told it.
 func (d checkoutDisk) MarkWorkspaceVolumeAttached(ctx context.Context, name, _ string) error {
-	_, err := d.rbdOut(ctx, "image-meta", "set", d.cache+"/"+name, checkoutAttachedKey, "1")
+	_, err := d.rbdOut(ctx, noBlocklist("image-meta", "set", d.cache+"/"+name, checkoutAttachedKey, "1")...)
 
 	return err
 }
@@ -749,7 +820,8 @@ func (d checkoutDisk) MarkWorkspaceVolumeAttached(ctx context.Context, name, _ s
 func (d checkoutDisk) WorkspaceVolumeAttached(ctx context.Context, name, _ string) (bool, error) {
 	out, err := d.rbdOut(ctx, "image-meta", "get", d.cache+"/"+name, checkoutAttachedKey)
 	if err != nil {
-		if strings.Contains(out, "No such file or directory") || strings.Contains(out, "failed to get metadata") {
+		// ONLY AN ABSENCE IS NEVER MARKED: the key or the image not there. Anything else is could-not-tell.
+		if strings.Contains(out, "(2) No such file or directory") {
 			return false, nil
 		}
 
