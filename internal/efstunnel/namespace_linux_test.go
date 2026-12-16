@@ -124,7 +124,7 @@ func TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest(t *testing.T) {
 	// A NAMESPACE WITH A ROUTE INTO THE FIRST'S, through a device that is not its guest's: the
 	// route reaches the first's namespace, as a listener there bound to no device shows, and
 	// the home's listener refuses it.
-	open, err := listenIn(first, netip.AddrPortFrom(gateway, 2050))
+	open, err := listenIn(t.Context(), first, netip.AddrPortFrom(gateway, 2050))
 	if err != nil {
 		t.Fatalf("listen in the first workspace's namespace on no device: %v", err)
 	}
@@ -248,14 +248,16 @@ func dialFrom(ctx context.Context, ns *workspacenet.Namespace, port int, to neti
 }
 
 // listenIn listens on at in ns, bound to no device.
-func listenIn(ns *workspacenet.Namespace, at netip.AddrPort) (net.Listener, error) {
+func listenIn(ctx context.Context, ns *workspacenet.Namespace, at netip.AddrPort) (net.Listener, error) {
 	var ln net.Listener
 
 	err := ns.Do(func() error {
 		var err error
 
 		// THE SOCKET IS MADE ON THIS THREAD, IN THE NAMESPACE.
-		ln, err = net.Listen("tcp4", at.String())
+		var lc net.ListenConfig
+
+		ln, err = lc.Listen(ctx, "tcp4", at.String())
 
 		return err
 	})
