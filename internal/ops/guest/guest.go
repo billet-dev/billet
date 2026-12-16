@@ -207,6 +207,12 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 		"this guest is an application's golden build, unfit until its build recorded it built (#518)")
 	unrecorded := fs.Bool("unrecorded", false,
 		"with --application: the build recorded nothing, so the guest is unfit whatever a record says")
+	browserBuild := fs.Bool("browser", false,
+		"this guest is a browser golden's build, which checks Chrome's directory before it holds (#1109)")
+	chromeDigest := fs.String("chrome-digest", "",
+		"with --browser: the digest of Chrome's directory its image's completion said; none holds unverified")
+	chromeUnread := fs.Bool("chrome-unread", false,
+		"with --browser: the digest its metadata gives could not be read, so the guest is unfit")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -215,6 +221,15 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 	if *unrecorded && !*application {
 		return errors.New("billet guest hold: --unrecorded says an application's build recorded nothing, " +
 			"and is given only with --application")
+	}
+
+	if *browserBuild && *application {
+		return errors.New("billet guest hold: a build is a browser golden's or an application's, never both")
+	}
+
+	if (*chromeDigest != "" || *chromeUnread) && !*browserBuild {
+		return errors.New("billet guest hold: --chrome-digest and --chrome-unread say what a browser golden's " +
+			"build compares, and are given only with --browser")
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
@@ -322,6 +337,20 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 			return id, ""
 		},
 		Stopping: func() bool { return ctx.Err() != nil },
+	}
+
+	// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY ONCE, BEFORE IT ANSWERS ANYTHING (#1109):
+	// a cold digest takes seconds, past what the hold may spend on one connection, and nothing of
+	// a lease runs in a build to change it after. Unfit is said whatever the barrier would say.
+	if *browserBuild {
+		chrome := checkChromeAtHold(*chromeDigest, *chromeUnread, defaultBrowserChrome, guestbrowser.Harden,
+			guestbrowser.Digest, log)
+
+		fork.Chrome = func() (string, string) { return chrome.word, chrome.digest }
+
+		if chrome.unfit {
+			fork.Unfit = func() string { return guesthold.RefusedChrome }
+		}
 	}
 
 	// AN APPLICATION'S BUILD IS UNFIT UNTIL ITS OWN RECORD SAYS BUILT, its token's receiver

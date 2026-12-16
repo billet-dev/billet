@@ -67,7 +67,7 @@ func TestTheGuestAgentReconstructsAnArgvExactly(t *testing.T) {
 			spec := aSpec()
 			spec.Command = tc.command
 
-			md, err := metadata(spec)
+			md, err := metadata(spec, nil)
 			if err != nil {
 				t.Fatalf("metadata: %v", err)
 			}
@@ -752,7 +752,7 @@ func TestRegistryMirrorsRemainAStringLeafInGuestMetadata(t *testing.T) {
 		GHCRIO:   "https://ghcr-cache.home.example",
 		QuayIO:   "https://quay-cache.home.example",
 	}
-	md, err := metadata(spec)
+	md, err := metadata(spec, nil)
 	if err != nil {
 		t.Fatalf("metadata: %v", err)
 	}
@@ -776,7 +776,7 @@ func TestARegistryMirrorAuthorityIsAnOptionalLeafBesideTheMirrors(t *testing.T) 
 
 	leaf := func(spec provider.Spec) (string, bool) {
 		t.Helper()
-		md, err := metadata(spec)
+		md, err := metadata(spec, nil)
 		if err != nil {
 			t.Fatalf("metadata: %v", err)
 		}
@@ -999,7 +999,7 @@ func TestGuestCachesTravelBesideACacheSession(t *testing.T) {
 	if err := checkSpec(spec); err != nil {
 		t.Fatalf("checkSpec: %v", err)
 	}
-	md, err := metadata(spec)
+	md, err := metadata(spec, nil)
 	if err != nil {
 		t.Fatalf("metadata: %v", err)
 	}
@@ -1025,7 +1025,7 @@ func TestGuestCachesTravelBesideACacheSession(t *testing.T) {
 	}
 
 	spec.GuestCaches = nil
-	md, err = metadata(spec)
+	md, err = metadata(spec, nil)
 	if err != nil {
 		t.Fatalf("metadata: %v", err)
 	}

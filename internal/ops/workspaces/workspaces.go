@@ -845,8 +845,28 @@ func printGolden(out io.Writer, g workspace.Golden) {
 		fmt.Fprintf(out, "  rebuild:      %s\n", describeDeclaredRebuild(g.Rebuild))
 	}
 
+	if g.Kind == workspace.GoldenBrowser {
+		fmt.Fprintf(out, "  chrome:       %s\n", describeGoldenChrome(g.Chrome))
+	}
+
 	if g.Detail != "" {
 		fmt.Fprintf(out, "  detail:       %s\n", g.Detail)
+	}
+}
+
+// describeGoldenChrome is what a browser golden's builder said of Chrome's directory at its hold
+// (#1109), in words that say whose word it is: the guest's, never billet's proof of the image.
+func describeGoldenChrome(chrome workspace.GoldenChrome) string {
+	switch chrome {
+	case workspace.GoldenChromeVerified:
+		return "verified, as its builder's guest said at its hold: Chrome's directory matched the digest its " +
+			"image's completion said (the guest's word, not billet's proof)"
+	case workspace.GoldenChromeUnverified:
+		return "unverified: its builder compared Chrome's directory with nothing, its image's completion having " +
+			"said no digest of it, or its node or guest being older than the check"
+	default:
+		return "nothing said: built before billet checked Chrome's directory, or on a backend whose build has " +
+			"no hold that checks it"
 	}
 }
 

@@ -310,7 +310,7 @@ func samePublished(src, dst string) error {
 func (p *Provider) restoreInto(
 	ctx context.Context, api *vmmAPI, j jail, spec provider.Spec, res resources, held *leaseLock,
 ) (*Instance, error) {
-	md, err := metadata(spec)
+	md, err := metadata(spec, nil)
 	if err != nil {
 		return nil, err
 	}

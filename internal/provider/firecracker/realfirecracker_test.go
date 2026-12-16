@@ -629,6 +629,11 @@ func (d rbdDisk) GenerationComponents(context.Context, string) ([]string, bool, 
 	return []string{}, true, nil
 }
 
+// GenerationChrome answers that a real test's generations record no digest of Chrome's directory.
+func (d rbdDisk) GenerationChrome(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
 // GoldenSourceLive answers that every clone's generation is live: nothing reaps the
 // real test's generation while it runs.
 func (d rbdDisk) GoldenSourceLive(context.Context, string) error { return nil }
