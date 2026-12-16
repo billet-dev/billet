@@ -1,0 +1,14 @@
+{
+  "BrowserHosts.hosts[0].answered": {
+    "hosts": [
+      {
+        "host": "BrowserHosts.hosts[0].host",
+        "requests": 2035040303,
+        "answered": true
+      }
+    ],
+    "not_hostnames": 1565955077,
+    "dropped": 770192855,
+    "unrecorded": "BrowserHosts.unrecorded"
+  }
+}

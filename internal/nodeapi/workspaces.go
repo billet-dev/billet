@@ -312,6 +312,10 @@ type WorkspaceCommand struct {
 	// build: absent, a golden of its image alone. A node captures a build its jail records
 	// with an application only from a golden_capture naming the same one.
 	Application *GoldenApplication `json:"application,omitempty"`
+	// BrowserSession is the session a workspace_destroy of a browser session's compute stops
+	// (VersionBrowserTeardown, #1138): a node whose backend can hold its teardown to it destroys
+	// only that session's fork. Empty on any other command, and on a destroy of any other compute.
+	BrowserSession string `json:"browser_session,omitempty"`
 	// BrowserGolden says a golden_build builds a browser golden (VersionChromeCheck, #1109), whose guest
 	// checks Chrome's directory at its hold. A node below the version ignores it and builds the
 	// golden unchecked.

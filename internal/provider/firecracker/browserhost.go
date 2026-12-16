@@ -195,6 +195,45 @@ func (p *Provider) servesAsAsked(spec provider.Spec) bool {
 	return p.egress != nil && p.egress.Serves(spec.Name, spec.Egress)
 }
 
+var _ provider.BrowserTeardown = (*Provider)(nil)
+
+// DestroyBrowser ends instance only while its record, read under the same hold of the lease's
+// lock that stops its VMM, is not another's (#1138), as a launch's own teardown is held
+// (destroyUnserved, destroyUnproved): an instance recorded as another session's, a workspace's,
+// or with a checkout, is left as it is, its charge with it. A RECORD THAT NAMES NOTHING (no
+// workspace, no session, no checkout, or no record at all) is this compute's own restore cut off
+// before it recorded its session, under the compute's own name, and is ended as Destroy would end
+// it: refusing it would leave its compute charged for good, with nothing else to clear it. No jail
+// is nothing to hold it to, and its leftovers are cleaned up as Destroy cleans them.
+func (p *Provider) DestroyBrowser(ctx context.Context, instance, session string) (provider.Teardown, error) {
+	// A TEARDOWN NAMING NO SESSION IS REFUSED BEFORE ANYTHING, since a record naming nothing would
+	// otherwise be ended by it.
+	if !provider.SessionID(session) {
+		return provider.TeardownRequested, fmt.Errorf("firecracker: %w: the teardown names no session",
+			provider.ErrNotWorkspace)
+	}
+
+	err := p.destroyGuarded(ctx, instance, func(j jail) error {
+		// A RECORD THAT CANNOT BE READ STOPS NOTHING, its VMM among it: whose it is cannot be told, and
+		// a plain destroy that stopped the guest first still failed on it, holding the charge.
+		res, err := resourcesOf(j)
+		if err != nil {
+			return err
+		}
+
+		if namesNothing(res, instance) || sessionsFork(res, session) {
+			return nil
+		}
+
+		return fmt.Errorf("firecracker: %w: %s %w", provider.ErrNotWorkspace, instance, errNotThisSession)
+	})
+	if err != nil {
+		return provider.TeardownRequested, err
+	}
+
+	return provider.TeardownStopped, nil
+}
+
 // destroyUnserved ends spec's fork of session, not served as its start's full workspace, only
 // while its record, read under the same hold of the lease's lock as the teardown, still names
 // session and it is still not served so: what was not served when it was read may be by the time
@@ -343,6 +382,22 @@ func (p *Provider) browserConn(ctx context.Context, instance, session string) (n
 	}
 
 	return conn, res, nil
+}
+
+// namesNothing is whether res holds nothing but what a restore claims before it records what it is
+// for (its uid and gid, its tap and its cpus) and, from a teardown of the same lease whose jail
+// would not go, its root's release: a restore cut off before it recorded its session, or a jail
+// whose record is gone. Anything else (a runner's, a golden build's, a root a guest booted) is
+// another's, which a session's teardown never ends.
+func namesNothing(res resources, id string) bool {
+	rest := res
+	rest.UID, rest.GID, rest.Tap, rest.CPUs = 0, 0, "", ""
+
+	if rest.RootDiscarded == id {
+		rest.RootDiscarded = ""
+	}
+
+	return rest.zero()
 }
 
 // sessionsFork is whether res records a fork of session, in a namespace of its own and
