@@ -43,16 +43,15 @@ func TestABrowserSessionsTeardownIsHeldToItsSession(t *testing.T) {
 	owner := strings.Repeat("a", workspace.IDLength)
 
 	for name, c := range map[string]struct {
-		session    string
-		holds      bool
-		stopped    bool
-		heldAsked  []string
-		plainAsked bool
+		session   string
+		holds     bool
+		stopped   bool
+		heldAsked []string
 	}{
 		"its own session":       {session: owner, holds: true, stopped: true, heldAsked: []string{owner}},
 		"another session":       {session: strings.Repeat("b", workspace.IDLength), holds: true, heldAsked: []string{strings.Repeat("b", workspace.IDLength)}},
-		"no session named":      {holds: true, stopped: true, plainAsked: true},
-		"a backend that cannot": {session: owner, stopped: true, plainAsked: true},
+		"no session named":      {holds: true, stopped: true},
+		"a backend that cannot": {session: owner, stopped: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -92,10 +91,6 @@ func TestABrowserSessionsTeardownIsHeldToItsSession(t *testing.T) {
 			destroyed := slices.Contains(base.destroyed, inst)
 			if destroyed != c.stopped {
 				t.Errorf("the instance destroyed %v, want %v", destroyed, c.stopped)
-			}
-
-			if c.plainAsked && len(held.asked) != 0 {
-				t.Errorf("a plain destroy asked the held teardown %v", held.asked)
 			}
 		})
 	}

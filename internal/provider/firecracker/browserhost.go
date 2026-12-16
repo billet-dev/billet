@@ -214,12 +214,14 @@ func (p *Provider) DestroyBrowser(ctx context.Context, instance, session string)
 	}
 
 	err := p.destroyGuarded(ctx, instance, func(j jail) error {
+		// A RECORD THAT CANNOT BE READ STOPS NOTHING, its VMM among it: whose it is cannot be told, and
+		// a plain destroy that stopped the guest first still failed on it, holding the charge.
 		res, err := resourcesOf(j)
 		if err != nil {
 			return err
 		}
 
-		if namesNothing(res) || sessionsFork(res, session) {
+		if namesNothing(res, instance) || sessionsFork(res, session) {
 			return nil
 		}
 
@@ -382,10 +384,20 @@ func (p *Provider) browserConn(ctx context.Context, instance, session string) (n
 	return conn, res, nil
 }
 
-// namesNothing is whether res names no workspace, no session and no checkout: a restore cut off
-// before it recorded what it was for, or a jail whose record is gone.
-func namesNothing(res resources) bool {
-	return res.Workspace == nil && res.Browser == "" && res.Checkout == ""
+// namesNothing is whether res holds nothing but what a restore claims before it records what it is
+// for (its uid and gid, its tap and its cpus) and, from a teardown of the same lease whose jail
+// would not go, its root's release: a restore cut off before it recorded its session, or a jail
+// whose record is gone. Anything else (a runner's, a golden build's, a root a guest booted) is
+// another's, which a session's teardown never ends.
+func namesNothing(res resources, id string) bool {
+	rest := res
+	rest.UID, rest.GID, rest.Tap, rest.CPUs = 0, 0, "", ""
+
+	if rest.RootDiscarded == id {
+		rest.RootDiscarded = ""
+	}
+
+	return rest.zero()
 }
 
 // sessionsFork is whether res records a fork of session, in a namespace of its own and

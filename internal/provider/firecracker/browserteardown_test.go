@@ -68,8 +68,25 @@ func TestARecordThatNamesNothingIsEndedByItsSessionsTeardown(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			res.Workspace, res.Browser = nil, ""
-			if err := h.p.writeResources(j, res); err != nil {
+			// WHAT A RESTORE HOLDS BEFORE IT RECORDS ITS SESSION: its uid and gid, its tap and its cpus.
+			cut := resources{UID: res.UID, GID: res.GID, Tap: res.Tap, CPUs: "0-1"}
+			if err := h.p.writeResources(j, cut); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a teardown whose jail would not go": func(t *testing.T, h *harness) {
+			t.Helper()
+
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// ITS ROOT RELEASED BY A TEARDOWN OF ITS OWN LEASE, recorded before its jail would not go.
+			cut := resources{UID: res.UID, GID: res.GID, Tap: res.Tap, RootDiscarded: j.id}
+			if err := h.p.writeResources(j, cut); err != nil {
 				t.Fatal(err)
 			}
 		},
