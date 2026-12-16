@@ -425,6 +425,8 @@ type ReadOps interface {
 	ReadBrowserSessionEgressByProbe(ctx context.Context,
 		arg ledgerdb.ReadBrowserSessionEgressByProbeParams) ([]ledgerdb.BrowserSessionEgress, error)
 	ListStrictBrowserContexts(ctx context.Context, applicationID string) ([]ledgerdb.ListStrictBrowserContextsRow, error)
+	ListApplicationKeepAliveAnswers(ctx context.Context,
+		arg ledgerdb.ListApplicationKeepAliveAnswersParams) ([]ledgerdb.ListApplicationKeepAliveAnswersRow, error)
 	AwaitingBrowserSessionEgress(ctx context.Context, arg ledgerdb.AwaitingBrowserSessionEgressParams) ([]string, error)
 	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
 	ListBrowserSessionHostRecordsOf(ctx context.Context,

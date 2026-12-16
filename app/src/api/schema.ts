@@ -90,6 +90,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/browser/contexts/relogins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause */
+        get: operations["browserContextRelogins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/browser/contexts/{id}": {
         parameters: {
             query?: never;
@@ -1936,6 +1953,47 @@ export interface components {
             /** @description ExpirationTime is what a browser's subscription says of its own end, taken so its serialised subscription is posted as it is, and not read: a push service's 404 or 410 says when it ended. */
             expirationTime?: number | null;
             keys: components["schemas"]["api.PushSubscribeKeys"];
+        };
+        /** @description ReloginCountResponse is one class's keep-alive runs answered in the report's window. */
+        "api.ReloginCountResponse": {
+            /**
+             * Format: int64
+             * @description Answered is how many were answered signed_in or signed_out, SignedOut how many signed_out, and Rate SignedOut over Answered, absent where none was answered.
+             */
+            answered: number;
+            /**
+             * @description Class is what the runs are against their context's previous answered run (signed in, signed out or unknown): same_address, changed_address, or not_comparable (either run's address was not measured, or the context had no answered run before it within the time an address is kept).
+             * @enum {string}
+             */
+            class: "same_address" | "changed_address" | "not_comparable";
+            rate?: number | null;
+            /** Format: int64 */
+            signed_out: number;
+            /**
+             * Format: int64
+             * @description Unknown is how many were answered unknown, counted apart and never as signed in or out.
+             */
+            unknown: number;
+        };
+        /** @description ReloginReportResponse is an application's re-login report over [since, until). */
+        "api.ReloginReportResponse": {
+            /** @description Classes are the window's runs by class: same_address, changed_address, not_comparable. */
+            classes: components["schemas"]["api.ReloginCountResponse"][] | null;
+            more?: boolean;
+            /** @description Relogins are the changed-address runs answered signed_out, newest first, at most 50; More says older ones were left out. */
+            relogins: components["schemas"]["api.ReloginResponse"][] | null;
+            since: string;
+            until: string;
+        };
+        /** @description ReloginResponse is one keep-alive run answered signed_out at another address than its context's previous measured answered run. */
+        "api.ReloginResponse": {
+            at: string;
+            context_id: string;
+            external_id: string;
+            /** @description FromAddress is the previous run's measured address, and ToAddress this run's. */
+            from_address: string;
+            session_id: string;
+            to_address: string;
         };
         /** @description RepositoryCache is what one cache found for one repository's jobs: warm or cold. */
         "api.RepositoryCache": {
@@ -4104,6 +4162,83 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    browserContextRelogins: {
+        parameters: {
+            query?: {
+                /** @description the days before now the report covers, 1 to 30; absent, 7 */
+                days?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ReloginReportResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

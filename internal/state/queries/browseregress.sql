@@ -98,3 +98,23 @@ SELECT e.node
 SELECT session_id, probe, address, created_at, measured_at
   FROM browser_session_egress
  WHERE probe = @probe AND created_at >= CAST(@made_after AS TEXT);
+
+-- name: ListApplicationKeepAliveAnswers :many
+-- An application's keep-alive runs that started a session, after the place (@after_at, @after_id) in
+-- their order of (created_at, id), oldest first, each with its standing context's external id, its
+-- answer and its session's measured egress (#1565): what its re-login report reads, bounded by its
+-- own keep-alives' cadence, never by its sessions or another application's runs. Served by
+-- browser_keepalive_runs_application_started_idx (migration 164) in its order.
+SELECT k.id, k.context_id, k.session_id, k.answer, k.reason, k.created_at, c.external_id,
+       CAST(CASE WHEN e.session_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS probed,
+       CAST(COALESCE(e.address, '') AS TEXT) AS egress_address,
+       CAST(COALESCE(e.measured_at, '') AS TEXT) AS egress_measured_at
+  FROM browser_keepalive_runs k
+  JOIN browser_sessions s ON s.id = k.session_id AND s.application_id = k.application_id
+                         AND s.context_id = k.context_id
+  JOIN browser_contexts c ON c.id = k.context_id AND c.application_id = k.application_id AND c.deleted_at = ''
+  LEFT JOIN browser_session_egress e ON e.session_id = k.session_id
+ WHERE k.session_id <> '' AND k.application_id = @application_id
+   AND (k.created_at, k.id) > (CAST(@after_at AS TEXT), @after_id)
+ ORDER BY k.created_at, k.id
+ LIMIT CAST(@max_rows AS BIGINT);

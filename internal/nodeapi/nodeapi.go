@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 124
+	Version = 125
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1588,6 +1588,16 @@ const (
 	// held equal); an older node decodes a start leniently and would run the session whatever its
 	// address. MinVersion does not move.
 	VersionBrowserStrictEgress = 124
+
+	// VersionCaptureUnfit is the version from which golden_capture's answer says the build's guest
+	// answered unfit at its hold (WorkspaceResult.CaptureUnfit, #2157), by the hold's closed reason
+	// in golden_held's words, so the plane fails a golden still unfit past its grace rather than
+	// asking again on every pass for ever.
+	//
+	// REPORTED, NEVER REFUSED: a node below it says nothing, and the plane asks again as before; a
+	// node strips it for a plane below it, whose strict decoder would refuse the answer.
+	// MinVersion does not move.
+	VersionCaptureUnfit = 125
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

@@ -2112,9 +2112,9 @@ func chromeExited(b *browser, d time.Duration) bool {
 // exitPoll is how often a wait for Chrome's exit looks again for its watch lost.
 const exitPoll = 100 * time.Millisecond
 
-// fallbackWait is a process's one wait by its own handle, for when its watch was lost:
-// started once, by whichever finds the watch lost first, and from then the only answer
-// to whether it was reaped.
+// fallbackWait is a process's one wait by its own handle: started once, by the reap once its
+// watch says it exited or by whichever finds the watch lost first, and from then the only answer
+// to whether it was reaped, answered again to a stop asked again.
 type fallbackWait struct {
 	mu     sync.Mutex
 	done   chan struct{}
@@ -2138,8 +2138,11 @@ func (f *fallbackWait) start(cmd *exec.Cmd, after func()) <-chan struct{} {
 	go func() {
 		err := cmd.Wait()
 
-		// REAPED ONLY ON A STATUS: a wait that failed proved nothing.
-		reaped := cmd.ProcessState != nil
+		// REAPED ON A STATUS, or on ECHILD from the wait on the process's own handle: the kernel's
+		// word that it is no longer this process's child to reap, so it exited and was reaped
+		// already, its status lost (#1093), which no wait asked again would change. Any other
+		// failure proved nothing.
+		reaped := cmd.ProcessState != nil || errors.Is(err, syscall.ECHILD)
 
 		f.mu.Lock()
 		f.err, f.reaped = err, reaped
@@ -2167,6 +2170,7 @@ func (f *fallbackWait) signalGroup(cmd *exec.Cmd, lost *atomic.Bool, sig syscall
 	switch {
 	case f.done != nil:
 		return groupHanded
+	// DEFENSIVE: the state is written only by the one wait, which this answers groupHanded for.
 	case cmd.ProcessState != nil:
 		return groupReaped
 	case lost != nil && lost.Load():
@@ -2209,9 +2213,9 @@ func (f *fallbackWait) result() (bool, error) {
 // WHAT IT LEFT BEHIND GOES WITH IT, and its group is still its own: it is unreaped. Its
 // leader is ended besides through its own handle. A process that does not exit within
 // killBound of being killed (one held in the kernel) is not waited for: the stop holds no
-// lock for good on it, and the launch is kept, unproved, for a stop asked again. A watch
-// that was lost closes nothing, so the process is waited on by its own handle instead,
-// once, and that wait alone answers from then; a process still running then is killed
+// lock for good on it, and the launch is kept, unproved, for a stop asked again. It is reaped
+// by its one wait (fallbackWait), begun once it exited or once its watch was lost, which
+// closes nothing, and that wait alone answers from then; a process still running then is killed
 // through its handle all the same.
 func reapProcess(cmd *exec.Cmd, exited <-chan struct{}, lost *atomic.Bool, fb *fallbackWait, after func()) (bool, error) {
 	if cmd == nil {
@@ -2236,22 +2240,11 @@ func reapProcess(cmd *exec.Cmd, exited <-chan struct{}, lost *atomic.Bool, fb *f
 		return false, nil
 	}
 
-	// A WATCH LOST WHILE THIS WAITED handed the process to the wait on its handle, which
-	// has reaped it: that wait answers, never a second one.
-	if done := fb.started(); done != nil {
-		return joinFallback(cmd, done, fb)
-	}
-
-	err := cmd.Wait()
-	if cmd.ProcessState == nil {
-		return false, err
-	}
-
-	if after != nil {
-		after()
-	}
-
-	return true, err
+	// THE ONE WAIT ON ITS HANDLE, begun now or by a watch lost while this waited, answers, and
+	// answers again a stop asked again: a wait asked again on a process reaped elsewhere would
+	// only fail again, keeping the launch until the engine restarts (#1093), and one on a Cmd
+	// whose context could be cancelled would block on it.
+	return joinFallback(cmd, fb.start(cmd, after), fb)
 }
 
 // joinFallback kills cmd through its handle unless its wait has answered, and joins that
@@ -2282,6 +2275,7 @@ func reapDisplay(b *browser) bool {
 		return true
 	}
 
+	// ITS STATE IS WRITTEN ONLY BY ITS ONE WAIT, so the second test is defensive.
 	if b.xvfbWait.started() == nil && b.xvfb.ProcessState == nil {
 		if b.xvfbExited == nil {
 			b.xvfbExited, b.xvfbLost, _ = child(b.xvfb)
@@ -2290,11 +2284,12 @@ func reapDisplay(b *browser) bool {
 		b.xvfbWait.signalGroup(b.xvfb, b.xvfbLost, syscall.SIGTERM)
 
 		if within(b.xvfbExited, xvfbExitBound) {
-			// REAPED ONLY ON A STATUS, as everywhere: a wait that failed leaves the
-			// display unproved, and the launch kept.
-			_ = b.xvfb.Wait() //nolint:errcheck // judged by the status it leaves
+			// THE ONE WAIT ON ITS HANDLE, as Chrome's: its answer stands for a stop asked again.
+			<-b.xvfbWait.start(b.xvfb, nil)
 
-			return b.xvfb.ProcessState != nil
+			reaped, _ := b.xvfbWait.result() //nolint:errcheck // only whether it was reaped is asked
+
+			return reaped
 		}
 	}
 
@@ -2342,6 +2337,14 @@ func (e *Engine) processesEnded(ctx context.Context, b *browser) bool {
 		e.cfg.Log.Warn("the display did not exit when it was killed")
 
 		return false
+	}
+
+	// A PROCESS REAPED OUTSIDE ITS OWN WAIT is reaped, its status lost; but something reaped it
+	// that should not have, and its group may have been signalled once it was freed, so it is said.
+	for what, fb := range map[string]*fallbackWait{"Chrome": &b.chromeWait, "the display": &b.xvfbWait} {
+		if _, err := fb.result(); errors.Is(err, syscall.ECHILD) {
+			e.cfg.Log.Warn("a launch's process was reaped outside its own wait, its status lost", "process", what)
+		}
 	}
 
 	if !e.leafEnded(ctx, b) {

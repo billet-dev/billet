@@ -78,6 +78,10 @@ var completionFailures = map[string]string{
 	"unfinished":    "the image could not be finished after it",
 }
 
+// guestBillet is billet in a guest image, root's alone (build-guest-image.sh's
+// install_guest_billet).
+const guestBillet = "/usr/libexec/billet/billet"
+
 // completionVersionPattern is what a recorded version may be, the same shape the
 // store accepts.
 var completionVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+:~_-]{0,63}$`)
@@ -161,6 +165,14 @@ var errCompletionLeftRunning = errors.New("the completion microVM was not proved
 // and hides where the space went.
 var errCompletionLeftAttached = errors.New("the completion's loop device could not be detached")
 
+// completion is what a completion's guest reported and this node accepted: the version
+// installed of each component, and the digest of Chrome's directory it reported once it
+// installed Chrome (#1109), empty where it reported none.
+type completion struct {
+	Installed map[string]string
+	Chrome    string
+}
+
 // completeImage installs plan.Install into the root filesystem at raw, through a
 // completion microVM, and returns the version installed of each. It fails unless
 // every one was installed and the filesystem checked clean afterwards, and on
@@ -169,21 +181,21 @@ func completeImage(
 	ctx context.Context, env cli.Env, cfg *config.Config,
 	image, raw, kernelDir string, plan completionPlan, wait time.Duration,
 	asPublished importAsPublished,
-) (map[string]string, error) {
+) (completion, error) {
 	if len(plan.Install) == 0 {
-		return map[string]string{}, nil
+		return completion{Installed: map[string]string{}}, nil
 	}
 
 	fmt.Fprintf(env.Stdout, "completing %s with %s\n", image, strings.Join(plan.names(), ", "))
 
 	store, err := openCompletionStore(cfg)
 	if err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	deployment, err := verifyDeploymentID(cfg)
 	if err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	// THE PROBE LOCK IS HELD FROM BEFORE THE LEFTOVERS ARE REMOVED UNTIL THE ROOT IS
@@ -192,7 +204,7 @@ func completeImage(
 	// before the other has cloned it.
 	lock, err := takeProbeLock(cfg.Node.LockDir, deployment)
 	if err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	defer func() {
@@ -202,7 +214,7 @@ func completeImage(
 	}()
 
 	if err := lock.hold(); err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	owner := cfg.Node.Name
@@ -210,7 +222,7 @@ func completeImage(
 	// LEFTOVERS FIRST, and only this node's: another node's completion root may be
 	// booting its completion right now.
 	if err := store.RemoveCompletionRoots(ctx, image, owner); err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	// THE ROOT IS CHOSEN, AND ANY IMPORT OF THE IMAGE AS PUBLISHED MADE, BEFORE raw
@@ -218,7 +230,7 @@ func completeImage(
 	// change, it would be neither the published image nor the result.
 	root, isCompletionRoot, err := completionRoot(ctx, env, store, image, kernelDir, asPublished)
 	if err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	installed, completeErr := completeOnRoot(ctx, env, cfg, deployment, lock, root, isCompletionRoot, raw,
@@ -244,7 +256,7 @@ func completeImage(
 	}
 
 	if completeErr != nil {
-		return nil, completeErr
+		return completion{}, completeErr
 	}
 
 	return installed, nil
@@ -303,9 +315,9 @@ func regularFileExists(path string) bool {
 func completeOnRoot(
 	ctx context.Context, env cli.Env, cfg *config.Config, deployment string, lock *probeLock,
 	root string, isCompletionRoot bool, raw string, plan completionPlan, wait time.Duration,
-) (map[string]string, error) {
+) (completion, error) {
 	if err := growForCompletion(raw, plan); err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	// MARKED KEPT BEFORE IT IS ATTACHED (#1577), so a pull killed while the loop device
@@ -314,7 +326,7 @@ func completeOnRoot(
 	// nothing; the mark goes only once the device is detached.
 	unmark, err := keepPullDir(filepath.Dir(raw))
 	if err != nil {
-		return nil, fmt.Errorf("billet images pull: cannot mark %s kept before attaching %s: %w",
+		return completion{}, fmt.Errorf("billet images pull: cannot mark %s kept before attaching %s: %w",
 			filepath.Dir(raw), raw, err)
 	}
 
@@ -322,7 +334,7 @@ func completeOnRoot(
 	if err != nil {
 		unmark()
 
-		return nil, err
+		return completion{}, err
 	}
 
 	installed, gone, runErr := runCompletion(ctx, env, cfg, deployment, lock, root, isCompletionRoot,
@@ -331,7 +343,7 @@ func completeOnRoot(
 	// DETACHED ONLY ONCE THE MICROVM IS PROVED GONE. A guest that may still be
 	// running may still be writing, and a detach under it cuts off the write.
 	if !gone {
-		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s, which it "+
+		return completion{}, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s, which it "+
 			"may still be writing, are left in place", errCompletionLeftRunning, device, raw))
 	}
 
@@ -339,20 +351,20 @@ func completeOnRoot(
 	defer cancel()
 
 	if err := detach(detachCtx); err != nil {
-		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
+		return completion{}, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
 			errCompletionLeftAttached, device, raw, err))
 	}
 	// A DETACH THAT SUCCEEDED MAY ONLY HAVE ASKED FOR ONE: the kernel defers a busy
 	// device's to its last close, so what it backs now is asked (#1577).
 	if err := proveDetached(device, raw); err != nil {
-		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
+		return completion{}, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
 			errCompletionLeftAttached, device, raw, err))
 	}
 
 	unmark()
 
 	if runErr != nil {
-		return nil, runErr
+		return completion{}, runErr
 	}
 
 	return installed, nil
@@ -422,30 +434,30 @@ func growForCompletion(raw string, plan completionPlan) error {
 func runCompletion(
 	ctx context.Context, env cli.Env, cfg *config.Config, deployment string, lock *probeLock,
 	root string, isCompletionRoot bool, device string, plan completionPlan, wait time.Duration,
-) (map[string]string, bool, error) {
+) (completion, bool, error) {
 	// THE PROBE'S IDENTITY, so the node's sweep leaves the microVM alone.
 	// THE PROBE'S OWN IDENTITY, its root disks' discards recorded for the node's deployment (#1518).
 	prov, err := newCompletionProvider(cfg, probeDeployment(deployment), deployment)
 	if err != nil {
-		return nil, true, err
+		return completion{}, true, err
 	}
 
 	lease, err := probeLeaseID(deployment)
 	if err != nil {
-		return nil, true, err
+		return completion{}, true, err
 	}
 
 	if err := lock.hold(); err != nil {
-		return nil, true, err
+		return completion{}, true, err
 	}
 
 	// A PROBE AN EARLIER RUN LEFT is not one holding this device, so failing to
 	// remove it leaves nothing of this run's behind.
 	if err := destroyProbe(ctx, prov, provider.InstanceName(lease)); err != nil {
-		return nil, true, err
+		return completion{}, true, err
 	}
 
-	var installed map[string]string
+	var installed completion
 
 	probe := guestProbe{
 		command: "billet images pull",
@@ -479,7 +491,7 @@ func runCompletion(
 	result := runGuestProbe(ctx, env, prov, cfg.Node.Firecracker.Bridge,
 		cfg.Node.Firecracker.ImageVerifyPort, probe, lock.hold)
 	if err := errors.Join(result.verdict, result.cleanup); err != nil {
-		return nil, result.gone, err
+		return completion{}, result.gone, err
 	}
 
 	return installed, result.gone, nil
@@ -559,10 +571,20 @@ func completionCommand(addr string, components []string) string {
 // completionScript is completionCommand with its paths named, so a test can run it
 // against a directory of its own.
 func completionScript(addr string, components []string, dev, mnt, report string) string {
+	// CHROME'S DIRECTORY DIGESTED BY THE IMAGE'S OWN BILLET, chrooted into it once its completer
+	// ran (#1109), so the digest a fork's hold takes later is billet's version 1 over the
+	// same paths. An image whose billet predates the digest prints none, and reports none.
+	digest := ""
+	if slices.Contains(components, string(config.ComponentGoogleChrome)) {
+		digest = `
+	chrome=$(sudo chroot "$mnt" ` + guestBillet + ` guest browser digest --version 1 2>/dev/null) || chrome=`
+	}
+
 	return `set -u
 dev=` + dev + `
 mnt=` + mnt + `
 report=` + report + `
+chrome=
 prepare() {
 	sudo mkdir -p "$mnt" || return 1
 	sudo mount "$dev" "$mnt" || return 1
@@ -575,7 +597,7 @@ prepare() {
 prepared=1
 if prepare; then
 	sudo env BILLET_COMPLETION_REPORT="$report" chroot "$mnt" /opt/billet/complete/run ` +
-		strings.Join(components, " ") + ` >/dev/null 2>&1
+		strings.Join(components, " ") + ` >/dev/null 2>&1` + digest + `
 	prepared=0
 fi
 sudo umount -R "$mnt" >/dev/null 2>&1
@@ -590,6 +612,10 @@ fi
 	echo "prepared=$prepared"
 	echo "unmounted=$unmounted"
 	echo "fsck=$fsck"
+	case $chrome in
+	'' | *[!0-9a-f]*) ;;
+	*) [ "${#chrome}" -eq 64 ] && echo "chrome=$chrome" ;;
+	esac
 	sudo cat "$report" 2>/dev/null | grep -E '^(installed|failed|why)=' | head -n ` +
 		fmt.Sprint(maxReportLines) + `
 } | curl -sf --max-time 30 --data-binary @- http://` + addr + `/report
@@ -601,10 +627,10 @@ fi
 //
 // NOTHING THE GUEST WROTE IS QUOTED. A component is named only once it matches one
 // this pull asked for, and a version only once it matches the store's pattern.
-func checkCompletionReport(body, secret string, plan completionPlan) (map[string]string, error) {
-	fields, err := completionReportFields(body, maxReportLines+4)
+func checkCompletionReport(body, secret string, plan completionPlan) (completion, error) {
+	fields, err := completionReportFields(body, maxReportLines+5)
 	if err != nil {
-		return nil, err
+		return completion{}, err
 	}
 
 	one := func(key string) (string, bool) {
@@ -614,7 +640,7 @@ func checkCompletionReport(body, secret string, plan completionPlan) (map[string
 	}
 
 	if v, ok := one("jit"); !ok || v != secret {
-		return nil, errors.New("billet images pull: the completion's report did not carry this " +
+		return completion{}, errors.New("billet images pull: the completion's report did not carry this " +
 			"run's secret, so it is not this run's guest")
 	}
 
@@ -624,12 +650,34 @@ func checkCompletionReport(body, secret string, plan completionPlan) (map[string
 		{"fsck", "the image's filesystem did not check clean after its completer ran"},
 	} {
 		if v, ok := one(step.key); !ok || v != "0" {
-			return nil, fmt.Errorf("billet images pull: %s, so it has not been imported", step.failed)
+			return completion{}, fmt.Errorf("billet images pull: %s, so it has not been imported", step.failed)
 		}
 	}
 
-	return checkCompleterLines(fields, plan,
-		[]string{"jit", "prepared", "unmounted", "fsck", "installed", "failed", "why"})
+	installed, err := checkCompleterLines(fields, plan,
+		[]string{"jit", "prepared", "unmounted", "fsck", "chrome", "installed", "failed", "why"})
+	if err != nil {
+		return completion{}, err
+	}
+
+	// WHAT THE GUEST SAID OF CHROME'S DIRECTORY (#1109), one digest or none, kept only once
+	// Chrome was installed: the guest's word, recorded as such and never quoted.
+	done := completion{Installed: installed}
+
+	switch chrome := fields["chrome"]; {
+	case len(chrome) > 1:
+		return completion{}, errors.New("billet images pull: the completion reported more than one digest of " +
+			"Chrome's directory")
+	case len(chrome) == 1 && !ceph.IsChromeDigest(chrome[0]):
+		return completion{}, errors.New("billet images pull: the completion reported a digest of Chrome's " +
+			"directory that is not one")
+	case len(chrome) == 1:
+		if _, ok := installed[string(config.ComponentGoogleChrome)]; ok {
+			done.Chrome = chrome[0]
+		}
+	}
+
+	return done, nil
 }
 
 // completionReportFields splits a completion's report into its key=value lines,

@@ -52,11 +52,22 @@ func (c *Controller) goldens(ctx context.Context) error {
 		}
 	}
 
-	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten.
+	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten, and so is
+	// when its guest first answered unfit (#2157).
 	c.settleBuildTokens(building)
+
+	for id := range c.unfitCaptures {
+		if !building[id] {
+			delete(c.unfitCaptures, id)
+		}
+	}
 
 	return errors.Join(errs...)
 }
+
+// captureUnfitGrace is how long a golden's capture must go on being answered unfit at its hold
+// before the golden fails (#2157): longer than a guest's barrier takes to judge again.
+const captureUnfitGrace = 2 * time.Minute
 
 // build starts a golden's builder, captures it once it runs, and records the
 // evidence only from the node process that took the builder's launch.
@@ -137,6 +148,43 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
 			"an earlier capture paused its builder's guest and published nothing, so it cannot be captured; "+
 				"build it again")
+	}
+
+	// A CAPTURE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157), only from a process whose pairing
+	// carries the word and with nothing published: the golden fails with the hold's closed reason,
+	// its builder stopped on proof as any failed golden's is. BUT ONLY ONCE IT IS STILL UNFIT
+	// captureUnfitGrace AFTER IT FIRST WAS: a guest's barrier answers unfit where it could not tell
+	// (its judgement past its bound, a read that failed, a unit starting), which a later asking can
+	// answer held, and could-not-tell never fails a golden for good. Only the capture's own hold is
+	// weighed: an answer between that is not its unfit (an error, no answer, an application's
+	// golden_held) begins nothing again, so no pair of answers can hold a golden building for
+	// ever; a guest held at its capture is captured, and its golden leaves building.
+	if res.Workspace != nil && res.Workspace.CaptureUnfit != "" && res.Workspace.Evidence == nil &&
+		target.Wire >= nodeapi.VersionCaptureUnfit {
+		reason := res.Workspace.CaptureUnfit
+		if !nodeapi.ValidUnfit(reason) || nodeapi.NodeUnfit(reason) {
+			reason = nodeapi.UnfitGuest
+		}
+
+		first, seen := c.unfitCaptures[b.ID]
+		if !seen {
+			first = c.now()
+			c.unfitCaptures[b.ID] = first
+			c.log.Info("a golden's guest answered unfit at its hold; its capture is asked again until it is "+
+				"still unfit past the grace", "golden", g.ID, "builder", b.ID, "node", b.Node, "reason", reason,
+				"grace", captureUnfitGrace)
+		}
+
+		if c.since(first) < captureUnfitGrace {
+			return nil
+		}
+
+		c.log.Warn("a golden's guest is still unfit at its hold; the build fails", "golden", g.ID,
+			"builder", b.ID, "node", b.Node, "reason", reason, "error", res.Error)
+
+		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+			"its guest refused at its hold: "+reason+", and still did "+captureUnfitGrace.String()+
+				" later, so it can never be captured; build it again")
 	}
 
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore

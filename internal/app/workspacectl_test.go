@@ -31,9 +31,13 @@ const (
 // the way a node that runs workspaces would and recording what it was asked.
 type scriptedWire struct {
 	epoch int64
-	// unwound answers every capture as one an earlier capture made impossible (#1434).
-	unwound bool
-	disks   []nodeapi.GoldenDisk
+	// unwound answers every capture as one an earlier capture made impossible (#1434), and unfit
+	// every capture as one whose guest answered unfit at its hold, for its reason (#2157), and
+	// captureFails every capture as one its node failed before any hold answered.
+	unwound      bool
+	unfit        string
+	captureFails bool
+	disks        []nodeapi.GoldenDisk
 	// unattempted answers every start as one nothing acted on, and storageDenied, when set, says
 	// which deny entry covers which storage network beside it (#1470).
 	unattempted   bool
@@ -362,6 +366,19 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			return nodeapi.CommandResult{Error: "an earlier capture paused the build's guest and published nothing",
 				Workspace: &nodeapi.WorkspaceResult{CaptureUnwound: true}}, incarnation, nil
 		}
+
+		if w.captureFails {
+			return nodeapi.CommandResult{Error: "firecracker: dial the hold: connection refused",
+				Workspace: &nodeapi.WorkspaceResult{}}, incarnation, nil
+		}
+
+		// AN UNFIT CAPTURE THAT ALSO CAPTURES says both, as no node does.
+		if w.unfit != "" && !w.captures {
+			return nodeapi.CommandResult{Error: "the guest never reached its hold: it cannot be a golden",
+				Workspace: &nodeapi.WorkspaceResult{CaptureUnfit: w.unfit}}, incarnation, nil
+		}
+
+		res.Workspace.CaptureUnfit = w.unfit
 
 		if w.captures {
 			res.Workspace.Evidence = &nodeapi.SnapshotEvidence{
