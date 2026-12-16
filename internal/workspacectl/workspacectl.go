@@ -158,8 +158,9 @@ type Controller struct {
 	aloneMu   sync.Mutex
 	leftAlone map[string]bool
 
-	// agentRetries is each workspace whose suspension its guest refused because the coding agent
-	// did not end in time (#1682), asked again once a little later: this process's own, so a
+	// agentRetries is each workspace whose suspension is asked again: once, a little later, where
+	// its guest refused it because the coding agent did not end in time (#1682), or backing off
+	// within a bound where nothing in its guest listened yet (#2186). This process's own, so a
 	// restart forgoes a retry, which refuses nothing.
 	retryMu      sync.Mutex
 	agentRetries map[string]agentRetry
