@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
@@ -15,7 +14,7 @@ import (
 // checkCommentsApp proves a target's comments App (#519) as checkWorkspacesApp proves its workspaces App,
 // and answers a verdict `billet check` fails on, or nil: a verdict is fatal, could-not-tell is said, and an
 // absent key is said and fails nothing, since nothing but a comment reads it and no runner may stop for it.
-func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, target config.GitHubTarget,
+func checkCommentsApp(ctx context.Context, keys *keyReadBudget, env cli.Env, cfg *config.Config, target config.GitHubTarget,
 	skipNetwork bool,
 ) error {
 	c, ok := cfg.CommentsAppOf(target.Name)
@@ -23,16 +22,32 @@ func checkCommentsApp(ctx context.Context, env cli.Env, cfg *config.Config, targ
 		return nil
 	}
 
-	fmt.Fprintf(env.Stdout, "comments app %d, installation %d, key %s\n", c.AppID, c.InstallationID,
-		c.PrivateKeyPath)
+	where := app.CommentsKeyLocation(cfg, target.Name)
 
-	key, err := app.ResolveCommentsAppKey(cfg, target.Name)
+	fmt.Fprintf(env.Stdout, "comments app %d, installation %d, key %s\n", c.AppID, c.InstallationID, where)
+
+	// A STORE'S KEY IS A NETWORK READ, which maintenance asks of nothing.
+	if skipNetwork && cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM {
+		fmt.Fprintf(env.Stdout, "comments    (its key in the store and verification skipped during maintenance)\n")
+
+		return nil
+	}
+
+	// BOUNDED by what is left of the budget every optional key's read in this check shares.
+	readCtx, cancelRead := keys.start(ctx)
+	key, err := app.ResolveCommentsAppKey(readCtx, cfg, target.Name)
+	cancelRead()
 
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, app.ErrAppKeyMissing):
 		fmt.Fprintf(env.Stdout, "comments    key missing at %s: no pull request is commented on until it is "+
-			"replaced (generate a new key on the App's settings page; backups do not carry it yet, %s)\n",
-			c.PrivateKeyPath, config.WorkspacesAppKeyFollowUp)
+			"replaced (%s)\n", where, missingKeyRemedy(cfg, "--comments", target.Name))
+
+		return nil
+	case errors.Is(err, app.ErrAppKeyUnread):
+		// COULD-NOT-TELL, never a failure: the key is optional to everything but this App, and a store
+		// that did not answer says nothing of it.
+		fmt.Fprintf(env.Stdout, "comments    UNVERIFIED: %v\n", err)
 
 		return nil
 	case err != nil:

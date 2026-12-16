@@ -185,8 +185,9 @@ func TestAWorkspacesAppIsCheckedWithoutAServer(t *testing.T) {
 	}
 }
 
-// THE KEY LIVES IN A FILE OR NOWHERE YET, and a block the store or a broker would
-// have to serve is refused by name, citing where that is tracked.
+// THE KEY LIVES IN A FILE, OR THE STORE'S PARAMETER UNDER aws-ssm (#991), never both;
+// and a block a broker would have to serve is refused by name, citing where that is
+// tracked (#2149).
 func TestAWorkspacesAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 	t.Parallel()
 
@@ -195,10 +196,16 @@ func TestAWorkspacesAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 	ssm := strings.Replace(keylessServerWith("  identity_dir: "+t.TempDir()+"\n  identity:\n    backend: aws-ssm\n"+
 		"    aws_ssm:\n      region: us-west-2\n      prefix: /billet/prod\n"), "server:\n", ws+"server:\n", 1)
 
-	_, err := loadServer(t, ssm)
-	if err == nil || !strings.Contains(err.Error(), "server.identity.backend is aws-ssm") ||
-		!strings.Contains(err.Error(), WorkspacesAppKeyFollowUp) {
-		t.Errorf("a workspaces App under the identity store was not refused by name: %v", err)
+	if _, err := loadServer(t, ssm); err != nil {
+		t.Errorf("a workspaces App under the identity store, its key the store's, does not load: %v", err)
+	}
+
+	withPath := strings.Replace(ssm, ws, ws+"    private_key_path: /etc/billet/ws.pem\n", 1)
+
+	_, err := loadServer(t, withPath)
+	if err == nil || !strings.Contains(err.Error(), "workspaces_app.private_key_path is written and "+
+		"server.identity.backend is aws-ssm, which are two spellings") {
+		t.Errorf("a workspaces App's key path under the identity store was not refused by name: %v", err)
 	}
 
 	broker := strings.Replace(keylessServerWith("  state_dir: "+t.TempDir()+"\n  token_broker:\n"+
@@ -206,7 +213,8 @@ func TestAWorkspacesAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 		"server:\n", ws+"    private_key_path: /etc/billet/ws.pem\nserver:\n", 1)
 
 	_, err = loadServer(t, broker)
-	if err == nil || !strings.Contains(err.Error(), "server.token_broker is set: a broker mints no workspace token") {
+	if err == nil || !strings.Contains(err.Error(), "server.token_broker is set: a broker mints no workspace token") ||
+		!strings.Contains(err.Error(), BrokerSecondAppsFollowUp) {
 		t.Errorf("a workspaces App beside a broker was not refused by name: %v", err)
 	}
 
@@ -251,5 +259,25 @@ func TestASharingTargetsWorkspacesAppIsChecked(t *testing.T) {
 			!strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
+	}
+}
+
+// THE STORE'S REGION IS AN AWS REGION, since it is spelled into the host a deployment's keys are
+// sent to; and a store block that is missing is said, never dereferenced, beside a key path.
+func TestTheIdentityStoresRegionIsAnAWSRegion(t *testing.T) {
+	t.Parallel()
+
+	ws := "  workspaces_app:\n    app_id: 777\n    installation_id: 888\n"
+
+	bad := strings.Replace(keylessServerWith("  identity_dir: "+t.TempDir()+"\n  identity:\n    backend: aws-ssm\n"+
+		"    aws_ssm:\n      region: evil.example/x\n      prefix: /billet/prod\n"), "server:\n", ws+"server:\n", 1)
+	if _, err := loadServer(t, bad); err == nil || !strings.Contains(err.Error(), `region "evil.example/x" is not an AWS region`) {
+		t.Errorf("a region that is no AWS region: %v", err)
+	}
+
+	missing := strings.Replace(keylessServerWith("  identity_dir: "+t.TempDir()+"\n  identity:\n    backend: aws-ssm\n"),
+		"server:\n", ws+"    private_key_path: /etc/billet/ws.pem\nserver:\n", 1)
+	if _, err := loadServer(t, missing); err == nil || !strings.Contains(err.Error(), "server.identity.aws_ssm is required") {
+		t.Errorf("an aws-ssm backend with no aws_ssm block: %v", err)
 	}
 }

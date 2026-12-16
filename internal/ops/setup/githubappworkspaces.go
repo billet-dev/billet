@@ -37,11 +37,15 @@ type secondApp struct {
 	of func(cfg *config.Config, target string) (SecondAppBlock, bool)
 	// say discloses the App's set before anything is created; an error is a disclosure not made.
 	say func(w io.Writer, target config.GitHubTarget) error
+	// keyParam is where the App's key lives in an identity store, for a target (#991).
+	keyParam func(ssm *config.IdentitySSMConfig, target string) string
+	// checkWord is the word `billet check` begins this App's line with.
+	checkWord string
 }
 
 var workspacesApp = secondApp{
 	role: github.RoleWorkspaces, flag: "--workspaces", noun: "workspaces App", block: "workspaces_app",
-	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions,
+	keyFile: workspacesKeyFile, say: sayWorkspacesPermissions, keyParam: app.WorkspacesKeyPath, checkWord: "workspaces",
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		t, ok := cfg.GitHubTarget(target)
 		if !ok || t.WorkspacesApp == nil {
@@ -57,7 +61,7 @@ var workspacesApp = secondApp{
 
 var commentsApp = secondApp{
 	role: github.RoleComments, flag: "--comments", noun: "comments App", block: "comments_app",
-	keyFile: commentsKeyFile, say: sayCommentsPermissions,
+	keyFile: commentsKeyFile, say: sayCommentsPermissions, keyParam: app.CommentsKeyPath, checkWord: "comments",
 	of: func(cfg *config.Config, target string) (SecondAppBlock, bool) {
 		c, ok := cfg.CommentsAppOf(target)
 		if !ok {
@@ -117,11 +121,8 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	switch {
 	case cfg.Server != nil && cfg.Server.TokenBroker != nil:
-		return fmt.Errorf("%s has server.token_broker, and a %s's key is kept only in a file on "+
-			"this host so far (%s)", o.cfgPath, k.noun, config.WorkspacesAppKeyFollowUp)
-	case cfg.Server != nil && cfg.Server.IdentityBackendKind() == config.IdentitySSM:
-		return fmt.Errorf("%s keeps its keys in Parameter Store, and a %s's key is kept only in a "+
-			"file so far (%s)", o.cfgPath, k.noun, config.WorkspacesAppKeyFollowUp)
+		return fmt.Errorf("%s has server.token_broker, and a broker mints no %s token yet, so a brokered "+
+			"deployment holds no %s (%s)", o.cfgPath, k.noun, k.noun, config.BrokerSecondAppsFollowUp)
 	case has:
 		return fmt.Errorf("%s already has a %s (%d); remove its %s block first to "+
 			"replace it", target.Where(), k.noun, existing.AppID, k.block)
@@ -155,6 +156,17 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 			"run it again", plan.path, target.Name)
 	}
 
+	// UNDER AN IDENTITY STORE THE KEY IS ITS PARAMETER (#991), FROM THE SNAPSHOT THE BLOCK IS WRITTEN
+	// INTO: a store, a region or a prefix changed since the first read is the one the deployment will
+	// read from, so it is the one published to. The key is written to the file first, as the runner
+	// App's is, so a publication that fails leaves it for `store-key`, and the block names no path.
+	if planned.Server != nil && planned.Server.TokenBroker != nil {
+		return fmt.Errorf("%s changed while it was read: it has server.token_broker, and a broker mints no %s "+
+			"token yet (%s)", plan.path, k.noun, config.BrokerSecondAppsFollowUp)
+	}
+
+	stored := planned.Server != nil && planned.Server.IdentityBackendKind() == config.IdentitySSM
+
 	// A PROBE'S APP IS NO OTHER'S: one past every App the file names, since config
 	// refuses a second App that is any target's runner, workspaces or comments App.
 	var probeApp int64
@@ -182,11 +194,16 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		return fmt.Errorf("--key-path %s: %w", o.keyPath, err)
 	}
 
+	blockPath := o.keyPath
+	if stored {
+		blockPath = ""
+	}
+
 	// AND THE BLOCK ITSELF, rendered into this file and loaded back as billet loads
 	// it, in both shapes the real write can take, before the App exists.
 	for _, probe := range []SecondAppBlock{
-		{Target: target.Name, AppID: probeApp, ClientID: "probe", InstallationID: 1, PrivateKeyPath: o.keyPath},
-		{Target: target.Name, AppID: probeApp, InstallationID: 1, PrivateKeyPath: o.keyPath},
+		{Target: target.Name, AppID: probeApp, ClientID: "probe", InstallationID: 1, PrivateKeyPath: blockPath},
+		{Target: target.Name, AppID: probeApp, InstallationID: 1, PrivateKeyPath: blockPath},
 	} {
 		if _, err := renderSecondApp(k, plan.body, probe); err != nil {
 			return fmt.Errorf("%s cannot take the %s: %w\n\nRefused now rather than after the App "+
@@ -209,6 +226,13 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		return err
 	}
 
+	// THE CONFIG BY ITS ABSOLUTE PATH in every command printed, from before the App exists: one run
+	// from another directory would otherwise publish to another deployment's store.
+	absConfig, err := filepath.Abs(plan.path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", plan.path, err)
+	}
+
 	keyFile, err := ReserveKeyFile(o.keyPath)
 	if err != nil {
 		return err
@@ -223,7 +247,12 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	keyWritten := false
 
-	var created *github.App
+	var (
+		created *github.App
+		// issued is the key as written, for the store's publication: Onboard forgets the App's
+		// credentials before it answers.
+		issued []byte
+	)
 
 	result, err := Onboard(ctx, github.OnboardOptions{
 		Role:        k.role,
@@ -237,6 +266,7 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 			return WriteKeyAtomically(env, keyFile, o.keyPath, []byte(app.PEM), func() {
 				keyWritten = true
+				issued = []byte(app.PEM)
 
 				fmt.Fprintf(env.Stdout, "Saved the private key to %s\n", o.keyPath)
 			})
@@ -252,16 +282,59 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 				fmt.Fprintf(env.Stderr, " and its key saved to %s", o.keyPath)
 			}
 
-			fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
-				"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
-				target.Where())
+			// UNDER A STORE THE KEY IS PUBLISHED BEFORE THE LIVE CONFIG NAMES THE APP: through a copy alone,
+			// whether or not the key reached its path; one kept elsewhere is where the error above says.
+			if stored {
+				from := o.keyPath
+				if !keyWritten {
+					from = "<the file the error above says holds the key>"
+				}
+
+				fmt.Fprintf(env.Stderr, ".\nFix the problem above and install it on %s; its %s block, with the "+
+					"installation's id, goes under %s.\n%s", target.Path(), k.block, target.Where(),
+					storedRecovery(k, absConfig, target.Name, from, created.ID))
+			} else {
+				fmt.Fprintf(env.Stderr, ".\nFix the problem above, install it on %s, and add its %s "+
+					"block under %s with the installation's id; then run `billet check`.\n", target.Path(), k.block,
+					target.Where())
+			}
 		}
 
 		return err
 	}
 
 	block := SecondAppBlock{Target: target.Name, AppID: result.App.ID, ClientID: result.App.ClientID,
-		InstallationID: result.Installation.ID, PrivateKeyPath: o.keyPath}
+		InstallationID: result.Installation.ID, PrivateKeyPath: blockPath}
+
+	// PUBLISHED ONCE THE FILE HOLDS IT, never over another value, BEFORE THE BLOCK. A name another
+	// value holds writes no block: that value is someone's key, which an operator decides about. Any
+	// other failure writes the block all the same, as the runner App's create does, so `store-key`,
+	// which publishes only for an App the config declares, can finish it; until then the key is
+	// absent from the store and refuses this App's requests and nothing else. The App exists, so
+	// this answers no error, which would read as "run it again" and mint a second App.
+	published := false
+
+	// THE LIVE CONFIG NAMES THE APP ONLY ONCE ITS KEY IS PROVED IN THE STORE. Whatever else a publication
+	// answers (another's value, a refusal, a lost answer, a stale "not found", a key refused here) says
+	// nothing certain of what the parameter holds, and a block written over another App's key would
+	// sign as nobody and fail every check. So no block is written: the operator publishes through a
+	// copy of the config holding it, and adds it to the live one once store-key has published.
+	if stored {
+		param := k.keyParam(planned.Server.IdentitySSM(), target.Name)
+
+		if err := publishSecondKey(ctx, planned, k, target.Name, issued); err != nil {
+			reportSecondBlock(k, block, fmt.Sprintf("\nThe %s %d was created and its key saved to %s, but its "+
+				"publication to %s is not confirmed:\n  %v\n\n%s is not changed. Do not run this command again.\n%s",
+				k.noun, result.App.ID, o.keyPath, param, err, plan.path,
+				storedRecovery(k, absConfig, target.Name, o.keyPath, result.App.ID)), env.Stderr, env.Stdout)
+
+			return nil
+		}
+
+		published = true
+
+		fmt.Fprintf(env.Stdout, "Published the private key to AWS Parameter Store %s\n", param)
+	}
 
 	fmt.Fprintf(env.Stdout, "\nDone.\n\n  private key      %s\n", o.keyPath)
 
@@ -270,6 +343,22 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// THE FILE AS IT WAS PLANNED: one another run or an operator changed meanwhile is
 	// left as it is, never overwritten with an edit of what it used to say.
 	if err := writeSecondApp(env, k, plan.path, plan.body, block); err != nil {
+		// A KEY PUBLISHED IS WHERE THE PLANNED FILE READS IT, and a file changed meanwhile may name another
+		// store: so under a store the block reaches the live file only through a copy store-key confirms.
+		// ITS KEY IS PUBLISHED AND READ BACK, so nothing is left to publish: the block reaches the live file
+		// only where it still names the store, the target and the vacant slot the key was published for.
+		if published {
+			reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
+				"command again. Its key is published, and was read back, at %s, where %s read it before it "+
+				"changed.\nAdd the block below to %s only if it still names %s, the same organisation or repository "+
+				"for target %s, and no %s for it; if anything of that changed, publish the key through a copy of it "+
+				"as `billet github-app create` prints when a publication is not confirmed.\n", plan.path, err,
+				k.keyParam(planned.Server.IdentitySSM(), target.Name), plan.path, plan.path,
+				identityStoreWords(planned), target.Name, k.block), env.Stderr, env.Stdout)
+
+			return nil
+		}
+
 		reportSecondBlock(k, block, fmt.Sprintf("\ncould not update %s: %v\nThe App exists, so do not run this "+
 			"command again, whatever the line above advises: add the block below to the file by hand.\n",
 			plan.path, err), env.Stderr, env.Stdout)
@@ -277,8 +366,14 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 		return nil
 	}
 
-	fmt.Fprintf(env.Stdout, "  config           %s (updated)\n\nThen run: billet check --config %s\n", plan.path,
-		plan.path)
+	if published {
+		fmt.Fprintf(env.Stdout, "Keep the copy at %s until `billet check` reports this App verified with its "+
+			"key read from the store: until then it may be the only copy.\n", o.keyPath)
+	}
+
+	fmt.Fprintf(env.Stdout, "  config           %s (updated)\n", plan.path)
+
+	fmt.Fprintf(env.Stdout, "\nThen run: billet check --config %s\n", plan.path)
 
 	return nil
 }
@@ -407,7 +502,13 @@ func renderSecondApp(k secondApp, raw []byte, b SecondAppBlock) ([]byte, error) 
 
 	SetScalar(ws, "app_id", strconv.FormatInt(b.AppID, 10))
 	SetScalar(ws, "installation_id", strconv.FormatInt(b.InstallationID, 10))
-	SetScalar(ws, "private_key_path", b.PrivateKeyPath)
+
+	// NO PATH UNDER AN IDENTITY STORE, where the key is the store's parameter (#991).
+	if b.PrivateKeyPath != "" {
+		SetScalar(ws, "private_key_path", b.PrivateKeyPath)
+	} else {
+		RemoveScalar(ws, "private_key_path")
+	}
 
 	if b.ClientID != "" {
 		SetScalar(ws, "client_id", b.ClientID)
@@ -478,10 +579,60 @@ func printSecondBlock(k secondApp, w io.Writer, b SecondAppBlock) error {
 		text += indent + "  client_id: " + strconv.Quote(b.ClientID) + "\n"
 	}
 
-	text += indent + "  installation_id: " + strconv.FormatInt(b.InstallationID, 10) + "\n" + indent +
-		"  private_key_path: " + strconv.Quote(b.PrivateKeyPath) + "\n"
+	text += indent + "  installation_id: " + strconv.FormatInt(b.InstallationID, 10) + "\n"
+
+	if b.PrivateKeyPath != "" {
+		text += indent + "  private_key_path: " + strconv.Quote(b.PrivateKeyPath) + "\n"
+	}
 
 	_, err := io.WriteString(w, text)
 
 	return err
+}
+
+// storeKeyCommand is the store-key command that publishes target's key for k from keyPath, for the
+// config at cfgPath, quoted for pasting into a shell.
+func storeKeyCommand(k secondApp, cfgPath, target, keyPath string) string {
+	return cli.ShellArgs([]string{"billet", "github-app", "store-key", k.flag, "--config", cfgPath, "--target", target,
+		"--from", keyPath})
+}
+
+// storedRecovery says how a second App's key is published, and its block added, when the create
+// could not confirm its publication: the block into a copy of the config, store-key against the
+// copy, and the block into the live config only once store-key has published, so the live config
+// never names the App over a value that is not its key.
+//
+// THE COPY'S NAME IS ITS OWN, by the App's id, never the key's: a copy made over the key file would
+// destroy the only saved key before it is published.
+func storedRecovery(k secondApp, cfgPath, target, keyPath string, appID int64) string {
+	copied := fmt.Sprintf("%s.publish-%d", cfgPath, appID)
+	if copied == keyPath {
+		copied += ".yaml"
+	}
+
+	return fmt.Sprintf("To finish, once the problem above is fixed (and the App is installed):\n"+
+		"  1. copy %s to %s, a file that does not exist yet (never the key's own file), and add the %s block "+
+		"below (or with its installation id) to the copy;\n"+
+		"  2. publish the key against the copy:\n       %s\n"+
+		"     If it says the parameter already holds a value that reads as this key (an earlier attempt "+
+		"published it), it is this App's only once BOTH hold: `%s` prints this target's %s line as verified, "+
+		"and the parameter's KMS key is the one server.identity.aws_ssm.kms_key_id names (`aws ssm "+
+		"describe-parameters`; billet does not check it yet, #2162);\n"+
+		"  3. only once one of those holds, and only if %s still names the same identity store "+
+		"(server.identity), the same organisation or repository for the target, and no %s for it, as the copy "+
+		"did, add the same block to it, then remove the copy; if anything of that changed, start again at 1 "+
+		"from it.\n",
+		cfgPath, copied, k.block, storeKeyCommand(k, copied, target, keyPath),
+		cli.ShellArgs([]string{"billet", "check", "--config", copied}), k.checkWord, cfgPath, k.block)
+}
+
+// identityStoreWords names the identity store cfg reads keys from, for an operator to compare.
+func identityStoreWords(cfg *config.Config) string {
+	if cfg.Server == nil || cfg.Server.IdentitySSM() == nil {
+		return "the same identity store"
+	}
+
+	ssm := cfg.Server.IdentitySSM()
+
+	return fmt.Sprintf("the identity store in %s under %s", ssm.Region, ssm.Prefix)
 }

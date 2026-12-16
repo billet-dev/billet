@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -12,14 +13,30 @@ import (
 	"github.com/billet-dev/billet/internal/server"
 )
 
+// commentsKeysRead bounds the reads of every comments App key together when the control plane
+// opens: however many targets hold one, a slow store delays the start by no more than this.
+const commentsKeysRead = 20 * time.Second
+
 // BuildPullRequestComments is `server.pull_request_comments` assembled (#519): each target's
 // comments App with its key read, and the edge's origin each job's page is linked on. Nil
 // where comments are off. A target whose comments App's key cannot be read is logged and
 // comments on nothing, and stops nothing else, since nothing but a comment reads it.
-func BuildPullRequestComments(cfg *config.Config, log *slog.Logger) *server.PullRequestComments {
+func BuildPullRequestComments(ctx context.Context, cfg *config.Config, log *slog.Logger) *server.PullRequestComments {
+	return buildPullRequestComments(ctx, cfg, log, identityParameters)
+}
+
+// buildPullRequestComments is BuildPullRequestComments reading a store's keys through params.
+func buildPullRequestComments(ctx context.Context, cfg *config.Config, log *slog.Logger,
+	params func(*config.IdentitySSMConfig) keyParameters,
+) *server.PullRequestComments {
 	if !cfg.CommentsEnabled() {
 		return nil
 	}
+
+	// ONE DEADLINE FOR EVERY KEY, never one a target: a key read from a slow store delays the start by
+	// commentsKeysRead at most, and a key not read by then comments on nothing.
+	ctx, cancel := context.WithTimeout(ctx, commentsKeysRead)
+	defer cancel()
 
 	out := &server.PullRequestComments{ByTarget: map[string]server.CommentsTarget{}}
 	if cfg.Server.Edge != nil && cfg.Server.Edge.Secure() {
@@ -32,7 +49,8 @@ func BuildPullRequestComments(cfg *config.Config, log *slog.Logger) *server.Pull
 			continue
 		}
 
-		key, err := ResolveCommentsAppKey(cfg, t.Name)
+		key, err := resolveSecondKey(ctx, cfg, params, commentsSecond, t.Name, c.PrivateKeyPath)
+
 		if err != nil {
 			log.Warn("target's comments App key could not be read, so its pull requests are not commented on",
 				"target", t.Name, "error", err)
