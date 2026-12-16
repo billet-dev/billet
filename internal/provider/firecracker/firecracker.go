@@ -1753,12 +1753,12 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 // the Firecracker preflight before this provider is allowed to launch work.
 const resize2fsBinary = "resize2fs"
 
-// checkSpec refuses a spec that would produce a microVM which cannot run the job.
 // MinBrowserMemory is the least memory a browser golden's guest is built with (#2156): its engine
 // holds back 512 MiB for the rest of the guest and 256 MiB for itself, and its launches need 256 MiB
 // at least, within what the guest's kernel leaves of it.
 const MinBrowserMemory = 1536 * config.MiB
 
+// checkSpec refuses a spec that would produce a microVM which cannot run the job.
 func checkSpec(spec provider.Spec) error {
 	if spec.Name == "" {
 		return errors.New("firecracker: a spec needs a name")

@@ -142,11 +142,10 @@ func Delegate(mount, name string, uid, gid int, lim Limits) (string, error) {
 // process of the browser account can mark a cgroup delegated.
 const delegateMarker = "trusted.delegate"
 
-// Adopt is a Firecracker guest's engine's own, as root (#2156): the subtree its unit's cgroup is,
-// where systemd started the engine with Delegate=yes and DelegateSubgroup=engine, laid out as
-// Delegate lays one out but for where its bounds are (the engine in its leaf and the launches
-// beside it, each with its own limits and no swap, since systemd owns the unit's own), each limit
-// read back as written. It answers the subtree's directory;
+// Adopt is a Firecracker guest's engine's own, as root (#2156): where systemd started the engine
+// with Delegate=yes and DelegateSubgroup=engine, a subtree below its unit's cgroup (AdoptedSubtree),
+// laid out as Delegate lays one out, each limit read back as written, and the calling process moved
+// into its engine leaf. It answers the subtree's directory;
 // ErrNotDelegated where the engine's cgroup is in no subtree systemd delegated (an image whose
 // unit asks for none, a container), which keeps the engine's sweep; and anything else, a
 // delegation it found and could not take up or a cgroup it could not read, is ErrNotDelegable, so
@@ -214,39 +213,49 @@ func Adopt(mount, selfCgroup string, lim Limits) (string, error) {
 		return "", fmt.Errorf("%w: %s holds processes beside the engine's leaf", ErrNotDelegable, dir)
 	}
 
-	launches := filepath.Join(dir, Launches)
-	if err := os.Mkdir(launches, 0o755); err != nil { //nolint:gosec // G703: the kernel's own path, absolute and clean, under the cgroup mount
+	// THE SUBTREE A LEVEL BELOW THE UNIT'S, laid out as Delegate lays one out (the engine's leaf
+	// and the launches beside it, their limits pooled on the subtree as a MicroVM's are, the
+	// launches' own besides, no swap), never on the unit's own cgroup: systemd puts a unit's own
+	// limits back to its own at a daemon-reload or a set-property, and leaves the cgroups below it
+	// and its subtree_control as they are (measured 2026-12-16, systemd 255: pids.max, memory.max
+	// and memory.swap.max written on the unit read back as its defaults after either, and as
+	// written below it). The unit's subtree_control, which delegation makes the engine's, alone is
+	// written on it. The engine is moved into its leaf last, so a refusal leaves it where systemd
+	// started it.
+	subtree := filepath.Join(dir, AdoptedSubtree)
+	if err := os.Mkdir(subtree, 0o755); err != nil { //nolint:gosec // G703: the kernel's own path, absolute and clean, under the cgroup mount
 		return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
 	}
 
-	engine := filepath.Join(dir, EngineLeaf)
+	engine, launches := filepath.Join(subtree, EngineLeaf), filepath.Join(subtree, Launches)
 
-	// EACH BOUND ON A CGROUP BELOW THE UNIT'S, never on the unit's own: systemd puts a unit's own
-	// limits back to its own at a daemon-reload or a set-property, and leaves its subgroups' and its
-	// subtree_control as they are (measured 2026-12-16, systemd 255: pids.max, memory.max and
-	// memory.swap.max written on the unit read back as its defaults after either, and as written on
-	// its subgroup). So the engine's leaf and the launches each hold their own limits and no swap,
-	// and the unit's subtree_control, which delegation makes the engine's, alone is written above.
 	steps := []func() error{
+		func() error { return os.Mkdir(engine, 0o755) },   //nolint:gosec // G703: under the kernel's own path, absolute and clean, under the cgroup mount
+		func() error { return os.Mkdir(launches, 0o755) }, //nolint:gosec // G703: under the kernel's own path, absolute and clean, under the cgroup mount
 		func() error { return enable(dir) },
+		func() error { return enable(subtree) },
 		func() error { return enable(launches) },
-		func() error { return limit(engine, "pids.max", strconv.Itoa(lim.EnginePids)) },
-		func() error { return limit(engine, "memory.max", strconv.FormatInt(lim.EngineMemoryBytes, 10)) },
-		func() error { return swapOff(engine, "/proc/swaps") },
+		func() error { return limit(subtree, "pids.max", strconv.Itoa(lim.Pids+lim.EnginePids)) },
+		func() error {
+			return limit(subtree, "memory.max", strconv.FormatInt(lim.MemoryBytes+lim.EngineMemoryBytes, 10))
+		},
 		func() error { return limit(launches, "pids.max", strconv.Itoa(lim.Pids)) },
 		func() error { return limit(launches, "memory.max", strconv.FormatInt(lim.MemoryBytes, 10)) },
-		func() error { return swapOff(launches, "/proc/swaps") },
+		func() error { return swapOff(subtree, "/proc/swaps") },
+		func() error { return write(filepath.Join(engine, "cgroup.procs"), strconv.Itoa(os.Getpid())) },
 	}
 
 	for _, step := range steps {
 		if err := step(); err != nil {
-			_ = os.Remove(launches) //nolint:gosec // G703: the launches it made, under the cgroup mount
+			for _, d := range []string{engine, launches, subtree} {
+				_ = os.Remove(d) //nolint:gosec // G703: what it made, under the cgroup mount
+			}
 
 			return "", fmt.Errorf("%w: %w", ErrNotDelegable, err)
 		}
 	}
 
-	return dir, nil
+	return subtree, nil
 }
 
 // delegated reads dir's delegateMarker three ways: "1" is delegated; absent, or on a filesystem

@@ -28,6 +28,10 @@ const (
 	Launches   = "launches"
 )
 
+// AdoptedSubtree is the subtree a Firecracker guest's engine lays out below its unit's delegated
+// cgroup (Adopt, #2156), a level below the unit's own, whose limits systemd owns.
+const AdoptedSubtree = "browser"
+
 // Limits bound every launch together: the processes and threads (pids.max; Chrome treats a
 // thread it could not create as fatal, so this is set from a measured peak), and the memory;
 // and the engine's headroom beside them, which the subtree's own limits add, so nothing the

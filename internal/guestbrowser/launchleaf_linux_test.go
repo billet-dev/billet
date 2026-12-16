@@ -210,7 +210,9 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 }
 
 // A FIRECRACKER GUEST'S LAUNCH IS ENDED WHOLE BY ITS LEAF TOO (#2156): an engine given a subtree
-// and no MicroVM makes its launch's tree itself, starts its display and its browser into the
+// and no MicroVM, its launch's tree the account's as its prepare leaves one (made here by the test,
+// in a subtree laid out as Delegate lays one, which Adopt's is too), writes its display's cookie
+// itself and starts its display and its browser into the
 // launch's leaf as the browser account, each leaving a process behind, the browser exiting at once;
 // its stop ends what is left, reaps it and removes the leaf, and the browser was started with no
 // MicroVM's relay as its proxy.
@@ -285,7 +287,7 @@ func TestAFirecrackerLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir})
 	e.accountEnded = func(uint32) error { return nil }
 
-	// THE LAUNCH'S TREE, made by the engine itself and given to the account, as a fork's is.
+	// THE LAUNCH'S TREE, the account's, as a fork's engine's prepare leaves it.
 	work := filepath.Join(t.TempDir(), "launch-1")
 	home, profile := filepath.Join(work, "home"), filepath.Join(work, "profile")
 

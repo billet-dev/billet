@@ -120,12 +120,33 @@ func adopter() {
 
 	fmt.Println("adopt: ok", strings.TrimPrefix(subtree, mount))
 
-	for _, f := range []string{"cgroup.subtree_control", EngineLeaf + "/pids.max", EngineLeaf + "/memory.max",
-		EngineLeaf + "/memory.swap.max", Launches + "/cgroup.subtree_control", Launches + "/pids.max",
-		Launches + "/memory.max", Launches + "/memory.swap.max"} {
-		v, err := os.ReadFile(filepath.Join(subtree, f))
-		fmt.Printf("%s: %s %s\n", f, strings.TrimSpace(string(v)), errText(err))
+	limits := func(when string) {
+		for _, f := range []string{"cgroup.subtree_control", "pids.max", "memory.max", "memory.swap.max",
+			Launches + "/cgroup.subtree_control", Launches + "/pids.max", Launches + "/memory.max"} {
+			v, err := os.ReadFile(filepath.Join(subtree, f))
+			fmt.Printf("%s%s: %s %s\n", when, f, strings.TrimSpace(string(v)), errText(err))
+		}
 	}
+
+	limits("")
+
+	// THE ENGINE IS IN ITS LEAF, moved there from the subgroup systemd started it in.
+	if raw, err := os.ReadFile("/proc/self/cgroup"); err == nil {
+		fmt.Println("engine cgroup:", strings.TrimPrefix(strings.TrimSpace(string(raw)), "0::"))
+	}
+
+	// SYSTEMD PUTS ITS UNIT'S OWN LIMITS BACK, AND LEAVES THE SUBTREE'S: a set-property on the unit
+	// re-applies its own.
+	unit := filepath.Base(filepath.Dir(subtree))
+	if out, err := exec.CommandContext(context.Background(), "systemctl", "set-property", "--runtime", unit,
+		"TasksMax=1000").CombinedOutput(); err != nil {
+		fmt.Printf("set-property: %v %s\n", err, out)
+	}
+
+	limits("after set-property: ")
+
+	v, err := os.ReadFile(filepath.Join(filepath.Dir(subtree), "pids.max"))
+	fmt.Printf("the unit's pids.max after set-property: %s %s\n", strings.TrimSpace(string(v)), errText(err))
 
 	l, err := NewLaunch(subtree, "launch-1")
 	fmt.Println("new launch:", errText(err))
@@ -157,8 +178,9 @@ func adopter() {
 
 // THE ENGINE ADOPTS ITS UNIT'S DELEGATION, AND ONLY THAT (#2156): run by systemd as a transient
 // unit, the test binary adopts the cgroup systemd delegated with the engine in its own subgroup,
-// with the launches' limits and the subtree's each read back, and a launch in it reaches its
-// pids.max and is ended and removed whole; a unit delegated with no subgroup, or holding a process
+// laying out its subtree below the unit with the launches' limits and the subtree's each read
+// back and moving itself into its leaf there, the limits outliving systemd's re-applying its
+// unit's own, and a launch in it reaches its pids.max and is ended and removed whole; a unit delegated with no subgroup, or holding a process
 // beside it, is refused, never taken for none; and a unit systemd delegated nothing keeps its sweep.
 func TestAnEngineAdoptsItsUnitsDelegation(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -200,14 +222,21 @@ func TestAnEngineAdoptsItsUnitsDelegation(t *testing.T) {
 
 	for _, want := range []string{
 		"adopt: ok /system.slice/billet-adopt-",
+		".service/" + AdoptedSubtree + "\n",
 		"cgroup.subtree_control: memory pids ok",
-		EngineLeaf + "/pids.max: 64 ok",
-		fmt.Sprintf("%s/memory.max: %d ok", EngineLeaf, adoptLimits.EngineMemoryBytes),
-		EngineLeaf + "/memory.swap.max: 0 ok",
+		"pids.max: 84 ok",
+		fmt.Sprintf("memory.max: %d ok", adoptLimits.MemoryBytes+adoptLimits.EngineMemoryBytes),
+		"memory.swap.max: 0 ok",
 		Launches + "/cgroup.subtree_control: memory pids ok",
 		Launches + "/pids.max: 20 ok",
 		fmt.Sprintf("%s/memory.max: %d ok", Launches, adoptLimits.MemoryBytes),
-		Launches + "/memory.swap.max: 0 ok",
+		"/" + AdoptedSubtree + "/" + EngineLeaf + "\n",
+		// THE SUBTREE'S LIMITS OUTLIVE SYSTEMD'S RE-APPLYING ITS UNIT'S, which it did.
+		"after set-property: pids.max: 84 ok",
+		fmt.Sprintf("after set-property: memory.max: %d ok", adoptLimits.MemoryBytes+adoptLimits.EngineMemoryBytes),
+		"after set-property: memory.swap.max: 0 ok",
+		"after set-property: " + Launches + "/pids.max: 20 ok",
+		"the unit's pids.max after set-property: 1000 ok",
 		"new launch: ok",
 		"start into the launch: ok",
 		"limit reached: true",
