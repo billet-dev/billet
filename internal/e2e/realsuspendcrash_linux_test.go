@@ -43,6 +43,9 @@ const (
 	crashStepEnv    = "BILLET_TEST_CRASH_STEP"
 	crashArmEnv     = "BILLET_TEST_CRASH_ARMED"
 	crashSandboxEnv = "BILLET_TEST_CRASH_SANDBOX"
+	// crashRowsEnv names the rows a run walks, comma-separated, by the step each is killed at
+	// (an undo's row by its undo step): a shake-out of a few on a new host. Unset walks them all.
+	crashRowsEnv    = "BILLET_TEST_CRASH_ROWS"
 	crashAtEnv      = "BILLET_CRASH_AT"
 	crashReceiptEnv = "BILLET_CRASH_RECEIPT"
 	crashNonceEnv   = "BILLET_CRASH_NONCE"
@@ -61,13 +64,59 @@ var (
 	crashUndoSteps = []string{"undo-invalidated", "undo-resumed"}
 )
 
-// crashMatrixBudget is the least time the matrix starts with: nineteen rows of up to a five
-// minute crash and a nine minute recovery each (two of them with a second crash), a setup, and
-// the teardown's own allowance, which the rows stop short of.
+// The least time the matrix starts with: an hour for its setup and the teardown's own allowance,
+// which the rows stop short of, and a quarter of an hour a row, each up to a five minute crash
+// and a nine minute recovery; all nineteen rows want just under six hours.
 const (
-	crashMatrixBudget = 6 * time.Hour
+	crashSetupBudget  = time.Hour
+	crashRowBudget    = 15 * time.Minute
 	crashTeardownTime = 30 * time.Minute
 )
+
+// crashRow is one row of the matrix: the step its node is killed at, and for an undo's row the
+// step its recovery is killed at again.
+type crashRow struct{ step, armed string }
+
+// name is what crashRowsEnv calls the row: its step, or an undo's step.
+func (r crashRow) name() string {
+	if r.armed != "" {
+		return r.armed
+	}
+
+	return r.step
+}
+
+// crashRows are the rows this run walks, in the matrix's order: every row, or those
+// crashRowsEnv names, each of which must be one.
+func crashRows() ([]crashRow, error) {
+	var all []crashRow
+
+	for _, step := range slices.Concat(crashSuspendSteps, crashResumeSteps) {
+		all = append(all, crashRow{step: step})
+	}
+
+	for _, undo := range crashUndoSteps {
+		all = append(all, crashRow{step: "suspend-sealed", armed: undo})
+	}
+
+	named := os.Getenv(crashRowsEnv)
+	if named == "" {
+		return all, nil
+	}
+
+	want := map[string]bool{}
+
+	for name := range strings.SplitSeq(named, ",") {
+		name = strings.TrimSpace(name)
+		if !slices.ContainsFunc(all, func(r crashRow) bool { return r.name() == name }) {
+			return nil, fmt.Errorf("%s names %q, which is no row of the matrix", crashRowsEnv, name)
+		}
+
+		want[name] = true
+	}
+
+	return slices.DeleteFunc(all, func(r crashRow) bool { return !want[r.name()] }), nil
+}
 
 // crashUndoneBefore are the suspension's steps before its record is durable: one killed there is
 // undone, its original VMM kept running, never a generation.
@@ -173,22 +222,34 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 
 	refuseProductionCeph(t)
 
+	// READ IN THE OUTER RUN TOO, before the sandbox: the test cache keys a run on what its process
+	// read, so a shake-out of a few rows is never replayed as the whole matrix.
+	t.Logf("%s=%q (every row when empty)", crashRowsEnv, os.Getenv(crashRowsEnv))
+
 	if _, ok := requireRealWorkspaceHost(t); !ok {
 		return
 	}
 
-	// SEVENTEEN ROWS AND TWO TWO-STAGE ONES, each a crash and a recovery of minutes: a deadline
-	// shorter than this ends the binary mid-row, with no teardown run. Refused before the setup
-	// makes anything.
-	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < crashMatrixBudget {
-		t.Fatalf("the crash matrix needs %s; run it with -timeout 7h", crashMatrixBudget)
+	// A NAME THAT IS NO ROW IS REFUSED before the setup makes anything.
+	rows, err := crashRows()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// EACH ROW A CRASH AND A RECOVERY OF MINUTES: a deadline shorter than this ends the binary
+	// mid-row, with no teardown run. Refused before the setup makes anything.
+	budget := crashSetupBudget + time.Duration(len(rows))*crashRowBudget
+
+	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < budget {
+		t.Fatalf("%d rows of the crash matrix need %s; run it with -timeout %s", len(rows), budget,
+			budget+time.Hour)
 	}
 
 	// THE ROWS END BEFORE THE TEST'S DEADLINE BY THE TEARDOWN'S ALLOWANCE, so a row that runs
 	// long fails while the registered teardown still has time to run.
-	rows, cancelRows := context.WithCancel(t.Context())
+	walk, cancelRows := context.WithCancel(t.Context())
 	if deadline, ok := t.Deadline(); ok {
-		rows, cancelRows = context.WithDeadline(t.Context(), deadline.Add(-crashTeardownTime))
+		walk, cancelRows = context.WithDeadline(t.Context(), deadline.Add(-crashTeardownTime))
 	}
 
 	defer cancelRows()
@@ -207,14 +268,14 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 		}
 	})
 
-	if err := runCrashPhase(rows, t, dir, nonce, "setup", "", "", false); err != nil {
+	if err := runCrashPhase(walk, t, dir, nonce, "setup", "", "", false); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 
 	row := func(step, armed string) {
 		began := time.Now()
 
-		if err := runCrashPhase(rows, t, dir, nonce, "crash", step, "", true); err != nil {
+		if err := runCrashPhase(walk, t, dir, nonce, "crash", step, "", true); err != nil {
 			t.Fatalf("step %s: %v", step, err)
 		}
 
@@ -224,24 +285,20 @@ func TestRealFirecrackerSuspendCrashMatrix(t *testing.T) {
 		if armed != "" {
 			label += ", then " + armed
 
-			if err := runCrashPhase(rows, t, dir, nonce, "recover", step, armed, true); err != nil {
+			if err := runCrashPhase(walk, t, dir, nonce, "recover", step, armed, true); err != nil {
 				t.Fatalf("step %s: %v", label, err)
 			}
 		}
 
-		if err := runCrashPhase(rows, t, dir, nonce, "recover", step, "", false); err != nil {
+		if err := runCrashPhase(walk, t, dir, nonce, "recover", step, "", false); err != nil {
 			t.Fatalf("step %s: the recovery after the crash failed: %v", label, err)
 		}
 
 		t.Logf("step %s: killed, recovered and checked in %s", label, time.Since(began).Round(time.Second))
 	}
 
-	for _, step := range slices.Concat(crashSuspendSteps, crashResumeSteps) {
-		row(step, "")
-	}
-
-	for _, undo := range crashUndoSteps {
-		row("suspend-sealed", undo)
+	for _, r := range rows {
+		row(r.step, r.armed)
 	}
 }
 

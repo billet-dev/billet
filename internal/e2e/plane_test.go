@@ -1053,9 +1053,14 @@ func newStackIn(t *testing.T, dir string, p *plane, opts ...stackOpt) *stack {
 
 	const host = "e2e-host"
 
-	var prov provider.Provider = docker.New(deployment)
+	var prov provider.Provider
+
 	if sc.backend != nil {
 		prov = sc.backend(t, deployment)
+	} else {
+		pullTestImageOnce()
+
+		prov = docker.New(deployment)
 	}
 
 	// Whatever this test leaves behind goes with it, even on a failure path. Safe
