@@ -36,9 +36,14 @@ type Manifest struct {
 	// KeysWithBroker says this deployment holds no App key, because a token broker
 	// holds them, so this archive carries none. Schema 5. The claim decides, never
 	// the absence of a file: a truncated archive must not read as a deliberate one.
-	KeysWithBroker bool           `json:"keys_with_broker,omitempty"`
-	Authority      AuthorityFacts `json:"authority"`
-	Ledger         LedgerFacts    `json:"ledger"`
+	KeysWithBroker bool `json:"keys_with_broker,omitempty"`
+	// SecondAppKeys are the keys of the targets' second Apps (workspaces, comments) this
+	// archive carries, each under its Entry. Schema 6; empty on every other archive. A second
+	// App the config declares and this does not list was not carried: absent on the host that
+	// wrote it, or kept in its identity store.
+	SecondAppKeys []SecondAppIdentity `json:"second_app_keys,omitempty"`
+	Authority     AuthorityFacts      `json:"authority"`
+	Ledger        LedgerFacts         `json:"ledger"`
 
 	Files []FileRecord `json:"files"`
 }
@@ -279,6 +284,10 @@ func decodeManifest(body []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf(
 			"%w: %s declares schema %d and also says a broker holds the App keys, which schema %d "+
 				"has no way to express", errNotAnArchive, EntryManifest, m.Schema, m.Schema)
+	}
+
+	if err := checkSecondAppKeys(m); err != nil {
+		return Manifest{}, err
 	}
 
 	seen := make(map[string]bool, len(m.Targets))

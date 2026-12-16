@@ -234,6 +234,34 @@ func TestAWorkspacesFailureHidesNoRunnerGroupFailure(t *testing.T) {
 	}
 }
 
+// A WORKSPACES KEY FILE THAT IS THERE AND IS NO KEY FAILS THE CHECK (#991), so an operator sees it
+// before the nightly backup, which refuses a key it cannot read, stops on it.
+func TestTheCheckFailsAWorkspacesKeyThatIsNotAKey(t *testing.T) {
+	t.Setenv("BILLET_MAINTENANCE", "")
+
+	cfgPath := withWorkspacesAppMode(t, checkConfigFixture(t), false, 0o600)
+
+	keyPath := filepath.Join(filepath.Dir(cfgPath), "app-private-key-workspaces.pem")
+	if err := os.WriteFile(keyPath, []byte("WORKSPACES-KEY-BYTES"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pointGitHubAt(t, eachApp(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("GitHub was asked about a workspaces App whose key is no key")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+
+	var err error
+
+	out := capture(t, func() {
+		_, err = runCheck(t.Context(), processEnv(), checkOptions{configPath: cfgPath})
+	})
+
+	if err == nil || !strings.Contains(out, "workspaces  FAILED") {
+		t.Fatalf("the check of a workspaces key that is no key returned %v and said:\n%s", err, out)
+	}
+}
+
 // THE OPTIONAL READS' BUDGET IS SPENT ONLY WHILE THEY RUN: time between them (GitHub's verifications)
 // costs it nothing, and a read past what is left is cut off there.
 func TestTheOptionalKeyBudgetIsSpentOnlyByReads(t *testing.T) {
