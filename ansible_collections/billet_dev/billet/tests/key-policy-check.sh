@@ -575,8 +575,10 @@ c_owned=/etc/billet/comments-app-private-key.pem
 # A SECOND APP'S SOURCE IS HELD TO BEING ONE PEM PRIVATE KEY, so its cases supply one
 # of that shape; its bytes are never read by anything but the role's own check.
 second_key=$work/second.pem
-printf '%s\n' '-----BEGIN RSA PRIVATE KEY-----' 'MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu' \
-    '-----END RSA PRIVATE KEY-----' >"$second_key"
+openssl genrsa -traditional -out "$second_key" 2048 2>/dev/null || openssl genrsa -out "$second_key" 2048 2>/dev/null || {
+    echo "key-policy-check: openssl could not make an RSA key for the second App's cases" >&2
+    exit 1
+}
 chmod 600 "$second_key"
 
 rm -rf "$work/operator"; mkdir -p "$work/operator"
@@ -600,8 +602,13 @@ run_second_case "a workspaces key for a target with no workspaces App" comments 
 # which a copy would search the role's files/ for, are each refused by name.
 rm -rf "$work/operator"; mkdir -p "$work/operator"; : >"$work/operator/empty.pem"
 run_second_case "a workspaces key source that is an empty file" workspaces "$ws_owned" no \
-    "not one PEM private key" \
+    "not exactly one PEM private key" \
     -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$work/operator/empty.pem\"}}"
+
+rm -rf "$work/operator"; mkdir -p "$work/operator"; cat "$second_key" "$second_key" >"$work/operator/two.pem"
+run_second_case "a workspaces key source holding two keys" workspaces "$ws_owned" no \
+    "not exactly one PEM private key" \
+    -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$work/operator/two.pem\"}}"
 
 rm -rf "$work/operator"; mkdir -p "$work/operator"
 run_second_case "a workspaces key source given relatively" workspaces "$ws_owned" no \

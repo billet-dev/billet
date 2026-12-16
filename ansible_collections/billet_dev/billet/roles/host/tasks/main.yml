@@ -454,9 +454,13 @@
     # EACH SOURCE'S SHAPE, worked out once without saying it: an absolute path, so
     # the file checked is the file copied (a relative one is searched for in the
     # role's files/ too), one regular file, never a directory a copy would carry
-    # whole, and one PEM private key no larger than billet reads, never the empty
-    # placeholder an interrupted create leaves. Read with errors ignored, so a file
-    # that cannot be read is a refusal below and never an exception naming it.
+    # whole, and exactly one complete PEM private key (PKCS#1 RSA, or PKCS#8) of at
+    # most 64 KiB, never the empty placeholder an interrupted create leaves, a lone
+    # header, or two keys back to back. Read with errors ignored, so a file that
+    # cannot be read is a refusal below and never an exception naming it. The source
+    # is read from its mapping inline, never through a variable a play could set. What
+    # kind of key a PKCS#8 one holds is billet check's to say, which the role runs
+    # before it starts anything.
     - name: Decide the shape of each second App's key source
       no_log: true
       ansible.builtin.set_fact:
@@ -464,18 +468,27 @@
           {{ billet_second_key_sources | default([]) + [{
                'kind': item.kind,
                'name': item.name,
-               'absolute': src is abs,
-               'file': src is abs and src is file,
-               'key': src is abs and src is file
-                      and (lookup('ansible.builtin.file', src, errors='ignore', rstrip=false) | default('', true)
-                           | string) is search('^-----BEGIN (RSA |EC )?PRIVATE KEY-----')
-                      and (lookup('ansible.builtin.file', src, errors='ignore', rstrip=false) | default('', true)
-                           | string | length) <= 65536
+               'absolute': ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                             else billet_comments_app_key_srcs).get(item.name, '')) is abs,
+               'file': ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                         else billet_comments_app_key_srcs).get(item.name, '')) is abs
+                       and ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                             else billet_comments_app_key_srcs).get(item.name, '')) is file,
+               'key': ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                        else billet_comments_app_key_srcs).get(item.name, '')) is abs
+                      and ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                            else billet_comments_app_key_srcs).get(item.name, '')) is file
+                      and (lookup('ansible.builtin.file', (billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                           else billet_comments_app_key_srcs).get(item.name, ''), errors='ignore', rstrip=false)
+                           | default('', true) | string) is match(billet_second_key_pem)
+                      and (lookup('ansible.builtin.file', (billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+                           else billet_comments_app_key_srcs).get(item.name, ''), errors='ignore', rstrip=false)
+                           | default('', true) | string | length) <= 65536
              }] }}
       vars:
-        src: >-
-          {{ (billet_workspaces_app_key_srcs if item.kind == 'workspaces'
-              else billet_comments_app_key_srcs).get(item.name, '') }}
+        # ONE KEY, WHOLE: its header and footer name the same form, and only base64
+        # lines of at most 76 characters lie between them.
+        billet_second_key_pem: '^-----BEGIN ((?:RSA )?)PRIVATE KEY-----\r?\n([A-Za-z0-9+/=]{1,76}\r?\n)+-----END \1PRIVATE KEY-----\s*$'
       loop: "{{ billet_second_app_keys | selectattr('supplied') | list }}"
       loop_control:
         label: "{{ item.name }} {{ item.kind }}"
@@ -491,7 +504,7 @@
           (billet_{{ item.kind }}_app_key_srcs.{{ item.name }}) is
           {{ 'not an absolute path' if not item.absolute
              else ('not one regular file on the controller' if not item.file
-                   else 'not one PEM private key of at most 64 KiB that the controller can read') }}.
+                   else 'not exactly one PEM private key of at most 64 KiB that the controller can read') }}.
       loop: "{{ billet_second_key_sources | default([]) }}"
       loop_control:
         label: "{{ item.name }} {{ item.kind }}"
