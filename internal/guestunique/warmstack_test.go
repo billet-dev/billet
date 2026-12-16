@@ -407,8 +407,52 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 		t.Fatalf("Unfit = %q, want an application's golden fit", why)
 	}
 
+	// DOCKERD KILLED BEFORE THE REST START AGAIN (#1063), though it starts again after them: none of
+	// them can ask a dockerd still the golden's. ASKED TO STOP BEFORE ITS KILL, so its Restart= does not
+	// bring it back meanwhile.
+	var dockerdAtRest, asked, stopAsked, killedAtStop bool
+
+	dockerdKilled := func() bool {
+		kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + dockerService + "/cgroup.kill"))
+
+		return err == nil && string(kill) == "1"
+	}
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		switch strings.Join(append([]string{cmd}, args...), " ") {
+		case "systemctl restart rsyslog.service systemd-journald.service":
+			if !asked {
+				asked = true
+				dockerdAtRest = dockerdKilled()
+			}
+		case "systemctl stop --no-block docker.service":
+			stopAsked = true
+			killedAtStop = dockerdKilled()
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
 	if why := g.prove(t); why != "" {
 		t.Fatalf("Prove = %q, want the fork passed", why)
+	}
+
+	if !asked || !dockerdAtRest {
+		t.Errorf("dockerd was not killed before the rest started again (asked %t)", asked)
+	}
+
+	if !stopAsked || killedAtStop {
+		t.Errorf("dockerd's stop asked %t, after its kill %t: want it asked before", stopAsked, killedAtStop)
+	}
+
+	// AND ASKED TO STOP BEFORE ITS KILL, so its own Restart= does not bring it back while containerd is
+	// still the golden's: it starts again only after containerd.
+	stop := slices.Index(g.ran, "systemctl stop --no-block docker.service")
+	rest := slices.Index(g.ran, "systemctl restart rsyslog.service systemd-journald.service")
+
+	if stop < 0 || rest < 0 || stop > rest {
+		t.Errorf("dockerd asked to stop at %d, the rest restarted at %d: the barrier ran %v", stop, rest, g.ran)
 	}
 
 	// THE UNITS RESTARTED TOGETHER FIRST, then the engine's, whose rank is after theirs (#939).
@@ -453,6 +497,148 @@ func TestAWarmStackIsCarriedAcrossAFork(t *testing.T) {
 
 	if !slices.Contains(g.restarts, dbID) || slices.Contains(g.restarts, cacheID) {
 		t.Errorf("dockerd restarted %q, want the db's container alone", g.restarts)
+	}
+}
+
+// A DOCKERD STARTED AGAIN SINCE THE QUIESCE IS KILLED AGAIN AT ITS PLACE (#1063): one its socket brought
+// back would be stopped by its restart by its main process alone, its children left beside the new one;
+// one systemd names no main process for since its stop is restarted without a second kill.
+func TestADockerdStartedSinceTheQuiesceIsKilledAgainAtItsPlace(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		since  string
+		killed bool
+	}{
+		"stopped since":       {},
+		"started again since": {since: "999", killed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newWarmGuest(t)
+			g.b.CarryStack(stackAt, g.probe)
+			g.pids = map[string]string{"docker.service": "410"}
+			g.restartedAs = map[string]string{"docker.service": "0"}
+
+			if c.since != "" {
+				g.restartedAs["docker.service"] = c.since
+			}
+
+			killed := killedSinceTheQuiesce(t, g.aGuest, dockerService)
+
+			if why := g.b.Unfit(t.Context()); why != "" {
+				t.Fatalf("Unfit = %q, want an application's golden fit", why)
+			}
+
+			if why := g.prove(t); why != "" {
+				t.Fatalf("Prove = %q, want the fork passed", why)
+			}
+
+			if got := killed(dockerService); got != c.killed {
+				t.Errorf("dockerd killed again at its place = %t, want %t: the barrier ran %v", got, c.killed, g.ran)
+			}
+		})
+	}
+}
+
+// A STOP OF DOCKERD THAT FAILS REFUSES NOTHING (#1063): its Restart= may then bring it back, which its
+// place finds and kills again; the barrier passes as one with no stop asked would.
+func TestAFailedStopOfDockerdRefusesNothing(t *testing.T) {
+	t.Parallel()
+
+	g := newWarmGuest(t)
+	g.b.CarryStack(stackAt, g.probe)
+
+	output := g.b.output
+	g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+		if strings.Join(append([]string{cmd}, args...), " ") == "systemctl stop --no-block docker.service" {
+			// RECORDED AS RUN, then answered as systemd answers an unloaded unit.
+			if _, err := output(ctx, bound, cmd, args...); err != nil {
+				return "", err
+			}
+
+			return "", errors.New("Failed to stop docker.service: Unit docker.service not loaded.")
+		}
+
+		return output(ctx, bound, cmd, args...)
+	}
+
+	if why := g.b.Unfit(t.Context()); why != "" {
+		t.Fatalf("Unfit = %q, want an application's golden fit", why)
+	}
+
+	if why := g.prove(t); why != "" {
+		t.Fatalf("a failed stop of dockerd refused the fork: %q", why)
+	}
+
+	if !slices.Contains(g.ran, "systemctl stop --no-block docker.service") {
+		t.Errorf("dockerd's stop was never asked: the barrier ran %v", g.ran)
+	}
+}
+
+// A DOCKERD A UNIT RESTARTED BEFORE IT NEEDS IS LEFT RUNNING UNTIL ITS PLACE (#1063): one that requires it
+// active, pulls it in or is part of it would fail or start it against a containerd still the golden's,
+// so dockerd is neither stopped nor quiesced, and is killed at its place, as before revision 19; and so
+// where systemd cannot say what needs it.
+func TestADockerdAUnitBeforeItNeedsIsLeftRunningUntilItsPlace(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]func() (string, error){
+		"rsyslog requires it": func() (string, error) { return "\nrsyslog.service\n\n\n", nil },
+		"systemd cannot say":  func() (string, error) { return "", errors.New("Failed to connect to bus") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newWarmGuest(t)
+			g.b.CarryStack(stackAt, g.probe)
+
+			var atRest, asked bool
+
+			output := g.b.output
+			g.b.output = func(ctx context.Context, bound time.Duration, cmd string, args ...string) (string, error) {
+				line := strings.Join(append([]string{cmd}, args...), " ")
+
+				switch {
+				case strings.HasPrefix(line, "systemctl show --property=RequisiteOf "):
+					// RECORDED AS RUN, then answered as the case says.
+					if _, err := output(ctx, bound, cmd, args...); err != nil {
+						return "", err
+					}
+
+					return answer()
+				case line == "systemctl restart rsyslog.service systemd-journald.service" && !asked:
+					asked = true
+
+					kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + dockerService + "/cgroup.kill"))
+					atRest = err == nil && string(kill) == "1"
+				}
+
+				return output(ctx, bound, cmd, args...)
+			}
+
+			if why := g.b.Unfit(t.Context()); why != "" {
+				t.Fatalf("Unfit = %q, want an application's golden fit", why)
+			}
+
+			if why := g.prove(t); why != "" {
+				t.Fatalf("Prove = %q, want the fork passed", why)
+			}
+
+			if slices.Contains(g.ran, "systemctl stop --no-block docker.service") {
+				t.Errorf("dockerd was asked to stop though a unit before it needs it: the barrier ran %v", g.ran)
+			}
+
+			if !asked || atRest {
+				t.Errorf("dockerd was killed before the rest started again (asked %t)", asked)
+			}
+
+			if kill, err := os.ReadFile(g.b.path(cgroupRoot + "/" + dockerService + "/cgroup.kill")); err != nil ||
+				string(kill) != "1" {
+				t.Errorf("dockerd was not killed at its place (%q, %v)", kill, err)
+			}
+		})
 	}
 }
 
