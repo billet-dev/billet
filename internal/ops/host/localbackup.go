@@ -86,7 +86,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	shared, unread := config.SharedKeyFiles(cfg.KeyPaths())
 	if len(unread) > 0 && len(cfg.KeyPaths()) > 1 {
 		fmt.Fprintf(env.Stdout, "Could not tell whether %s name another App's key file on this host; the "+
-			"backup carries the runner key alone, so it goes on.\n", strings.Join(unread, ", "))
+			"backup goes on, and refuses any key it then finds there and cannot read.\n", strings.Join(unread, ", "))
 	}
 	if len(shared) > 0 {
 		return fmt.Errorf("two App keys are one file, and every App holds its own key: %s",

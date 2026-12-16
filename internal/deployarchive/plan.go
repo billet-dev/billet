@@ -334,6 +334,7 @@ func planFor(ctx context.Context, a *Archive, t Target, intent Intent) (Plan, er
 	p.planAuthority()
 	p.planAppKey()
 	p.planSecondAppKeys()
+	p.checkKeyDestinationsDistinct()
 
 	return p, nil
 }
@@ -1248,6 +1249,18 @@ func (p *Plan) planOneAppKey(entry, field, path, what string) {
 			What: fmt.Sprintf("%s names no %s, so billet has nowhere to put "+
 				"this deployment's %s", p.Target.ConfigPath, field, what),
 			Remedy: fmt.Sprintf("set %s in that config and run this again", field),
+		})
+
+		return
+	}
+
+	// A PATH THAT CLIMBS WITH ".." can name one directory to the check below, which cleans it, and
+	// another to the kernel, which resolves it after any link before it.
+	if hasParentElement(path) {
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("%s names %s as %s, which climbs with \"..\"", p.Target.ConfigPath, path, field),
+			Remedy: fmt.Sprintf("name %s without \"..\"; billet will not install a key where a link and the "+
+				"spelling could disagree on the directory", field),
 		})
 
 		return

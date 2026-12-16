@@ -2,6 +2,7 @@ package deployarchive
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -215,6 +216,8 @@ func TestABackupRefusesASecondAppItCannotList(t *testing.T) {
 		},
 		"a path for a name": {{SecondAppIdentity: SecondAppIdentity{Target: "../x", Kind: SecondAppComments, AppID: 1,
 			InstallationID: 2}, PEM: key}},
+		"larger than any key": {{SecondAppIdentity: workspacesOf, PEM: append(append([]byte(nil), key...),
+			bytes.Repeat([]byte("\n"), 64<<10)...)}},
 	}
 
 	for name, keys := range cases {
@@ -274,6 +277,7 @@ func TestAManifestListingASecondAppDishonestlyIsRefused(t *testing.T) {
 		"no target":  func(m *Manifest) { m.SecondAppKeys[0].Target = "" },
 		"no App":     func(m *Manifest) { m.SecondAppKeys[0].AppID = 0 },
 		"no install": func(m *Manifest) { m.SecondAppKeys[0].InstallationID = 0 },
+		"none at 6":  func(m *Manifest) { m.SecondAppKeys = nil },
 		"its parent": func(m *Manifest) { m.SecondAppKeys[0].Target = ".." },
 	}
 
@@ -356,21 +360,34 @@ func TestOpenHoldsTheSecondAppKeysToTheirList(t *testing.T) {
 
 	t.Run("a key not listed", func(t *testing.T) {
 		dest := filepath.Join(t.TempDir(), "archive")
-		if _, err := backupWithSecondApps(t, src, dest, nil); err != nil {
+		comments := SecondAppIdentity{Target: "default", Kind: SecondAppComments, AppID: 601, InstallationID: 6010}
+
+		if _, err := backupWithSecondApps(t, src, dest, []SecondAppKey{{SecondAppIdentity: workspacesOf, PEM: key},
+			{SecondAppIdentity: comments, PEM: appKeyPEM(t)}}); err != nil {
 			t.Fatalf("Write: %v", err)
 		}
 
-		path := filepath.Join(dest, workspacesOf.Entry())
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		// ITS RECORD KEPT, its file whole: only the list's claim is gone, which alone must refuse it.
+		raw := read(t, filepath.Join(dest, EntryManifest))
+
+		var m Manifest
+		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)
 		}
 
-		if err := os.WriteFile(path, key, 0o600); err != nil {
+		m.SecondAppKeys = []SecondAppIdentity{workspacesOf}
+
+		body, err := m.encode()
+		if err != nil {
 			t.Fatal(err)
 		}
 
-		if _, err := Open(t.Context(), dest); err == nil {
-			t.Fatal("Open accepted an archive carrying a key it does not list")
+		if err := os.WriteFile(filepath.Join(dest, EntryManifest), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := Open(t.Context(), dest); err == nil || !strings.Contains(err.Error(), comments.Entry()) {
+			t.Fatalf("Open of an archive carrying a key it does not list = %v; want a refusal naming it", err)
 		}
 	})
 }
@@ -407,6 +424,10 @@ func TestASecondAppKeyNeverRendersItsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if bytes.Contains(body, []byte(base64.StdEncoding.EncodeToString(k.PEM))) {
+		t.Errorf("the JSON carries the key, as base64: %s", body)
+	}
+
 	outs := []string{string(body)}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x"} {
 		outs = append(outs, fmt.Sprintf(verb, k))
@@ -416,5 +437,71 @@ func TestASecondAppKeyNeverRendersItsKey(t *testing.T) {
 		if strings.Contains(out, "SECRET") || strings.Contains(out, "534543524554") {
 			t.Errorf("a rendering carries the key: %s", out)
 		}
+	}
+}
+
+// TWO KEYS THE CONFIG SPELLS APART AND THE HOST HOLDS AS ONE FILE ARE REFUSED before anything is
+// published: the second install would fail only after the ledger had landed.
+func TestTwoKeysLandingAtOneFileAreRefused(t *testing.T) {
+	src := newDeployment(t)
+	dest := filepath.Join(t.TempDir(), "archive")
+
+	if _, err := backupWithSecondApps(t, src, dest, []SecondAppKey{{SecondAppIdentity: workspacesOf,
+		PEM: otherAppKeyPEM(t)}}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	a, err := Open(t.Context(), dest)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	tgt := targetWithWorkspaces(t)
+
+	// THE RUNNER KEY'S DIRECTORY, REACHED THROUGH A LINK, so its spelling differs and its file does not.
+	link := filepath.Join(t.TempDir(), "keys")
+	if err := os.Symlink(filepath.Dir(tgt.AppKeyPath), link); err != nil {
+		t.Fatal(err)
+	}
+
+	tgt.SecondApps[0].KeyPath = filepath.Join(link, filepath.Base(tgt.AppKeyPath))
+
+	plan, err := PlanRestore(t.Context(), a, tgt)
+	if err != nil {
+		t.Fatalf("PlanRestore: %v", err)
+	}
+
+	if !refusedWith(plan, "are one file on this host") {
+		t.Fatalf("two keys at one file planned %+v, refusals %v", plan.Actions, plan.Refusals)
+	}
+}
+
+// A KEY PATH THAT CLIMBS WITH ".." IS REFUSED: a link before it and the spelling can name different
+// directories, one of them inside the state directory.
+func TestAKeyPathClimbingWithDotDotIsRefused(t *testing.T) {
+	src := newDeployment(t)
+	dest := filepath.Join(t.TempDir(), "archive")
+
+	if _, err := backupWithSecondApps(t, src, dest, []SecondAppKey{{SecondAppIdentity: workspacesOf,
+		PEM: otherAppKeyPEM(t)}}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	a, err := Open(t.Context(), dest)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	tgt := targetWithWorkspaces(t)
+	dir := filepath.Dir(tgt.SecondApps[0].KeyPath)
+	tgt.SecondApps[0].KeyPath = filepath.Join(dir, "sub") + "/../" + filepath.Base(tgt.SecondApps[0].KeyPath)
+
+	plan, err := PlanRestore(t.Context(), a, tgt)
+	if err != nil {
+		t.Fatalf("PlanRestore: %v", err)
+	}
+
+	if !refusedWith(plan, "climbs with") {
+		t.Fatalf("a key path with \"..\" planned %+v, refusals %v", plan.Actions, plan.Refusals)
 	}
 }

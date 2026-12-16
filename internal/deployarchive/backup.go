@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/version"
 	"github.com/billet-dev/billet/internal/wirecert"
@@ -294,8 +296,9 @@ func (req BackupRequest) validate() error {
 	secondApps := make([]SecondAppIdentity, 0, len(req.SecondAppKeys))
 
 	for _, k := range req.SecondAppKeys {
-		if len(k.PEM) == 0 {
-			return fmt.Errorf("deployarchive: %s was handed with no key", k.SecondAppIdentity)
+		if len(k.PEM) == 0 || len(k.PEM) > github.MaxKeySize {
+			return fmt.Errorf("deployarchive: %s was handed with no key, or one larger than any key billet reads",
+				k.SecondAppIdentity)
 		}
 
 		secondApps = append(secondApps, k.SecondAppIdentity)
@@ -750,16 +753,30 @@ func authorityFacts(a wirecert.Authority) (AuthorityFacts, error) {
 func syncArchiveDirs(dest string, records []FileRecord) error {
 	seen := map[string]bool{dest: true}
 
+	// EVERY DIRECTORY BETWEEN AN ENTRY AND THE ROOT, never only its parent: an entry two deep
+	// (github-second-apps/<kind>/<target>.pem, github/<target>/app-private-key.pem) is reachable
+	// only once the directory above its parent records it too.
 	for _, r := range records {
 		path, err := entryPath(dest, r.Path)
 		if err != nil {
 			return err
 		}
 
-		seen[filepath.Dir(path)] = true
+		for dir := filepath.Dir(path); dir != dest && strings.HasPrefix(dir, dest+string(filepath.Separator)); dir =
+			filepath.Dir(dir) {
+			seen[dir] = true
+		}
 	}
 
+	dirs := make([]string, 0, len(seen))
 	for dir := range seen {
+		dirs = append(dirs, dir)
+	}
+
+	// DEEPEST FIRST, so a directory is synced only once the ones it records are.
+	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+
+	for _, dir := range dirs {
 		if err := syncDir(dir); err != nil {
 			return err
 		}

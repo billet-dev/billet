@@ -2,9 +2,12 @@ package deployarchive
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/billet-dev/billet/internal/lifeops"
 )
@@ -111,6 +114,12 @@ func (t Target) secondApp(target, kind string) (SecondAppPath, bool) {
 // under a schema that cannot express one, beside a claim that a broker holds every key, of a kind
 // this build does not know, for a target no entry can be named for, naming no App, or twice.
 func checkSecondAppKeys(m Manifest) error {
+	// SCHEMA 6 IS WRITTEN ONLY BY AN ARCHIVE CARRYING ONE, so one listing none has lost its claim.
+	if m.Schema == 6 && len(m.SecondAppKeys) == 0 {
+		return fmt.Errorf("%w: %s declares schema 6, which an archive is written at only when it carries a "+
+			"second App's key, and lists none", errNotAnArchive, EntryManifest)
+	}
+
 	if len(m.SecondAppKeys) == 0 {
 		return nil
 	}
@@ -215,6 +224,73 @@ func (p *Plan) planSecondAppKeys() {
 		p.planOneAppKey(archived.Entry(), configured.Field, configured.KeyPath,
 			fmt.Sprintf("GitHub App private key for %s", archived))
 	}
+}
+
+// checkKeyDestinationsDistinct refuses two App keys the plan would land at one file: two config
+// entries spelling one file differently (a directory reached through a link, or two links to
+// one), which config's comparison of the spellings cannot see. Refused before anything is
+// published, since the second install would fail only after the ledger had landed. A
+// destination's directory is compared by the kernel's identity, its name as spelled; one whose
+// directory is not there yet is compared by its absolute spelling, and one that cannot be read
+// refuses as could-not-tell.
+func (p *Plan) checkKeyDestinationsDistinct() {
+	seen := map[string]Action{}
+
+	for _, a := range p.Actions {
+		if !isAppKeyEntry(a.Entry) {
+			continue
+		}
+
+		place, err := keyDestination(a.Path)
+		if err != nil {
+			p.refuse(lifeops.Refusal{
+				What:   fmt.Sprintf("billet could not tell where %s (the %s) lands: %v", a.Path, a.What, err),
+				Remedy: "resolve that path; billet will not install a key it cannot place apart from the others",
+			})
+
+			continue
+		}
+
+		if other, ok := seen[place]; ok {
+			p.refuse(lifeops.Refusal{
+				What: fmt.Sprintf("%s and %s are one file on this host, and both the %s and the %s would land "+
+					"there", other.Path, a.Path, other.What, a.What),
+				Remedy: "give each App's key a file of its own in the config; every App holds its own key",
+			})
+
+			continue
+		}
+
+		seen[place] = a
+	}
+}
+
+// keyDestination is where a key path lands, as the kernel resolves its directory.
+func keyDestination(path string) (string, error) {
+	var st syscall.Stat_t
+
+	switch err := syscall.Stat(filepath.Dir(path), &st); {
+	case errors.Is(err, syscall.ENOENT):
+		abs, err := filepath.Abs(path)
+
+		return "path:" + abs, err
+	case err != nil:
+		return "", err
+	}
+
+	return fmt.Sprintf("dir:%d:%d/%s", st.Dev, st.Ino, filepath.Base(path)), nil
+}
+
+// hasParentElement says whether a path climbs with "..", which the kernel resolves after any link
+// before it and a cleaned spelling resolves before: the two can name different directories.
+func hasParentElement(path string) bool {
+	for _, element := range strings.Split(filepath.ToSlash(path), "/") {
+		if element == ".." {
+			return true
+		}
+	}
+
+	return false
 }
 
 // SecondAppKeyPaths is every second App key path the plan installs or found already there.

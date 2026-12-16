@@ -459,6 +459,12 @@ func (a *Archive) crossCheck() error {
 	}
 
 	for _, s := range a.Manifest.SecondAppKeys {
+		// THE SERVICE'S OWN BOUND TOO: a key it would refuse to read is not restored as one.
+		if len(a.small[s.Entry()]) > github.MaxKeySize {
+			return fmt.Errorf("deployarchive: the private key for %s in this backup is larger than any key "+
+				"billet reads (%d bytes)", s, github.MaxKeySize)
+		}
+
 		if err := github.ValidatePrivateKey(a.small[s.Entry()]); err != nil {
 			return fmt.Errorf("deployarchive: the private key for %s in this backup does not parse: %w", s, err)
 		}
