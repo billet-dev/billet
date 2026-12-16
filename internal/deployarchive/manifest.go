@@ -37,6 +37,10 @@ type Manifest struct {
 	// holds them, so this archive carries none. Schema 5. The claim decides, never
 	// the absence of a file: a truncated archive must not read as a deliberate one.
 	KeysWithBroker bool `json:"keys_with_broker,omitempty"`
+	// NoGitHub says this deployment serves no GitHub at all (ADR-065): no App, no target and no
+	// App key, so this archive carries none. Schema 7. As with KeysWithBroker the claim decides,
+	// never the absence of a file, and it contradicts every App this manifest could name.
+	NoGitHub bool `json:"no_github,omitempty"`
 	// SecondAppKeys are the keys of the targets' second Apps (workspaces, comments) this
 	// archive carries, each under its Entry. Schema 6; empty on every other archive. A second
 	// App the config declares and this does not list was not carried: absent on the host that
@@ -83,6 +87,33 @@ func (g GitHubIdentity) Same(other GitHubIdentity) bool {
 		g.Repository == other.Repository &&
 		g.AppID == other.AppID &&
 		g.InstallationID == other.InstallationID
+}
+
+// checkNoGitHub refuses a manifest whose claim that the deployment serves no GitHub its own
+// schema cannot express, or anything else it says contradicts: an App, a target, a broker or a
+// second App.
+func checkNoGitHub(m Manifest) error {
+	// SCHEMA 7 IS WRITTEN ONLY WITH THE CLAIM, so a schema-7 manifest without it was written by
+	// nothing billet knows, as a schema-6 one with no second App is.
+	if !m.NoGitHub {
+		if m.Schema == 7 {
+			return fmt.Errorf("%w: %s declares schema 7, which an archive is written at only when its "+
+				"deployment serves no GitHub, and does not say so", errNotAnArchive, EntryManifest)
+		}
+
+		return nil
+	}
+
+	switch {
+	case m.Schema < 7:
+		return fmt.Errorf("%w: %s declares schema %d and also says the deployment serves no GitHub, which "+
+			"schema %d has no way to express", errNotAnArchive, EntryManifest, m.Schema, m.Schema)
+	case !m.GitHub.IsZero() || len(m.Targets) > 0 || m.KeysWithBroker || len(m.SecondAppKeys) > 0:
+		return fmt.Errorf("%w: %s says the deployment serves no GitHub and also names an App, a target, a "+
+			"broker or a second App", errNotAnArchive, EntryManifest)
+	}
+
+	return nil
 }
 
 // IsZero reports an identity naming nothing.
@@ -284,6 +315,10 @@ func decodeManifest(body []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf(
 			"%w: %s declares schema %d and also says a broker holds the App keys, which schema %d "+
 				"has no way to express", errNotAnArchive, EntryManifest, m.Schema, m.Schema)
+	}
+
+	if err := checkNoGitHub(m); err != nil {
+		return Manifest{}, err
 	}
 
 	if err := checkSecondAppKeys(m); err != nil {

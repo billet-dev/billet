@@ -278,7 +278,7 @@ func (l *packLimit) Write(p []byte) (int, error) {
 // writeCookie writes the display's cookie at xauth for cred: in a MicroVM by the helper, in the
 // launch's tree the engine cannot enter; elsewhere by the engine, given to the account.
 func (e *Engine) writeCookie(ctx context.Context, b *browser, xauth string, cookie []byte, cred *syscall.Credential) error {
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return e.runHelper(ctx, cred.Uid, cred.Gid, HelperCookie, filepath.Base(b.dir), bytes.NewReader(cookie), nil)
 	}
 

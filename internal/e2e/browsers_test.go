@@ -225,6 +225,9 @@ func (e *sessionEngine) Probe(context.Context, string, guestbrowser.Probe) (gues
 	return guestbrowser.ProbeAnswer{Result: guestbrowser.ProbeUnknown, Reason: guestbrowser.ProbeNeither}, nil
 }
 
+// LaunchMode answers the sweep's (#2156), which the node logs and nothing decides from.
+func (e *sessionEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesSwept }
+
 // Hosts answers that the launch records nothing: no test of the end-to-end suite opens a window
 // for recording (#1587), and a session that asked would be told so.
 func (e *sessionEngine) Hosts(context.Context, string) (guestbrowser.RecordedHosts, error) {

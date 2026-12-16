@@ -1621,18 +1621,19 @@ jobs:
         if: matrix.group == 'policy'
         run: scripts/gates/scenario.sh hybrid-emission-check
 
-      # A MicroVM browser's cgroup subtree (#1031): the agent's delegation and an
-      # unprivileged engine's launch, and a cgroup namespace's root vacated, as root
-      # on the runner's cgroup v2. Every test must say it passed, so a renamed one
-      # cannot pass by running nothing.
+      # A browser's cgroup subtree (#1031, #2156): a MicroVM agent's delegation and an
+      # unprivileged engine's launch, a cgroup namespace's root vacated, and a Firecracker
+      # engine's adoption of its systemd unit's delegation, as root on the runner's cgroup
+      # v2 and systemd. Every test must say it passed, so a renamed one cannot pass by
+      # running nothing.
       - name: Prove a delegated cgroup subtree bounds and ends a launch
         if: matrix.group == 'policy'
         run: |
           go test -c -o "$RUNNER_TEMP/guestcgroup.test" ./internal/guestcgroup
           cd internal/guestcgroup
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing|TestARootHoldingProcessesIsVacatedBeforeItIsDelegated|TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates|TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate|TestTheHierarchysRootIsNotVacated)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestcgroup.test" -test.count=1 -test.v -test.run '^(TestTheAgentDelegatesAndTheEngineEndsALaunchWhole|TestADelegationThatFailsPartWayLeavesNothing|TestARootHoldingProcessesIsVacatedBeforeItIsDelegated|TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates|TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate|TestTheHierarchysRootIsNotVacated|TestAnEngineAdoptsItsUnitsDelegation)$' > "$RUNNER_TEMP/guestcgroup.out" 2>&1 || { cat "$RUNNER_TEMP/guestcgroup.out"; exit 1; }
           cat "$RUNNER_TEMP/guestcgroup.out"
-          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate TestTheHierarchysRootIsNotVacated; do
+          for t in TestTheAgentDelegatesAndTheEngineEndsALaunchWhole TestADelegationThatFailsPartWayLeavesNothing TestARootHoldingProcessesIsVacatedBeforeItIsDelegated TestAnAgentInACgroupNamespaceVacatesItsRootAndDelegates TestAProcessOutsideTheAgentsPidNamespaceRefusesVacate TestTheHierarchysRootIsNotVacated TestAnEngineAdoptsItsUnitsDelegation; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestcgroup.out" || { echo "$t did not pass"; exit 1; }
           done
           # The browser engine's launches in the subtree: a launch ended whole by its leaf, and
@@ -1640,9 +1641,9 @@ jobs:
           cd ../..
           go test -c -o "$RUNNER_TEMP/guestbrowser.test" ./internal/guestbrowser
           cd internal/guestbrowser
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestbrowser.test" -test.count=1 -test.v -test.run '^(TestAMicroVMLaunchIsEndedWholeByItsLeaf|TestALeafNotProvedEmptyIsNoEnd|TestALeafThatCannotBeRemovedIsNoEnd|TestALeafWhoseChargeCannotBeReadIsNoEnd|TestAnEngineInItsAgentsNamespaceIsProved|TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved|TestHardenRefusesALinkToAFileWithACapability)$' > "$RUNNER_TEMP/guestbrowser.out" 2>&1 || { cat "$RUNNER_TEMP/guestbrowser.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestbrowser.test" -test.count=1 -test.v -test.run '^(TestAMicroVMLaunchIsEndedWholeByItsLeaf|TestAFirecrackerLaunchIsEndedWholeByItsLeaf|TestALeafNotProvedEmptyIsNoEnd|TestALeafThatCannotBeRemovedIsNoEnd|TestALeafWhoseChargeCannotBeReadIsNoEnd|TestAnEngineInItsAgentsNamespaceIsProved|TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved|TestHardenRefusesALinkToAFileWithACapability)$' > "$RUNNER_TEMP/guestbrowser.out" 2>&1 || { cat "$RUNNER_TEMP/guestbrowser.out"; exit 1; }
           cat "$RUNNER_TEMP/guestbrowser.out"
-          for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd TestAnEngineInItsAgentsNamespaceIsProved TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved TestHardenRefusesALinkToAFileWithACapability; do
+          for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestAFirecrackerLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd TestAnEngineInItsAgentsNamespaceIsProved TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved TestHardenRefusesALinkToAFileWithACapability; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestbrowser.out" || { echo "$t did not pass"; exit 1; }
           done
           # A MicroVM's engine started as its agent starts it: narrowed, in its own network
@@ -1657,6 +1658,28 @@ jobs:
           for t in TestAMicroVMEngineStartedAsItsAgentStartsItServesNarrowedAndRelaysOut TestAMicroVMEngineNotStartedAsItsAgentStartsItServesNothing TestAMicroVMSessionServesTheEngineThroughTheBridgeAndEndsWhole TestAMicroVMSessionWhoseEngineEndsAtOnceFailsItsStart TestAMicroVMSessionWhoseForwarderCannotServeRefusesItsGrant TestAMicroVMForwarderCarriesAConnectionToThePinnedGatewayNarrowedToNothing TestAMicroVMForwarderWithoutAWholeGrantServesNothing TestTheAgentAsPID1ReapsOrphansAndNeverItsOwn TestAMicroVMSessionWhosePathsAreNotRootsStartsNoEngine TestAMicroVMValidationThatCannotStartChromeEndsWholeAndScrubs; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guest.out" || { echo "$t did not pass"; exit 1; }
           done
+
+      # A workspace's home listener (#1178, #2206): made in its workspace's own network
+      # namespace, bound to its guest's device and gateway, and carried by the EFS tunnel,
+      # which takes only a reserved source port. The tests make namespaces, so they run as
+      # root, and every one must say it passed, so a skip or a renamed one cannot pass by
+      # running nothing.
+      - name: Prove a workspace's home listener takes only its own guest
+        if: matrix.group == 'policy'
+        run: |
+          go test -c -o "$RUNNER_TEMP/workspacenet.test" ./internal/workspacenet
+          cd internal/workspacenet
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/workspacenet.test" -test.count=1 -test.v -test.run '^(TestTheHomesListenerIsTheNamespaces|TestTheServicesListenerIsTheNamespaces)$' > "$RUNNER_TEMP/workspacenet.out" 2>&1 || { cat "$RUNNER_TEMP/workspacenet.out"; exit 1; }
+          cat "$RUNNER_TEMP/workspacenet.out"
+          for t in TestTheHomesListenerIsTheNamespaces TestTheServicesListenerIsTheNamespaces; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/workspacenet.out" || { echo "$t did not pass"; exit 1; }
+          done
+          cd ../..
+          go test -c -o "$RUNNER_TEMP/efstunnel.test" ./internal/efstunnel
+          cd internal/efstunnel
+          sudo env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "$RUNNER_TEMP/efstunnel.test" -test.count=1 -test.v -test.run '^(TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest)$' > "$RUNNER_TEMP/efstunnel.out" 2>&1 || { cat "$RUNNER_TEMP/efstunnel.out"; exit 1; }
+          cat "$RUNNER_TEMP/efstunnel.out"
+          grep -q -- "^--- PASS: TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest " "$RUNNER_TEMP/efstunnel.out" || { echo "TestATunnelsListenerTakesOnlyItsOwnWorkspacesGuest did not pass"; exit 1; }
 
       - name: Prove a node holds the browser gateway's socket and its peer apart
         if: matrix.group == 'policy'

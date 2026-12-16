@@ -25,10 +25,19 @@ On the controller's host:
 
 ```console
 $ billet applications create --name backend --owner acme
-Registered application 7c1f…, "backend", owned by "acme" (4242). Make it a key with `billet applications keys create 7c1f… --scopes ...`.
+Registered application 7c1f…, "backend", owned by GitHub Organization "acme" (4242). Make it a key with `billet applications keys create 7c1f… --scopes ...`.
 ```
 
 The owner is one of the accounts the deployment serves: an organisation target's organisation, or a repository target's owner. billet reads its GitHub id through the installation that serves it and records the application by that id, so a renamed account stays the owner. A name is unique among the applications that stand, and the commands take an application by its id or its name.
+
+An owner may instead be a name the deployment's operator gives it, which asks GitHub nothing ([ADR-065](../reference/decisions/adr-065-a-deployment-with-no-github.md)):
+
+```console
+$ billet applications create --name backend --operator-owner platform
+Registered application 7c1f…, "backend", owned by operator owner "platform". Make it a key with `billet applications keys create 7c1f… --scopes ...`.
+```
+
+An operator owner's name is lower-case letters and digits in words joined by single hyphens, at most 39. It is proved by nothing but the operator's word on the controller's host, and it means something only in this deployment's ledger: the same name in another deployment is another owner. The ledger gives a name an id the first time it owns an application and keeps it, in a space of its own, never compared with a GitHub id. A GitHub person the edge signs in sees none of an operator owner's applications, which the operator alone administers.
 
 Registration is the operator's alone for now: an organisation's admin cannot register one through the API, because nothing billet holds can prove who an organisation's admins are (the [workspace secrets record](../reference/records/workspace-secrets.md) has the measurement).
 

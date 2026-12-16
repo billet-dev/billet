@@ -228,6 +228,8 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeThinPool(ctx, env, args[1:])
 		case "lvm-devices":
 			return host.NodeLVMDevices(ctx, env, args[1:])
+		case "jail-uids":
+			return host.NodeJailUIDs(ctx, env, args[1:])
 		case "backup":
 			return host.NodeBackup(ctx, env, args[1:])
 		case "restore":

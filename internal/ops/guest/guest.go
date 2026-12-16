@@ -785,12 +785,30 @@ func browser(ctx context.Context, env cli.Env, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	// A FORK'S LAUNCHES IN LEAVES OF THEIR OWN where its unit's delegation gives them (#2156), decided
+	// here once, by the delegation the engine finds and never by a version it is told: a fork of an
+	// older image runs an older engine, which keeps its sweep.
+	leaves, err := serveLaunches()
+	if err != nil {
+		return err
+	}
+
+	log := slog.New(slog.NewTextHandler(env.Stderr, nil))
+
+	mode := guestbrowser.LaunchesSwept
+	if leaves != "" {
+		mode = guestbrowser.LaunchesInLeaves
+	}
+
+	log.Info("the engine ends its launches", "by", string(mode))
+
 	return guestbrowser.Serve(ctx, guestbrowser.Config{
-		Chrome: *chrome,
-		Xvfb:   *xvfb,
-		User:   defaultBrowserUser,
-		State:  *state,
-		Log:    slog.New(slog.NewTextHandler(env.Stderr, nil)),
+		Chrome:   *chrome,
+		Xvfb:     *xvfb,
+		User:     defaultBrowserUser,
+		State:    *state,
+		Launches: leaves,
+		Log:      log,
 	})
 }
 

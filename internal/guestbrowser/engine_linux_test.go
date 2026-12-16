@@ -1757,6 +1757,7 @@ func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
 	microvm, _, ran := testEngine(t)
 	microvm.freshBoot = true
 	microvm.cfg.Launches = "/sys/fs/cgroup/billet"
+	microvm.cfg.MicroVM = true
 
 	var said bytes.Buffer
 
@@ -1852,8 +1853,14 @@ func TestAFreshContainersEngineIsServedFresh(t *testing.T) {
 	}
 
 	microvm := freshAt(shortDir(t))
-	if err := refused(Config{Launches: "/sys/fs/cgroup/x"}, microvm); !errors.Is(err, ErrFreshMicroVM) {
+	if err := refused(Config{Launches: "/sys/fs/cgroup/x", MicroVM: true}, microvm); !errors.Is(err, ErrFreshMicroVM) {
 		t.Errorf("a MicroVM's engine: %v, want ErrFreshMicroVM", err)
+	}
+
+	// NOR ONE GIVEN LEAVES, which a fresh container's engine never adopts (#2156).
+	leaves := freshAt(shortDir(t))
+	if err := refused(Config{Launches: "/sys/fs/cgroup/x"}, leaves); !errors.Is(err, ErrFreshMicroVM) {
+		t.Errorf("an engine given leaves: %v, want ErrFreshMicroVM", err)
 	}
 
 	vm := freshAt(shortDir(t))
@@ -2111,7 +2118,8 @@ func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
 		t.Errorf("a fork's engine starts Chrome with %v", got)
 	}
 
-	microvm := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412", Launches: "/sys/fs/cgroup/x", EgressPort: 9223})
+	microvm := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412", Launches: "/sys/fs/cgroup/x", MicroVM: true,
+		EgressPort: 9223})
 	if got := proxied(microvm); len(got) != 1 || got[0] != "--proxy-server=http://127.0.0.1:9223" {
 		t.Errorf("a MicroVM's engine starts Chrome with %v, want its relay alone", got)
 	}

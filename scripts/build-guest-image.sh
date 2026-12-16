@@ -4311,7 +4311,10 @@ SETTINGS
 	# THE BROWSER ENGINE (#1021), NOT ENABLED EITHER: the agent starts it where the node
 	# asks, and only on a fork its hold has made unique, so no browser runs in a golden
 	# (ADR-017). Chrome runs as an account of its own, never root, so its sandbox is its
-	# own; Chrome itself is the licensed google-chrome component (#584).
+	# own; Chrome itself is the licensed google-chrome component (#584). ITS CGROUP IS
+	# DELEGATED, the engine started in its own subgroup (#2156), so every process of a launch
+	# starts into a leaf of its own, which ends it whole and proves it ended; an engine finds
+	# the delegation itself, so a fork of an older image keeps its sweep.
 	chroot "$rootfs" /bin/bash -euxc "
 		id billet-browser >/dev/null 2>&1 ||
 			useradd --system --create-home --home-dir /var/lib/billet-browser --shell /usr/sbin/nologin billet-browser
@@ -4323,6 +4326,8 @@ Description=billet: run the browser engine in this guest over vsock
 [Service]
 Type=exec
 ExecStart=/usr/libexec/billet/billet guest browser serve
+Delegate=yes
+DelegateSubgroup=engine
 Restart=no
 StandardOutput=journal
 StandardError=journal
