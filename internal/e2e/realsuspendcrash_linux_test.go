@@ -699,8 +699,10 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 	if ws.State == workspace.StateNeedsRecovery {
 		volume := ws.Volume
 
+		var claimant string
+
 		if run.Generation != "" {
-			resumeClaimHeld(t, s, &run)
+			claimant = resumeClaimHeld(t, s, &run)
 		}
 
 		if err := s.scheduler.Workspaces().Recover(t.Context(), run.Workspace, "octocat"); err != nil {
@@ -715,9 +717,26 @@ func crashRecover(t *testing.T, env realWorkspaceHost, s *stack, dir, step strin
 
 		crashCheck(t, env, s, &run, ws)
 
+		// THE OWNER'S RECOVERY STARTS FROM THE GOLDEN, never the lost generation, which it invalidates,
+		// the one compute ever started from it unchanged.
 		if run.Generation != "" {
-			if g := generationOf(t, s, &run); g.State != workspace.GenerationInvalid {
+			g := generationOf(t, s, &run)
+			if g.State != workspace.GenerationInvalid {
 				t.Errorf("the owner's recovery after a resume left its generation %s %s; want invalid", g.ID, g.State)
+			}
+
+			if got := startedFrom(t, s, run.Workspace, g); got != claimant {
+				t.Errorf("after the owner's recovery generation %s was started on %s; want only %s", g.ID, got, claimant)
+			}
+
+			current, err := s.alloc.WorkspaceCompute(t.Context(), ws.CurrentCompute)
+			if err != nil {
+				t.Fatalf("read the recovered compute: %v", err)
+			}
+
+			if current.GenerationID != "" {
+				t.Errorf("the owner's recovery started %s from generation %s; want the golden", current.ID,
+					current.GenerationID)
 			}
 		}
 	}
@@ -781,16 +800,20 @@ func startedFrom(t *testing.T, s *stack, workspaceID string, g workspace.Generat
 }
 
 // resumeClaimHeld holds a resume's generation, before its owner's recovery, to its claim: claimed,
-// by a compute of the workspace that was started from it, never let go or invalidated early.
-func resumeClaimHeld(t *testing.T, s *stack, run *crashRun) {
+// by the one compute of the workspace started from it, never let go or invalidated early. It
+// answers that compute.
+func resumeClaimHeld(t *testing.T, s *stack, run *crashRun) string {
 	t.Helper()
 
 	g := generationOf(t, s, run)
+	claimant := startedFrom(t, s, run.Workspace, g)
 
-	if g.State != workspace.GenerationClaimed || startedFrom(t, s, run.Workspace, g) == "" {
+	if g.State != workspace.GenerationClaimed || claimant == "" {
 		t.Errorf("a resume needing recovery left its generation %s %s, claimed by %q; want claimed by the compute "+
 			"started from it", g.ID, g.State, g.ClaimedBy)
 	}
+
+	return claimant
 }
 
 // crashOutcome holds a row to what ADR-017 and ADR-059 say its crash leaves, before any owner's
