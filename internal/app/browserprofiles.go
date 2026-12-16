@@ -63,9 +63,10 @@ func NewContextStore(block *config.BrowserContextsConfig) (contextstore.Store, e
 }
 
 // ContextBucketRetention is what server.browsers.contexts' bucket keeps of a deleted
-// version's object (#1185), asked of the bucket itself; bucket is false for a store that is
-// no bucket, which keeps nothing a delete removed.
-func ContextBucketRetention(ctx context.Context, block *config.BrowserContextsConfig,
+// version's object (#1185), asked of the bucket itself, of deployment's versions where it is
+// named and of every deployment's under the store's prefix otherwise; bucket is false for a
+// store that is no bucket, which keeps nothing a delete removed.
+func ContextBucketRetention(ctx context.Context, block *config.BrowserContextsConfig, deployment string,
 ) (contextstore.Retention, bool, error) {
 	s3 := block.ContextStoreS3()
 	if s3 == nil {
@@ -77,7 +78,7 @@ func ContextBucketRetention(ctx context.Context, block *config.BrowserContextsCo
 		return contextstore.Retention{}, true, err
 	}
 
-	retention, err := store.Retention(ctx)
+	retention, err := store.Retention(ctx, deployment)
 
 	return retention, true, err
 }

@@ -29,12 +29,63 @@ func TestAContextBucketSaysWhatADeletedVersionLeaves(t *testing.T) {
 	const enabled = `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
 		`<Status>Enabled</Status></VersioningConfiguration>`
 
+	expired := contextstore.Retention{Versioning: contextstore.VersioningEnabled, Expired: true}
+	kept := contextstore.Retention{Versioning: contextstore.VersioningEnabled}
+
 	for name, c := range map[string]struct {
 		versioning string
 		lifecycle  string // empty: S3's NoSuchLifecycleConfiguration
+		deployment string // whose versions are asked of; empty, every deployment's
 		want       contextstore.Retention
 		refused    string // an error naming this, where the bucket could not be read
 	}{
+		"a rule over this deployment's versions": {versioning: enabled, deployment: deployment,
+			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/" + deployment + "/</Prefix></Filter>" +
+				"<Status>Enabled</Status>" + expire), want: expired},
+		"a rule over one deployment's, asked of every one's": {versioning: enabled,
+			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/" + deployment + "/</Prefix></Filter>" +
+				"<Status>Enabled</Status>" + expire), want: kept},
+		"a rule over another deployment's": {versioning: enabled, deployment: deployment,
+			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/" + contextID + "/</Prefix></Filter>" +
+				"<Status>Enabled</Status>" + expire), want: kept},
+		"a deployment that is no id": {versioning: enabled, deployment: "../x", refused: "not an id"},
+		"an older rule's other prefix": {versioning: enabled,
+			lifecycle: rule("<Prefix>other/</Prefix><Status>Enabled</Status>" + expire), want: kept},
+		"an empty prefix in a filter": {versioning: enabled,
+			lifecycle: rule("<Filter><Prefix></Prefix></Filter><Status>Enabled</Status>" + expire), want: expired},
+		"a filter and an older prefix": {versioning: enabled,
+			lifecycle: rule("<Prefix>billet-</Prefix><Filter></Filter><Status>Enabled</Status>" + expire), want: kept},
+		"a filter of what billet does not know": {versioning: enabled,
+			lifecycle: rule("<Filter><Unknown>x</Unknown></Filter><Status>Enabled</Status>" + expire), want: kept},
+		"a size alone": {versioning: enabled,
+			lifecycle: rule("<Filter><ObjectSizeGreaterThan>1</ObjectSizeGreaterThan></Filter>" +
+				"<Status>Enabled</Status>" + expire), want: kept},
+		"a size below alone": {versioning: enabled,
+			lifecycle: rule("<Filter><ObjectSizeLessThan>9</ObjectSizeLessThan></Filter>" +
+				"<Status>Enabled</Status>" + expire), want: kept},
+		"an expiry of what billet does not know": {versioning: enabled,
+			lifecycle: rule("<Filter></Filter><Status>Enabled</Status><NoncurrentVersionExpiration>" +
+				"<NoncurrentDays>7</NoncurrentDays><Unknown>1</Unknown></NoncurrentVersionExpiration>"), want: kept},
+		"an expiry with no days": {versioning: enabled,
+			lifecycle: rule("<Filter></Filter><Status>Enabled</Status><NoncurrentVersionExpiration>" +
+				"</NoncurrentVersionExpiration>"), want: kept},
+		"an expiry of no days": {versioning: enabled,
+			lifecycle: rule("<Filter></Filter><Status>Enabled</Status><NoncurrentVersionExpiration>" +
+				"<NoncurrentDays></NoncurrentDays></NoncurrentVersionExpiration>"), want: kept},
+		"an expiry of zero days": {versioning: enabled,
+			lifecycle: rule("<Filter></Filter><Status>Enabled</Status><NoncurrentVersionExpiration>" +
+				"<NoncurrentDays>0</NoncurrentDays></NoncurrentVersionExpiration>"), want: kept},
+		"a tag rule, then one that expires": {versioning: enabled,
+			lifecycle: rule("<Filter><Tag><Key>k</Key><Value>v</Value></Tag></Filter><Status>Enabled</Status>"+
+				expire) + rule("<Filter></Filter><Status>Enabled</Status>"+expire), want: expired},
+		"both expiries in one rule": {versioning: enabled,
+			lifecycle: rule("<Filter></Filter><Status>Enabled</Status><Expiration><Days>30</Days></Expiration>" +
+				expire), want: expired},
+		"a rule narrower than the store": {versioning: enabled,
+			lifecycle: rule("<Filter><Prefix>billet-browser-contexts/x</Prefix></Filter><Status>Enabled</Status>" +
+				expire), want: kept},
+		"an error answered 200": {versioning: "<Error><Code>InternalError</Code></Error>",
+			refused: "not one billet can read"},
 		"never versioned": {versioning: `<VersioningConfiguration ` +
 			`xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`, want: contextstore.Retention{}},
 		"enabled, no lifecycle": {versioning: enabled,
@@ -127,7 +178,7 @@ func TestAContextBucketSaysWhatADeletedVersionLeaves(t *testing.T) {
 				return true
 			}
 
-			got, err := newS3(t, f).Retention(t.Context())
+			got, err := newS3(t, f).Retention(t.Context(), c.deployment)
 
 			switch {
 			case c.refused != "":
@@ -164,8 +215,28 @@ func TestOnlyS3sOwnCodeIsNoLifecycle(t *testing.T) {
 		return true
 	}
 
-	if got, err := newS3(t, f).Retention(t.Context()); err == nil {
+	if got, err := newS3(t, f).Retention(t.Context(), ""); err == nil {
 		t.Errorf("a lifecycle answered NoSuchBucket read as %+v", got)
+	}
+
+	// S3'S CODE ON ANOTHER STATUS is no answer S3 gives for an absent lifecycle either.
+	f.answer = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.RawQuery == "versioning" {
+			if _, err := w.Write([]byte("<VersioningConfiguration><Status>Enabled</Status>" +
+				"</VersioningConfiguration>")); err != nil {
+				t.Errorf("answer the store: %v", err)
+			}
+
+			return true
+		}
+
+		writeError(w, http.StatusBadRequest, "NoSuchLifecycleConfiguration")
+
+		return true
+	}
+
+	if got, err := newS3(t, f).Retention(t.Context(), ""); err == nil {
+		t.Errorf("NoSuchLifecycleConfiguration answered 400 read as %+v", got)
 	}
 }
 
@@ -204,7 +275,7 @@ func TestTheRealContextBucketSaysWhatItKeeps(t *testing.T) {
 		t.Fatalf("new: %v", err)
 	}
 
-	got, err := s.Retention(t.Context())
+	got, err := s.Retention(t.Context(), "")
 	if err != nil {
 		t.Fatalf("Retention: %v", err)
 	}

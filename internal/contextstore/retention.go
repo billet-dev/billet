@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/billet-dev/billet/internal/awss3"
@@ -53,15 +54,26 @@ type Retention struct {
 	Expired bool
 }
 
-// Kept is whether a deleted version's object stays in the bucket for good: a bucket that
-// was ever versioned keeps the noncurrent version a delete leaves (a suspended one keeps
-// those made while it was enabled), unless a lifecycle rule expires them.
+// Kept is whether a deleted version's object may stay in the bucket for good: a bucket that
+// was ever versioned keeps the noncurrent version a delete leaves (a suspended one, those
+// written while it was enabled), unless a lifecycle rule expires them.
 func (r Retention) Kept() bool { return r.Versioning != VersioningNever && !r.Expired }
 
 // Retention reads the bucket's versioning and lifecycle configurations, and answers what
-// it keeps of a deleted version's object. Any answer but S3's own, read whole, is an error,
-// never a bucket that keeps nothing.
-func (s S3) Retention(ctx context.Context) (Retention, error) {
+// it keeps of a deleted version's object: deployment's, where it is named, and otherwise
+// every deployment's under the store's prefix, which only a rule over the whole prefix
+// expires. Any answer but S3's own, read whole, is an error, never a bucket that keeps
+// nothing.
+func (s S3) Retention(ctx context.Context, deployment string) (Retention, error) {
+	scope := s.cfg.Prefix + "/"
+	if deployment != "" {
+		if !idShape.MatchString(deployment) {
+			return Retention{}, errors.New("contextstore: the deployment is not an id a key is made of")
+		}
+
+		scope += deployment + "/browser-contexts/"
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
 
@@ -81,8 +93,8 @@ func (s S3) Retention(ctx context.Context) (Retention, error) {
 		case VersioningEnabled, VersioningSuspended:
 			r.Versioning = *versioning.Status
 		default:
-			return Retention{}, fmt.Errorf("contextstore: the bucket's versioning is %q, which is none billet "+
-				"knows", *versioning.Status)
+			// WHAT S3 WROTE IS NOT QUOTED: it is remote text, of any length.
+			return Retention{}, errors.New("contextstore: the bucket's versioning is none billet knows")
 		}
 	}
 
@@ -97,7 +109,7 @@ func (s S3) Retention(ctx context.Context) (Retention, error) {
 		return Retention{}, err
 	}
 
-	r.Expired = found && lifecycle.expiresNoncurrent(s.cfg.Prefix+"/")
+	r.Expired = found && lifecycle.expiresNoncurrent(scope)
 
 	return r, nil
 }
@@ -110,42 +122,52 @@ type lifecycleConfiguration struct {
 }
 
 // lifecycleRule is one rule, its filter in either of the forms S3 answers with: Filter, or
-// the older Prefix beside it.
+// the older Prefix in its place. What a filter or an expiry holds beyond what billet reads is
+// kept as unknown, so a rule billet cannot read whole never counts.
 type lifecycleRule struct {
 	Status string  `xml:"Status"`
 	Prefix *string `xml:"Prefix"`
 	Filter *struct {
-		Prefix                *string   `xml:"Prefix"`
-		Tag                   *struct{} `xml:"Tag"`
-		And                   *struct{} `xml:"And"`
-		ObjectSizeGreaterThan *string   `xml:"ObjectSizeGreaterThan"`
-		ObjectSizeLessThan    *string   `xml:"ObjectSizeLessThan"`
+		Prefix  *string     `xml:"Prefix"`
+		Unknown []xmlUnread `xml:",any"`
 	} `xml:"Filter"`
 	NoncurrentVersionExpiration *struct {
-		NoncurrentDays          *string `xml:"NoncurrentDays"`
-		NewerNoncurrentVersions *string `xml:"NewerNoncurrentVersions"`
+		NoncurrentDays          *string     `xml:"NoncurrentDays"`
+		NewerNoncurrentVersions *string     `xml:"NewerNoncurrentVersions"`
+		Unknown                 []xmlUnread `xml:",any"`
 	} `xml:"NoncurrentVersionExpiration"`
 }
 
+// xmlUnread is an element billet does not read, by its name alone.
+type xmlUnread struct {
+	XMLName xml.Name
+}
+
 // expiresNoncurrent is whether one enabled rule expires every noncurrent version under
-// prefix: a filter of a prefix of it alone, or none, and a number of days with no count of
-// versions kept. A tag or a size limits which objects a rule reaches, so it covers less than
+// scope: a filter of a prefix of it alone, or none, and a positive number of days with no
+// count of versions kept. A filter holding anything else (a tag, a size, an And of them, or
+// what billet does not know) limits which objects a rule reaches, so it covers less than
 // every one; a count of newer versions kept keeps a version billet writes once and deletes,
 // since it is never followed by a newer one (NewerNoncurrentVersions, read from S3's API
 // reference on 2026-12-16, not measured: a lifecycle runs once a day and its expiry was not
-// waited for).
-func (c lifecycleConfiguration) expiresNoncurrent(prefix string) bool {
+// waited for). A rule with both a Filter and the older Prefix is none S3 writes, and counts
+// for nothing.
+func (c lifecycleConfiguration) expiresNoncurrent(scope string) bool {
 	for _, rule := range c.Rules {
 		e := rule.NoncurrentVersionExpiration
-		if rule.Status != "Enabled" || e == nil || e.NoncurrentDays == nil || e.NewerNoncurrentVersions != nil {
+		if rule.Status != "Enabled" || e == nil || e.NoncurrentDays == nil || e.NewerNoncurrentVersions != nil ||
+			len(e.Unknown) != 0 {
+			continue
+		}
+
+		if days, err := strconv.Atoi(*e.NoncurrentDays); err != nil || days < 1 {
 			continue
 		}
 
 		reaches := ""
 
 		switch f := rule.Filter; {
-		case f != nil && (f.Tag != nil || f.And != nil || f.ObjectSizeGreaterThan != nil ||
-			f.ObjectSizeLessThan != nil):
+		case f != nil && (len(f.Unknown) != 0 || rule.Prefix != nil):
 			continue
 		case f != nil && f.Prefix != nil:
 			reaches = *f.Prefix
@@ -153,7 +175,7 @@ func (c lifecycleConfiguration) expiresNoncurrent(prefix string) bool {
 			reaches = *rule.Prefix
 		}
 
-		if strings.HasPrefix(prefix, reaches) {
+		if strings.HasPrefix(scope, reaches) {
 			return true
 		}
 	}
@@ -218,8 +240,9 @@ func (s S3) bucketConfiguration(ctx context.Context, subresource string, into an
 			maxBucketConfiguration)
 	}
 
+	// WHAT S3 WROTE IS NOT QUOTED: the decoder's error names its elements.
 	if err := xml.Unmarshal(body, into); err != nil {
-		return false, fmt.Errorf("contextstore: the bucket's %s is not one billet can read: %w", subresource, err)
+		return false, fmt.Errorf("contextstore: the bucket's %s is not one billet can read", subresource)
 	}
 
 	return true, nil
