@@ -562,6 +562,12 @@ run_second_case "a workspaces key for a target with no workspaces App" comments 
     "declares no workspaces_app for that target" \
     -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$key\"}}"
 
+# A DIRECTORY PASSED AS A KEY would be copied whole beneath the key's path.
+rm -rf "$work/operator"; mkdir -p "$work/operator/keys"
+run_second_case "a workspaces key source that is a directory" workspaces "$ws_owned" no \
+    "is not one regular file on the controller" \
+    -e "{\"billet_workspaces_app_key_srcs\": {\"default\": \"$work/operator/keys\"}}"
+
 rm -rf "$work/operator"; mkdir -p "$work/operator"
 SECOND_IN_STORE=1 run_second_case "a workspaces key the identity store keeps" workspaces "" yes \
     "where the identity store keeps"

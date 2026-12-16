@@ -527,7 +527,26 @@
   loop_control:
     label: "{{ item.item.name }} {{ item.item.kind }}"
 
+# THE SAME KEY, AND STILL NOT THE ONE BILLET READS when it is not the service's
+# alone: a copy that finds the bytes in place changes nothing, so a key there
+# with another owner or mode is refused, said rather than repaired.
+- name: Refuse an installed second App's private key billet would not read
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg and item.stat.mode == '0600' and item.stat.pw_name == billet_service_user)
+    fail_msg: >-
+      {{ item.item.managed }} holds this key, owned by {{ item.stat.pw_name | default('?') }} with
+      mode {{ item.stat.mode | default('?') }}, and billet reads a key only as a regular file its
+      service account ({{ billet_service_user }}) owns at 0600. Correct its owner and mode, then
+      converge again.
+  # SAID, NOT HIDDEN: each item is the host's managed path and its stat, never a
+  # controller's source, which the policy fact carries only as whether one was passed.
+  loop: "{{ billet_installed_second_keys.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.name }} {{ item.item.kind }}"
+
 - name: Install the second Apps' private keys without replacing an existing identity
+  register: billet_second_key_install
   ansible.builtin.copy:
     src: "{{ (billet_workspaces_app_key_srcs if item.kind == 'workspaces' else billet_comments_app_key_srcs)[item.name] }}"
     dest: "{{ item.managed }}"

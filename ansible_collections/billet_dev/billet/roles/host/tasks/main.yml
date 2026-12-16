@@ -349,6 +349,18 @@
     # with. One fact per App the config declares; whether a source was SUPPLIED,
     # never the source itself, so the assertions below name nothing of the
     # controller.
+    # MAPPINGS OF NAMES TO FILES, never a list or a string, whose items a refusal
+    # below would print whole; said without the value.
+    - name: Refuse second App key sources that are not mappings
+      ansible.builtin.assert:
+        that:
+          - billet_workspaces_app_key_srcs is mapping
+          - billet_comments_app_key_srcs is mapping
+        fail_msg: >-
+          billet_workspaces_app_key_srcs and billet_comments_app_key_srcs are each a
+          mapping of a target's name to a local key file, and one of them is not.
+      no_log: true
+
     - name: Decide what this host's config asks of each target's second Apps' keys
       no_log: true
       ansible.builtin.set_fact:
@@ -360,7 +372,7 @@
                'managed': '/etc/billet/' ~ item.1 ~ '-app-private-key'
                           ~ ('' if item.0.name == 'default' else '-' ~ item.0.name) ~ '.pem',
                'supplied': ((billet_workspaces_app_key_srcs if item.1 == 'workspaces'
-                             else billet_comments_app_key_srcs)[item.0.name] | default('', true)) | length > 0
+                             else billet_comments_app_key_srcs).get(item.0.name, '') | default('', true)) | length > 0
              }] }}
       loop: >-
         {{ ((([billet_effective_config.github | combine({'name': 'default'})]
@@ -424,6 +436,23 @@
           as billet_workspaces_app_key_srcs or billet_comments_app_key_srcs would be a secret
           billet never reads. Publish each with `billet github-app store-key
           --workspaces|--comments` instead, and drop it here.
+
+    # ONE REGULAR FILE ON THE CONTROLLER, never a directory, which a copy would
+    # carry whole beneath the key's path, nor nothing at all.
+    - name: Refuse a second App's key source that is not one file
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((billet_workspaces_app_key_srcs if item.kind == 'workspaces'
+              else billet_comments_app_key_srcs).get(item.name, '')) is file
+        fail_msg: >-
+          The {{ item.kind }} App key passed for target {{ item.name }}
+          (billet_{{ item.kind }}_app_key_srcs.{{ item.name }}) is not one regular file on
+          the controller.
+      no_log: true
+      loop: "{{ billet_second_app_keys | selectattr('supplied') | list }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.kind }}"
 
     - name: Refuse a second App's key this role cannot install where the config reads it
       ansible.builtin.assert:
