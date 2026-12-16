@@ -81,6 +81,11 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 		"a doubled separator inside a missing directory": {[]KeyPath{kp("github.workspaces_app.private_key_path",
 			realDir+"/fresh//key.pem"), kp("github.comments_app.private_key_path", realDir+"/fresh/key.pem")},
 			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are one file"},
+		"a missing key where another's directory would be": {[]KeyPath{kp("github.workspaces_app.private_key_path",
+			filepath.Join(realDir, "keys", "app")), kp("github.comments_app.private_key_path",
+			filepath.Join(realDir, "keys", "app", "comments.pem"))},
+			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are a file and the " +
+				"directory"},
 		"two missing keys of one name in two directories": {[]KeyPath{kp("github.workspaces_app.private_key_path",
 			filepath.Join(realDir, "k.pem")), kp("github.comments_app.private_key_path", filepath.Join(realDir, "sub", "k.pem"))},
 			""},

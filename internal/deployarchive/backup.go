@@ -751,6 +751,8 @@ func authorityFacts(a wirecert.Authority) (AuthorityFacts, error) {
 
 // syncArchiveDirs persists every directory entry the archive created.
 func syncArchiveDirs(dest string, records []FileRecord) error {
+	// ONE SPELLING OF THE ROOT for the whole walk, as entryPath cleans the entries' own.
+	dest = filepath.Clean(dest)
 	seen := map[string]bool{dest: true}
 
 	// EVERY DIRECTORY BETWEEN AN ENTRY AND THE ROOT, never only its parent: an entry two deep

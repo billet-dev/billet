@@ -2,13 +2,12 @@ package deployarchive
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
-	"syscall"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/lifeops"
 )
 
@@ -226,59 +225,60 @@ func (p *Plan) planSecondAppKeys() {
 	}
 }
 
-// checkKeyDestinationsDistinct refuses two App keys the plan would land at one file: two config
-// entries spelling one file differently (a directory reached through a link, or two links to
-// one), which config's comparison of the spellings cannot see. Refused before anything is
-// published, since the second install would fail only after the ledger had landed. A
-// destination's directory is compared by the kernel's identity, its name as spelled; one whose
-// directory is not there yet is compared by its absolute spelling, and one that cannot be read
-// refuses as could-not-tell.
+// checkKeyDestinationsDistinct refuses a plan whose config names one file as two Apps' keys on this
+// host: two spellings config's lexical comparison cannot see apart (a directory reached through a
+// link, two links to one file, names a case-insensitive volume folds together, one missing key's path
+// beneath another's), compared as the kernel would reach them (config.SharedKeyFiles, the check
+// `billet check` and the backup make, #2015). EVERY KEY PATH THE CONFIG NAMES, an App the archive
+// does not carry included: a key installed at a path another App's key also names would be read as
+// that App's too. Refused before anything is published, since a second install would fail only
+// after the ledger had landed; a path this host could not tell about refuses as could-not-tell.
 func (p *Plan) checkKeyDestinationsDistinct() {
-	seen := map[string]Action{}
+	var paths []config.KeyPath
 
-	for _, a := range p.Actions {
-		if !isAppKeyEntry(a.Entry) {
-			continue
+	add := func(where, path string) {
+		if path != "" {
+			paths = append(paths, config.KeyPath{Where: where, Path: path})
 		}
-
-		place, err := keyDestination(a.Path)
-		if err != nil {
-			p.refuse(lifeops.Refusal{
-				What:   fmt.Sprintf("billet could not tell where %s (the %s) lands: %v", a.Path, a.What, err),
-				Remedy: "resolve that path; billet will not install a key it cannot place apart from the others",
-			})
-
-			continue
-		}
-
-		if other, ok := seen[place]; ok {
-			p.refuse(lifeops.Refusal{
-				What: fmt.Sprintf("%s and %s are one file on this host, and both the %s and the %s would land "+
-					"there", other.Path, a.Path, other.What, a.What),
-				Remedy: "give each App's key a file of its own in the config; every App holds its own key",
-			})
-
-			continue
-		}
-
-		seen[place] = a
-	}
-}
-
-// keyDestination is where a key path lands, as the kernel resolves its directory.
-func keyDestination(path string) (string, error) {
-	var st syscall.Stat_t
-
-	switch err := syscall.Stat(filepath.Dir(path), &st); {
-	case errors.Is(err, syscall.ENOENT):
-		abs, err := filepath.Abs(path)
-
-		return "path:" + abs, err
-	case err != nil:
-		return "", err
 	}
 
-	return fmt.Sprintf("dir:%d:%d/%s", st.Dev, st.Ino, filepath.Base(path)), nil
+	if !p.Target.KeysWithBroker {
+		add("github.private_key_path", p.Target.AppKeyPath)
+
+		for _, t := range p.Target.Targets {
+			if t.SharesAppOf == "" {
+				add(fmt.Sprintf("targets[%s].private_key_path", t.Name), t.AppKeyPath)
+			}
+		}
+	}
+
+	for _, s := range p.Target.SecondApps {
+		if !s.InStore {
+			add(s.Field, s.KeyPath)
+		}
+	}
+
+	if len(paths) < 2 {
+		return
+	}
+
+	shared, unread := config.SharedKeyFiles(paths)
+
+	for _, s := range shared {
+		p.refuse(lifeops.Refusal{
+			What:   fmt.Sprintf("%s names one file as two Apps' keys: %s", p.Target.ConfigPath, s),
+			Remedy: "give each App's key a file of its own in the config; every App holds its own key",
+		})
+	}
+
+	if len(unread) > 0 {
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("billet could not tell whether %s name one file on this host", strings.Join(unread,
+				", ")),
+			Remedy: "resolve those paths (names differing only in case, or a directory billet cannot read); " +
+				"billet will not install a key it cannot place apart from the others",
+		})
+	}
 }
 
 // hasParentElement says whether a path climbs with "..", which the kernel resolves after any link

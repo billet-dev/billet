@@ -505,3 +505,44 @@ func TestAKeyPathClimbingWithDotDotIsRefused(t *testing.T) {
 		t.Fatalf("a key path with \"..\" planned %+v, refusals %v", plan.Actions, plan.Refusals)
 	}
 }
+
+// A KEY THE ARCHIVE CARRIES IS NEVER INSTALLED WHERE AN APP IT DOES NOT CARRY ALSO NAMES ITS KEY: the
+// comments App's key, left out of the backup, would read as the workspaces App's once it landed.
+func TestACarriedKeyNeverLandsAtAnOmittedAppsPath(t *testing.T) {
+	src := newDeployment(t)
+	dest := filepath.Join(t.TempDir(), "archive")
+
+	if _, err := backupWithSecondApps(t, src, dest, []SecondAppKey{{SecondAppIdentity: workspacesOf,
+		PEM: otherAppKeyPEM(t)}}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	a, err := Open(t.Context(), dest)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	tgt := targetWithWorkspaces(t)
+
+	link := filepath.Join(t.TempDir(), "keys")
+	if err := os.Symlink(filepath.Dir(tgt.SecondApps[0].KeyPath), link); err != nil {
+		t.Fatal(err)
+	}
+
+	tgt.SecondApps = append(tgt.SecondApps, SecondAppPath{
+		SecondAppIdentity: SecondAppIdentity{Target: "default", Kind: SecondAppComments, AppID: 601,
+			InstallationID: 6010},
+		KeyPath: filepath.Join(link, filepath.Base(tgt.SecondApps[0].KeyPath)),
+		Field:   "github.comments_app.private_key_path",
+	})
+
+	plan, err := PlanRestore(t.Context(), a, tgt)
+	if err != nil {
+		t.Fatalf("PlanRestore: %v", err)
+	}
+
+	if !refusedWith(plan, "github.workspaces_app.private_key_path and github.comments_app.private_key_path are "+
+		"one file") {
+		t.Fatalf("a key at an omitted App's path planned %+v, refusals %v", plan.Actions, plan.Refusals)
+	}
+}

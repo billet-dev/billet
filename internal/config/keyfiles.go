@@ -65,6 +65,10 @@ func SharedKeyFiles(paths []KeyPath) ([]string, []string) {
 				switch {
 				case an == bn:
 					shared = append(shared, fmt.Sprintf("%s and %s are one file on this host", a.where, b.where))
+				case strings.HasPrefix(bn+"/", an+"/") || strings.HasPrefix(an+"/", bn+"/"):
+					// ONE IS THE OTHER'S DIRECTORY: the name would have to be a file and a directory at once.
+					shared = append(shared, fmt.Sprintf("%s and %s are a file and the directory it would be "+
+						"created in, on this host", a.where, b.where))
 				case strings.EqualFold(an, bn):
 					unread = append(unread, a.where, b.where)
 				}
