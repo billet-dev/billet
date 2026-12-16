@@ -136,8 +136,8 @@ func touchesOf(t *testing.T, bindings *edgePreviews) int {
 }
 
 // A TERMINAL'S INPUT IS ITS WORKSPACE'S USE (#2209): its person's writes mark the workspace in use,
-// as often as a preview's use is recorded, so a suspension's retry is overtaken by someone typing;
-// what the guest writes back, read from it, is not use.
+// every terminalTouchEvery at most, under a refused suspension's first retry (#2186), so a retry is
+// overtaken by someone typing; what the guest writes back, read from it, is not use.
 func TestATerminalsInputIsItsWorkspacesUse(t *testing.T) {
 	t.Parallel()
 
@@ -157,29 +157,43 @@ func TestATerminalsInputIsItsWorkspacesUse(t *testing.T) {
 		t.Fatalf("an open terminal marked its workspace in use %d times, want once", got)
 	}
 
-	// THE GUEST'S OUTPUT, a minute on, marks nothing. The stream is closed first, so each read and
-	// write ends at once; what is asked is whether it marked the workspace before it did.
+	// The stream is closed first, so each read and write ends at once; what is asked is whether it
+	// marked the workspace before it did.
 	if err := att.Stream.Close(); err != nil {
 		t.Fatalf("close the terminal's stream: %v", err)
 	}
 
-	clock.advance(previewTouchEvery)
+	write := func() {
+		for range 3 {
+			_, _ = att.Stream.Write([]byte("ls\n")) //nolint:errcheck // the guest is gone; the mark is what is asked
+		}
+	}
+
+	// INPUT WITHIN ITS CADENCE OF THE OPEN MARKS NOTHING MORE, and the guest's output never does.
+	clock.advance(terminalTouchEvery - time.Second)
+	write()
 
 	if _, err := att.Stream.Read(make([]byte, 1)); err == nil {
 		t.Fatal("a read of a closed terminal answered")
 	}
 
 	if got := touchesOf(t, bindings); got != 1 {
-		t.Errorf("the guest's output marked its workspace in use; %d marks, want 1", got)
+		t.Errorf("input within %v of the open, and output, marked its workspace in use; %d marks, want 1",
+			terminalTouchEvery, got)
 	}
 
-	// ITS PERSON'S INPUT, A MINUTE ON, MARKS IT AGAIN; more within the minute does not.
-	for range 3 {
-		_, _ = att.Stream.Write([]byte("ls\n")) //nolint:errcheck // the guest is gone; the mark is what is asked
-	}
+	// ITS PERSON'S INPUT AT ITS CADENCE, under a refused suspension's first retry, MARKS IT AGAIN, once
+	// however many frames.
+	clock.advance(time.Second)
+	write()
 
 	if got := touchesOf(t, bindings); got != 2 {
-		t.Errorf("a minute's input marked its workspace in use %d times in all, want 2", got)
+		t.Errorf("input at its cadence marked its workspace in use %d times in all, want 2", got)
+	}
+
+	if terminalTouchEvery+terminalInputEvery >= 5*time.Second {
+		t.Errorf("a terminal marks its use within %v, not under a refused suspension's first retry",
+			terminalTouchEvery+terminalInputEvery)
 	}
 }
 

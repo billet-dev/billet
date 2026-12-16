@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -166,28 +167,36 @@ func (e *edgeAttach) Open(ctx context.Context, g *webauth.Grant, id string) (*ed
 
 	// IN USE: a terminal is work in the workspace, as a preview's request is, so idle
 	// warnings and a suspension's retries see it: when it opens, at every recheck (below),
-	// and whenever its person's input reaches it (#2209), as often as a preview's use is
-	// recorded.
+	// and whenever its person's input reaches it (#2209), every terminalTouchEvery at most.
 	target := edge.PreviewTarget{Workspace: ws.ID, Compute: ws.CurrentCompute}
 	e.bindings.Used(ctx, target)
 
 	opened = true
 
-	return &edge.Attachment{Stream: &usedOnInput{ReadWriteCloser: stream, used: func() {
-		e.bindings.Used(e.base, target)
+	return &edge.Attachment{Stream: &usedOnInput{ReadWriteCloser: stream, now: e.bindings.now, used: func() {
+		e.bindings.usedEvery(e.base, target, terminalTouchEvery)
 	}}, Life: life, End: func() { end(); held.release() }, Abort: abort, Shared: !access.Owner()}, nil
 }
 
-// usedOnInput is a terminal's stream whose every write, its person's input, marks its workspace
-// used; what the guest writes back, read from it, is not use.
+// usedOnInput is a terminal's stream whose writes, its client's frames, mark its workspace used,
+// at most every terminalTouchEvery, asked at most every terminalInputEvery by a clock of its own,
+// so a burst of frames takes no shared lock. What the guest writes back, read from it, is not use. A frame the client's terminal sent
+// on its own (a reply to the guest's query, a resize when it is shown) counts too, as a recheck
+// would anyway. It hides the relay stream's Reset: abort with the stream it wraps.
 type usedOnInput struct {
 	io.ReadWriteCloser
 
+	now  func() time.Time
 	used func()
+	// last is when this terminal last asked to mark its workspace used, in Unix nanoseconds.
+	last atomic.Int64
 }
 
 func (u *usedOnInput) Write(p []byte) (int, error) {
-	u.used()
+	now := u.now().UnixNano()
+	if last := u.last.Load(); now-last >= int64(terminalInputEvery) && u.last.CompareAndSwap(last, now) {
+		u.used()
+	}
 
 	return u.ReadWriteCloser.Write(p)
 }
