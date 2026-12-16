@@ -421,6 +421,8 @@ func (r *Runner) goldenBuild(ctx context.Context, cmd nodeapi.WorkspaceCommand, 
 	spec := provider.Spec{
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Disk: cmd.Disk,
 		Trust: provider.TrustTrusted, Workload: provider.WorkloadGoldenBuild,
+		// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY AT ITS HOLD (#1109).
+		GoldenBrowser: cmd.BrowserGolden,
 	}
 
 	// AN APPLICATION IS BUILT OR REFUSED, NEVER DROPPED (#518): a backend that brings none up
@@ -578,6 +580,7 @@ var holdReasons = map[string]string{
 	guesthold.RefusedBuild: nodeapi.UnfitBuild, guesthold.RefusedUnclassified: nodeapi.UnfitUnclassified,
 	guesthold.RefusedUnhealthy: nodeapi.UnfitUnhealthy, guesthold.RefusedTimedOut: nodeapi.UnfitTimedOut,
 	guesthold.RefusedToken: nodeapi.UnfitToken, guesthold.RefusedWarm: nodeapi.UnfitWarm,
+	guesthold.RefusedChrome: nodeapi.UnfitChrome,
 }
 
 // captureUnfit is the reason a capture's error says its guest answered unfit at its hold, in
@@ -864,6 +867,10 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		}
 
 		out.GoldenRevision = ev.BarrierRevision
+
+		// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY, as its capture judged it
+		// (#1109): the guest's word.
+		out.GoldenChrome = ev.Chrome
 	}
 
 	if err != nil {

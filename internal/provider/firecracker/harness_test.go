@@ -396,6 +396,12 @@ type fakeDisk struct {
 	componentsUnrecorded bool
 	componentsAsked      []string
 
+	// chrome is the digest of Chrome's directory each generation's completion said (#1109), none
+	// when empty; chromeErr fails reading it, and chromeAsked is each ref asked.
+	chrome      string
+	chromeErr   error
+	chromeAsked []string
+
 	// rootStore is the store a new clone is made in, and rootStoreNow the one a clone is kept in
 	// now, each "ceph:fake/billet-cache" when empty; rootStoreErr fails reading either.
 	rootStore, rootStoreNow string
@@ -768,6 +774,19 @@ func (d *fakeDisk) GenerationComponents(_ context.Context, ref string) ([]string
 	}
 
 	return append([]string{}, d.components...), true, nil
+}
+
+func (d *fakeDisk) GenerationChrome(_ context.Context, ref string) (string, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.chromeAsked = append(d.chromeAsked, ref)
+
+	if d.chromeErr != nil {
+		return "", false, d.chromeErr
+	}
+
+	return d.chrome, d.chrome != "", nil
 }
 
 func (d *fakeDisk) GoldenNameFree(context.Context, string) error {
@@ -1248,6 +1267,9 @@ type fakeHold struct {
 	// says is the revision a guest answers when asked its revision at its hold (#1321); zero,
 	// it hangs up, as a guest whose billet predates the question does.
 	says int
+	// chrome is the line a guest answers when asked what it found of Chrome's directory (#1109);
+	// empty, it hangs up, as a guest whose billet predates the question does.
+	chrome string
 	// steps is the line a proved guest answers when asked its barrier's steps (#1910); empty, it hangs
 	// up, as a guest whose billet predates the question does.
 	steps string
@@ -1442,6 +1464,23 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 
 			if _, err := io.WriteString(guest, line+"\n"); err != nil {
 				f.record("unanswered " + instance)
+			}
+
+			return
+		}
+
+		// WHAT IT FOUND OF CHROME'S DIRECTORY, answered where it says something (#1109).
+		if err == nil && line == guesthold.Chrome {
+			f.mu.Lock()
+			chrome := f.chrome
+			f.mu.Unlock()
+
+			f.record("chrome " + instance)
+
+			if chrome != "" {
+				if _, err := io.WriteString(guest, chrome+"\n"); err != nil {
+					f.record("unanswered " + instance)
+				}
 			}
 
 			return

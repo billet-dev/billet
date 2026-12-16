@@ -101,6 +101,18 @@ func (d cephRootDisk) GenerationComponents(ctx context.Context, ref string) ([]s
 	return names, true, nil
 }
 
+// GenerationChrome is the digest of Chrome's directory ref's completion said once it installed
+// Chrome (#1109): recorded false for a generation that records none, or a ref naming no
+// generation billet published; an error for a record that could not be read, never an absence.
+func (d cephRootDisk) GenerationChrome(ctx context.Context, ref string) (string, bool, error) {
+	image, generation, ok := billetGeneration(ref)
+	if !ok {
+		return "", false, nil
+	}
+
+	return d.Chrome(ctx, image, generation)
+}
+
 // billetGeneration splits ref into its image and a generation billet published, or answers
 // false for a ref naming none.
 func billetGeneration(ref string) (string, string, bool) {

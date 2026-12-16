@@ -711,6 +711,10 @@ type resources struct {
 	// before the guest is started: only a build recorded with one is handed its token, and
 	// only for that repository.
 	Application *applicationRecord `json:"application,omitempty"`
+	// BrowserBuild is a browser golden's build (#1109), recorded before its guest is started:
+	// the digest of Chrome's directory its generation's completion said, which its guest is
+	// given and its capture compares the guest's word with; empty where it said none.
+	BrowserBuild *browserBuildRecord `json:"browser_build,omitempty"`
 	// BuildTokenHeld is a golden build's token held by its guest's receiver, recorded once
 	// the receiver answered held, so a poll asked again pushes none twice.
 	BuildTokenHeld bool `json:"build_token_held,omitempty"`
@@ -745,8 +749,17 @@ type captureRecord struct {
 	Snapshot string `json:"snapshot"`
 	Scope    string `json:"scope"`
 	Revision int    `json:"revision,omitempty"`
-	Disk     string `json:"disk,omitempty"`
-	Record   string `json:"record,omitempty"`
+	// Chrome is what a browser golden's builder said of Chrome's directory, as the capture
+	// judged it (provider.SnapshotEvidence.Chrome, #1109), so a capture asked again answers it.
+	Chrome string `json:"chrome,omitempty"`
+	Disk   string `json:"disk,omitempty"`
+	Record string `json:"record,omitempty"`
+}
+
+// browserBuildRecord is a browser golden's build (#1109): the digest of Chrome's directory its
+// generation's completion said, empty where it said none.
+type browserBuildRecord struct {
+	Chrome string `json:"chrome,omitempty"`
 }
 
 // applicationRecord is the application a golden build's guest was started to bring up, by

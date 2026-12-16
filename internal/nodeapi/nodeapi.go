@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 125
+	Version = 126
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1598,6 +1598,17 @@ const (
 	// node strips it for a plane below it, whose strict decoder would refuse the answer.
 	// MinVersion does not move.
 	VersionCaptureUnfit = 125
+
+	// VersionChromeCheck is the version from which a browser golden's build checks Chrome's
+	// directory at its hold (#1109): golden_build says it builds a browser golden
+	// (WorkspaceCommand.BrowserGolden), golden_capture's answer says what its builder's guest said of
+	// Chrome's directory (WorkspaceResult.GoldenChrome), and a guest unfit for it answers UnfitChrome.
+	//
+	// REPORTED, NEVER REFUSED: a node below it ignores BrowserGolden and builds the golden unchecked, which
+	// the plane records as unverified; a node strips GoldenChrome for a plane below it, whose strict
+	// decoder would refuse the answer, and says UnfitChrome to one as UnfitGuest. MinVersion does
+	// not move.
+	VersionChromeCheck = 126
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

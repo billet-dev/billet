@@ -221,6 +221,19 @@ const (
 	GoldenFailed     GoldenState = "failed"
 )
 
+// GoldenChrome is what a browser golden's builder said of Chrome's directory at its hold (#1109),
+// the guest's word: a closed set, empty for nothing said.
+type GoldenChrome string
+
+const (
+	// GoldenChromeVerified: the builder's guest said Chrome's directory matched the digest its
+	// image's completion said, which its node gave it.
+	GoldenChromeVerified GoldenChrome = "verified"
+	// GoldenChromeUnverified: its node gave no digest to compare (a generation whose completion
+	// said none), or an older node or guest checked nothing.
+	GoldenChromeUnverified GoldenChrome = "unverified"
+)
+
 // GoldenKind is what a golden is restored as. The zero value is a repository's, which
 // every golden recorded before the kinds was.
 type GoldenKind string
@@ -856,6 +869,10 @@ type Golden struct {
 	// it (#1321): at its capture, or at a launch refused for a golden too old. Zero is
 	// could-not-tell, which decides nothing; recorded once, never changed.
 	BarrierRevision int
+	// Chrome is what a browser golden's builder said of Chrome's directory at its hold, as its
+	// node said it (#1109): GoldenChromeVerified, GoldenChromeUnverified, or empty where nothing
+	// was said. The guest's word, never billet's proof; recorded once, never changed.
+	Chrome GoldenChrome
 	// Application is the application the golden was built from (#518): the canonical
 	// encoding of its repository's .billet/golden.yaml (goldenspec), read at
 	// ApplicationCommit, whose file's digest as read is ApplicationDigest. Written once,
