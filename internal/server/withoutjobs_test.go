@@ -16,7 +16,7 @@ import (
 // A CONTROL PLANE THAT RUNS NO JOB RUNS WHAT ANY PLANE MUST, AND WAITS FOR ITS STOP (#1031, #2198): no
 // listener, but its reaper fires, as its rollouts and retention run beside it, and a stop is no
 // fault; any other with no tier still refuses, as one with nothing to listen for.
-func TestAPlaneWithoutJobsWaitsForItsStop(t *testing.T) {
+func TestAPlaneWithoutJobsRunsWhatAnyPlaneMustUntilItsStop(t *testing.T) {
 	t.Parallel()
 
 	a := newAllocator(t, alloc.Limits{MaxVCPU: 8, MaxMemory: 64 * config.GiB}, nil)

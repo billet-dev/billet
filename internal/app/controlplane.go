@@ -936,7 +936,7 @@ func (c *Controller) Schedule(
 	)
 
 	// A DEVELOPER'S PLANE RUNS NO JOB (#1031), and NOR DOES ONE CONFIGURED TO RUN NONE (#2198): with
-	// no tier it waits for its stop.
+	// no tier it runs no listener, and all else a plane runs.
 	if cp.dev || !cp.cfg.Server.RunsJobs() {
 		serverOpts = append(serverOpts, server.WithoutJobs())
 	}
