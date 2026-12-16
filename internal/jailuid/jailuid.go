@@ -103,23 +103,47 @@ type Base struct {
 	Inode uint64 `json:"inode"`
 }
 
-// BaseOf reads the base at path, which must be a directory, following no link at it.
+// BaseOf reads the base at path, which must be a directory, recorded by the path its links
+// resolve to: the provider follows a link at its base, so a base reached through one is
+// the directory it names.
 func BaseOf(path string) (Base, error) {
-	info, err := os.Lstat(path)
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return Base{}, fmt.Errorf("jailuid: read the chroot base %s: %w", path, err)
 	}
 
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || !ok {
-		return Base{}, fmt.Errorf("jailuid: the chroot base %s is not a directory", path)
+	dev, inode, err := dirIdentity(resolved)
+	if err != nil {
+		return Base{}, fmt.Errorf("jailuid: read the chroot base %s: %w", path, err)
 	}
 
-	return Base{Path: path, Dev: devOf(st), Inode: st.Ino}, nil
+	return Base{Path: resolved, Dev: dev, Inode: inode}, nil
 }
 
-// same says b and o are one directory.
-func (b Base) same(o Base) bool { return b.Dev == o.Dev && b.Inode == o.Inode }
+// dirIdentity is the device and inode of the directory path names now.
+func dirIdentity(path string) (uint64, uint64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok {
+		return 0, 0, fmt.Errorf("%s is not a directory", path)
+	}
+
+	return devOf(st), st.Ino, nil
+}
+
+// sameBase says an entry's base is the directory o is: its recorded path names it now. By
+// the path read again, never by the identity recorded alone: a base removed and made again
+// keeps its path and changes its inode, and another directory may take the old one.
+// Anything that cannot be read is not the same base, which refuses where they intersect.
+func sameBase(recorded, o Base) bool {
+	dev, inode, err := dirIdentity(recorded.Path)
+
+	return err == nil && dev == o.Dev && inode == o.Inode
+}
 
 // Entry is one deployment's registration.
 type Entry struct {
@@ -166,6 +190,13 @@ type OverlapError struct {
 }
 
 func (e *OverlapError) Error() string {
+	if e.Other == e.Deployment {
+		return fmt.Sprintf("jailuid: deployment %s's node registered its jail uids %s on another chroot base "+
+			"(%s), where it claims them, so a microVM started here on %s could share a uid with one of "+
+			"its; restart its node on the chroot base it is configured with first",
+			e.Deployment, e.Theirs, e.TheirBase, e.Range)
+	}
+
 	return fmt.Sprintf("jailuid: deployment %s's jail uids %s intersect deployment %s's %s, whose microVMs "+
 		"claim their uids under another chroot base (%s), so the two could hand one uid to two microVMs; "+
 		"give node.firecracker.jail_uid_min a range no other deployment here holds, share its "+
@@ -213,14 +244,18 @@ func (g Registry) Check(deployment string, r Range, base Base) error {
 		return err
 	}
 
-	return refuseOverlap(entries, deployment, r, base)
+	// ITS OWN ENTRY TOO, where it is on another base: the deployment's node claims under
+	// that one, and this probe would claim the same uids under its own (a base changed in
+	// the configuration and the node not yet restarted on it).
+	return refuseOverlap(entries, deployment, r, base, false)
 }
 
-// refuseOverlap is the one rule: another deployment's range on another base must not
-// intersect r.
-func refuseOverlap(entries []Entry, deployment string, r Range, base Base) error {
+// refuseOverlap is the one rule: a range on another base must not intersect r. Another
+// deployment's, always; the deployment's own, unless ownSkipped, which a node's start asks
+// once its base is proved to hold every jail of it (#1085).
+func refuseOverlap(entries []Entry, deployment string, r Range, base Base, ownSkipped bool) error {
 	for _, e := range entries {
-		if e.Deployment == deployment || e.Base.same(base) {
+		if (ownSkipped && e.Deployment == deployment) || sameBase(e.Base, base) {
 			continue
 		}
 
@@ -265,7 +300,7 @@ func (g Registry) Register(deployment string, r Range, base Base, held func(Rang
 		return err
 	}
 
-	if err := refuseOverlap(entries, deployment, r, base); err != nil {
+	if err := refuseOverlap(entries, deployment, r, base, true); err != nil {
 		return err
 	}
 
@@ -323,7 +358,7 @@ func (g Registry) Hold(deployment string) (func(), error) {
 // Forget removes deployment's registration once its node is proved not running (its
 // lifetime lock taken here) and unused says, for each of its ranges, that nothing on the
 // host runs as any uid in it: an error from either, could-not-tell included, keeps it.
-func (g Registry) Forget(deployment string, unused func(Range) error) error {
+func (g Registry) Forget(deployment string, unused func(Range, Base) error) error {
 	if err := deploymentid.Validate(deployment); err != nil {
 		return fmt.Errorf("jailuid: %w", err)
 	}
@@ -371,7 +406,7 @@ func (g Registry) Forget(deployment string, unused func(Range) error) error {
 	}
 
 	for _, r := range entries[i].Ranges {
-		if err := unused(r); err != nil {
+		if err := unused(r, entries[i].Base); err != nil {
 			return fmt.Errorf("jailuid: %s's uids %s may still be in use: %w", deployment, r, err)
 		}
 	}
@@ -557,6 +592,13 @@ func (g Registry) write(e Entry) error {
 	encoded, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("jailuid: encode %s's registration: %w", e.Deployment, err)
+	}
+
+	// NEVER ONE THAT WOULD NOT READ BACK: every start and probe on the host refuses an entry
+	// it cannot read, until a reboot.
+	if len(encoded)+1 > maxEntry {
+		return fmt.Errorf("jailuid: %s's registration would be %d bytes, past the %d a registry reads; "+
+			"shorten its chroot base's path", e.Deployment, len(encoded)+1, maxEntry)
 	}
 
 	_, err = durablefile.Installer{}.Install(g.Dir, e.Deployment, 0o600, func(w io.Writer) error {

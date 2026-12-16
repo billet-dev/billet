@@ -23,7 +23,9 @@ func NodeJailUIDs(_ context.Context, env cli.Env, args []string) error {
 	return nodeJailUIDs(env, args, jailuid.Host(), hostUIDsUnused)
 }
 
-func nodeJailUIDs(env cli.Env, args []string, registry jailuid.Registry, unused func(jailuid.Range) error) error {
+func nodeJailUIDs(
+	env cli.Env, args []string, registry jailuid.Registry, unused func(jailuid.Range, jailuid.Base) error,
+) error {
 	if len(args) > 0 && args[0] == "forget" {
 		flags := cli.NewFlagSet("billet node jail-uids forget", env.Stdout)
 
@@ -75,10 +77,21 @@ func nodeJailUIDs(env cli.Env, args []string, registry jailuid.Registry, unused 
 	return err
 }
 
-// hostUIDsUnused proves nothing on this host runs as, or holds a network device as, any
-// uid in r: no process whose real, effective, saved or filesystem uid or gid is in it,
-// and no device whose owner or group is. Anything it could not read is could-not-tell.
-func hostUIDsUnused(r jailuid.Range) error {
+// hostUIDsUnused proves nothing on this host runs as, holds a network device as, or claims
+// any uid in r: no live uid claim under the entry's chroot base (a suspended workspace's
+// jail runs no process and still holds its uid), no thread whose real, effective, saved
+// or filesystem uid or gid is in it, and no device whose owner or group is. Anything it
+// could not read is could-not-tell.
+func hostUIDsUnused(r jailuid.Range, base jailuid.Base) error {
+	claimed, err := firecracker.UIDClaimedIn(base.Path, r.Min, r.Count)
+	if err != nil {
+		return fmt.Errorf("could not tell whether a jail under %s holds one: %w", base.Path, err)
+	}
+
+	if claimed {
+		return fmt.Errorf("a jail under %s still holds a uid in it", base.Path)
+	}
+
 	if err := processesOutside(r); err != nil {
 		return err
 	}

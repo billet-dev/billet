@@ -77,7 +77,7 @@ func TestJailUIDsForgetActsOnlyOnProof(t *testing.T) {
 
 	env, _ := jailUIDsEnv()
 	if err := nodeJailUIDs(env, []string{"forget", jailUIDsDeployment}, reg,
-		func(jailuid.Range) error { return inUse }); !errors.Is(err, inUse) {
+		func(jailuid.Range, jailuid.Base) error { return inUse }); !errors.Is(err, inUse) {
 		t.Fatalf("forget with a uid in use = %v, want refused naming it", err)
 	}
 
@@ -87,14 +87,14 @@ func TestJailUIDsForgetActsOnlyOnProof(t *testing.T) {
 
 	for _, args := range [][]string{{"forget"}, {"forget", "fedcba9876543210fedcba9876543210"}, {"forget", "a", "b"}} {
 		env, _ := jailUIDsEnv()
-		if err := nodeJailUIDs(env, args, reg, func(jailuid.Range) error { return nil }); err == nil {
+		if err := nodeJailUIDs(env, args, reg, func(jailuid.Range, jailuid.Base) error { return nil }); err == nil {
 			t.Errorf("%q was not refused", args)
 		}
 	}
 
 	env, out := jailUIDsEnv()
 	if err := nodeJailUIDs(env, []string{"forget", jailUIDsDeployment}, reg,
-		func(jailuid.Range) error { return nil }); err != nil {
+		func(jailuid.Range, jailuid.Base) error { return nil }); err != nil {
 		t.Fatalf("forget on proof: %v", err)
 	}
 

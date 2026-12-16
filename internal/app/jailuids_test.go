@@ -252,7 +252,7 @@ func TestARunningNodeHoldsItsJailUIDsAndAProbeOnlyChecks(t *testing.T) {
 
 	const deployment = "0123456789abcdef0123456789abcdef"
 
-	unused := func(jailuid.Range) error { return nil }
+	unused := func(jailuid.Range, jailuid.Base) error { return nil }
 
 	reg := jailRegistry(t)
 	cfg := firecrackerNodeConfig(t, 900000)

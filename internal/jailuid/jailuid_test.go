@@ -110,19 +110,154 @@ func TestDeploymentsOnOneBaseMayShareARange(t *testing.T) {
 		t.Fatalf("Check on the same base: %v", err)
 	}
 
-	// ONE BASE BY ITS DEVICE AND INODE, never by its path: a link to it is the same base.
+	// A BASE NAMED THROUGH A LINK IS THE DIRECTORY IT NAMES, as the provider follows it: one
+	// deployment's /srv/jailer and another's link to it share one claims directory.
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(shared.Path, link); err != nil {
 		t.Fatal(err)
 	}
 
-	viaLink := Base{Path: link, Dev: shared.Dev, Inode: shared.Inode}
-	if err := g.Check(deploymentB, r, viaLink); err != nil {
-		t.Fatalf("Check on the same base by another path: %v", err)
+	viaLink, err := BaseOf(link)
+	if err != nil {
+		t.Fatalf("BaseOf a link to the base: %v", err)
 	}
 
-	if _, err := BaseOf(link); err == nil {
-		t.Error("BaseOf followed a link at the base")
+	if viaLink.Dev != shared.Dev || viaLink.Inode != shared.Inode || viaLink.Path != shared.Path {
+		t.Fatalf("BaseOf(%s) = %+v, want the base it names, %+v", link, viaLink, shared)
+	}
+
+	if err := g.Check(deploymentB, r, viaLink); err != nil {
+		t.Fatalf("Check on the same base through a link: %v", err)
+	}
+}
+
+// A BASE IS JUDGED BY THE PATH ITS ENTRY RECORDED, READ AGAIN, never by the identity recorded
+// alone: a base removed and made again (a new inode at its path) is still the base the other
+// deployment claims under, and a recorded base whose path names nothing now, or another
+// directory, is not the one being registered, which refuses where they intersect.
+func TestABaseIsJudgedByItsPathReadAgain(t *testing.T) {
+	t.Parallel()
+
+	r := Range{Min: 900000, Count: 1024}
+
+	t.Run("made again at its path", func(t *testing.T) {
+		t.Parallel()
+
+		g := registry(t)
+		path := filepath.Join(t.TempDir(), "jailer")
+
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		first, err := BaseOf(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := g.Register(deploymentA, r, first, neverHeld); err != nil {
+			t.Fatal(err)
+		}
+
+		// A PLACEHOLDER HOLDS THE OLD INODE, so the base made again takes a new one.
+		keep := filepath.Join(filepath.Dir(path), "old")
+		if err := os.Rename(path, keep); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		again, err := BaseOf(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if again.Inode == first.Inode {
+			t.Fatal("the base made again kept its inode; the test proves nothing")
+		}
+
+		if err := g.Register(deploymentB, r, again, neverHeld); err != nil {
+			t.Fatalf("a deployment on the base made again at the recorded path: %v", err)
+		}
+	})
+
+	t.Run("its path gone", func(t *testing.T) {
+		t.Parallel()
+
+		g := registry(t)
+		path := filepath.Join(t.TempDir(), "jailer")
+
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		recorded, err := BaseOf(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := g.Register(deploymentA, r, recorded, neverHeld); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+
+		// THE OLD IDENTITY, which another directory may take, judged no base at all.
+		var overlap *OverlapError
+		if err := g.Register(deploymentB, r, recorded, neverHeld); !errors.As(err, &overlap) {
+			t.Fatalf("a range beside an entry whose base is gone = %v, want refused", err)
+		}
+	})
+}
+
+// A PROBE IS REFUSED BY ITS OWN DEPLOYMENT'S ENTRY ON ANOTHER BASE, where its node claims the same
+// uids (a base changed in the configuration and the node not yet restarted), and a node's own
+// registration on the new base is not: its start has proved the old base holds no jail of it.
+func TestAProbeOnAnotherBaseThanItsNodesIsRefused(t *testing.T) {
+	t.Parallel()
+
+	g := registry(t)
+	oldBase, newBase := base(t), base(t)
+	r := Range{Min: 900000, Count: 1024}
+
+	if err := g.Register(deploymentA, r, oldBase, neverHeld); err != nil {
+		t.Fatal(err)
+	}
+
+	var overlap *OverlapError
+	if err := g.Check(deploymentA, r, newBase); !errors.As(err, &overlap) || overlap.Other != deploymentA ||
+		!strings.Contains(err.Error(), "restart its node") {
+		t.Fatalf("a probe on another base than its node's = %v, want refused saying to restart the node", err)
+	}
+
+	if err := g.Check(deploymentA, r, oldBase); err != nil {
+		t.Fatalf("a probe on its node's base: %v", err)
+	}
+
+	if err := g.Register(deploymentA, r, newBase, neverHeld); err != nil {
+		t.Fatalf("a node's start on its new base: %v", err)
+	}
+}
+
+// AN ENTRY THAT WOULD NOT READ BACK IS NEVER WRITTEN: every start and probe on the host refuses
+// one it cannot read, until a reboot.
+func TestAnEntryTooLongToReadBackIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	g := registry(t)
+	long := Base{Path: "/" + strings.Repeat("j", maxEntry), Dev: 1, Inode: 2}
+
+	if err := g.Register(deploymentA, Range{Min: 900000, Count: 64}, long, neverHeld); err == nil ||
+		!strings.Contains(err.Error(), "past the") {
+		t.Fatalf("Register with a base path past what a registry reads = %v, want refused", err)
+	}
+
+	if entries, err := g.Read(); err != nil || len(entries) != 0 {
+		t.Fatalf("Read = %+v, %v, want nothing written", entries, err)
 	}
 }
 
@@ -350,7 +485,7 @@ func TestForgetRemovesARegistrationOnlyOnProof(t *testing.T) {
 	g := registry(t)
 	baseA, baseB := base(t), base(t)
 	r := Range{Min: 900000, Count: 1024}
-	unused := func(Range) error { return nil }
+	unused := func(Range, Base) error { return nil }
 
 	if err := g.Forget(deploymentA, unused); !errors.Is(err, ErrNotRegistered) {
 		t.Fatalf("Forget of nothing = %v, want ErrNotRegistered", err)
@@ -378,7 +513,7 @@ func TestForgetRemovesARegistrationOnlyOnProof(t *testing.T) {
 
 	inUse := errors.New("a process runs as uid 900003")
 
-	if err := g.Forget(deploymentA, func(Range) error { return inUse }); !errors.Is(err, inUse) {
+	if err := g.Forget(deploymentA, func(Range, Base) error { return inUse }); !errors.Is(err, inUse) {
 		t.Fatalf("Forget with a uid in use = %v, want refused for it", err)
 	}
 
@@ -388,16 +523,19 @@ func TestForgetRemovesARegistrationOnlyOnProof(t *testing.T) {
 
 	var asked []Range
 
-	if err := g.Forget(deploymentA, func(got Range) error {
-		asked = append(asked, got)
+	var bases []Base
+
+	if err := g.Forget(deploymentA, func(got Range, b Base) error {
+		asked, bases = append(asked, got), append(bases, b)
 
 		return nil
 	}); err != nil {
 		t.Fatalf("Forget on proof: %v", err)
 	}
 
-	if !slices.Equal(asked, []Range{r}) {
-		t.Errorf("proved %v unused, want %v", asked, []Range{r})
+	// EACH RANGE PROVED ON THE BASE ITS ENTRY RECORDED, where its claims are.
+	if !slices.Equal(asked, []Range{r}) || !slices.Equal(bases, []Base{baseA}) {
+		t.Errorf("proved %v unused on %v, want %v on %v", asked, bases, []Range{r}, baseA)
 	}
 
 	if err := g.Register(deploymentB, r, baseB, neverHeld); err != nil {

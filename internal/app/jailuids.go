@@ -30,9 +30,10 @@ func registerJailUIDs(cfg *config.Config, deployment string, registry jailuid.Re
 	fc := cfg.Node.Firecracker
 	r := jailuid.Range{Min: fc.JailUIDMin, Count: fc.JailUIDCount}
 
-	// THE BASE EVERY CLAIM WILL BE UNDER, made as the package makes it where a first start
-	// finds none, so its identity can be read before anything is claimed in it.
-	if err := os.MkdirAll(fc.ChrootBase, 0o755); err != nil {
+	// THE BASE EVERY CLAIM WILL BE UNDER, made as the provider and the unit make it where
+	// a first start finds none, so its identity can be read before anything is claimed in
+	// it.
+	if err := os.MkdirAll(fc.ChrootBase, 0o700); err != nil {
 		return nil, fmt.Errorf("billet: make the chroot base %s: %w", fc.ChrootBase, err)
 	}
 
