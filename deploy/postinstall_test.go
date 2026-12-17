@@ -302,3 +302,65 @@ grep -F 'systemctl daemon-reload && systemd-tmpfiles --create /usr/lib/tmpfiles.
 		t.Fatalf("package host lock directory: %v\n%s", err, out)
 	}
 }
+
+// TestPackageHoldsTheUpdateTimersToTheConfigurationsWord executes the postinstall in a
+// container under a billet that answers each of the three things local prepare says of the
+// update timers (#2222): "disable" disables and stops both and enables neither, so a pinned
+// host's package upgrade (its pin moving) leaves nothing scheduled that could act on a
+// release; "leave" touches neither and says why; "enable" enables both, as an answer that says
+// nothing does.
+func TestPackageHoldsTheUpdateTimersToTheConfigurationsWord(t *testing.T) {
+	t.Parallel()
+
+	ctx := packageDocker(t)
+	script, err := filepath.Abs("scripts/postinstall.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "billet-package-timers-" + filepath.Base(filepath.Dir(t.TempDir()))
+	removeOnCleanup(t, name)
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--pull=never", "--network=none",
+		"--name", name, "--mount", "type=bind,src="+script+",dst=/postinstall.sh,readonly",
+		"-i", "ubuntu:24.04", "sh", "-eu")
+	cmd.Stdin = strings.NewReader(`
+mkdir /shim
+printf '#!/bin/sh\nprintf "systemctl %%s\\n" "$*" >>/calls\n[ "$1" != is-active ] || exit 3\nexit 0\n' >/shim/systemctl
+printf '#!/bin/sh\nexit 0\n' >/shim/systemd-tmpfiles
+chmod 0755 /shim/systemctl /shim/systemd-tmpfiles
+mkdir -p /run/systemd/system
+
+answer() {
+    printf '#!/bin/sh\necho "{\\"closed\\":false,\\"update_timers\\":\\"%s\\"}"\n' "$1" >/usr/bin/billet
+    chmod 0755 /usr/bin/billet
+    rm -f /calls
+}
+
+answer disable
+PATH="/shim:${PATH}" sh /postinstall.sh 2>/disable.err
+for timer in billet-upgrade.timer billet-images-refresh.timer; do
+    grep -qx "systemctl disable --now ${timer}" /calls || { echo "disable did not disable ${timer}:" >&2; cat /calls >&2; exit 1; }
+done
+if grep -q 'enable --now' /calls; then
+    echo "a pinned host's timers were enabled:" >&2; cat /calls >&2; exit 1
+fi
+
+answer leave
+PATH="/shim:${PATH}" sh /postinstall.sh 2>/leave.err
+if grep -q -e 'enable --now' -e 'disable --now' /calls; then
+    echo "a configuration billet could not read moved the timers:" >&2; cat /calls >&2; exit 1
+fi
+grep -F 'were left as they were' /leave.err
+
+answer enable
+PATH="/shim:${PATH}" sh /postinstall.sh
+for timer in billet-upgrade.timer billet-images-refresh.timer; do
+    grep -qx "systemctl enable --now ${timer}" /calls || { echo "enable did not enable ${timer}:" >&2; cat /calls >&2; exit 1; }
+done
+if grep -q 'disable --now' /calls; then
+    echo "an automatic host's timers were disabled:" >&2; cat /calls >&2; exit 1
+fi
+`)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("package update timers: %v\n%s", err, out)
+	}
+}
