@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -3113,42 +3114,118 @@ func TestARoutedGuestsStorageComesAheadOfItsRefusals(t *testing.T) {
 	}
 }
 
-// A TAKEOVER REFUSED BY refuseTakeover WRITES NOTHING (#1300): a host whose exclusion is free, its
-// record naming another holder that has gone, is asked whether it may take the tables over, and
-// refused writes no record, no identity, no table and no sweep, and owns nothing; which is what lets
-// the real test beside a production node build a second host there.
-func TestARefusedTakeoverWritesNothing(t *testing.T) {
+// A PROBE'S TAKE CHANGES NOTHING, WHATEVER IT MEETS (#1300): the exclusion a test beside a production
+// node builds its second host on makes no directory and no lock file, opens the lock only as it is,
+// lets go of one it gets at once, before any record is read or written, whatever record names whom,
+// and its host runs no nft and owns nothing. Each case is a state the host's lock directory could be
+// in between the test's guard and its take.
+func TestAProbesTakeChangesNothing(t *testing.T) {
 	t.Parallel()
 
-	f := newFakeNft()
-	h := aHost(t, f)
-	h.refuseTakeover = true
+	for name, tc := range map[string]struct {
+		lockDirGone, lockFile, recordGone, recordOwn, heldElsewhere bool
+		refused                                                     error
+	}{
+		"no lock directory":                    {lockDirGone: true},
+		"no lock file":                         {},
+		"a free lock with no record":           {lockFile: true, recordGone: true, refused: errTakeoverRefused},
+		"a free lock naming its own directory": {lockFile: true, recordOwn: true, refused: errTakeoverRefused},
+		"a free lock naming another":           {lockFile: true, refused: errTakeoverRefused},
+		"a lock another holds":                 {lockFile: true, heldElsewhere: true, refused: ErrExclusionHeld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	gone := "pid=1 state_dir=" + strconv.Quote(filepath.Join(t.TempDir(), "gone")) + "\n"
-	if err := os.WriteFile(HolderPath(h.owner.path), []byte(gone), 0o600); err != nil {
+			f := newFakeNft()
+			h := aHost(t, f)
+			h.owner.probe = true
+			lock := h.owner.path
+
+			if tc.lockDirGone {
+				lock = filepath.Join(t.TempDir(), "gone", "egress.lock")
+				h.owner.path = lock
+			}
+
+			if !tc.recordOwn && !tc.lockDirGone {
+				record := "pid=1 state_dir=" + strconv.Quote(filepath.Join(t.TempDir(), "gone")) + "\n"
+				if err := os.WriteFile(HolderPath(lock), []byte(record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.recordGone {
+				if err := os.Remove(HolderPath(lock)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.lockFile {
+				if err := os.WriteFile(lock, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.heldElsewhere {
+				other, err := os.Open(lock)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() { _ = other.Close() })
+
+				if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			before := lockDirEntries(t, filepath.Dir(lock))
+
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), nil)
+
+			err := h.Ready()
+			if err == nil || (tc.refused != nil && !errors.Is(err, tc.refused)) {
+				t.Fatalf("Ready = %v, want refused (%v)", err, tc.refused)
+			}
+
+			if h.Owns() {
+				t.Fatal("a probe owns the tables")
+			}
+
+			if after := lockDirEntries(t, filepath.Dir(lock)); after != before {
+				t.Fatalf("a probe changed the lock directory:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+
+			if calls := f.allCalls(); len(calls) != 0 {
+				t.Fatalf("a probe ran nft: %q", calls)
+			}
+		})
+	}
+}
+
+// lockDirEntries is every entry in dir with its kind and contents, or that dir is not there.
+func lockDirEntries(t *testing.T, dir string) string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "no " + dir
+	}
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	h.Prepare(t.Context())
-	h.Reconcile(t.Context(), nil)
+	var b strings.Builder
 
-	if err := h.Ready(); !errors.Is(err, errTakeoverRefused) {
-		t.Fatalf("Ready = %v, want the takeover refused", err)
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fmt.Fprintf(&b, "%s %v %q\n", e.Name(), e.Type(), raw)
 	}
 
-	if h.Owns() {
-		t.Fatal("a refused takeover owns the tables")
-	}
-
-	if raw, err := os.ReadFile(HolderPath(h.owner.path)); err != nil || string(raw) != gone {
-		t.Fatalf("the holder's record = %q, %v, want it as it was", raw, err)
-	}
-
-	if _, err := os.Stat(HolderIDPath(h.owner.path)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("an identity record was written: %v", err)
-	}
-
-	if scripts := f.allScripts(); len(scripts) != 0 {
-		t.Fatalf("a refused takeover wrote to the tables: %q", scripts)
-	}
+	return b.String()
 }

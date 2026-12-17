@@ -235,10 +235,6 @@ type Host struct {
 	// holds an interface name, for rules this node holds no file of.
 	owner       exclusion
 	linkPresent func(iface string) (bool, error)
-	// refuseTakeover, set only by a test beside a production node (#1300), refuses every
-	// takeover the exclusion would ask about, so a take that succeeded writes nothing: its
-	// records, its tables and its sweep all come after that answer.
-	refuseTakeover bool
 	// nftBin is the nft the default runner starts, empty for nftBinary's; only a test sets it.
 	nftBin string
 	// onRefused hears every attach refused for an interface carrying rules this node holds
@@ -821,13 +817,7 @@ func (h *Host) prepare(ctx context.Context) error {
 		return fmt.Errorf("could not create this node's egress state directory: %w", err)
 	}
 
-	if err := h.owner.take(h.stateDir, func(previous Holder) error {
-		if h.refuseTakeover {
-			return errTakeoverRefused
-		}
-
-		return h.mayTakeOver(ctx, previous)
-	}); err != nil {
+	if err := h.owner.take(h.stateDir, func(previous Holder) error { return h.mayTakeOver(ctx, previous) }); err != nil {
 		return err
 	}
 
@@ -849,9 +839,6 @@ func (h *Host) prepare(ctx context.Context) error {
 
 	return nil
 }
-
-// errTakeoverRefused is a takeover refused by refuseTakeover (#1300).
-var errTakeoverRefused = errors.New("egress: a takeover refused by a test beside a running node")
 
 // clearForeignGone takes off the rules an earlier process left, of which this node holds
 // no record, on interfaces no device holds: they carry nothing, and a name this node
