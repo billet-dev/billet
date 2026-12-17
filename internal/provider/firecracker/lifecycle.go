@@ -747,12 +747,8 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 
 	if orphan, err := p.claimedBy(id); err != nil {
 		failures = append(failures, err)
-	} else {
-		held = orphan.Tap
-
-		if err := p.releaseOrphanedHolding(ctx, orphan, id, true); err != nil {
-			failures = append(failures, err)
-		}
+	} else if held, err = p.releaseOrphanedHolding(ctx, orphan, id, true); err != nil {
+		failures = append(failures, err)
 	}
 
 	// WHAT BECAME OF ITS ROOT DISK (#1494): its jail, which named the store the disk was made in,
@@ -771,7 +767,7 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 		if len(failures) == 0 && (errors.Is(err, errRootUnread) || errors.Is(err, errRootKept)) {
 			p.detachEgress(ctx, id)
 
-			err = errors.Join(err, p.releaseResources(ctx, resources{Tap: held}, id))
+			err = errors.Join(err, p.releaseHeldTap(ctx, held, id))
 		}
 
 		return err
@@ -783,11 +779,21 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 	// its tap's name.
 	p.detachEgress(ctx, id)
 
-	if err := p.releaseResources(ctx, resources{Tap: held}, id); err != nil {
+	if err := p.releaseHeldTap(ctx, held, id); err != nil {
 		return err
 	}
 
 	return p.releaseLifecycle(id)
+}
+
+// releaseHeldTap lets go of a tap's name a lifecycle-only cleanup held until its guest's rules came
+// off, whatever became of the caller's context since: they are off.
+func (p *Provider) releaseHeldTap(ctx context.Context, tap, id string) error {
+	if tap == "" {
+		return nil
+	}
+
+	return p.releaseResources(context.WithoutCancel(ctx), resources{Tap: tap}, id)
 }
 
 func (p *Provider) removeLegacyCgroups(id string) error {

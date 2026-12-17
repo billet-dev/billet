@@ -743,8 +743,19 @@ func TestALifecycleOnlyCleanupKeepsItsTapsNameUntilItsRulesAreOff(t *testing.T) 
 		t.Fatal("the guest's rules came off before its root disk was discarded")
 	}
 
-	if _, err := os.Stat(filepath.Join(h.p.claimsDir("taps"), "bt-0")); err != nil {
+	claim := filepath.Join(h.p.claimsDir("taps"), "bt-0")
+	if _, err := os.Stat(claim); err != nil {
 		t.Fatalf("the tap's name was let go of before its guest's rules came off: %v", err)
+	}
+
+	// NOR CAN A LAUNCH TAKE IT MEANWHILE: its jail is gone and its device too, which is all a launch's
+	// reaper used to ask.
+	if _, present, err := h.p.tapOwner("bt-0"); err != nil || present {
+		t.Fatalf("the tap's device is still there after the cleanup (%v, %v), want it removed first", present, err)
+	}
+
+	if h.p.reapClaim(claim) {
+		t.Fatal("a launch's reaper took the name of a tap whose guest's rules are still on")
 	}
 
 	h.disk.mu.Lock()
