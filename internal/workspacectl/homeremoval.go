@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -126,11 +127,25 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 		}
 	}
 
+	for id := range c.homeRemovalStepped {
+		if !listed[id] {
+			delete(c.homeRemovalStepped, id)
+		}
+	}
+
+	// LEAST RECENTLY STEPPED FIRST, by this process's own record, so removals held for a reason of their
+	// own (an authority their access point does not carry) never keep one that can go on from its turn.
+	slices.SortStableFunc(open, func(x, y alloc.HomeRemoval) int {
+		return c.homeRemovalStepped[x.ID].Compare(c.homeRemovalStepped[y.ID])
+	})
+
 	for i := range open {
 		r := &open[i]
 		if next, waiting := c.homeRemovals[r.ID]; waiting && now.Before(next) {
 			continue
 		}
+
+		c.homeRemovalStepped[r.ID] = now
 
 		stepCtx, cancel := context.WithTimeout(ctx, homeRemovalStep)
 		wait, err := c.removeHome(stepCtx, remover, *r)
@@ -183,7 +198,19 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 	case err != nil:
 		return homeRemovalHeld, fmt.Errorf("whether access point %s still carries this removal's authority could "+
 			"not be told, so nothing is done: %w", r.Target, err)
-	case auth == AuthorityHeld, auth == AuthorityGone:
+	case auth == AuthorityHeld:
+	case auth == AuthorityGone && r.Phase == alloc.HomeRemovalAdmitted:
+		return homeRemovalRetry, fmt.Errorf("its access point %s is gone, and this removal did not empty the home "+
+			"through it, so whatever the file system keeps there cannot be reached from here; abandon it (billet "+
+			"workspaces homes abandon) and remove the home by hand", r.Target)
+	case auth == AuthorityGone:
+		// EMPTIED, AND ITS ACCESS POINT PROVED GONE BY THIS VERY READ: done, with no delete sent.
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeProbeRecordBudget)
+		defer cancel()
+
+		return 0, c.alloc.FinishHomeRemoval(record, r.ID, fmt.Sprintf("the home was emptied through the owner's "+
+			"own access point %s, and the access point is proved gone by id; the home's empty directory is all "+
+			"that remains", r.Target))
 	case auth == AuthorityMissing:
 		return homeRemovalHeld, fmt.Errorf("access point %s carries no removal's authority: an abandon took it off, "+
 			"or this ledger was put back from before that, so nothing is done; run `billet workspaces homes "+

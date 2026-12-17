@@ -358,6 +358,8 @@ func (h *EFSHomes) RemovalAuthority(ctx context.Context, target, removal string,
 		return workspacectl.AuthorityGone, "", nil
 	case err != nil:
 		return workspacectl.AuthorityUnknown, "", fmt.Errorf("describe access point %s: %w", target, err)
+	case ap.Tags == nil:
+		return workspacectl.AuthorityUnknown, "", fmt.Errorf("EFS described access point %s with no tag list", target)
 	}
 
 	tag, tagged := ap.Tags[efshome.TagRemoval]

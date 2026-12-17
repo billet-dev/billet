@@ -45,6 +45,8 @@ type removingHomes struct {
 	authority      map[string]authorityAnswer
 	authorityErr   error
 	authorityReads int
+	// authorityAsked is target and removal of every read, as the controller asked it.
+	authorityAsked []string
 }
 
 // authorityAnswer is what a target's removal tag says: its authority, and another removal's id.
@@ -55,12 +57,13 @@ type authorityAnswer struct {
 
 var _ workspacectl.HomeRemover = (*removingHomes)(nil)
 
-func (r *removingHomes) RemovalAuthority(_ context.Context, target, _ string,
+func (r *removingHomes) RemovalAuthority(_ context.Context, target, removal string,
 ) (workspacectl.RemovalAuthority, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.authorityReads++
+	r.authorityAsked = append(r.authorityAsked, target+" "+removal)
 
 	if r.authorityErr != nil {
 		return workspacectl.AuthorityUnknown, "", r.authorityErr
@@ -261,6 +264,10 @@ func TestARemovalWhoseTargetIsGoneIsNeverStoodInFor(t *testing.T) {
 	}
 
 	// AND ABANDONED, nothing ever ran, so nothing fences it.
+	if err := a.ReserveHomeRemovalAbandon(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := a.AbandonHomeRemoval(t.Context(), r.ID, "operator ana"); err != nil {
 		t.Errorf("abandoning a removal never dispatched: %v", err)
 	}

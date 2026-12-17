@@ -9,9 +9,11 @@ import (
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/efshome"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // ErrHomeRemovalUnavailable is a deployment whose homes cannot be removed as things stand: a
@@ -204,13 +206,24 @@ type efsRemovalLedger interface {
 	homeRemovalLedger
 	WorkspaceNodes(ctx context.Context) ([]alloc.WorkspaceNode, error)
 	EFSHomeProbes(ctx context.Context) ([]alloc.EFSHomeProbe, error)
+	AuthorizeHomeRemoval(ctx context.Context, id, target string, until time.Time, reset bool) error
 }
+
+// The bounds of an operator's tag of a removal's access point with its authority (#1465):
+// removalTagBound is what the tag's call and its read back are given, and removalTagFence how long
+// the removal's fence is extended before it, past that bound, which an abandon waits out before it
+// takes the tag off, so no tag in flight lands after it.
+const (
+	removalTagBound = 60 * time.Second
+	removalTagFence = 2 * time.Minute
+)
 
 // efsRemovalTargets is what an EFS home's admission asks of the homes: EFSHomes, or a test's.
 type efsRemovalTargets interface {
 	RemovalTarget(ctx context.Context, owner agentauth.Owner) (string, error)
 	Where() string
 	FileSystem() string
+	RemovalAuthority(ctx context.Context, target, removal string) (workspacectl.RemovalAuthority, string, error)
 	AuthorizeRemoval(ctx context.Context, target, removal string) error
 }
 
@@ -223,18 +236,21 @@ type efsRemovalRevoker interface {
 
 // homeAbandonLedger is what an abandon reads and writes: the allocator, or a test's.
 type homeAbandonLedger interface {
-	OpenHomeRemovals(ctx context.Context, backend string, limit int) ([]alloc.HomeRemoval, error)
+	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
+	ReserveHomeRemovalAbandon(ctx context.Context, id string) error
 	AbandonHomeRemoval(ctx context.Context, id, by string) error
 }
 
 // AbandonHomeRemoval is `billet workspaces homes abandon`: an operator gives up open removal id, asked
-// by by. An EFS removal's authority is taken off its access point first (#1465), where this control
-// plane reaches the file system it was admitted at, once no dispatch of it may still run: the
-// controller carries out nothing its access point does not authorize, so a row restored from before
-// this abandon does nothing. Then the row is abandoned, refused again by the ledger while a dispatch
-// may still run. ErrRemovalTagLeft says the row was abandoned where its access point could not be
-// reached, so its tag stays on it.
-func AbandonHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocator, id, by string) error {
+// by by. An EFS removal is reserved for its abandonment first (#1465), after which no step of it is
+// claimed, and once its fence has run out its authority comes off its access point, read back, and
+// only then is it abandoned, refused again by the ledger on the same fence: the controller carries out
+// nothing its access point does not authorize, so a row restored from before this abandon does
+// nothing. Where this control plane no longer reaches the file system the removal was admitted at, its
+// operator takes the tag off by hand and says so (untaggedByHand); otherwise it is refused.
+func AbandonHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocator, id, by string,
+	untaggedByHand bool,
+) error {
 	var homes efsRemovalRevoker
 
 	if cfg.HomesBackend() == config.HomesEFS {
@@ -251,61 +267,62 @@ func AbandonHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Alloca
 		homes = h
 	}
 
-	return abandonHomeRemoval(ctx, a, homes, id, by, time.Now())
+	return abandonHomeRemoval(ctx, a, homes, id, by, untaggedByHand, time.Now())
 }
 
-// ErrRemovalTagLeft is an EFS removal abandoned while this control plane reaches no access point of
-// its file system, so the removal's tag is left on its access point, to be taken off by hand.
-var ErrRemovalTagLeft = errors.New("the removal is abandoned, and its tag is left on its access point, whose " +
-	"file system this control plane does not reach; take it off by hand")
+// ErrRemovalTagLeft is an EFS removal's abandon refused while this control plane reaches no access
+// point of its file system: its operator takes the removal's tag off by hand, and says so.
+var ErrRemovalTagLeft = errors.New("the removal's authority is on an access point this control plane " +
+	"does not reach")
 
 // abandonHomeRemoval is AbandonHomeRemoval over a ledger and homes a test replaces; homes is nil where
 // the deployment's homes are not EFS.
 func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemovalRevoker, id, by string,
-	now time.Time,
+	untaggedByHand bool, now time.Time,
 ) error {
-	open, err := a.OpenHomeRemovals(ctx, config.HomesEFS, 1000)
-	if err != nil {
+	r, found, err := a.HomeRemoval(ctx, id)
+
+	switch {
+	case err != nil:
 		return err
-	}
-
-	var r *alloc.HomeRemoval
-
-	for i := range open {
-		if open[i].ID == id {
-			r = &open[i]
-		}
-	}
-
-	if r == nil || r.Target == "" {
+	case !found:
+		return fmt.Errorf("%w: home removal %s is not recorded", alloc.ErrHomeRemovalRefused, id)
+	case !r.Open:
+		return fmt.Errorf("%w: home removal %s is not open", alloc.ErrHomeRemovalRefused, id)
+	case r.Backend != config.HomesEFS || r.Target == "":
 		return a.AbandonHomeRemoval(ctx, id, by)
 	}
 
-	// NOT WHILE A DISPATCH OR A DELETE MAY STILL RUN: its fence first, then the tag, then the row, which
-	// the ledger refuses again on the same fence.
-	if until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil); err == nil && until.After(now) {
-		return fmt.Errorf("%w: removal %s may still be running on a node or deleting its access point until %s; "+
-			"abandon it after", alloc.ErrHomeRemovalRefused, id, r.AttemptedUntil)
+	// RESERVED FIRST, and kept whatever follows: from now nothing of it is claimed, so its fence runs out.
+	if err := a.ReserveHomeRemovalAbandon(ctx, id); err != nil {
+		return err
 	}
 
-	tagLeft := homes == nil || homes.Where() != r.Place
+	// THE FENCE AS IT STANDS ONCE RESERVED, which nothing extends from here.
+	if r, _, err = a.HomeRemoval(ctx, id); err != nil {
+		return err
+	}
 
-	if !tagLeft {
+	if until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil); err == nil && until.After(now) {
+		return fmt.Errorf("%w: removal %s is reserved for its abandonment, and may still be running on a node, "+
+			"deleting its access point or being tagged until %s; run this again after", alloc.ErrHomeRemovalRefused,
+			id, r.AttemptedUntil)
+	}
+
+	switch {
+	case homes != nil && homes.Where() == r.Place:
 		if err := homes.RevokeRemoval(ctx, r.Target, r.ID); err != nil {
 			return fmt.Errorf("removal %s's authority could not be taken off access point %s, so it is not "+
 				"abandoned: %w", id, r.Target, err)
 		}
+	case !untaggedByHand:
+		return fmt.Errorf("%w: removal %s's authority is on access point %s at %s, which this control plane no "+
+			"longer reaches; take it off by hand (aws efs untag-resource --resource-id %s --tag-keys %s) and run "+
+			"this again with --untagged-by-hand", ErrRemovalTagLeft, id, r.Target, r.Place, r.Target,
+			efshome.TagRemoval)
 	}
 
-	if err := a.AbandonHomeRemoval(ctx, id, by); err != nil {
-		return err
-	}
-
-	if tagLeft {
-		return fmt.Errorf("%w: removal %s, access point %s at %s", ErrRemovalTagLeft, id, r.Target, r.Place)
-	}
-
-	return nil
+	return a.AbandonHomeRemoval(ctx, id, by)
 }
 
 // removeEFSHome admits the removal of owner org/user's EFS home, bound to the access point the
@@ -330,15 +347,36 @@ func removeEFSHome(ctx context.Context, a efsRemovalLedger, homes efsRemovalTarg
 		return r, err
 	}
 
-	// THE OPERATOR'S AUTHORITY, ON THE ACCESS POINT ITSELF (#1465): what the controller requires before it
-	// acts, and an abandon takes off first, so a row whose authority ended carries none. A resume tags
-	// again: running the command is the operator's intent, given again.
-	if err := homes.AuthorizeRemoval(ctx, r.Target, r.ID); err != nil {
-		return r, fmt.Errorf("removal %s is admitted, and its access point is not yet tagged with it, so the "+
-			"controller does nothing of it; run the command again: %w", r.ID, err)
+	return r, authorizeRemoval(ctx, a, homes, r, time.Now())
+}
+
+// authorizeRemoval tags r's access point with its authority (#1465): what the controller requires
+// before it acts, and an abandon takes off first, so a row whose authority ended carries none. A
+// resume tags again, running the command being the operator's intent, given again. Its fence is
+// extended past the tag's bound first, refused for a removal reserved for its abandonment, so an
+// abandon waits out any tag in flight. A removal whose access point did not already carry its
+// authority begins again at admitted: an emptying proved under an authority that lapsed (a ledger
+// restored from before its abandon) is never acted on.
+func authorizeRemoval(ctx context.Context, a efsRemovalLedger, homes efsRemovalTargets, r alloc.HomeRemoval,
+	now time.Time,
+) error {
+	auth, _, err := homes.RemovalAuthority(ctx, r.Target, r.ID)
+	reset := err != nil || auth != workspacectl.AuthorityHeld
+
+	if err := a.AuthorizeHomeRemoval(ctx, r.ID, r.Target, now.Add(removalTagFence), reset); err != nil {
+		return fmt.Errorf("removal %s is not authorized on its access point, being abandoned or no longer open: %w",
+			r.ID, err)
 	}
 
-	return r, nil
+	tagCtx, cancel := context.WithTimeout(ctx, removalTagBound)
+	defer cancel()
+
+	if err := homes.AuthorizeRemoval(tagCtx, r.Target, r.ID); err != nil {
+		return fmt.Errorf("removal %s is admitted, and whether its access point %s carries its authority could not "+
+			"be told, so it may or may not be carried out; run the command again: %w", r.ID, r.Target, err)
+	}
+
+	return nil
 }
 
 // efsRemovalAvailable is nil once a node at the emptying's wire has proved it reaches fileSystem: its

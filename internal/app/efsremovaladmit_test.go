@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // admitTargets is the homes an EFS removal's admission asks: the target it finds, or its failure; and
@@ -27,6 +29,16 @@ func (f *admitTargets) AuthorizeRemoval(_ context.Context, target, removal strin
 	f.authorized = append(f.authorized, target+" "+removal)
 
 	return f.authorizeErr
+}
+
+// RemovalAuthority answers held for a removal this fake authorized, missing otherwise.
+func (f *admitTargets) RemovalAuthority(_ context.Context, target, removal string,
+) (workspacectl.RemovalAuthority, string, error) {
+	if f.authorizeErr == nil && slices.Contains(f.authorized, target+" "+removal) {
+		return workspacectl.AuthorityHeld, "", nil
+	}
+
+	return workspacectl.AuthorityMissing, "", nil
 }
 
 func (f *admitTargets) RemovalTarget(context.Context, agentauth.Owner) (string, error) {

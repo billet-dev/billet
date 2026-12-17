@@ -67,6 +67,10 @@ type fakeEFS struct {
 	// tagFails refuses every tag and untag; tagWrites counts the tags and untags asked.
 	tagFails  bool
 	tagWrites int
+	// noTagList answers every describe with no tag list, as an answer EFS cut short would.
+	noTagList bool
+	// tagLost applies a tag, then answers it failed, as a response lost after EFS took it.
+	tagLost bool
 }
 
 // TagAccessPoint sets one tag on access point id, as TagResource does.
@@ -103,6 +107,10 @@ func (f *fakeEFS) retag(id string, change func(map[string]string)) error {
 	change(tags)
 	ap.Tags = tags
 	f.points[id] = ap
+
+	if f.tagLost {
+		return errors.New("awsefs: the answer was lost after the request was sent")
+	}
 
 	return nil
 }
@@ -148,6 +156,13 @@ func newFakeEFS() *fakeEFS {
 
 func (f *fakeEFS) answer(ap efshome.AccessPoint) efshome.AccessPoint {
 	ap = f.answerListed(ap)
+
+	switch {
+	case f.noTagList:
+		ap.Tags = nil
+	case ap.Tags == nil:
+		ap.Tags = map[string]string{}
+	}
 
 	if f.foreignToken {
 		ap.ClientToken = "billet-someone-else"

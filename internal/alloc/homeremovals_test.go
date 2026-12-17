@@ -243,6 +243,10 @@ func TestTheOpenRemovalsOfABackendAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := a.ReserveHomeRemovalAbandon(ctx, given.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := a.AbandonHomeRemoval(ctx, given.ID, "operator ana"); err != nil {
 		t.Fatal(err)
 	}
@@ -297,10 +301,20 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("AttemptHomeRemoval: %v", err)
 	}
 
-	// A DISPATCH THAT MAY STILL RUN refuses the abandonment, saying until when.
+	// AN EFS REMOVAL IS NEVER ABANDONED UNRESERVED: its authority comes off its access point between the
+	// reservation and the abandonment, which this ledger never does itself.
 	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) ||
-		!strings.Contains(err.Error(), "may still be emptying") {
-		t.Fatalf("an abandonment while a dispatch may run answered %v; want it refused", err)
+		!strings.Contains(err.Error(), "comes off first") {
+		t.Fatalf("an abandonment of an unreserved EFS removal answered %v; want it refused", err)
+	}
+
+	// reserveAndAbandon is an abandonment as the command makes it, its authority taken off between.
+	reserveAndAbandon := func(id string) error {
+		if err := a.ReserveHomeRemovalAbandon(ctx, id); err != nil {
+			return err
+		}
+
+		return a.AbandonHomeRemoval(ctx, id, "operator ana")
 	}
 
 	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, "fsap-00000000000000000", "emptied"); err == nil {
@@ -320,12 +334,6 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("the emptied removal reads %+v, %v", got, err)
 	}
 
-	// EMPTIED, IT IS ABANDONED ONLY ONCE NOTHING OF IT MAY STILL RUN: here the dispatch that emptied it.
-	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) ||
-		!strings.Contains(err.Error(), "may still be emptying") {
-		t.Fatalf("an abandonment of an emptied removal whose dispatch may run answered %v; want it refused", err)
-	}
-
 	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, "fsap-00000000000000000", time.Now().Add(2*time.Hour)); err == nil {
 		t.Fatal("a delete was claimed through another access point than the removal's")
 	}
@@ -339,9 +347,26 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("a second claim of a delete: %v", err)
 	}
 
-	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) ||
+	if err := reserveAndAbandon(r.ID); !errors.Is(err, ErrHomeRemovalRefused) ||
 		!strings.Contains(err.Error(), "may still be being deleted") {
 		t.Fatalf("an abandonment while a delete may run answered %v; want it refused, naming the delete", err)
+	}
+
+	// RESERVED, NO STEP OF IT IS CLAIMED: no delete, no dispatch and no tag, so its fence runs out.
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, time.Now().Add(3*time.Hour)); err == nil {
+		t.Error("a delete was claimed for a removal reserved for its abandonment")
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalDeleting, target, time.Now().Add(3*time.Hour)); err == nil {
+		t.Error("a dispatch was recorded for a removal reserved for its abandonment")
+	}
+
+	if err := a.AuthorizeHomeRemoval(ctx, r.ID, target, time.Now().Add(3*time.Hour), false); err == nil {
+		t.Error("a tag was authorized for a removal reserved for its abandonment")
+	}
+
+	if got, found, err := a.HomeRemoval(ctx, r.ID); err != nil || !found || !got.Revoking || !got.Open {
+		t.Errorf("the reserved removal reads %+v (%t, %v), want it open and reserved", got, found, err)
 	}
 
 	// ITS FENCE PASSED, A REMOVAL IS ABANDONED IN ANY PHASE, and one abandoned is claimed for no delete,
@@ -367,7 +392,7 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 			}
 		}
 
-		if err := a.AbandonHomeRemoval(ctx, late.ID, "operator ana"); err != nil {
+		if err := reserveAndAbandon(late.ID); err != nil {
 			t.Fatalf("an abandonment of a removal %s whose fence passed: %v", phase, err)
 		}
 
@@ -390,7 +415,7 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := a.AbandonHomeRemoval(ctx, other.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) {
+	if err := reserveAndAbandon(other.ID); !errors.Is(err, ErrHomeRemovalRefused) {
 		t.Fatalf("a later dispatch's earlier fence moved the fence back: abandonment answered %v", err)
 	}
 
@@ -403,7 +428,7 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := a.AbandonHomeRemoval(ctx, passed.ID, "operator ana"); err != nil {
+	if err := reserveAndAbandon(passed.ID); err != nil {
 		t.Fatalf("an abandonment once no dispatch may run answered %v", err)
 	}
 

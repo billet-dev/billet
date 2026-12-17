@@ -248,7 +248,7 @@ run "the_control_plane_makes_access_points_mints_tags_a_removal_and_deletes_only
       if strcontains(lower(jsonencode(s.Action)), "delete")
       ]) == 1 && length([
       for s in jsondecode(aws_iam_policy.control_plane.policy).Statement : s
-      if s.Sid == "BilletHomesRemove" && jsonencode(s.Action) == jsonencode(["elasticfilesystem:DeleteAccessPoint"]) && try(s.Condition.Null["aws:ResourceTag/billet:home"], "") == "false"
+      if s.Sid == "BilletHomesRemove" && s.Effect == "Allow" && jsonencode(s.Action) == jsonencode(["elasticfilesystem:DeleteAccessPoint"]) && try(s.Condition.Null["aws:ResourceTag/billet:home"], "") == "false"
     ]) == 1 && !strcontains(aws_iam_policy.control_plane.policy, "TF")
     error_message = "the control plane's homes grant must delete only a home's access point, tagged billet:home, and every sentinel must be substituted"
   }
@@ -261,7 +261,7 @@ run "the_control_plane_makes_access_points_mints_tags_a_removal_and_deletes_only
       if strcontains(jsonencode(s.Action), "UntagResource")
       ]) == 1 && length([
       for s in jsondecode(aws_iam_policy.control_plane.policy).Statement : s
-      if s.Sid == "BilletHomesRemovalTag" && jsonencode(s.Action) == jsonencode(["elasticfilesystem:TagResource", "elasticfilesystem:UntagResource"]) && try(s.Condition.Null["aws:ResourceTag/billet:home"], "") == "false" && try(s.Condition.Null["aws:TagKeys"], "") == "false" && jsonencode(try(s.Condition["ForAllValues:StringEquals"]["aws:TagKeys"], [])) == jsonencode(["billet:removal"])
+      if s.Sid == "BilletHomesRemovalTag" && s.Effect == "Allow" && jsonencode(s.Action) == jsonencode(["elasticfilesystem:TagResource", "elasticfilesystem:UntagResource"]) && try(s.Condition.Null["aws:ResourceTag/billet:home"], "") == "false" && try(s.Condition.Null["aws:TagKeys"], "") == "false" && jsonencode(try(s.Condition["ForAllValues:StringEquals"]["aws:TagKeys"], [])) == jsonencode(["billet:removal"])
     ]) == 1
     error_message = "the control plane's homes grant must write, outside a create, only billet:removal, alone, on a home's access point"
   }

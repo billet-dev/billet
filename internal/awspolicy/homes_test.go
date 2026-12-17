@@ -41,7 +41,8 @@ func TestAControlPlanesHomesGrantIsItsFileSystemAndItsClientRole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !slices.Equal(removalTag.Action, []string{"elasticfilesystem:TagResource", "elasticfilesystem:UntagResource"}) ||
+	if removalTag.Effect != "Allow" ||
+		!slices.Equal(removalTag.Action, []string{"elasticfilesystem:TagResource", "elasticfilesystem:UntagResource"}) ||
 		!slices.Equal(removalTag.Resource, []string{"arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/*"}) ||
 		string(removalTagCond) != `{"ForAllValues:StringEquals":{"aws:TagKeys":["billet:removal"]},`+
 			`"Null":{"aws:ResourceTag/billet:home":"false","aws:TagKeys":"false"}}` {
@@ -57,7 +58,7 @@ func TestAControlPlanesHomesGrantIsItsFileSystemAndItsClientRole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !slices.Equal(remove.Action, []string{"elasticfilesystem:DeleteAccessPoint"}) ||
+	if remove.Effect != "Allow" || !slices.Equal(remove.Action, []string{"elasticfilesystem:DeleteAccessPoint"}) ||
 		!slices.Equal(remove.Resource, []string{"arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/*"}) ||
 		string(removeCond) != `{"Null":{"aws:ResourceTag/billet:home":"false"}}` {
 		t.Errorf("the removal statement is %+v (%s), want DeleteAccessPoint of a home's access point alone", remove,

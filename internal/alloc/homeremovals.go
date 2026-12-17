@@ -54,9 +54,11 @@ type HomeRemoval struct {
 	Target string
 	// Phase is how far an open removal has gone: HomeRemovalAdmitted, then HomeRemovalEmptied.
 	Phase string
-	// AttemptedUntil is when its last dispatch to a node may still run, on the control plane's
-	// clock; '' for none.
+	// AttemptedUntil is when its last step may still run, on the control plane's clock (a dispatch to
+	// a node, a delete of its target, its operator's tag of it); '' for none.
 	AttemptedUntil string
+	// Revoking is an abandonment reserved (migration 167): no step of it is claimed from then on.
+	Revoking bool
 }
 
 // The phases an open removal moves through, forward only (migration 167).
@@ -66,7 +68,7 @@ const (
 	// HomeRemovalEmptied is one a node read the home back empty for, through its target: only
 	// the target's delete and its proof remain.
 	HomeRemovalEmptied = "emptied"
-	// HomeRemovalDeleting is one whose target's delete is claimed: never abandoned from then on.
+	// HomeRemovalDeleting is one whose target's delete is claimed.
 	HomeRemovalDeleting = "deleting"
 )
 
@@ -89,7 +91,58 @@ func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, Place: r.Place, RequestedBy: r.RequestedBy,
 		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned", Detail: r.Detail,
 		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil,
+		Revoking: r.Revoking == 1,
 	}
+}
+
+// HomeRemoval reads removal id, open or finished, and false for none of that id.
+func (a *Allocator) HomeRemoval(ctx context.Context, id string) (HomeRemoval, bool, error) {
+	var (
+		out   HomeRemoval
+		found bool
+	)
+
+	err := a.db.View(ctx, func(q state.Querier) error {
+		r, err := state.ReadQueries(q).ReadHomeRemoval(ctx, id)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("alloc: read home removal %s: %w", id, err)
+		}
+
+		out, found = homeRemovalOf(&r), true
+
+		return nil
+	})
+
+	return out, found, err
+}
+
+// ReserveHomeRemovalAbandon reserves open removal id's abandonment (migration 167): from now no
+// dispatch, delete or tag of it is claimed, so its fence runs out and the tag carrying its authority
+// can be taken off with nothing writing it again. Reserving one already reserved is no change.
+func (a *Allocator) ReserveHomeRemovalAbandon(ctx context.Context, id string) error {
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.ReserveHomeRemovalAbandon(ctx, id)
+	})
+}
+
+// AuthorizeHomeRemoval records that its operator is about to tag open removal id's target with its
+// authority, the tag's call running until until; reset begins it again at admitted, for one whose
+// authority had lapsed, so no emptying proved under it is acted on. Refused, and nothing is to be
+// tagged, for one reserved for its abandonment, finished, or bound to another target.
+func (a *Allocator) AuthorizeHomeRemoval(ctx context.Context, id, target string, until time.Time, reset bool) error {
+	var r int64
+	if reset {
+		r = 1
+	}
+
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.AuthorizeHomeRemoval(ctx, ledgerdb.AuthorizeHomeRemovalParams{ID: id, Target: target,
+			AttemptedUntil: ts(until), Reset: r})
+	})
 }
 
 // BeginHomeRemoval admits the removal of an owner's home on backend at place, asked by by,
@@ -268,36 +321,44 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
+		r, err := q.ReadHomeRemoval(ctx, id)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("alloc: home removal %s is not recorded", id)
+		case err != nil:
+			return fmt.Errorf("alloc: read home removal %s: %w", id, err)
+		case r.State != "removing":
+			return fmt.Errorf("alloc: home removal %s is not open", id)
+		}
+
+		// AN EFS REMOVAL'S AUTHORITY IS ON ITS ACCESS POINT (#1465), taken off between its reservation and
+		// this, so this never reserves one itself; a CephFS removal, which carries none, is reserved and
+		// abandoned in one.
+		if r.Backend == config.HomesEFS && r.Target != "" && r.Revoking != 1 {
+			return fmt.Errorf("%w: removal %s's authority is on its access point %s, and comes off first "+
+				"(billet workspaces homes abandon)", ErrHomeRemovalRefused, id, r.Target)
+		}
+
+		if _, err := q.ReserveHomeRemovalAbandon(ctx, id); err != nil {
+			return fmt.Errorf("alloc: reserve home removal %s's abandonment: %w", id, err)
+		}
+
 		n, err := q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id,
 			Detail: boundRemovalDetail(detail), FinishedAt: now})
-		if err != nil {
+
+		switch {
+		case err != nil:
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
-		}
-
-		if n == 1 {
+		case n == 1:
 			return nil
+		case r.Phase == HomeRemovalDeleting:
+			return fmt.Errorf("%w: removal %s's access point %s may still be being deleted until %s; abandon it "+
+				"after", ErrHomeRemovalRefused, id, r.Target, r.AttemptedUntil)
+		default:
+			return fmt.Errorf("%w: removal %s may still be running on a node, or its access point being tagged, "+
+				"until %s; abandon it after", ErrHomeRemovalRefused, id, r.AttemptedUntil)
 		}
-
-		// WHY NOTHING MOVED, said whole: not open, or a dispatch that may still run.
-		all, err := q.ListOpenHomeRemovals(ctx, ledgerdb.ListOpenHomeRemovalsParams{Backend: config.HomesEFS,
-			RowLimit: 1000})
-		if err != nil {
-			return fmt.Errorf("alloc: read home removal %s: %w", id, err)
-		}
-
-		for i := range all {
-			switch {
-			case all[i].ID != id:
-			case all[i].Phase == HomeRemovalDeleting:
-				return fmt.Errorf("%w: removal %s's access point %s may still be being deleted until %s; "+
-					"abandon it after", ErrHomeRemovalRefused, id, all[i].Target, all[i].AttemptedUntil)
-			default:
-				return fmt.Errorf("%w: removal %s was dispatched to a node that may still be emptying the home "+
-					"until %s; abandon it after", ErrHomeRemovalRefused, id, all[i].AttemptedUntil)
-			}
-		}
-
-		return fmt.Errorf("alloc: home removal %s is not open", id)
 	})
 }
 

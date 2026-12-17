@@ -12,7 +12,7 @@ import (
 const abandonHomeRemoval = `-- name: AbandonHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'abandoned', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing' AND attempted_until <= $2
+ WHERE id = $3 AND state = 'removing' AND revoking = 1 AND attempted_until <= $2
 `
 
 type AbandonHomeRemovalParams struct {
@@ -21,9 +21,9 @@ type AbandonHomeRemovalParams struct {
 	ID         string
 }
 
-// Records an open removal an operator gave up, saying who and why, in any phase, and only once
-// nothing of it may still be running: no node's emptying and no delete of its access point
-// (migration 167). Only an open row moves.
+// Records an open removal an operator gave up, saying who and why, in any phase, and only once its
+// abandonment was reserved and nothing of it may still be running: no node's emptying, no delete of
+// its access point and no tag of it (migration 167). Only an open row moves.
 func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, abandonHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
 	if err != nil {
@@ -35,7 +35,7 @@ func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemoval
 const attemptHomeRemoval = `-- name: AttemptHomeRemoval :execrows
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
- WHERE id = $2 AND state = 'removing' AND phase = $3 AND target = $4
+ WHERE id = $2 AND state = 'removing' AND revoking = 0 AND phase = $3 AND target = $4
 `
 
 type AttemptHomeRemovalParams struct {
@@ -60,11 +60,43 @@ func (q *Queries) AttemptHomeRemoval(ctx context.Context, arg AttemptHomeRemoval
 	return result.RowsAffected()
 }
 
+const authorizeHomeRemoval = `-- name: AuthorizeHomeRemoval :execrows
+UPDATE home_removals
+   SET attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END,
+       phase = CASE WHEN CAST($2 AS BIGINT) = 1 THEN 'admitted' ELSE phase END
+ WHERE id = $3 AND state = 'removing' AND revoking = 0 AND target = $4
+`
+
+type AuthorizeHomeRemovalParams struct {
+	AttemptedUntil string
+	Reset          int64
+	ID             string
+	Target         string
+}
+
+// Records that its operator is about to tag an open removal's target with its authority, which may
+// run until until; reset, its authority had lapsed, and it begins again at admitted, so no emptying
+// proved under a lapsed authority is acted on. Only an open row bound to that target, not reserved
+// for its abandonment, moves.
+func (q *Queries) AuthorizeHomeRemoval(ctx context.Context, arg AuthorizeHomeRemovalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, authorizeHomeRemoval,
+		arg.AttemptedUntil,
+		arg.Reset,
+		arg.ID,
+		arg.Target,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const claimHomeRemovalDeleting = `-- name: ClaimHomeRemovalDeleting :execrows
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
- WHERE id = $2 AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = $3
+ WHERE id = $2 AND state = 'removing' AND revoking = 0 AND phase IN ('emptied', 'deleting')
+   AND target = $3
 `
 
 type ClaimHomeRemovalDeletingParams struct {
@@ -182,7 +214,7 @@ func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalPa
 
 const listHomeRemovalsOfOwner = `-- name: ListHomeRemovalsOfOwner :many
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, revoking
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2
  ORDER BY requested_at DESC, id DESC
@@ -219,6 +251,7 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 			&i.Target,
 			&i.Phase,
 			&i.AttemptedUntil,
+			&i.Revoking,
 		); err != nil {
 			return nil, err
 		}
@@ -235,7 +268,7 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 
 const listOpenHomeRemovals = `-- name: ListOpenHomeRemovals :many
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, revoking
   FROM home_removals
  WHERE backend = $1 AND state = 'removing'
  ORDER BY attempted_until, requested_at, id
@@ -272,6 +305,7 @@ func (q *Queries) ListOpenHomeRemovals(ctx context.Context, arg ListOpenHomeRemo
 			&i.Target,
 			&i.Phase,
 			&i.AttemptedUntil,
+			&i.Revoking,
 		); err != nil {
 			return nil, err
 		}
@@ -328,9 +362,39 @@ func (q *Queries) NoteHomeRemoval(ctx context.Context, arg NoteHomeRemovalParams
 	return result.RowsAffected()
 }
 
+const readHomeRemoval = `-- name: ReadHomeRemoval :one
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until, revoking
+  FROM home_removals
+ WHERE id = $1
+`
+
+// One removal by its id, open or finished.
+func (q *Queries) ReadHomeRemoval(ctx context.Context, id string) (HomeRemoval, error) {
+	row := q.db.QueryRowContext(ctx, readHomeRemoval, id)
+	var i HomeRemoval
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.UserID,
+		&i.Backend,
+		&i.Place,
+		&i.RequestedBy,
+		&i.RequestedAt,
+		&i.State,
+		&i.Detail,
+		&i.FinishedAt,
+		&i.Target,
+		&i.Phase,
+		&i.AttemptedUntil,
+		&i.Revoking,
+	)
+	return i, err
+}
+
 const readOpenHomeRemoval = `-- name: ReadOpenHomeRemoval :one
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, revoking
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2 AND state = 'removing'
 `
@@ -358,6 +422,23 @@ func (q *Queries) ReadOpenHomeRemoval(ctx context.Context, arg ReadOpenHomeRemov
 		&i.Target,
 		&i.Phase,
 		&i.AttemptedUntil,
+		&i.Revoking,
 	)
 	return i, err
+}
+
+const reserveHomeRemovalAbandon = `-- name: ReserveHomeRemovalAbandon :execrows
+UPDATE home_removals
+   SET revoking = 1
+ WHERE id = $1 AND state = 'removing'
+`
+
+// Reserves an open removal's abandonment (migration 167): from now no dispatch, delete or tag of it
+// is claimed. Only an open row moves; one already reserved moves again.
+func (q *Queries) ReserveHomeRemovalAbandon(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reserveHomeRemovalAbandon, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

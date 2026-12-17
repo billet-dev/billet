@@ -371,12 +371,12 @@ type accessPoint struct {
 	LifeCycleState string         `json:"LifeCycleState"`
 	PosixUser      *posixUser     `json:"PosixUser"`
 	RootDirectory  *rootDirectory `json:"RootDirectory"`
-	Tags           []tag          `json:"Tags"`
+	Tags           *[]tag         `json:"Tags"`
 }
 
 func (a accessPoint) words() efshome.AccessPoint {
 	out := efshome.AccessPoint{ID: a.AccessPointID, ARN: a.AccessPointARN, FileSystemID: a.FileSystemID,
-		ClientToken: a.ClientToken, LifeCycleState: a.LifeCycleState, Tags: map[string]string{}}
+		ClientToken: a.ClientToken, LifeCycleState: a.LifeCycleState}
 
 	if a.PosixUser != nil {
 		out.PosixUser = &efshome.PosixUser{UID: a.PosixUser.UID, GID: a.PosixUser.GID,
@@ -391,8 +391,12 @@ func (a accessPoint) words() efshome.AccessPoint {
 		}
 	}
 
-	for _, t := range a.Tags {
-		out.Tags[t.Key] = t.Value
+	if a.Tags != nil {
+		out.Tags = make(map[string]string, len(*a.Tags))
+
+		for _, t := range *a.Tags {
+			out.Tags[t.Key] = t.Value
+		}
 	}
 
 	return out

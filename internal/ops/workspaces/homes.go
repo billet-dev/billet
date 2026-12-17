@@ -168,6 +168,8 @@ func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet workspaces homes abandon", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	by := fs.String("by", "", "the operator abandoning it, recorded with the removal (required)")
+	untagged := fs.Bool("untagged-by-hand", false, "an EFS removal's billet:removal tag was taken off its access "+
+		"point by hand, where this control plane no longer reaches its file system")
 
 	id, err := oneID(fs, args, "billet workspaces homes abandon <removal> --by NAME")
 	if err != nil {
@@ -189,14 +191,10 @@ func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
 	}
 	defer closeDB()
 
-	// AN EFS REMOVAL'S AUTHORITY COMES OFF ITS ACCESS POINT FIRST (#1465), and one whose file system this
-	// control plane no longer reaches is abandoned with its tag left there, which is said.
-	if err := app.AbandonHomeRemoval(ctx, cfg, a, id, operatorName(*by)); err != nil {
-		if !errors.Is(err, app.ErrRemovalTagLeft) {
-			return err
-		}
-
-		fmt.Fprintf(env.Stdout, "warn     %v\n", err)
+	// AN EFS REMOVAL'S AUTHORITY COMES OFF ITS ACCESS POINT FIRST (#1465), by hand where this control plane
+	// no longer reaches its file system, which its operator then says.
+	if err := app.AbandonHomeRemoval(ctx, cfg, a, id, operatorName(*by), *untagged); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(env.Stdout, "Abandoned removal %s. Nothing was proved removed: the home may remain where it was "+

@@ -191,7 +191,9 @@ type AccessPoint struct {
 	PosixUser      *PosixUser
 	RootPath       string
 	CreationInfo   *CreationInfo
-	Tags           map[string]string
+	// Tags is the access point's tags as EFS answered them, empty for none, and nil where the answer
+	// carried no tag list at all: a tag's absence is read from an answered list alone (#1465).
+	Tags map[string]string
 }
 
 // LifeCycleAvailable is the state an access point serves clients in.

@@ -18,9 +18,16 @@ SELECT CAST(COUNT(*) AS BIGINT)
 -- name: ReadOpenHomeRemoval :one
 -- An owner's removal that is not yet proved done, if there is one.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, revoking
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id AND state = 'removing';
+
+-- name: ReadHomeRemoval :one
+-- One removal by its id, open or finished.
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until, revoking
+  FROM home_removals
+ WHERE id = @id;
 
 -- name: InsertHomeRemoval :exec
 -- Records an admitted removal, open, bound to its target (migration 167). The partial unique index
@@ -35,12 +42,29 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing';
 
 -- name: AbandonHomeRemoval :execrows
--- Records an open removal an operator gave up, saying who and why, in any phase, and only once
--- nothing of it may still be running: no node's emptying and no delete of its access point
--- (migration 167). Only an open row moves.
+-- Records an open removal an operator gave up, saying who and why, in any phase, and only once its
+-- abandonment was reserved and nothing of it may still be running: no node's emptying, no delete of
+-- its access point and no tag of it (migration 167). Only an open row moves.
 UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
+ WHERE id = @id AND state = 'removing' AND revoking = 1 AND attempted_until <= @finished_at;
+
+-- name: ReserveHomeRemovalAbandon :execrows
+-- Reserves an open removal's abandonment (migration 167): from now no dispatch, delete or tag of it
+-- is claimed. Only an open row moves; one already reserved moves again.
+UPDATE home_removals
+   SET revoking = 1
+ WHERE id = @id AND state = 'removing';
+
+-- name: AuthorizeHomeRemoval :execrows
+-- Records that its operator is about to tag an open removal's target with its authority, which may
+-- run until until; reset, its authority had lapsed, and it begins again at admitted, so no emptying
+-- proved under a lapsed authority is acted on. Only an open row bound to that target, not reserved
+-- for its abandonment, moves.
+UPDATE home_removals
+   SET attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END,
+       phase = CASE WHEN CAST(@reset AS BIGINT) = 1 THEN 'admitted' ELSE phase END
+ WHERE id = @id AND state = 'removing' AND revoking = 0 AND target = @target;
 
 -- name: NoteHomeRemoval :execrows
 -- Records what an open removal's last attempt could not tell, leaving it open.
@@ -51,7 +75,7 @@ UPDATE home_removals
 -- name: ListHomeRemovalsOfOwner :many
 -- An owner's removals, newest first.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, revoking
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id
  ORDER BY requested_at DESC, id DESC
@@ -61,7 +85,7 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
 -- Every removal on a backend not yet proved done, least recently attempted first, then oldest:
 -- what the controller carries out.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, revoking
   FROM home_removals
  WHERE backend = @backend AND state = 'removing'
  ORDER BY attempted_until, requested_at, id
@@ -72,7 +96,7 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
 -- open row at that phase, bound to that target, moves.
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase = @phase AND target = @target;
+ WHERE id = @id AND state = 'removing' AND revoking = 0 AND phase = @phase AND target = @target;
 
 -- name: MarkHomeRemovalEmptied :execrows
 -- Records that a node read an open removal's home back holding nothing, through its target. Only an
@@ -88,4 +112,5 @@ UPDATE home_removals
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target;
+ WHERE id = @id AND state = 'removing' AND revoking = 0 AND phase IN ('emptied', 'deleting')
+   AND target = @target;
