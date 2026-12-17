@@ -22,13 +22,14 @@ module "browsers" {
 ## What it creates
 
 - **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver, and DHCP options naming public resolvers for the host: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host. The zones are standard zones, the host's the first that sells its type, sorted, and kept once applied; name them in `availability_zones` where Lambda's connector does not support the default pick (unmeasured outside us-west-2).
-- **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets and nothing else (no SSH).
+- **The sessions' security group**, whose one rule lets out TCP to the gateway's address and port; the host's group, admitting the gateway's port from the connector's subnets, and the edge's only from `edge_ingress_cidrs`, which opens nothing by default (no SSH).
 - **The egress connector** (`aws_lambdacore_network_connector`) over those subnets and that group, and its operator role, trusted by `lambda.amazonaws.com` (measured) and `network-connectors.lambda.amazonaws.com` (the provider's documentation), with no condition, until a run says which Lambda assumes it as.
-- **Four principals**, each with what `billet init iam` prints for them, held equal to the generator by `internal/tfpolicy`'s `TestTerraformBrowserDeploymentPolicyMatchesGenerator`:
+- **Four principals.** Three hold what `billet init iam` prints for them, held equal to the generator by `internal/tfpolicy`'s `TestTerraformBrowserDeploymentPolicyMatchesGenerator`:
   - the host's role (the node's grant, and the control plane's for its contexts bucket and sealing key);
   - the image builder the node assumes;
-  - the build role Lambda builds an image as;
-  - the connector's operator.
+  - the build role Lambda builds an image as.
+
+  The fourth, the connector's operator, holds the EC2 interface actions written out in `connector.tf`, which the generator does not make.
 - **Two buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from, and the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks.
 - **A KMS key** for the control plane's sealing key.
 - **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
@@ -36,7 +37,7 @@ module "browsers" {
 
 ## It upgrades only when its operator's pin moves
 
-A deployment from this module never upgrades itself. `billet_version` is the release its operator's repository pins, and `billet_config` renders it as `release.version` with `release.automatic: false` and no channel, so its control plane starts no rollout (`internal/app`'s `TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn`), its host's upgrade timer does nothing (`internal/ops/host`'s `TestAPinnedPlaneWithoutJobsHoldsItsUpgradeTimer`), and its image refresh leaves guest images to the operator. billet's package enables `billet-upgrade.timer` when it installs; the host's setup disables it (`systemctl disable --now billet-upgrade.timer`), so nothing scheduled is left even to decide nothing. An upgrade is the operator moving the pin and applying it: their own apply, or a converge through `converge-aws-ssm` under the account's deploy role.
+A deployment from this module never upgrades itself. `billet_version` is the release its operator's repository pins, and `billet_config` renders it as `release.version` with `release.automatic: false` and no channel, so its control plane starts no rollout (`internal/app`'s `TestAPinnedPlaneWithoutJobsStartsNoRolloutOfItsOwn`), its host's upgrade timer does nothing (`internal/ops/host`'s `TestAPinnedPlaneWithoutJobsHoldsItsUpgradeTimer`), and its image refresh leaves guest images to the operator. billet's package and `billet local up` enable `billet-upgrade.timer` and `billet-images-refresh.timer` on a release without #2222, so the host's setup disables both after every install and every `local up` there (`systemctl disable --now billet-upgrade.timer billet-images-refresh.timer`); from the release that carries #2222 both leave them off on their own under `automatic: false`, and `billet check` says so. An upgrade is the operator moving the pin and applying it: their own apply, or a converge through `converge-aws-ssm` under the account's deploy role.
 
 ## Reaching the edge
 
@@ -44,9 +45,9 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## After the apply
 
-- Format the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mount it as billet's state directory; install billet. Both are the host's converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<state_volume_id without its dash>`, not `/dev/sdf`.
-- Make the control plane's sealing key in the module's KMS key: `billet sealing key init --kms $(terraform output -raw sealing_kms_key_arn)`.
-- Merge `billet_config` into the host's `billet.yaml`.
+- Format the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mount it as billet's state directory; install billet. Both are the host's converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<state_volume_id without its dash>`, not `/dev/sdf`.
+- Merge `billet_config` into the host's `billet.yaml`, and start billet (`billet local up`).
+- Then make the control plane's sealing key in the module's KMS key, which billet refuses before the deployment is commissioned: `billet sealing key init --kms <sealing_kms_key_arn> --config /etc/billet/billet.yaml`, the ARN being the module's `sealing_kms_key_arn` output, which your root re-exports to read it with `terraform output`.
 
 ## Every plan is read by hand
 
@@ -76,7 +77,7 @@ A non-zero exit is a plan to read again, never to apply: it deletes or replaces 
 An apply that replaces the host, and a destroy, stop the host before the state volume is detached, so the ledger is never pulled from under a running billet. Before one:
 
 1. Cordon the host, so no new session is placed on it: `billet drain --node <name>`. A drain never ends a browser session, and says which still run.
-2. Have their applications release the sessions still running (`POST /api/v1/browser/sessions/<id>/release`), let their timeouts end them, or accept that they lose their egress while the host is down.
+2. Have their applications release the sessions still running (`POST /api/v1/browser/sessions/<id>/release`), or let their timeouts end them. A session's grant pins the gateway's key, which lives under `/var/lib/billet-gateway`, off the state volume, so the new host's gateway has another and a session that outlives the replacement never reaches its sites again.
 3. Apply. The provider waits for the stop on a bound of its own; a stop that outlasts it fails the apply, which is safe to run again once the host has stopped.
 4. Once the new host's converge has mounted the kept volume and its node has registered again under the same name, place sessions on it again: `billet resume --node <name>`. The cordon is in the ledger, on that volume.
 

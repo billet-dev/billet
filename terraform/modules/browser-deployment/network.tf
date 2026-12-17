@@ -1,6 +1,7 @@
 # THE ZONES ARE CHOSEN AS THE billet MODULE CHOOSES ITS OWN (its network.tf records each lesson as
-# measured): standard zones alone, since a Local Zone's name sorts before a plain one's; only those
-# that sell the host's type, since a zone reporting available need not; and sorted, so an answer in
+# measured): standard zones alone, since a Local Zone's name sorts before a plain one's; the host's
+# the first that sells its type, since a zone reporting available need not, and the connector's
+# second any other; and sorted, so an answer in
 # another order plans no replacement. Each subnet keeps the zone it was created in (ignore_changes),
 # since moving the host's is a migration of its state volume, never an edit.
 data "aws_ec2_instance_type_offerings" "host" {
@@ -175,8 +176,9 @@ resource "aws_vpc_security_group_egress_rule" "sessions_to_gateway" {
   cidr_ipv4         = "${local.gateway_ip}/32"
 }
 
-# THE HOST'S GROUP admits the gateway's port from the connector's subnets and nothing else: no SSH,
-# since an operator reaches the host through SSM Session Manager. It lets everything out, for AWS's
+# THE HOST'S GROUP admits the gateway's port from the connector's subnets, and the edge's only from
+# edge_ingress_cidrs, empty by default: no SSH, since an operator reaches the host through SSM
+# Session Manager. It lets everything out, for AWS's
 # APIs, SSM, its resolvers and the sites sessions reach through the gateway.
 resource "aws_security_group" "host" {
   name                   = "${var.name}-host"

@@ -154,8 +154,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "contexts" {
 }
 
 # THE SEALING KEY, the control plane's key-encryption key for what it keeps at rest (#1024): its
-# applications' contexts, secrets and webhooks. KMS holds it; billet keeps its id and fingerprint, and
-# the host's role uses it through the three operations sealing asks.
+# applications' contexts, secrets and webhooks. KMS holds it; billet records its id and ARN (a key in KMS has
+# no fingerprint billet could take), and the host's role uses it through the three operations
+# sealing asks.
 resource "aws_kms_key" "sealing" {
   description             = "billet ${var.name}: sealing"
   enable_key_rotation     = true
