@@ -411,8 +411,7 @@ func (p *Provider) lifecycleStoreHolds(ctx context.Context, id, store string) er
 	stores, ok := p.disk.(RootStores)
 	if !ok {
 		return fmt.Errorf("%w: %s's root disk was made in %s, and this node's root disk cannot say where it is "+
-			"kept now; its lifecycle record is kept until a node with that store destroys it, or a person "+
-			"removes the disk there and runs `billet node forget-root %s`", errRootKept, id, store, id)
+			"kept now; its lifecycle record is kept until a node with that store destroys it", errRootKept, id, store)
 	}
 
 	if err := stores.RootStoreHolds(ctx, id, store); err != nil {

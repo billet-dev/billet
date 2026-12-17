@@ -70,9 +70,9 @@ func nodeForgetRoot(ctx context.Context, env cli.Env, args []string,
 		return fmt.Errorf("billet node forget-root: %w", err)
 	}
 
-	_, err = fmt.Fprintf(env.Stdout, "Forgot the root disk of %s, kept for %s. Nothing was discarded: if the disk "+
-		"is still there, remove it there by hand while that store is. The node's next start finishes the "+
-		"lease's cleanup.\n", lease, store)
+	_, err = fmt.Fprintf(env.Stdout, "Forgot the root disk of %s, kept for %s. Nothing was discarded, and billet "+
+		"will never discard it now: if the disk %s is still in that store, remove it there by hand. The node's "+
+		"next start finishes the lease's cleanup.\n", lease, store, lease)
 
 	return err
 }

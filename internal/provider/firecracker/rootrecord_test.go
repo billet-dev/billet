@@ -936,6 +936,7 @@ func TestARootKeptForAnotherStoreIsForgotten(t *testing.T) {
 		t.Helper()
 
 		before, readErr := os.ReadFile(h.p.rootRecordFile(theInstance))
+		_, linkBefore := os.Lstat(h.p.reservationFile(theInstance))
 
 		if store, err := h.p.ForgetRoot(t.Context(), id); err == nil {
 			t.Fatalf("ForgetRoot = %q, nil; want it refused", store)
@@ -945,7 +946,40 @@ func TestARootKeptForAnotherStoreIsForgotten(t *testing.T) {
 		if !bytes.Equal(after, before) || (readErr == nil) != (afterErr == nil) {
 			t.Fatalf("a refused forget changed the root record: %q (%v), then %q (%v)", before, readErr, after, afterErr)
 		}
+
+		// AND ITS BINDING: a record made bound where it was not turns a discard by name into none.
+		if _, linkAfter := os.Lstat(h.p.reservationFile(theInstance)); (linkBefore == nil) != (linkAfter == nil) {
+			t.Fatalf("a refused forget changed the root record's binding: %v, then %v", linkBefore, linkAfter)
+		}
 	}
+
+	// A RECORD THAT KEEPS NO STORE IS NOTHING TO FORGET: one an older binary left unbound, or of a disk that
+	// names no store, is discarded by name here, and one of none or released discards nothing already.
+	for name, record := range map[string]string{"byname": "byname\n", "none": "none\n", "released": "released\n"} {
+		t.Run("a record of "+name, func(t *testing.T) {
+			t.Parallel()
+
+			h := kept(t)
+
+			if err := os.WriteFile(h.p.rootRecordFile(theInstance), []byte(record), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			refused(t, h, theInstance)
+		})
+	}
+
+	t.Run("a record no reservation binds", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+
+		if err := os.Remove(h.p.reservationFile(theInstance)); err != nil {
+			t.Fatal(err)
+		}
+
+		refused(t, h, theInstance)
+	})
 
 	t.Run("a jail still there", func(t *testing.T) {
 		t.Parallel()

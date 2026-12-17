@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider/firecracker"
 	"github.com/billet-dev/billet/internal/store/ceph"
+	"github.com/billet-dev/billet/internal/thinpool"
 	"github.com/billet-dev/billet/internal/thinroot"
 )
 
@@ -25,6 +27,12 @@ func ForgetRoot(ctx context.Context, cfg *config.Config, lease string) (string, 
 			"node's own")
 	}
 
+	// A VOLUME THE POOL'S REGISTRY NAMES IS THE POOL'S TO DISCARD, whether or not the config names the pool
+	// now: forgotten, it would stay on the pool for good, pinning its origin, once the pool is named again.
+	if err := refuseRegisteredVolume(cfg.Node.StateDir, lease); err != nil {
+		return "", err
+	}
+
 	deployment, known, err := PeekNodeDeploymentID(cfg)
 	if err != nil {
 		return "", err
@@ -39,17 +47,43 @@ func ForgetRoot(ctx context.Context, cfg *config.Config, lease string) (string, 
 		return "", err
 	}
 
-	var disk firecracker.RootDisk = cephRootDisk{client}
-	if cfg.Node.Firecracker.RootPool != nil {
-		disk = poolStoreJudge{cephRootDisk{client}}
-	}
-
-	p, err := firecracker.New(deployment, *cfg.Node.Firecracker, disk, FirecrackerOptions(cfg)...)
+	p, err := firecracker.New(deployment, *cfg.Node.Firecracker, forgetRootDisk(cfg, client), FirecrackerOptions(cfg)...)
 	if err != nil {
 		return "", err
 	}
 
 	return p.ForgetRoot(ctx, lease)
+}
+
+// refuseRegisteredVolume refuses while the root pool registry under dir names a volume of lease, or
+// cannot be read: a node's root pool keeps its registry beside its state, and one with no registry
+// there records none.
+func refuseRegisteredVolume(dir, lease string) error {
+	if dir == "" {
+		return errors.New("the node has no state directory, so whether its root pool holds the lease cannot be told")
+	}
+
+	reg, err := thinpool.OpenRegistry(dir)
+	if err != nil {
+		return fmt.Errorf("whether the node's root pool holds %s could not be told: %w", lease, err)
+	}
+
+	if _, held := reg.Lookup(lease); held {
+		return fmt.Errorf("the node's root pool registry still names a volume of %s, which only the pool's purge "+
+			"discards: name the pool in node.firecracker.root_pool again and let the node finish the lease", lease)
+	}
+
+	return nil
+}
+
+// forgetRootDisk is the disk a forget judges a root record by: the store's, and on a node configured with
+// a root pool, the pool's judgement of its own volumes beside it.
+func forgetRootDisk(cfg *config.Config, client *ceph.Client) firecracker.RootDisk {
+	if cfg.Node.Firecracker.RootPool != nil {
+		return poolStoreJudge{cephRootDisk{client}}
+	}
+
+	return cephRootDisk{client}
 }
 
 // poolStoreJudge is a pool node's store, judging a root record as the pool's disk does
