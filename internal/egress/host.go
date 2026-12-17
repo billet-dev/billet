@@ -1207,6 +1207,27 @@ func (h *Host) findExisting(ctx context.Context) error {
 			continue
 		}
 
+		// WHAT THIS PROCESS DECIDED OF A KEY IT FOUND BEFORE STAYS DECIDED (#1344): a detach it refused
+		// (its guest ended, so no inventory serves it again), a removal owed, a report kept. The rules
+		// found now say only which names it dispatches.
+		if before := h.foundOnStart[key]; before != nil {
+			a.detached = a.detached || before.detached
+			a.removalOnly = a.removalOnly || before.removalOnly
+			a.reported = a.reported || before.reported
+			a.mayByMain = a.mayByMain || before.mayByMain
+			a.unknown = a.unknown || before.unknown
+
+			// THE KERNEL'S ANSWER OF WHETHER THEY WERE A LIST, which it stops being able to give as
+			// they are removed.
+			if before.judged && !a.judged {
+				a.listed, a.judged = before.listed, true
+			}
+
+			if a.rec == nil {
+				a.rec = before.rec
+			}
+		}
+
 		h.bookFoundLocked(a)
 	}
 
@@ -2856,8 +2877,8 @@ func (h *Host) clearName(ctx context.Context, a Attachment) error {
 
 	h.mu.Unlock()
 
-	if held := h.heldBeside(a.Key, a.Interface); held != nil {
-		err := heldBesideErr(ErrForeignRules, a.Interface, held)
+	if held, why := h.heldBeside(a.Key, a.Interface); held != nil {
+		err := heldBesideErr(ErrForeignRules, a.Interface, held, why)
 		h.refuseForeign(held, err)
 
 		return err
@@ -2929,7 +2950,11 @@ func (h *Host) clearName(ctx context.Context, a Attachment) error {
 // beside it, whatever the devices. Rules this process never served run on the name their
 // file records; with no readable file naming iface, they hold iface beside another name
 // while any other name they dispatch holds a device, or may.
-func (h *Host) heldBeside(key, iface string) *attached {
+//
+// AND WHY IT COULD NOT TELL, where it could not (#1344): a record that could not be read, or a
+// device that could not be probed, holds iface, and the refusal says that, not that the guest
+// runs on another name.
+func (h *Host) heldBeside(key, iface string) (*attached, error) {
 	h.mu.Lock()
 
 	var unserved []*attached
@@ -2950,7 +2975,7 @@ func (h *Host) heldBeside(key, iface string) *attached {
 			if x.Interface != iface {
 				h.mu.Unlock()
 
-				return x
+				return x, nil
 			}
 
 			continue
@@ -2978,21 +3003,40 @@ func (h *Host) heldBeside(key, iface string) *attached {
 				others = append(others, file.Interface)
 			}
 		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errRecordUnparsable):
-			return x
+			return x, fmt.Errorf("its record could not be read: %w", err)
 		}
 
+		// EVERY NAME ASKED BEFORE A REASON IS GIVEN: one present proves the guest holds it, whatever
+		// another's probe could not tell.
+		var unknown error
+
 		for _, other := range others {
-			if present, err := h.linkPresent(other); err != nil || present {
-				return x
+			present, err := h.linkPresent(other)
+			if present {
+				return x, nil
 			}
+
+			if err != nil && unknown == nil {
+				unknown = fmt.Errorf("whether %s is there could not be told: %w", other, err)
+			}
+		}
+
+		if unknown != nil {
+			return x, unknown
 		}
 	}
 
-	return nil
+	return nil, nil //nolint:nilnil // held by none is not an error
 }
 
-// heldBesideErr is the refusal of iface, which held's rules hold beside another name.
-func heldBesideErr(sentinel error, iface string, held *attached) error {
+// heldBesideErr is the refusal of iface, which held's rules hold beside another name, or which
+// they may, where why says what could not be told.
+func heldBesideErr(sentinel error, iface string, held *attached, why error) error {
+	if why != nil {
+		return fmt.Errorf("%w: %s also dispatches to %s, and whether its guest still runs on another name "+
+			"cannot be told: %w", sentinel, iface, held.Key, why)
+	}
+
 	return fmt.Errorf("%w: %s also dispatches to %s, whose guest may still run on %s", sentinel, iface, held.Key,
 		held.Interface)
 }
@@ -3103,8 +3147,8 @@ func (h *Host) nameClearable(iface string) error {
 	h.mu.Unlock()
 
 	// WHAT AN ATTACH WOULD REFUSE FIRST, so the name a launch is given is one it can take.
-	if held := h.heldBeside("", iface); held != nil {
-		return heldBesideErr(ErrNameHeld, iface, held)
+	if held, why := h.heldBeside("", iface); held != nil {
+		return heldBesideErr(ErrNameHeld, iface, held, why)
 	}
 
 	for _, f := range found {
