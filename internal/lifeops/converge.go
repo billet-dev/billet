@@ -1652,6 +1652,28 @@ func (c *Converger) StartTimer(ctx context.Context, unit string) error {
 	return nil
 }
 
+// StopTimer stops a timer unit and proves it disarmed: inactive, so its next elapse is
+// scheduled nowhere. A timer has no process to wait for, as StartTimer says.
+func (c *Converger) StopTimer(ctx context.Context, unit string) error {
+	ctx, cancel := c.inspector.bounded(ctx)
+	defer cancel()
+
+	if _, err := c.inspector.exec(ctx, []string{"stop", "--", unit}); err != nil {
+		return fmt.Errorf("stop %s: %w", unit, err)
+	}
+
+	out, err := c.inspector.exec(ctx, []string{"show", "--property=ActiveState", "--value", "--", unit})
+	if err != nil {
+		return fmt.Errorf("prove %s is disarmed: %w", unit, err)
+	}
+
+	if state := strings.TrimSpace(string(out)); state != "inactive" {
+		return fmt.Errorf("%s was stopped and reports %q rather than inactive", unit, state)
+	}
+
+	return nil
+}
+
 // Restarted is what RestartIfRunning did to a unit.
 type Restarted struct {
 	// Restarted is whether the unit was restarted and proved holding its new

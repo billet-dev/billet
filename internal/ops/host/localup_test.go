@@ -380,6 +380,12 @@ func (f *fakeConverger) StartTimer(_ context.Context, unit string) error {
 	return nil
 }
 
+func (f *fakeConverger) StopTimer(_ context.Context, unit string) error {
+	f.record("stop-timer " + unit)
+
+	return nil
+}
+
 func (f *fakeConverger) Enable(_ context.Context, unit string) error {
 	f.record("enable " + unit)
 

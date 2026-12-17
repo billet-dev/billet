@@ -1021,6 +1021,11 @@ func (c *Converger) ManagerName() string { return "launchd" }
 // StartTimer refuses: launchd has no timer units. The scheduled maintenance a
 // Mac runs is the two oneshot agents EnableScheduled installs, and `up` asks the
 // manager's name before it reaches for this.
+// StopTimer refuses, as StartTimer does: launchd has no timer units.
+func (c *Converger) StopTimer(_ context.Context, unit string) error {
+	return fmt.Errorf("%s: launchd has no timer units, so there is nothing to stop", unit)
+}
+
 func (c *Converger) StartTimer(_ context.Context, unit string) error {
 	return fmt.Errorf("launchd has no timer to start for %s", unit)
 }

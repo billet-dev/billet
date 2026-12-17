@@ -72,6 +72,7 @@ type converger interface {
 	Enable(ctx context.Context, unit string) error
 	Disable(ctx context.Context, unit string) error
 	StartTimer(ctx context.Context, unit string) error
+	StopTimer(ctx context.Context, unit string) error
 	StopAndProve(ctx context.Context, unit string) (lifeops.StopResult, error)
 }
 
@@ -396,16 +397,31 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 		return
 	}
 
-	var timers []string
+	// THE UPDATE TIMERS ARE HELD OFF UNDER `release: {automatic: false}` (#2222): their runs would
+	// do nothing there, and a host pinned by its operator keeps nothing scheduled that could act on
+	// a release, so up disables them where it would otherwise enable them.
+	var timers, held []string
+
+	automatic := cfg.Release.AutomaticUpdates()
 
 	if req.WantServer {
-		timers = append(timers, deploy.BackupTimerName, deploy.UpgradeTimerName)
+		timers = append(timers, deploy.BackupTimerName)
+
+		if automatic {
+			timers = append(timers, deploy.UpgradeTimerName)
+		} else {
+			held = append(held, deploy.UpgradeTimerName)
+		}
 	}
 
 	// A DOCKER NODE TAKES UP BILLET'S IMAGE TOO, when a tier runs it (ADR-037).
 	if cfg.Node != nil && (cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Ceph != nil ||
 		cfg.Node.Provider == config.ProviderDocker && len(opsimages.DockerTierImages(cfg)) > 0) {
-		timers = append(timers, deploy.ImagesRefreshTimerName)
+		if automatic {
+			timers = append(timers, deploy.ImagesRefreshTimerName)
+		} else {
+			held = append(held, deploy.ImagesRefreshTimerName)
+		}
 	}
 
 	for _, timer := range timers {
@@ -435,6 +451,42 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 
 		fmt.Fprintf(env.Stdout, "timer    %s enabled and armed\n", timer)
 	}
+
+	for _, timer := range held {
+		holdTimer(ctx, env, c, timer)
+	}
+}
+
+// holdTimer disables and disarms an update timer `release.automatic: false` holds off, saying
+// what it did; like enabling, REPORTED, NEVER FATAL, and a timer whose enablement could not be
+// read is left as it is and said.
+func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
+	enablement, err := c.EnabledNow(ctx, timer)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "timer    %s: could not read its enablement (%v), though release.automatic is "+
+			"false; run: systemctl disable --now %s\n", timer, err, timer)
+
+		return
+	}
+
+	if enablement.Enabled == lifeops.Yes {
+		if err := c.Disable(ctx, timer); err != nil {
+			fmt.Fprintf(env.Stdout, "timer    %s: could not be disabled (%v), though release.automatic is false; "+
+				"run: systemctl disable --now %s\n", timer, err, timer)
+
+			return
+		}
+	}
+
+	if err := c.StopTimer(ctx, timer); err != nil {
+		fmt.Fprintf(env.Stdout, "timer    %s: disabled but could not be stopped (%v); run: systemctl stop %s\n",
+			timer, err, timer)
+
+		return
+	}
+
+	fmt.Fprintf(env.Stdout, "timer    %s disabled and stopped: release.automatic is false, so a release "+
+		"reaches this host only by its operator's hand\n", timer)
 }
 
 // clearShutdownSeal reopens admission if — and only if — a shutdown is what
