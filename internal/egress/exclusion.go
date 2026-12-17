@@ -49,8 +49,8 @@ type exclusion struct {
 
 	// probe, set only by a test beside a production node (#1300), makes a take one that can
 	// change nothing whatever it meets: its directory and lock file only opened as they are,
-	// read-only, never made, and a lock it gets let go of at once and refused, before any
-	// record is read or written, so the node whose it is waits for it no longer than that.
+	// read-only, never made, and the lock never taken, only who holds it read from the kernel,
+	// so a node starting meanwhile is never refused it.
 	probe bool
 
 	mu   sync.Mutex
@@ -62,8 +62,8 @@ type exclusion struct {
 	handed *os.File
 }
 
-// errTakeoverRefused is a probe's take that got the lock, let go of at once (#1300).
-var errTakeoverRefused = errors.New("egress: a probe beside a running node got the exclusion, and let it go")
+// errTakeoverRefused is a probe's take of a lock nobody holds (#1300), which it never takes.
+var errTakeoverRefused = errors.New("egress: a probe found the exclusion free, and does not take it")
 
 // Holder is who a network namespace's egress exclusion names: the pid and the egress
 // state directory its holder wrote, as it wrote them, and that directory's device and
@@ -223,11 +223,19 @@ func (e *exclusion) take(stateDir string, mayTakeOver func(previous Holder) erro
 		return err
 	}
 
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil && e.probe {
-		// A PROBE THAT GOT THE LOCK LETS GO OF IT AT ONCE (#1300), before anything is read or
-		// written: its owner is starting, and waits on it no longer than this.
-		return errors.Join(errTakeoverRefused, f.Close())
-	} else if err != nil {
+	// A PROBE NEVER TAKES THE LOCK (#1300), not even for an instant, since a node starting then
+	// would be refused it: it reads who holds it from the kernel's table, as a refused take
+	// does, and a lock nobody holds refuses it with nothing read or written.
+	flocked := error(syscall.EWOULDBLOCK)
+	if e.probe {
+		if _, locked, lockErr := lockedByAnyone(f); lockErr == nil && !locked {
+			return errors.Join(errTakeoverRefused, f.Close())
+		}
+	} else {
+		flocked = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+
+	if err := flocked; err != nil {
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
 			return errors.Join(fmt.Errorf("egress: take %s: %w", path, err), f.Close())
 		}

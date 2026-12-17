@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -3116,22 +3117,34 @@ func TestARoutedGuestsStorageComesAheadOfItsRefusals(t *testing.T) {
 
 // A PROBE'S TAKE CHANGES NOTHING, WHATEVER IT MEETS (#1300): the exclusion a test beside a production
 // node builds its second host on makes no directory and no lock file, opens the lock only as it is,
-// lets go of one it gets at once, before any record is read or written, whatever record names whom,
-// and its host runs no nft and owns nothing. Each case is a state the host's lock directory could be
-// in between the test's guard and its take.
+// never takes it, whatever record names whom, and its host runs no nft and owns nothing, after its
+// prepare, after its recovery and after its close. Each case is a state the host's lock directory
+// could be in between the test's guard and its take. A probe reads who holds the lock from the
+// kernel's table, which only Linux has: elsewhere a free lock is one it could not tell is free.
 func TestAProbesTakeChangesNothing(t *testing.T) {
 	t.Parallel()
 
+	free := errTakeoverRefused
+	if runtime.GOOS != "linux" {
+		free = ErrExclusionHeld
+	}
+
 	for name, tc := range map[string]struct {
-		lockDirGone, lockFile, recordGone, recordOwn, heldElsewhere bool
-		refused                                                     error
+		lockDirGone, lockFile, recordGone, recordOwn, heldElsewhere, letGoBeforeRecovery bool
+		prepared, recovered                                                              error
 	}{
-		"no lock directory":                    {lockDirGone: true},
-		"no lock file":                         {},
-		"a free lock with no record":           {lockFile: true, recordGone: true, refused: errTakeoverRefused},
-		"a free lock naming its own directory": {lockFile: true, recordOwn: true, refused: errTakeoverRefused},
-		"a free lock naming another":           {lockFile: true, refused: errTakeoverRefused},
-		"a lock another holds":                 {lockFile: true, heldElsewhere: true, refused: ErrExclusionHeld},
+		"no lock directory":                    {lockDirGone: true, prepared: fs.ErrNotExist, recovered: fs.ErrNotExist},
+		"no lock file":                         {prepared: fs.ErrNotExist, recovered: fs.ErrNotExist},
+		"a free lock with no record":           {lockFile: true, recordGone: true, prepared: free, recovered: free},
+		"a free lock naming its own directory": {lockFile: true, recordOwn: true, prepared: free, recovered: free},
+		"a free lock naming another":           {lockFile: true, prepared: free, recovered: free},
+		"a lock another holds": {
+			lockFile: true, heldElsewhere: true, prepared: ErrExclusionHeld, recovered: ErrExclusionHeld,
+		},
+		// ITS RECOVERY ASKS AGAIN: a refusal its prepare recorded is not what its recovery answers.
+		"a lock another lets go of before the recovery": {
+			lockFile: true, heldElsewhere: true, letGoBeforeRecovery: true, prepared: ErrExclusionHeld, recovered: free,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -3159,15 +3172,19 @@ func TestAProbesTakeChangesNothing(t *testing.T) {
 				}
 			}
 
+			// A LOCK WITH SOMETHING IN IT, so a truncation would show.
 			if tc.lockFile {
-				if err := os.WriteFile(lock, nil, 0o600); err != nil {
+				if err := os.WriteFile(lock, []byte("held\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 
+			var other *os.File
+
 			if tc.heldElsewhere {
-				other, err := os.Open(lock)
-				if err != nil {
+				var err error
+
+				if other, err = os.Open(lock); err != nil {
 					t.Fatal(err)
 				}
 
@@ -3180,30 +3197,53 @@ func TestAProbesTakeChangesNothing(t *testing.T) {
 
 			before := lockDirEntries(t, filepath.Dir(lock))
 
+			changed := func(when string) {
+				t.Helper()
+
+				if h.Owns() {
+					t.Fatalf("%s, a probe owns the tables", when)
+				}
+
+				if after := lockDirEntries(t, filepath.Dir(lock)); after != before {
+					t.Fatalf("%s, a probe changed the lock directory:\nbefore:\n%s\nafter:\n%s", when, before, after)
+				}
+
+				if calls := f.allCalls(); len(calls) != 0 {
+					t.Fatalf("%s, a probe ran nft: %q", when, calls)
+				}
+			}
+
 			h.Prepare(t.Context())
+
+			if err := h.Ready(); !errors.Is(err, tc.prepared) {
+				t.Fatalf("after its prepare, Ready = %v, want %v", err, tc.prepared)
+			}
+
+			changed("after its prepare")
+
+			if tc.letGoBeforeRecovery {
+				if err := other.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
 			h.Reconcile(t.Context(), nil)
 
-			err := h.Ready()
-			if err == nil || (tc.refused != nil && !errors.Is(err, tc.refused)) {
-				t.Fatalf("Ready = %v, want refused (%v)", err, tc.refused)
+			if err := h.Ready(); !errors.Is(err, tc.recovered) {
+				t.Fatalf("after its recovery, Ready = %v, want %v", err, tc.recovered)
 			}
 
-			if h.Owns() {
-				t.Fatal("a probe owns the tables")
-			}
+			changed("after its recovery")
 
-			if after := lockDirEntries(t, filepath.Dir(lock)); after != before {
-				t.Fatalf("a probe changed the lock directory:\nbefore:\n%s\nafter:\n%s", before, after)
-			}
+			h.Close()
 
-			if calls := f.allCalls(); len(calls) != 0 {
-				t.Fatalf("a probe ran nft: %q", calls)
-			}
+			changed("after its close")
 		})
 	}
 }
 
-// lockDirEntries is every entry in dir with its kind and contents, or that dir is not there.
+// lockDirEntries is every entry in dir with its kind, inode, mode, size and contents, or that dir
+// is not there.
 func lockDirEntries(t *testing.T, dir string) string {
 	t.Helper()
 
@@ -3219,12 +3259,24 @@ func lockDirEntries(t *testing.T, dir string) string {
 	var b strings.Builder
 
 	for _, e := range entries {
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		name := filepath.Join(dir, e.Name())
+
+		info, err := os.Lstat(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		fmt.Fprintf(&b, "%s %v %q\n", e.Name(), e.Type(), raw)
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatalf("%s's stat carries no inode", name)
+		}
+
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fmt.Fprintf(&b, "%s %v inode %d size %d %q\n", e.Name(), info.Mode(), st.Ino, info.Size(), raw)
 	}
 
 	return b.String()
