@@ -101,7 +101,7 @@ variable "resolvers" {
 }
 
 variable "state_gib" {
-  description = "The host's state volume, billet's state and ledger: encrypted, kept when the host is replaced, and attached as /dev/sdf, which a Nitro host names /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<the volume id without its dash>. Formatting it (only while it holds no filesystem) and mounting it as billet's state directory is the host's converge's, not Terraform's."
+  description = "The host's state volume, the control plane's state and ledger: encrypted, kept when the host is replaced, and attached as /dev/sdf, which a Nitro host names /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<the volume id without its dash>. Formatting it (only while it holds no filesystem) and mounting it at server.state_dir (/var/lib/billet/server) is the host's converge's, not Terraform's; node.state_dir (/var/lib/billet/node) stays on the root disk."
   type        = number
   default     = 20
 }
@@ -145,8 +145,8 @@ variable "backup_noncurrent_days" {
   type        = number
   default     = 30
   validation {
-    condition     = var.backup_noncurrent_days >= 1
-    error_message = "backup_noncurrent_days is a day or more."
+    condition     = var.backup_noncurrent_days >= 1 && floor(var.backup_noncurrent_days) == var.backup_noncurrent_days
+    error_message = "backup_noncurrent_days is a whole number of days, one or more."
   }
 }
 
