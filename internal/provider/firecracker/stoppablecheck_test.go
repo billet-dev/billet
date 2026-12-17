@@ -183,3 +183,33 @@ func TestALaunchWhoseTapCouldNotBeClaimedKeepsNoUID(t *testing.T) {
 		}
 	}
 }
+
+// RUNNING IS OBSERVED ONLY ON THE VMM'S OWN ANSWER (#1403): its socket gone beside a cgroup that cannot
+// be read is running as could-not-tell, so a listing keeps it, and never observed, so a build asked
+// again is not answered started on it.
+func TestRunningIsObservedOnlyOnTheVMMsOwnAnswer(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	_, vmm := h.launch(t)
+
+	inst, found, err := h.p.Find(t.Context(), theInstance)
+	if err != nil || !found || !inst.Running || !inst.RunningObserved {
+		t.Fatalf("Find of a VMM answering Running = %+v, %v, %v; want it running, observed", inst, found, err)
+	}
+
+	vmm.stop()
+
+	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return 0, errors.New("permission denied") }
+
+	inst, found, err = h.p.Find(t.Context(), theInstance)
+	if err != nil || !found || !inst.Running || inst.RunningObserved {
+		t.Fatalf("Find of a VMM gone from its socket, its cgroup unread = %+v, %v, %v; want it running, "+
+			"not observed", inst, found, err)
+	}
+
+	listed, err := h.p.List(t.Context())
+	if err != nil || len(listed) != 1 || !listed[0].Running || listed[0].RunningObserved {
+		t.Fatalf("List of it = %v, %v; want it alone, running, not observed", listed, err)
+	}
+}

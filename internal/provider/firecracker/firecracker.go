@@ -3773,12 +3773,12 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 
 	// ENDED AS List SAYS IT (#1798): its cgroup emptied, or its process proved by its pid and
 	// start time to be no longer this jail's VMM; anything it cannot read is not ended.
-	running, ended, err := p.runState(ctx, j)
+	run, err := p.observeRun(ctx, j)
 	if err != nil {
 		return nil, false, err
 	}
 
-	inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
+	inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed, Ended: run.ended}
 	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 
 	return inst, true, nil
@@ -3890,12 +3890,13 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 				continue
 			}
 
-			running, ended, err := p.runState(ctx, j)
+			run, err := p.observeRun(ctx, j)
 			if err != nil {
 				return nil, err
 			}
 
-			inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
+			inst := &Instance{ID: name, Name: name, Running: run.running, RunningObserved: run.observed,
+				Ended: run.ended}
 			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 
 			instances = append(instances, inst)
@@ -3946,9 +3947,26 @@ func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 // is ended by its pid file naming a process that /proc proves is no longer this
 // jail's VMM (vmmExited).
 func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
+	run, err := p.observeRun(ctx, j)
+
+	return run.running, run.ended, err
+}
+
+// vmmRun is what observeRun found of a VMM: running's answer, which could-not-tell
+// answers true, whether that answer is the VMM's own (its API, under its own id,
+// saying Running), and whether its execution is proved ended.
+type vmmRun struct {
+	running, observed, ended bool
+}
+
+// observeRun is runState with whether its running answer was observed (#1403): only the
+// VMM answering Running is, never a socket gone beside a cgroup that holds a process or
+// cannot be read, nor a socket that did not answer, which running answers true because a
+// caller destroys what is not running.
+func (p *Provider) observeRun(ctx context.Context, j jail) (vmmRun, error) {
 	res, err := resourcesOf(j)
 	if err != nil {
-		return false, false, err
+		return vmmRun{}, err
 	}
 
 	// AN EMPTIED CGROUP IS AN ENDED VMM (#1392), whatever its socket and pid file, which are
@@ -3956,7 +3974,7 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 	// hold a drain for ever.
 	cgroup := p.cgroupKnown(j)
 	if cgroup == cgroupEmpty {
-		return false, true, nil
+		return vmmRun{ended: true}, nil
 	}
 
 	// WHOSE VMM ANSWERS IS CHECKED (newVMMAPIAs). The socket is in the jail root, so
@@ -3965,7 +3983,7 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 	// anyone else is neither running nor stopped, which is what an error is for.
 	info, err := p.apiAs(j.socket(), res.UID).info(ctx)
 	if errors.Is(err, errVMMPeer) {
-		return false, false, err
+		return vmmRun{}, err
 	}
 
 	if err != nil {
@@ -3975,10 +3993,10 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 		// socket and the pid file are in the chroot it had, and a VMM that took them away
 		// still runs. A cgroup that cannot be read is could-not-tell, which is running.
 		if vmmGone && cgroup == cgroupPopulated {
-			return true, false, nil
+			return vmmRun{running: true}, nil
 		}
 
-		return !vmmGone, vmmGone && p.vmmExited(j), nil
+		return vmmRun{running: !vmmGone, ended: vmmGone && p.vmmExited(j)}, nil
 	}
 
 	// A DIFFERENT VMM ON THIS SOCKET IS AN ERROR, NOT A "NO".
@@ -3989,7 +4007,7 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 	// cannot say the guest is running either. Neither answer is available, which is
 	// what an error is for.
 	if info.ID != j.id {
-		return false, false, fmt.Errorf("firecracker: the vmm answering for %s calls itself %s, so "+
+		return vmmRun{}, fmt.Errorf("firecracker: the vmm answering for %s calls itself %s, so "+
 			"billet cannot say whether %s is running", j.id, bounded(info.ID), j.id)
 	}
 
@@ -3998,12 +4016,12 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 	// what is not running.
 	switch info.State {
 	case stateRunning:
-		return true, false, nil
+		return vmmRun{running: true, observed: true}, nil
 	case statePaused, stateNotStarted:
-		return false, false, nil
+		return vmmRun{}, nil
 	}
 
-	return false, false, fmt.Errorf("firecracker: %s answers the state %s, which is not one billet knows, so "+
+	return vmmRun{}, fmt.Errorf("firecracker: %s answers the state %s, which is not one billet knows, so "+
 		"whether it is running cannot be told", j.id, bounded(info.State))
 }
 

@@ -481,9 +481,10 @@ func (p *Provider) render(r *record) *provider.Instance {
 	running := r.workload != provider.WorkloadJob || p.now().Before(r.startedAt.Add(r.duration))
 
 	return &provider.Instance{
-		ID:       r.id,
-		Name:     r.name,
-		Running:  running,
-		Terminal: !running,
+		ID:              r.id,
+		Name:            r.name,
+		Running:         running,
+		RunningObserved: running,
+		Terminal:        !running,
 	}
 }

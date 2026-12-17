@@ -308,6 +308,13 @@ type Instance struct {
 	// destroy live work, and treating it as running only delays a cleanup.
 	Running bool
 
+	// RunningObserved reports that Running is the backend's positive observation, not
+	// its could-not-tell (#1403): the instance's own answer that it executes, or the
+	// backend's authoritative record of a start it carries through. A start asked again
+	// answers started only on it, since Running's could-not-tell would acknowledge one
+	// that never happened. The zero value is not proof.
+	RunningObserved bool
+
 	// Terminal reports that the backend positively observed this compute reach a
 	// state from which it cannot execute or return to running. It is stronger than
 	// !Running: a stopped instance is not executing but still exists and may retain

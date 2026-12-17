@@ -261,7 +261,7 @@ func TestAnInstanceRunsForItsDurationAndThenStops(t *testing.T) {
 		t.Fatalf("Find before the duration: found=%v err=%v", found, err)
 	}
 
-	if !got.Running || got.Terminal {
+	if !got.Running || !got.RunningObserved || got.Terminal {
 		t.Fatalf("one second before its duration elapsed the instance reports %+v", got)
 	}
 
