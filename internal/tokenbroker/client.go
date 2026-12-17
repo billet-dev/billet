@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -192,7 +193,7 @@ func (b brokerTokens) ask(ctx context.Context) (github.Token, error) {
 		return github.Token{}, fmt.Errorf("%w: the broker's token expires at %s", github.ErrTokenUnavailable, out.ExpiresAt)
 	}
 
-	if err := b.isOurs(out.Deployment); err != nil {
+	if err := b.client.isOurs(out.Deployment); err != nil {
 		return github.Token{}, err
 	}
 
@@ -203,12 +204,12 @@ func (b brokerTokens) ask(ctx context.Context) (github.Token, error) {
 // under an identity that is not this host's, and its tokens are someone else's.
 // Reading the identity failing is not a mismatch. A first start's identity may not
 // exist yet, which is not one either.
-func (b brokerTokens) isOurs(deployment string) error {
-	if b.client.identity == nil {
+func (c *Client) isOurs(deployment string) error {
+	if c.identity == nil {
 		return nil
 	}
 
-	ours, found, err := b.client.identity()
+	ours, found, err := c.identity()
 	if err != nil {
 		return fmt.Errorf("%w: read this host's deployment identity: %w", github.ErrTokenUnavailable, err)
 	}
@@ -266,3 +267,97 @@ func (b brokerTokens) MarshalJSON() ([]byte, error) {
 
 // LogValue is what slog asks for before falling back to reflection.
 func (b brokerTokens) LogValue() slog.Value { return slog.StringValue(b.String()) }
+
+// RepositoryToken asks the broker for a second App's token for one repository and one purpose
+// (ADR-025's amendment, #2149), and holds its answer to exactly what was asked: that repository,
+// the purpose's permissions and this deployment. The broker's definite refusal of the repository is
+// github.ErrNotCovered, its refusal of the registration github.ErrTokenRefused, the App's absence
+// github.ErrNotInstalled, and anything else could-not-tell (github.ErrTokenUnavailable).
+func (c *Client) RepositoryToken(ctx context.Context, target github.Target, appID, installationID int64,
+	purpose github.TokenPurpose, repositoryID int64,
+) (github.RepositoryToken, error) {
+	asked, ok := purpose.Permissions()
+	if !ok {
+		return github.RepositoryToken{}, fmt.Errorf("%w: %s is not a purpose billet mints a token for",
+			github.ErrTokenRefused, purpose)
+	}
+
+	request, err := json.Marshal(repositoryTokenRequest{AppID: appID, InstallationID: installationID,
+		Target: target.Path(), Purpose: string(purpose), RepositoryID: repositoryID})
+	if err != nil {
+		return github.RepositoryToken{}, fmt.Errorf("%w: encode the request: %w", github.ErrTokenUnavailable, err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, clientRequestFor)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+repositoryTokenRoute, bytes.NewReader(request))
+	if err != nil {
+		return github.RepositoryToken{}, fmt.Errorf("%w: build the request: %w", github.ErrTokenUnavailable, err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return github.RepositoryToken{}, fmt.Errorf("%w: ask the broker (is this host's key registered there? "+
+			"`billet broker client-key --show` prints it): %w", github.ErrTokenUnavailable, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	if err != nil {
+		return github.RepositoryToken{}, fmt.Errorf("%w: read the broker's answer: %w", github.ErrTokenUnavailable, err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return github.RepositoryToken{}, repositoryRefusal(resp.StatusCode, body, target, repositoryID)
+	}
+
+	var out tokenResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		// NEVER QUOTED: the body may hold the token this failed to read.
+		return github.RepositoryToken{}, fmt.Errorf("%w: the broker's answer was not one", github.ErrTokenUnavailable)
+	}
+
+	expiresAt, err := time.Parse(time.RFC3339, out.ExpiresAt)
+
+	switch {
+	case out.Token == "" || err != nil || out.Repository == "":
+		return github.RepositoryToken{}, fmt.Errorf("%w: the broker's answer was incomplete", github.ErrTokenUnavailable)
+	// WHAT WAS ASKED AND NOTHING ELSE: another repository, or another grant, is no answer to this
+	// question, whoever is wrong.
+	case out.RepositoryID != repositoryID || !maps.Equal(out.Permissions, asked):
+		return github.RepositoryToken{}, fmt.Errorf("%w: the broker answered a token for another repository or "+
+			"another grant than was asked", github.ErrTokenUnavailable)
+	case time.Until(expiresAt) <= tokenLastUsable:
+		return github.RepositoryToken{}, fmt.Errorf("%w: the broker's token expires at %s", github.ErrTokenUnavailable,
+			out.ExpiresAt)
+	}
+
+	if err := c.isOurs(out.Deployment); err != nil {
+		return github.RepositoryToken{}, err
+	}
+
+	return github.NewPurposeToken(out.Token, expiresAt, out.Permissions, out.RepositoryID, out.Repository), nil
+}
+
+// repositoryRefusal reads a status the broker answered a repository token with.
+func repositoryRefusal(status int, body []byte, target github.Target, repositoryID int64) error {
+	var out errorResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		out = errorResponse{}
+	}
+
+	switch {
+	case status == http.StatusNotFound && out.Code == codeNotInstalled:
+		return fmt.Errorf("%w: %s: %s", github.ErrNotInstalled, target, out.Message)
+	case status == http.StatusForbidden && out.Code == codeNotRegistered:
+		return fmt.Errorf("%w: the broker does not mint repository %d's token for this registration: %s",
+			github.ErrNotCovered, repositoryID, out.Message)
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Errorf("%w: the broker answered %d %s: %s", github.ErrTokenRefused, status, out.Code, out.Message)
+	default:
+		return fmt.Errorf("%w: the broker answered %d %s", github.ErrTokenUnavailable, status, out.Code)
+	}
+}

@@ -1,0 +1,351 @@
+package tokenbroker
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/github"
+)
+
+// secondGitHub is what a second App's broker mints against: the installation lookup, holding a
+// workspaces or comments App's permissions, repositories read by id, and mints that answer for the
+// repository asked as GitHub does.
+type secondGitHub struct {
+	*httptest.Server
+
+	kind  string
+	repos map[int64]string
+	// readFails answers every repository read with GitHub unable to answer.
+	readFails bool
+
+	mu    sync.Mutex
+	mints []mintAsked
+}
+
+// mintAsked is what a token was asked of the fake with.
+type mintAsked struct {
+	RepositoryIDs []int64           `json:"repository_ids"`
+	Repositories  []string          `json:"repositories"`
+	Permissions   map[string]string `json:"permissions"`
+}
+
+func newSecondGitHub(t *testing.T, kind string, repos map[int64]string) *secondGitHub {
+	t.Helper()
+
+	g := &secondGitHub{kind: kind, repos: repos}
+	g.Server = httptest.NewServer(http.HandlerFunc(g.serve))
+	t.Cleanup(g.Close)
+
+	return g
+}
+
+func (g *secondGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/installation"):
+		perms := github.WorkspacesPermissions()
+		if g.kind == config.BrokerKindComments {
+			perms = github.CommentsPermissions()
+		}
+
+		id := int64(22)
+		if strings.Contains(r.URL.Path, "/repos/") {
+			id = 33
+		}
+
+		answerJSON(w, map[string]any{"id": id, "account": map[string]string{"login": "acme", "type": "Organization"},
+			"permissions": perms})
+	case strings.HasPrefix(r.URL.Path, "/repositories/"):
+		if g.readFails {
+			http.Error(w, "unavailable", http.StatusBadGateway)
+
+			return
+		}
+
+		id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/repositories/"), 10, 64)
+		name, ok := g.repos[id]
+
+		// GITHUB'S OWN 404, a document as it answers one.
+		if err != nil || !ok {
+			w.WriteHeader(http.StatusNotFound)
+			answerJSON(w, map[string]string{"message": "Not Found"})
+
+			return
+		}
+
+		answerJSON(w, map[string]any{"id": id, "full_name": name, "owner": map[string]any{"id": 7, "login": "acme"},
+			"archived": false})
+	case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+		var asked mintAsked
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		g.mu.Lock()
+		g.mints = append(g.mints, asked)
+		n := len(g.mints)
+		g.mu.Unlock()
+
+		answer := map[string]any{"token": "ghs_second" + strconv.Itoa(n),
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": asked.Permissions}
+
+		if len(asked.RepositoryIDs) == 1 {
+			id := asked.RepositoryIDs[0]
+			answer["repository_selection"] = "selected"
+			answer["repositories"] = []map[string]any{{"id": id, "full_name": g.repos[id]}}
+		}
+
+		w.WriteHeader(http.StatusCreated)
+		answerJSON(w, answer)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (g *secondGitHub) minted() []mintAsked {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return append([]mintAsked(nil), g.mints...)
+}
+
+// secondBroker is a broker holding one second App, registered to deploymentA as installs says.
+func secondBroker(t *testing.T, g *secondGitHub, installs ...config.BrokerInstallation) *Client {
+	t.Helper()
+
+	cert, fingerprint := testClient(t)
+
+	keyPath, keyBody := testAppKey(t)
+	logged := &lockedBuffer{}
+
+	cfg := &config.BrokerConfig{Listen: "unused", CertFile: "unused", KeyFile: "unused",
+		Apps: []config.BrokerApp{{AppID: appID, PrivateKeyPath: keyPath, APIURL: g.URL}},
+		Deployments: []config.BrokerDeployment{{ID: deploymentA, Clients: []string{fingerprint},
+			Installations: installs}}}
+
+	server, err := NewServer(cfg, slog.New(slog.NewTextHandler(logged, nil)))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	srv := httptest.NewUnstartedServer(server)
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13,
+		VerifyConnection: server.VerifyConnection}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	b := &testBroker{Server: srv, server: server, logged: logged, key: keyBody}
+
+	return b.client(t, cert, nil)
+}
+
+// workspacesOn is a workspaces App's registration on target, an organisation's installation 22 or a
+// repository's 33, as the fake answers each.
+func workspacesOn(target string, repos ...string) config.BrokerInstallation {
+	return config.BrokerInstallation{AppID: appID, InstallationID: installationOf(target), Target: target,
+		Kind: config.BrokerKindWorkspaces, Repositories: repos}
+}
+
+// installationOf is the installation the fake answers for target.
+func installationOf(target string) int64 {
+	if strings.Contains(target, "/") {
+		return 33
+	}
+
+	return 22
+}
+
+// A BROKER MINTS A SECOND APP'S TOKEN FOR A REPOSITORY ITS REGISTRATION NAMES AND A PURPOSE ITS KIND
+// MINTS (ADR-025's amendment, #2149): exactly that repository by its id and the purpose's
+// permissions, asked of GitHub and answered to its caller.
+func TestABrokerMintsASecondAppsTokenForItsRepositoryAndPurpose(t *testing.T) {
+	t.Parallel()
+
+	g := newSecondGitHub(t, config.BrokerKindWorkspaces, map[int64]string{101: "acme/app", 102: "acme/other"})
+	client := secondBroker(t, g, workspacesOn("acme", "acme/app"))
+
+	tok, err := client.RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22,
+		github.PurposeWorkspace, 101)
+	if err != nil {
+		t.Fatalf("RepositoryToken: %v", err)
+	}
+
+	want, _ := github.PurposeWorkspace.Permissions()
+
+	if tok.RepositoryID != 101 || tok.Repository != "acme/app" || !maps.Equal(tok.Permissions(), want) ||
+		tok.Bearer() == "" {
+		t.Fatalf("the token is for %d %s with %v", tok.RepositoryID, tok.Repository, tok.Permissions())
+	}
+
+	var asked mintAsked
+
+	for _, m := range g.minted() {
+		if len(m.RepositoryIDs) > 0 {
+			asked = m
+		}
+	}
+
+	if !slices.Equal(asked.RepositoryIDs, []int64{101}) || !maps.Equal(asked.Permissions, want) {
+		t.Errorf("GitHub was asked %+v, want repository 101 alone and the workspace's permissions", asked)
+	}
+}
+
+// A BROKER REFUSES A SECOND APP'S TOKEN ITS REGISTRATION DOES NOT NAME, and mints nothing: a
+// repository its organisation's list leaves out, a repository its installation does not reach, a
+// purpose another kind mints, and a runner App's registration asked for one; GitHub not answering
+// the repository's read is could-not-tell.
+func TestABrokerRefusesASecondAppsTokenItsRegistrationDoesNotName(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		installs  config.BrokerInstallation
+		purpose   github.TokenPurpose
+		repo      int64
+		readFails bool
+		want      error
+	}{
+		"a repository the list leaves out": {workspacesOn("acme", "acme/app"), github.PurposeWorkspace, 102,
+			false, github.ErrNotCovered},
+		"a repository the installation does not reach": {workspacesOn("acme", "acme/app"),
+			github.PurposeWorkspace, 999, false, github.ErrNotCovered},
+		"another kind's purpose": {workspacesOn("acme", "acme/app"), github.PurposeComment, 101, false,
+			github.ErrNotCovered},
+		"a runner's registration": {config.BrokerInstallation{AppID: appID, InstallationID: 22, Target: "acme"},
+			github.PurposeWorkspace, 101, false, github.ErrNotCovered},
+		"another repository of a repository target": {workspacesOn("acme/app"), github.PurposeWorkspace, 102,
+			false, github.ErrNotCovered},
+		"GitHub not answering the read": {workspacesOn("acme", "acme/app"), github.PurposeWorkspace, 101, true,
+			github.ErrTokenUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newSecondGitHub(t, config.BrokerKindWorkspaces, map[int64]string{101: "acme/app", 102: "acme/other"})
+			g.readFails = tc.readFails
+
+			client := secondBroker(t, g, tc.installs)
+
+			target := github.OrganizationTarget("acme")
+			if strings.Contains(tc.installs.Target, "/") {
+				target = github.RepositoryTarget("acme", "app")
+			}
+
+			if _, err := client.RepositoryToken(t.Context(), target, appID, installationOf(tc.installs.Target),
+				tc.purpose, tc.repo); !errors.Is(err, tc.want) {
+				t.Errorf("RepositoryToken answered %v, want %v", err, tc.want)
+			}
+
+			for _, m := range g.minted() {
+				if len(m.RepositoryIDs) > 0 {
+					t.Errorf("GitHub was asked a repository token: %+v", m)
+				}
+			}
+		})
+	}
+}
+
+// A REPOSITORY TARGET'S SECOND APP MINTS FOR THAT REPOSITORY, and a second App's installation token is
+// a read token narrowed to what its registration reaches.
+func TestASecondAppsReadTokenIsNarrowedToItsRegistration(t *testing.T) {
+	t.Parallel()
+
+	g := newSecondGitHub(t, config.BrokerKindWorkspaces, map[int64]string{101: "acme/app"})
+	client := secondBroker(t, g, workspacesOn("acme", "acme/app"))
+
+	if _, err := client.Tokens(github.OrganizationTarget("acme"), appID, 22).InstallationToken(t.Context()); err != nil {
+		t.Fatalf("InstallationToken: %v", err)
+	}
+
+	read := g.minted()
+	if len(read) != 1 {
+		t.Fatalf("GitHub was asked %d tokens, want the read token alone", len(read))
+	}
+
+	if !maps.Equal(read[0].Permissions, map[string]string{"metadata": "read"}) ||
+		!slices.Equal(read[0].Repositories, []string{"app"}) || len(read[0].RepositoryIDs) != 0 {
+		t.Errorf("the read token was asked as %+v, want metadata: read on app alone", read[0])
+	}
+
+	repo := newSecondGitHub(t, config.BrokerKindWorkspaces, map[int64]string{101: "acme/app"})
+	byRepo := secondBroker(t, repo, workspacesOn("acme/app"))
+
+	if _, err := byRepo.RepositoryToken(t.Context(), github.RepositoryTarget("acme", "app"), appID, 33,
+		github.PurposeGoldenBuild, 101); err != nil {
+		t.Errorf("a repository target's own repository was refused: %v", err)
+	}
+}
+
+// A CLIENT HOLDS A BROKER'S ANSWER TO WHAT IT ASKED: a token for another repository or another grant
+// is could-not-tell, never handed on.
+func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
+	t.Parallel()
+
+	want, _ := github.PurposeComment.Permissions()
+
+	for name, answer := range map[string]tokenResponse{
+		"another repository": {Deployment: deploymentA, Token: "ghs_x", RepositoryID: 202, Repository: "acme/x",
+			Permissions: want},
+		"another grant": {Deployment: deploymentA, Token: "ghs_x", RepositoryID: 101, Repository: "acme/app",
+			Permissions: map[string]string{"pull_requests": "write", "contents": "write"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			answer.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				answerJSON(w, answer)
+			}))
+			t.Cleanup(srv.Close)
+
+			roots := x509.NewCertPool()
+			roots.AddCert(srv.Certificate())
+
+			cert, _ := testClient(t)
+			client := NewClient(ClientOptions{URL: srv.URL, Certificate: cert, Roots: roots})
+
+			_, err := client.RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22,
+				github.PurposeComment, 101)
+			if !errors.Is(err, github.ErrTokenUnavailable) {
+				t.Errorf("an answer for %s was taken: %v", name, err)
+			}
+		})
+	}
+}
+
+// A COMMENTS APP'S REGISTRATION MINTS A COMMENT'S TOKEN, its installation proved against the comments
+// App's permissions, and no workspace's.
+func TestABrokerMintsACommentsAppsTokenAndNoWorkspaces(t *testing.T) {
+	t.Parallel()
+
+	g := newSecondGitHub(t, config.BrokerKindComments, map[int64]string{101: "acme/app"})
+	client := secondBroker(t, g, config.BrokerInstallation{AppID: appID, InstallationID: 22, Target: "acme",
+		Kind: config.BrokerKindComments, Repositories: []string{"acme/app"}})
+
+	want, _ := github.PurposeComment.Permissions()
+
+	tok, err := client.RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22,
+		github.PurposeComment, 101)
+	if err != nil || !maps.Equal(tok.Permissions(), want) {
+		t.Fatalf("a comment's token answered %v with %v", err, tok.Permissions())
+	}
+
+	if _, err := client.RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22,
+		github.PurposeWorkspace, 101); !errors.Is(err, github.ErrNotCovered) {
+		t.Errorf("a comments App minted a workspace's token: %v", err)
+	}
+}

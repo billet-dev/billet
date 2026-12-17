@@ -28,8 +28,23 @@ import (
 	"github.com/billet-dev/billet/internal/wirecert"
 )
 
-// tokenRoute is the broker's one route.
+// tokenRoute answers an installation's token: a runner App's, scoped to its registration, or a
+// second App's read token.
 const tokenRoute = "/v1/installation-token"
+
+// repositoryTokenRoute answers a second App's token for one repository and one purpose (ADR-025's
+// amendment, #2149).
+const repositoryTokenRoute = "/v1/repository-token"
+
+// repositoryTokenRequest is what a control plane asks a second App's token for: a purpose from
+// billet's closed set, never a permission, and one repository by its id.
+type repositoryTokenRequest struct {
+	AppID          int64  `json:"app_id"`
+	InstallationID int64  `json:"installation_id"`
+	Target         string `json:"target"`
+	Purpose        string `json:"purpose"`
+	RepositoryID   int64  `json:"repository_id"`
+}
 
 // tokenRequest is what a control plane asks for. It says nothing about who is asking,
 // which the broker reads from the handshake and from nowhere a caller writes.
@@ -46,6 +61,9 @@ type tokenResponse struct {
 	Token       string            `json:"token"`
 	ExpiresAt   string            `json:"expires_at"`
 	Permissions map[string]string `json:"permissions,omitempty"`
+	// RepositoryID and Repository are the one repository a repository token reaches.
+	RepositoryID int64  `json:"repository_id,omitempty"`
+	Repository   string `json:"repository,omitempty"`
 }
 
 // The closed set of refusals a caller branches on. Each has one status, and a message
@@ -106,6 +124,14 @@ type installation struct {
 	installationActions github.ActionsAccess
 	key                 github.AppKey
 	base                string
+
+	// kind is which of the target's Apps this is (ADR-025's amendment): a runner's, whose tokens
+	// carry actions, or a second App's, whose installation token is a read token and whose
+	// repository tokens second mints, each for a repository the registration reaches (a repository
+	// target's own, or one of an organisation's repositories).
+	kind         string
+	repositories map[string]bool
+	second       github.WorkspaceTokens
 
 	tokens github.TokenSource
 
@@ -187,13 +213,39 @@ func NewServer(cfg *config.BrokerConfig, log *slog.Logger) (*Server, error) {
 				return nil, fmt.Errorf("deployment %s names app %d, which this broker does not hold", d.ID, reg.AppID)
 			}
 
-			s.installations[keyOf(d.ID, reg.AppID, reg.InstallationID, reg.Target)] = &installation{
+			inst := &installation{
 				gate:       make(chan struct{}, 1),
 				deployment: d.ID, appID: reg.AppID, installationID: reg.InstallationID, target: target,
-				actions: actionsOf(reg), key: app.key, base: app.base,
+				actions: actionsOf(reg), key: app.key, base: app.base, kind: reg.EffectiveKind(),
 				tokens: github.NewAppKeyTokensFor(app.base, reg.AppID, reg.InstallationID, app.key,
 					github.ScopeFor(target, actionsOf(reg)), mintFresh),
 			}
+
+			// A SECOND APP'S INSTALLATION TOKEN IS A READ TOKEN, narrowed to what its registration
+			// reaches, and its repository tokens are minted one repository and one purpose at a time.
+			if reg.SecondApp() {
+				inst.repositories, inst.second = map[string]bool{}, github.NewWorkspaceTokensAt(app.base, target,
+					reg.AppID, reg.InstallationID, app.key)
+
+				var names []string
+
+				if target.Repository != "" {
+					names = []string{target.Repository}
+				}
+
+				for _, repo := range reg.Repositories {
+					inst.repositories[strings.ToLower(repo)] = true
+
+					_, name, _ := config.SplitRepository(repo)
+					names = append(names, name)
+				}
+
+				inst.tokens = github.NewAppKeyTokensFor(app.base, reg.AppID, reg.InstallationID, app.key,
+					github.TokenScope{Permissions: map[string]string{"metadata": "read"}, Repositories: names},
+					mintFresh)
+			}
+
+			s.installations[keyOf(d.ID, reg.AppID, reg.InstallationID, reg.Target)] = inst
 		}
 	}
 
@@ -204,6 +256,10 @@ func NewServer(cfg *config.BrokerConfig, log *slog.Logger) (*Server, error) {
 	// an installation another deployment's write had widened.
 	most := map[[2]int64]github.ActionsAccess{}
 	for _, inst := range s.installations {
+		if inst.kind != config.BrokerKindRunner {
+			continue
+		}
+
 		id := [2]int64{inst.appID, inst.installationID}
 		most[id] = max(most[id], inst.actions)
 	}
@@ -265,10 +321,10 @@ func (s *Server) VerifyConnection(state tls.ConnectionState) error {
 	return nil
 }
 
-// ServeHTTP answers the one route.
+// ServeHTTP answers the broker's two routes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != tokenRoute || r.Method != http.MethodPost {
-		s.refuse(w, http.StatusNotFound, codeBadRequest, "this broker serves one route")
+	if (r.URL.Path != tokenRoute && r.URL.Path != repositoryTokenRoute) || r.Method != http.MethodPost {
+		s.refuse(w, http.StatusNotFound, codeBadRequest, "this broker serves two routes")
 
 		return
 	}
@@ -289,6 +345,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("a client this broker does not know asked for a token", "fingerprint", fingerprint)
 		s.refuse(w, http.StatusUnauthorized, codeUnknownClient,
 			"this broker does not know the key "+fingerprint+"; register it with the deployment it proves")
+
+		return
+	}
+
+	if r.URL.Path == repositoryTokenRoute {
+		s.serveRepositoryToken(w, r, deployment)
 
 		return
 	}
@@ -483,11 +545,120 @@ func (s *Server) proved(r *http.Request, inst *installation) (int, string, strin
 	}
 }
 
+// verifyInstallation proves an installation is the registered target's with the permissions its
+// kind holds: a runner App's, a workspaces App's or a comments App's exact set.
 func verifyInstallation(r *http.Request, inst *installation) error {
-	_, err := github.VerifyAppAt(r.Context(), nil, inst.base, inst.appID, inst.key, inst.target,
-		inst.installationID, inst.installationActions)
+	var err error
+
+	switch inst.kind {
+	case config.BrokerKindWorkspaces:
+		_, err = github.VerifyWorkspacesAppAt(r.Context(), nil, inst.base, inst.appID, inst.key, inst.target,
+			inst.installationID)
+	case config.BrokerKindComments:
+		_, err = github.VerifyCommentsAppAt(r.Context(), nil, inst.base, inst.appID, inst.key, inst.target,
+			inst.installationID)
+	default:
+		_, err = github.VerifyAppAt(r.Context(), nil, inst.base, inst.appID, inst.key, inst.target,
+			inst.installationID, inst.installationActions)
+	}
 
 	return err //nolint:wrapcheck // read through by proved, and logged whole.
+}
+
+// serveRepositoryToken answers a second App's token for one repository and one purpose, only for a
+// registration of that App whose kind mints the purpose and whose target reaches the repository,
+// read by its id through the App's installation; GitHub's answer is held to exactly that
+// repository and those permissions. Every refusal says the same whatever it refused, so a caller
+// learns nothing of another deployment's registrations.
+func (s *Server) serveRepositoryToken(w http.ResponseWriter, r *http.Request, deployment string) {
+	var req repositoryTokenRequest
+
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxRequest))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&req); err != nil || req.RepositoryID <= 0 {
+		s.refuse(w, http.StatusBadRequest, codeBadRequest, "the request is not one this broker reads")
+
+		return
+	}
+
+	purpose := github.TokenPurpose(req.Purpose)
+
+	inst, registered := s.installations[keyOf(deployment, req.AppID, req.InstallationID, req.Target)]
+	if !registered || inst.kind == config.BrokerKindRunner || purpose.Kind() != inst.kind {
+		s.log.Warn("a deployment asked for a repository token its registration does not name",
+			"deployment", deployment, "app", req.AppID, "installation", req.InstallationID, "target", req.Target,
+			"purpose", req.Purpose)
+		s.refuse(w, http.StatusForbidden, codeNotRegistered,
+			"this installation, target and purpose are not registered to this deployment")
+
+		return
+	}
+
+	if status, code, message := s.proved(r, inst); status != 0 {
+		s.refuse(w, status, code, message)
+
+		return
+	}
+
+	// THE REPOSITORY IS THE REGISTRATION'S, read by its id: a repository target's own, or one an
+	// organisation's registration names, its name compared without case, as GitHub compares it.
+	name, err := inst.second.RepositoryNameByID(r.Context(), req.RepositoryID)
+
+	switch {
+	case errors.Is(err, github.ErrNotCovered):
+		s.refuse(w, http.StatusForbidden, codeNotRegistered,
+			"this installation, target and purpose are not registered to this deployment")
+
+		return
+	case err != nil:
+		s.log.Warn("could not read a repository a token was asked for", "deployment", deployment,
+			"installation", inst.installationID, "repository_id", req.RepositoryID, "error", err)
+		s.refuse(w, http.StatusServiceUnavailable, codeUnavailable, "a token could not be minted just now")
+
+		return
+	case !inst.reaches(name):
+		s.log.Warn("a deployment asked for a token for a repository its registration does not name",
+			"deployment", deployment, "installation", inst.installationID, "repository", name)
+		s.refuse(w, http.StatusForbidden, codeNotRegistered,
+			"this installation, target and purpose are not registered to this deployment")
+
+		return
+	}
+
+	token, err := inst.second.MintForPurpose(r.Context(), req.RepositoryID, name, purpose)
+	if err != nil {
+		s.log.Error("could not mint a repository token", "deployment", deployment, "app", inst.appID,
+			"installation", inst.installationID, "repository", name, "purpose", purpose, "error", err)
+
+		failed := mintFailure(err)
+		s.refuse(w, failed.status, failed.code, failed.message)
+
+		return
+	}
+
+	s.log.Info("served a repository token", "deployment", deployment, "app", inst.appID,
+		"installation", inst.installationID, "repository", name, "purpose", purpose,
+		"expires", token.ExpiresAt().Format(time.RFC3339))
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+
+	if err := json.NewEncoder(w).Encode(tokenResponse{
+		Deployment: deployment, Token: token.Bearer(), ExpiresAt: token.ExpiresAt().Format(time.RFC3339),
+		Permissions: maps.Clone(token.Permissions()), RepositoryID: token.RepositoryID, Repository: token.Repository,
+	}); err != nil {
+		s.log.Warn("could not write a token to its caller", "deployment", deployment, "error", err)
+	}
+}
+
+// reaches says the registration's tokens may reach repository, by its owner/name.
+func (inst *installation) reaches(repository string) bool {
+	if inst.target.Repository != "" {
+		return strings.EqualFold(repository, inst.target.Path())
+	}
+
+	return inst.repositories[strings.ToLower(repository)]
 }
 
 func (s *Server) refuse(w http.ResponseWriter, status int, code, message string) {

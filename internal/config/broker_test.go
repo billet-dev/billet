@@ -188,3 +188,65 @@ func TestARegistryComparesWhatATokenReachesAcrossApps(t *testing.T) {
 		})
 	}
 }
+
+// A SECOND APP'S REGISTRATION NAMES WHAT ITS TOKENS REACH (ADR-025's amendment, #2149): an
+// organisation's names each repository, a repository target names none, a runner names none and a
+// second App holds no actions, and a kind billet does not know is refused.
+func TestASecondAppsRegistrationNamesWhatItsTokensReach(t *testing.T) {
+	t.Parallel()
+
+	second := func(entry string) string {
+		return strings.Replace(brokerFile(), "      - {app_id: 11, installation_id: 22, target: acme}\n",
+			"      - {app_id: 11, installation_id: 22, target: acme}\n"+entry, 1)
+	}
+
+	for name, entry := range map[string]string{
+		"an organisation's, naming its repositories": "      - {app_id: 11, installation_id: 44, target: acme, " +
+			"kind: workspaces, repositories: [acme/app, acme/site]}\n",
+		"a repository target's": "      - {app_id: 11, installation_id: 45, target: acme/app, kind: comments}\n",
+		// AN ORGANISATION'S SECOND APP IS NOT HELD WHOLE: another deployment's repositories there stand.
+		"an organisation's beside another deployment's repositories": "      - {app_id: 11, installation_id: 48, " +
+			"target: other, kind: workspaces, repositories: [other/billing]}\n",
+	} {
+		cfg, err := ParseBroker("broker.yaml", []byte(second(entry)))
+		if err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+
+			continue
+		}
+
+		if reg := cfg.Deployments[0].Installations[1]; !reg.SecondApp() || reg.EffectiveKind() == BrokerKindRunner {
+			t.Errorf("%s reads as kind %q", name, reg.EffectiveKind())
+		}
+	}
+
+	if runner := (&BrokerInstallation{}); runner.EffectiveKind() != BrokerKindRunner || runner.SecondApp() {
+		t.Error("a registration naming no kind is not a runner's")
+	}
+
+	for name, tc := range map[string]struct{ entry, want string }{
+		"an organisation's naming none": {"      - {app_id: 11, installation_id: 44, target: acme, " +
+			"kind: workspaces}\n", "repositories is required"},
+		"a repository outside the organisation": {"      - {app_id: 11, installation_id: 44, target: acme, " +
+			"kind: workspaces, repositories: [other/app]}\n", "is not under the target"},
+		"a repository twice": {"      - {app_id: 11, installation_id: 44, target: acme, kind: workspaces, " +
+			"repositories: [acme/app, ACME/app]}\n", "listed twice"},
+		"not owner/name": {"      - {app_id: 11, installation_id: 44, target: acme, kind: workspaces, " +
+			"repositories: [app]}\n", "is not owner/name"},
+		"a repository target's list": {"      - {app_id: 11, installation_id: 45, target: acme/app, " +
+			"kind: comments, repositories: [acme/app]}\n", "names no list"},
+		"a runner's list": {"      - {app_id: 11, installation_id: 46, target: acme/site, " +
+			"repositories: [acme/site]}\n", "a runner App's tokens reach its target"},
+		"a second App's actions": {"      - {app_id: 11, installation_id: 45, target: acme/app, " +
+			"kind: workspaces, actions_read: true}\n", "are a runner App's"},
+		"a kind billet does not know": {"      - {app_id: 11, installation_id: 45, target: acme/app, " +
+			"kind: deploy}\n", "is not runner, workspaces or comments"},
+		"another deployment's repository": {"      - {app_id: 11, installation_id: 47, target: other, " +
+			"kind: workspaces, repositories: [other/api]}\n", "already registered to deployment"},
+	} {
+		if _, err := ParseBroker("broker.yaml", []byte(second(tc.entry))); err == nil ||
+			!strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want it to say %q", name, err, tc.want)
+		}
+	}
+}
