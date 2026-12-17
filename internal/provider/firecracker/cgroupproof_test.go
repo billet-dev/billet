@@ -38,6 +38,7 @@ func TestALaunchProvesItsVMMInItsCgroupBeforeAnyGuestRuns(t *testing.T) {
 			h.putCgroup(id, &fakeCgroup{populated: true, readErr: errors.New("permission denied")})
 		}, says: "could not be told"},
 		"a cgroup another boot's record stands beside": {after: func(t *testing.T, h *harness, id string) {
+			t.Helper()
 			writeBootRecord(t, h, id, pendingCgroupFile, anotherBoot)
 		}, says: "not proved this jail's"},
 	} {
