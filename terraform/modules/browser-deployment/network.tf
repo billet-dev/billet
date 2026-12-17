@@ -60,9 +60,10 @@ locals {
 # THE VPC ANSWERS NO NAME. A security group does not govern the VPC's resolver, which answered a
 # session behind a gateway-only group (measured), so the node refuses a connector whose VPC has DNS
 # support on.
-# No flow logs by default: the sessions' VPC carries one kind of traffic, sessions to the gateway,
-# which the gateway itself admits or refuses, and flow logs are a cost the beta shape does not want.
-# An operator who wants them adds them to the VPC the module outputs (vpc_id).
+# No flow logs by default, a cost the beta shape does not want. The connector's subnets carry only
+# sessions to the gateway, which the gateway admits or refuses and logs; the host's subnet also carries
+# its own traffic (AWS's APIs, SSM, its resolvers, the gateway's way out, an opened edge), which
+# without flow logs is seen only on the host. An operator who wants them adds them to vpc_id.
 #trivy:ignore:AVD-AWS-0178
 resource "aws_vpc" "this" {
   cidr_block           = var.vpc_cidr
