@@ -283,8 +283,9 @@ func (r *Runner) provablyAbsent(ctx context.Context, compute string) bool {
 
 // alreadyStarted reports whether a start asked again finds its instance running:
 // the control plane asks again whenever an answer was lost, and the instance it
-// asked for the first time is the answer. One found and not running is neither
-// started nor absent, and is refused as could-not-tell.
+// asked for the first time is the answer. One found and not running, or running only
+// as the backend's could-not-tell (#1403), is neither started nor absent, and is
+// refused as could-not-tell.
 func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) {
 	inst, found, err := r.provider.Find(ctx, name)
 
@@ -293,8 +294,11 @@ func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) 
 		return false, fmt.Errorf("find %s: %w", name, err)
 	case !found:
 		return false, nil
-	case inst.Running:
+	case inst.Running && inst.RunningObserved:
 		return true, nil
+	case inst.Running:
+		return false, fmt.Errorf("%s exists and whether it runs cannot be told, so it is neither started nor "+
+			"absent", name)
 	default:
 		return false, fmt.Errorf("%s exists and is not running, so it is neither started nor absent", name)
 	}

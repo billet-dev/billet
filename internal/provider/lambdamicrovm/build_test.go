@@ -310,8 +310,10 @@ func TestAGoldenBuildIsRecordedBeforeItsImageIsAsked(t *testing.T) {
 		t.Errorf("the image was asked of base %q and role %q", in.BaseImage, in.BuildRole)
 	}
 
-	// A BUILDING BUILD IS RUNNING AND LISTED, and asked again it asks nothing.
-	if got, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !got.Running {
+	// A BUILDING BUILD IS RUNNING AND LISTED, and asked again it asks nothing: on AWS's word, observed, so a
+	// start asked again is answered started (#1403).
+	if got, found, err := br.p.Find(t.Context(), testBuilder); err != nil || !found || !got.Running ||
+		!got.RunningObserved {
 		t.Errorf("a building build is found %+v %v %v, want running", got, found, err)
 	}
 
@@ -468,9 +470,10 @@ func TestALostBuildAnswerIsAskedAgainWithItsToken(t *testing.T) {
 		t.Fatal("a build whose answer was lost answered started")
 	}
 
-	// ASKED AND RESUMABLE: the node finds it running, and asks its hold, never its launch again.
+	// ASKED AND RESUMABLE: the node finds it running, on the build's own record, observed (#1403), and asks
+	// its hold, never its launch again.
 	inst, found, err := br.p.Find(t.Context(), testBuilder)
-	if err != nil || !found || !inst.Running {
+	if err != nil || !found || !inst.Running || !inst.RunningObserved {
 		t.Fatalf("a build whose answer was lost: %+v %v %v, want there and running", inst, found, err)
 	}
 
