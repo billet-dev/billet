@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
@@ -2786,7 +2787,7 @@ func (h *Host) attachLocked(ctx context.Context, a Attachment, p *Policy) error 
 	// it was given (#1297): a guest attached on a name they carry rules for would run under
 	// another node's rules, a dead guest's list among them, which only their owner takes off.
 	if err := h.NameFree(ctx, a.Interface, a.Kind); err != nil {
-		if errors.Is(err, ErrNameHeld) {
+		if errors.Is(err, ErrNameHeld) && !errors.Is(err, errNameRecorded) {
 			h.countRefused()
 		}
 
@@ -3170,13 +3171,19 @@ func (h *Host) nameClearable(iface string) error {
 
 // ErrNameHeld says a node that does not own its network namespace's egress tables was
 // given an interface name those tables carry rules for: a guest on it would run under
-// another node's rules, which this node may not take off (#1297).
-var ErrNameHeld = errors.New("egress: the interface carries rules in tables another node owns")
+// another node's rules, which this node may not take off (#1297); or one the last owner
+// holds a record of, which would keep this node from taking the tables (#1344).
+var ErrNameHeld = errors.New("egress: the interface is held for another node's guest")
+
+// errNameRecorded is an ErrNameHeld for a name only the last owner's records hold, no rule
+// of the tables' (#1344): passed over as any held name is, never counted as foreign rules.
+var errNameRecorded = errors.New("held by the last owner's records alone")
 
 // NameFree answers nil when a guest of kind may be attached on iface as far as the
 // network namespace's tables go: always for the node that owns them and has read them,
 // which clears what it may and refuses the rest at its attach; and for any other, only once a read of the one
-// name it was given finds no rule dispatching it, ErrNameHeld when one does. A read that
+// name it was given finds no rule dispatching it, ErrNameHeld when one does, and the last
+// owner's records name no guest on it, ErrNameHeld when they do. A read of the tables that
 // fails is could-not-tell, another error, and refuses too. It changes nothing, and reads
 // nothing else (ADR-049).
 func (h *Host) NameFree(ctx context.Context, iface string, kind Kind) error {
@@ -3221,7 +3228,97 @@ func (h *Host) NameFree(ctx context.Context, iface string, kind Kind) error {
 		}
 	}
 
+	// A NAME THE LAST OWNER HOLDS A RECORD OF IS PASSED OVER TOO (#1344): a device of this node's on
+	// it reads to mayTakeOver as that owner's guest still running, and names drawn from the lowest
+	// would keep this node from taking the tables for as long as it is busy. A record that cannot
+	// be read passes over nothing: it refuses the takeover by itself, and decides no guest's rules.
+	if holder, held, err := h.lastOwnersName(iface); err == nil && held {
+		return fmt.Errorf("%w: %w: %s, of which the last owner, %s, holds a record", ErrNameHeld, errNameRecorded,
+			iface, holder)
+	}
+
 	return nil
+}
+
+// lastOwnersName says whether the exclusion's record names another state directory than this
+// node's, and that directory holds a record of a guest on iface: the owner whose guests keep
+// mayTakeOver refusing while their devices are there. The record is read only from a lock
+// directory a taker would take the lock in (lockDirSafe), never made; and each of that owner's
+// records is read alone, so one that cannot be read hides no other's name.
+func (h *Host) lastOwnersName(iface string) (Holder, bool, error) {
+	path, err := h.owner.lockPath()
+	if err != nil {
+		return Holder{}, false, err
+	}
+
+	dir, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Holder{}, false, nil
+	}
+
+	if err != nil {
+		return Holder{}, false, err
+	}
+	defer dir.Close()
+
+	info, err := dir.Stat()
+	if err != nil {
+		return Holder{}, false, err
+	}
+
+	if err := lockDirSafe(dir.Name(), info); err != nil {
+		return Holder{}, false, err
+	}
+
+	holder, err := readHolderAt(dir, filepath.Base(HolderPath(path)))
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && (holder.StateDir == "" || holder.Names(h.stateDir))) {
+		return holder, false, nil
+	}
+
+	if err != nil {
+		return Holder{}, false, err
+	}
+
+	state, err := holder.openStateDir()
+	if err != nil || state == nil {
+		return holder, false, err
+	}
+	defer state.Close()
+
+	// NAMES ALONE, as the directory lists them, so no entry's metadata ends the listing; each
+	// record's own checks are its open's. In name order, so what is read does not depend on the
+	// directory's own.
+	names, err := state.Readdirnames(-1)
+	if err != nil {
+		return holder, false, err
+	}
+
+	slices.Sort(names)
+
+	for _, name := range names {
+		key, ok := strings.CutSuffix(name, recordSuffix)
+		if !ok || !keyRe.MatchString(key) {
+			continue
+		}
+
+		f, _, err := regularfile.OpenAt(state, name)
+		if err != nil {
+			continue
+		}
+
+		data, err := regularfile.ReadAllLimited(f, f.Name(), maxRecordBytes)
+		_ = f.Close()
+
+		if err != nil {
+			continue
+		}
+
+		if r, err := parseRecord(data, key); err == nil && r.Interface == iface {
+			return holder, true, nil
+		}
+	}
+
+	return holder, false, nil
 }
 
 // refuseForeign says, and counts, an attach refused for rules mayClearFound would not

@@ -335,7 +335,7 @@ func (p *Provider) nameFree(ctx context.Context, tap string) (bool, error) {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, egress.ErrNameHeld):
-		p.log.Warn("passed over a network device name another node's egress rules hold", "device", tap,
+		p.log.Warn("passed over a network device name held for another node's guest", "device", tap,
 			"error", err)
 
 		return false, nil
