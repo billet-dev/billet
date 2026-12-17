@@ -45,6 +45,9 @@ type efsTestHomes struct {
 	// probed are the homes a probe was asked with, and probeAnswer what it answers.
 	probed      []agentauth.EFSHome
 	probeAnswer []nodeapi.HomeProbeTarget
+	// emptied are the homes an emptying was asked with, and emptyAnswer what it answers.
+	emptied     []agentauth.EFSHome
+	emptyAnswer nodeapi.HomeEmptiedAnswer
 	// noTunnel answers a home with no tunnel; renewErr fails every renewal.
 	noTunnel bool
 	renewErr error
@@ -54,6 +57,15 @@ func (h *efsTestHomes) Where(context.Context) (string, error) { return efsWhere,
 
 // Probe answers each mount target the home names with probeOutcome, or every target
 // reached; probeAnswer, when set, answers in its place.
+func (h *efsTestHomes) Empty(_ context.Context, home agentauth.EFSHome) (nodeapi.HomeEmptiedAnswer, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.emptied = append(h.emptied, home)
+
+	return h.emptyAnswer, nil
+}
+
 func (h *efsTestHomes) Probe(_ context.Context, home agentauth.EFSHome) ([]nodeapi.HomeProbeTarget, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

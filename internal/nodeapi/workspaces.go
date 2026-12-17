@@ -106,6 +106,11 @@ const (
 	// #1587): it changes nothing, and WorkspaceResult.Hosts carries the engine's record, the
 	// guest's word.
 	CommandBrowserHosts CommandKind = "browser_hosts"
+	// CommandHomeEmpty asks a node that attaches EFS homes to empty one owner's home through
+	// that owner's own access point (VersionHomeEmpty, #1465), the home a removal the ledger
+	// admitted names: everything under its root removed, within the node's bound, and
+	// WorkspaceResult.HomeEmptied says what became of it. It touches no workspace.
+	CommandHomeEmpty CommandKind = "home_empty"
 )
 
 // IsWorkspaceCommand reports whether a kind is one of the workspace or golden
@@ -118,7 +123,7 @@ func IsWorkspaceCommand(k CommandKind) bool {
 		CommandGoldenRemove, CommandGoldenDisks, CommandGoldenReclaim, CommandNodeFingerprint,
 		CommandWorkspaceFind, CommandWorkspaceDeliver, CommandBrowserLaunch, CommandBrowserSave,
 		CommandWorkspaceDestroySaved, CommandWorkspaceClone, CommandHomesProbe, CommandGoldenHeld, CommandBrowserProbe,
-		CommandBrowserHosts:
+		CommandBrowserHosts, CommandHomeEmpty:
 		return true
 	default:
 		return false
@@ -338,6 +343,67 @@ type WorkspaceCommand struct {
 	// (VersionHomesProbe): billet's check access point and its mount-only credential.
 	// Only that command carries it.
 	HomeProbe *HomeProbe `json:"home_probe,omitempty"`
+	// HomeEmpty is the home a CommandHomeEmpty empties (VersionHomeEmpty, #1465): its owner's
+	// access point and a credential minted for it alone. Only that command carries it.
+	HomeEmpty *HomeEmpty `json:"home_empty,omitempty"`
+}
+
+// HomeEmpty is an owner's EFS home as a removal empties it (#1465): the file system, its
+// mount targets, the owner's own access point and a credential its session policy confines
+// to that access point, which the file system's policy lets reach nothing else.
+type HomeEmpty struct {
+	EFS *EFSHomeDelivery `json:"efs"`
+}
+
+// LogValue renders a home to empty without its credential.
+func (h HomeEmpty) LogValue() slog.Value {
+	if h.EFS == nil {
+		return slog.GroupValue()
+	}
+
+	return slog.GroupValue(slog.Any("efs", *h.EFS))
+}
+
+// Check refuses a home a node could not empty as written. Its words name a field, never a
+// credential.
+func (h HomeEmpty) Check() error {
+	if h.EFS == nil {
+		return errors.New("a home to empty names no EFS file system")
+	}
+
+	return h.EFS.check()
+}
+
+// What became of a home a node was asked to empty (HomeEmptied.Outcome): a closed set.
+const (
+	// HomeEmptyDone is a home whose root was read back holding nothing.
+	HomeEmptyDone = "emptied"
+	// HomeEmptyPartial is a home whose emptying ran out of its bound with more left: asked
+	// again, it goes on.
+	HomeEmptyPartial = "partial"
+	// HomeEmptyStuck is a home holding an entry the node could not remove, which asked again
+	// it would not either.
+	HomeEmptyStuck = "stuck"
+)
+
+// HomeEmptiedAnswer is what a node answers a CommandHomeEmpty (#1465): one outcome of the
+// closed set, and how many entries it removed. Anything the node could not tell (its
+// tunnel, its mount, a read of the root) is the command's error, never an outcome.
+type HomeEmptiedAnswer struct {
+	Outcome string `json:"outcome"`
+	Removed int64  `json:"removed"`
+}
+
+// Check refuses an answer outside the closed set.
+func (a HomeEmptiedAnswer) Check() error {
+	switch {
+	case a.Outcome != HomeEmptyDone && a.Outcome != HomeEmptyPartial && a.Outcome != HomeEmptyStuck:
+		return errors.New("a home's emptying answered an outcome billet does not define")
+	case a.Removed < 0:
+		return errors.New("a home's emptying answered a count below none")
+	}
+
+	return nil
 }
 
 // HomeProbe is a node's tunnel's proof as the plane asks it: the deployment's EFS file
@@ -603,7 +669,7 @@ func (ds WorkspaceDeliveries) Has(kind string) bool {
 func (c WorkspaceCommand) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("compute", c.Compute), slog.String("workspace", c.Workspace),
 		slog.Any("deliveries", c.Deliveries.Kinds()), slog.Bool("home", c.Home != nil),
-		slog.Bool("home_probe", c.HomeProbe != nil))
+		slog.Bool("home_probe", c.HomeProbe != nil), slog.Bool("home_empty", c.HomeEmpty != nil))
 }
 
 // DeliveryRepositoryToken is a workspace's repository token (#1001, ADR-017): an
@@ -1409,6 +1475,9 @@ type WorkspaceResult struct {
 	// Probes, from VersionHomesProbe, is each mount target's outcome, in the order the
 	// probe named them, which only CommandHomesProbe answers.
 	Probes []HomeProbeTarget `json:"probes,omitempty"`
+	// HomeEmptied, from VersionHomeEmpty, is what became of a home a node was asked to empty,
+	// which only CommandHomeEmpty answers (#1465).
+	HomeEmptied *HomeEmptiedAnswer `json:"home_emptied,omitempty"`
 	// ForkRefused, from VersionForkRefusals, is a view or a fork the host refused for a
 	// reason that will not pass if asked again, one of ForkRefusals (#1150): the control
 	// plane ends the fork. Only CommandWorkspaceView and CommandWorkspaceFork answer it.

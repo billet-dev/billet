@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/billet-dev/billet/internal/awssig"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/efstunnel"
+	"github.com/billet-dev/billet/internal/homeempty"
 	"github.com/billet-dev/billet/internal/node"
 	"github.com/billet-dev/billet/internal/nodeapi"
 )
@@ -35,6 +38,12 @@ type efsHomes struct {
 	// probeOpts are a probe's tunnel's options, for tests: a probe dials the mount targets
 	// it names, verified under Amazon's roots.
 	probeOpts []efstunnel.Option
+	// emptyDir is where a home a removal empties is mounted (#1465), under node.state_dir,
+	// each in a directory of its own made for it; empty, no home is emptied here.
+	emptyDir string
+	// emptyNFS empties the home a tunnel carries on 127.0.0.1:port at dir: homeempty's, or a
+	// test's.
+	emptyNFS func(ctx context.Context, dir string, port int, uid int64) (homeempty.Result, error)
 
 	mu      sync.Mutex
 	tunnels map[string]*efsTunnel
@@ -49,14 +58,109 @@ type efsTunnel struct {
 
 // newEFSHomes is node.efs_homes' attacher.
 func newEFSHomes(cfg config.NodeEFSHomesConfig) *efsHomes {
-	return &efsHomes{cfg: cfg, now: time.Now, tunnels: map[string]*efsTunnel{}}
+	return &efsHomes{cfg: cfg, now: time.Now, tunnels: map[string]*efsTunnel{}, emptyNFS: homeempty.EmptyNFS}
 }
 
 var (
 	_ node.HomeAttacher = (*efsHomes)(nil)
 	_ node.HomeRenewer  = (*efsHomes)(nil)
 	_ node.HomeProber   = (*efsHomes)(nil)
+	_ node.HomeEmptier  = (*efsHomes)(nil)
 )
+
+// homeEmptyDir is the directory under node.state_dir a removal's home is mounted beneath.
+const homeEmptyDir = "home-empty"
+
+// homeEmptyBound bounds one emptying on this node, below the plane's 75 s wait for its answer
+// (workspacectl's homeEmptyAsk), so the controller's pass is held no longer than a probe holds
+// it: one it bounds is answered partial, and the next pass goes on.
+const homeEmptyBound = 45 * time.Second
+
+// Empty empties the owner's home through their own access point (#1465): a tunnel of its own
+// under home's credential, carried on a loopback listener made for it, the home mounted at a
+// directory made for it under node.state_dir in a mount namespace only its thread holds
+// (homeempty.EmptyNFS), its root proved the uid's the access point forces, and everything
+// under it removed within homeEmptyBound. Only the file system node.efs_homes names is
+// emptied, and only under a credential STS still accepts.
+func (e *efsHomes) Empty(ctx context.Context, home agentauth.EFSHome) (nodeapi.HomeEmptiedAnswer, error) {
+	switch {
+	case home.FileSystem != e.cfg.FileSystemID || home.Region != e.cfg.Region:
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the home is on %s in %s, and this node carries homes to "+
+			"%s in %s alone (node.efs_homes)", home.FileSystem, home.Region, e.cfg.FileSystemID, e.cfg.Region)
+	case !e.now().Before(home.ExpiresAt):
+		return nodeapi.HomeEmptiedAnswer{}, errors.New("the home's credential has expired")
+	case e.emptyDir == "":
+		return nodeapi.HomeEmptiedAnswer{}, errors.New("this node empties no home: it names no state directory")
+	}
+
+	if err := home.Validate(); err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, err
+	}
+
+	id := efstunnel.Identity{FileSystem: home.FileSystem, AccessPoint: home.AccessPoint, Region: home.Region,
+		Credentials: awssig.Credentials{AccessKeyID: home.AccessKeyID, SecretAccessKey: home.SecretAccessKey.Reveal(),
+			SessionToken: home.SessionToken.Reveal()}}
+
+	tunnel, err := efstunnel.New(id, home.MountTargets, e.probeOpts...)
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, err
+	}
+	defer func() { _ = tunnel.Close() }()
+
+	ctx, cancel := context.WithTimeout(ctx, homeEmptyBound)
+	defer cancel()
+
+	// LOOPBACK, made for this emptying alone: the tunnel admits only a connection from a
+	// reserved port, which only root makes.
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("listen for the home's tunnel: %w", err)
+	}
+
+	if err := tunnel.Carry(ctx, ln); err != nil {
+		_ = ln.Close()
+
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("carry the home's tunnel: %w", err)
+	}
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return nodeapi.HomeEmptiedAnswer{}, errors.New("the home's tunnel listens on no TCP port")
+	}
+
+	if err := os.MkdirAll(e.emptyDir, 0o700); err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("make %s: %w", e.emptyDir, err)
+	}
+
+	dir, err := os.MkdirTemp(e.emptyDir, "home-")
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("make a directory to mount the home at: %w", err)
+	}
+
+	// EMPTY, AND IN NO NAMESPACE BUT ITS THREAD'S: removed once that thread let it go.
+	defer func() { _ = os.Remove(dir) }()
+
+	res, err := e.emptyNFS(ctx, dir, addr.Port, home.UID)
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, err
+	}
+
+	return nodeapi.HomeEmptiedAnswer{Outcome: emptiedOutcome(res.Outcome), Removed: res.Removed}, nil
+}
+
+// emptiedOutcome is a home's emptying in the wire's words.
+func emptiedOutcome(o homeempty.Outcome) string {
+	switch o {
+	case homeempty.Emptied:
+		return nodeapi.HomeEmptyDone
+	case homeempty.Partial:
+		return nodeapi.HomeEmptyPartial
+	default:
+		return nodeapi.HomeEmptyStuck
+	}
+}
 
 // Probe proves this node reaches home's mount targets through a tunnel of its own, made for
 // the probe and closed after it, under home's credential: billet's check access point's,

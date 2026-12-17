@@ -59,6 +59,7 @@ func IAMActions() []string {
 		"elasticfilesystem:CreateAccessPoint", "elasticfilesystem:DescribeAccessPoints",
 		"elasticfilesystem:DescribeFileSystemPolicy", "elasticfilesystem:DescribeFileSystems",
 		"elasticfilesystem:DescribeMountTargets", "elasticfilesystem:TagResource",
+		"elasticfilesystem:DeleteAccessPoint",
 	}
 }
 
@@ -447,6 +448,21 @@ func (c *Client) DescribeAccessPoint(ctx context.Context, id string) (efshome.Ac
 	}
 
 	return out.AccessPoints[0].words(), nil
+}
+
+// homeAccessPointRe is an access point's id, as a delete names it in its path.
+var homeAccessPointRe = regexp.MustCompile(`^fsap-[0-9a-f]{8,40}$`)
+
+// DeleteAccessPoint asks EFS to delete one access point by its id (#1465): an answer is that
+// EFS took the request, never that it is gone, which only a describe by id answering
+// AccessPointNotFound proves (measured 2026-12-13: gone from about five seconds after, while the
+// file system's list still named it). One already gone answers ErrAccessPointNotFound.
+func (c *Client) DeleteAccessPoint(ctx context.Context, id string) error {
+	if !homeAccessPointRe.MatchString(id) {
+		return errors.New("awsefs: an access point to delete is named by its id")
+	}
+
+	return c.call(ctx, http.MethodDelete, "/access-points/"+id, nil, nil, nil)
 }
 
 // AccessPoints lists every access point on a file system.

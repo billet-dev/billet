@@ -42,6 +42,8 @@ type fakeEFS struct {
 	describes int
 	// creating answers every describe of an access point as still being made.
 	creating bool
+	// lag is how many describes a deleted access point is still answered by.
+	lag int
 	// foreignToken answers every access point as made under another client token.
 	foreignToken bool
 	// named409 names the access point in a 409, as EFS does (measured 2026-12-02).
@@ -55,6 +57,38 @@ type fakeEFS struct {
 	// describesLeft, when not nil, is how many more describes answer; every one after it
 	// fails.
 	describesLeft *int
+	// deleting is how many describes a deleted access point is still answered by, as EFS
+	// answers one deleting (measured 2026-12-13); deletes counts the deletes asked.
+	deleting map[string]int
+	deletes  int
+	// deleteFails refuses every delete.
+	deleteFails bool
+}
+
+// DeleteAccessPoint takes the delete, the access point still described for f.lag describes after.
+func (f *fakeEFS) DeleteAccessPoint(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.deletes++
+
+	if f.deleteFails {
+		return &awsefs.APIError{Status: 403, Code: "AccessDeniedException"}
+	}
+
+	if _, ok := f.points[id]; !ok {
+		return &awsefs.APIError{Status: 404, Code: "AccessPointNotFound"}
+	}
+
+	if f.deleting == nil {
+		f.deleting = map[string]int{}
+	}
+
+	if _, begun := f.deleting[id]; !begun {
+		f.deleting[id] = f.lag
+	}
+
+	return nil
 }
 
 func newFakeEFS() *fakeEFS {
@@ -175,6 +209,15 @@ func (f *fakeEFS) DescribeAccessPoint(_ context.Context, id string) (efshome.Acc
 		}
 
 		*f.describesLeft--
+	}
+
+	if left, deleted := f.deleting[id]; deleted {
+		if left <= 0 {
+			delete(f.points, id)
+			delete(f.deleting, id)
+		} else {
+			f.deleting[id] = left - 1
+		}
 	}
 
 	ap, ok := f.points[id]

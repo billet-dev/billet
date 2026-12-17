@@ -6,15 +6,17 @@ import (
 	"strings"
 
 	"github.com/billet-dev/billet/internal/awsefs"
+	"github.com/billet-dev/billet/internal/efshome"
 )
 
 // Homes describes the EFS file system a control plane keeps workspace owners' credential
 // homes on (#1176, #1177), and the role each workspace's credential is minted from.
 //
-// NOTHING DELETES: the control plane creates and describes access points and never
-// removes one (an owner's home outlives their workspaces), and it mints a credential
-// only by assuming the client role, whose own grant (HomesClientPolicy) is narrowed by a
-// session policy to one access point at every mint.
+// ONLY A HOME'S REMOVAL DELETES (#1465): the control plane creates and describes access points,
+// and deletes only an access point it tagged as an owner's home (efshome.TagHome), for a removal
+// an operator or the owner asked; an owner's home otherwise outlives their workspaces. It mints a
+// credential only by assuming the client role, whose own grant (HomesClientPolicy) is narrowed by
+// a session policy to one access point at every mint.
 type Homes struct {
 	// FileSystemARN is the homes file system's full ARN.
 	FileSystemARN string
@@ -39,7 +41,7 @@ func homesStatements(partition string, h Homes) ([]Statement, error) {
 	var calls []string
 
 	for _, a := range awsefs.IAMActions() {
-		if a != "elasticfilesystem:TagResource" {
+		if a != "elasticfilesystem:TagResource" && a != "elasticfilesystem:DeleteAccessPoint" {
 			calls = append(calls, a)
 		}
 	}
@@ -54,6 +56,15 @@ func homesStatements(partition string, h Homes) ([]Statement, error) {
 			Resource: []string{h.FileSystemARN, accessPoints},
 			Condition: map[string]any{
 				"StringEquals": map[string]any{"elasticfilesystem:CreateAction": "CreateAccessPoint"},
+			},
+		},
+		// AN OWNER'S HOME ALONE: an access point billet tagged as a home when it made it, which a
+		// standalone tag write (refused above) could not add.
+		{
+			Sid: "BilletHomesRemove", Effect: "Allow", Action: []string{"elasticfilesystem:DeleteAccessPoint"},
+			Resource: []string{accessPoints},
+			Condition: map[string]any{
+				"Null": map[string]any{"aws:ResourceTag/" + efshome.TagHome: "false"},
 			},
 		},
 		{Sid: "BilletHomesMint", Effect: "Allow", Action: []string{"sts:AssumeRole"}, Resource: []string{h.ClientRoleARN}},

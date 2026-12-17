@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/efstunnel"
+	"github.com/billet-dev/billet/internal/homeempty"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/workspacenet"
 )
@@ -530,5 +532,87 @@ func TestANodeNamingAnEFSFileSystemSaysItAttachesEFSHomes(t *testing.T) {
 	none, err := NodeHomes(&config.Config{Node: &config.NodeConfig{}})
 	if err != nil || len(none) != 0 {
 		t.Errorf("a node naming no homes attaches %v, %v", none, err)
+	}
+}
+
+// A NODE EMPTIES AN OWNER'S HOME THROUGH A TUNNEL OF ITS OWN, AT A DIRECTORY MADE FOR IT (#1465):
+// the mount is handed a fresh empty directory under node.state_dir's home-empty, a loopback port
+// the tunnel carries and the uid the access point forces; what it says is answered in the wire's
+// words; and the directory is gone after.
+func TestANodeEmptiesAHomeAtADirectoryOfItsOwn(t *testing.T) {
+	t.Parallel()
+
+	e := nodeEFSHomesAt4()
+	e.emptyDir = t.TempDir() + "/home-empty"
+
+	var dir string
+
+	var port int
+
+	var uid int64
+
+	e.emptyNFS = func(_ context.Context, d string, p int, u int64) (homeempty.Result, error) {
+		dir, port, uid = d, p, u
+
+		if entries, err := os.ReadDir(d); err != nil || len(entries) != 0 {
+			t.Errorf("the mount was handed %s holding %v (%v), want a directory made for it, empty", d, entries, err)
+		}
+
+		return homeempty.Result{Outcome: homeempty.Partial, Removed: 9}, nil
+	}
+
+	got, err := e.Empty(t.Context(), *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS)
+	if err != nil || got != (nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyPartial, Removed: 9}) {
+		t.Fatalf("Empty = %+v, %v; want partial, 9", got, err)
+	}
+
+	if !strings.HasPrefix(dir, e.emptyDir+"/home-") || port <= 0 || uid != 1_000_000_000 {
+		t.Errorf("the mount was handed %s, port %d, uid %d", dir, port, uid)
+	}
+
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the directory the home was mounted at is still there: %v", err)
+	}
+
+	// A HOME THIS NODE MAY NOT EMPTY IS REFUSED BEFORE ANYTHING IS MOUNTED.
+	mounts := 0
+	e.emptyNFS = func(context.Context, string, int, int64) (homeempty.Result, error) {
+		mounts++
+
+		return homeempty.Result{Outcome: homeempty.Emptied}, nil
+	}
+
+	for name, change := range map[string]func(*agentauth.EFSHome){
+		"another file system": func(h *agentauth.EFSHome) { h.FileSystem = "fs-00000000000000000" },
+		"an expired credential": func(h *agentauth.EFSHome) {
+			h.ExpiresAt = time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)
+		},
+		"no session token": func(h *agentauth.EFSHome) { h.SessionToken = "" },
+	} {
+		home := *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS
+		change(&home)
+
+		if got, err := e.Empty(t.Context(), home); err == nil {
+			t.Errorf("an emptying with %s answered %+v", name, got)
+		}
+	}
+
+	none := nodeEFSHomesAt4()
+	none.emptyNFS = e.emptyNFS
+
+	if got, err := none.Empty(t.Context(), *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS); err == nil {
+		t.Errorf("a node naming no state directory answered %+v", got)
+	}
+
+	if mounts != 0 {
+		t.Errorf("a refused emptying mounted %d times", mounts)
+	}
+
+	// EACH OUTCOME IN THE WIRE'S WORDS.
+	for in, want := range map[homeempty.Outcome]string{homeempty.Emptied: nodeapi.HomeEmptyDone,
+		homeempty.Partial: nodeapi.HomeEmptyPartial, homeempty.Stuck: nodeapi.HomeEmptyStuck, "other": nodeapi.HomeEmptyStuck} {
+		if got := emptiedOutcome(in); got != want {
+			t.Errorf("%s is said %s, want %s", in, got, want)
+		}
 	}
 }

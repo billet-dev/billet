@@ -1,0 +1,16 @@
+{
+  "efs": {
+    "file_system": "HomeEmpty.efs.file_system",
+    "region": "HomeEmpty.efs.region",
+    "access_point": "HomeEmpty.efs.access_point",
+    "access_point_arn": "HomeEmpty.efs.access_point_arn",
+    "mount_targets": [
+      "HomeEmpty.efs.mount_targets[0]"
+    ],
+    "uid": 2023493982,
+    "access_key_id": "HomeEmpty.efs.access_key_id",
+    "secret_access_key": "HomeEmpty.efs.secret_access_key",
+    "session_token": "HomeEmpty.efs.session_token",
+    "expires_at": "2043-09-07T16:44:01Z"
+  }
+}

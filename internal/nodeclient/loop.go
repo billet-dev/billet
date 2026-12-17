@@ -27,6 +27,9 @@ import (
 const (
 	logReadsAtOnce = 4
 	probesAtOnce   = 4
+	// homeEmptiesAtOnce is how many homes a node empties at once (#1465): one, since a
+	// removal is an operator's rare act and each holds a mount of its own.
+	homeEmptiesAtOnce = 1
 )
 
 // UsageReader is a Compute that can say what it has measured so far of a running
@@ -1703,6 +1706,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	probes := newLaunchSet(probesAtOnce)
 	defer probes.wait()
 
+	empties := newLaunchSet(homeEmptiesAtOnce)
+	defer empties.wait()
+
 	defer func() {
 		launches.wait()
 		starts.wait()
@@ -2066,6 +2072,22 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 				err := reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, nodeapi.CommandResult{
 					ID: cmd.ID, Error: busy,
+				})
+				if err != nil {
+					return err
+				}
+			}
+
+			continue
+		}
+
+		// A HOME'S EMPTYING THE SAME (#1465): it mounts the owner's home through a tunnel of its
+		// own and touches no compute, and it runs to its bound, which no launch, stop or destroy
+		// on this node should wait out. One at a time; another is answered busy.
+		if cmd.Kind == nodeapi.CommandHomeEmpty {
+			if !empties.tryStart(run) {
+				err := reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, nodeapi.CommandResult{
+					ID: cmd.ID, Error: "this node is emptying a home already; ask again",
 				})
 				if err != nil {
 					return err
@@ -2553,6 +2575,12 @@ func execute(
 			if nodeapi.LaunchesWorkspace(cmd.Kind) {
 				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
 			}
+		case (cmd.Kind == nodeapi.CommandHomeEmpty || cmd.Workspace.HomeEmpty != nil) &&
+			negotiated < nodeapi.VersionHomeEmpty:
+			// A HOME'S EMPTYING ONLY ON THE WIRE THAT CARRIES IT (#1465): a plane below it never
+			// sends one, and its answer would carry what that plane cannot read.
+			res.Error = fmt.Sprintf("command %q needs protocol %d, and this registration negotiated %d",
+				cmd.Kind, nodeapi.VersionHomeEmpty, negotiated)
 		case (cmd.Kind == nodeapi.CommandHomesProbe || cmd.Workspace.HomeProbe != nil) &&
 			negotiated < nodeapi.VersionHomesProbe:
 			// A PROBE OF THE EFS HOMES ONLY ON THE WIRE THAT CARRIES IT (#1184): a plane below it

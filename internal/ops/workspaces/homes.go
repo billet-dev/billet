@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
@@ -53,6 +54,8 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	cfgPath := cli.AddConfigFlag(fs)
 	org, user := ownerFlags(fs)
 	by := fs.String("by", "", "the operator removing it, recorded with the removal (required)")
+	wait := fs.Bool("wait", false, "for an EFS home, wait until the controller proved it removed, or --timeout")
+	timeout := fs.Duration("timeout", 30*time.Minute, "with --wait, how long to wait")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -72,7 +75,7 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	// ONLY A BACKEND WHOSE HOMES CAN BE REMOVED OPENS THE LEDGER.
-	if cfg.HomesBackend() != config.HomesCephFS {
+	if b := cfg.HomesBackend(); b != config.HomesCephFS && b != config.HomesEFS {
 		_, err := app.RemoveHome(ctx, cfg, nil, *org, *user, operatorName(*by))
 
 		return err
@@ -99,10 +102,48 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// AN EFS HOME IS REMOVED BY THE CONTROLLER, through the owner's own access point from a node:
+	// recorded here, and waited for only when asked.
+	if removal.Open && removal.Backend == config.HomesEFS {
+		if !*wait {
+			fmt.Fprintf(env.Stdout, "Removal %s of owner %d/%d's home is recorded; the controller empties it "+
+				"through their own access point from a node, then deletes the access point. `billet workspaces "+
+				"homes removals --org %d --user %d` says when it is done, and --wait waits for it.\n", removal.ID,
+				*org, *user, *org, *user)
+
+			return nil
+		}
+
+		waitCtx, cancel := context.WithTimeout(ctx, *timeout)
+		defer cancel()
+
+		if removal, err = app.WaitHomeRemoval(waitCtx, a, *org, *user, removal.ID); err != nil {
+			return err
+		}
+
+		switch {
+		case removal.Open:
+			return fmt.Errorf("removal %s of owner %d/%d's home is still open after %s, and nothing is reported "+
+				"removed; its last step: %s", removal.ID, *org, *user, *timeout, orNothingYet(removal.Detail))
+		case removal.Abandoned:
+			return fmt.Errorf("removal %s of owner %d/%d's home was abandoned while it was waited for: %s",
+				removal.ID, *org, *user, removal.Detail)
+		}
+	}
+
 	fmt.Fprintf(env.Stdout, "Removed owner %d/%d's home (removal %s): %s.\n", *org, *user, removal.ID,
 		removal.Detail)
 
 	return nil
+}
+
+// orNothingYet is a removal's detail, or that its controller has said nothing of it yet.
+func orNothingYet(detail string) string {
+	if detail == "" {
+		return "the controller has not said anything of it yet"
+	}
+
+	return detail
 }
 
 // requireOperator refuses an operator's name that is missing, or one too long to be recorded

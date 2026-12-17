@@ -214,3 +214,53 @@ func TestAHomesRemovalNamesItsOwnerBackendAndAsker(t *testing.T) {
 		t.Errorf("a removal naming no place answered %v", err)
 	}
 }
+
+// THE CONTROLLER IS HANDED EVERY OPEN REMOVAL ON ITS BACKEND, OLDEST FIRST, AND NO OTHER (#1465):
+// one done, one abandoned or one on another backend is not carried out again.
+func TestTheOpenRemovalsOfABackendAreListed(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	const efsPlace = "efs us-west-2 fs-0123456789abcdef0"
+
+	first, err := a.BeginHomeRemoval(ctx, 81, 1, config.HomesEFS, efsPlace, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done, err := a.BeginHomeRemoval(ctx, 81, 2, config.HomesEFS, efsPlace, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemoval(ctx, done.ID, "removed"); err != nil {
+		t.Fatal(err)
+	}
+
+	given, err := a.BeginHomeRemoval(ctx, 81, 3, config.HomesEFS, efsPlace, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, given.ID, "operator ana"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.BeginHomeRemoval(ctx, 81, 4, config.HomesCephFS, testPlace, "operator"); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := a.BeginHomeRemoval(ctx, 81, 5, config.HomesEFS, efsPlace, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := a.OpenHomeRemovals(ctx, config.HomesEFS, 10)
+	if err != nil || len(got) != 2 || got[0].ID != first.ID || got[1].ID != second.ID || !got[0].Open {
+		t.Fatalf("OpenHomeRemovals = %+v, %v; want %s then %s, open", got, err, first.ID, second.ID)
+	}
+
+	if got, err := a.OpenHomeRemovals(ctx, config.HomesEFS, 1); err != nil || len(got) != 1 || got[0].ID != first.ID {
+		t.Errorf("OpenHomeRemovals at most one = %+v, %v; want the oldest", got, err)
+	}
+}

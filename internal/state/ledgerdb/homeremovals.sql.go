@@ -172,6 +172,54 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 	return items, nil
 }
 
+const listOpenHomeRemovals = `-- name: ListOpenHomeRemovals :many
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+  FROM home_removals
+ WHERE backend = $1 AND state = 'removing'
+ ORDER BY requested_at, id
+ LIMIT CAST($2 AS BIGINT)
+`
+
+type ListOpenHomeRemovalsParams struct {
+	Backend  string
+	RowLimit int64
+}
+
+// Every removal on a backend not yet proved done, oldest first: what the controller carries out.
+func (q *Queries) ListOpenHomeRemovals(ctx context.Context, arg ListOpenHomeRemovalsParams) ([]HomeRemoval, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenHomeRemovals, arg.Backend, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeRemoval
+	for rows.Next() {
+		var i HomeRemoval
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.UserID,
+			&i.Backend,
+			&i.Place,
+			&i.RequestedBy,
+			&i.RequestedAt,
+			&i.State,
+			&i.Detail,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const noteHomeRemoval = `-- name: NoteHomeRemoval :execrows
 UPDATE home_removals
    SET detail = $1

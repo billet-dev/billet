@@ -84,9 +84,10 @@ func TestTerraformHomesPoliciesMatchTheirGenerators(t *testing.T) {
 	}
 }
 
-// NONE OF THE HOMES' GRANTS DELETES OR LAUNCHES ANYTHING, and the file system's policy
-// allows nothing: an owner's home outlives their workspaces, and access is the client
-// role's, through one access point.
+// NONE OF THE HOMES' GRANTS DELETES OR LAUNCHES ANYTHING BUT A HOME'S ACCESS POINT, and the file
+// system's policy allows nothing: an owner's home outlives their workspaces until its removal
+// (#1465) deletes its access point, the one delete, conditioned on billet's home tag; and access
+// is the client role's, through one access point.
 func TestTheHomesPoliciesNeverDeleteAndTheFileSystemsNeverAllows(t *testing.T) {
 	for name := range homesRenderings(t) {
 		t.Run(name, func(t *testing.T) {
@@ -97,9 +98,10 @@ func TestTheHomesPoliciesNeverDeleteAndTheFileSystemsNeverAllows(t *testing.T) {
 
 			var doc struct {
 				Statement []struct {
-					Sid    string
-					Effect string
-					Action any
+					Sid       string
+					Effect    string
+					Action    any
+					Condition map[string]map[string]string
 				}
 			}
 
@@ -120,6 +122,17 @@ func TestTheHomesPoliciesNeverDeleteAndTheFileSystemsNeverAllows(t *testing.T) {
 				if name == "deny-only-policy.json" {
 					if s.Effect != "Deny" {
 						t.Errorf("the file system's policy %s %ss", s.Sid, s.Effect)
+					}
+
+					continue
+				}
+
+				// THE ONE DELETE: a home's access point, only one billet tagged as a home.
+				if s.Sid == "BilletHomesRemove" {
+					if string(actions) != `["elasticfilesystem:DeleteAccessPoint"]` ||
+						s.Condition["Null"]["aws:ResourceTag/billet:home"] != "false" {
+						t.Errorf("%s grants %s under %v, want a home's access point's delete alone", s.Sid, actions,
+							s.Condition)
 					}
 
 					continue

@@ -257,6 +257,32 @@ func (a *Allocator) HomeRemovals(ctx context.Context, org, user int64, limit int
 	return out, err
 }
 
+// OpenHomeRemovals is every removal on backend not yet proved done, oldest first, at most
+// limit: what the controller carries out (#1465).
+func (a *Allocator) OpenHomeRemovals(ctx context.Context, backend string, limit int) ([]HomeRemoval, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+
+	var out []HomeRemoval
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListOpenHomeRemovals(ctx, ledgerdb.ListOpenHomeRemovalsParams{
+			Backend: backend, RowLimit: int64(limit)})
+		if err != nil {
+			return fmt.Errorf("alloc: list the open %s home removals: %w", backend, err)
+		}
+
+		for i := range rows {
+			out = append(out, homeRemovalOf(&rows[i]))
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
 // boundRemovalDetail holds detail to what the record keeps, cut at a rune boundary.
 func boundRemovalDetail(detail string) string {
 	// A CLUSTER'S WORDS MAY CARRY BYTES NO TEXT COLUMN TAKES.

@@ -13,8 +13,9 @@ const (
 )
 
 // A CONTROL PLANE'S HOMES GRANT IS THE EFS CALLS BILLET MAKES ON ITS ONE FILE SYSTEM AND
-// THAT FILE SYSTEM'S ACCOUNT'S ACCESS POINTS, and assuming the one client role: no delete
-// of anything, no other file system, no other role, and nothing of compute.
+// THAT FILE SYSTEM'S ACCOUNT'S ACCESS POINTS, and assuming the one client role: a delete only of
+// an access point billet tagged as a home (#1465), no other file system, no other role, and
+// nothing of compute.
 func TestAControlPlanesHomesGrantIsItsFileSystemAndItsClientRole(t *testing.T) {
 	t.Parallel()
 
@@ -28,8 +29,23 @@ func TestAControlPlanesHomesGrantIsItsFileSystemAndItsClientRole(t *testing.T) {
 		byID[st.Sid] = st
 	}
 
-	if len(p.Statement) != 3 {
-		t.Fatalf("the policy is %d statements, want the homes' three alone: %+v", len(p.Statement), p.Statement)
+	if len(p.Statement) != 4 {
+		t.Fatalf("the policy is %d statements, want the homes' four alone: %+v", len(p.Statement), p.Statement)
+	}
+
+	// A DELETE ONLY OF A HOME, an access point billet tagged as one as it made it, and nothing else.
+	remove := byID["BilletHomesRemove"]
+
+	removeCond, err := json.Marshal(remove.Condition)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(remove.Action, []string{"elasticfilesystem:DeleteAccessPoint"}) ||
+		!slices.Equal(remove.Resource, []string{"arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/*"}) ||
+		string(removeCond) != `{"Null":{"aws:ResourceTag/billet:home":"false"}}` {
+		t.Errorf("the removal statement is %+v (%s), want DeleteAccessPoint of a home's access point alone", remove,
+			removeCond)
 	}
 
 	ap := byID["BilletHomesAccessPoints"]

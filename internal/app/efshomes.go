@@ -28,6 +28,7 @@ type efsAPI interface {
 	CreateAccessPoint(ctx context.Context, spec efshome.Spec, clientToken string,
 		tags map[string]string) (efshome.AccessPoint, error)
 	DescribeAccessPoint(ctx context.Context, id string) (efshome.AccessPoint, error)
+	DeleteAccessPoint(ctx context.Context, id string) error
 	AccessPoints(ctx context.Context, fileSystem string) ([]efshome.AccessPoint, error)
 	MountTargets(ctx context.Context, fileSystem string) ([]awsefs.MountTarget, error)
 	DescribeFileSystem(ctx context.Context, id string) (awsefs.FileSystem, error)
@@ -118,6 +119,11 @@ func NewEFSHomes(cfg config.EFSHomesConfig, deployment string, ledger efsHomesLe
 // Backend is config.HomesEFS.
 func (*EFSHomes) Backend() string { return config.HomesEFS }
 
+// Where is the place a removal of one of these homes is admitted and proved at (#1465).
+func (h *EFSHomes) Where() string { return config.EFSHomesPlace(h.cfg.Region, h.cfg.FileSystemID) }
+
+var _ workspacectl.HomeRemover = (*EFSHomes)(nil)
+
 // RenewAfter is efshome.RenewAfter: half an hour credential's life.
 func (*EFSHomes) RenewAfter() time.Duration { return efshome.RenewAfter }
 
@@ -150,6 +156,13 @@ func (h *EFSHomes) Home(ctx context.Context, ws workspace.Workspace, _ workspace
 		return nodeapi.HomeDelivery{}, fmt.Errorf("%w: %w", workspacectl.ErrHomeRefused, err)
 	}
 
+	return h.deliver(ctx, owner, ap, uid, session)
+}
+
+// deliver is owner's home at ap, forcing uid, with a credential minted now under session.
+func (h *EFSHomes) deliver(ctx context.Context, owner agentauth.Owner, ap alloc.EFSHomeAccessPoint, uid int64,
+	session string,
+) (nodeapi.HomeDelivery, error) {
 	// AGAIN JUST BEFORE THE MINT: the proof may have outlived its life while the access
 	// point was made or proved.
 	fs, err := h.proveFileSystem(ctx)
@@ -192,6 +205,82 @@ func (h *EFSHomes) Home(ctx context.Context, ws workspace.Workspace, _ workspace
 			ExpiresAt:       cred.Expiration,
 		},
 	}, nil
+}
+
+// RemovalHome is owner's home as a removal empties it (#1465), with a credential minted now for
+// removal, or false for an owner this deployment never gave a uid, who was never given a home
+// on any file system. A home is made again under the owner's own token if it was removed
+// outside billet, so what the file system keeps at the owner's path is reached and emptied.
+func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, removal string) (nodeapi.HomeDelivery,
+	bool, error,
+) {
+	if err := owner.Validate(); err != nil {
+		return nodeapi.HomeDelivery{}, false, err
+	}
+
+	if _, known, err := h.ledger.ReadEFSHomeUID(ctx, owner.Org, owner.User); err != nil || !known {
+		return nodeapi.HomeDelivery{}, false, err
+	}
+
+	if _, err := h.proveFileSystem(ctx); err != nil {
+		return nodeapi.HomeDelivery{}, false, err
+	}
+
+	ap, uid, err := h.Ensure(ctx, owner)
+	if err != nil {
+		return nodeapi.HomeDelivery{}, false, err
+	}
+
+	session, err := efshome.SessionName(owner, removal)
+	if err != nil {
+		return nodeapi.HomeDelivery{}, false, err
+	}
+
+	home, err := h.deliver(ctx, owner, ap, uid, session)
+
+	return home, err == nil, err
+}
+
+// DeleteHome deletes owner's access point, the one the ledger records, once a removal emptied
+// the home through it (#1465), and answers nil only once EFS answers AccessPointNotFound for it
+// by id, asked every h.poll for h.settle: the file system's list names one deleted for a while
+// after (measured 2026-12-13: gone by id about five seconds after), so its absence there proves
+// nothing. An owner the ledger records no access point for has none billet made on this file
+// system. A delete EFS took and could not yet be proved is an error, asked again.
+func (h *EFSHomes) DeleteHome(ctx context.Context, owner agentauth.Owner) error {
+	ap, found, err := h.ledger.ReadEFSHomeAccessPoint(ctx, h.cfg.FileSystemID, owner.Org, owner.User)
+	if err != nil || !found {
+		return err
+	}
+
+	switch err := h.efs.DeleteAccessPoint(ctx, ap.ID); {
+	case err == nil, notFound(err):
+	default:
+		return fmt.Errorf("delete owner %s's access point %s: %w", owner, ap.ID, err)
+	}
+
+	for attempt := range max(1, int(h.settle/h.poll)) {
+		if attempt > 0 {
+			t := time.NewTimer(h.poll)
+
+			select {
+			case <-ctx.Done():
+				t.Stop()
+
+				return ctx.Err()
+			case <-t.C:
+			}
+		}
+
+		switch _, err := h.efs.DescribeAccessPoint(ctx, ap.ID); {
+		case notFound(err):
+			return nil
+		case err != nil:
+			return fmt.Errorf("prove owner %s's access point %s gone: %w", owner, ap.ID, err)
+		}
+	}
+
+	return fmt.Errorf("owner %s's access point %s is still described %s after its delete", owner, ap.ID, h.settle)
 }
 
 // Named is ws's EFS home as a destroy names it: its owner and its access point as the

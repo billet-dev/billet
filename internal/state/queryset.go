@@ -417,6 +417,7 @@ type ReadOps interface {
 	ReadOpenHomeRemoval(ctx context.Context, arg ledgerdb.ReadOpenHomeRemovalParams) (ledgerdb.HomeRemoval, error)
 	ListHomeRemovalsOfOwner(ctx context.Context,
 		arg ledgerdb.ListHomeRemovalsOfOwnerParams) ([]ledgerdb.HomeRemoval, error)
+	ListOpenHomeRemovals(ctx context.Context, arg ledgerdb.ListOpenHomeRemovalsParams) ([]ledgerdb.HomeRemoval, error)
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	ReadApplicationHostRecording(ctx context.Context, applicationID string) ([]ledgerdb.ApplicationHostRecording, error)
 	ReadBrowserSessionHostRecord(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHostRecord, error)

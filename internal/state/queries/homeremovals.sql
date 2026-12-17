@@ -51,3 +51,11 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
  WHERE org_id = @org_id AND user_id = @user_id
  ORDER BY requested_at DESC, id DESC
  LIMIT CAST(@row_limit AS BIGINT);
+
+-- name: ListOpenHomeRemovals :many
+-- Every removal on a backend not yet proved done, oldest first: what the controller carries out.
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+  FROM home_removals
+ WHERE backend = @backend AND state = 'removing'
+ ORDER BY requested_at, id
+ LIMIT CAST(@row_limit AS BIGINT);

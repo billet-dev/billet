@@ -107,6 +107,10 @@ type scriptedWire struct {
 	// probes is what every EFS homes probe answers, nil for every target the probe names
 	// reached.
 	probes []nodeapi.HomeProbeTarget
+	// emptied is what every ask to empty a home answers, nil for emptied with nothing removed,
+	// and emptyFails every one answered not OK, as a node that could not tell.
+	emptied    *nodeapi.HomeEmptiedAnswer
+	emptyFails bool
 	// homeUnsettled is what every destroy and suspend naming a home answers of its settlement
 	// (#1316): settled, as a current node's guest does, when empty, unsettled for its reason
 	// otherwise; and homeSilent answers nothing of it, as a node that asked nothing.
@@ -421,6 +425,19 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			res.Workspace.Hold = &hold
 		}
 		w.mu.Unlock()
+	case nodeapi.CommandHomeEmpty:
+		w.mu.Lock()
+		answer, fails := nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone}, w.emptyFails
+		if w.emptied != nil {
+			answer = *w.emptied
+		}
+		w.mu.Unlock()
+
+		if fails {
+			return nodeapi.CommandResult{Error: "the tunnel did not answer"}, incarnation, nil
+		}
+
+		res.Workspace.HomeEmptied = &answer
 	case nodeapi.CommandHomesProbe:
 		res.Workspace.Probes = w.probes
 

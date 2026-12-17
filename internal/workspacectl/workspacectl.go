@@ -233,7 +233,10 @@ type Controller struct {
 	// homeProbes is what this process asked each node's process of its EFS homes, and when
 	// it asks again (homeprobe.go).
 	homeProbes map[string]homeProbed
-	homesNext  int
+	// homeRemovals is when this process asks each open home removal again after one it could
+	// not carry forward (homeremoval.go).
+	homeRemovals map[string]time.Time
+	homesNext    int
 	// homeStartSpent is the wall-clock time this pass's starts have spent making homes, and
 	// startHomes the home made for each start not yet answered.
 	homeStartSpent time.Duration
@@ -349,6 +352,7 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		unfitCaptures:   map[string]time.Time{},
 		homesState:      map[string]*computeHome{},
 		homeProbes:      map[string]homeProbed{},
+		homeRemovals:    map[string]time.Time{},
 		startHomes:      map[string]startHomeMade{},
 		heldResumes:     map[string]bool{},
 		heldDispatched:  map[string]heldStart{},
@@ -1969,7 +1973,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 	errs := []error{
 		c.renewTokens(ctx), c.renewHomes(ctx), c.goldens(ctx), c.fingerprints(ctx), c.workspaces(ctx),
 		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.revokeHomes(ctx), c.clones(ctx), c.views(ctx),
-		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx),
+		c.idle(ctx), c.probeHomes(ctx), c.removeHomes(ctx), c.retrySuspends(ctx),
 	}
 
 	// THE SWEEP RUNS ON ITS OWN INTERVAL WHETHER OR NOT EVERY STORE ANSWERED, so a

@@ -113,7 +113,19 @@ The owner is named by GitHub's numeric ids, never a login, which may no longer r
 
 A removal the deployment can no longer carry out, because its homes moved to another cluster or backend since it was begun, is given up with `billet workspaces homes abandon <removal> --by NAME`. That proves nothing: remove the home where it was begun by hand, with an administrator's key there (`ceph fs subvolume rm <volume> <home> --group_name <group>`, the home being `h` and 32 hex digits, which `ceph fs subvolume ls <volume> --group_name <group>` lists).
 
-Pause or delete the person's schedules first: a schedule that still passes its owner's proof creates a workspace after the removal, which is given a new home. An EFS home's removal is not built yet, and the command refuses it.
+Pause or delete the person's schedules first: a schedule that still passes its owner's proof creates a workspace after the removal, which is given a new home.
+
+**An EFS home** is removed the same way, with the same refusals, and carried out by the controller, since EFS's policy lets nothing but the owner's own access point reach the home, and only a node in the file system's network reaches it. The command records the removal and returns, or with `--wait` (bounded by `--timeout`, 30 minutes by default) waits until it is done. Each controller pass takes the oldest open removal:
+
+- **It makes ready the owner's own access point.** The access point is proved the owner's as a start proves it, and remade under the owner's own token if it was removed outside billet, so whatever the file system keeps at the owner's path is reached. A credential is minted for it and the removal alone. An owner the deployment never gave a uid had no home, and the removal is recorded done with nothing removed.
+- **A node empties the home.** One node that attaches EFS homes, at wire 130, mounts the home through a tunnel of its own on its loopback, in a mount namespace only its own thread holds, under `node.state_dir`'s `home-empty/`. It proves the home's root is owned by the uid the access point forces. It removes everything under it by descriptor, following no link and never leaving the home's file system, making the owner's directories that the owner had locked writable first. It reads the root back.
+- **It goes on until the home is empty.** A node empties for at most 45 seconds a pass. A home not yet empty is said with how much was removed, and the next pass goes on. A home holding an entry the owner's own access cannot remove, or a mount, is said and left open.
+- **The access point is deleted and proved gone.** Only once a node read the root back empty is the access point deleted. The removal is recorded done only once EFS answers it not found by id. The file system's own list names a deleted access point for a while after, so its absence there proves nothing.
+- **The home's directory itself stays, empty.** Nothing but an access point reaches the file system, and an access point cannot remove its own root.
+- **The node's kernel loads its NFS modules** (`nfs`, `nfsv4`, `sunrpc`) on a node's first emptying, if they were not loaded, whatever `ProtectKernelModules` says of the unit. The kernel's own request does it (measured on ubuntu-01, 2026-12-13).
+- **The control plane's role needs `elasticfilesystem:DeleteAccessPoint`.** It is granted only on an access point billet tagged `billet:home` as it made it (`billet init iam`, and the `homes-efs` Terraform module's policy).
+
+A removal left open names its last step's words in `removals`.
 
 ## Persisted tool directories
 

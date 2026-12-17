@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
@@ -12,9 +13,8 @@ import (
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
-// ErrHomeRemovalUnavailable is a deployment whose homes cannot be removed as things stand:
-// a CephFS identity without `fs subvolume rm`, or EFS, whose removal is not built yet. No
-// record is opened for it.
+// ErrHomeRemovalUnavailable is a deployment whose homes cannot be removed as things stand: a
+// CephFS identity without `fs subvolume rm`, or no homes at all. No record is opened for it.
 var ErrHomeRemovalUnavailable = errors.New("app: this deployment's homes cannot be removed")
 
 // ErrHomeGoneUnrecorded is a home proved gone whose removal's record could not be written
@@ -49,15 +49,21 @@ type homeRemovalLedger interface {
 // the home gone; anything else leaves it open, with what could not be told, for the next run
 // to resume.
 //
-// AN UNAVAILABLE REMOVAL OPENS NOTHING: a CephFS identity without the cap, and EFS, whose
-// removal through the owner's own access point is #1465's second part.
+// AN UNAVAILABLE REMOVAL OPENS NOTHING: a CephFS identity without the cap.
+//
+// AN EFS HOME'S REMOVAL IS ADMITTED HERE AND CARRIED OUT BY THE CONTROLLER (workspacectl's
+// removeHomes), since the home is reached only through its owner's own access point, from a
+// node in the file system's network: the removal is answered open, and done once the
+// controller proved it (WaitHomeRemoval).
 func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
 ) (alloc.HomeRemoval, error) {
 	switch cfg.HomesBackend() {
 	case config.HomesCephFS:
 	case config.HomesEFS:
-		return alloc.HomeRemoval{}, fmt.Errorf("%w: removing an EFS home through its owner's own access point is "+
-			"not built yet (#1465)", ErrHomeRemovalUnavailable)
+		efs := cfg.Server.Workspaces.Homes.EFS
+
+		return a.BeginHomeRemoval(ctx, org, user, config.HomesEFS, config.EFSHomesPlace(efs.Region,
+			efs.FileSystemID), by)
 	default:
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: server.workspaces.homes names no backend, so no home was made",
 			ErrHomeRemovalUnavailable)
@@ -141,4 +147,45 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 	removal.Open, removal.Detail = false, done
 
 	return removal, nil
+}
+
+// homeRemovalPoll is how often WaitHomeRemoval reads a removal the controller carries out.
+const homeRemovalPoll = 5 * time.Second
+
+// WaitHomeRemoval reads removal id of the owner org/user until the controller proved it done, an
+// operator abandoned it, or ctx ends, and answers it as last read: an EFS home's removal, which
+// the controller carries out (#1465). One still open at ctx's end is answered open, with what its
+// last step could not tell.
+func WaitHomeRemoval(ctx context.Context, a *alloc.Allocator, org, user int64, id string) (alloc.HomeRemoval, error) {
+	t := time.NewTicker(homeRemovalPoll)
+	defer t.Stop()
+
+	for {
+		all, err := a.HomeRemovals(context.WithoutCancel(ctx), org, user, 100)
+		if err != nil {
+			return alloc.HomeRemoval{}, err
+		}
+
+		var now alloc.HomeRemoval
+
+		for _, r := range all {
+			if r.ID == id {
+				now = r
+			}
+		}
+
+		if now.ID == "" {
+			return alloc.HomeRemoval{}, fmt.Errorf("removal %s is not recorded for owner %d/%d", id, org, user)
+		}
+
+		if !now.Open {
+			return now, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return now, nil
+		case <-t.C:
+		}
+	}
 }
