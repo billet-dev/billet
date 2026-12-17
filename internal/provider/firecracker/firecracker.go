@@ -2805,12 +2805,6 @@ func (p *Provider) jailerArgs(j jail, res resources, netns string) []string {
 // the guest's console is not in it.
 const vmmLog = "fc.log"
 
-// awaitAPI waits for a new VMM to answer, and reports honestly when it never does.
-//
-// THE SOCKET EXISTING IS NOT THE VMM ANSWERING — measured, a VMM that exited during
-// startup leaves its socket file behind — so this polls the API itself rather than
-// stat-ing a path. What it is waiting out is the millisecond or two between the
-// jailer returning and the VMM binding its socket.
 // errNotInCgroup is a VMM that answers its API while its jail's cgroup holds no process, or
 // none billet could find: one billet could stop only by its pid file, which a guest that has run
 // can forge (#1392), so no guest is started in it.
@@ -2822,14 +2816,20 @@ var errNotInCgroup = errors.New("its VMM answers and its cgroup holds no process
 // ran a guest, which is what keeps the pid-file fallback safe for it (#2260). A cgroup that cannot
 // be read, holds no process, is not proved this jail's, or whose record cannot be made durable
 // refuses the launch.
-func (p *Provider) proveInCgroup(j jail) error {
+//
+// A VMM THAT ANSWERS OUTSIDE ITS CGROUP IS STOPPED HERE, BY ITS PID FILE, before anything is
+// recorded: its guest has run nothing, so the file is still the jailer's own write, and the
+// unwind that follows would read an emptied cgroup as its VMM's end and release its uid to the
+// next jail while it ran on.
+func (p *Provider) proveInCgroup(ctx context.Context, j jail) error {
 	state, err := p.cgroupStateFn(j)
 
 	switch {
 	case err != nil:
 		return fmt.Errorf("firecracker: whether %s's VMM runs in its cgroup could not be told: %w", j.id, err)
 	case state != cgroupPopulated:
-		return fmt.Errorf("firecracker: %s: %w, so it could be stopped only by its pid file", j.id, errNotInCgroup)
+		return errors.Join(fmt.Errorf("firecracker: %s: %w, so it is stopped by its pid file", j.id, errNotInCgroup),
+			p.stopVMMByPID(context.WithoutCancel(ctx), j, false))
 	}
 
 	if err := p.markCgroup(j); err != nil {
@@ -2839,6 +2839,12 @@ func (p *Provider) proveInCgroup(j jail) error {
 	return nil
 }
 
+// awaitAPI waits for a new VMM to answer, and reports honestly when it never does.
+//
+// THE SOCKET EXISTING IS NOT THE VMM ANSWERING — measured, a VMM that exited during
+// startup leaves its socket file behind — so this polls the API itself rather than
+// stat-ing a path. What it is waiting out is the millisecond or two between the
+// jailer returning and the VMM binding its socket.
 func (p *Provider) awaitAPI(ctx context.Context, j jail, res resources) (*vmmAPI, error) {
 	// CHECKED FOR WHOSE VMM ANSWERS FROM THE FIRST CALL, like every client of a VMM
 	// (newVMMAPIAs), so the client this returns is one the launch can keep using.
@@ -2866,7 +2872,7 @@ func (p *Provider) awaitAPI(ctx context.Context, j jail, res resources) (*vmmAPI
 
 			// IN ITS CGROUP, AND RECORDED SO, BEFORE ANY GUEST RUNS (#2260): every launch and restore
 			// asks this before it configures, starts or loads a guest.
-			if err := p.proveInCgroup(j); err != nil {
+			if err := p.proveInCgroup(ctx, j); err != nil {
 				return nil, err
 			}
 

@@ -542,7 +542,7 @@ func TestACgroupGoneSinceABootIsItsVMMsEnd(t *testing.T) {
 
 			h := newHarness(t)
 			h.launch(t)
-			// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+			// NO CGROUP AND THE CLAIM'S RECORD ALONE, which the case's records are written over (#2260).
 			h.asAnOlderBilletsJail(t, theInstance)
 
 			j := h.p.jailFor(theInstance)
@@ -655,7 +655,7 @@ func TestTheGuardRefusesWhileTheCgroupMayHoldTheVMM(t *testing.T) {
 
 			h := newHarness(t)
 			h.launch(t)
-			// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+			// NO CGROUP AND THE CLAIM'S RECORD ALONE, which the case's records are written over (#2260).
 			h.asAnOlderBilletsJail(t, theInstance)
 
 			j := h.p.jailFor(theInstance)
@@ -1166,7 +1166,7 @@ func TestAJailClaimedInAnEarlierBootIsItsVMMsEnd(t *testing.T) {
 
 			h := newHarness(t)
 			h.launch(t)
-			// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+			// NO CGROUP AND THE CLAIM'S RECORD ALONE, which the case's records are written over (#2260).
 			h.asAnOlderBilletsJail(t, theInstance)
 
 			j := h.p.jailFor(theInstance)

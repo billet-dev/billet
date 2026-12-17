@@ -47,6 +47,9 @@ func TestALaunchProvesItsVMMInItsCgroupBeforeAnyGuestRuns(t *testing.T) {
 
 			h := newHarness(t)
 
+			// ITS PROCESS AS A STOP BY PID SEES IT, live until killed, so a stop of it is recorded.
+			process := withRecordedVMM(h, func(_ int, dead bool) (bool, error) { return !dead, nil })
+
 			var vmm *fakeVMM
 
 			h.mu.Lock()
@@ -67,6 +70,13 @@ func TestALaunchProvesItsVMMInItsCgroupBeforeAnyGuestRuns(t *testing.T) {
 
 				for _, call := range vmm.calls() {
 					t.Fatalf("a launch refused for its cgroup asked its VMM %q first; want nothing of its guest", call)
+				}
+
+				// A VMM OUTSIDE ITS CGROUP IS KILLED BY ITS PID, never left running for its uid to be
+				// handed on; one whose cgroup could not be read is the unwind's to hold.
+				events, dead := process.state()
+				if tc.notIn && (!dead || !strings.Contains(strings.Join(events, ","), "signal killed")) {
+					t.Fatalf("a VMM refused outside its cgroup: signalled %v, dead %v; want it killed by its pid", events, dead)
 				}
 
 				return
@@ -102,7 +112,17 @@ func TestEveryVMMStartIsProvedInItsCgroup(t *testing.T) {
 	fset := token.NewFileSet()
 	starts := 0
 
-	for _, file := range []string{"firecracker.go", "resume.go", "workspacehost.go", "browserhost.go", "snapshotjail.go"} {
+	// EVERY NON-TEST FILE OF THE PACKAGE, so a start added anywhere is held to it.
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+
 		parsed, err := parser.ParseFile(fset, file, nil, 0)
 		if err != nil {
 			t.Fatal(err)

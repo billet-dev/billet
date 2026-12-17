@@ -1614,11 +1614,12 @@ func TestAJailNoVMMEverStartedInIsTornDown(t *testing.T) {
 	j := h.p.jailFor(theInstance)
 
 	vmm, err := launchWorkspace(t, h, aCheckoutSpec(t), want)
-	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
-	h.asAnOlderBilletsJail(t, theInstance)
 	if err != nil {
 		t.Fatalf("LaunchWorkspace: %v", err)
 	}
+
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	vmm.stop()
 
