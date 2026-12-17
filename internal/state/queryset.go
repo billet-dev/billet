@@ -154,6 +154,7 @@ type ReadOps interface {
 	ListRolloutNodes(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodesRow, error)
 	ListRunningLeasesWithReplacedHolder(ctx context.Context, arg ledgerdb.ListRunningLeasesWithReplacedHolderParams) ([]ledgerdb.ListRunningLeasesWithReplacedHolderRow, error)
 	ListScaleSets(ctx context.Context, org string) ([]ledgerdb.ListScaleSetsRow, error)
+	ListAllScaleSets(ctx context.Context) ([]ledgerdb.ListAllScaleSetsRow, error)
 	ListServiceableRunnerLeaseIDs(ctx context.Context, tier string) ([]string, error)
 	ListTierReleases(ctx context.Context) ([]ledgerdb.TierRelease, error)
 	LiveCertsFor(ctx context.Context, arg ledgerdb.LiveCertsForParams) ([]ledgerdb.IssuedCert, error)

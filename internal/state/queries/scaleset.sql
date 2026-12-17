@@ -28,6 +28,11 @@ ON CONFLICT (org, runner_group, label) DO UPDATE SET scale_set_id = excluded.sca
 -- deletes each by this.
 DELETE FROM scale_set WHERE org = @org AND runner_group = @runner_group AND label = @label;
 
+-- name: ListAllScaleSets :many
+-- Every scale set billet recorded creating, whatever its target: what a control plane that serves
+-- no GitHub (ADR-065) can no longer remove, and says it holds.
+SELECT org, runner_group, label, scale_set_id FROM scale_set ORDER BY org, runner_group, label;
+
 -- name: ListScaleSets :many
 -- Every scale set billet recorded creating for one target, its path compared
 -- without case as GitHub compares owners and repositories, so a record written

@@ -27,6 +27,13 @@ import (
 func ResolveServedOwner(ctx context.Context, cfg *config.Config, login string) (github.Account, error) {
 	targets := cfg.GitHubTargets()
 
+	// A DEPLOYMENT THAT SERVES NO GITHUB (ADR-065) has no account an application could belong to,
+	// and says so rather than listing none.
+	if len(targets) == 0 {
+		return github.Account{}, fmt.Errorf("%s is not an account this deployment serves: it serves no GitHub, "+
+			"so an application here is owned by a name its operator gives (--operator-owner)", strconv.Quote(login))
+	}
+
 	var matching []config.GitHubTarget
 	served := make([]string, 0, len(targets))
 	for _, t := range targets {
