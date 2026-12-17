@@ -49,9 +49,15 @@ func reportGuestSourcesWith(ctx context.Context, env cli.Env, bridges []string,
 			continue
 		}
 
-		if err := check(ctx, bridge, subnet); err != nil {
+		switch err := check(ctx, bridge, subnet); {
+		case errors.Is(err, egress.ErrGuestSourcesUnknown):
+			fmt.Fprintf(env.Stdout, "network  WARN whether %s's guests are kept to their own addresses could not be "+
+				"told: %v\n", bridge, err)
+
+			continue
+		case err != nil:
 			fmt.Fprintf(env.Stdout, "network  WARN %s's guests may send from an address they choose: %v; converge "+
-				"this host with the collection from this release (#1404)\n", bridge, err)
+				"the host role from this release, with %s in billet_networks (#1404)\n", bridge, err, bridge)
 
 			continue
 		}
@@ -85,7 +91,12 @@ func bridgeSubnet(bridge string) (netip.Prefix, error) {
 			continue
 		}
 
-		ones, _ := ipnet.Mask.Size()
+		// AN IPv4 ADDRESS'S OWN MASK ALONE: an IPv4-mapped IPv6 address carries a 128-bit one.
+		ones, bits := ipnet.Mask.Size()
+		if bits != 32 {
+			continue
+		}
+
 		found = append(found, netip.PrefixFrom(addr.Unmap(), ones))
 	}
 

@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -67,6 +68,8 @@ func TestABridgesGuestsAreProvedKeptToTheirOwnAddresses(t *testing.T) {
 		listing string
 		bridge  string
 		says    string
+		// unknown is a guard that could not be read: could-not-tell, ErrGuestSourcesUnknown.
+		unknown bool
 	}{
 		"the role's rendering": {entries: role},
 		"no drop in input":     {entries: without(sourceDropInput), says: "chain input does not drop"},
@@ -95,8 +98,9 @@ func TestABridgesGuestsAreProvedKeptToTheirOwnAddresses(t *testing.T) {
 		"a forward chain on no hook": {listing: guardListing(guardTableEntry, inputChain, role...),
 			says: "no chain forward"},
 		"a table switched off": {listing: guardListing(`{"table":{"family":"inet","name":"billet_guard",`+
-			`"handle":3,"flags":["billet_guard"]}}`, forwardChain+`,`+inputChain, role...), says: "carries flags"},
-		"no table": {listing: "-", says: "could not read"},
+			`"handle":3,"flags":["billet_guard"]}}`, forwardChain+`,`+inputChain, role...), says: "carries flags",
+			unknown: true},
+		"no table": {listing: "-", says: "could not read", unknown: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -120,6 +124,11 @@ func TestABridgesGuestsAreProvedKeptToTheirOwnAddresses(t *testing.T) {
 				t.Fatalf("the guard was refused: %v", err)
 			case tc.says != "" && (err == nil || !strings.Contains(err.Error(), tc.says)):
 				t.Fatalf("the guard answered %v, want %q", err, tc.says)
+			case err != nil && errors.Is(err, ErrGuestSourcesUnknown) != tc.unknown:
+				t.Fatalf("the guard answered %v, could-not-tell %v; want could-not-tell %v", err,
+					errors.Is(err, ErrGuestSourcesUnknown), tc.unknown)
+			case err != nil && !tc.unknown && strings.Contains(err.Error(), "converge"):
+				t.Fatalf("the guard answered %v, naming the fix its caller names", err)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 )
@@ -24,14 +25,20 @@ func CheckGuestSources(ctx context.Context, bridge string, subnet netip.Prefix) 
 	return checkGuestSources(ctx, runNft, bridge, subnet)
 }
 
+// ErrGuestSourcesUnknown is a guard CheckGuestSources could not read (no table, a listing nft
+// refused, one it could not parse, or a table switched off): could-not-tell, never a guard that
+// keeps them, and never one that does not.
+var ErrGuestSourcesUnknown = errors.New("whether the host role's guest firewall keeps a bridge's guests to " +
+	"their own addresses could not be told")
+
 func checkGuestSources(ctx context.Context, run runFunc, bridge string, subnet netip.Prefix) error {
 	doc, g, err := readGuardTable(ctx, run)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrGuestSourcesUnknown, err)
 	}
 
 	if g.flagged {
-		return errGuardFlagged
+		return fmt.Errorf("%w: %w", ErrGuestSourcesUnknown, errGuardFlagged)
 	}
 
 	for _, chain := range []string{"input", "forward"} {
@@ -42,18 +49,17 @@ func checkGuestSources(ctx context.Context, run runFunc, bridge string, subnet n
 
 		rules, err := rulesIn(doc, chain)
 		if err != nil {
-			return fmt.Errorf("egress: the host role's guest firewall chain %s could not be read: %w", chain, err)
+			return fmt.Errorf("%w: chain %s: %w", ErrGuestSourcesUnknown, chain, err)
 		}
 
 		drops, err := sourceDropsIn(doc, chain, bridge, subnet, chain == "input")
 		if err != nil {
-			return fmt.Errorf("egress: the host role's guest firewall chain %s could not be read: %w", chain, err)
+			return fmt.Errorf("%w: chain %s: %w", ErrGuestSourcesUnknown, chain, err)
 		}
 
 		if !droppedFirst(rules, drops) {
 			return fmt.Errorf("egress: the host role's guest firewall chain %s does not drop a packet %s's guests "+
-				"send from outside %s (%q) ahead of what it lets on, so a guest could send from an address it "+
-				"chose; converge the host with the collection from this release", chain, bridge, subnet.Masked(),
+				"send from outside %s (%q) ahead of what it lets on", chain, bridge, subnet.Masked(),
 				GuestSourceComment)
 		}
 	}
