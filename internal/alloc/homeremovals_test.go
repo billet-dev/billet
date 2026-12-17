@@ -1,9 +1,12 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -21,7 +24,7 @@ func TestAHomesRemovalIsAdmittedOnlyWhileNothingHoldsIt(t *testing.T) {
 	ctx := t.Context()
 
 	// THE WORKSPACE'S OWNER (createWorkspace's ids) STILL HOLDS THEIR HOME.
-	if _, err := a.BeginHomeRemoval(ctx, 9919, 583231, config.HomesCephFS, testPlace, "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 9919, 583231, config.HomesCephFS, testPlace, "", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "1 workspace(s) that are not destroyed") {
 		t.Fatalf("a removal while the owner's workspace runs answered %v; want it refused, naming the workspace", err)
 	}
@@ -30,17 +33,17 @@ func TestAHomesRemovalIsAdmittedOnlyWhileNothingHoldsIt(t *testing.T) {
 		t.Fatalf("a refused removal left an open record: %t, %v", open, err)
 	}
 
-	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "operator")
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator")
 	if err != nil || !r.Open || r.ID == "" || r.Org != 41 || r.User != 42 || r.Backend != config.HomesCephFS {
 		t.Fatalf("an owner holding nothing was answered %+v, %v; want an open removal", r, err)
 	}
 
-	again, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "someone else")
+	again, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "someone else")
 	if err != nil || again.ID != r.ID || again.RequestedBy != "operator" {
 		t.Fatalf("asking again answered %+v, %v; want the open removal %s resumed", again, err, r.ID)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "fsap-0123456789abcdef0", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Fatalf("an open cephfs removal resumed on efs answered %v; want it refused", err)
 	}
@@ -66,7 +69,7 @@ func TestAHomesRemovalIsAdmittedOnlyWhileNothingHoldsIt(t *testing.T) {
 		t.Fatalf("a finished removal still reads open: %t, %v", found, err)
 	}
 
-	next, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "operator")
+	next, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "fsap-0123456789abcdef0", "operator")
 	if err != nil || next.ID == r.ID {
 		t.Fatalf("a removal after a finished one answered %+v, %v; want a new one", next, err)
 	}
@@ -87,12 +90,12 @@ func TestAHomesRemovalIsResumedOnlyWhereItWasBegun(t *testing.T) {
 	a, _ := newWorkspaceAllocator(t)
 	ctx := t.Context()
 
-	r, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, testPlace, "operator")
+	r, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, testPlace, "", "operator")
 	if err != nil || r.Place != testPlace {
 		t.Fatalf("BeginHomeRemoval = %+v, %v", r, err)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet",
+	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet", "",
 		"operator"); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon it") {
 		t.Fatalf("a resume at another place answered %v; want it refused, saying to abandon it", err)
 	}
@@ -115,7 +118,7 @@ func TestAHomesRemovalIsResumedOnlyWhereItWasBegun(t *testing.T) {
 		t.Fatal("an abandoned removal was finished")
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet",
+	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet", "",
 		"operator"); err != nil {
 		t.Fatalf("a removal after an abandoned one answered %v", err)
 	}
@@ -129,7 +132,7 @@ func TestNoHomeKeyIsRecordedUnderARemoval(t *testing.T) {
 	_, c := runningWorkspace(t, a, g, "racing")
 	ctx := t.Context()
 
-	r, err := a.BeginHomeRemoval(ctx, 61, 62, config.HomesCephFS, testPlace, "operator")
+	r, err := a.BeginHomeRemoval(ctx, 61, 62, config.HomesCephFS, testPlace, "", "operator")
 	if err != nil {
 		t.Fatalf("BeginHomeRemoval: %v", err)
 	}
@@ -155,7 +158,7 @@ func TestAnOwedHomeKeyRefusesTheRemoval(t *testing.T) {
 		t.Fatalf("RecordComputeHome: %v", err)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "still owed their revocation") {
 		t.Fatalf("a removal with a key owed answered %v; want it refused, naming the key", err)
 	}
@@ -169,7 +172,7 @@ func TestAnOwedHomeKeyRefusesTheRemoval(t *testing.T) {
 		t.Fatalf("MarkComputeHomeRevoked: %v", err)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "operator"); err != nil {
+	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "", "operator"); err != nil {
 		t.Fatalf("a removal with its key revoked answered %v; want it admitted", err)
 	}
 }
@@ -190,7 +193,7 @@ func TestAHomesRemovalNamesItsOwnerBackendAndAsker(t *testing.T) {
 		{1, 1, config.HomesCephFS, " "},
 		{1, 1, config.HomesCephFS, strings.Repeat("x", 257)},
 	} {
-		if _, err := a.BeginHomeRemoval(ctx, c.org, c.user, c.backend, testPlace, c.by); !errors.Is(err,
+		if _, err := a.BeginHomeRemoval(ctx, c.org, c.user, c.backend, testPlace, "", c.by); !errors.Is(err,
 			ErrHomeRemovalRefused) {
 			t.Errorf("BeginHomeRemoval(%d, %d, %q, asker of %d bytes) answered %v; want it refused", c.org, c.user, c.backend,
 				len(c.by), err)
@@ -209,8 +212,538 @@ func TestAHomesRemovalNamesItsOwnerBackendAndAsker(t *testing.T) {
 		t.Errorf("an invalid byte was kept as %q", got)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 1, 1, config.HomesCephFS, "", "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 1, 1, config.HomesCephFS, "", "", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Errorf("a removal naming no place answered %v", err)
+	}
+}
+
+// AN EFS REMOVAL MOVES ONLY FORWARD, AND ONLY FROM WHERE IT WAS READ (#1465, migration 167): a
+// dispatch is recorded only of an open removal at its phase and target; the home is recorded
+// emptied only once, through its target; an abandonment is refused while a dispatch may still run,
+// and taken once it may not; and nothing moves a removal that moved meanwhile.
+func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
+	var (
+		mu sync.Mutex
+		at = time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	)
+
+	clk := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return at
+	}
+
+	a, _ := newWorkspaceAllocator(t, WithClock(clk))
+	ctx := t.Context()
+
+	const (
+		efsPlace = "efs us-west-2 fs-0123456789abcdef0"
+		target   = "fsap-0123456789abcdef0"
+	)
+
+	r, err := a.BeginHomeRemoval(ctx, 91, 1, config.HomesEFS, efsPlace, target, "operator")
+	if err != nil || r.Target != target || r.Phase != HomeRemovalAdmitted || r.AttemptedUntil != "" {
+		t.Fatalf("BeginHomeRemoval = %+v, %v; want it bound to %s, admitted, never attempted", r, err, target)
+	}
+
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		at = at.Add(d)
+	}
+
+	abandon := func(id string) error { return a.AbandonHomeRemoval(ctx, id, "operator ana") }
+
+	const elsewhere = "fsap-00000000000000000"
+
+	// NO STEP WITHOUT A CLAIM.
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalAdmitted, target, "run-a", clk().Add(time.Hour)); err == nil {
+		t.Fatal("a step was recorded of a run that claimed nothing")
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", clk().Add(2*time.Minute)); err != nil {
+		t.Fatalf("ClaimHomeRemovalRun: %v", err)
+	}
+
+	for name, step := range map[string]func() error{
+		"at a phase it is not at": func() error {
+			return a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalEmptied, target, "run-a", clk().Add(time.Hour))
+		},
+		"through another access point": func() error {
+			return a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalAdmitted, elsewhere, "run-a", clk().Add(time.Hour))
+		},
+		"of a run that does not hold it": func() error {
+			return a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalAdmitted, target, "run-b", clk().Add(time.Hour))
+		},
+	} {
+		if err := step(); !errors.Is(err, ErrHomeRemovalRefused) {
+			t.Fatalf("a dispatch %s answered %v; want it refused", name, err)
+		}
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalAdmitted, target, "run-a", clk().Add(time.Hour)); err != nil {
+		t.Fatalf("AttemptHomeRemoval: %v", err)
+	}
+
+	// A DISPATCH THAT MAY STILL RUN refuses the abandonment, saying until when.
+	if err := abandon(r.ID); !errors.Is(err, ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), "may still be emptying") {
+		t.Fatalf("an abandonment while a dispatch may run answered %v; want it refused", err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, elsewhere, "run-a", "emptied"); err == nil {
+		t.Fatal("a home was recorded emptied through another access point than the removal's")
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "run-b", "emptied"); err == nil {
+		t.Fatal("a home was recorded emptied by a run that does not hold the removal")
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "run-a", "a node read it back empty"); err != nil {
+		t.Fatalf("MarkHomeRemovalEmptied: %v", err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "run-a", "again"); err == nil {
+		t.Fatal("a home was recorded emptied twice")
+	}
+
+	got, err := a.HomeRemovals(ctx, 91, 1, 10)
+	if err != nil || len(got) != 1 || got[0].Phase != HomeRemovalEmptied || got[0].Detail != "a node read it back empty" ||
+		got[0].Run != "run-a" {
+		t.Fatalf("the emptied removal reads %+v, %v", got, err)
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, elsewhere, "run-a", clk().Add(2*time.Hour)); err == nil {
+		t.Fatal("a delete was claimed through another access point than the removal's")
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-b", clk().Add(2*time.Hour)); err == nil {
+		t.Fatal("a delete was claimed by a run that does not hold the removal")
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", clk().Add(2*time.Hour)); err != nil {
+		t.Fatalf("ClaimHomeRemovalDeleting: %v", err)
+	}
+
+	// CLAIMED AGAIN BEFORE EVERY DELETE, and an earlier window never moves the fence back; one already
+	// passed is refused.
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", clk().Add(time.Minute)); err != nil {
+		t.Fatalf("a second claim of a delete: %v", err)
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", clk()); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("a claim of a delete whose window already passed answered %v; want it refused", err)
+	}
+
+	// PAST THE SHORTER WINDOW, INSIDE THE LONGER: the fence kept the longer.
+	advance(2 * time.Minute)
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got.AttemptedUntil != ts(clk().Add(-2*time.Minute).Add(2*time.Hour)) {
+		t.Fatalf("the delete's window reads %q, %v; want the two hours it was first claimed for", got.AttemptedUntil, err)
+	}
+
+	if err := abandon(r.ID); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(),
+		"deleting its access point") {
+		t.Fatalf("an abandonment while a delete may run answered %v; want it refused, naming the delete", err)
+	}
+
+	// A RUN PAST ITS WINDOW SENDS NOTHING MORE, though it still holds the removal.
+	advance(2*time.Hour + time.Second)
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", clk().Add(2*time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Fatalf("a run whose window passed claimed a delete: %v", err)
+	}
+
+	// ANOTHER RUN CLAIMS IT, and the first writes nothing more: no note, no finish.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-b", clk().Add(2*time.Minute)); err != nil {
+		t.Fatalf("a run once the first's window passed: %v", err)
+	}
+
+	if err := a.NoteHomeRemovalOfRun(ctx, r.ID, "run-a", "the first run's word"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a run that lost its claim noted the removal: %v", err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("a run that lost its claim finished the removal: %v", err)
+	}
+
+	if err := a.NoteHomeRemovalOfRun(ctx, r.ID, "run-b", "the second run's word"); err != nil {
+		t.Fatalf("the run that holds it noted it: %v", err)
+	}
+
+	if got, found, err := a.HomeRemoval(ctx, r.ID); err != nil || !found || !got.Open ||
+		got.Phase != HomeRemovalDeleting || got.Detail != "the second run's word" || got.Run != "run-b" {
+		t.Errorf("the removal reads %+v (%t, %v), want it open, deleting, the second run's", got, found, err)
+	}
+
+	// ITS WINDOW PASSED, A REMOVAL IS ABANDONED IN ANY PHASE, and one abandoned takes no step.
+	advance(2*time.Minute + time.Second)
+
+	if err := abandon(r.ID); err != nil {
+		t.Fatalf("an abandonment once no run may run: %v", err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-c", clk().Add(time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Fatalf("a run of an abandoned removal answered %v", err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-b", "done"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("an abandoned removal was finished: %v", err)
+	}
+
+	// A FENCE ONLY EXTENDS.
+	other, err := a.BeginHomeRemoval(ctx, 91, 3, config.HomesEFS, efsPlace, target, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, other.ID, target, "run-d", clk().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, other.ID, HomeRemovalAdmitted, target, "run-d", clk().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	// PAST THE SHORTER WINDOW, INSIDE THE LONGER: only a fence that kept the longer refuses.
+	advance(2 * time.Minute)
+
+	if err := abandon(other.ID); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("a later dispatch's earlier fence moved the fence back: abandonment answered %v", err)
+	}
+
+	// A RESUME FINDING ANOTHER ACCESS POINT IS REFUSED, never bound to it.
+	if _, err := a.BeginHomeRemoval(ctx, 91, 3, config.HomesEFS, efsPlace, "fsap-0123456789abcdef9",
+		"operator"); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "bound to") {
+		t.Fatalf("a resume finding another access point answered %v; want it refused", err)
+	}
+
+	// NOTHING TO REMOVE is done in the transaction that admits it.
+	none, err := a.BeginHomeRemoval(ctx, 91, 5, config.HomesEFS, efsPlace, "", "operator")
+	if err != nil || none.Open || !strings.Contains(none.Detail, "nothing to remove") {
+		t.Fatalf("a removal of nothing reads %+v, %v; want it done", none, err)
+	}
+
+	if _, open, err := a.OpenHomeRemoval(ctx, 91, 5); err != nil || open {
+		t.Fatalf("a removal of nothing was left open: %t, %v", open, err)
+	}
+
+	// NOTHING TO REMOVE IS PROVED AGAIN WHERE IT IS RECORDED: an owner the ledger gave a uid, or an
+	// access point, since the admission looked is refused, nothing opened.
+	if _, err := a.EFSHomeUID(ctx, 91, 7, EFSUIDRequest{Range: config.UIDRange{First: 5000, Last: 6000}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RecordEFSHomeAccessPoint(ctx, "fs-0123456789abcdef0", 91, 8, EFSHomeAccessPoint{
+		ID: target, ARN: "arn:aws:elasticfilesystem:us-west-2:000000000000:access-point/" + target,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for user, why := range map[int64]string{7: "uid", 8: "access point recorded"} {
+		if r, err := a.BeginHomeRemoval(ctx, 91, user, config.HomesEFS, efsPlace, "", "operator"); !errors.Is(err,
+			ErrHomeRemovalRefused) || !strings.Contains(err.Error(), why) {
+			t.Errorf("a removal of nothing for an owner with a %s: %+v, %v; want it refused", why, r, err)
+		}
+
+		if all, err := a.HomeRemovals(ctx, 91, user, 10); err != nil || len(all) != 0 {
+			t.Errorf("a refused removal of nothing for an owner with a %s recorded %+v, %v", why, all, err)
+		}
+	}
+
+	// A TARGET IS AN EFS REMOVAL'S, by an access point's id.
+	if _, err := a.BeginHomeRemoval(ctx, 91, 2, config.HomesCephFS, testPlace, target, "operator"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a CephFS removal naming an access point answered %v", err)
+	}
+
+	if _, err := a.BeginHomeRemoval(ctx, 91, 2, config.HomesEFS, efsPlace, "/homes/91/2", "operator"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("an EFS removal naming a path for its access point answered %v", err)
+	}
+}
+
+// A RUN OF A REMOVAL IS ITS OPERATOR'S ALONE WHILE IT RUNS (#1465): claimed only once no step of another
+// run may still run, so two runs never overlap; refused for another target and for a removal finished;
+// and an abandonment waits out the run's first step as it does any other.
+func TestARunOfARemovalIsItsOperatorsAloneWhileItRuns(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const (
+		efsPlace = "efs us-west-2 fs-0123456789abcdef0"
+		target   = "fsap-0123456789abcdef0"
+	)
+
+	r, err := a.BeginHomeRemoval(ctx, 92, 1, config.HomesEFS, efsPlace, target, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(2*time.Minute)); err != nil {
+		t.Fatalf("a first run: %v", err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(2*time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "another run") {
+		t.Fatalf("a second run while the first may run answered %v; want it refused", err)
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandonment while a run may run answered %v; want it refused", err)
+	}
+
+	at = at.Add(2*time.Minute + time.Second)
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, "fsap-0123456789abcdef9", "run-b", at.Add(2*time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "bound to") {
+		t.Fatalf("a run through another access point answered %v; want it refused", err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(2*time.Minute)); err != nil {
+		t.Fatalf("a run once the last one's window passed: %v", err)
+	}
+
+	at = at.Add(2*time.Minute + time.Second)
+
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); err != nil {
+		t.Fatalf("an abandonment once no run may run: %v", err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(2*time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "not open") {
+		t.Fatalf("a run of an abandoned removal answered %v; want it refused", err)
+	}
+}
+
+// AN ABANDON IS TAKEN ONLY WHILE IT HOLDS THE REMOVAL (#1465): under its own claim, not yet passed; a
+// ledger put back to before it claimed the removal, or a claim of its that passed, abandons nothing.
+func TestAnAbandonIsTakenOnlyWhileItHoldsTheRemoval(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const target = "fsap-0123456789abcdef0"
+
+	r, err := a.BeginHomeRemoval(ctx, 93, 1, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+		"operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	at = at.Add(2 * time.Minute)
+
+	// THE ABANDON'S OWN CLAIM.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "abandon-1", at.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	held, _, err := a.HomeRemoval(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mark := HomeRemovalMark{Run: held.Run, AttemptedUntil: held.AttemptedUntil}
+
+	// A RUN IS REFUSED WHILE THE ABANDON HOLDS IT.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-b", at.Add(time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Fatalf("a run while the abandon holds the removal answered %v; want it refused", err)
+	}
+
+	// ANOTHER RUN UNDER THE CLAIM'S OWN WINDOW abandons nothing: the run is the claim's as much as its window.
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: "other",
+		AttemptedUntil: held.AttemptedUntil}); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon under another run's name answered %v; want it refused", err)
+	}
+
+	// ITS RUN UNDER ANOTHER WINDOW, or no mark at all, abandons nothing.
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: held.Run,
+		AttemptedUntil: ts(at.Add(3 * time.Minute))}); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon under its run with another window answered %v; want it refused", err)
+	}
+
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{}); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon with no mark answered %v; want it refused", err)
+	}
+
+	// ANOTHER CLAIM'S MARK, as a ledger put back to before the abandon's claim would hold, abandons nothing.
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: "run-a",
+		AttemptedUntil: ts(at.Add(-time.Minute))}); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon under another's claim answered %v; want it refused", err)
+	}
+
+	// ITS CLAIM PASSED, it abandons nothing.
+	late := at
+	at = at.Add(5 * time.Minute)
+
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", mark); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon whose claim passed answered %v; want it refused", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open {
+		t.Fatalf("the removal reads %+v, %v; want it open", got, err)
+	}
+
+	// UNDER ITS CLAIM, it is abandoned.
+	at = late.Add(3 * time.Minute)
+
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", mark); err != nil {
+		t.Fatalf("an abandon under its own claim: %v", err)
+	}
+}
+
+// A ROW THIS LEDGER NEVER WROTE IS NEVER CLAIMED (#1465): a window that does not read, or a phase none of
+// the three, is could-not-tell, so no run claims it and no step is taken of a phase none of them.
+func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const target = "fsap-0123456789abcdef0"
+
+	user := int64(0)
+
+	// damaged is a removal claimed by run-a for a minute, if claimed, then set as set says.
+	damaged := func(claimed bool, set string) string {
+		t.Helper()
+
+		user++
+
+		r, err := a.BeginHomeRemoval(ctx, 94, user, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+			"operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if claimed {
+			if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, set, r.ID)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		return r.ID
+	}
+
+	for name, set := range map[string]string{
+		"a window that does not read": `UPDATE home_removals SET attempted_until = '2026-01-01 garbage', run = 'x' ` +
+			`WHERE id = $1`,
+		// ONE MINUTE AHEAD, BUT SORTING BEFORE NOW AS TEXT.
+		"a window in another zone": `UPDATE home_removals SET attempted_until = '2026-12-02T01:01:00.000000000-08:00', ` +
+			`run = 'x' WHERE id = $1`,
+		"a phase none of the three": `UPDATE home_removals SET phase = '' WHERE id = $1`,
+		"a window without a run": `UPDATE home_removals SET attempted_until = '2026-12-01T09:00:00.000000000Z' ` +
+			`WHERE id = $1`,
+		"a run without a window":         `UPDATE home_removals SET run = 'x' WHERE id = $1`,
+		"emptied, no run held it":        `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`,
+		"deleting, no run held it":       `UPDATE home_removals SET phase = 'deleting' WHERE id = $1`,
+		"open, bound to nothing":         `UPDATE home_removals SET target = '' WHERE id = $1`,
+		"another backend, an EFS target": `UPDATE home_removals SET backend = 'cephfs' WHERE id = $1`,
+		"an access point no id":          `UPDATE home_removals SET target = '/homes/94/1' WHERE id = $1`,
+	} {
+		id := damaged(false, set)
+
+		if err := a.ClaimHomeRemovalRun(ctx, id, target, "run-b", at.Add(time.Minute)); !errors.Is(err,
+			ErrHomeRemovalDamaged) {
+			t.Errorf("a claim of %s answered %v; want it refused, damaged", name, err)
+		}
+
+		if err := a.AbandonHomeRemoval(ctx, id, "operator ana"); !errors.Is(err, ErrHomeRemovalDamaged) {
+			t.Errorf("an abandon of %s answered %v; want it refused, damaged", name, err)
+		}
+	}
+
+	// A RUN THAT HOLDS A REMOVAL DAMAGED SINCE takes no step of it, a delete's claim among them.
+	for name, set := range map[string]string{
+		"its phase blanked":  `UPDATE home_removals SET phase = '' WHERE id = $1`,
+		"its window garbled": `UPDATE home_removals SET attempted_until = '9999-garbage' WHERE id = $1`,
+		"its window blanked": `UPDATE home_removals SET attempted_until = '' WHERE id = $1`,
+		"emptied, garbled": `UPDATE home_removals SET phase = 'emptied', attempted_until = '9999-garbage' ` +
+			`WHERE id = $1`,
+		// AHEAD OF NOW AS TEXT AND AS TIME, so only the record's own check refuses it.
+		"its window in another spelling": `UPDATE home_removals SET attempted_until = ` +
+			`'2026-12-02T09:30:00.000000000+00:00' WHERE id = $1`,
+		"emptied, its window in another spelling": `UPDATE home_removals SET phase = 'emptied', attempted_until = ` +
+			`'2026-12-02T09:30:00.000000000+00:00' WHERE id = $1`,
+	} {
+		id := damaged(true, set)
+
+		if err := a.AttemptHomeRemoval(ctx, id, HomeRemovalAdmitted, target, "run-a",
+			at.Add(time.Minute)); !errors.Is(err, ErrHomeRemovalDamaged) {
+			t.Errorf("a step of a removal %s answered %v; want it refused as damaged", name, err)
+		}
+
+		if err := a.ClaimHomeRemovalDeleting(ctx, id, target, "run-a", at.Add(time.Minute)); !errors.Is(err,
+			ErrHomeRemovalDamaged) {
+			t.Errorf("a delete's claim of a removal %s answered %v; want it refused as damaged", name, err)
+		}
+	}
+}
+
+// A REMOVAL IS FINISHED ONLY AT DELETING, THROUGH ITS OWN TARGET (#1465): a run that holds it at admitted or
+// emptied, as a ledger restored from before its delete's claim says, or names another access point,
+// finishes nothing.
+func TestARemovalIsFinishedOnlyAtDeletingThroughItsTarget(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const target = "fsap-0123456789abcdef0"
+
+	r, err := a.BeginHomeRemoval(ctx, 95, 1, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+		"operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a finish at admitted answered %v; want it refused", err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "run-a", "emptied"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a finish at emptied answered %v; want it refused", err)
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, "fsap-0123456789abcdef9", "run-a", "done"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a finish through another access point answered %v; want it refused", err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); err != nil {
+		t.Fatalf("a finish at deleting through its target: %v", err)
 	}
 }

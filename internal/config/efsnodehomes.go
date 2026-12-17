@@ -64,5 +64,11 @@ func (c *Config) validateNodeEFSHomes() []error {
 // EFSHomesWhere is where a node's EFS homes are, as its attacher and its record of each
 // compute's home say it: the region and file system, fixed by the node's config.
 func (h NodeEFSHomesConfig) EFSHomesWhere() string {
-	return "efs " + h.Region + " " + h.FileSystemID
+	return EFSHomesPlace(h.Region, h.FileSystemID)
+}
+
+// EFSHomesPlace is where EFS homes are, by region and file system: the one spelling a node's
+// attachment records and a home's removal is admitted and proved at (#1465).
+func EFSHomesPlace(region, fileSystem string) string {
+	return "efs " + region + " " + fileSystem
 }

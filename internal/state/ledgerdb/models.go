@@ -273,6 +273,14 @@ type EdgeGithubLink struct {
 	LinkedSession string
 }
 
+type EfsHomeProbe struct {
+	Node         string
+	Incarnation  string
+	FileSystemID string
+	Outcomes     string
+	ProbedAt     string
+}
+
 type ForceDestroy struct {
 	Generation          int64
 	AdmissionGeneration int64
@@ -371,16 +379,20 @@ type GoldenRequest struct {
 }
 
 type HomeRemoval struct {
-	ID          string
-	OrgID       int64
-	UserID      int64
-	Backend     string
-	Place       string
-	RequestedBy string
-	RequestedAt string
-	State       string
-	Detail      string
-	FinishedAt  string
+	ID             string
+	OrgID          int64
+	UserID         int64
+	Backend        string
+	Place          string
+	RequestedBy    string
+	RequestedAt    string
+	State          string
+	Detail         string
+	FinishedAt     string
+	Target         string
+	Phase          string
+	AttemptedUntil string
+	Run            string
 }
 
 type IssuedCert struct {

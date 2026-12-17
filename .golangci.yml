@@ -1566,6 +1566,17 @@ linters:
             - github.com/billet-dev/billet/internal/durablefile$
             - github.com/billet-dev/billet/internal/regularfile$
 
+        # AN OWNER'S HOME IS EMPTIED FOR ITS REMOVAL BY DESCRIPTOR (#1465), and on Linux mounted
+        # through its tunnel in a namespace of its own: the standard library and x/sys/unix alone.
+        homeempty:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/homeempty/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+
         # WHAT BECAME OF A WORKSPACE'S APPLICATION'S STACK IS WRITTEN BY THE GUEST AND READ BY THE
         # CONTROL PLANE (#518), so its record and its codec carry nothing of either: the standard
         # library, and billet's one durable install and one open of a regular file for the
