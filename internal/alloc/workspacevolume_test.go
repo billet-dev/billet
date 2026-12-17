@@ -98,3 +98,91 @@ func TestAWorkspaceIsChargedTheCheckoutSizeItsNodeSaid(t *testing.T) {
 	charged(unsized.ID, 0)
 	charged(source.ID, int64(40*config.GiB))
 }
+
+// A CREATE IS CHARGED THE SIZE OF THE HOST IT IS PLACED ON, NEVER ANOTHER'S (#516): two hosts
+// saying two sizes charge each workspace placed on one that one's, a create asked of a host
+// included.
+func TestACreateIsChargedTheSizeOfTheHostItIsPlacedOn(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	const other = "ws-host-2"
+
+	register := func(name string, bytes int64) {
+		t.Helper()
+
+		reg := testRegistration(name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+		reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, bytes
+
+		e, err := a.RegisterNode(ctx, reg)
+		if err != nil {
+			t.Fatalf("RegisterNode %s: %v", name, err)
+		}
+
+		if err := a.RecordNodeFingerprint(ctx, name, e, wsImage, wsFingerprint); err != nil {
+			t.Fatalf("RecordNodeFingerprint %s: %v", name, err)
+		}
+	}
+
+	register(wsHost, int64(40*config.GiB))
+	register(other, int64(64*config.GiB))
+
+	// SHARED THROUGH THE STORE, so either host may restore it.
+	if err := a.MarkGoldenShared(ctx, g.ID); err != nil {
+		t.Fatalf("MarkGoldenShared: %v", err)
+	}
+
+	for _, host := range []string{other, wsHost} {
+		ws, c, err := a.CreateWorkspace(ctx, CreateRequest{
+			Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777,
+			Repository: "acme/test", Name: "on-" + host, GoldenID: g.ID, CreatedBy: "test", Host: host,
+		})
+		if err != nil {
+			t.Fatalf("CreateWorkspace on %s: %v", host, err)
+		}
+
+		want := int64(40 * config.GiB)
+		if host == other {
+			want = int64(64 * config.GiB)
+		}
+
+		if got := wsOf(t, a, ws.ID).VolumeBytes; c.Node != host || got != want {
+			t.Errorf("a create asked of %s was placed on %s and charged %d, want %d", host, c.Node, got, want)
+		}
+	}
+}
+
+// A STARTED LAUNCH'S READ OF ITS CHECKOUT IS RECORDED AS ITS CHARGE (#516), whatever placement read,
+// without moving the workspace's epoch; a size that is no size is refused.
+func TestACheckoutsSizeReadAtItsLaunchIsItsCharge(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	ws, _ := runningWorkspace(t, a, g, "read")
+	before := wsOf(t, a, ws.ID)
+
+	for _, bytes := range []int64{0, -1} {
+		if err := a.RecordCheckoutBytes(ctx, ws.ID, bytes); err == nil {
+			t.Errorf("a checkout read at %d bytes was recorded", bytes)
+		}
+	}
+
+	if err := a.RecordCheckoutBytes(ctx, ws.ID, int64(48*config.GiB)); err != nil {
+		t.Fatalf("RecordCheckoutBytes: %v", err)
+	}
+
+	got := wsOf(t, a, ws.ID)
+	if got.VolumeBytes != int64(48*config.GiB) || got.Epoch != before.Epoch || got.UpdatedAt != before.UpdatedAt {
+		t.Errorf("after the read the workspace is charged %d at epoch %d (updated %s); want %d at %d (%s)",
+			got.VolumeBytes, got.Epoch, got.UpdatedAt, 48*config.GiB, before.Epoch, before.UpdatedAt)
+	}
+}

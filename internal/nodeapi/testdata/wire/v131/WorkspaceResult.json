@@ -1,4 +1,5 @@
 {
+  "checkout_bytes": 1189524045,
   "hold": {
     "state": "WorkspaceResult.hold.state",
     "reason": "WorkspaceResult.hold.reason",

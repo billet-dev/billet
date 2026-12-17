@@ -2053,6 +2053,27 @@ func (q *Queries) RecordWorkspaceDispatch(ctx context.Context, arg RecordWorkspa
 	return err
 }
 
+const recordWorkspaceVolumeBytes = `-- name: RecordWorkspaceVolumeBytes :execrows
+UPDATE workspaces SET volume_bytes = $1
+ WHERE id = $2 AND volume_bytes <> $1
+`
+
+type RecordWorkspaceVolumeBytesParams struct {
+	VolumeBytes int64
+	ID          string
+}
+
+// The size a started launch read its workspace's checkout at (#516), recorded as its charge in
+// place of what placement read: an observation of the checkout's device, which no VMM after the
+// one that created it changes, so it is recorded whenever it differs, without moving the epoch.
+func (q *Queries) RecordWorkspaceVolumeBytes(ctx context.Context, arg RecordWorkspaceVolumeBytesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordWorkspaceVolumeBytes, arg.VolumeBytes, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const recoverWorkspace = `-- name: RecoverWorkspace :execrows
 UPDATE workspaces SET golden_id = $1, recovered_at = $2, conversation = $3,
        conversation_resumed = $4, conversation_home = $5

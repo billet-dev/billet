@@ -1,3 +1,5 @@
+WorkspaceResult.checkout_bytes tag omitempty
+WorkspaceResult.checkout_bytes int64
 WorkspaceResult.hold tag omitempty
 WorkspaceResult.hold pointer
 WorkspaceResult.hold.state string

@@ -2853,6 +2853,27 @@ func (a *Allocator) SetWorkspaceClone(ctx context.Context, id string, outcome wo
 	})
 }
 
+// RecordCheckoutBytes records the size a started launch read workspace id's checkout at from its
+// device (#516) as its charge, in place of what placement read: the checkout is created by
+// whichever VMM claims it first, at that node's size then, and no VMM after resizes it, so what a
+// launch read is the size it has. An observation, recorded without moving the epoch; a size that
+// is no size is refused.
+func (a *Allocator) RecordCheckoutBytes(ctx context.Context, id string, bytes int64) error {
+	if bytes <= 0 {
+		return fmt.Errorf("alloc: workspace %s's checkout cannot be recorded at %d bytes", id, bytes)
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).RecordWorkspaceVolumeBytes(ctx, ledgerdb.RecordWorkspaceVolumeBytesParams{
+			ID: id, VolumeBytes: bytes,
+		}); err != nil {
+			return fmt.Errorf("alloc: record the size of workspace %s's checkout: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
 // IdleWorkspace is a running workspace nothing has been seen to use.
 type IdleWorkspace struct {
 	ID, Owner, Organisation, Repository, Name string

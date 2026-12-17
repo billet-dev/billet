@@ -43,6 +43,8 @@ type volumeRecord struct {
 	files  map[string]string
 	branch string
 	clone  *guestclone.Outcome
+	// bytes is the size it was created at, which every launch onto it answers it read.
+	bytes int64
 }
 
 // generationRecord is a suspension.
@@ -475,7 +477,7 @@ func (p *Provider) LaunchWorkspace(
 				p.host.installLocked(existing, tok, tokenByStart)
 			}
 
-			return p.render(existing), nil
+			return p.host.withCheckoutLocked(p.render(existing), existing.volume), nil
 		}
 
 		p.host.mu.Unlock()
@@ -496,7 +498,7 @@ func (p *Provider) LaunchWorkspace(
 	if v, ok := p.host.volumes[volume]; ok && v.owner != p.owner {
 		return nil, fmt.Errorf("simulated: volume %s belongs to another deployment", volume)
 	} else if !ok {
-		v = &volumeRecord{owner: p.owner, files: map[string]string{}}
+		v = &volumeRecord{owner: p.owner, files: map[string]string{}, bytes: p.host.checkoutBytes}
 		p.host.volumes[volume] = v
 
 		// A NEW CHECKOUT ASKED TO CLONE HOLDS THE CLONE, as its guest would make it
@@ -515,7 +517,31 @@ func (p *Provider) LaunchWorkspace(
 
 	p.host.ownerIDs[spec.Workspace.WorkspaceID] = spec.Workspace.OwnerID
 
-	return p.recordLocked(spec, spec.Workspace.WorkspaceID, volume)
+	inst, err := p.recordLocked(spec, spec.Workspace.WorkspaceID, volume)
+	if err != nil {
+		return nil, err
+	}
+
+	return p.host.withCheckoutLocked(inst, volume), nil
+}
+
+// withCheckoutLocked is inst answering the size its checkout volume was created at, as a launch
+// reads it from the device it attached (#516); none where it was created at none.
+func (h *Host) withCheckoutLocked(inst *provider.Instance, volume string) *provider.Instance {
+	if v, ok := h.volumes[volume]; ok && inst != nil {
+		inst.CheckoutBytes = v.bytes
+	}
+
+	return inst
+}
+
+// SetCheckoutBytes is the size every checkout this host creates from now on is created at, which a
+// launch onto it answers it read (#516); 0, the default, reads none.
+func (h *Host) SetCheckoutBytes(size int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.checkoutBytes = size
 }
 
 // OwnerIDOf is the owner's GitHub id workspace's last VMM here was started with, zero for

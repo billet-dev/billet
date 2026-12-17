@@ -249,10 +249,10 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 	fmt.Fprintf(out, "  volume:      %s, held by %s\n", ws.Volume, dash(ws.VolumeHolder))
 
 	if ws.VolumeBytes > 0 {
-		fmt.Fprintf(out, "  charged:     %s for its checkout, the size it was created at\n", checkoutCharge(ws.VolumeBytes))
+		fmt.Fprintf(out, "  charged:     %s for its checkout\n", checkoutCharge(ws.VolumeBytes))
 	} else {
 		fmt.Fprintf(out, "  charged:     a size this ledger cannot tell for its checkout: it was recorded before "+
-			"checkouts were charged, or created by a node that did not say its size\n")
+			"checkouts were charged, or placed on a node that did not say its size\n")
 	}
 
 	if len(computes) > 0 {

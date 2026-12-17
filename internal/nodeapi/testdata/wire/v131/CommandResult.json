@@ -35,6 +35,7 @@
     "series": "Q29tbWFuZFJlc3VsdC51c2FnZS5zZXJpZXM="
   },
   "workspace": {
+    "checkout_bytes": 1730254340,
     "hold": {
       "state": "CommandResult.workspace.hold.state",
       "reason": "CommandResult.workspace.hold.reason",

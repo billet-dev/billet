@@ -1,5 +1,6 @@
 {
   "WorkspaceResult.aborted": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -137,6 +138,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.absent": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -274,6 +276,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.agent_not_restarted": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -411,6 +414,7 @@
     "agent_not_restarted": true
   },
   "WorkspaceResult.agent_restarted": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -548,6 +552,7 @@
     "agent_restarted": true
   },
   "WorkspaceResult.capture_unwound": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -685,6 +690,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.checkout_unread": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -822,6 +828,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.checkout_unsaved": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -959,6 +966,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.clone.golden_predates": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -1096,6 +1104,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.clone.not_asked": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -1233,6 +1242,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.disks[0].shared": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -1370,6 +1380,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.ended": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -1507,6 +1518,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.found": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -1644,6 +1656,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.golden_too_old": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -1781,6 +1794,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.hold.refused_incomplete": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -1918,6 +1932,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.hold.token_held": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -2055,6 +2070,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.home_persist_unsupported": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -2192,6 +2208,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.home_settled": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -2329,6 +2346,7 @@
     "home_settled": true
   },
   "WorkspaceResult.hosts.hosts[0].answered": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -2466,6 +2484,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.not_attempted": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -2603,6 +2622,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.nothing_started": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -2740,6 +2760,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.profile_absent": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -2877,6 +2898,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.running": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -3014,6 +3036,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.saved.nothing_kept": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -3151,6 +3174,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.secrets_not_received": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -3288,6 +3312,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.stopped": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",
@@ -3425,6 +3450,7 @@
     "home_unsettled": "WorkspaceResult.home_unsettled"
   },
   "WorkspaceResult.token_unsupported": {
+    "checkout_bytes": 1189524045,
     "hold": {
       "state": "WorkspaceResult.hold.state",
       "reason": "WorkspaceResult.hold.reason",

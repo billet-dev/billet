@@ -1653,7 +1653,10 @@ const (
 	// VersionWorkspaceVolumeBytes is the version from which a registration says the size its
 	// node creates a workspace's checkout at (WorkspaceCapability.VolumeBytes, #516), which the
 	// plane records on the node and charges a workspace whose checkout a VMM placed there
-	// creates: a create's or a fork's first.
+	// creates: a create's or a fork's first. A started launch's answer says the size it read
+	// from the checkout's device (WorkspaceResult.CheckoutBytes), which the plane records in
+	// place of what placement read, since a checkout is created by whichever VMM claims it
+	// first, at that node's size then.
 	//
 	// REPORTED, NEVER REFUSED: below it the plane records the size unknown, and a workspace
 	// placed there is charged a size the ledger cannot tell, which is never read as none. A node

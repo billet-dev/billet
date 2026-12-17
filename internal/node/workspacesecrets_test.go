@@ -34,6 +34,7 @@ type secretsHost struct {
 	launched           provider.SecretsOutcome
 	tokenUnsupported   bool
 	persistUnsupported bool
+	checkoutBytes      int64
 	err                error
 }
 
@@ -56,6 +57,7 @@ func (h *secretsHost) LaunchWorkspace(ctx context.Context, spec provider.Spec, s
 	if inst != nil {
 		inst.Secrets, inst.TokenUnsupported = h.launched, h.tokenUnsupported
 		inst.HomePersistUnsupported = h.persistUnsupported
+		inst.CheckoutBytes = h.checkoutBytes
 	}
 
 	return inst, err
@@ -144,6 +146,23 @@ func TestAStartWhoseGuestPersistsNothingSaysSo(t *testing.T) {
 		if !res.OK || res.Workspace == nil || res.Workspace.HomePersistUnsupported != unsupported {
 			t.Errorf("a start whose backend said home-persist-unsupported %t answered %+v (%s)", unsupported,
 				res.Workspace, res.Error)
+		}
+	}
+}
+
+// A START SAYS THE SIZE ITS BACKEND READ ITS CHECKOUT AT (#516), which the plane records as its
+// charge; one whose backend read none says none, and a size that is no size is never said.
+func TestAStartSaysTheSizeItsCheckoutWasReadAt(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ read, said int64 }{{1 << 35, 1 << 35}, {0, 0}, {-1, 0}} {
+		r, host := secretsRunner(t)
+		host.checkoutBytes = tc.read
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, aLaunch(), false)
+		if !res.OK || res.Workspace == nil || res.Workspace.CheckoutBytes != tc.said {
+			t.Errorf("a start whose backend read its checkout at %d answered %+v (%s), want it to say %d", tc.read,
+				res.Workspace, res.Error, tc.said)
 		}
 	}
 }

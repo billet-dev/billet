@@ -20,7 +20,7 @@ func TestShowSaysWhatAWorkspacesCheckoutIsCharged(t *testing.T) {
 
 	printWorkspace(&out, ws, nil, nil)
 
-	if !strings.Contains(out.String(), "charged:     32GiB for its checkout") {
+	if !strings.Contains(out.String(), "charged:     32GiB for its checkout\n") {
 		t.Errorf("a charged workspace is shown as %q", out.String())
 	}
 

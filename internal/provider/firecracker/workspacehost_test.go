@@ -380,6 +380,44 @@ func TestAWorkspaceGetsItsOwnCheckoutAfterTheRestore(t *testing.T) {
 	}
 }
 
+// A LAUNCH ANSWERS THE SIZE IT READ ITS CHECKOUT AT FROM THE DEVICE (#516), never the configured
+// size: the plane charges what the checkout is, created at whatever size its first claim asked.
+func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
+	t.Parallel()
+
+	h, _ := checkoutHarness(t)
+	want := publishWorkspaceGolden(t, h)
+
+	h.mu.Lock()
+	h.onJailer = func(id string) { h.serveVMM(t, id) }
+	h.mu.Unlock()
+
+	inst, err := h.p.LaunchWorkspace(t.Context(), aCheckoutSpec(t), "gold-1", want)
+	if err != nil {
+		t.Fatalf("LaunchWorkspace: %v", err)
+	}
+
+	if inst == nil || inst.CheckoutBytes != theCheckoutBytes {
+		t.Errorf("the launch answered %+v, want its checkout read at %d", inst, theCheckoutBytes)
+	}
+}
+
+// THE SIZE A NODE SAYS IS THE ONE THE STORE CREATES (#516): rounded up to a whole MiB, as rbd
+// creates a volume, so a size the configuration allows that is no whole MiB is never charged short.
+func TestTheCheckoutSizeANodeSaysIsWholeMiB(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ configured, said int64 }{
+		{1 << 30, 1 << 30},
+		{1<<30 + 1, 1<<30 + 1<<20},
+		{1<<30 + 1<<20 - 1, 1<<30 + 1<<20},
+	} {
+		if got := wholeMiB(tc.configured); got != tc.said {
+			t.Errorf("a checkout configured at %d bytes is said to be %d, want %d", tc.configured, got, tc.said)
+		}
+	}
+}
+
 // A LAUNCH ASKED AGAIN FINISHES, never restores again: the fork is found, a slot that
 // already holds the checkout is not swapped under a guest that may have mounted it, and
 // the guest is told again.

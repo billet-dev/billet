@@ -1355,6 +1355,10 @@ type GoldenDisk struct {
 // an outcome read out of prose is how a reworded error releases capacity a VMM is
 // still using.
 type WorkspaceResult struct {
+	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a started workspace's
+	// checkout as its launch read it from its device (#516): the size it was created at, which
+	// the plane records as its charge in place of what placement read. 0 where none was read.
+	CheckoutBytes int64 `json:"checkout_bytes,omitempty"`
 	// Hold is golden_held's answer (VersionApplicationGolden, #518).
 	Hold *GoldenHold `json:"hold,omitempty"`
 	// Stopped says a destroy or a suspend proved the VMM gone (provider.TeardownStopped),

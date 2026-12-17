@@ -498,6 +498,13 @@ UPDATE nodes
        workspace_volume_bytes = @workspace_volume_bytes
  WHERE name = @name;
 
+-- name: RecordWorkspaceVolumeBytes :execrows
+-- The size a started launch read its workspace's checkout at (#516), recorded as its charge in
+-- place of what placement read: an observation of the checkout's device, which no VMM after the
+-- one that created it changes, so it is recorded whenever it differs, without moving the epoch.
+UPDATE workspaces SET volume_bytes = @volume_bytes
+ WHERE id = @id AND volume_bytes <> @volume_bytes;
+
 -- name: ReadNodeWorkspaceVolumeBytes :one
 -- The size a node's newest registration says it creates a workspace's checkout at (#516), 0
 -- where it did not say: what a VMM placed on it is charged for the checkout it creates, read in

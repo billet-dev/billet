@@ -12,10 +12,11 @@
 -- one below the wire that carries it among them.
 --
 -- `workspaces.volume_bytes` is the size its checkout was charged at, recorded in the transaction
--- that places the VMM that creates it: a create's or a fork's first, each of which claims a checkout
--- of its own, at what that VMM's node said. 0 is a charge the ledger cannot tell, a workspace
--- recorded before this migration or one placed on a node that did not say; it is never read as
--- none, and a size is never guessed for it.
+-- that places the VMM that creates it (a create's or a fork's first, each of which claims a checkout
+-- of its own) at what that VMM's node said, and then as a started launch read it from the checkout's
+-- device, which is what it is. 0 is a charge the ledger cannot tell, a workspace recorded before
+-- this migration or one placed on a node that did not say; it is never read as none, and a size is
+-- never guessed for it.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
