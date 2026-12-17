@@ -178,7 +178,7 @@ type efsRemovalLedger interface {
 	MarkHomeRemovalEmptied(ctx context.Context, id, target, run, detail string) error
 	ClaimHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error
 	NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
-	FinishHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
+	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error
 }
 
 // efsRemovalHomes is what an EFS home's removal asks of the homes: EFSHomes, or a test's.
@@ -389,8 +389,10 @@ type efsRun struct {
 //   - and only then the access point deleted, on a description that carries this run's tag, and proved
 //     gone by id.
 func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval, run string) (bool, error) {
-	if r.Target == "" {
-		return false, errors.New("this removal names no access point to remove")
+	// A RECORD THIS LEDGER NEVER WROTE, an open removal bound to no access point among them, is said so
+	// before anything is claimed or sent.
+	if _, err := r.Window(); err != nil {
+		return false, err
 	}
 
 	x := efsRun{efsRemoval: e, id: run, authority: r.ID + "." + run}
@@ -670,8 +672,9 @@ func (x efsRun) gone(ctx context.Context, r alloc.HomeRemoval) error {
 		return nil
 	case current.Phase != alloc.HomeRemovalDeleting:
 		return fmt.Errorf("its access point %s is gone, and this removal never deleted it, so whatever the file "+
-			"system keeps there cannot be reached or told from here; abandon this removal (billet workspaces homes "+
-			"abandon) and see to the home by hand", r.Target)
+			"system keeps there cannot be reached or told from here. See to the home by hand while this removal "+
+			"stays open, since starts of the owner's workspaces wait while it does, and only then abandon it "+
+			"(billet workspaces homes abandon)", r.Target)
 	}
 
 	return x.finish(ctx, r, false)
@@ -690,7 +693,7 @@ func (x efsRun) finish(ctx context.Context, r alloc.HomeRemoval, byThisRun bool)
 			"point, whose delete this removal claimed, is proved gone by id", r.Target)
 	}
 
-	if err := x.ledger.FinishHomeRemovalOfRun(record, r.ID, x.id, detail); err != nil {
+	if err := x.ledger.FinishHomeRemovalOfRun(record, r.ID, r.Target, x.id, detail); err != nil {
 		return fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 	}
 

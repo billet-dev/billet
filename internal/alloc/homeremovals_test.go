@@ -368,7 +368,7 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Errorf("a run that lost its claim noted the removal: %v", err)
 	}
 
-	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, "run-a", "done"); !errors.Is(err, ErrHomeRemovalRefused) {
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); !errors.Is(err, ErrHomeRemovalRefused) {
 		t.Errorf("a run that lost its claim finished the removal: %v", err)
 	}
 
@@ -393,7 +393,7 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("a run of an abandoned removal answered %v", err)
 	}
 
-	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, "run-b", "done"); !errors.Is(err, ErrHomeRemovalRefused) {
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-b", "done"); !errors.Is(err, ErrHomeRemovalRefused) {
 		t.Errorf("an abandoned removal was finished: %v", err)
 	}
 
@@ -623,10 +623,12 @@ func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
 		"a phase none of the three": `UPDATE home_removals SET phase = '' WHERE id = $1`,
 		"a window without a run": `UPDATE home_removals SET attempted_until = '2026-12-01T09:00:00.000000000Z' ` +
 			`WHERE id = $1`,
-		"a run without a window":   `UPDATE home_removals SET run = 'x' WHERE id = $1`,
-		"emptied, no run held it":  `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`,
-		"deleting, no run held it": `UPDATE home_removals SET phase = 'deleting' WHERE id = $1`,
-		"open, bound to nothing":   `UPDATE home_removals SET target = '' WHERE id = $1`,
+		"a run without a window":         `UPDATE home_removals SET run = 'x' WHERE id = $1`,
+		"emptied, no run held it":        `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`,
+		"deleting, no run held it":       `UPDATE home_removals SET phase = 'deleting' WHERE id = $1`,
+		"open, bound to nothing":         `UPDATE home_removals SET target = '' WHERE id = $1`,
+		"another backend, an EFS target": `UPDATE home_removals SET backend = 'cephfs' WHERE id = $1`,
+		"an access point no id":          `UPDATE home_removals SET target = '/homes/94/1' WHERE id = $1`,
 	} {
 		id := damaged(false, set)
 
@@ -664,5 +666,53 @@ func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
 			ErrHomeRemovalDamaged) {
 			t.Errorf("a delete's claim of a removal %s answered %v; want it refused as damaged", name, err)
 		}
+	}
+}
+
+// A REMOVAL IS FINISHED ONLY AT DELETING, THROUGH ITS OWN TARGET (#1465): a run that holds it at admitted or
+// emptied, as a ledger restored from before its delete's claim says, or names another access point,
+// finishes nothing.
+func TestARemovalIsFinishedOnlyAtDeletingThroughItsTarget(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const target = "fsap-0123456789abcdef0"
+
+	r, err := a.BeginHomeRemoval(ctx, 95, 1, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+		"operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a finish at admitted answered %v; want it refused", err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "run-a", "emptied"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a finish at emptied answered %v; want it refused", err)
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, "fsap-0123456789abcdef9", "run-a", "done"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a finish through another access point answered %v; want it refused", err)
+	}
+
+	if err := a.FinishHomeRemovalOfRun(ctx, r.ID, target, "run-a", "done"); err != nil {
+		t.Fatalf("a finish at deleting through its target: %v", err)
 	}
 }

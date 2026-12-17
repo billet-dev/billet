@@ -73,10 +73,11 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing' AND run = @run AND run <> '';
 
 -- name: FinishHomeRemovalOfRun :execrows
--- Records an open removal proved done by run, only while run holds it.
+-- Records an open removal proved done by run, only while run holds it, its delete claimed through its
+-- own target.
 UPDATE home_removals
    SET state = 'removed', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND run = @run AND run <> '';
+ WHERE id = @id AND state = 'removing' AND run = @run AND run <> '' AND phase = 'deleting' AND target = @target;
 
 -- name: NoteHomeRemoval :execrows
 -- Records what an open removal's last attempt could not tell, leaving it open.

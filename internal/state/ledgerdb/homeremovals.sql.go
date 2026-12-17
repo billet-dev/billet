@@ -230,7 +230,7 @@ func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalPa
 const finishHomeRemovalOfRun = `-- name: FinishHomeRemovalOfRun :execrows
 UPDATE home_removals
    SET state = 'removed', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing' AND run = $4 AND run <> ''
+ WHERE id = $3 AND state = 'removing' AND run = $4 AND run <> '' AND phase = 'deleting' AND target = $5
 `
 
 type FinishHomeRemovalOfRunParams struct {
@@ -238,15 +238,18 @@ type FinishHomeRemovalOfRunParams struct {
 	FinishedAt string
 	ID         string
 	Run        string
+	Target     string
 }
 
-// Records an open removal proved done by run, only while run holds it.
+// Records an open removal proved done by run, only while run holds it, its delete claimed through its
+// own target.
 func (q *Queries) FinishHomeRemovalOfRun(ctx context.Context, arg FinishHomeRemovalOfRunParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishHomeRemovalOfRun,
 		arg.Detail,
 		arg.FinishedAt,
 		arg.ID,
 		arg.Run,
+		arg.Target,
 	)
 	if err != nil {
 		return 0, err

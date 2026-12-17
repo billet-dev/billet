@@ -205,14 +205,15 @@ func (h *runHomes) DeleteHome(ctx context.Context, target, authority string) (bo
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	// EVERY DELETE ASKED, whatever the fake then answers, so a test's "nothing deleted" is nothing asked.
+	h.deleted = append(h.deleted, target)
+
 	switch {
 	case !h.held[target]:
 		return true, nil
 	case h.tags[target] != authority:
 		return false, errRemovalNotHeld
 	}
-
-	h.deleted = append(h.deleted, target)
 
 	if h.stillThere > 0 {
 		h.stillThere--
@@ -680,7 +681,7 @@ func TestARemovalWhoseAccessPointIsGoneIsDoneOnlyWhereItsDeleteWasClaimed(t *tes
 				return
 			}
 
-			if err == nil || !got.Open || !strings.Contains(err.Error(), "abandon this removal") {
+			if err == nil || !got.Open || !strings.Contains(err.Error(), "while this removal stays open") {
 				t.Fatalf("remove: %+v, %v; want it open, to be abandoned", got, err)
 			}
 		})
@@ -1101,8 +1102,8 @@ type unreadAfterFinish struct {
 	finished bool
 }
 
-func (l *unreadAfterFinish) FinishHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
-	err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, run, detail)
+func (l *unreadAfterFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
+	err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail)
 	l.finished = err == nil
 
 	return err
@@ -1167,8 +1168,8 @@ func TestARemovalOpenElsewhereIsNeverReplaced(t *testing.T) {
 // lostFinish is a ledger whose every finish is recorded and its answer lost.
 type lostFinish struct{ *alloc.Allocator }
 
-func (l lostFinish) FinishHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
-	if err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, run, detail); err != nil {
+func (l lostFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
+	if err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail); err != nil {
 		return err
 	}
 
@@ -1219,6 +1220,7 @@ func TestAnAbandonActsNotAtAllOnADamagedRecord(t *testing.T) {
 		"emptied, no run":    `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`,
 		"a run, no window":   `UPDATE home_removals SET run = 'x' WHERE id = $1`,
 		"bound to nothing":   `UPDATE home_removals SET target = '' WHERE id = $1`,
+		"another backend":    `UPDATE home_removals SET backend = 'cephfs' WHERE id = $1`,
 		"a passed zone time": `UPDATE home_removals SET run = 'x', attempted_until = '2000-01-01T00:00:00.000000000+01:00' WHERE id = $1`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1249,5 +1251,33 @@ func TestAnAbandonActsNotAtAllOnADamagedRecord(t *testing.T) {
 				t.Errorf("the damaged removal reads %+v; want it open", got)
 			}
 		})
+	}
+}
+
+// A RESUME OF A RECORD THIS LEDGER NEVER WROTE SAYS SO, AND ASKS NOTHING (#1465): an open removal bound to
+// no access point is refused as damaged, nothing claimed, read, tagged, readied, asked or deleted.
+func TestAResumeOfADamagedRecordSaysSoAndAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	r := f.staged(t, alloc.HomeRemovalAdmitted)
+
+	if err := f.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE home_removals SET target = '' WHERE id = $1`, r.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.remove(t)
+	if !errors.Is(err, alloc.ErrHomeRemovalDamaged) || !got.Open || got.Run != "" {
+		t.Fatalf("remove: %+v, %v; want it refused as damaged, unclaimed", got, err)
+	}
+
+	if f.homes.reads != 0 || f.homes.asked != 0 || len(f.homes.authorized) != 0 || len(f.homes.readied) != 0 ||
+		len(f.emptier.asks) != 0 || len(f.homes.deleted) != 0 {
+		t.Errorf("read %d, searched %d, tagged %v, readied %v, %d asks, deleted %v; want nothing", f.homes.reads,
+			f.homes.asked, f.homes.authorized, f.homes.readied, len(f.emptier.asks), f.homes.deleted)
 	}
 }

@@ -107,6 +107,12 @@ func (r HomeRemoval) Window() (time.Time, error) {
 		return damaged(fmt.Sprintf("phase %s, which no run moved it to", r.Phase))
 	case r.Open && r.Backend == config.HomesEFS && r.Target == "":
 		return damaged("access point, which an open EFS removal is bound to and this one names none of")
+	case r.Backend == config.HomesEFS && r.Target != "" && !homeAccessPointRe.MatchString(r.Target):
+		return damaged(fmt.Sprintf("access point %q", r.Target))
+	case r.Backend != config.HomesEFS && (r.Target != "" || r.Run != "" || r.Phase != HomeRemovalAdmitted):
+		// A REMOVAL OF ANOTHER BACKEND CARRIES NOTHING ONLY AN EFS REMOVAL'S RUN WRITES.
+		return damaged(fmt.Sprintf("%s record, which carries an EFS removal's access point, run or phase",
+			r.Backend))
 	case r.AttemptedUntil == "":
 		return time.Time{}, nil
 	}
@@ -541,11 +547,16 @@ func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail st
 	})
 }
 
-// FinishHomeRemovalOfRun records open removal id proved done by run, only while run holds it.
-func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
+// FinishHomeRemovalOfRun records open removal id proved done by run, only while run holds it, its record
+// one this ledger wrote, at deleting, through target.
+func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return 0, err
+		}
+
 		return q.FinishHomeRemovalOfRun(ctx, ledgerdb.FinishHomeRemovalOfRunParams{ID: id, Run: run,
-			Detail: boundRemovalDetail(detail), FinishedAt: ts(a.now())})
+			Target: target, Detail: boundRemovalDetail(detail), FinishedAt: ts(a.now())})
 	})
 }
 
