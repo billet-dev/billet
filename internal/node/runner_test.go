@@ -1574,7 +1574,7 @@ func (f *fakeProvider) Launch(ctx context.Context, spec provider.Spec) (*provide
 		return nil, f.launchErr
 	}
 
-	inst := &provider.Instance{ID: "instance-" + spec.Name, Name: spec.Name, Running: true}
+	inst := &provider.Instance{ID: "instance-" + spec.Name, Name: spec.Name, Running: true, RunningObserved: true}
 	f.add(inst)
 
 	if f.launchErr != nil {

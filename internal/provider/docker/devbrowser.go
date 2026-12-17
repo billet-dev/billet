@@ -448,7 +448,7 @@ func (d *DevBrowsers) build(ctx context.Context, builder string) error {
 // held at its hold is, until Destroy; ended only once it failed. A built golden's builder is never
 // one that ended by itself, which the plane would fail its golden for.
 func buildInstance(name string, b buildState) *provider.Instance {
-	return &provider.Instance{ID: name, Name: name, Running: !b.failed, Ended: b.failed}
+	return &provider.Instance{ID: name, Name: name, Running: !b.failed, RunningObserved: !b.failed, Ended: b.failed}
 }
 
 // DaemonFacts are what the daemon runs its containers on: what a dev node offers.
