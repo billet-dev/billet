@@ -3084,7 +3084,8 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
 	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free them (#1403).
+	// jail gone, the reaper may still free its uid and CPUs (#1403), and its tap's name waits for
+	// the lifecycle cleanup, which holds it until its guest's rules are off (#1344).
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 
@@ -3694,7 +3695,8 @@ func (p *Provider) unwind(
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
 	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free them (#1403).
+	// jail gone, the reaper may still free its uid and CPUs (#1403), and its tap's name waits for
+	// the lifecycle cleanup, which holds it until its guest's rules are off (#1344).
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 

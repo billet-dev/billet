@@ -725,6 +725,11 @@ func TestALifecycleOnlyCleanupKeepsItsTapsNameUntilItsRulesAreOff(t *testing.T) 
 
 	k := &egressKernel{}
 	h, _ := egressHarness(t, k)
+
+	// NO WORKSPACE VETH ON THE NAME, whatever the machine running this holds: the reaper's answer
+	// below is the lifecycle record's alone.
+	h.p.linkAlias = func(string) (string, bool, error) { return "", false, nil }
+
 	launchListed(t, h, nil)
 
 	if err := h.p.jailFor(theInstance).remove(); err != nil {

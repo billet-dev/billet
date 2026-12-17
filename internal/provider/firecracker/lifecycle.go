@@ -786,14 +786,19 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 	return p.releaseLifecycle(id)
 }
 
-// releaseHeldTap lets go of a tap's name a lifecycle-only cleanup held until its guest's rules came
-// off, whatever became of the caller's context since: they are off.
+// releaseHeldTap lets go of a tap's name a lifecycle-only cleanup held until its guest's detach ran,
+// whatever became of the caller's context since, within the bound a launch's unwind has: the detach
+// keeps the guest's report first, and rules it could not take off are found again by the next guest
+// given the name, as after any teardown.
 func (p *Provider) releaseHeldTap(ctx context.Context, tap, id string) error {
 	if tap == "" {
 		return nil
 	}
 
-	return p.releaseResources(context.WithoutCancel(ctx), resources{Tap: tap}, id)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.bootWait)
+	defer cancel()
+
+	return p.releaseResources(ctx, resources{Tap: tap}, id)
 }
 
 func (p *Provider) removeLegacyCgroups(id string) error {
