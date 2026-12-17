@@ -516,9 +516,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		reportContextBucket(ctx, env, cfg, skipNetworkProbes, readContextBucket)
 		reportBedrockPrincipal(ctx, env, cfg, skipNetworkProbes, bedrockWhoami)
 
-		reportTimer(ctx, env, "updates", deploy.UpgradeTimerName,
-			"a recorded rollout waits on this host until somebody runs "+
-				"billet host-upgrade --from-rollout")
+		reportUpgradeTimer(ctx, env, cfg)
 
 		a, err := app.NewAllocator(cfg, db)
 		if err != nil {
@@ -1247,8 +1245,33 @@ func reportGuestImageFreshness(ctx context.Context, env cli.Env, cfg *config.Con
 		fmt.Fprintf(env.Stdout, "images   %s: %s\n", name, why)
 	}
 
+	reportRefreshTimer(ctx, env, cfg)
+}
+
+// reportRefreshTimer says how the image refresh's timer stands, as release.automatic asks of it.
+func reportRefreshTimer(ctx context.Context, env cli.Env, cfg *config.Config) {
+	if !cfg.Release.AutomaticUpdates() {
+		reportHeldTimer(ctx, env, "refresh", deploy.ImagesRefreshTimerName,
+			"an image is replaced only by its operator's hand (billet images pull)")
+
+		return
+	}
+
 	reportTimer(ctx, env, "refresh", deploy.ImagesRefreshTimerName,
 		"nothing will replace an image that ages out of GitHub's runner window")
+}
+
+// reportUpgradeTimer says how the upgrade timer stands, as release.automatic asks of it.
+func reportUpgradeTimer(ctx context.Context, env cli.Env, cfg *config.Config) {
+	if !cfg.Release.AutomaticUpdates() {
+		reportHeldTimer(ctx, env, "updates", deploy.UpgradeTimerName,
+			"no recorded rollout is taken up on this host by its timer")
+
+		return
+	}
+
+	reportTimer(ctx, env, "updates", deploy.UpgradeTimerName,
+		"a recorded rollout waits on this host until somebody runs billet host-upgrade --from-rollout")
 }
 
 // reportTimer says whether a packaged timer is enabled, or that it could not ask.
@@ -1262,6 +1285,69 @@ func reportTimer(ctx context.Context, env cli.Env, label, timer, consequence str
 		fmt.Fprintf(env.Stdout, "%-8s %s is NOT enabled; %s (billet local up enables it, or: "+
 			"systemctl enable --now %s)\n", label, timer, consequence, timer)
 	}
+}
+
+// reportHeldTimer is reportTimer's word under `release.automatic: false` (#2222): off is a timer
+// systemd calls both disabled and inactive (or failed), which is right, since its runs would do
+// nothing; enabled, or disabled but still armed, is said with the command that ends it; and
+// anything else is could-not-tell, never off.
+func reportHeldTimer(ctx context.Context, env cli.Env, label, timer, consequence string) {
+	load, unitFile, active, err := timerState(ctx, timer)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "%-8s could not tell how %s stands: %v\n", label, timer, err)
+	case load == "not-found" && unitFile == "" && active == "inactive":
+		fmt.Fprintf(env.Stdout, "%-8s %s is not installed here, so it schedules nothing\n", label, timer)
+	case unitFile == "disabled" && (active == "inactive" || active == "failed"):
+		fmt.Fprintf(env.Stdout, "%-8s %s is off, as release.automatic: false asks; %s\n", label, timer, consequence)
+	case unitFile == "enabled":
+		fmt.Fprintf(env.Stdout, "%-8s %s is enabled, though release.automatic is false: its runs do nothing, "+
+			"and billet local up holds it off\n", label, timer)
+	case unitFile == "disabled":
+		fmt.Fprintf(env.Stdout, "%-8s %s is disabled but still %s, though release.automatic is false; billet "+
+			"local up stops it where its stop reaches nothing else\n", label, timer, active)
+	default:
+		fmt.Fprintf(env.Stdout, "%-8s could not tell how %s stands: systemd says %q and %q\n", label, timer,
+			unitFile, active)
+	}
+}
+
+// timerState asks systemd a timer's load state, its unit-file state and its activity. Off Linux,
+// or where systemctl is absent, the answer is an error, as timerEnabled's is.
+var timerState = func(ctx context.Context, timer string) (string, string, string, error) {
+	if runtime.GOOS != "linux" {
+		return "", "", "", errors.New("no systemd on " + runtime.GOOS)
+	}
+
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		return "", "", "", err
+	}
+
+	out, err := exec.CommandContext(ctx, systemctl, "show", "--property=LoadState", "--property=UnitFileState",
+		"--property=ActiveState", "--", timer).Output()
+	if err != nil {
+		return "", "", "", err
+	}
+
+	var load, unitFile, active string
+
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		if v, ok := strings.CutPrefix(line, "LoadState="); ok {
+			load = v
+		} else if v, ok := strings.CutPrefix(line, "UnitFileState="); ok {
+			unitFile = v
+		} else if v, ok := strings.CutPrefix(line, "ActiveState="); ok {
+			active = v
+		}
+	}
+
+	if load == "" || active == "" {
+		return "", "", "", errors.New("systemctl show named no LoadState or ActiveState")
+	}
+
+	return load, unitFile, active, nil
 }
 
 // reportSealingKeys says whether this host holds every sealing key its

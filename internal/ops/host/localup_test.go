@@ -380,6 +380,12 @@ func (f *fakeConverger) StartTimer(_ context.Context, unit string) error {
 	return nil
 }
 
+func (f *fakeConverger) StopTimer(_ context.Context, unit string) error {
+	f.record("stop-timer " + unit)
+
+	return nil
+}
+
 func (f *fakeConverger) Enable(_ context.Context, unit string) error {
 	f.record("enable " + unit)
 
@@ -1759,7 +1765,7 @@ func TestUpArmsTheTimersEachHostNeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enableTimers(t.Context(), processEnv(), other, loaded, lifeops.UpRequest{WantServer: true})
+	enableTimers(t.Context(), processEnv(), other, loaded, lifeops.UpRequest{WantServer: true}, true)
 	if len(other.trace) != 0 {
 		t.Errorf("a manager with no timers was asked to %v", other.trace)
 	}

@@ -352,6 +352,131 @@ seed_config() {
     return 0
 }
 
+# update_timers acts on what billet's own answer under the lifecycle lock says the
+# configuration asks of the two update timers (#2222): "disable" for one that says
+# `release: {automatic: false}`, whose runs would do nothing, so a pinned host keeps
+# nothing scheduled that could act on a release, even across the package upgrade that
+# moves its pin; "leave" for a configuration billet could not read or whose release
+# block is invalid, which says neither; "enable" as before. An answer without the field
+# is an older billet's, which enables as before; one naming an answer this script does
+# not know touches neither.
+update_timers() {
+    case "$1" in
+        *'"update_timers":"disable"'*)
+            disable_timers
+            ;;
+        *'"update_timers":"enable"'*)
+            enable_timers
+            ;;
+        *'"update_timers":"leave"'*)
+            echo "billet: ${CONF} could not be read or its release block is invalid, so" >&2
+            echo "        billet-upgrade.timer and billet-images-refresh.timer were left as they" >&2
+            echo "        were; once it reads, \`billet local up\` holds them as it says." >&2
+            ;;
+        *'"update_timers":'*)
+            echo "billet: billet answered the update timers with a word this package does not" >&2
+            echo "        know, so billet-upgrade.timer and billet-images-refresh.timer were left" >&2
+            echo "        as they were." >&2
+            ;;
+        *)
+            enable_timers
+            ;;
+    esac
+}
+
+# timer_reaches says, and answers 0, when stopping or disabling the timer named could reach
+# another unit or could not be read whole: an `[Install] Also=` (`systemctl disable`
+# follows it), a unit PartOf it, bound to it, requiring it, holding it as a requisite,
+# named by its PropagatesStopTo or OnSuccess, a SuccessAction other than none, or a unit
+# it pulls in that stops when unneeded. It answers 1 for a timer whose stop reaches
+# nothing else, and 2, quietly, for one systemd wholly says is not installed.
+timer_reaches() {
+    if ! state=$(systemctl show --property=LoadState --property=ActiveState --property=UnitFileState \
+        --property=ConsistsOf --property=BoundBy --property=RequiredBy --property=RequisiteOf \
+        --property=PropagatesStopTo --property=OnSuccess --property=SuccessAction --property=Wants \
+        --property=Requires --property=BindsTo --property=Requisite -- "$1" 2>/dev/null); then
+        echo "billet: $1 could not be read, so it was left as it is, though ${CONF}" >&2
+        echo "        says release.automatic is false; reinstall the package once it reads." >&2
+        return 0
+    fi
+
+    # ABSENT ONLY ON systemd's WHOLE WORD FOR IT: not-found, inactive, no unit file.
+    case "${state}" in
+        *LoadState=not-found*)
+            if printf '%s\n' "${state}" | grep -qx 'ActiveState=inactive' &&
+                printf '%s\n' "${state}" | grep -qx 'UnitFileState='; then
+                return 2
+            fi
+            ;;
+    esac
+
+    # EVERY PROPERTY SAID, EACH AS IT MUST BE.
+    whole=yes
+    for line in LoadState=loaded ConsistsOf= BoundBy= RequiredBy= RequisiteOf= PropagatesStopTo= OnSuccess= \
+        SuccessAction=none; do
+        printf '%s\n' "${state}" | grep -qx "${line}" || whole=no
+    done
+
+    # WHAT IT PULLS IN, none of which may stop when unneeded.
+    for key in Wants Requires BindsTo Requisite; do
+        pulled=$(printf '%s\n' "${state}" | sed -n "s/^${key}=//p")
+        printf '%s\n' "${state}" | grep -q "^${key}=" || whole=no
+        for unit in ${pulled}; do
+            [ "$(systemctl show --property=StopWhenUnneeded --value -- "${unit}" 2>/dev/null)" = no ] || whole=no
+        done
+    done
+
+    unit=$(systemctl cat "$1" 2>/dev/null)
+    read_status=$?
+    printf '%s\n' "${unit}" | grep -Eq '^[[:space:]]*Also[[:space:]]*='
+    also=$?
+
+    if [ "${whole}" != yes ] || [ "${read_status}" -ne 0 ] || [ "${also}" -ne 1 ]; then
+        echo "billet: $1 names an [Install] Also=, a stop that would reach another unit, or" >&2
+        echo "        could not be read whole, so it was left as it is: disabling or stopping it" >&2
+        echo "        could take another unit with it. ${CONF} says release.automatic is false;" >&2
+        echo "        resolve what \`systemctl cat $1\` and \`systemctl show $1\` name, then" >&2
+        echo "        reinstall the package or run \`billet local up\`." >&2
+        return 0
+    fi
+
+    return 1
+}
+
+# disable_timers disables and then stops both update timers, each only once timer_reaches
+# says it reaches nothing else, and again between the two, since the disable reloads
+# systemd and a reload can bring in an override an earlier failed one left pending.
+disable_timers() {
+    if [ ! -d /run/systemd/system ]; then
+        echo "billet: systemd is not running (this looks like an image build or a chroot), so" >&2
+        echo "        billet-upgrade.timer and billet-images-refresh.timer were not disabled, though" >&2
+        echo "        ${CONF} says release.automatic is false; run" >&2
+        echo "        \`systemctl disable --now billet-upgrade.timer billet-images-refresh.timer\`" >&2
+        echo "        on the booted host, or reinstall the package there." >&2
+
+        return 0
+    fi
+
+    for timer in billet-upgrade.timer billet-images-refresh.timer; do
+        timer_reaches "${timer}"
+        [ $? -eq 1 ] || continue
+
+        if ! systemctl disable "${timer}" >/dev/null 2>&1; then
+            echo "billet: ${timer} could not be disabled, though ${CONF} says" >&2
+            echo "        release.automatic is false; run \`billet local up\` to hold it off." >&2
+            continue
+        fi
+
+        timer_reaches "${timer}"
+        [ $? -eq 1 ] || continue
+
+        if ! systemctl stop "${timer}" >/dev/null 2>&1; then
+            echo "billet: ${timer} was disabled but could not be stopped; run \`billet local up\`" >&2
+            echo "        to hold it off." >&2
+        fi
+    done
+}
+
 enable_timers() {
     # AN IMAGE BUILD OR A CHROOT HAS NO RUNNING SYSTEMD, and booting it does not
     # re-run this scriptlet, so work skipped here is work nobody will do unless
@@ -426,7 +551,7 @@ unit_decisions() {
     seeded=0
     seed_config || seeded=$?
 
-    enable_timers
+    update_timers "${again}"
 
     return "${seeded}"
 }
