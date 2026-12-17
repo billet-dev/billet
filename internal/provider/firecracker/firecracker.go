@@ -50,6 +50,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -443,6 +444,10 @@ type Provider struct {
 	mountIDFn         func(path string) (uint64, error)
 	bootIDPath        string
 	kernelRelease     func() (string, error)
+	// checkKVM is whether this machine can run a hardware-accelerated guest; a test answers it.
+	checkKVM func() error
+	// cgroupUnreadSaid is when cgroupKnown last said a cgroup could not be read, in unix nanoseconds.
+	cgroupUnreadSaid atomic.Int64
 
 	// bootWait bounds how long Launch waits for a VMM to answer its own API.
 	bootWait time.Duration
@@ -795,6 +800,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.mountIDFn = mountIDOf
 	p.bootIDPath = "/proc/sys/kernel/random/boot_id"
 	p.kernelRelease = kernelRelease
+	p.checkKVM = checkKVM
 	p.cpuSysfs = cpuSysfs
 	p.createNS = func() (netNamespace, error) {
 		ns, err := workspacenet.Create()
@@ -3101,9 +3107,9 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	// THE CGROUP LAST OF WHAT THE VMM HAD, ONCE ITS JAIL IS GONE (#1392): emptied, it is the
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
-	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free its uid and CPUs (#1403), and its tap's name waits for
-	// the lifecycle cleanup, which holds it until its guest's rules are off (#1344).
+	// One that will not go stops this teardown before it releases the claims itself, and the reaper
+	// frees none of them while its lifecycle record stands (#1344, #1403): the lifecycle cleanup
+	// that finishes it lets them go once the cgroup is removed.
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 
@@ -3712,9 +3718,9 @@ func (p *Provider) unwind(
 	// THE CGROUP LAST OF WHAT THE VMM HAD, ONCE ITS JAIL IS GONE (#1392): emptied, it is the
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
-	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free its uid and CPUs (#1403), and its tap's name waits for
-	// the lifecycle cleanup, which holds it until its guest's rules are off (#1344).
+	// One that will not go stops this teardown before it releases the claims itself, and the reaper
+	// frees none of them while its lifecycle record stands (#1344, #1403): the lifecycle cleanup
+	// that finishes it lets them go once the cgroup is removed.
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 
@@ -3920,7 +3926,8 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 // `Not started` is false, and it is the state that looks alive: a VMM which was
 // configured and never started has a socket, a pid and a jail, and will never run
 // anything, because whatever would have started it is gone. It is this backend's
-// `created` container.
+// `created` container. A state the API does not document is neither, and answers an
+// error (#1403), so no caller destroys it as not running.
 func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 	running, _, err := p.runState(ctx, j)
 
@@ -3930,8 +3937,8 @@ func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 // runState reports, in order, running's answer and whether the VMM process is
 // proved to have exited, which is the only thing firecracker has that says
 // execution ENDED: a
-// paused VMM, one never started and one in a state billet does not know are all
-// not running and not ended.
+// paused VMM and one never started are not running and not ended, and one in a state
+// billet does not know is neither, an error (#1403).
 //
 // A GONE SOCKET IS NOT AN EXITED PROCESS. Unlinking a Unix socket leaves its
 // listener and the guest running, so `ended` needs the VMM's cgroup emptied, or
@@ -3986,7 +3993,18 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 			"billet cannot say whether %s is running", j.id, bounded(info.ID), j.id)
 	}
 
-	return info.State == stateRunning, false, nil
+	// ONLY THE STATES THE API DOCUMENTS (#1403), as notExecuting holds them: an answer it does not
+	// (none, or one a later version adds) is neither running nor stopped, and a recovery destroys
+	// what is not running.
+	switch info.State {
+	case stateRunning:
+		return true, false, nil
+	case statePaused, stateNotStarted:
+		return false, false, nil
+	}
+
+	return false, false, fmt.Errorf("firecracker: %s answers the state %s, which is not one billet knows, so "+
+		"whether it is running cannot be told", j.id, bounded(info.State))
 }
 
 // execRunner runs the jailer or ip, and returns standard output.
