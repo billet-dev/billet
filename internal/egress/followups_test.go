@@ -1406,6 +1406,74 @@ func TestAnAdoptedGuestsNamesAFlushTookAreGivenBack(t *testing.T) {
 	}
 }
 
+// NAMES NOT GIVEN BACK FOR A MAP THAT COULD NOT BE READ ARE ASKED AGAIN (#1344): the guest's rules
+// are in force by the next sweep, so no reinstall asks, and without the guest remembering, they
+// would stay withheld until another flush or its end.
+func TestNamesAMapCouldNotTellAreAskedAgainAtAHealthySweep(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	aFoundGuest(f, 0xb1e70009)
+	f.guests = guestsMap("bt-2", "job_"+guestKey)
+
+	h := aHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+	h.Prepare(t.Context())
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	// THE FLUSH, AND A MAP THAT CANNOT BE READ WHEN THE RULES GO BACK.
+	f.mu.Lock()
+	f.tableListing = func(string) string { return `{"nftables":[]}` }
+	f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+	f.failRoutedGuests = true
+	f.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	kept := a != nil && slices.Contains(a.also, "bt-2")
+	mark := uint32(0)
+	if a != nil {
+		mark = a.mark
+	}
+	h.mu.Unlock()
+
+	if !kept {
+		t.Fatal("bt-2 was given back although a map that would show it could not be read")
+	}
+
+	// A HEALTHY SWEEP: its rules in force, every map read.
+	f.mu.Lock()
+	f.tableListing = func(call string) string { return anEnforcingListing(call, mark) }
+	f.failRoutedGuests = false
+	before := len(f.scripts)
+	f.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	f.mu.Lock()
+	reinstalled := slices.ContainsFunc(f.scripts[before:], func(s string) bool {
+		return strings.Contains(s, "add chain bridge billet_egress job_"+guestKey)
+	})
+	f.mu.Unlock()
+
+	h.mu.Lock()
+	a = h.live[guestKey]
+	kept = a != nil && slices.Contains(a.also, "bt-2")
+	booked := h.byIface["bt-2"] == guestKey
+	h.mu.Unlock()
+
+	if reinstalled {
+		t.Fatal("the healthy sweep put the rules back, so it does not show they were asked again by themselves")
+	}
+
+	if a == nil || kept || booked {
+		t.Fatalf("after a healthy sweep the guest is %v, bt-2 among its names %v and booked to it %v; want it "+
+			"given back", a != nil, kept, booked)
+	}
+}
+
 // RULES WHOSE POLICY THIS PROCESS NEVER HELD TAKE A LIST'S OBJECTS WITH THEM, REPORT OR NOT
 // (#1296): a guest whose file could not be read and whose deny chain is gone may have had a
 // list, and keeping a report of it says nothing of which.

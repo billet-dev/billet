@@ -116,6 +116,9 @@ type attached struct {
 	// also are the other interfaces a scan found dispatching to this guest by name (#1296):
 	// rules found on more than one come off only on proof for every one of them.
 	also []string
+	// namesPending says a flush took rules of also's names and the maps that would show which could
+	// not be read when they were put back (#1344): every sweep that serves the guest asks again.
+	namesPending bool
 	// unproved says a live guest was booked from rules an earlier process left on the word of
 	// an inventory alone, with no file of this node's for it: a detach takes its rules off only
 	// on the proof found rules need, since a key is no proof they are this node's (#1296).
@@ -1848,6 +1851,12 @@ func (h *Host) verify(ctx context.Context) {
 		if a.Kind == Routed && !a.lost && a.applied != "" {
 			h.unrefusePort(ctx, a, held)
 		}
+
+		// NAMES A FLUSH TOOK, NOT GIVEN BACK WHEN THEIR MAPS COULD NOT BE READ (#1344), are asked again at
+		// every sweep that serves the guest, until they can be.
+		if !a.lost && a.applied != "" && a.namesPending {
+			h.forgetFlushedNames(ctx, a)
+		}
 	}
 }
 
@@ -2737,6 +2746,14 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 
 	still := map[string]bool{}
 
+	// ASKED AGAIN WHILE IT CANNOT TELL, at every sweep that serves the guest: its rules in force by then,
+	// no reinstall asks it.
+	unread := func() {
+		h.mu.Lock()
+		a.namesPending = true
+		h.mu.Unlock()
+	}
+
 	for _, kind := range []Kind{BridgePort, Routed} {
 		family, table, _ := strings.Cut(kind.table(), " ")
 
@@ -2748,12 +2765,16 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 		for _, m := range names {
 			elements, err := h.listMap(ctx, family, table, m)
 			if err != nil {
+				unread()
+
 				return
 			}
 
 			for _, e := range elements {
 				var iface string
 				if err := json.Unmarshal(e.key, &iface); err != nil {
+					unread()
+
 					return
 				}
 
@@ -2779,6 +2800,7 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 
 	a.also = kept
 	a.closeOn = slices.DeleteFunc(slices.Clone(a.closeOn), func(t closeTarget) bool { return dropped(t.iface) })
+	a.namesPending = false
 }
 
 // resetCounters zeroes a new listed guest's refusal counters once its rules are in (#1344): `add
