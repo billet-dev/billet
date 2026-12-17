@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -3110,5 +3111,50 @@ func TestARoutedGuestsStorageComesAheadOfItsRefusals(t *testing.T) {
 		"ip daddr { 192.168.40.0/24 } ip daddr != 10.77.0.28/30 tcp dport { %s } counter reject with tcp reset",
 		StoragePorts)) || strings.Contains(closed, "meta mark set 0xb1e80000") {
 		t.Errorf("a routed guest's closed storage network is not reset first:\n%s", closed)
+	}
+}
+
+// RULES KEPT FOR LATER ARE BOOKED UNDER EVERY NAME NO OTHER GUEST HOLDS (#1344): where another
+// guest holds their primary interface, their other names were dropped from the books, so one
+// could be handed out as free while they still dispatched on it, and its attach failed until a
+// restart. The name another holds stays that guest's, the kept rules are owed their removal, and
+// taking them off the books drops only their own names.
+func TestRulesKeptForLaterAreBookedUnderTheNamesNoOtherHolds(t *testing.T) {
+	t.Parallel()
+
+	h := aHost(t, newFakeNft())
+	h.Prepare(t.Context())
+
+	const other, alsoName = "billet-other", "bw-3"
+
+	h.mu.Lock()
+	h.byIface[guestTap] = other
+	h.mu.Unlock()
+
+	kept := &attached{Attachment: aGuest(), also: []string{alsoName}}
+	h.keepForLater(kept)
+
+	h.mu.Lock()
+	books := maps.Clone(h.byIface)
+	found := h.foundOnStart[guestKey]
+	h.mu.Unlock()
+
+	if books[guestTap] != other || books[alsoName] != guestKey {
+		t.Fatalf("the books after keeping rules for later = %v, want %s still %s's and %s %s's", books, guestTap,
+			other, alsoName, guestKey)
+	}
+
+	if found != kept || !kept.removalOnly {
+		t.Fatalf("the kept rules are found %v, removal only %v; want them booked, owed their removal", found != nil,
+			kept.removalOnly)
+	}
+
+	h.mu.Lock()
+	taken := h.takeLocked(guestKey)
+	books = maps.Clone(h.byIface)
+	h.mu.Unlock()
+
+	if taken != kept || books[guestTap] != other || len(books) != 1 {
+		t.Fatalf("the books once the kept rules are taken off = %v, want only %s, still %s's", books, guestTap, other)
 	}
 }

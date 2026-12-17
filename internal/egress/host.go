@@ -3654,19 +3654,24 @@ func (h *Host) settleFailedInstall(ctx context.Context, a *attached, restoring b
 }
 
 // keepForLater puts rules that would not come off back on the books, for the next guest on
-// their interface and the next recovery, which owe them only their removal. Unless another
-// holds their interface.
+// their interface and the next recovery, which owe them only their removal: UNDER EVERY NAME OF
+// THEIRS NO OTHER GUEST HOLDS (#1344), so a name another holds stays that guest's, and the rest
+// are never handed out as free while these rules still dispatch on them. Their removal reads
+// what dispatches to their key alone (dispatchOf), and their unbooking (takeLocked) drops only
+// a name booked to them.
 func (h *Host) keepForLater(a *attached) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	a.removalOnly = true
+	a.mayByMain = a.mayByMain || a.anyRouted()
+	h.foundOnStart[a.Key] = a
 
-	if holder, held := h.byIface[a.Interface]; held && holder != a.Key {
-		return
+	for _, iface := range a.interfaces() {
+		if holder, held := h.byIface[iface]; !held || holder == a.Key {
+			h.byIface[iface] = a.Key
+		}
 	}
-
-	h.bookFoundLocked(a)
 }
 
 // admit adds addresses to a guest's set and returns once they are there. What is
