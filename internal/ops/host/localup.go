@@ -326,10 +326,11 @@ func runLocalUp(ctx context.Context, env cli.Env, o upOptions) error {
 	// THE TIMERS ARE DECIDED FROM THE CONFIGURATION AS IT READS NOW, under the lock: the one loaded
 	// before it may have said otherwise about release.automatic (#2222).
 	if now, err := config.Load(o.configPath); err != nil {
-		fmt.Fprintf(env.Stdout, "timer    the configuration could not be read again under the lock (%v), so the "+
-			"timers were left as they are\n", err)
+		fmt.Fprintf(env.Stdout, "timer    the configuration could not be read again under the lock (%v), so "+
+			"the update timers were left as they are\n", err)
+		enableTimers(ctx, env, c, cfg, req, false)
 	} else {
-		enableTimers(ctx, env, c, now, req)
+		enableTimers(ctx, env, c, now, req, true)
 	}
 
 	if err := enableScheduledAgents(ctx, env, c); err != nil {
@@ -399,7 +400,12 @@ func enableScheduledAgents(ctx context.Context, env cli.Env, c converger) error 
 //
 // SYSTEMD ONLY, by the manager's name: launchd has no timers, and the Mac's
 // scheduled agents are enableScheduledAgents' job.
-func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Config, req lifeops.UpRequest) {
+//
+// updates says whether the configuration's word on the update timers is known: false, its read
+// again under the lock having failed, arms the backup timer alone and leaves the update timers.
+func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Config, req lifeops.UpRequest,
+	updates bool,
+) {
 	if c.ManagerName() != "systemd" {
 		return
 	}
@@ -415,13 +421,13 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 	if req.WantServer {
 		timers = append(timers, deploy.BackupTimerName)
 
-		if automatic {
+		if updates && automatic {
 			timers = append(timers, deploy.UpgradeTimerName)
 		}
 	}
 
 	// A DOCKER NODE TAKES UP BILLET'S IMAGE TOO, when a tier runs it (ADR-037).
-	if automatic && cfg.Node != nil && (cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Ceph != nil ||
+	if updates && automatic && cfg.Node != nil && (cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Ceph != nil ||
 		cfg.Node.Provider == config.ProviderDocker && len(opsimages.DockerTierImages(cfg)) > 0) {
 		timers = append(timers, deploy.ImagesRefreshTimerName)
 	}
@@ -454,7 +460,7 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 		fmt.Fprintf(env.Stdout, "timer    %s enabled and armed\n", timer)
 	}
 
-	if !automatic {
+	if updates && !automatic {
 		for _, timer := range []string{deploy.UpgradeTimerName, deploy.ImagesRefreshTimerName} {
 			holdTimer(ctx, env, c, timer)
 		}
@@ -464,8 +470,8 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 // heldTimerNeighbours are the units a timer's `[Install] Also=` could take with it when it is
 // disabled, whose enablement holdTimer compares before and after.
 var heldTimerNeighbours = []string{
-	deploy.ServerUnitName, deploy.NodeUnitName, deploy.BackupTimerName,
-	deploy.UpgradeTimerName, deploy.ImagesRefreshTimerName,
+	deploy.ServerUnitName, deploy.NodeUnitName, deploy.GatewayUnitName, deploy.GatewaySocketName,
+	deploy.BackupTimerName, deploy.NodeBackupTimerName, deploy.UpgradeTimerName, deploy.ImagesRefreshTimerName,
 }
 
 // holdTimer disables and disarms an update timer `release.automatic: false` holds off, saying
@@ -483,42 +489,42 @@ func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
 		return
 	}
 
-	switch enablement.Enabled {
-	case lifeops.Yes:
+	switch {
+	case enablement.Enabled == lifeops.Yes:
+		// A DISABLE CAN REMOVE LINKS AND STILL FAIL, so what it did is read whatever it answered.
 		before := neighbourEnablement(ctx, c, timer)
-
-		if err := c.Disable(ctx, timer); err != nil {
-			fmt.Fprintf(env.Stdout, "timer    %s: could not be disabled (%v), though release.automatic is false; "+
-				"run: systemctl disable --now %s\n", timer, err, timer)
-
-			return
-		}
+		disableErr := c.Disable(ctx, timer)
 
 		sayCollateral(env, timer, before, neighbourEnablement(ctx, c, timer))
 
 		if after, err := c.EnabledNow(ctx, timer); err != nil || after.Enabled != lifeops.No {
-			fmt.Fprintf(env.Stdout, "timer    %s: disabled, and systemd then says %q (%v); run: systemctl "+
-				"disable --now %s\n", timer, after.How, err, timer)
+			fmt.Fprintf(env.Stdout, "timer    %s: the disable answered %v, and systemd then says %q (%v), though "+
+				"release.automatic is false; run: systemctl disable --now %s\n", timer, disableErr, after.How, err, timer)
 
 			return
 		}
-	case lifeops.No:
+	case enablement.Enabled == lifeops.No:
+	case enablement.How == "":
+		fmt.Fprintf(env.Stdout, "timer    %s: systemd names no unit file for it, so it is not installed here and "+
+			"schedules nothing\n", timer)
+
+		return
 	default:
-		fmt.Fprintf(env.Stdout, "timer    %s: systemd says %q, a state billet has no rule for (or it is not "+
-			"installed), so it was left as it is, though release.automatic is false\n", timer, enablement.How)
+		fmt.Fprintf(env.Stdout, "timer    %s: systemd says %q, a state billet has no rule for, so it was left as it "+
+			"is, though release.automatic is false\n", timer, enablement.How)
 
 		return
 	}
 
 	if err := c.StopTimer(ctx, timer); err != nil {
-		fmt.Fprintf(env.Stdout, "timer    %s: disabled but could not be stopped (%v); run: systemctl stop %s\n",
+		fmt.Fprintf(env.Stdout, "timer    %s: disabled but not stopped (%v); run: systemctl stop %s\n",
 			timer, err, timer)
 
 		return
 	}
 
-	fmt.Fprintf(env.Stdout, "timer    %s disabled and stopped: release.automatic is false, so a release "+
-		"reaches this host only by its operator's hand\n", timer)
+	fmt.Fprintf(env.Stdout, "timer    %s disabled and stopped: release.automatic is false, so it schedules "+
+		"nothing\n", timer)
 }
 
 // neighbourEnablement is the enablement of every unit in heldTimerNeighbours but timer, nil where
@@ -556,6 +562,14 @@ func sayCollateral(env cli.Env, timer string, before, after map[string]lifeops.E
 	for _, unit := range heldTimerNeighbours {
 		was, ok := before[unit]
 		if !ok || after[unit] == was {
+			continue
+		}
+
+		// THE OTHER UPDATE TIMER IS HELD TOO, so its going is said and never undone.
+		if unit == deploy.UpgradeTimerName || unit == deploy.ImagesRefreshTimerName {
+			fmt.Fprintf(env.Stdout, "timer    disabling %s also changed %s from %q to %q (an [Install] Also=), "+
+				"which release.automatic: false holds off too\n", timer, unit, was.How, after[unit].How)
+
 			continue
 		}
 

@@ -384,9 +384,11 @@ update_timers() {
     esac
 }
 
-# disable_timers disables and stops both update timers, but never one whose unit names
-# an `[Install] Also=`: `systemctl disable` follows it, and would take another unit's
-# enablement (the backup timer's, a service's) along without a word.
+# disable_timers disables and stops both update timers, a timer systemd says is not
+# installed quietly left alone, but never one it could not read, one whose unit names an
+# `[Install] Also=` (`systemctl disable` follows it, and would take another unit's
+# enablement along without a word), or one whose stop would carry to another unit (a
+# service PartOf it, bound to it, or named by its PropagatesStopTo).
 disable_timers() {
     if [ ! -d /run/systemd/system ]; then
         echo "billet: systemd is not running (this looks like an image build or a chroot), so" >&2
@@ -399,10 +401,31 @@ disable_timers() {
     fi
 
     for timer in billet-upgrade.timer billet-images-refresh.timer; do
-        if systemctl cat "${timer}" 2>/dev/null | grep -Eq '^[[:space:]]*Also[[:space:]]*='; then
-            echo "billet: ${timer} names an [Install] Also=, so it was not disabled: disabling" >&2
-            echo "        it would disable that unit too. ${CONF} says release.automatic is" >&2
-            echo "        false; remove the Also= and run \`systemctl disable --now ${timer}\`." >&2
+        if ! state=$(systemctl show --property=LoadState --property=ConsistsOf --property=BoundBy \
+            --property=PropagatesStopTo -- "${timer}" 2>/dev/null); then
+            echo "billet: ${timer} could not be read, so it was left as it is, though ${CONF}" >&2
+            echo "        says release.automatic is false; run \`systemctl disable --now ${timer}\`." >&2
+            continue
+        fi
+
+        case "${state}" in
+            *LoadState=not-found*)
+                continue
+                ;;
+        esac
+
+        printf '%s\n' "${state}" | grep -Eq '^(ConsistsOf|BoundBy|PropagatesStopTo)=.+'
+        carried=$?
+        unit=$(systemctl cat "${timer}" 2>/dev/null)
+        read_status=$?
+        printf '%s\n' "${unit}" | grep -Eq '^[[:space:]]*Also[[:space:]]*='
+        also=$?
+
+        if [ "${carried}" -ne 1 ] || [ "${read_status}" -ne 0 ] || [ "${also}" -ne 1 ]; then
+            echo "billet: ${timer} names an [Install] Also=, a stop that would carry to another" >&2
+            echo "        unit, or could not be read, so it was not disabled: disabling it could take" >&2
+            echo "        another unit with it. ${CONF} says release.automatic is false; see" >&2
+            echo "        \`systemctl cat ${timer}\` and run \`systemctl disable --now ${timer}\`." >&2
             continue
         fi
 

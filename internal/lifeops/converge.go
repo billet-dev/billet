@@ -1654,10 +1654,39 @@ func (c *Converger) StartTimer(ctx context.Context, unit string) error {
 
 // StopTimer stops a timer unit and proves it disarmed: inactive or failed, so its next elapse
 // is scheduled nowhere. A timer has no process to wait for, as StartTimer says, and a service it
-// started is not stopped with it.
+// started is not stopped with it. A stop that would carry to another unit (one PartOf it, bound to
+// it, or named by its PropagatesStopTo, which an operator's override can add) is refused before
+// anything is stopped, as is one whose dependents could not be read.
 func (c *Converger) StopTimer(ctx context.Context, unit string) error {
 	ctx, cancel := c.inspector.bounded(ctx)
 	defer cancel()
+
+	deps, err := c.inspector.exec(ctx, []string{"show", "--property=ConsistsOf", "--property=BoundBy",
+		"--property=PropagatesStopTo", "--", unit})
+	if err != nil {
+		return fmt.Errorf("read what stopping %s would stop: %w", unit, err)
+	}
+
+	seen := map[string]bool{}
+
+	for line := range strings.SplitSeq(string(deps), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+
+		seen[key] = true
+
+		if strings.TrimSpace(value) != "" {
+			return fmt.Errorf("%s was not stopped: its stop would carry to %s (%s)", unit, strings.TrimSpace(value), key)
+		}
+	}
+
+	for _, key := range []string{"ConsistsOf", "BoundBy", "PropagatesStopTo"} {
+		if !seen[key] {
+			return fmt.Errorf("%s was not stopped: systemd did not say its %s", unit, key)
+		}
+	}
 
 	if _, err := c.inspector.exec(ctx, []string{"stop", "--", unit}); err != nil {
 		return fmt.Errorf("stop %s: %w", unit, err)

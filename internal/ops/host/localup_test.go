@@ -1765,7 +1765,7 @@ func TestUpArmsTheTimersEachHostNeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enableTimers(t.Context(), processEnv(), other, loaded, lifeops.UpRequest{WantServer: true})
+	enableTimers(t.Context(), processEnv(), other, loaded, lifeops.UpRequest{WantServer: true}, true)
 	if len(other.trace) != 0 {
 		t.Errorf("a manager with no timers was asked to %v", other.trace)
 	}

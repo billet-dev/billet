@@ -112,7 +112,7 @@ func TestUpHoldsBothUpdateTimersWhateverTheHostRuns(t *testing.T) {
 		deploy.UpgradeTimerName: "enabled", deploy.ImagesRefreshTimerName: "enabled",
 	}}
 
-	enableTimers(t.Context(), processEnv(), f, heldConfig(t), lifeops.UpRequest{})
+	enableTimers(t.Context(), processEnv(), f, heldConfig(t), lifeops.UpRequest{}, true)
 
 	trace := strings.Join(f.trace, " → ")
 
@@ -247,10 +247,18 @@ func TestCheckHoldsAPinnedHostsUpgradeTimerOff(t *testing.T) {
 		{"disabled", "failed", nil, " is off, as release.automatic: false asks"},
 		{"enabled", "active", nil, " is enabled, though release.automatic is false: its runs do nothing"},
 		{"disabled", "active", nil, " is disabled but still active"},
-		{"", "inactive", nil, "could not tell how"},
+		{"", "inactive", nil, " is not installed here, so it schedules nothing"},
+		{"linked", "inactive", nil, "could not tell how"},
 		{"", "", errors.New("no systemd"), "could not tell how"},
 	} {
-		timerState = func(context.Context, string) (string, string, error) { return c.unitFile, c.active, c.err }
+		timerState = func(context.Context, string) (string, string, string, error) {
+			load := "loaded"
+			if c.unitFile == "" && c.active == "inactive" {
+				load = "not-found"
+			}
+
+			return load, c.unitFile, c.active, c.err
+		}
 
 		var out bytes.Buffer
 

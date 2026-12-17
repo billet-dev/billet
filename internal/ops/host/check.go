@@ -1245,6 +1245,11 @@ func reportGuestImageFreshness(ctx context.Context, env cli.Env, cfg *config.Con
 		fmt.Fprintf(env.Stdout, "images   %s: %s\n", name, why)
 	}
 
+	reportRefreshTimer(ctx, env, cfg)
+}
+
+// reportRefreshTimer says how the image refresh's timer stands, as release.automatic asks of it.
+func reportRefreshTimer(ctx context.Context, env cli.Env, cfg *config.Config) {
 	if !cfg.Release.AutomaticUpdates() {
 		reportHeldTimer(ctx, env, "refresh", deploy.ImagesRefreshTimerName,
 			"an image is replaced only by its operator's hand (billet images pull)")
@@ -1260,7 +1265,7 @@ func reportGuestImageFreshness(ctx context.Context, env cli.Env, cfg *config.Con
 func reportUpgradeTimer(ctx context.Context, env cli.Env, cfg *config.Config) {
 	if !cfg.Release.AutomaticUpdates() {
 		reportHeldTimer(ctx, env, "updates", deploy.UpgradeTimerName,
-			"a release reaches this host only by its operator's hand")
+			"no recorded rollout is taken up on this host by its timer")
 
 		return
 	}
@@ -1287,11 +1292,13 @@ func reportTimer(ctx context.Context, env cli.Env, label, timer, consequence str
 // nothing; enabled, or disabled but still armed, is said with the command that ends it; and
 // anything else is could-not-tell, never off.
 func reportHeldTimer(ctx context.Context, env cli.Env, label, timer, consequence string) {
-	unitFile, active, err := timerState(ctx, timer)
+	load, unitFile, active, err := timerState(ctx, timer)
 
 	switch {
 	case err != nil:
 		fmt.Fprintf(env.Stdout, "%-8s could not tell how %s stands: %v\n", label, timer, err)
+	case load == "not-found":
+		fmt.Fprintf(env.Stdout, "%-8s %s is not installed here, so it schedules nothing\n", label, timer)
 	case unitFile == "disabled" && (active == "inactive" || active == "failed"):
 		fmt.Fprintf(env.Stdout, "%-8s %s is off, as release.automatic: false asks; %s\n", label, timer, consequence)
 	case unitFile == "enabled":
@@ -1306,39 +1313,41 @@ func reportHeldTimer(ctx context.Context, env cli.Env, label, timer, consequence
 	}
 }
 
-// timerState asks systemd a timer's unit-file state and its activity. Off Linux, or where
-// systemctl is absent, the answer is an error, as timerEnabled's is.
-var timerState = func(ctx context.Context, timer string) (string, string, error) {
+// timerState asks systemd a timer's load state, its unit-file state and its activity. Off Linux,
+// or where systemctl is absent, the answer is an error, as timerEnabled's is.
+var timerState = func(ctx context.Context, timer string) (string, string, string, error) {
 	if runtime.GOOS != "linux" {
-		return "", "", errors.New("no systemd on " + runtime.GOOS)
+		return "", "", "", errors.New("no systemd on " + runtime.GOOS)
 	}
 
 	systemctl, err := exec.LookPath("systemctl")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
-	out, err := exec.CommandContext(ctx, systemctl, "show", "--property=UnitFileState",
+	out, err := exec.CommandContext(ctx, systemctl, "show", "--property=LoadState", "--property=UnitFileState",
 		"--property=ActiveState", "--", timer).Output()
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
-	var unitFile, active string
+	var load, unitFile, active string
 
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if v, ok := strings.CutPrefix(line, "UnitFileState="); ok {
+		if v, ok := strings.CutPrefix(line, "LoadState="); ok {
+			load = v
+		} else if v, ok := strings.CutPrefix(line, "UnitFileState="); ok {
 			unitFile = v
 		} else if v, ok := strings.CutPrefix(line, "ActiveState="); ok {
 			active = v
 		}
 	}
 
-	if active == "" {
-		return "", "", errors.New("systemctl show named no ActiveState")
+	if load == "" || active == "" {
+		return "", "", "", errors.New("systemctl show named no LoadState or ActiveState")
 	}
 
-	return unitFile, active, nil
+	return load, unitFile, active, nil
 }
 
 // reportSealingKeys says whether this host holds every sealing key its

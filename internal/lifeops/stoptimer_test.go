@@ -6,28 +6,39 @@ import (
 	"testing"
 )
 
-// A TIMER IS STOPPED AND PROVED DISARMED (#2222): StopTimer stops it by name and asks systemd
-// its ActiveState after, accepting inactive or failed (a failed timer schedules nothing), and
-// refuses one still active, an empty answer, or a show that failed, saying what it saw.
+// A TIMER IS STOPPED AND PROVED DISARMED (#2222): StopTimer reads what its stop would carry to,
+// stops it by name and asks systemd its ActiveState after, accepting inactive or failed (a failed
+// timer schedules nothing), and refuses one still active, an empty answer, a show that failed, or
+// a timer whose stop would carry to another unit, saying what it saw.
 func TestStopTimerProvesTheTimerDisarmed(t *testing.T) {
 	t.Parallel()
 
 	const timer = "billet-upgrade.timer"
 
+	quiet := "ConsistsOf=\nBoundBy=\nPropagatesStopTo=\n"
+
 	for _, c := range []struct {
-		name  string
-		state string
-		fail  bool
-		ok    bool
+		name     string
+		state    string
+		fail     bool
+		failShow bool
+		stopped  bool
+		ok       bool
+		says     string
 	}{
-		{"inactive", "ActiveState=inactive\n", false, true},
-		{"failed", "ActiveState=failed\n", false, true},
-		{"still active", "ActiveState=active\n", false, false},
-		{"empty", "ActiveState=\n", false, false},
-		{"unreadable", "", true, false},
+		{"inactive", quiet + "ActiveState=inactive\n", false, false, true, true, ""},
+		{"failed", quiet + "ActiveState=failed\n", false, false, true, true, ""},
+		{"still active", quiet + "ActiveState=active\n", false, false, true, false, "rather than inactive"},
+		{"empty", quiet + "ActiveState=\n", false, false, true, false, "rather than inactive"},
+		{"a service part of it", "ConsistsOf=billet-server.service\nBoundBy=\nPropagatesStopTo=\nActiveState=active\n",
+			false, false, false, false, "would carry to billet-server.service"},
+		{"a stop it propagates", "ConsistsOf=\nBoundBy=\nPropagatesStopTo=billet-node.service\nActiveState=active\n",
+			false, false, false, false, "would carry to billet-node.service"},
+		{"unreadable", "", true, false, false, false, ""},
+		{"show fails", quiet, false, true, false, false, "read what stopping"},
 	} {
 		h := newHost(t)
-		a := &answers{reply: map[string]string{timer: c.state}}
+		a := &answers{reply: map[string]string{timer: c.state}, failShow: c.failShow}
 
 		if c.fail {
 			a.fail = errors.New("systemctl could not be run")
@@ -39,18 +50,21 @@ func TestStopTimerProvesTheTimerDisarmed(t *testing.T) {
 			t.Errorf("%s: StopTimer answered %v, want ok %t", c.name, err, c.ok)
 		}
 
-		if c.fail {
-			continue
+		if c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)) {
+			t.Errorf("%s: StopTimer answered %v, want it to say %q", c.name, err, c.says)
 		}
 
-		if len(a.calls) < 2 || strings.Join(a.calls[0], " ") != "stop -- "+timer ||
-			strings.Join(a.calls[1], " ") != "show --property=ActiveState --value -- "+timer {
-			t.Errorf("%s: StopTimer asked %v, want a stop of the timer by name and then its ActiveState", c.name,
+		var stops int
+
+		for _, call := range a.calls {
+			if strings.Join(call, " ") == "stop -- "+timer {
+				stops++
+			}
+		}
+
+		if c.stopped != (stops == 1) {
+			t.Errorf("%s: StopTimer stopped the timer %d times, want stopped %t (calls %v)", c.name, stops, c.stopped,
 				a.calls)
-		}
-
-		if !c.ok && err != nil && !strings.Contains(err.Error(), timer) {
-			t.Errorf("%s: the refusal did not name the timer: %v", c.name, err)
 		}
 	}
 }

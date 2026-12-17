@@ -330,8 +330,23 @@ cat >/shim/systemctl <<'SHIM'
 #!/bin/sh
 printf "systemctl %s\n" "$*" >>/calls
 [ "$1" != is-active ] || exit 3
-if [ "$1" = cat ] && [ -n "${ALSO_TIMER:-}" ] && [ "$2" = "${ALSO_TIMER}" ]; then
-    printf '[Install]\nAlso=billet-backup.timer\n'
+last=""
+for a in "$@"; do last=$a; done
+if [ "$1" = show ]; then
+    [ "${last}" != "${UNREADABLE_TIMER:-}" ] || exit 1
+    if [ "${last}" = "${ABSENT_TIMER:-}" ]; then
+        printf 'LoadState=not-found\nConsistsOf=\nBoundBy=\nPropagatesStopTo=\n'
+    elif [ "${last}" = "${CARRIED_TIMER:-}" ]; then
+        printf 'LoadState=loaded\nConsistsOf=billet-server.service\nBoundBy=\nPropagatesStopTo=\n'
+    else
+        printf 'LoadState=loaded\nConsistsOf=\nBoundBy=\nPropagatesStopTo=\n'
+    fi
+    exit 0
+fi
+if [ "$1" = cat ]; then
+    printf '[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n'
+    [ "$2" != "${ALSO_TIMER:-}" ] || printf 'Also=billet-backup.timer\n'
+    exit 0
 fi
 exit 0
 SHIM
@@ -372,6 +387,20 @@ if grep -qx 'systemctl disable --now billet-upgrade.timer' /calls; then
 fi
 grep -qx 'systemctl disable --now billet-images-refresh.timer' /calls
 grep -F 'names an [Install] Also=' /also.err
+
+# NOTHING ACTED ON BUT WHAT WAS READ: a timer whose stop would carry to a service, or one systemd
+# could not be asked about, is not disabled; one it says is not installed is left quietly.
+for var in CARRIED_TIMER UNREADABLE_TIMER ABSENT_TIMER; do
+    answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
+    env "${var}=billet-upgrade.timer" PATH="/shim:${PATH}" sh /postinstall.sh 2>/held.err
+    if grep -qx 'systemctl disable --now billet-upgrade.timer' /calls; then
+        echo "${var}: the upgrade timer was disabled:" >&2; cat /calls >&2; exit 1
+    fi
+    grep -qx 'systemctl disable --now billet-images-refresh.timer' /calls
+    if [ "${var}" = ABSENT_TIMER ] && grep -q -e 'billet-upgrade.timer could not be read' -e 'billet-upgrade.timer names' /held.err; then
+        echo "an absent timer was said as a refusal:" >&2; cat /held.err >&2; exit 1
+    fi
+done
 
 for locked in '{"closed":false,"update_timers":"leave"}' '{"closed":false,"update_timers":"later"}' \
     '{"closed":true,"update_timers":"disable"}'; do
