@@ -410,10 +410,33 @@ func (c *Client) removeClone(ctx context.Context, name string) error {
 
 	if _, err := c.rbdCmd(ctx, false, noBlocklist("trash", "mv", spec)...); err != nil {
 		if isNoSuchFile(err) {
-			return nil
+			return c.provedAbsent(ctx, name, err)
 		}
 
 		return fmt.Errorf("ceph: move %s to the trash as client.%s: %w", spec, c.cfg.User, err)
+	}
+
+	return nil
+}
+
+// provedAbsent answers nil only once the cache pool, listed as this client, does not name name: a move
+// to the trash that answered ENOENT says nothing by itself, since rbd answers the same errno for a pool
+// that is not there as for an image that is not (#2251; Ceph 20.2.0, measured 2026-12-17: "error opening
+// pool '<pool>': (2) No such file or directory"), and a clone taken for gone on it is never discarded and
+// pins its generation for good. A listing that fails is could-not-tell (a pool that is not there among
+// it), and one that names the clone means the move's answer was not its absence.
+func (c *Client) provedAbsent(ctx context.Context, name string, moved error) error {
+	spec := c.cfg.CachePool + "/" + name
+
+	images, err := c.cacheImages(ctx)
+	if err != nil {
+		return fmt.Errorf("ceph: moving %s to the trash answered that it is not there, and whether the pool "+
+			"holds it could not be told as client.%s: %w", spec, c.cfg.User, errors.Join(moved, err))
+	}
+
+	if _, held := slices.BinarySearch(images, name); held {
+		return fmt.Errorf("ceph: moving %s to the trash answered that it is not there, and the pool still lists "+
+			"it: %w", spec, moved)
 	}
 
 	return nil

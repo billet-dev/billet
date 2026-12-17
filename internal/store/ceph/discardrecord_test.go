@@ -3,6 +3,7 @@ package ceph
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -437,6 +438,59 @@ func TestRecordsThatStayNeverTakeEverySweepsTurn(t *testing.T) {
 
 		if left := len(f.meta[f.pool[discardsImage]]); left != discardSweepMax+6 {
 			t.Fatalf("%d records left, want every unanswered one kept", left)
+		}
+	})
+}
+
+// A MOVE TO THE TRASH THAT ANSWERS ENOENT PROVES NOTHING BY ITSELF (#2251): rbd answers that for a pool
+// that is not there as for an image that is not (Ceph 20.2.0, measured 2026-12-17), so a discard against
+// a pool that is not there is not done, and a clone in the pool it was made in is never taken for gone;
+// one whose image truly is not there is done once the pool, listed, does not name it; and one the pool
+// still lists is not.
+func TestADiscardThatAnswersENOENTIsDoneOnlyOnTheListing(t *testing.T) {
+	t.Parallel()
+
+	const disk, id = "billet-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "e0e0e0e0e0e0e0"
+
+	t.Run("a pool that is not there", func(t *testing.T) {
+		t.Parallel()
+
+		f := newClaimFake()
+		f.pool[disk] = id
+		f.pool[discardsImage] = "discards-0"
+		c := discardClient(t, f, "dep-a")
+		f.poolMissing = true
+
+		if err := c.removeClone(t.Context(), disk); err == nil || !strings.Contains(err.Error(), "could not be told") {
+			t.Fatalf("removeClone against a pool that is not there = %v, want could-not-tell", err)
+		}
+
+		if f.pool[disk] != id {
+			t.Fatalf("the clone is no longer in the pool: %v", f.pool)
+		}
+	})
+
+	t.Run("an image that is not there", func(t *testing.T) {
+		t.Parallel()
+
+		f := newClaimFake()
+		c := discardClient(t, f, "dep-a")
+
+		if err := c.removeClone(t.Context(), disk); err != nil {
+			t.Fatalf("removeClone of an image the pool does not list = %v, want done", err)
+		}
+	})
+
+	t.Run("an image the pool still lists", func(t *testing.T) {
+		t.Parallel()
+
+		f := newClaimFake()
+		f.pool[disk] = id
+		c := discardClient(t, f, "dep-a")
+
+		moved := errors.New("rbd: error opening image: (2) No such file or directory")
+		if err := c.provedAbsent(t.Context(), disk, moved); err == nil || !errors.Is(err, moved) {
+			t.Fatalf("provedAbsent of an image the pool lists = %v, want it refused", err)
 		}
 	})
 }
