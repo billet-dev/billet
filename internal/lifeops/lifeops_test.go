@@ -137,6 +137,19 @@ func filterProperties(reply string, args []string) string {
 		}
 	}
 
+	// `--value` PRINTS THE VALUES ALONE, one a line, as systemctl does: a fake that kept the
+	// names would refuse what the real command answers to StartTimer and StopTimer.
+	for _, arg := range args {
+		if arg == "--value" {
+			for i, line := range kept {
+				_, value, _ := strings.Cut(line, "=")
+				kept[i] = value
+			}
+
+			break
+		}
+	}
+
 	return strings.Join(kept, "\n")
 }
 

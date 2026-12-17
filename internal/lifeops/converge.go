@@ -1652,8 +1652,9 @@ func (c *Converger) StartTimer(ctx context.Context, unit string) error {
 	return nil
 }
 
-// StopTimer stops a timer unit and proves it disarmed: inactive, so its next elapse is
-// scheduled nowhere. A timer has no process to wait for, as StartTimer says.
+// StopTimer stops a timer unit and proves it disarmed: inactive or failed, so its next elapse
+// is scheduled nowhere. A timer has no process to wait for, as StartTimer says, and a service it
+// started is not stopped with it.
 func (c *Converger) StopTimer(ctx context.Context, unit string) error {
 	ctx, cancel := c.inspector.bounded(ctx)
 	defer cancel()
@@ -1667,7 +1668,7 @@ func (c *Converger) StopTimer(ctx context.Context, unit string) error {
 		return fmt.Errorf("prove %s is disarmed: %w", unit, err)
 	}
 
-	if state := strings.TrimSpace(string(out)); state != "inactive" {
+	if state := strings.TrimSpace(string(out)); state != "inactive" && state != "failed" {
 		return fmt.Errorf("%s was stopped and reports %q rather than inactive", unit, state)
 	}
 

@@ -50,18 +50,26 @@ const (
 	updateTimersLeave   = "leave"
 )
 
-// updateTimersFor reads what the configuration at path asks of the update timers.
-// An absent configuration is a fresh install's, which billet's default updates; any
-// other failure to read it is could-not-tell, and leaves the timers as they are.
+// updateTimersFor reads what the configuration at path asks of the update timers, from
+// its release block alone: a host pinned before it is commissioned (the packaged
+// template's App ids still zero, which a full load refuses) is pinned all the same. An
+// absent configuration is a fresh install's, which billet's default updates; one that
+// cannot be read, parsed, or whose release block is invalid is could-not-tell, and
+// leaves the timers as they are.
 func updateTimersFor(path string) string {
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) { //nolint:gosec // G703: the operator's own --config path
 		return updateTimersEnable
 	} else if err != nil {
 		return updateTimersLeave
 	}
 
-	cfg, err := config.Load(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the service configuration's own path, read by root
 	if err != nil {
+		return updateTimersLeave
+	}
+
+	cfg, err := config.ParseUnvalidated(path, data)
+	if err != nil || len(config.ValidateRelease(cfg.Release)) > 0 {
 		return updateTimersLeave
 	}
 
@@ -70,6 +78,22 @@ func updateTimersFor(path string) string {
 	}
 
 	return updateTimersEnable
+}
+
+// newPrepareAnswer is what `billet local prepare --json` prints for a bootstrap's result.
+func newPrepareAnswer(res retirement.BootstrapResult, acct string, cfgPath string) hostPrepareAnswer {
+	ans := hostPrepareAnswer{
+		Schema: 1, Status: "absent", Created: res.Created, IdentityDirAbsent: res.IdentityDirAbsent,
+		Repaired: res.Repaired, Account: acct, UpdateTimers: updateTimersFor(cfgPath),
+	}
+
+	if res.Presence == retirement.StatusPresent {
+		ans.Status = string(res.Status.Phase)
+		ans.Closed = res.Status.Phase.Closed()
+		ans.Variant = string(res.Status.Variant)
+	}
+
+	return ans
 }
 
 // cmdLocalPrepare moves a host onto the global authority exclusion, or repairs
@@ -129,17 +153,7 @@ func cmdLocalPrepare(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet local prepare: %w", err)
 	}
 
-	ans := hostPrepareAnswer{
-		Schema: 1, Status: "absent", Created: res.Created, IdentityDirAbsent: res.IdentityDirAbsent,
-		Repaired: res.Repaired, Account: fmt.Sprintf("%s:%s", acct.User, acct.Group),
-		UpdateTimers: updateTimersFor(*cfgPath),
-	}
-
-	if res.Presence == retirement.StatusPresent {
-		ans.Status = string(res.Status.Phase)
-		ans.Closed = res.Status.Phase.Closed()
-		ans.Variant = string(res.Status.Variant)
-	}
+	ans := newPrepareAnswer(res, fmt.Sprintf("%s:%s", acct.User, acct.Group), *cfgPath)
 
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)

@@ -323,7 +323,14 @@ func runLocalUp(ctx context.Context, env cli.Env, o upOptions) error {
 	// the two oneshot agents that act on rollouts and refresh images are
 	// installed here, and a schedule that could not be installed is an exit
 	// status, because a Mac that never updates is what it would otherwise be.
-	enableTimers(ctx, env, c, cfg, req)
+	// THE TIMERS ARE DECIDED FROM THE CONFIGURATION AS IT READS NOW, under the lock: the one loaded
+	// before it may have said otherwise about release.automatic (#2222).
+	if now, err := config.Load(o.configPath); err != nil {
+		fmt.Fprintf(env.Stdout, "timer    the configuration could not be read again under the lock (%v), so the "+
+			"timers were left as they are\n", err)
+	} else {
+		enableTimers(ctx, env, c, now, req)
+	}
 
 	if err := enableScheduledAgents(ctx, env, c); err != nil {
 		return err
@@ -397,10 +404,11 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 		return
 	}
 
-	// THE UPDATE TIMERS ARE HELD OFF UNDER `release: {automatic: false}` (#2222): their runs would
-	// do nothing there, and a host pinned by its operator keeps nothing scheduled that could act on
-	// a release, so up disables them where it would otherwise enable them.
-	var timers, held []string
+	// THE UPDATE TIMERS ARE HELD OFF UNDER `release: {automatic: false}` (#2222), on every host
+	// whatever its roles: their runs would do nothing there, the package may have enabled them before
+	// any configuration existed, and a host pinned by its operator keeps nothing scheduled that could
+	// act on a release.
+	var timers []string
 
 	automatic := cfg.Release.AutomaticUpdates()
 
@@ -409,19 +417,13 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 
 		if automatic {
 			timers = append(timers, deploy.UpgradeTimerName)
-		} else {
-			held = append(held, deploy.UpgradeTimerName)
 		}
 	}
 
 	// A DOCKER NODE TAKES UP BILLET'S IMAGE TOO, when a tier runs it (ADR-037).
-	if cfg.Node != nil && (cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Ceph != nil ||
+	if automatic && cfg.Node != nil && (cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Ceph != nil ||
 		cfg.Node.Provider == config.ProviderDocker && len(opsimages.DockerTierImages(cfg)) > 0) {
-		if automatic {
-			timers = append(timers, deploy.ImagesRefreshTimerName)
-		} else {
-			held = append(held, deploy.ImagesRefreshTimerName)
-		}
+		timers = append(timers, deploy.ImagesRefreshTimerName)
 	}
 
 	for _, timer := range timers {
@@ -452,14 +454,26 @@ func enableTimers(ctx context.Context, env cli.Env, c converger, cfg *config.Con
 		fmt.Fprintf(env.Stdout, "timer    %s enabled and armed\n", timer)
 	}
 
-	for _, timer := range held {
-		holdTimer(ctx, env, c, timer)
+	if !automatic {
+		for _, timer := range []string{deploy.UpgradeTimerName, deploy.ImagesRefreshTimerName} {
+			holdTimer(ctx, env, c, timer)
+		}
 	}
 }
 
+// heldTimerNeighbours are the units a timer's `[Install] Also=` could take with it when it is
+// disabled, whose enablement holdTimer compares before and after.
+var heldTimerNeighbours = []string{
+	deploy.ServerUnitName, deploy.NodeUnitName, deploy.BackupTimerName,
+	deploy.UpgradeTimerName, deploy.ImagesRefreshTimerName,
+}
+
 // holdTimer disables and disarms an update timer `release.automatic: false` holds off, saying
-// what it did; like enabling, REPORTED, NEVER FATAL, and a timer whose enablement could not be
-// read is left as it is and said.
+// what it did; like enabling, REPORTED, NEVER FATAL. It acts only on a timer systemd calls
+// enabled or disabled: any other state (runtime-enabled, linked, absent) is said and left, since
+// billet has no rule for it, and could-not-tell is never said as off. A disable is read back, and
+// any other unit of billet's whose enablement it changed (an `[Install] Also=`, which `systemctl
+// disable` follows and billet cannot stop) is named.
 func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
 	enablement, err := c.EnabledNow(ctx, timer)
 	if err != nil {
@@ -469,13 +483,31 @@ func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
 		return
 	}
 
-	if enablement.Enabled == lifeops.Yes {
+	switch enablement.Enabled {
+	case lifeops.Yes:
+		before := neighbourEnablement(ctx, c, timer)
+
 		if err := c.Disable(ctx, timer); err != nil {
 			fmt.Fprintf(env.Stdout, "timer    %s: could not be disabled (%v), though release.automatic is false; "+
 				"run: systemctl disable --now %s\n", timer, err, timer)
 
 			return
 		}
+
+		sayCollateral(env, timer, before, neighbourEnablement(ctx, c, timer))
+
+		if after, err := c.EnabledNow(ctx, timer); err != nil || after.Enabled != lifeops.No {
+			fmt.Fprintf(env.Stdout, "timer    %s: disabled, and systemd then says %q (%v); run: systemctl "+
+				"disable --now %s\n", timer, after.How, err, timer)
+
+			return
+		}
+	case lifeops.No:
+	default:
+		fmt.Fprintf(env.Stdout, "timer    %s: systemd says %q, a state billet has no rule for (or it is not "+
+			"installed), so it was left as it is, though release.automatic is false\n", timer, enablement.How)
+
+		return
 	}
 
 	if err := c.StopTimer(ctx, timer); err != nil {
@@ -487,6 +519,50 @@ func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
 
 	fmt.Fprintf(env.Stdout, "timer    %s disabled and stopped: release.automatic is false, so a release "+
 		"reaches this host only by its operator's hand\n", timer)
+}
+
+// neighbourEnablement is the enablement of every unit in heldTimerNeighbours but timer, nil where
+// any could not be read.
+func neighbourEnablement(ctx context.Context, c converger, timer string) map[string]lifeops.Enablement {
+	out := map[string]lifeops.Enablement{}
+
+	for _, unit := range heldTimerNeighbours {
+		if unit == timer {
+			continue
+		}
+
+		e, err := c.EnabledNow(ctx, unit)
+		if err != nil {
+			return nil
+		}
+
+		out[unit] = e
+	}
+
+	return out
+}
+
+// sayCollateral names each unit whose enablement changed between before and after, the disable
+// of timer having taken it along, or says the change could not be read.
+func sayCollateral(env cli.Env, timer string, before, after map[string]lifeops.Enablement) {
+	if before == nil || after == nil {
+		fmt.Fprintf(env.Stdout, "timer    %s: disabled, and billet could not read whether the disable changed "+
+			"another of its units (an [Install] Also=); check: systemctl is-enabled %s\n", timer,
+			strings.Join(heldTimerNeighbours, " "))
+
+		return
+	}
+
+	for _, unit := range heldTimerNeighbours {
+		was, ok := before[unit]
+		if !ok || after[unit] == was {
+			continue
+		}
+
+		fmt.Fprintf(env.Stdout, "timer    WARN disabling %s also changed %s from %q to %q (an [Install] Also=, "+
+			"which systemctl disable follows); restore it: systemctl enable %s\n", timer, unit, was.How,
+			after[unit].How, unit)
+	}
 }
 
 // clearShutdownSeal reopens admission if — and only if — a shutdown is what

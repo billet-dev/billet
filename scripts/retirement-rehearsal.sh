@@ -303,12 +303,19 @@ for h in "${controller_a}" "${node}"; do
     observed=$(rehearsal_active "${h}" billet-node.service)
     test "${observed}" = active || rehearsal_fail "expected ${h} node active; observed ${observed}"
 done
-for unit in billet-server.service billet-backup.timer billet-upgrade.timer; do
+for unit in billet-server.service billet-backup.timer; do
     observed=$(rehearsal_active "${controller_a}" "${unit}")
     enabled=$(docker exec "${controller_a}" systemctl show -p UnitFileState --value "${unit}")
     test "${observed}" = active && test "${enabled}" = enabled ||
         rehearsal_fail "expected ${unit} active and enabled before retirement; observed ${observed}/${enabled}"
 done
+# THE UPGRADE TIMER IS HELD OFF ALREADY: the controllers are pinned (`automatic: false`, above),
+# which the package and `billet local up` hold it off for (#2222), and the retirement's own stop and
+# disable of it are then no-ops that must still be accepted.
+observed=$(rehearsal_active "${controller_a}" billet-upgrade.timer)
+enabled=$(docker exec "${controller_a}" systemctl show -p UnitFileState --value billet-upgrade.timer)
+test "${observed}" = inactive && test "${enabled}" = disabled ||
+    rehearsal_fail "expected billet-upgrade.timer held off by the pin before retirement; observed ${observed}/${enabled}"
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) claim held by ${controller_a}; both nodes registered"
 
 # Capture the producer's status before judging its document. Unknown is never

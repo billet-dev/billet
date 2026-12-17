@@ -356,17 +356,27 @@ seed_config() {
 # configuration asks of the two update timers (#2222): "disable" for one that says
 # `release: {automatic: false}`, whose runs would do nothing, so a pinned host keeps
 # nothing scheduled that could act on a release, even across the package upgrade that
-# moves its pin; "leave" for a configuration billet could not read, which says
-# neither; and "enable", or an answer that says nothing, as before.
+# moves its pin; "leave" for a configuration billet could not read or whose release
+# block is invalid, which says neither; "enable" as before. An answer without the field
+# is an older billet's, which enables as before; one naming an answer this script does
+# not know touches neither.
 update_timers() {
     case "$1" in
         *'"update_timers":"disable"'*)
             disable_timers
             ;;
+        *'"update_timers":"enable"'*)
+            enable_timers
+            ;;
         *'"update_timers":"leave"'*)
-            echo "billet: ${CONF} could not be read, so billet-upgrade.timer and" >&2
-            echo "        billet-images-refresh.timer were left as they were; once it reads," >&2
-            echo "        \`billet local up\` enables or disables them as its release block says." >&2
+            echo "billet: ${CONF} could not be read or its release block is invalid, so" >&2
+            echo "        billet-upgrade.timer and billet-images-refresh.timer were left as they" >&2
+            echo "        were; once it reads, \`billet local up\` holds them as it says." >&2
+            ;;
+        *'"update_timers":'*)
+            echo "billet: billet answered the update timers with a word this package does not" >&2
+            echo "        know, so billet-upgrade.timer and billet-images-refresh.timer were left" >&2
+            echo "        as they were." >&2
             ;;
         *)
             enable_timers
@@ -374,12 +384,28 @@ update_timers() {
     esac
 }
 
+# disable_timers disables and stops both update timers, but never one whose unit names
+# an `[Install] Also=`: `systemctl disable` follows it, and would take another unit's
+# enablement (the backup timer's, a service's) along without a word.
 disable_timers() {
     if [ ! -d /run/systemd/system ]; then
+        echo "billet: systemd is not running (this looks like an image build or a chroot), so" >&2
+        echo "        billet-upgrade.timer and billet-images-refresh.timer were not disabled, though" >&2
+        echo "        ${CONF} says release.automatic is false; run" >&2
+        echo "        \`systemctl disable --now billet-upgrade.timer billet-images-refresh.timer\`" >&2
+        echo "        on the booted host, or reinstall the package there." >&2
+
         return 0
     fi
 
     for timer in billet-upgrade.timer billet-images-refresh.timer; do
+        if systemctl cat "${timer}" 2>/dev/null | grep -Eq '^[[:space:]]*Also[[:space:]]*='; then
+            echo "billet: ${timer} names an [Install] Also=, so it was not disabled: disabling" >&2
+            echo "        it would disable that unit too. ${CONF} says release.automatic is" >&2
+            echo "        false; remove the Also= and run \`systemctl disable --now ${timer}\`." >&2
+            continue
+        fi
+
         if ! systemctl disable --now "${timer}" >/dev/null 2>&1; then
             echo "billet: ${timer} could not be disabled, though ${CONF} says" >&2
             echo "        release.automatic is false; run \`systemctl disable --now ${timer}\`." >&2
