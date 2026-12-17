@@ -656,7 +656,10 @@ for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny AF_NETLINK Ex
     cmp -s "${gateway_unit}" /tmp/billet-gateway.service || status=$?
     if [ "${status}" -ne 1 ]; then
         cp /tmp/billet-gateway.service "${gateway_unit}"
-        fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing (cmp ${status})"
+        if [ "${status}" -eq 0 ]; then
+            fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing"
+        fi
+        fail "whether removing ${directive} changed the shipped billet-gateway.service could not be told (cmp ${status})"
     fi
     systemctl daemon-reload
 

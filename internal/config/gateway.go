@@ -119,7 +119,8 @@ func ParseGateway(name string, data []byte) (*GatewayConfig, error) {
 // and a port, a path that is not absolute and clean, a node account that is not one, no resolver
 // or one that is not an IP literal and a port, or a deny prefix that is not one.
 func (c *GatewayConfig) Validate() error {
-	if ap, err := netip.ParseAddrPort(c.Listen); err != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() {
+	// UNMAPPED: [::ffff:0.0.0.0] binds every address as 0.0.0.0 does.
+	if ap, err := netip.ParseAddrPort(c.Listen); err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() {
 		return fmt.Errorf("listen %q is not an IP address and a port sessions can reach", c.Listen)
 	}
 
@@ -186,7 +187,7 @@ func (c *GatewayConfig) Validate() error {
 func (c *GatewayConfig) validateRemote() error {
 	for _, a := range c.PublicAddresses {
 		addr, err := netip.ParseAddr(a)
-		if err != nil || addr.String() != a || addr.Zone() != "" || !publicResolver(addr) {
+		if err != nil || addr.String() != a || addr.Zone() != "" || !publicResolver(addr) || notRouted(addr) {
 			return fmt.Errorf("public_addresses %q is not a public IP address, written as Go writes it", a)
 		}
 	}
@@ -204,7 +205,7 @@ func (c *GatewayConfig) validateRemote() error {
 	}
 
 	ap, err := netip.ParseAddrPort(c.ControlListen)
-	if err != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().Zone() != "" {
+	if err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() || ap.Addr().Zone() != "" {
 		return fmt.Errorf("control_listen %q is not an IP address and a port nodes can reach", c.ControlListen)
 	}
 
@@ -266,6 +267,27 @@ func httpsOrigin(o string) bool {
 	a, err := netip.ParseAddr(u.Hostname())
 
 	return err != nil || a.Is4() && publicResolver(a)
+}
+
+// notRoutedPrefixes are the ranges reserved for documentation and benchmarking (RFC 5737, 3849 and
+// 2544), which no host holds: an example left in a file is never taken for this host's address.
+var notRoutedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+// notRouted is whether a is in a documentation or benchmarking range.
+func notRouted(a netip.Addr) bool {
+	a = a.Unmap()
+
+	for _, p := range notRoutedPrefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // sharedAddressSpace is RFC 6598's, a carrier's, which netip calls neither private nor loopback.

@@ -67,6 +67,16 @@ func TestTheNodesGatewayKeyIsMadeOnceAndRotatedApart(t *testing.T) {
 		t.Errorf("the key: %v, %v, want a file of its account's alone", info, err)
 	}
 
+	// THE PROMOTION IT PRINTS CARRIES ITS CONFIGURATION, quoted for a shell, a quote in it among it.
+	env, out := gatewayKeyEnv()
+	if err := nodeGatewayKey(t.Context(), env, []string{"rotate", "--config", "/etc/bil'let/billet.yaml"}, load); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := `rotate --promote --config '/etc/bil'\''let/billet.yaml'`; !strings.Contains(out.String(), want) {
+		t.Errorf("the rotation printed %q, want its promotion with %s", out.String(), want)
+	}
+
 	next := ask("rotate")
 	if !digestLine.MatchString(next) || next == first {
 		t.Errorf("the next key's digest is %q, want another than %s", next, first)
@@ -77,7 +87,7 @@ func TestTheNodesGatewayKeyIsMadeOnceAndRotatedApart(t *testing.T) {
 	}
 
 	// A PROMOTION THE GATEWAY CANNOT ANSWER LEAVES THE KEY AS IT WAS.
-	env, _ := gatewayKeyEnv()
+	env, _ = gatewayKeyEnv()
 	if err := nodeGatewayKey(t.Context(), env, []string{"rotate", "--promote"}, load); err == nil ||
 		!strings.Contains(err.Error(), "stays next") || !strings.Contains(err.Error(), "could not tell") {
 		t.Errorf("a promotion no gateway admitted: %v", err)

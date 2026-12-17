@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/billet-dev/billet/internal/egressprobe"
@@ -52,42 +53,77 @@ type RemoteControl struct {
 	Pin     [32]byte
 	Key     func() (tls.Certificate, error)
 
-	// turns holds the node's requests to remoteAtOnce at a time, made at its first.
-	turnsOnce sync.Once
-	turns     chan struct{}
+	// open holds the node's requests to remoteOpen at a time, each from its turn to its answer, and
+	// turns its dials to remoteAtOnce, each to its handshake's end; both made at the first request.
+	once  sync.Once
+	open  chan struct{}
+	turns chan struct{}
 }
 
-// remoteAtOnce is how many of a node's connections are on their way to its gateway at once, each
-// from its dial to its handshake's end, which is all the share an address has until it is admitted
-// (maxRemoteConnsFrom) counts: as many again may have finished at the node and not yet been admitted
-// at the gateway, and a `billet check` or a key's promotion beside the node holds two more, all
-// within the share, so a node starting its sessions together waits its turn rather than being refused.
+// remoteOpen is how many of a node's requests are open at its gateway at once, answers included: a
+// share of its gateway's slots (maxRemoteConns), so a node starting its sessions together holds
+// at most this many and leaves the rest to its gateway's other nodes.
+const remoteOpen = maxRemoteConns / 4
+
+// remoteAtOnce is how many of a node's dials are under way at once, each to its handshake's end,
+// which keeps a node's burst from crowding its own address's share before it is admitted
+// (maxRemoteConnsFrom). A dial the gateway closes before its handshake ends sent nothing, and is
+// asked again (remoteRedials), so a share crowded for a moment delays a request rather than refusing it.
 const remoteAtOnce = 3
 
-// ask sends req and reads its answer: its dial waits for a turn, given back once the handshake is
-// done, so a request's answer (a probe's 2 s among them) holds no turn.
+// remoteRedials bounds how many times a dial ended before its handshake is asked again, the waits
+// between them doubling from remoteRedialFirst.
+const (
+	remoteRedials     = 5
+	remoteRedialFirst = 50 * time.Millisecond
+)
+
+// take waits for a place in ch, or ctx's end, answering the function that gives it back once.
+func take(ctx context.Context, ch chan struct{}, what string) (func(), error) {
+	select {
+	case ch <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("browsergateway: waiting for %s to ask the gateway: %w", what, ctx.Err())
+	}
+
+	var once sync.Once
+
+	giveBack := func() { once.Do(func() { <-ch }) }
+
+	// A PLACE TAKEN AS ctx ENDED asks nothing.
+	if err := ctx.Err(); err != nil {
+		giveBack()
+
+		return nil, fmt.Errorf("browsergateway: waiting for %s to ask the gateway: %w", what, err)
+	}
+
+	return giveBack, nil
+}
+
+// ask sends req and reads its answer: it holds one of the node's open requests until its answer,
+// and its dial one of its turns until its handshake is done.
 func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAnswer, error) {
 	if c.Key == nil {
 		return controlAnswer{}, errors.New("browsergateway: no key to present to the gateway")
 	}
 
-	c.turnsOnce.Do(func() { c.turns = make(chan struct{}, remoteAtOnce) })
+	c.once.Do(func() {
+		c.open = make(chan struct{}, remoteOpen)
+		c.turns = make(chan struct{}, remoteAtOnce)
+	})
 
-	select {
-	case c.turns <- struct{}{}:
-	case <-ctx.Done():
-		return controlAnswer{}, fmt.Errorf("browsergateway: waiting for a turn to ask the gateway: %w", ctx.Err())
+	closeOpen, err := take(ctx, c.open, "an open request")
+	if err != nil {
+		return controlAnswer{}, err
+	}
+	defer closeOpen()
+
+	giveBack, err := take(ctx, c.turns, "a turn")
+	if err != nil {
+		return controlAnswer{}, err
 	}
 
-	var turnOnce sync.Once
-
-	giveBack := func() { turnOnce.Do(func() { <-c.turns }) }
 	defer giveBack()
-
-	// A TURN TAKEN AS ctx ENDED asks nothing.
-	if err := ctx.Err(); err != nil {
-		return controlAnswer{}, fmt.Errorf("browsergateway: waiting for a turn to ask the gateway: %w", err)
-	}
 
 	cert, err := c.Key()
 	if err != nil {
@@ -104,7 +140,7 @@ func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAns
 		VerifyConnection:   pinned(c.Pin),
 	}}
 
-	conn, err := dialer.DialContext(cctx, "tcp", c.Address)
+	conn, err := c.dial(cctx, dialer)
 
 	giveBack()
 
@@ -129,15 +165,51 @@ func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAns
 	}
 
 	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return controlAnswer{}, fmt.Errorf("browsergateway: ask the gateway: %w", err)
+		return controlAnswer{}, cancelled(cctx, fmt.Errorf("browsergateway: ask the gateway: %w", err))
 	}
 
 	ans, err := readControlWithin[controlAnswer](conn, maxAnswer)
 	if err != nil {
-		return controlAnswer{}, err
+		return controlAnswer{}, cancelled(cctx, err)
 	}
 
 	return controlAnswerErr(ans)
+}
+
+// cancelled is err, or, where ctx ended and closed the connection under it, ctx's end said with it:
+// a cancel is never read as the gateway's fault.
+func cancelled(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w (%w)", ctx.Err(), err)
+	}
+
+	return err
+}
+
+// dial reaches the gateway, asking again a dial that ended before its handshake (its connection
+// closed by a gateway whose share for this address is full for the moment), which sent nothing: never
+// one refused as not the gateway, and never past ctx.
+func (c *RemoteControl) dial(ctx context.Context, dialer *tls.Dialer) (net.Conn, error) {
+	wait := remoteRedialFirst
+
+	for attempt := 0; ; attempt++ {
+		conn, err := dialer.DialContext(ctx, "tcp", c.Address)
+		if err == nil || errors.Is(err, ErrNotTheGateway) || ctx.Err() != nil || attempt == remoteRedials {
+			return conn, err
+		}
+
+		t := time.NewTimer(wait)
+
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+
+			return nil, err
+		}
+
+		wait *= 2
+	}
 }
 
 // Register registers the session d names with the gateway, as Control's does.
@@ -230,11 +302,21 @@ type Admission struct {
 	mu     sync.RWMutex
 	keys   map[[32]byte]string
 	public []netip.Addr
+
+	// peek is keys as last swapped, read without the lock by a connection deciding its bound and
+	// whether its address's count is given back: never waiting behind a reload, and never judging.
+	peek atomic.Pointer[map[[32]byte]string]
 }
 
 // NewAdmission admits keys, each to its node's name, with public this host's public addresses.
 func NewAdmission(keys map[[32]byte]string, public []netip.Addr) *Admission {
-	return &Admission{keys: maps.Clone(keys), public: slices.Clone(public)}
+	m := maps.Clone(keys)
+	a := &Admission{keys: m, public: slices.Clone(public)}
+
+	// ITS OWN POINTER TO THE MAP, never to the field Replace assigns.
+	a.peek.Store(&m)
+
+	return a
 }
 
 // Replace admits keys and public from now, and forgets in reg every session of a node it no longer
@@ -260,7 +342,9 @@ func (a *Admission) Replace(reg *Registry, keys map[[32]byte]string, public []ne
 
 	slices.Sort(removed)
 
-	a.keys, a.public = maps.Clone(keys), slices.Clone(public)
+	m := maps.Clone(keys)
+	a.keys, a.public = m, slices.Clone(public)
+	a.peek.Store(&m)
 	a.mu.Unlock()
 
 	for _, name := range removed {
@@ -281,9 +365,11 @@ func RemoteRegistrant(name string) string { return "node:" + name }
 const unlistedWait = time.Second
 
 // maxRemoteConnsFrom is how many remote connections one address may hold before it is admitted (its
-// handshake, or a key the file does not list), so no one host, a node removed but still let through
-// or anything else its security group admits, takes every slot. An admitted node's connections are
-// not counted against it: a node opens one a request, and starts its sessions together.
+// handshake, or a key the file does not list), so no one address, a node removed but still let
+// through among them, takes every slot. It is a share an address has, not a host: one holding many
+// addresses holds many shares, and the security group in front of control_listen is what keeps
+// out anything but the deployment's nodes. An admitted node's connections are not counted against
+// it; its own open requests are held to remoteOpen.
 const maxRemoteConnsFrom = 8
 
 // ServeTLS serves the control channel to nodes on other hosts on l, a listener whose connections
@@ -418,7 +504,7 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	wait := controlWait
 
-	_, listed := s.Remote.Lookup(key)
+	listed := s.Remote.peeked(key)
 	if listed {
 		admitted()
 	} else {
@@ -509,4 +595,11 @@ func (a *Admission) Lookup(key [32]byte) (string, bool) {
 	name, ok := a.keys[key]
 
 	return name, ok
+}
+
+// peeked is the name key was admitted under as the table was last swapped, read without the lock.
+func (a *Admission) peeked(key [32]byte) bool {
+	_, ok := (*a.peek.Load())[key]
+
+	return ok
 }

@@ -376,11 +376,17 @@ func readControlWithin[T any](r io.Reader, limit int) (T, error) {
 		return v, fmt.Errorf("%w: a message that is not one line within its bound", ErrControl)
 	}
 
+	// ONE OBJECT: a null or any other value decodes to a zero message, which reads as success.
+	if trimmed := bytes.TrimLeft(line, " \t\r"); len(trimmed) == 0 || trimmed[0] != '{' {
+		return v, fmt.Errorf("%w: a message that is not one JSON object", ErrControl)
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 
+	// THE DECODER'S WORDS NEVER QUOTED: they can carry what the peer wrote.
 	if err := dec.Decode(&v); err != nil {
-		return v, fmt.Errorf("%w: a message that is not one: %w", ErrControl, err)
+		return v, fmt.Errorf("%w: a message that is not one", ErrControl)
 	}
 
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {

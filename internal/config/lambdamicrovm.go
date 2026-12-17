@@ -104,10 +104,16 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 				"control: a gateway is reached one way"))
 		}
 
-		if ap, err := netip.ParseAddrPort(c.Address); err != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() ||
-			ap.Addr().Zone() != "" {
+		ap, err := netip.ParseAddrPort(c.Address)
+		if err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() || ap.Addr().Zone() != "" {
 			errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control.address %q is not an IP address "+
 				"and a port", c.Address))
+		} else if s, err := netip.ParseAddrPort(b.Gateway.Address); err == nil && s.Addr().Unmap() == ap.Addr().Unmap() &&
+			s.Port() == ap.Port() {
+			// THE SESSIONS' ADDRESS AND THE CONTROL CHANNEL'S ARE TWO: a grant naming the control
+			// channel sends a session's forwarder to a listener that admits only nodes.
+			errs = append(errs, errors.New("node.lambda_microvm.gateway.control.address is gateway.address itself: "+
+				"sessions and the node reach the gateway apart"))
 		}
 
 		if d, err := hex.DecodeString(c.Identity); err != nil || len(d) != 32 || strings.ToLower(c.Identity) != c.Identity {

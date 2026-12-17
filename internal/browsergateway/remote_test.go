@@ -676,17 +676,162 @@ func TestARequestEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	stop := time.AfterFunc(300*time.Millisecond, cancel)
-	defer stop.Stop()
+	// CANCELLED ONCE THE REQUEST IS AT THE GATEWAY, past its dial, waiting on its answer.
+	go func() {
+		for ctx.Err() == nil {
+			r.mu.Lock()
+			under := len(r.proved)
+			r.mu.Unlock()
+
+			if under == 1 {
+				cancel()
+
+				return
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
 
 	begun := time.Now()
 
-	if _, err := r.node(key).Refusals(ctx); err == nil {
-		t.Error("a request whose context was cancelled was answered")
+	_, err := r.node(key).Refusals(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("a request cancelled at the gateway: %v, want its cancel said", err)
 	}
 
 	if waited := time.Since(begun); waited >= 2*time.Second {
-		t.Errorf("a request cancelled after 300ms waited %v", waited)
+		t.Errorf("a request cancelled at the gateway waited %v", waited)
+	}
+}
+
+// ONE NODE'S FLOOD OF SLOW REQUESTS LEAVES ROOM FOR ANOTHER: a node holds at most remoteOpen of its
+// gateway's slots, so a second node is answered while the first's are still being answered.
+func TestOneNodesFloodLeavesRoomForAnother(t *testing.T) {
+	t.Parallel()
+
+	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
+	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
+
+	r.mu.Lock()
+	// LONGER THAN A SECOND NODE'S REDIALS, so without the cap it would find every slot held.
+	r.slow = 2500 * time.Millisecond
+	r.mu.Unlock()
+
+	flood := r.node(ka)
+	done := make(chan error, maxRemoteConns+1)
+
+	for range maxRemoteConns + 1 {
+		go func() {
+			_, err := flood.Refusals(t.Context())
+			done <- err
+		}()
+	}
+
+	// THE FLOOD UNDER WAY, as many of its requests at the gateway as it may hold.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		r.mu.Lock()
+		under := len(r.proved)
+		r.mu.Unlock()
+
+		if under >= remoteOpen {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of the flood's requests reached the gateway", under)
+		}
+	}
+
+	begun := time.Now()
+
+	if _, err := r.node(kb).Registered(t.Context()); err != nil {
+		t.Errorf("a second node beside the first's flood: %v, want answered", err)
+	}
+
+	if waited := time.Since(begun); waited >= 2*time.Second {
+		t.Errorf("a second node beside the first's flood waited %v", waited)
+	}
+
+	for range maxRemoteConns + 1 {
+		if err := <-done; err != nil && t.Context().Err() == nil {
+			t.Errorf("a request of the flood: %v", err)
+		}
+	}
+}
+
+// A REQUEST WHOSE KEY CANNOT BE READ GIVES ITS TURN BACK: a node whose key is missing asks again,
+// and once it can be read, is answered, however many requests failed before it.
+func TestAFailedKeyGivesItsTurnBack(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	var (
+		mu      sync.Mutex
+		missing = true
+	)
+
+	node := &RemoteControl{Address: r.addr, Pin: r.identity, Key: func() (tls.Certificate, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if missing {
+			return tls.Certificate{}, errors.New("no key yet")
+		}
+
+		return key, nil
+	}}
+
+	for range 2 * remoteOpen {
+		if _, err := node.Registered(t.Context()); err == nil {
+			t.Fatal("a request with no key was answered")
+		}
+	}
+
+	mu.Lock()
+	missing = false
+	mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if _, err := node.Registered(ctx); err != nil {
+		t.Errorf("a request once the key can be read: %v, want answered", err)
+	}
+}
+
+// A DIAL ITS GATEWAY CLOSED UNREAD IS ASKED AGAIN: a node whose address's share is full for a moment
+// is answered once it frees, never refused for having asked during it.
+func TestADialClosedUnreadIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	var idle []net.Conn
+
+	for range maxRemoteConnsFrom {
+		c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", r.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		idle = append(idle, c)
+	}
+
+	// THE SHARE FREED WHILE THE NODE ASKS, well inside its redials and the handshakes' own bound.
+	freed := time.AfterFunc(150*time.Millisecond, func() {
+		for _, c := range idle {
+			_ = c.Close()
+		}
+	})
+	defer freed.Stop()
+
+	if _, err := r.node(key).Registered(t.Context()); err != nil {
+		t.Errorf("a node asking while its address's share was full for a moment: %v, want answered", err)
 	}
 }
 
@@ -766,5 +911,54 @@ func TestARemoteNodesRefusalsAreTheGatewaysOwnAddresses(t *testing.T) {
 
 	if len(r.proved) != 2 || !slices.Equal(r.proved[0], public) || !slices.Equal(r.proved[1], next) {
 		t.Errorf("the gateway proved against %v, want %v then %v", r.proved, public, next)
+	}
+}
+
+// A CONTROL MESSAGE IS ONE JSON OBJECT: a null, which would decode to a zero answer read as success,
+// and any other value are refused, and the decoder's own words, which can carry the peer's, are never
+// quoted.
+func TestAControlMessageIsOneObject(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{"null\n", "[]\n", "\"ok\"\n", "1\n", " null\n"} {
+		if _, err := readControlWithin[controlAnswer](strings.NewReader(raw), maxAnswer); !errors.Is(err, ErrControl) {
+			t.Errorf("%q: %v, want refused", raw, err)
+		}
+	}
+
+	if ans, err := readControlWithin[controlAnswer](strings.NewReader("{}\n"), maxAnswer); err != nil || ans.Error != "" {
+		t.Errorf("an empty object: %+v, %v, want success", ans, err)
+	}
+
+	_, err := readControlWithin[controlAnswer](strings.NewReader(`{"error": 7, "secret-from-the-peer": 1}`+"\n"), maxAnswer)
+	if err == nil || strings.Contains(err.Error(), "secret-from-the-peer") || strings.Contains(err.Error(), "error") &&
+		strings.Contains(err.Error(), "number") {
+		t.Errorf("a malformed object: %v, want refused quoting nothing of it", err)
+	}
+}
+
+// fakeRemote is a connection whose peer is addr.
+type fakeRemote struct {
+	net.Conn
+	addr net.Addr
+}
+
+func (f fakeRemote) RemoteAddr() net.Addr { return f.addr }
+
+// A PEER IS COUNTED BY ITS OWN ADDRESS: two addresses of one IPv6 /64, as a cloud subnet's nodes hold,
+// are two shares, and an IPv4-mapped one is its IPv4 address's.
+func TestAPeerIsCountedByItsOwnAddress(t *testing.T) {
+	t.Parallel()
+
+	at := func(s string) netip.Addr {
+		return remoteSource(fakeRemote{addr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort(s))})
+	}
+
+	if a, b := at("[2001:db8:1:2::10]:1"), at("[2001:db8:1:2::11]:1"); a == b {
+		t.Errorf("two addresses of one /64 counted as one: %v", a)
+	}
+
+	if a, b := at("[::ffff:10.0.0.1]:1"), at("10.0.0.1:2"); a != b {
+		t.Errorf("an IPv4-mapped address counted apart from its IPv4 address: %v, %v", a, b)
 	}
 }

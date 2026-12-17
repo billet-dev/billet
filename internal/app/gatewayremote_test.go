@@ -172,7 +172,7 @@ func writeRemoteGateway(t *testing.T, path, dir string, ports [2]int, nodes map[
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "listen: 127.0.0.1:%d\nstate_dir: %s\ncontrol_socket: %s\nnode_uid: %d\nresolvers: [1.1.1.1:53]\n"+
-		"control_listen: 127.0.0.1:%d\npublic_addresses: [203.0.113.7]\nnodes:\n", ports[0], filepath.Join(dir, "state"),
+		"control_listen: 127.0.0.1:%d\npublic_addresses: [52.1.2.3]\nnodes:\n", ports[0], filepath.Join(dir, "state"),
 		filepath.Join(dir, "control.sock"), os.Getuid(), ports[1])
 
 	names := make([]string, 0, len(nodes))
@@ -632,8 +632,12 @@ func TestANodesGatewayKeyDirectoryIsItsOwn(t *testing.T) {
 	node := remoteNodeConfig(t, "", [32]byte{})
 	dir := nodeGatewayKeyIn(node.Node.StateDir)
 
-	if err := os.Mkdir(dir, 0o700); err != nil || os.Chmod(dir, 0o770) != nil {
-		t.Fatalf("make a key directory another account may change: %v", err)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
 	}
 
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o770 {
@@ -647,12 +651,20 @@ func TestANodesGatewayKeyDirectoryIsItsOwn(t *testing.T) {
 	readable := remoteNodeConfig(t, "", [32]byte{})
 	rdir := nodeGatewayKeyIn(readable.Node.StateDir)
 
-	if err := os.Mkdir(rdir, 0o700); err != nil || os.Chmod(rdir, 0o755) != nil {
-		t.Fatalf("make a key directory others may read: %v", err)
+	if err := os.Mkdir(rdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(rdir, 0o755); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := NodeGatewayKey(readable, false); err != nil {
 		t.Errorf("a key directory others may only read: %v, want taken", err)
+	}
+
+	if _, err := nodeGatewayCert(readable.Node.StateDir); err != nil {
+		t.Errorf("a key in a directory others may only read, as the node presents it: %v", err)
 	}
 
 	linked := remoteNodeConfig(t, "", [32]byte{})
@@ -748,4 +760,25 @@ func TestAReloadRefusesWhatItsStartWould(t *testing.T) {
 	close(checked)
 	cancel()
 	<-done
+}
+
+// A RELOAD'S CHECK REFUSES A FILE NAMING ITS OWN ACCOUNT AS THE NODE'S, which its start refuses to
+// run as; root's, an operator's check, is not judged by it.
+func TestAGatewaysCheckRefusesItsOwnAccountAsTheNodes(t *testing.T) {
+	t.Parallel()
+
+	uid := 1234
+	cfg := &config.GatewayConfig{Listen: "10.0.1.5:3128", Resolvers: []string{"1.1.1.1:53"}, NodeUID: &uid}
+
+	if err := checkGatewayAs(cfg, uid); err == nil || !strings.Contains(err.Error(), "own account") {
+		t.Errorf("a file naming the gateway's account as the node's: %v, want refused", err)
+	}
+
+	if err := checkGatewayAs(cfg, uid+1); err != nil {
+		t.Errorf("a file naming another account: %v", err)
+	}
+
+	if err := checkGatewayAs(cfg, 0); err != nil {
+		t.Errorf("an operator's check as root: %v", err)
+	}
 }

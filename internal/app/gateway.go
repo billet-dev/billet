@@ -59,6 +59,9 @@ func ServeGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		return errors.New("billet gateway serve: it runs as an account of its own, never the node's it admits")
 	}
 
+	// ITS RELOADS HELD TO THE SAME ACCOUNT RULE its start was.
+	run.accountChecked = true
+
 	return serveGateway(ctx, cfg, log, run)
 }
 
@@ -70,6 +73,10 @@ type GatewayRun struct {
 	Ready   func() error
 	Reloads <-chan struct{}
 	Reread  func() (*config.GatewayConfig, error)
+
+	// accountChecked says the start held the gateway to the account rule, so its reloads are too;
+	// ServeGateway sets it, and a test let past the rule is not.
+	accountChecked bool
 }
 
 // serveGateway is ServeGateway past its account's check, which a test, the gateway and the node at
@@ -185,6 +192,17 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 // each resolver public by the rule its sessions are held to, and its deny prefixes. `billet gateway
 // check` and the unit's reload ask it.
 func CheckGateway(cfg *config.GatewayConfig) error {
+	return checkGatewayAs(cfg, os.Geteuid())
+}
+
+// checkGatewayAs is CheckGateway run as euid: an account other than root's that is the node's it
+// admits is refused, as ServeGateway refuses to run as it, so a reload checked by the gateway's own
+// account never takes a file its next start would refuse. Root's, an operator's check, is not judged.
+func checkGatewayAs(cfg *config.GatewayConfig, euid int) error {
+	if euid != 0 && cfg.NodeUID != nil && euid == *cfg.NodeUID {
+		return errors.New("billet gateway: node_uid is this gateway's own account, which it never runs as")
+	}
+
 	if _, err := gatewayDeny(cfg); err != nil {
 		return err
 	}
@@ -283,7 +301,12 @@ func gatewayReloads(ctx context.Context, cfg *config.GatewayConfig, run GatewayR
 
 		// THE CHECKS OF ITS START, as `billet gateway check` makes them: a file the unit's reload would
 		// refuse is never taken by a signal sent another way.
-		if err := CheckGateway(next); err != nil {
+		euid := 0
+		if run.accountChecked {
+			euid = os.Geteuid()
+		}
+
+		if err := checkGatewayAs(next, euid); err != nil {
 			log.Error("the gateway's reload read a file its start would refuse, so it admits the nodes it admitted",
 				"error", err)
 

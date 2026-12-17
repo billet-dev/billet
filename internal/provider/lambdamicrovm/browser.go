@@ -632,23 +632,21 @@ func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	}
 }
 
-// keepOnce registers again every recorded, registered session the gateway does not hold. Each is
-// read again under its name's lock, taken only if free, and registered there, so a destroy, which
-// forgets under the same lock before it removes the record, is never followed by a registration of
-// what it forgot.
+// keepOnce registers again every recorded, registered session the gateway does not hold, and has it
+// forget every session it holds for this node that no record names. Each recorded one is read again
+// under its name's lock, taken only if free, and registered there, so a destroy, which forgets under
+// the same lock before it removes the record, is never followed by a registration of what it forgot.
+// The gateway is asked before the records are read: a session's record is written before its run is
+// sent, so one the gateway held then is named by a record read after, unless a destroy removed it.
 func (p *Provider) keepOnce(ctx context.Context) error {
-	names, err := p.rs.names()
-	if err != nil {
-		return err
-	}
-
-	if len(names) == 0 {
-		return nil
-	}
-
 	held, err := p.cfg.Gateway.Registered(ctx)
 	if err != nil {
 		return fmt.Errorf("ask the gateway what it holds: %w", err)
+	}
+
+	names, err := p.rs.names()
+	if err != nil {
+		return err
 	}
 
 	holds := map[[32]byte]bool{}
@@ -658,10 +656,40 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 
 	var errs []error
 
+	recorded := map[[32]byte]bool{}
+
 	for _, name := range names {
+		if r, found, err := p.rs.get(name); err != nil {
+			errs = append(errs, err)
+		} else if found {
+			if d, err := digestOf(r); err == nil {
+				recorded[d] = true
+			}
+		}
+
 		if err := p.keepName(ctx, name, holds); err != nil {
 			errs = append(errs, err)
 		}
+	}
+
+	// A REGISTRATION NO RECORD NAMES, a cancelled launch's that landed after its destroy's forget,
+	// is forgotten, unless a record could not be read, which leaves every one as it is.
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+
+	for _, d := range held {
+		if recorded[d] {
+			continue
+		}
+
+		if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
+			errs = append(errs, fmt.Errorf("forget a session no record names: %w", err))
+
+			continue
+		}
+
+		p.cfg.Log.Info("had the gateway forget a session this node holds no record of")
 	}
 
 	return errors.Join(errs...)

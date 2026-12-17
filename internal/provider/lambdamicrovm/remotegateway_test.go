@@ -163,3 +163,40 @@ func TestARemovedNodeHoldsItsTeardownUntilItIsAdmittedAgain(t *testing.T) {
 		t.Errorf("a destroy once admitted again: %v, %v", td, err)
 	}
 }
+
+// THE KEEPER HAS THE GATEWAY FORGET WHAT NO RECORD NAMES: a registration that landed after its
+// destroy's forget (a cancelled launch's) is forgotten, and a recorded session's is kept.
+func TestTheKeeperForgetsARegistrationNoRecordNames(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-kept", []string{"example.com"})
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	kept := mustDigest(t, mustRecord(t, r.p, spec.Name))
+	stray := browsergateway.Digest{9}
+
+	r.g.mu.Lock()
+	r.g.held[stray] = []string{"example.com"}
+	r.g.mu.Unlock()
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	_, strayHeld := r.g.held[stray]
+	_, keptHeld := r.g.held[kept]
+	r.g.mu.Unlock()
+
+	if strayHeld {
+		t.Error("a registration no record names is still held")
+	}
+
+	if !keptHeld {
+		t.Error("a recorded session's registration was forgotten")
+	}
+}

@@ -34,6 +34,7 @@ func TestAGatewaysFileIsHeldToWhatItNames(t *testing.T) {
 		"a name to listen on":      {"listen: 10.0.1.5:3128", "listen: gateway.example:3128", "listen"},
 		"no port":                  {"listen: 10.0.1.5:3128", "listen: 10.0.1.5:0", "listen"},
 		"every address":            {"listen: 10.0.1.5:3128", "listen: 0.0.0.0:3128", "listen"},
+		"every address, mapped":    {"listen: 10.0.1.5:3128", `listen: "[::ffff:0.0.0.0]:3128"`, "listen"},
 		"a relative state dir":     {"state_dir: /var/lib/billet-gateway", "state_dir: var/lib", "state_dir"},
 		"a control path not clean": {"control_socket: /run/billet/gateway.sock", "control_socket: /run/billet/../gateway.sock", "control_socket"},
 		"a negative node account":  {"node_uid: 0", "node_uid: -1", "node_uid"},
