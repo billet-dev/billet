@@ -1250,8 +1250,9 @@ func (a *attached) interfaces() []string {
 	return append([]string{a.Interface}, a.also...)
 }
 
-// bookFoundLocked books a as rules an earlier process left, under every interface it holds;
-// the caller holds mu.
+// bookFoundLocked books a as rules an earlier process left, under every interface of its that
+// no other guest holds (#1344): a name another holds stays that guest's, so taking a off the
+// books (takeLocked) never takes it from them; the caller holds mu.
 func (h *Host) bookFoundLocked(a *attached) {
 	// RULES AN EARLIER PROCESS LEFT MAY BE MAIN'S (#2088), and stay so taken, wherever this entry goes,
 	// until a write of this process's replaces them or its drop goes in.
@@ -1259,8 +1260,28 @@ func (h *Host) bookFoundLocked(a *attached) {
 	h.foundOnStart[a.Key] = a
 
 	for _, iface := range a.interfaces() {
-		h.byIface[iface] = a.Key
+		if h.heldByOtherLocked(iface, a.Key) == nil {
+			h.byIface[iface] = a.Key
+		}
 	}
+}
+
+// heldByOtherLocked is the guest other than key the books give iface, when that guest is live or
+// found; nil otherwise. A booking whose key is in neither (a rescan that replaced an entry can leave
+// one, #1344) holds nothing: no guest's rules stand behind it, and nothing would ever take it off
+// the books. A key that is there holds the name whether or not its entry still lists it, since a
+// partial flush can leave its refusals there without its dispatch. The caller holds mu.
+func (h *Host) heldByOtherLocked(iface, key string) *attached {
+	holder, held := h.byIface[iface]
+	if !held || holder == key {
+		return nil
+	}
+
+	if other := h.live[holder]; other != nil {
+		return other
+	}
+
+	return h.foundOnStart[holder]
 }
 
 // listMap is a verdict map's elements, none if it is not there.
@@ -2224,9 +2245,7 @@ func (h *Host) lose(ctx context.Context, a *attached, l loss) {
 	// A NAME ANOTHER GUEST HOLDS IS THAT GUEST'S: an element for it under this key would take its
 	// dispatch, and the kernel refuses one that names another chain anyway.
 	targets = slices.DeleteFunc(targets, func(t closeTarget) bool {
-		holder, held := h.byIface[t.iface]
-
-		return held && holder != a.Key
+		return h.heldByOtherLocked(t.iface, a.Key) != nil
 	})
 
 	for _, t := range targets {
@@ -2695,10 +2714,71 @@ func (h *Host) reinstallWith(ctx context.Context, a *attached, b binding, gone b
 		return
 	}
 
+	h.forgetFlushedNames(ctx, a)
+
 	a.admitMu.Lock()
 	defer a.admitMu.Unlock()
 
 	a.admitted = map[netip.Addr]struct{}{}
+}
+
+// forgetFlushedNames drops from a's other names, and from the books where they are a's, each one no
+// map in either table dispatches to a's chains any more (#1344): a flush takes their elements and a
+// reinstall puts back only a's own interface's, so they would stay withheld until a ended. A name a
+// stale element in the other table still holds stays, and a map that cannot be read drops nothing.
+func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
+	h.mu.Lock()
+	also := slices.Clone(a.also)
+	h.mu.Unlock()
+
+	if len(also) == 0 {
+		return
+	}
+
+	still := map[string]bool{}
+
+	for _, kind := range []Kind{BridgePort, Routed} {
+		family, table, _ := strings.Cut(kind.table(), " ")
+
+		names := []string{"guests"}
+		if kind == BridgePort {
+			names = append(names, "ports")
+		}
+
+		for _, m := range names {
+			elements, err := h.listMap(ctx, family, table, m)
+			if err != nil {
+				return
+			}
+
+			for _, e := range elements {
+				var iface string
+				if err := json.Unmarshal(e.key, &iface); err != nil {
+					return
+				}
+
+				if e.target == "job_"+a.Key || e.target == "fwd_"+a.Key {
+					still[iface] = true
+				}
+			}
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	// NEW SLICES, never ones a reader outside the lifecycle lock may hold (heldBeside).
+	kept := slices.DeleteFunc(slices.Clone(a.also), func(iface string) bool { return !still[iface] })
+	dropped := func(iface string) bool { return iface != a.Interface && !slices.Contains(kept, iface) }
+
+	for _, iface := range a.also {
+		if !still[iface] && h.byIface[iface] == a.Key {
+			delete(h.byIface, iface)
+		}
+	}
+
+	a.also = kept
+	a.closeOn = slices.DeleteFunc(slices.Clone(a.closeOn), func(t closeTarget) bool { return dropped(t.iface) })
 }
 
 // Serves says whether this process serves the guest of key under exactly want (Policy.Same): a
@@ -3654,18 +3734,16 @@ func (h *Host) settleFailedInstall(ctx context.Context, a *attached, restoring b
 }
 
 // keepForLater puts rules that would not come off back on the books, for the next guest on
-// their interface and the next recovery, which owe them only their removal. Unless another
-// holds their interface.
+// their interface and the next recovery, which owe them only their removal: EVEN WHERE ANOTHER
+// GUEST HOLDS THEIR PRIMARY INTERFACE (#1344), under each of their names no other holds, so a
+// guest given one of those finds them at its attach (clearName) and their removal is tried before
+// its rules go in. Their removal takes only what dispatches to their key, and none of a name
+// another guest holds (dispatchOf).
 func (h *Host) keepForLater(a *attached) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	a.removalOnly = true
-
-	if holder, held := h.byIface[a.Interface]; held && holder != a.Key {
-		return
-	}
-
 	h.bookFoundLocked(a)
 }
 
@@ -4116,11 +4194,25 @@ func (h *Host) dispatchOf(ctx context.Context, a *attached) (dispatch, error) {
 			return d, err
 		}
 
-		for _, iface := range slices.Concat(a.interfaces(), d.guests, d.ports) {
+		// NOR ONE ANOTHER GUEST HOLDS ON THE BOOKS (#1344): a flush that stopped partway can take that
+		// guest's dispatch and leave its refusals, which are its own until its removal or a sweep
+		// that serves it again; any guest's, since a routed one's drop can be on a bridge port.
+		candidates := slices.Concat(a.interfaces(), d.guests, d.ports)
+		others := map[string]bool{}
+
+		h.mu.Lock()
+		for _, iface := range candidates {
+			if h.heldByOtherLocked(iface, a.Key) != nil {
+				others[iface] = true
+			}
+		}
+		h.mu.Unlock()
+
+		for _, iface := range candidates {
 			job, inGuests := guests[iface]
 			fwd, inPorts := ports[iface]
 
-			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) {
+			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) || others[iface] {
 				continue
 			}
 
@@ -4740,8 +4832,8 @@ func (h *Host) heldByAnother(key, iface string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if holder, held := h.byIface[iface]; held && holder != key {
-		return fmt.Errorf("egress: %s is %s's, and is not %s's to serve on", iface, holder, key)
+	if other := h.heldByOtherLocked(iface, key); other != nil {
+		return fmt.Errorf("egress: %s is %s's, and is not %s's to serve on", iface, other.Key, key)
 	}
 
 	return nil
