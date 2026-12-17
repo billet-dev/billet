@@ -193,15 +193,20 @@ func TestRunningIsObservedOnTheVMMsAnswerOrItsCgroup(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
-		answers  string // "running", "nothing" (a socket that accepts and never answers) or "gone"
-		cgroup   error  // the cgroup's read: nil holds a process
-		observed bool
+		answers string // "running", "nothing" (a socket whose answer is cut off) or "gone"
+		cgroup  error  // the cgroup's read: nil holds a process
+		// absent is a cgroup read absent that a mark of this boot has cgroupKnown answer
+		// populated; another is the jail's records naming another boot beside its cgroup.
+		absent, another bool
+		observed        bool
 	}{
-		"answering Running":                       {answers: "running", observed: true},
-		"not answering, its cgroup holding one":   {answers: "nothing", observed: true},
-		"not answering, its cgroup unread":        {answers: "nothing", cgroup: errors.New("permission denied")},
-		"its socket gone, its cgroup holding one": {answers: "gone", observed: true},
-		"its socket gone, its cgroup unread":      {answers: "gone", cgroup: errors.New("permission denied")},
+		"answering Running":                             {answers: "running", observed: true},
+		"not answering, its cgroup holding one":         {answers: "nothing", observed: true},
+		"not answering, its cgroup unread":              {answers: "nothing", cgroup: errors.New("permission denied")},
+		"its socket gone, its cgroup holding one":       {answers: "gone", observed: true},
+		"its socket gone, its cgroup unread":            {answers: "gone", cgroup: errors.New("permission denied")},
+		"its socket gone, its cgroup marked and absent": {answers: "gone", absent: true},
+		"its socket gone, its cgroup another jail's":    {answers: "gone", another: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -209,7 +214,22 @@ func TestRunningIsObservedOnTheVMMsAnswerOrItsCgroup(t *testing.T) {
 			h := newHarness(t)
 			_, vmm := h.launch(t)
 
-			h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, c.cgroup }
+			read := cgroupPopulated
+			if c.absent {
+				read = cgroupAbsent
+
+				if err := h.p.markCgroup(h.p.jailFor(theInstance)); err != nil {
+					t.Fatalf("mark the cgroup found in this boot: %v", err)
+				}
+			}
+
+			if c.another {
+				if err := os.WriteFile(h.p.bootIDPath, []byte(anotherBoot+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.p.cgroupStateFn = func(jail) (cgroupState, error) { return read, c.cgroup }
 
 			switch c.answers {
 			case "nothing":

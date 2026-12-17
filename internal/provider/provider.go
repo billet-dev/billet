@@ -309,8 +309,9 @@ type Instance struct {
 	Running bool
 
 	// RunningObserved reports that Running is the backend's positive observation, not
-	// its could-not-tell (#1403): the instance's own answer that it executes, or the
-	// backend's authoritative record of a start it carries through. A start asked again
+	// its could-not-tell (#1403): the instance's own answer that it executes, the
+	// kernel's word that a process of it runs, or the backend's authoritative record of a
+	// start it carries through. A start asked again
 	// answers started only on it, since Running's could-not-tell would acknowledge one
 	// that never happened. The zero value is not proof.
 	RunningObserved bool

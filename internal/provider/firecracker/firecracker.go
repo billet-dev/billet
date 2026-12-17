@@ -3957,8 +3957,9 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 }
 
 // vmmRun is what observeRun found of a VMM: running's answer, which could-not-tell
-// answers true, whether that answer is the VMM's own (its API, under its own id,
-// saying Running), and whether its execution is proved ended.
+// answers true, whether that answer is observed (its API, under its own id, saying
+// Running, or the kernel's word that its cgroup holds a process), and whether its
+// execution is proved ended.
 type vmmRun struct {
 	running, observed, ended bool
 }
