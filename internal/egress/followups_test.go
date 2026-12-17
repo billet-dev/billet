@@ -797,6 +797,72 @@ func TestAnOpenRoutedGuestWhoseRestoreFailsIsClosed(t *testing.T) {
 	if closesWritten(f, routedTable, "bw-3") == 0 {
 		t.Fatalf("an open routed guest whose restore failed was not closed:\n%s", strings.Join(f.allScripts(), "\n---\n"))
 	}
+
+	// ITS RULES SAID UNRESTORED, its record having been read whole.
+	if state, ok := h.Routed(); !ok || state.Closed[guestKey] != ClosedUnrestored {
+		t.Fatalf("the guest was said closed %q, want %q", state.Closed[guestKey], ClosedUnrestored)
+	}
+
+	// AND SERVED AGAIN ONCE A MARK IS FREE.
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		delete(h.slots, markBase|slot)
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a = h.live[guestKey]
+	served := a != nil && !a.lost
+	h.mu.Unlock()
+
+	if !served {
+		t.Fatalf("the guest was not served again once a mark was free: %+v", a)
+	}
+}
+
+// AN OPEN ROUTED GUEST WHOSE INTERFACE ANOTHER GUEST HOLDS IS NOT BOOKED CLOSED (#2224): nothing of
+// its own is written there, the name and its traffic being that guest's, so saying it closed would
+// be a report of a close nothing made; it stays unrestored, asked again at the next recovery.
+func TestAnOpenRoutedGuestOnAnotherGuestsNameStaysUnrestored(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	const other = "billet-fedcba9876543210fedcba9876543210"
+
+	holder := Attachment{Key: other, Interface: "bw-3", Network: "bw-3", Kind: Routed,
+		Gateway: netip.MustParsePrefix("127.0.0.1/8"), Upstream: netip.MustParseAddrPort("127.0.0.1:53")}
+	if err := h.Attach(t.Context(), holder, Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	routed := holder
+	routed.Key = guestKey
+	keepFile(t, h, routed, Observe())
+
+	before := len(f.allScripts())
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true, other: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	_, unrestored := h.unrestored[guestKey]
+	h.mu.Unlock()
+
+	if a != nil {
+		t.Fatalf("a guest on another guest's name was booked: %+v", a)
+	}
+
+	if !unrestored {
+		t.Error("a guest on another guest's name was settled, so it would not be asked again")
+	}
+
+	if slices.ContainsFunc(f.allScripts()[before:], func(s string) bool { return strings.Contains(s, "job_"+guestKey) }) {
+		t.Fatalf("something of the guest was written on another guest's name: %q", f.allScripts()[before:])
+	}
 }
 
 // A PORTS ELEMENT TAKES ITS FORWARDING CHAIN WITH IT, listed or not (#1296): a flush that
