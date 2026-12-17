@@ -3926,7 +3926,8 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 // `Not started` is false, and it is the state that looks alive: a VMM which was
 // configured and never started has a socket, a pid and a jail, and will never run
 // anything, because whatever would have started it is gone. It is this backend's
-// `created` container.
+// `created` container. A state the API does not document is neither, and answers an
+// error (#1403), so no caller destroys it as not running.
 func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 	running, _, err := p.runState(ctx, j)
 
@@ -3936,8 +3937,8 @@ func (p *Provider) running(ctx context.Context, j jail) (bool, error) {
 // runState reports, in order, running's answer and whether the VMM process is
 // proved to have exited, which is the only thing firecracker has that says
 // execution ENDED: a
-// paused VMM, one never started and one in a state billet does not know are all
-// not running and not ended.
+// paused VMM and one never started are not running and not ended, and one in a state
+// billet does not know is neither, an error (#1403).
 //
 // A GONE SOCKET IS NOT AN EXITED PROCESS. Unlinking a Unix socket leaves its
 // listener and the guest running, so `ended` needs the VMM's cgroup emptied, or

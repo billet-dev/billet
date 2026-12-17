@@ -24,17 +24,21 @@ func TestUIDClaimedInReadsTheLiveClaimsByTheirUIDs(t *testing.T) {
 		jailed  bool
 		held    bool
 		unknown bool
+		// recorded is a lifecycle record of the jail, which a teardown whose cgroup would not go
+		// leaves with its jail gone (#1403).
+		recorded bool
 	}{
-		"no claims directory":  {},
-		"a live claim in it":   {claims: []claim{{"901023", jail}}, jailed: true, held: true},
-		"an orphan in it":      {claims: []claim{{"901023", jail}}},
-		"a claim outside it":   {claims: []claim{{"901024", jail}, {"899999", jail}}, jailed: true},
-		"a claim's staging":    {claims: []claim{{".staging-900001", jail}}, jailed: true},
-		"a stray name":         {claims: []claim{{"lost+found", jail}}, unknown: true},
-		"a uid spelled twice":  {claims: []claim{{"0900001", jail}}, unknown: true},
-		"a claim of no jail":   {claims: []claim{{"900001", "nothing"}}, unknown: true},
-		"a claim of a path":    {claims: []claim{{"900001", "billet-../../etc"}}, jailed: true, unknown: true},
-		"an exec dir not ours": {claims: []claim{{"900001", jail}}},
+		"no claims directory":                        {},
+		"a live claim in it":                         {claims: []claim{{"901023", jail}}, jailed: true, held: true},
+		"an orphan in it":                            {claims: []claim{{"901023", jail}}},
+		"a jail gone, its lifecycle record standing": {claims: []claim{{"901023", jail}}, recorded: true, held: true},
+		"a claim outside it":                         {claims: []claim{{"901024", jail}, {"899999", jail}}, jailed: true},
+		"a claim's staging":                          {claims: []claim{{".staging-900001", jail}}, jailed: true},
+		"a stray name":                               {claims: []claim{{"lost+found", jail}}, unknown: true},
+		"a uid spelled twice":                        {claims: []claim{{"0900001", jail}}, unknown: true},
+		"a claim of no jail":                         {claims: []claim{{"900001", "nothing"}}, unknown: true},
+		"a claim of a path":                          {claims: []claim{{"900001", "billet-../../etc"}}, jailed: true, unknown: true},
+		"an exec dir not ours":                       {claims: []claim{{"900001", jail}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -61,6 +65,16 @@ func TestUIDClaimedInReadsTheLiveClaimsByTheirUIDs(t *testing.T) {
 
 			if tc.jailed {
 				if err := os.MkdirAll(filepath.Join(base, exec, jail), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.recorded {
+				if err := os.MkdirAll(filepath.Join(base, lifecycleDirName), 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(filepath.Join(base, lifecycleDirName, jail), []byte("owner\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -156,3 +156,30 @@ func TestAVMMStateBilletDoesNotKnowIsNeitherRunningNorStopped(t *testing.T) {
 		})
 	}
 }
+
+// A LAUNCH WHOSE TAP COULD NOT BE CLAIMED KEEPS NO UID (#1403): the launch removes its jail and its
+// lifecycle record keeps the reaper away, so the uid it had claimed is released where the tap failed.
+func TestALaunchWhoseTapCouldNotBeClaimedKeepsNoUID(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	if err := os.WriteFile(h.p.claimsDir("taps"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.Launch(t.Context(), aSpec()); err == nil || !strings.Contains(err.Error(), "tap claims directory") {
+		t.Fatalf("Launch with no tap claims directory = %v, want it refused for that", err)
+	}
+
+	entries, err := os.ReadDir(h.p.claimsDir("uids"))
+	if err != nil {
+		t.Fatalf("read the uid claims: %v", err)
+	}
+
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".staging-") {
+			t.Fatalf("the uid claim %s outlived a launch that failed at its tap", e.Name())
+		}
+	}
+}

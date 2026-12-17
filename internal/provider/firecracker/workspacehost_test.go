@@ -1225,12 +1225,18 @@ func TestAForkFoundNotExecutingIsJudgedAgainUnderTheLock(t *testing.T) {
 		// proves nothing, so the fork is left.
 		state   string
 		unknown bool
+		// changesTo is what the VMM answers from the teardown's question on, the second, under
+		// the lease's lock, after Find's was answered Paused.
+		changesTo string
 	}{
 		{name: "still paused"},
 		{name: "not started", state: "Not started"},
 		{name: "resumed in between", resumed: true},
 		{name: "a state the API does not document", state: "Halted", unknown: true},
 		{name: "no state", state: " ", unknown: true},
+		// A STATE THE API DOES NOT DOCUMENT, FOUND ONLY UNDER THE LOCK: Find read it paused, so the
+		// teardown's own judgement (notExecuting) is the one that must refuse it (#1403).
+		{name: "an undocumented state under the lock", changesTo: "Halted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1257,6 +1263,17 @@ func TestAForkFoundNotExecutingIsJudgedAgainUnderTheLock(t *testing.T) {
 			if tc.state != "" {
 				vmm.state = strings.TrimSpace(tc.state)
 			}
+			if tc.changesTo != "" {
+				vmm.beforeInfo = func() {
+					infos++
+
+					if infos >= 2 {
+						vmm.state = tc.changesTo
+						vmm.beforeInfo = nil
+					}
+				}
+			}
+
 			if tc.resumed {
 				// FIND'S QUESTION, THE FIRST, IS ANSWERED PAUSED, AND THE TEARDOWN'S, THE
 				// SECOND, RUNNING, as a launch elsewhere resumed it in between: the second must
@@ -1279,6 +1296,17 @@ func TestAForkFoundNotExecutingIsJudgedAgainUnderTheLock(t *testing.T) {
 			vmm.mu.Unlock()
 
 			_, err = h.p.LaunchWorkspace(t.Context(), aCheckoutSpec(t), "gold-1", want)
+
+			if tc.changesTo != "" {
+				_, statErr := os.Stat(h.p.jailFor(theInstance).dir())
+
+				if err == nil || !strings.Contains(err.Error(), "not one billet knows to be stopped") || statErr != nil {
+					t.Fatalf("a fork that answered %q under the lock = %v, its jail %v; want it left by the "+
+						"teardown's own could-not-tell", tc.changesTo, err, statErr)
+				}
+
+				return
+			}
 
 			// A STATE THE API DOES NOT DOCUMENT IS COULD-NOT-TELL TO FIND TOO (#1403), which has no
 			// running or stopped to answer it with: the fork is left, its jail still there.

@@ -50,8 +50,9 @@ func (p *Provider) claimsDir(kind string) string {
 // UIDClaimedIn says whether a live uid claim under chrootBase holds a uid in [minUID,
 // minUID+count): what a node registering a new jail-uid range asks of the range it held
 // before (#1336), since its microVMs may still run as that range's uids. A claim is live
-// while the jail it names is under one of the base's exec directories: one whose jail is
-// gone, left by a crash, holds nothing a microVM runs as, and is reaped only by a launch
+// while the jail it names is under one of the base's exec directories, or its lifecycle
+// record stands, which a teardown whose cgroup would not go leaves (#1403): one with
+// neither, left by a crash, holds nothing a microVM runs as, and is reaped only by a launch
 // walking its range, which the old range no longer is. No claims directory holds none; a
 // name that is neither a uid nor a claim's staging, or a claim it cannot judge, is
 // could-not-tell.
@@ -120,6 +121,14 @@ func claimedJailIsThere(chrootBase, claim string) (bool, error) {
 	}
 
 	defer base.Close()
+
+	// OR ITS LIFECYCLE RECORD, as reapClaim keeps a claim for (#1403): a teardown whose jail went but
+	// whose cgroup would not still owes the uid, and a process of it may still run as that uid.
+	if _, err := base.Lstat(lifecycleDirName + "/" + jailID); err == nil {
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("firecracker: look for %s's lifecycle record: %w", claim, err)
+	}
 
 	execs, err := os.ReadDir(chrootBase)
 	if err != nil {
@@ -968,15 +977,18 @@ func (p *Provider) claimResources(ctx context.Context, j jail) (resources, error
 		return resources{}, errors.Join(err, p.releaseUID(uid, j.id))
 	}
 
+	// A FAILURE PAST HERE RELEASES WHAT WAS CLAIMED, under the lock still held: the launch removes
+	// the jail, and its lifecycle record keeps the reaper from taking them (#1403), so only the
+	// next listing's cleanup would.
 	tap, err := p.claimTap(ctx, j)
 	if err != nil {
-		return resources{}, err
+		return resources{}, errors.Join(err, p.releaseUID(uid, j.id))
 	}
 
 	res.Tap = tap
 
 	if err := p.writeResources(j, res); err != nil {
-		return resources{}, err
+		return resources{}, errors.Join(err, p.releaseResourcesLocked(res, j.id))
 	}
 
 	return res, nil
