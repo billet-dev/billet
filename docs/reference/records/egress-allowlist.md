@@ -85,17 +85,17 @@ Measured on 2026-12-17 on the shared Linux test host: Ubuntu 24.04, kernel `7.0.
 - a guest on the bridge at 172.31.0.10, also holding 203.0.113.9, an address it chose;
 - an outside, with a route back to anything and no reverse-path filter of its own, so what arrived there is what the host sent.
 
-The guest sent one UDP datagram from each address, and the host's uplink was captured as well.
+The guest sent one UDP datagram from each address to the outside, and one from each to the host's resolver port on the bridge, which the guard admits a guest to. The host's uplink was captured as well.
 
-| Case | What left the host |
-|---|---|
-| The guard before #1404, `rp_filter` 2 (Ubuntu's default) | the guest's own datagram, masqueraded to the uplink's address, and the chosen one, from 203.0.113.9: un-NATed, carrying the address the guest chose |
-| The same guard, `rp_filter` 1 | the guest's own datagram alone |
-| The guard with #1404's drop, `rp_filter` 2 | the guest's own datagram alone, the drop counting the chosen one |
+| Case | What left the host | What reached the host's resolver port |
+|---|---|---|
+| The guard before #1404, `rp_filter` 2 (Ubuntu's default) | the guest's own datagram, masqueraded to the uplink's address, and the chosen one, from 203.0.113.9: un-NATed, carrying the address the guest chose | both, so the host's answer to the chosen one would be masqueraded to 203.0.113.9: a reflector |
+| The same guard, `rp_filter` 1 | the guest's own datagram alone | not measured |
+| The guard with #1404's drops, `rp_filter` 2 | the guest's own datagram alone, the forward drop counting the chosen one | the guest's own datagram alone, the input drop counting the chosen one |
 
-So under the reverse-path filtering Ubuntu ships, which the role does not change, an open guest, which has no chain of its own, could send off the host from any address the host routes back. The guard now drops a bridge guest's forwarded packet whose source is outside its bridge's subnet, ahead of every other rule in forward, established flows included.
+So under the reverse-path filtering Ubuntu ships, which the role does not change, an open guest, which has no chain of its own, could send off the host from any address the host routes back, and have the host answer one. The guard now drops a bridge guest's packet whose source is outside its bridge's subnet, in forward and in input, ahead of every other rule there, established flows included. In input, 0.0.0.0 is exempt, which a DHCP client sends from before it holds a lease. It also drops a bridge guest's IPv6 in forward: the role forwards none, and its NAT is IPv4's alone.
 
-`TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet` (`internal/egress`) makes that run on the rendered guard. It also takes the drop away by its handle and shows the chosen source leave, so the drop, and nothing else of the guard's or the kernel's, is what keeps it in. `guest-storage-check` pins the rule on every bridge, ahead of the established accept.
+`TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet` (`internal/egress`) runs the measurement on the rendered guard, in namespaces made inside its sandbox. It also takes each drop away by its handle and shows the chosen source get through, so the drops, and nothing else of the guard's or the kernel's, are what stop it. The sandbox needs a routed uplink, which the shared Linux test host does not give it (its FORWARD policy is Docker's DROP), so there it was run as a copy with the sandbox's entry replaced by namespaces of its own: it passed with the drops, failed on the forwarded datagram without either, and failed at the resolver port with the forward drop alone. `guest-storage-check` pins the rules on every bridge, each ahead of what passes in its chain.
 
 ## What this did not prove
 
@@ -103,4 +103,5 @@ So under the reverse-path filtering Ubuntu ships, which the role does not change
 - **A guest harming a neighbour.** The ADR's list of what this does not do includes claiming a neighbour's DNS tuple first, and taking its MAC or address on the bridge. Those were read from the rules and the kernel's source and not run.
 - **At scale.** Seven guests at once, on one host.
 - **An open guest's chosen source from a real tap** (#1404). The measurement above used a veth on the bridge in place of a Firecracker tap. The forward hook and the masquerade judge a tap's packets as they judge a veth's, and that was read from the rules, not run.
-- **IPv6 from an open guest** (#1404). The role forwards IPv4 alone and gives its bridges no IPv6, so the drop judges IPv4. A host that forwards IPv6 for another reason is not covered.
+- **IPv6 from an open guest** (#1404). The guard's IPv6 drop in forward was rendered, loaded and pinned, but no guest's IPv6 was forwarded through it: the test host forwards none.
+- **The test in its own sandbox** (#1404). It was run on the shared test host only as the copy described above; run as written, it needs a host whose sandbox has an uplink.

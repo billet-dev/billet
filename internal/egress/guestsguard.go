@@ -24,8 +24,8 @@ const GuestInternalComment = "billet guest -> internal v4"
 // them off nothing.
 //
 // IT READS THE DROP AND ITS SET, not what passes ahead of it: the role writes nothing there but
-// the limits, the established flows and the storage network's mark, which a fork's own rules
-// admit as a cold runner's are. What the operator can change is the set, which is read whole.
+// drops (a source outside a bridge's subnet and IPv6, #1404), the limits, the established flows
+// and the storage network's mark, which a fork's own rules admit as a cold runner's are. What the operator can change is the set, which is read whole.
 func (h *Host) CheckGuestsInternal(ctx context.Context, bridge string) error {
 	return checkGuestsInternal(ctx, h.nft, bridge)
 }

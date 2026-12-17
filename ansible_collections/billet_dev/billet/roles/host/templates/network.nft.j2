@@ -83,6 +83,15 @@ table inet billet_guard {
 
   chain input {
     type filter hook input priority filter; policy accept;
+{#
+  AND TO THE HOST TOO (#1404): a guest that asked the host's resolver, or any port the host serves
+  it, from an address it chose would have the host's answer masqueraded to that address, a
+  reflector. Only the unspecified address besides the subnet's, which a DHCP client sends from
+  before it holds a lease.
+#}
+{% for network in billet_networks %}
+    iifname {{ network.name | to_json }} ip saddr != { 0.0.0.0, {{ network.address }}/{{ network.prefix }} } counter drop comment "billet guest forged source"
+{% endfor %}
     iifname @guest_ifaces tcp dport { {{ (billet_guest_host_tcp_ports + (billet_registry_mirror_guest_ports | default([]))) | map('int') | unique | join(', ') }} } accept
     iifname @guest_ifaces udp dport { {{ billet_guest_host_udp_ports | join(', ') }} } accept
     iifname {{ billet_effective_config.node.firecracker.bridge | to_json }} tcp dport {{ billet_image_verify_port }} accept comment "billet image verification"
@@ -106,6 +115,12 @@ table inet billet_guard {
 {% for network in billet_networks %}
     iifname {{ network.name | to_json }} ip saddr != {{ network.address }}/{{ network.prefix }} counter drop comment "billet guest forged source"
 {% endfor %}
+{#
+  AND NO IPv6 AT ALL: the role forwards none and gives its bridges none, and the NAT below is IPv4's
+  alone, so a host that forwards IPv6 for something else (Docker's) would carry a guest's IPv6 off
+  it un-NATed, from whatever address the guest chose.
+#}
+    iifname @guest_ifaces meta nfproto ipv6 counter drop comment "billet guest ipv6"
 {#
   EACH LIMIT FOR BOTH KINDS OF GUEST: the bridges' guests, and the guests in namespaces of
   their own (a workspace's or a runner's fork's, behind a bw-* veth, ADR-060), one rule each,

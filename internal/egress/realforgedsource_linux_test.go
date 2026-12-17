@@ -15,47 +15,38 @@ import (
 	"time"
 )
 
-// forgedSourceComment names the host role's drop of a bridge guest's packet from a source
-// outside its bridge's subnet (network.nft.j2, #1404).
+// forgedSourceComment names the host role's drops of a bridge guest's packet from a source
+// outside its bridge's subnet, in input and forward (network.nft.j2, #1404).
 const forgedSourceComment = "billet guest forged source"
 
-// A BRIDGE GUEST'S PACKET FROM A SOURCE IT CHOSE NEVER LEAVES THE HOST (#1404). The guard's
-// masquerade rewrites only a source inside the bridge's subnet, and Ubuntu's loose rp_filter,
-// which the role does not change, forwards any source the host has a route back to, so the role's
-// guard drops it. Here, with rp_filter 2 as Ubuntu sets it and the guard as the role renders it, a
-// guest's datagram from its own address leaves masqueraded and one from an address it chose does
-// not, counted by the drop; with the drop taken away, the chosen address leaves the uplink as it
-// is, which is what the drop is for.
+// A BRIDGE GUEST'S PACKET FROM A SOURCE IT CHOSE NEITHER LEAVES THE HOST NOR REACHES IT (#1404).
+// The guard's masquerade rewrites only a source inside the bridge's subnet, and Ubuntu's loose
+// rp_filter, which the role does not change, admits any source the host has a route back to: a
+// forwarded packet would leave un-NATed, and the host's answer to one asked of it would be
+// masqueraded to the address the guest chose. Here, with rp_filter 2 as Ubuntu sets it and the
+// guard as the role renders it, a guest's datagrams from its own address leave masqueraded and
+// reach the host's resolver port, and those from an address it chose do neither, counted by the
+// drops; with the drops taken away, both get through, which is what they are for.
 //
-// EVERYTHING IN NAMESPACES IT MAKES AND THROWS AWAY, the host's among them: it changes routes,
-// sysctls and the guard's tables, none of them in the machine's own namespace, so it needs no
-// sandbox's uplink and runs where a sandbox has none (a host whose FORWARD policy is Docker's
-// DROP). BILLET_TEST_ROLE_GUARD_FORGED names network.nft.j2 rendered with the role's default
-// billet_networks (billet0 at 172.31.0.1/24):
+// IN NAMESPACES IT MAKES INSIDE ITS SANDBOX (#1299), the host's among them, so the guard it loads
+// is the role's whole and nothing of the sandbox's is changed. BILLET_TEST_ROLE_GUARD_FORGED names
+// network.nft.j2 rendered with the role's default billet_networks (billet0 at 172.31.0.1/24):
 //
 //	ansible localhost -c local -m ansible.builtin.template \
 //	    -a "src=roles/host/templates/network.nft.j2 dest=/tmp/guard.nft" -e @vars.json
-//	sudo BILLET_TEST_ROLE_GUARD_FORGED=/tmp/guard.nft \
+//	sudo BILLET_TEST_EGRESS_NETNS=1 BILLET_TEST_ROLE_GUARD_FORGED=/tmp/guard.nft \
 //	    go test -run TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet ./internal/egress
-func TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet(t *testing.T) {
-	t.Parallel()
-
+func TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet(t *testing.T) { //nolint:paralleltest // it runs in a sandbox of its own, entered once.
 	path := os.Getenv("BILLET_TEST_ROLE_GUARD_FORGED")
 	if path == "" {
 		t.Skip("set BILLET_TEST_ROLE_GUARD_FORGED to network.nft.j2 rendered with the role's default networks")
 	}
 
-	if os.Geteuid() != 0 {
-		t.Skip("not root: this creates namespaces, devices and firewall tables")
+	if _, ok := enterRealHost(t); !ok {
+		return
 	}
 
-	for _, bin := range []string{"nft", "ip"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("%s is not installed: %v", bin, err)
-		}
-	}
-
-	tag := strconv.Itoa(os.Getpid())
+	tag := requireRealHost(t)
 
 	const bridge = "billet0"
 
@@ -119,32 +110,29 @@ func TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet(t *testing.T) {
 
 	host("nft", "-f", path)
 
-	var (
-		listener  *net.UDPConn
-		listenErr error
-	)
+	// TWO LISTENERS: outside, for what the host forwards, and the host's own on the bridge at the
+	// resolver's port, which the guard admits a guest to, for what reaches the host.
+	beyond := listenUDPIn(t, outsideNS, netip.AddrPortFrom(outside, 9999))
+	resolver := listenUDPIn(t, hostNS, netip.AddrPortFrom(gateway, 53))
 
-	inNamespace(t, outsideNS, func() {
-		listener, listenErr = net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(outside, 9999)))
-	})
-
-	if listenErr != nil {
-		t.Fatalf("listen outside: %v", listenErr)
-	}
-
-	t.Cleanup(func() { _ = listener.Close() })
-
-	// arrived sends one datagram from each source in the guest and answers the source each
-	// arrived outside with, by the source it was sent from.
-	arrived := func(from ...netip.Addr) map[netip.Addr]netip.Addr {
+	// arrived sends a datagram from each source in the guest to l's address, and answers the
+	// source each arrived with, by the source it was sent from.
+	arrived := func(l *net.UDPConn, from ...netip.Addr) map[netip.Addr]netip.Addr {
 		t.Helper()
+
+		local, ok := l.LocalAddr().(*net.UDPAddr)
+		if !ok {
+			t.Fatalf("a UDP listener's address is a %T", l.LocalAddr())
+		}
+
+		to := local.AddrPort()
 
 		for _, src := range from {
 			var sendErr error
 
 			inNamespace(t, guestNS, func() {
 				c, err := net.DialUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(src, 0)),
-					net.UDPAddrFromAddrPort(netip.AddrPortFrom(outside, 9999)))
+					net.UDPAddrFromAddrPort(to))
 				if err != nil {
 					sendErr = err
 
@@ -156,7 +144,7 @@ func TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet(t *testing.T) {
 			})
 
 			if sendErr != nil {
-				t.Fatalf("send from %s: %v", src, sendErr)
+				t.Fatalf("send from %s to %s: %v", src, to, sendErr)
 			}
 		}
 
@@ -164,61 +152,99 @@ func TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet(t *testing.T) {
 		buf := make([]byte, 64)
 
 		for {
-			if err := listener.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			if err := l.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
 
-			n, addr, err := listener.ReadFromUDPAddrPort(buf)
+			n, addr, err := l.ReadFromUDPAddrPort(buf)
 			if err != nil {
 				return got
 			}
 
 			sent, perr := netip.ParseAddr(string(buf[:n]))
 			if perr != nil {
-				t.Fatalf("a datagram outside that no guest sent: %q", buf[:n])
+				t.Fatalf("a datagram at %s that no guest sent: %q", to, buf[:n])
 			}
 
 			got[sent] = addr.Addr().Unmap()
 		}
 	}
 
-	got := arrived(own, chosen)
+	forwarded := arrived(beyond, own, chosen)
 
-	if src, ok := got[own]; !ok || src != uplink {
-		t.Fatalf("the guest's own datagram arrived %v (from %s); want it, masqueraded to %s", ok, src, uplink)
+	if src, ok := forwarded[own]; !ok || src != uplink {
+		t.Fatalf("the guest's own datagram arrived outside %v (from %s); want it, masqueraded to %s", ok, src, uplink)
 	}
 
-	if src, ok := got[chosen]; ok {
+	if src, ok := forwarded[chosen]; ok {
 		t.Fatalf("the guest's datagram from %s it chose arrived outside from %s; want it dropped", chosen, src)
 	}
 
-	handles, dropped := forgedSourceRules(t, hostNS)
-	if len(handles) == 0 || dropped == 0 {
-		t.Fatalf("the rendered guard's %q drop counted %d packets in %d rules; want the chosen source's", forgedSourceComment,
-			dropped, len(handles))
+	asked := arrived(resolver, own, chosen)
+
+	if src, ok := asked[own]; !ok || src != own {
+		t.Fatalf("the guest's own datagram reached the host's resolver port %v (from %s); want it", ok, src)
 	}
 
-	// AND WITHOUT IT, the chosen source leaves the host as it is: the drop, not anything else of the
-	// guard's or the kernel's, is what kept it in.
-	for _, h := range handles {
-		host("nft", "delete", "rule", "inet", "billet_guard", "forward", "handle", h)
+	if src, ok := asked[chosen]; ok {
+		t.Fatalf("the guest's datagram from %s it chose reached the host's resolver port from %s; want it "+
+			"dropped, or the host's answer would go to the address it chose", chosen, src)
 	}
 
-	if src, ok := arrived(chosen)[chosen]; !ok || src != chosen {
-		t.Fatalf("without the drop, the guest's datagram from %s arrived %v (from %s); want it out un-NATed, "+
-			"which is what the drop is for", chosen, ok, src)
+	// EACH CHAIN'S DROP COUNTED ITS ONE, so the drops, and nothing else of the guard's or the
+	// kernel's, are what stopped them; taken away, both get through.
+	for _, chain := range []string{"forward", "input"} {
+		handles, dropped := forgedSourceRules(t, hostNS, chain)
+		if len(handles) != 1 || dropped != 1 {
+			t.Fatalf("the rendered guard's %q drop in %s counted %d packets in %d rules; want one rule, which "+
+				"counted the chosen source's one", forgedSourceComment, chain, dropped, len(handles))
+		}
+
+		host("nft", "delete", "rule", "inet", "billet_guard", chain, "handle", handles[0])
+	}
+
+	if src, ok := arrived(beyond, chosen)[chosen]; !ok || src != chosen {
+		t.Fatalf("without the drop, the guest's datagram from %s arrived outside %v (from %s); want it out "+
+			"un-NATed, which is what the drop is for", chosen, ok, src)
+	}
+
+	if src, ok := arrived(resolver, chosen)[chosen]; !ok || src != chosen {
+		t.Fatalf("without the drop, the guest's datagram from %s reached the host's resolver port %v (from %s); "+
+			"want it there, which is what the drop is for", chosen, ok, src)
 	}
 }
 
-// forgedSourceRules answers the handles of the guard's forged-source drops in ns and how many
-// packets they counted, from the forward chain's listing.
-func forgedSourceRules(t *testing.T, ns string) ([]string, int) {
+// listenUDPIn listens for UDP at addr in the namespace ns, closed when the test ends.
+func listenUDPIn(t *testing.T, ns string, addr netip.AddrPort) *net.UDPConn {
+	t.Helper()
+
+	var (
+		l   *net.UDPConn
+		err error
+	)
+
+	inNamespace(t, ns, func() {
+		l, err = net.ListenUDP("udp4", net.UDPAddrFromAddrPort(addr))
+	})
+
+	if err != nil {
+		t.Fatalf("listen at %s in %s: %v", addr, ns, err)
+	}
+
+	t.Cleanup(func() { _ = l.Close() })
+
+	return l
+}
+
+// forgedSourceRules answers the handles of the guard's forged-source drops in chain of ns and how
+// many packets they counted, from the chain's listing.
+func forgedSourceRules(t *testing.T, ns, chain string) ([]string, int) {
 	t.Helper()
 
 	listing, err := exec.CommandContext(t.Context(), "ip", "netns", "exec", ns, "nft", "-a", "list", "chain",
-		"inet", "billet_guard", "forward").Output()
+		"inet", "billet_guard", chain).Output()
 	if err != nil {
-		t.Fatalf("list the guard's forward chain: %v", err)
+		t.Fatalf("list the guard's %s chain: %v", chain, err)
 	}
 
 	var (
