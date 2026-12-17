@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"debug/elf"
 	"encoding/binary"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -158,7 +160,11 @@ func TestAMaintenanceProofAsksNoRemoteGateway(t *testing.T) {
 
 	var dials atomic.Int32
 
+	accepting := make(chan struct{})
+
 	go func() {
+		defer close(accepting)
+
 		for {
 			c, err := l.Accept()
 			if err != nil {
@@ -171,7 +177,10 @@ func TestAMaintenanceProofAsksNoRemoteGateway(t *testing.T) {
 		}
 	}()
 
-	t.Cleanup(func() { _ = l.Close() })
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-accepting
+	})
 
 	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderLambdaMicroVM, StateDir: dir,
 		LambdaMicroVM: &config.LambdaMicroVMConfig{
@@ -183,18 +192,42 @@ func TestAMaintenanceProofAsksNoRemoteGateway(t *testing.T) {
 				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder"},
 		}}}
 
+	// A KEY TO PRESENT, so nothing short of a dial keeps a request from the listener.
+	if _, err := NodeGatewayKey(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
 	proof, err := ProveLambdaMicroVMNode(t.Context(), cfg, "d", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	asked := dials.Load()
+
+	// THE CONTROL: the same gateway asked outside maintenance is dialled.
+	control, err := remoteGateway(dir, cfg.Node.LambdaMicroVM.Gateway.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	if _, err := control.Identity(ctx); err == nil {
+		t.Error("a listener that closes every connection answered an identity")
+	}
+
+	if dials.Load() == 0 {
+		t.Fatal("the gateway asked directly was never dialled: the test cannot see a dial")
+	}
+
 	switch {
+	case asked != 0:
+		t.Errorf("a maintenance proof dialled the gateway on another host %d times", asked)
 	case !proof.Remote || !proof.RemoteUnasked:
 		t.Errorf("a maintenance proof of a remote gateway: remote %v, unasked %v, want both", proof.Remote,
 			proof.RemoteUnasked)
-	case proof.RefusalsErr == nil || proof.Err() == nil:
-		t.Error("a gateway not asked has its refusals proved")
-	case dials.Load() != 0:
-		t.Errorf("a maintenance proof dialled the gateway on another host %d times", dials.Load())
+	case proof.Gateway == nil || proof.RefusalsErr == nil || proof.Err() == nil:
+		t.Error("a gateway not asked is proved, or its refusals are")
 	}
 }

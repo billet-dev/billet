@@ -52,6 +52,9 @@ func TestAGatewaysRemoteControlIsHeldToWhatItNames(t *testing.T) {
 		"a multicast group, mapped": {"control_listen: 10.0.1.5:7443", `control_listen: "[::ffff:224.0.0.1]:7443"`, "control_listen"},
 		"a multicast group, IPv6":   {"control_listen: 10.0.1.5:7443", `control_listen: "[ff02::1]:7443"`, "control_listen"},
 		"an empty node":             {"nodes:\n", "nodes:\n  -\n", "empty entry"},
+		"an empty node, in flow":    {"nodes:\n", "nodes: [~]\nx:\n", "empty entry"},
+		"an alias to a null node":   {"nodes:\n", "empty: &n\nnodes: [*n]\nx:\n", "empty entry"},
+		"an empty key":              {"keys: [" + nodeKeyC + "]", "keys: [" + nodeKeyC + ", null]", "empty entry"},
 		"sessions' own address":     {"control_listen: 10.0.1.5:7443", "control_listen: 10.0.1.5:3128", "listen's own"},
 		"it, spelled as IPv6":       {"control_listen: 10.0.1.5:7443", `control_listen: "[::ffff:10.0.1.5]:3128"`, "listen's own"},
 		"a second document":         {"public_addresses: [52.1.2.3]\n", "public_addresses: [52.1.2.3]\n---\nlisten: 10.0.1.6:1\n", "more than one document"},
@@ -158,6 +161,8 @@ func TestANodeReachesItsGatewayOneWay(t *testing.T) {
 			"control.address"},
 		{"a multicast group, IPv6", strings.Replace(remoteNodeGateway, "address: 10.0.1.5:7443", `address: "[ff02::1]:7443"`, 1),
 			"control.address"},
+		{"a multicast group, mapped", strings.Replace(remoteNodeGateway, "address: 10.0.1.5:7443",
+			`address: "[::ffff:224.0.0.1]:7443"`, 1), "control.address"},
 		{"an identity in upper case", strings.Replace(remoteNodeGateway, nodeKeyA, strings.ToUpper(nodeKeyA), 1), "control.identity"},
 		{"no identity", strings.Replace(remoteNodeGateway, "        identity: "+nodeKeyA+"\n", "", 1), "control.identity"},
 	} {

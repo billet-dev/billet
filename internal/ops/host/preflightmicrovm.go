@@ -38,9 +38,13 @@ func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, ma
 	say("billet", proof.Billet, b.Build.Billet+" is linux/amd64, the billet every golden's image runs")
 	var held string
 
+	skipped := false
+
 	if c := b.Gateway.Control; c != nil && proof.RemoteUnasked {
 		fmt.Fprintf(env.Stdout, "microvm  gateway: at %s on another host, not asked during maintenance\n", c.Address)
-		held = "none proved"
+		fmt.Fprintf(env.Stdout, "microvm  refusals: not proved, their gateway not asked during maintenance\n")
+
+		skipped = true
 	} else if c != nil {
 		say("gateway", proof.Gateway, fmt.Sprintf("answers at %s with the key this node pins, identity %s, and "+
 			"admits this node's key", c.Address, hex.EncodeToString(proof.Identity[:])))
@@ -58,7 +62,9 @@ func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, ma
 		}
 	}
 
-	say("refusals", proof.RefusalsErr, held)
+	if !skipped {
+		say("refusals", proof.RefusalsErr, held)
+	}
 
 	if !proof.Asked {
 		fmt.Fprintf(env.Stdout, "microvm  (the connector's and the image builder's AWS checks skipped during maintenance)\n")

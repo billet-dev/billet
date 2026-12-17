@@ -131,6 +131,11 @@ func NodeGatewayKey(cfg *config.Config, next bool) ([32]byte, error) {
 	name := nodeGatewayKeyName
 	if next {
 		name = nodeGatewayKeyNext
+
+		// A ROTATION IS OF A KEY THE NODE HOLDS: a next key beside none could never be promoted.
+		if _, err := nodeGatewayCert(cfg.Node.StateDir); err != nil {
+			return [32]byte{}, err
+		}
 	}
 
 	dir := nodeGatewayKeyIn(cfg.Node.StateDir)

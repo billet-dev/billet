@@ -960,3 +960,27 @@ func TestANodesNextKeyIsNotItsCurrentOne(t *testing.T) {
 		t.Errorf("a promotion of the current key: %v, want refused", err)
 	}
 }
+
+// A ROTATION BEGINS ONLY BESIDE A CURRENT KEY: a node with none is told to make one, and no next key is
+// made that could never be promoted.
+func TestARotationBeginsOnlyBesideACurrentKey(t *testing.T) {
+	t.Parallel()
+
+	cfg := remoteNodeConfig(t, "127.0.0.1:1", [32]byte{})
+
+	if _, err := NodeGatewayKey(cfg, true); !errors.Is(err, ErrNoNodeGatewayKey) {
+		t.Errorf("a rotation with no current key: %v, want ErrNoNodeGatewayKey", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(nodeGatewayKeyIn(cfg.Node.StateDir), nodeGatewayKeyNext)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a rotation with no current key made a next key: %v", err)
+	}
+
+	if _, err := NodeGatewayKey(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NodeGatewayKey(cfg, true); err != nil {
+		t.Errorf("a rotation beside a current key: %v", err)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -1531,12 +1532,28 @@ func TestABuildRecordPastItsBoundIsNotWritten(t *testing.T) {
 	large := *before
 	large.BaseImage = strings.Repeat("a", maxRecord)
 
-	if err := br.p.bs.put(&large); err == nil {
-		t.Error("a build record past its bound was written")
+	if err := br.p.bs.put(&large); err == nil || !strings.Contains(err.Error(), "past its bound") {
+		t.Errorf("a build record past its bound: %v, want refused for its bound", err)
 	}
 
 	after, found, err := br.p.bs.get(testBuilder)
-	if err != nil || !found || after.BaseImage != before.BaseImage {
-		t.Errorf("the record before a refused write: %v, %v, base image %d bytes", found, err, len(after.BaseImage))
+	if err != nil || !found {
+		t.Fatalf("the record before a refused write: %v, %v", found, err)
 	}
+
+	if a, b := mustJSON(t, after), mustJSON(t, before); !bytes.Equal(a, b) {
+		t.Error("the record before a refused write changed")
+	}
+}
+
+// mustJSON is v's encoding.
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return b
 }

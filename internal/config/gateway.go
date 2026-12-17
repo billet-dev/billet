@@ -92,10 +92,11 @@ func LoadGateway(path string) (*GatewayConfig, error) {
 	return ParseGateway(path, data)
 }
 
-// nullEntry is the line of the first null element of any list in n, or 0.
+// nullEntry is the line of the first null element of any list in n, or 0: a null written there or an
+// alias to one, which ShortTag resolves.
 func nullEntry(n *yaml.Node) int {
 	for _, c := range n.Content {
-		if n.Kind == yaml.SequenceNode && c.Kind == yaml.ScalarNode && c.ShortTag() == "!!null" {
+		if n.Kind == yaml.SequenceNode && c.ShortTag() == "!!null" {
 			return c.Line
 		}
 

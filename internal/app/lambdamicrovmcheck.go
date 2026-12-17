@@ -98,7 +98,8 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 		// NOT ASKED DURING MAINTENANCE, which asks nothing past this host, and so not proved.
 		if !askAWS {
 			proof.RemoteUnasked = true
-			proof.RefusalsErr = errors.New("not proved: a gateway on another host is not asked during maintenance")
+			proof.Gateway = errors.New("not proved: a gateway on another host is not asked during maintenance")
+			proof.RefusalsErr = proof.Gateway
 
 			break
 		}

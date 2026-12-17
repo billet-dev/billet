@@ -550,11 +550,16 @@ func TestARunRecordWithTheLargestListIsReadBack(t *testing.T) {
 	large := *got
 	large.Hosts = slices.Repeat(rec.Hosts, maxRecord/len(want)+2)
 
-	if err := r.p.rs.put(&large); err == nil {
-		t.Error("a run record past its bound was written")
+	if err := r.p.rs.put(&large); err == nil || !strings.Contains(err.Error(), "past its bound") {
+		t.Errorf("a run record past its bound: %v, want refused for its bound", err)
 	}
 
-	if again, found, err := r.p.rs.get(spec.Name); err != nil || !found || len(again.Hosts) != len(rec.Hosts) {
-		t.Errorf("the record before a refused write: %v, %v", found, err)
+	again, found, err := r.p.rs.get(spec.Name)
+	if err != nil || !found {
+		t.Fatalf("the record before a refused write: %v, %v", found, err)
+	}
+
+	if !bytes.Equal(mustJSON(t, again), want) {
+		t.Error("the record before a refused write changed")
 	}
 }

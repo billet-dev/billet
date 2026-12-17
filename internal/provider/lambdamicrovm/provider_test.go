@@ -1162,7 +1162,13 @@ func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
 		<-destroyed
 	})
 
-	<-r.l.terminating
+	// TERMINATING, or a destroy that ended before it, put back for the cleanup's read.
+	select {
+	case <-r.l.terminating:
+	case err := <-destroyed:
+		destroyed <- err
+		t.Fatalf("the destroy ended before it terminated: %v", err)
+	}
 
 	// FORGOTTEN, AND STILL TERMINATING: the keeper's tick now leaves the name to its next pass.
 	if err := r.p.keepOnce(t.Context()); err != nil {
