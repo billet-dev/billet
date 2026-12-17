@@ -48,6 +48,7 @@ func TestAGatewaysRemoteControlIsHeldToWhatItNames(t *testing.T) {
 		"every address":             {"control_listen: 10.0.1.5:7443", "control_listen: 0.0.0.0:7443", "control_listen"},
 		"no port":                   {"control_listen: 10.0.1.5:7443", "control_listen: 10.0.1.5:0", "control_listen"},
 		"sessions' own address":     {"control_listen: 10.0.1.5:7443", "control_listen: 10.0.1.5:3128", "listen's own"},
+		"it, spelled as IPv6":       {"control_listen: 10.0.1.5:7443", `control_listen: "[::ffff:10.0.1.5]:3128"`, "listen's own"},
 		"a second document":         {"public_addresses: [52.1.2.3]\n", "public_addresses: [52.1.2.3]\n---\nlisten: 10.0.1.6:1\n", "more than one document"},
 		"nodes and no address":      {"control_listen: 10.0.1.5:7443\n", "", "control_listen names no address"},
 		"a name in upper case":      {"name: node-a", "name: Node-A", "not a node's name"},

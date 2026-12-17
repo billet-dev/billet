@@ -275,14 +275,17 @@ func gatewayReloads(ctx context.Context, cfg *config.GatewayConfig, run GatewayR
 		}
 
 		next, err := run.Reread()
-		if err == nil {
-			// THE CHECKS OF ITS START, as `billet gateway check` makes them: a file the unit's reload
-			// would refuse is never taken by a signal sent another way.
-			err = CheckGateway(next)
-		}
-
 		if err != nil {
 			log.Error("the gateway's reload could not read its file, so it admits the nodes it admitted", "error", err)
+
+			continue
+		}
+
+		// THE CHECKS OF ITS START, as `billet gateway check` makes them: a file the unit's reload would
+		// refuse is never taken by a signal sent another way.
+		if err := CheckGateway(next); err != nil {
+			log.Error("the gateway's reload read a file its start would refuse, so it admits the nodes it admitted",
+				"error", err)
 
 			continue
 		}

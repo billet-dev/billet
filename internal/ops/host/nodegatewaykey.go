@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
@@ -101,7 +102,12 @@ func nodeGatewayKeyRotate(ctx context.Context, env cli.Env, args []string,
 	}
 
 	_, err = fmt.Fprintf(env.Stdout, "%x\nlist it beside this node's key in the gateway's file, `systemctl reload "+
-		"billet-gateway`, then `billet node gateway-key rotate --promote`\n", digest)
+		"billet-gateway`, then `billet node gateway-key rotate --promote --config %s`\n", digest, shellQuote(*cfgPath))
 
 	return err
+}
+
+// shellQuote is s as one word of a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

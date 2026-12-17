@@ -208,7 +208,9 @@ func (c *GatewayConfig) validateRemote() error {
 		return fmt.Errorf("control_listen %q is not an IP address and a port nodes can reach", c.ControlListen)
 	}
 
-	if l, err := netip.ParseAddrPort(c.Listen); err == nil && l == ap {
+	// ONE ENDPOINT HOWEVER IT IS SPELLED: an IPv4-mapped IPv6 address binds its IPv4 address.
+	if l, err := netip.ParseAddrPort(c.Listen); err == nil && l.Addr().Unmap() == ap.Addr().Unmap() &&
+		l.Port() == ap.Port() {
 		return errors.New("control_listen is listen's own address: nodes and sessions are reached apart")
 	}
 

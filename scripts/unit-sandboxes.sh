@@ -651,9 +651,12 @@ for directive in InaccessiblePaths BindReadOnlyPaths IPAddressDeny AF_NETLINK Ex
         ExecReload-check) sed "/^ExecReload=\/usr\/bin\/billet gateway check /d" /tmp/billet-gateway.service >"${gateway_unit}" ;;
         *) sed "/^${directive}=/d" /tmp/billet-gateway.service >"${gateway_unit}" ;;
     esac
-    if cmp -s "${gateway_unit}" /tmp/billet-gateway.service; then
+    # CHANGED, as cmp says: 1 is different, 0 the same, anything else could not tell.
+    status=0
+    cmp -s "${gateway_unit}" /tmp/billet-gateway.service || status=$?
+    if [ "${status}" -ne 1 ]; then
         cp /tmp/billet-gateway.service "${gateway_unit}"
-        fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing"
+        fail "removing ${directive} did not change the shipped billet-gateway.service, so it proves nothing (cmp ${status})"
     fi
     systemctl daemon-reload
 

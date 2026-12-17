@@ -57,12 +57,15 @@ type RemoteControl struct {
 	turns     chan struct{}
 }
 
-// remoteAtOnce is how many requests a node has on its way to its gateway at once: under the share an
-// address has until it is admitted (maxRemoteConnsFrom), so a node starting its sessions together
-// waits its turn rather than being refused at its own gateway.
-const remoteAtOnce = maxRemoteConnsFrom / 2
+// remoteAtOnce is how many of a node's connections are on their way to its gateway at once, each
+// from its dial to its handshake's end, which is all the share an address has until it is admitted
+// (maxRemoteConnsFrom) counts: as many again may have finished at the node and not yet been admitted
+// at the gateway, and a `billet check` or a key's promotion beside the node holds two more, all
+// within the share, so a node starting its sessions together waits its turn rather than being refused.
+const remoteAtOnce = 3
 
-// ask sends req and reads its answer, once a turn is free or ctx ends.
+// ask sends req and reads its answer: its dial waits for a turn, given back once the handshake is
+// done, so a request's answer (a probe's 2 s among them) holds no turn.
 func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAnswer, error) {
 	if c.Key == nil {
 		return controlAnswer{}, errors.New("browsergateway: no key to present to the gateway")
@@ -72,9 +75,18 @@ func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAns
 
 	select {
 	case c.turns <- struct{}{}:
-		defer func() { <-c.turns }()
 	case <-ctx.Done():
 		return controlAnswer{}, fmt.Errorf("browsergateway: waiting for a turn to ask the gateway: %w", ctx.Err())
+	}
+
+	var turnOnce sync.Once
+
+	giveBack := func() { turnOnce.Do(func() { <-c.turns }) }
+	defer giveBack()
+
+	// A TURN TAKEN AS ctx ENDED asks nothing.
+	if err := ctx.Err(); err != nil {
+		return controlAnswer{}, fmt.Errorf("browsergateway: waiting for a turn to ask the gateway: %w", err)
 	}
 
 	cert, err := c.Key()
@@ -93,6 +105,9 @@ func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAns
 	}}
 
 	conn, err := dialer.DialContext(cctx, "tcp", c.Address)
+
+	giveBack()
+
 	if err != nil {
 		return controlAnswer{}, fmt.Errorf("browsergateway: reach the gateway's control channel at %s: %w", c.Address, err)
 	}
@@ -103,6 +118,10 @@ func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAns
 			return controlAnswer{}, err
 		}
 	}
+
+	// ctx ENDING ENDS THE CONNECTION, not only its dial: an answer it no longer waits for is not read.
+	stop := context.AfterFunc(cctx, func() { _ = conn.Close() })
+	defer stop()
 
 	b, err := json.Marshal(req)
 	if err != nil {
@@ -285,11 +304,11 @@ func (s *ControlServer) ServeTLS(ctx context.Context, l net.Listener) error {
 
 	var (
 		mu   sync.Mutex
-		from = map[netip.Prefix]int{}
+		from = map[netip.Addr]int{}
 	)
 
 	// let go is one connection's count of its address given back, the entry gone at none.
-	letGo := func(peer netip.Prefix) {
+	letGo := func(peer netip.Addr) {
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -353,27 +372,16 @@ func (s *ControlServer) ServeTLS(ctx context.Context, l net.Listener) error {
 	}
 }
 
-// remoteSource is where conn's peer is counted from: its IPv4 address, or its IPv6 address's /64,
-// which one host holds whole; the zero prefix for a peer that is not TCP's.
-func remoteSource(conn net.Conn) netip.Prefix {
+// remoteSource is where conn's peer is counted from: its own address, never a prefix, since a cloud
+// subnet's nodes share one IPv6 /64 and a node's own turns already keep it from crowding itself;
+// the zero address for a peer that is not TCP's. Nodes behind one NAT address share its share.
+func remoteSource(conn net.Conn) netip.Addr {
 	a, ok := conn.RemoteAddr().(*net.TCPAddr)
 	if !ok {
-		return netip.Prefix{}
+		return netip.Addr{}
 	}
 
-	addr := a.AddrPort().Addr().Unmap()
-
-	bits := 32
-	if addr.Is6() {
-		bits = 64
-	}
-
-	p, err := addr.Prefix(bits)
-	if err != nil {
-		return netip.Prefix{}
-	}
-
-	return p
+	return a.AddrPort().Addr().Unmap()
 }
 
 // handleTLS is one remote connection: its handshake within handshakeWait, its request read with no

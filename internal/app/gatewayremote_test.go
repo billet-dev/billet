@@ -624,8 +624,8 @@ func TestANodesGatewayKeyWaitsForItsLock(t *testing.T) {
 	}
 }
 
-// A NODE'S GATEWAY KEY DIRECTORY IS ITS OWN ALONE: one another account may read, or a link, is
-// refused before anything is made in it.
+// A NODE'S GATEWAY KEY DIRECTORY IS ITS OWN: one another account may change, or a link, is refused
+// before anything is made in it, and one others may only read is taken, its keys being its own alone.
 func TestANodesGatewayKeyDirectoryIsItsOwn(t *testing.T) {
 	t.Parallel()
 
@@ -642,6 +642,17 @@ func TestANodesGatewayKeyDirectoryIsItsOwn(t *testing.T) {
 
 	if _, err := NodeGatewayKey(node, false); err == nil || !strings.Contains(err.Error(), "another account may change it") {
 		t.Errorf("a key directory another account may change: %v, want refused", err)
+	}
+
+	readable := remoteNodeConfig(t, "", [32]byte{})
+	rdir := nodeGatewayKeyIn(readable.Node.StateDir)
+
+	if err := os.Mkdir(rdir, 0o700); err != nil || os.Chmod(rdir, 0o755) != nil {
+		t.Fatalf("make a key directory others may read: %v", err)
+	}
+
+	if _, err := NodeGatewayKey(readable, false); err != nil {
+		t.Errorf("a key directory others may only read: %v, want taken", err)
 	}
 
 	linked := remoteNodeConfig(t, "", [32]byte{})

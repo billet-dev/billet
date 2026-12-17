@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -426,13 +427,15 @@ func TestAnUnlistedPeerIsAnsweredWithinASecond(t *testing.T) {
 	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{other},
 		InsecureSkipVerify: true, VerifyConnection: pinned(r.identity)}}
 
+	// TIMED FROM BEFORE THE DIAL, so the gateway's second, begun when its handshake is done, is never
+	// measured short.
+	begun := time.Now()
+
 	conn, err := dialer.DialContext(t.Context(), "tcp", r.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-
-	begun := time.Now()
 
 	if err := conn.SetDeadline(begun.Add(controlWait)); err != nil {
 		t.Fatal(err)
@@ -544,6 +547,146 @@ func TestANodesBurstOfRequestsIsAllAnswered(t *testing.T) {
 
 	if got := r.reg.Registered("node:a"); len(got) != burst {
 		t.Errorf("the burst registered %d sessions, want %d", len(got), burst)
+	}
+}
+
+// A NODE HAS remoteAtOnce TURNS, and one more request waits for a turn, ending with its context:
+// held at the key each turn reads, the requests that took them hold every one.
+func TestANodesRequestsWaitForTheirTurns(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	held := make(chan struct{})
+	reached := make(chan struct{}, remoteAtOnce)
+
+	var calls sync.Mutex
+
+	n := 0
+	node := &RemoteControl{Address: r.addr, Pin: r.identity, Key: func() (tls.Certificate, error) {
+		calls.Lock()
+		n++
+		hold := n <= remoteAtOnce
+		calls.Unlock()
+
+		if hold {
+			reached <- struct{}{}
+			<-held
+		}
+
+		return key, nil
+	}}
+
+	done := make(chan error, remoteAtOnce)
+
+	for range remoteAtOnce {
+		go func() {
+			_, err := node.Registered(t.Context())
+			done <- err
+		}()
+	}
+
+	for range remoteAtOnce {
+		<-reached
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	if _, err := node.Registered(ctx); err == nil || !strings.Contains(err.Error(), "waiting for a turn") {
+		t.Errorf("a request past the node's turns: %v, want it waiting for a turn until its context ended", err)
+	}
+
+	close(held)
+
+	for range remoteAtOnce {
+		if err := <-done; err != nil {
+			t.Errorf("a request holding a turn: %v", err)
+		}
+	}
+}
+
+// A SLOW ANSWER HOLDS NO TURN: a node's turns are given back once each handshake is done, so its
+// requests waiting on the gateway's answers never hold up its next one.
+func TestASlowAnswerHoldsNoTurn(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	r.mu.Lock()
+	r.slow = 2 * time.Second
+	r.mu.Unlock()
+
+	node := r.node(key)
+	done := make(chan error, remoteAtOnce)
+
+	for range remoteAtOnce {
+		go func() {
+			_, err := node.Refusals(t.Context())
+			done <- err
+		}()
+	}
+
+	// THE SLOW ONES UNDER WAY at the gateway, each past its handshake.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		r.mu.Lock()
+		under := len(r.proved)
+		r.mu.Unlock()
+
+		if under == remoteAtOnce {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of the slow requests reached the gateway", under)
+		}
+	}
+
+	begun := time.Now()
+
+	if _, err := node.Registered(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if waited := time.Since(begun); waited >= time.Second {
+		t.Errorf("a request beside slow answers waited %v, want none of their two seconds", waited)
+	}
+
+	for range remoteAtOnce {
+		if err := <-done; err != nil {
+			t.Errorf("a slow answer: %v", err)
+		}
+	}
+}
+
+// A REQUEST WHOSE CONTEXT IS CANCELLED STOPS WAITING FOR ITS ANSWER, its connection closed, not held
+// to the channel's ten seconds: a cancel, unlike a deadline, is no deadline the connection carries.
+func TestARequestEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	r.mu.Lock()
+	r.slow = 3 * time.Second
+	r.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	stop := time.AfterFunc(300*time.Millisecond, cancel)
+	defer stop.Stop()
+
+	begun := time.Now()
+
+	if _, err := r.node(key).Refusals(ctx); err == nil {
+		t.Error("a request whose context was cancelled was answered")
+	}
+
+	if waited := time.Since(begun); waited >= 2*time.Second {
+		t.Errorf("a request cancelled after 300ms waited %v", waited)
 	}
 }
 
