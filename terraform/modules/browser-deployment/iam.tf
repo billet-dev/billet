@@ -1,0 +1,130 @@
+data "aws_caller_identity" "this" {}
+
+data "aws_region" "this" {}
+
+data "aws_partition" "this" {}
+
+locals {
+  account = data.aws_caller_identity.this.account_id
+  region  = data.aws_region.this.region
+
+  # EVERY GRANT IS THE GENERATOR'S (internal/tfpolicy's TestTerraformBrowserDeploymentPolicyMatchesGenerator
+  # holds each file to `billet init iam`'s output), read and its placeholders replaced: the account
+  # and the region FIRST, while the document holds nothing but the generator's, then each whole ARN
+  # by its form after those, and the bucket names, so a real value put in is never rewritten (a
+  # deployment named with its region's spelling among them). Ownership is by the owner tag's
+  # presence, sound because this deployment is the one billet deployment in its account.
+  located = {
+    for name in ["node", "image-builder", "build-role", "controller"] :
+    name => replace(replace(file("${path.module}/policy/${name}-policy.json"), "000000000000", local.account),
+    "us-west-2", local.region)
+  }
+
+  rendered = {
+    for name, doc in local.located : name => replace(replace(replace(replace(replace(replace(doc,
+      "arn:aws:lambda:${local.region}:${local.account}:network-connector:TFCONNECTOR", aws_lambdacore_network_connector.sessions.arn),
+      "arn:aws:iam::${local.account}:role/TFIMAGEBUILDER", aws_iam_role.image_builder.arn),
+      "arn:aws:iam::${local.account}:role/TFBUILDROLE", aws_iam_role.build.arn),
+      "arn:aws:kms:${local.region}:${local.account}:key/TFSEALINGKEY", aws_kms_key.sealing.arn),
+      "tfartifactbucket", aws_s3_bucket.artifacts.bucket),
+    "tfcontextsbucket", aws_s3_bucket.contexts.bucket)
+  }
+}
+
+
+# THE HOST'S ROLE carries the node's grant and, since the beta shape puts the control plane on the
+# same host, the control plane's: its browser contexts' bucket and its sealing key.
+resource "aws_iam_role" "host" {
+  name        = "${var.name}-host"
+  description = "billet: the browser deployment's node, gateway and control plane"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "ec2.${data.aws_partition.this.dns_suffix}" }
+    }]
+  })
+
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy" "host_node" {
+  name   = "node"
+  role   = aws_iam_role.host.id
+  policy = local.rendered["node"]
+
+  # A LAMBDA MICROVM'S ARNS ARE THE aws PARTITION'S ALONE (awspolicy refuses any other), and these
+  # grants name it, so the module plans in no other.
+  lifecycle {
+    precondition {
+      condition     = data.aws_partition.this.partition == "aws"
+      error_message = "a browser deployment runs Lambda MicroVMs, whose grants billet names in the aws partition alone."
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "host_controller" {
+  name   = "controller"
+  role   = aws_iam_role.host.id
+  policy = local.rendered["controller"]
+}
+
+resource "aws_iam_role_policy_attachment" "host_session_manager" {
+  count = var.session_manager ? 1 : 0
+
+  role       = aws_iam_role.host.name
+  policy_arn = "arn:${data.aws_partition.this.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "host" {
+  name = "${var.name}-host"
+  role = aws_iam_role.host.name
+
+  tags = local.tags
+}
+
+# THE IMAGE BUILDER, which the node assumes to create a golden's image and nothing else, trusted by
+# the host's role alone.
+resource "aws_iam_role" "image_builder" {
+  name        = "${var.name}-image-builder"
+  description = "billet: creates a browser golden's MicroVM image, and runs nothing"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { AWS = aws_iam_role.host.arn }
+    }]
+  })
+
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy" "image_builder" {
+  name   = "image-builder"
+  role   = aws_iam_role.image_builder.id
+  policy = local.rendered["image-builder"]
+}
+
+# THE BUILD ROLE Lambda builds a golden's image as: it reads the code artifacts and nothing else.
+resource "aws_iam_role" "build" {
+  name        = "${var.name}-build"
+  description = "billet: what Lambda builds a browser golden's image as"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "lambda.${data.aws_partition.this.dns_suffix}" }
+    }]
+  })
+
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy" "build" {
+  name   = "build"
+  role   = aws_iam_role.build.id
+  policy = local.rendered["build-role"]
+}
