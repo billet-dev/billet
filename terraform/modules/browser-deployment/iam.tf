@@ -21,13 +21,15 @@ locals {
   }
 
   rendered = {
-    for name, doc in local.located : name => replace(replace(replace(replace(replace(replace(doc,
+    for name, doc in local.located : name => replace(replace(replace(replace(replace(replace(replace(replace(doc,
       "arn:aws:lambda:${local.region}:${local.account}:network-connector:TFCONNECTOR", aws_lambdacore_network_connector.sessions.arn),
       "arn:aws:iam::${local.account}:role/TFIMAGEBUILDER", aws_iam_role.image_builder.arn),
       "arn:aws:iam::${local.account}:role/TFBUILDROLE", aws_iam_role.build.arn),
       "arn:aws:kms:${local.region}:${local.account}:key/TFSEALINGKEY", aws_kms_key.sealing.arn),
+      "arn:aws:kms:${local.region}:${local.account}:key/TFBACKUPKEY", aws_kms_key.backups.arn),
       "tfartifactbucket", aws_s3_bucket.artifacts.bucket),
-    "tfcontextsbucket", aws_s3_bucket.contexts.bucket)
+      "tfcontextsbucket", aws_s3_bucket.contexts.bucket),
+    "tfbackupsbucket", aws_s3_bucket.backups.bucket)
   }
 }
 
