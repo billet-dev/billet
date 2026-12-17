@@ -3,7 +3,6 @@ package ceph
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -465,8 +464,9 @@ func TestADiscardThatAnswersENOENTIsDoneOnlyOnTheListing(t *testing.T) {
 			t.Fatalf("removeClone against a pool that is not there = %v, want could-not-tell", err)
 		}
 
-		if f.pool[disk] != id {
-			t.Fatalf("the clone is no longer in the pool: %v", f.pool)
+		if f.pool[disk] != id || f.meta[f.pool[discardsImage]][discardKey("dep-a", id)] != "" {
+			t.Fatalf("pool %v, registry %v; want the clone where it was and no discard recorded", f.pool,
+				f.meta[f.pool[discardsImage]])
 		}
 	})
 
@@ -486,11 +486,12 @@ func TestADiscardThatAnswersENOENTIsDoneOnlyOnTheListing(t *testing.T) {
 
 		f := newClaimFake()
 		f.pool[disk] = id
+		f.pool[discardsImage] = "discards-0"
 		c := discardClient(t, f, "dep-a")
+		f.moveSaysAbsent = true
 
-		moved := errors.New("rbd: error opening image: (2) No such file or directory")
-		if err := c.provedAbsent(t.Context(), disk, moved); err == nil || !errors.Is(err, moved) {
-			t.Fatalf("provedAbsent of an image the pool lists = %v, want it refused", err)
+		if err := c.removeClone(t.Context(), disk); err == nil || !strings.Contains(err.Error(), "still lists it") {
+			t.Fatalf("removeClone of an image the pool lists = %v, want it refused as still listed", err)
 		}
 	})
 }

@@ -272,9 +272,10 @@ func (c *Client) mapRoot(ctx context.Context, name string) (string, error) {
 //
 // IDEMPOTENT, because it runs on teardown paths that have already failed once.
 // Neither underlying command is idempotent on its own: unmapping a spec nothing
-// has mapped answers `(22) Invalid argument`, and removing an image that is not
-// there answers `(2) No such file or directory` — both measured, and both mean
-// "already done" here.
+// has mapped answers `(22) Invalid argument`, which means "already done" here, and
+// removing an image that is not there answers `(2) No such file or directory`, as
+// does a pool that is not there, so that means done only once the pool, listed, does
+// not name the clone (removeClone, #2251) — all measured.
 //
 // EVERY MAPPING, NOT ONE. `rbd device unmap <spec>` on an image mapped twice
 // reports `mapped more than once, unmapping /dev/rbd1 only` and leaves the other
