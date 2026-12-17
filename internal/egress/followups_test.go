@@ -1610,3 +1610,68 @@ func TestAnUnparsableRecordDoesNotHoldAStaleName(t *testing.T) {
 		t.Fatalf("an unparsable record held the stale name: %v", err)
 	}
 }
+
+// A REMOVAL TAKES NO REFUSAL OF A NAME ANOTHER GUEST HOLDS (#1344): the bridge_ports and
+// closed_ports sets are keyed by the name alone, and a flush that stopped partway can take that
+// guest's dispatch and leave its refusals, so rules kept for later on that name, removed again,
+// would take its IP-layer and peer refusals with them; whatever the guest's kind, and whether or
+// not its entry still lists the name. A booking whose key is neither live nor found holds nothing.
+func TestARemovalTakesNoRefusalOfANameAnotherGuestHolds(t *testing.T) {
+	t.Parallel()
+
+	const other = "billet-fedcba9876543210"
+
+	for name, tc := range map[string]struct {
+		holder *attached
+		kept   bool
+	}{
+		"another bridge guest holds it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: BridgePort}}, kept: true,
+		},
+		"a booking no guest is behind": {},
+		"a routed guest holds it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: Routed}}, kept: true,
+		},
+		"a found guest whose entry no longer lists it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: "bt-9", Kind: BridgePort}}, kept: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := preparedHost(t, f)
+
+			if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+				t.Fatal(err)
+			}
+
+			// THE NAME IS ANOTHER'S ON THE BOOKS, ITS DISPATCH FLUSHED AND THE REFUSALS LEFT.
+			h.mu.Lock()
+			h.byIface[guestTap] = other
+			if tc.holder != nil {
+				h.foundOnStart[other] = tc.holder
+			}
+			h.mu.Unlock()
+
+			f.mu.Lock()
+			f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+			f.bridgePorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+			f.closedPorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+			f.mu.Unlock()
+
+			h.Detach(t.Context(), guestKey)
+
+			script := scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
+
+			for _, refusal := range []string{
+				`delete element inet billet_egress_routed bridge_ports { "` + guestTap + `" }`,
+				`delete element bridge billet_egress closed_ports { "` + guestTap + `" }`,
+			} {
+				if took := strings.Contains(script, refusal); took == tc.kept {
+					t.Errorf("the removal took %q: %v, want %v:\n%s", refusal, took, !tc.kept, script)
+				}
+			}
+		})
+	}
+}
