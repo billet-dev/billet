@@ -150,16 +150,17 @@ func TestTheCheckSaysWhoOwnsTheEgressTables(t *testing.T) {
 	}
 }
 
-// THE CHECK ASKS WHAT IT JUDGES OF THE RIGHT THINGS (#1344): the last owner's guests only when
-// nobody holds the tables and the last owner named another state directory than this node's,
-// compared as the record names it, absolutely; and the bound a node's start applies to its own
-// directory, whose refusal fails the check.
+// THE CHECK ASKS WHAT IT JUDGES OF THE RIGHT THINGS, AND FAILS BY EVERY ANSWER (#1344): the last
+// owner's guests only when nobody holds the tables and the last owner named another state directory
+// than this node's; the rules this node holds no record of, of its own state directory; and the
+// bound a node's start applies to that directory's record. Where a tier has a list, a host that
+// cannot apply one, another's guest still running, and every could-not-tell each fail the check by
+// their own error, never read as nothing.
 func TestTheCheckAsksTheLastOwnersGuestsAndTheRecordsBound(t *testing.T) {
 	t.Parallel()
 
 	rel := &config.Config{Node: &config.NodeConfig{StateDir: "node-state"},
 		Tiers: []config.Tier{{Label: "locked", Network: &config.TierNetwork{Egress: &config.TierEgress{}}}}}
-	tooLong := errors.New("too long")
 
 	own, err := filepath.Abs(app.EgressStateDir(rel))
 	if err != nil {
@@ -167,37 +168,63 @@ func TestTheCheckAsksTheLastOwnersGuestsAndTheRecordsBound(t *testing.T) {
 	}
 
 	another := egress.Holder{PID: 9, StateDir: "/srv/other/egress"}
+	running := []egress.ForeignRule{{Key: "billet-0123456789abcdef", Interface: "bt-7", Present: true}}
+	tooLong, cannot, unread := errors.New("too long"), errors.New("no nftables"), errors.New("permission denied")
+
+	type answers struct {
+		checkErr, lookErr, foreignErr, lastErr, recordErr error
+		state                                             egress.ExclusionState
+		foreign, last                                     []egress.ForeignRule
+	}
 
 	for name, tc := range map[string]struct {
-		state     egress.ExclusionState
-		recordErr error
-		asked     bool
-		wantIs    error
+		answers
+		asked  bool
+		wantIs error
 	}{
-		"another last owner":                   {state: egress.ExclusionState{Last: another}, asked: true},
-		"this node last, by its absolute path": {state: egress.ExclusionState{Last: egress.Holder{PID: 7, StateDir: own}}},
-		"a holder now": {
-			state: egress.ExclusionState{Held: true, Holder: another, Last: another}, wantIs: egress.ErrExclusionHeld,
+		"another last owner": {answers: answers{state: egress.ExclusionState{Last: another}}, asked: true},
+		"this node last, by its absolute path": {
+			answers: answers{state: egress.ExclusionState{Last: egress.Holder{PID: 7, StateDir: own}}},
 		},
-		"a record too long to name": {recordErr: tooLong, wantIs: tooLong},
+		"a holder now": {
+			answers: answers{state: egress.ExclusionState{Held: true, Holder: another, Last: another}},
+			wantIs:  egress.ErrExclusionHeld,
+		},
+		"a record too long to name":        {answers: answers{recordErr: tooLong}, wantIs: tooLong},
+		"a host that cannot apply a list":  {answers: answers{checkErr: cannot}, wantIs: cannot},
+		"who owns the tables unread":       {answers: answers{lookErr: unread}, wantIs: unread},
+		"another's guest running":          {answers: answers{foreign: running}, wantIs: egress.ErrTablesInUse},
+		"the rules without records unread": {answers: answers{foreignErr: unread}, wantIs: unread},
+		"the last owner's guest running": {
+			answers: answers{state: egress.ExclusionState{Last: another}, last: running}, asked: true,
+			wantIs: egress.ErrTablesInUse,
+		},
+		"the last owner's records unread": {
+			answers: answers{state: egress.ExclusionState{Last: another}, lastErr: unread}, asked: true, wantIs: unread,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			var (
-				asked  []egress.Holder
-				bound  []string
-				stdout bytes.Buffer
+				asked   []egress.Holder
+				bound   []string
+				foreign []string
+				stdout  bytes.Buffer
 			)
 
 			err := checkEgressWith(t.Context(), cli.Env{Stdout: &stdout, Stderr: &stdout}, rel, egressReads{
-				check:   func(context.Context) error { return nil },
-				look:    func() (egress.ExclusionState, error) { return tc.state, nil },
-				foreign: func(context.Context, string) ([]egress.ForeignRule, error) { return nil, nil },
+				check: func(context.Context) error { return tc.checkErr },
+				look:  func() (egress.ExclusionState, error) { return tc.state, tc.lookErr },
+				foreign: func(_ context.Context, dir string) ([]egress.ForeignRule, error) {
+					foreign = append(foreign, dir)
+
+					return tc.foreign, tc.foreignErr
+				},
 				lastGuests: func(h egress.Holder) ([]egress.ForeignRule, error) {
 					asked = append(asked, h)
 
-					return nil, nil
+					return tc.last, tc.lastErr
 				},
 				record: func(dir string) error {
 					bound = append(bound, dir)
@@ -212,6 +239,10 @@ func TestTheCheckAsksTheLastOwnersGuestsAndTheRecordsBound(t *testing.T) {
 
 			if len(bound) != 1 || bound[0] != own {
 				t.Errorf("the record's bound was asked of %v, want once of %s", bound, own)
+			}
+
+			if len(foreign) != 1 || foreign[0] != app.EgressStateDir(rel) {
+				t.Errorf("the rules without records were asked of %v, want once of %s", foreign, app.EgressStateDir(rel))
 			}
 
 			if (err != nil) != (tc.wantIs != nil) || (tc.wantIs != nil && !errors.Is(err, tc.wantIs)) {
