@@ -142,7 +142,7 @@ func TestASharingTargetsCommentsAppIsNotTheAppItShares(t *testing.T) {
 	}
 }
 
-// THE KEY LIVES IN A FILE OR NOWHERE YET, as a workspaces App's does.
+// THE KEY LIVES IN A FILE OR THE STORE'S PARAMETER, never both, as a workspaces App's does.
 func TestACommentsAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 	t.Parallel()
 
@@ -150,8 +150,14 @@ func TestACommentsAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 
 	ssm := strings.Replace(keylessServerWith("  identity_dir: "+t.TempDir()+"\n  identity:\n    backend: aws-ssm\n"+
 		"    aws_ssm:\n      region: us-west-2\n      prefix: /billet/prod\n"), "server:\n", c+"server:\n", 1)
-	if _, err := loadServer(t, ssm); err == nil || !strings.Contains(err.Error(), "a comments App's key is kept only") {
-		t.Errorf("a comments App under the identity store was not refused by name: %v", err)
+	if _, err := loadServer(t, ssm); err != nil {
+		t.Errorf("a comments App under the identity store, its key the store's, does not load: %v", err)
+	}
+
+	withPath := strings.Replace(ssm, c, c+"    private_key_path: /etc/billet/c.pem\n", 1)
+	if _, err := loadServer(t, withPath); err == nil || !strings.Contains(err.Error(),
+		"comments_app.private_key_path is written and server.identity.backend is aws-ssm, which are two spellings") {
+		t.Errorf("a comments App's key path under the identity store was not refused by name: %v", err)
 	}
 
 	broker := strings.Replace(keylessServerWith("  state_dir: "+t.TempDir()+"\n  token_broker:\n"+

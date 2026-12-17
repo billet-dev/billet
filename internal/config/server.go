@@ -167,6 +167,13 @@ const (
 
 // ServerConfig configures the control plane.
 type ServerConfig struct {
+	// Jobs says whether this control plane runs GitHub Actions jobs (#2198): absent or true, it
+	// listens for its tiers' jobs; false, it runs none and holds no tier, for a deployment that
+	// runs applications' browser sessions alone, and it runs no listener rather than refusing to
+	// run with nothing to listen for, but all else a control plane runs. It says nothing of GitHub by
+	// itself: such a control plane may serve a target for whatever else asks one, or no GitHub at all
+	// (ADR-065, ServesNoGitHub).
+	Jobs *bool `yaml:"jobs,omitempty"`
 	// Listen is the address nodes dial. Nodes always connect outbound, so on a
 	// single-box deployment this stays on loopback and billet needs no open port
 	// reachable from anywhere else.
@@ -566,10 +573,14 @@ func (c *Config) validateSSMIdentity() []error {
 				"and the parameter path this deployment's identity lives under", IdentitySSM)}
 	}
 
-	if strings.TrimSpace(ssm.Region) == "" {
+	switch {
+	case strings.TrimSpace(ssm.Region) == "":
 		errs = append(errs, errors.New(
 			"server.identity.aws_ssm.region is required; it is the SIGNING region and it "+
 				"selects the endpoint, so there is no value billet could guess"))
+	case !AWSRegionLooksRight(ssm.Region):
+		// THE REGION IS SPELLED INTO THE ENDPOINT'S HOST, which a deployment's keys are sent to.
+		errs = append(errs, fmt.Errorf("server.identity.aws_ssm.region %q is not an AWS region", ssm.Region))
 	}
 
 	switch {
@@ -724,11 +735,24 @@ func CheckDSNEnv(name string) error {
 	return nil
 }
 
+// RunsJobs says whether the control plane runs GitHub Actions jobs (ServerConfig.Jobs): absent,
+// it does.
+func (s *ServerConfig) RunsJobs() bool {
+	return s == nil || s.Jobs == nil || *s.Jobs
+}
+
 func (c *Config) validateServer() []error {
 	if c.Server == nil {
 		return nil
 	}
 	var errs []error
+
+	// A PLANE THAT RUNS NO JOB HOLDS NO TIER: one it would never listen for would strand its
+	// scale set, and its capacity, unseen.
+	if !c.Server.RunsJobs() && len(c.Tiers) > 0 {
+		errs = append(errs, fmt.Errorf("server.jobs is false, so this control plane runs no job, and it "+
+			"names %d tiers; remove them, or the key", len(c.Tiers)))
+	}
 
 	errs = append(errs, c.Server.validateState()...)
 	// AFTER validateState, because what a controller layout is allowed to be
@@ -918,4 +942,14 @@ func (c *Config) validateBootstrapListen() []error {
 	}
 
 	return errs
+}
+
+// identityPrefix is the identity store's prefix for a message, or a placeholder where the store
+// block is missing, which its own validation reports.
+func (s *ServerConfig) identityPrefix() string {
+	if ssm := s.IdentitySSM(); ssm != nil && ssm.Prefix != "" {
+		return ssm.Prefix
+	}
+
+	return "server.identity.aws_ssm.prefix"
 }

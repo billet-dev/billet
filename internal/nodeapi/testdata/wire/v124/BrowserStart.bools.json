@@ -61,5 +61,26 @@
       "url": "BrowserStart.egress_probe.url",
       "probe": "BrowserStart.egress_probe.probe"
     }
+  },
+  "BrowserStart.strict_egress": {
+    "session": "BrowserStart.session",
+    "identity": "BrowserStart.identity",
+    "profile": {
+      "size": 549167551,
+      "digest": "BrowserStart.profile.digest"
+    },
+    "launch": "BrowserStart.launch",
+    "save_within_ms": 773558172,
+    "probe": {
+      "url": "BrowserStart.probe.url",
+      "signed_in": "BrowserStart.probe.signed_in",
+      "signed_out": "BrowserStart.probe.signed_out",
+      "within_ms": 1894682253
+    },
+    "egress_probe": {
+      "url": "BrowserStart.egress_probe.url",
+      "probe": "BrowserStart.egress_probe.probe"
+    },
+    "strict_egress": true
   }
 }

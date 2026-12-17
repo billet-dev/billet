@@ -24,6 +24,10 @@ const tablePath = "../../terraform/modules/billet/classification.json"
 // be claiming this table describes what a change to somebody's SSM activation
 // costs a running deployment, which it does not.
 //
+// browser-deployment (#2201) is a sibling too, and is NOT yet classified though its host runs a
+// control plane and live browser sessions, exactly the costly replacement this table exists to
+// flag: a plan of it is refused below rather than passed, and its classification is a follow-up.
+//
 // A plan for one of those pointed at tfclassify is REFUSED rather than passed —
 // Classify errors on a resource it has never heard of — which is the right way
 // round: the gate says it was not built for that plan instead of reporting it

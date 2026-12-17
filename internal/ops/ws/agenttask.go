@@ -72,7 +72,7 @@ func agentTask(ctx context.Context, env cli.Env, args []string) error {
 	var answer apiwire.GiveTaskResponse
 
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces/"+id+"/agent/task",
-		apiwire.GiveTaskRequest{Prompt: prompt, PermissionMode: *mode, Interrupt: *interrupt}, &answer); err != nil {
+		apiwire.GiveTaskRequest{Prompt: prompt, PermissionMode: apiwire.AskedMode(*mode), Interrupt: *interrupt}, &answer); err != nil {
 		return err
 	}
 
@@ -83,7 +83,7 @@ func agentTask(ctx context.Context, env cli.Env, args []string) error {
 		asked = "auto"
 	}
 
-	if answer.Workspace != id || answer.Interrupt != *interrupt || answer.PermissionMode != asked ||
+	if answer.Workspace != id || answer.Interrupt != *interrupt || string(answer.PermissionMode) != asked ||
 		!startRequestRe.MatchString(answer.Request) {
 		return fmt.Errorf("the control plane's answer to the task (workspace %q, mode %q, interrupt %t) is not this ask; "+
 			"whether it was given is not known", answer.Workspace, answer.PermissionMode, answer.Interrupt)

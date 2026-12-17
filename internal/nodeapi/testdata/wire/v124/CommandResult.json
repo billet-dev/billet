@@ -55,6 +55,7 @@
     },
     "stopped": true,
     "nothing_started": true,
+    "egress_refused": "CommandResult.workspace.egress_refused",
     "not_attempted": true,
     "storage_denied": {
       "deny": "CommandResult.workspace.storage_denied.deny",

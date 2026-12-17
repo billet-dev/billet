@@ -109,10 +109,11 @@ func (p *Provider) proveUnique(ctx context.Context, instance string) (guesthold.
 // its own metadata is in place and it proved itself unique, so its agent reads the
 // fork's registration and nothing of the golden's.
 //
-// ONLY A "released" IS A RELEASE. A fork that lost its answer is asked again, and a
-// released guest goes on answering "released" for a while (guesthold), so the release
-// is always heard; a guest with nothing listening proves nothing and is asked again
-// until the bound, then unwound, since a fork never released runs nothing.
+// ONLY A "released" CONFIRMS A RELEASE. A fork that lost its answer is asked again, and
+// a released guest goes on answering "released" for a while (guesthold), so the release
+// is usually heard; a guest with nothing listening proves nothing and is asked again
+// until the bound. Once "release" was written whole, that is errReleaseUnconfirmed: a
+// runner's fork is then taken as released (#1057), and any other fork is unwound.
 //
 // ON A CONTEXT OF ITS OWN, bounded by releaseBound, once "release" was written whole:
 // the caller's ending then says nothing about whether the fork was released, and
@@ -189,13 +190,23 @@ func (p *Provider) releaseHold(ctx context.Context, instance string) error {
 // may have been released, whatever the answer, so its job is never started cold (#939).
 var errReleaseBegun = errors.New("the fork's release was written, so it may have been released")
 
-// releaseBegun marks err with errReleaseBegun once the release was written whole.
+// errReleaseUnconfirmed marks a release written whole that its guest neither answered
+// nor refused (#1057): it may have run, and nothing says it did not.
+var errReleaseUnconfirmed = errors.New("the fork's release was written whole and never answered")
+
+// releaseBegun marks err with errReleaseBegun once the release was written whole, and
+// with errReleaseUnconfirmed too unless the guest refused: a refusal is final whenever it
+// is read.
 func releaseBegun(written *atomic.Bool, err error) error {
-	if written.Load() {
+	if !written.Load() {
+		return err
+	}
+
+	if guesthold.Final(err) {
 		return errors.Join(errReleaseBegun, err)
 	}
 
-	return err
+	return errors.Join(errReleaseBegun, errReleaseUnconfirmed, err)
 }
 
 // releaseOnce is one connection of a release: on the release's own bound, and, until

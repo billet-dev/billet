@@ -251,14 +251,21 @@ func TestATypeANewerBilletToldIsAnswered(t *testing.T) {
 
 	stored := rendered(t, 1, appevent.SessionStarted, appevent.Data{})
 	stored.Payload = []byte(strings.Replace(string(stored.Payload), `"session.started"`, `"session.newer_kind"`, 1))
+	// AND ITS DATA'S WORDS, each a newer billet's (#2111): the document holds none of them to a closed set.
+	words := rendered(t, 2, appevent.SessionEnded, appevent.Data{SessionID: wsID(1), Mode: "newer_mode",
+		State: "newer_state", ReleaseReason: "newer_reason"})
 
-	a := eventsAPI(t, &fakeEvents{stream: []api.LoggedEvent{stored}})
+	a := eventsAPI(t, &fakeEvents{stream: []api.LoggedEvent{stored, words}})
 
 	code, body := get(t, a, keyGrant(t, wsID(7), wsID(8), webauth.ScopeEventsRead), "/api/v1/events",
 		"/api/v1/events")
-	if page := eventList(t, body); code != http.StatusOK || len(page.Events) != 1 ||
-		page.Events[0].Type != "session.newer_kind" {
+	page := eventList(t, body)
+	if code != http.StatusOK || len(page.Events) != 2 || page.Events[0].Type != "session.newer_kind" {
 		t.Fatalf("an event of a newer type answered %d %s", code, body)
+	}
+	if d := page.Events[1].Data; d.Mode != "newer_mode" || d.State != "newer_state" ||
+		d.ReleaseReason != "newer_reason" {
+		t.Errorf("an event's newer words answered as %+v", d)
 	}
 }
 

@@ -27,11 +27,22 @@ import (
 // the host is on) is never dialled: the host's rules drop it, and the dial would only wait out
 // the bound.
 
-// probeEgress measures spec's session's egress from ns, when its start asks it.
-func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNamespace) {
-	if spec.Browser == nil || spec.Browser.EgressProbe == nil {
-		return
+// probeEgress measures spec's session's egress from ns, when its start asks it: an error only for a
+// strict context's session whose probe was not answered recorded and matching (provider.EgressRefusal).
+func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNamespace) error {
+	if spec.Browser == nil {
+		return nil
 	}
+
+	if spec.Browser.EgressProbe == nil {
+		if spec.Browser.StrictEgress {
+			return &provider.EgressRefusal{Reason: provider.EgressUnmeasured}
+		}
+
+		return nil
+	}
+
+	parent := ctx
 
 	probe := spec.Browser.EgressProbe
 
@@ -68,10 +79,19 @@ func (p *Provider) probeEgress(ctx context.Context, spec provider.Spec, ns netNa
 		p.log.Warn("a browser session's egress probe was refused: its address is recorded already, its probe "+
 			"is unknown, or the edge saw an address no session leaves from", "session", spec.Browser.SessionID,
 			"took", took)
+	case errors.Is(err, egressprobe.ErrMismatch):
+		p.log.Warn("a strict browser session was seen from an address that is not its context's pin",
+			"session", spec.Browser.SessionID, "took", took)
 	default:
 		p.log.Warn("a browser session starts with its egress address unknown: its probe failed",
 			"session", spec.Browser.SessionID, "took", took, "error", err)
 	}
+
+	if !spec.Browser.StrictEgress {
+		return nil
+	}
+
+	return provider.StrictRefusal(parent, err)
 }
 
 // probeAdmits refuses an edge address the host keeps every session from (admitProbeAddress).

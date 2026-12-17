@@ -233,6 +233,10 @@ type Spec struct {
 	// application its repository declares, which the guest clones at its commit and builds
 	// before its hold. Nil is a golden of its image alone, and any other workload's.
 	Application *GoldenApplication
+	// GoldenBrowser says a WorkloadGoldenBuild spec builds a browser golden (#1109), whose guest
+	// checks Chrome's directory at its hold against the digest its generation's completion said.
+	// False for any other.
+	GoldenBrowser bool
 	// Workspace is what a WorkloadWorkspace spec's VMM runs, and the namespace a
 	// WorkloadBrowser spec's runs in (with no volume and no preview port); nil for any
 	// other.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/openapi"
@@ -30,6 +32,11 @@ type fakeContexts struct {
 	// asked is the application each read named.
 	asked []string
 	err   error
+	// strictAsked is each strictness or pin change asked, as "id strict|clear by".
+	strictAsked []string
+	// report is what Relogins answers, and window the window it was last asked.
+	report browser.ReloginReport
+	window time.Duration
 }
 
 func twoApplicationsContexts() *fakeContexts {
@@ -95,6 +102,45 @@ func (f *fakeContexts) ByExternalID(_ context.Context, applicationID, externalID
 	return api.BrowserContextView{}, api.ErrNoContext
 }
 
+func (f *fakeContexts) SetStrict(_ context.Context, applicationID, id string, strict bool, by string,
+) (api.BrowserContextView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.err != nil {
+		return api.BrowserContextView{}, f.err
+	}
+
+	v, ok := f.contexts[id]
+	if !ok || v.Context.ApplicationID != applicationID {
+		return api.BrowserContextView{}, api.ErrNoContext
+	}
+
+	f.strictAsked = append(f.strictAsked, fmt.Sprintf("%s %t %s", id, strict, by))
+	v.Context.Strict = strict
+
+	return v, nil
+}
+
+func (f *fakeContexts) ClearPin(_ context.Context, applicationID, id, by string) (api.BrowserContextView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.err != nil {
+		return api.BrowserContextView{}, f.err
+	}
+
+	v, ok := f.contexts[id]
+	if !ok || v.Context.ApplicationID != applicationID {
+		return api.BrowserContextView{}, api.ErrNoContext
+	}
+
+	f.strictAsked = append(f.strictAsked, id+" clear "+by)
+	v.Context.EgressPin = ""
+
+	return v, nil
+}
+
 func (f *fakeContexts) Delete(_ context.Context, applicationID, id, by string) (api.BrowserContextView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -114,6 +160,22 @@ func (f *fakeContexts) Delete(_ context.Context, applicationID, id, by string) (
 	v.Context.DeletedAt = now
 
 	return v, nil
+}
+
+// Relogins answers f.report, or f.err, recording the application and window asked.
+func (f *fakeContexts) Relogins(_ context.Context, applicationID string, window time.Duration,
+) (browser.ReloginReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.asked = append(f.asked, applicationID)
+	f.window = window
+
+	if f.err != nil {
+		return browser.ReloginReport{}, f.err
+	}
+
+	return f.report, nil
 }
 
 // Runs answers no runs: runsContexts holds a context's.
@@ -231,7 +293,7 @@ func TestAContextIsRefusedAsItShouldBe(t *testing.T) {
 		err          error
 		method, body string
 		code         int
-		reply        string
+		reply        apiwire.ErrorCode
 	}{
 		"an external id it has": {&api.ContextExists{ID: wsID(30)}, http.MethodPost, `{"external_id": "user-1"}`,
 			http.StatusConflict, api.CodeContextExists},

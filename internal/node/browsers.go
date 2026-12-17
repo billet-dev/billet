@@ -126,7 +126,8 @@ func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, erro
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Trust: provider.TrustTrusted,
 		Workload: provider.WorkloadBrowser, Egress: policy,
 		Workspace: &provider.WorkspaceSpec{WorkspaceID: b.Session},
-		Browser:   &provider.BrowserSpec{SessionID: b.Session, EgressProbe: egressProbeOf(b)},
+		Browser: &provider.BrowserSpec{SessionID: b.Session, EgressProbe: egressProbeOf(b),
+			StrictEgress: b.StrictEgress},
 	}, nil
 }
 
@@ -145,6 +146,12 @@ func egressProbeOf(b *nodeapi.BrowserStart) *provider.EgressProbe {
 	}
 
 	return &provider.EgressProbe{URL: u.String(), Probe: provider.NewProbeSecret(p.Probe.Reveal())}
+}
+
+// strictUnprobed is a strict start whose probe could not be read (#1565): refused, unmeasured, since a
+// strict session never runs unmeasured.
+func strictUnprobed(b *nodeapi.BrowserStart) bool {
+	return b.StrictEgress && egressProbeOf(b) == nil
 }
 
 // browserPolicy is a session's egress from what its start says: a network that is every
@@ -250,6 +257,17 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		return refuse(errors.New("a browser session's start names a launch, which only a save stops"))
 	}
 
+	if strictUnprobed(cmd.Browser) {
+		err := refuse(&provider.EgressRefusal{Reason: provider.EgressUnmeasured})
+
+		// SAID ONLY BESIDE NOTHING STARTED: a start asked again may find what the first one started.
+		if out.NothingStarted {
+			out.EgressRefused = provider.EgressUnmeasured
+		}
+
+		return err
+	}
+
 	// A PROFILE THE START RESTORES IS HERE, VERIFIED, BEFORE ANYTHING IS ASKED (#1023),
 	// whenever its spool holds it. One absent is said so, nothing done, for the plane to
 	// push again, unless this process answered the start already, which it answers again
@@ -317,6 +335,11 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// a probe can answer between the two.
 		learning = learning || errors.Is(err, egress.ErrOwnAddressUnlearned) || ownAddressLearned(r.provider) != nil
 		out.NothingStarted = !learning && r.nothingStarted(ctx, name)
+
+		// A STRICT SESSION REFUSED FOR ITS EGRESS SAYS WHY (#1565), only beside nothing started.
+		if refusal, ok := errors.AsType[*provider.EgressRefusal](err); ok && out.NothingStarted {
+			out.EgressRefused = refusal.Reason
+		}
 
 		// A START THAT PROVED NOTHING STARTED IS ENDED, and no destroy follows it: its
 		// profile goes now, never left on the node.
@@ -392,6 +415,8 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	r.browsers.put(cmd.Compute, browserStart{asked: asked, launch: started.Launch, answer: answer})
 	out.Browser = &answer
+
+	r.logLaunchMode(ctx, host, name, cmd.Browser.Session)
 
 	// THE PROFILE IS THE ENGINE'S NOW: its spool is removed, and a start asked again is
 	// answered by the launch it made.
@@ -536,6 +561,31 @@ func (r *Runner) startEngineOnce(ctx context.Context, host provider.BrowserHost,
 
 		return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, record, io.NewSectionReader(pack, 0, size), size)
 	})
+}
+
+// launchModeBound bounds the node's question of how a session's engine ends its launches.
+const launchModeBound = 5 * time.Second
+
+// logLaunchMode logs how session's engine ends its launches (#2156): in leaves of their own or by
+// its sweep, the engine's word, which nothing decides from; an engine older than the question says
+// not, and a session is never failed for it.
+func (r *Runner) logLaunchMode(ctx context.Context, host provider.BrowserHost, name, session string) {
+	ctx, cancel := context.WithTimeout(ctx, launchModeBound)
+	defer cancel()
+
+	mode, err := engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.LaunchMode, error) {
+		return guestbrowser.LaunchesOn(ctx, conn)
+	})
+
+	switch {
+	case errors.Is(err, guestbrowser.ErrEngineTooOld):
+		r.log.Info("a browser session's engine does not say how it ends its launches", "session", session)
+	case err != nil:
+		r.log.Info("could not tell how a browser session's engine ends its launches", "session", session,
+			"error", err)
+	default:
+		r.log.Info("a browser session's engine ends its launches", "session", session, "by", string(mode))
+	}
 }
 
 // endLaunch stops a launch an earlier start left, keeping nothing of it.

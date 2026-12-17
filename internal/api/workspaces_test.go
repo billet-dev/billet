@@ -15,6 +15,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/openapi"
 	"github.com/billet-dev/billet/internal/webauth"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -612,9 +613,9 @@ func TestARemovalWaitsOnTheCheckoutUnlessDiscarded(t *testing.T) {
 			}
 			// EACH REFUSAL A DISCARD IS THE WAY PAST CARRIES ITS OWN CODE, which a client offers
 			// the discard by, and no other conflict or could-not-tell does (#519).
-			if want := map[int]string{http.StatusConflict: api.CodeUnsavedWork,
+			if want := map[int]apiwire.ErrorCode{http.StatusConflict: api.CodeUnsavedWork,
 				http.StatusServiceUnavailable: api.CodeCheckoutUnread}[code]; want != "" &&
-				!strings.Contains(body, `"code":"`+want+`"`) {
+				!strings.Contains(body, `"code":"`+string(want)+`"`) {
 				t.Errorf("a removal refused %d without the code %s: %s", code, want, body)
 			}
 			for _, words := range tc.says {

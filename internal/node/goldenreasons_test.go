@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/guestgolden"
+	"github.com/billet-dev/billet/internal/guesthold"
 	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
@@ -15,7 +16,8 @@ import (
 func TestEveryReasonAGuestsBuildFailsForReachesTheWire(t *testing.T) {
 	t.Parallel()
 
-	guest := guestgolden.FailedReasons()
+	// AND THE ONE A BROWSER GOLDEN'S HOLD REFUSES FOR (#1109), which no application's build records.
+	guest := append(guestgolden.FailedReasons(), guesthold.RefusedChrome)
 	slices.Sort(guest)
 
 	mapped := make([]string, 0, len(holdReasons))

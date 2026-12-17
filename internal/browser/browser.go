@@ -89,6 +89,10 @@ const (
 	// ReleaseKeepAlive is a keep-alive session whose probe has answered, or could not
 	// (#1032): its run is over, and it saves only on a proved sign-in.
 	ReleaseKeepAlive ReleaseReason = "keep_alive"
+	// ReleaseEgressMismatch and ReleaseEgressUnmeasured are a strict context's session refused at its
+	// start (#1565): seen from an address that is not its context's pin, or not measured at all.
+	ReleaseEgressMismatch   ReleaseReason = "egress_mismatch"
+	ReleaseEgressUnmeasured ReleaseReason = "egress_unmeasured"
 )
 
 // Valid reports whether r is one of the closed vocabulary.
@@ -96,7 +100,7 @@ func (r ReleaseReason) Valid() bool {
 	switch r {
 	case ReleaseExplicit, ReleaseIdleTimeout, ReleaseAbsoluteTimeout, ReleaseApplicationRemoved,
 		ReleaseFailedStart, ReleaseOperator, ReleaseContextDeleted, ReleaseContextUnavailable,
-		ReleaseSiteNotOffered, ReleaseKeepAlive:
+		ReleaseSiteNotOffered, ReleaseKeepAlive, ReleaseEgressMismatch, ReleaseEgressUnmeasured:
 		return true
 	default:
 		return false
@@ -116,6 +120,10 @@ type Session struct {
 	// empty for a context with none.
 	Persist     bool
 	FromVersion string
+	// Strict says its context was strict when it was placed (#1565): it was placed only on a host
+	// last measured at its context's pin, and its start is refused unless its probe is answered
+	// recorded and matching.
+	Strict bool
 	// KeepAliveRun is the keep-alive run a session was started for (#1032): billet's own,
 	// which its application may read and not drive, and which saves only on a proved
 	// sign-in. Empty for an application's session.

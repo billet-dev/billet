@@ -19,5 +19,6 @@
   "egress_probe": {
     "url": "BrowserStart.egress_probe.url",
     "probe": "BrowserStart.egress_probe.probe"
-  }
+  },
+  "strict_egress": true
 }

@@ -76,7 +76,7 @@ func discardTask(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	if discarded.ID != taskID || discarded.State != string(workspace.TaskDiscarded) {
+	if discarded.ID != taskID || discarded.State != apiwire.TaskDiscarded {
 		return fmt.Errorf("the control plane's answer names task %q, %s, not this discard; whether it was "+
 			"discarded is not known", discarded.ID, discarded.State)
 	}
@@ -142,5 +142,5 @@ func confirmTask(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return taskEnded(env.Stdout, id, apiwire.GiveTaskResponse{Workspace: id, Request: confirmed.Request,
-		PermissionMode: confirmed.PermissionMode, Interrupt: *interrupt}, outcome, agent, *c.asJSON)
+		PermissionMode: apiwire.SettableMode(confirmed.PermissionMode), Interrupt: *interrupt}, outcome, agent, *c.asJSON)
 }

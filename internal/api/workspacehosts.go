@@ -178,7 +178,7 @@ func (a *API) workspaceHosts(w http.ResponseWriter, r *http.Request, g *webauth.
 }
 
 // hostState is a choice's state in the API's words.
-func hostState(r alloc.HostRefusal) string {
+func hostState(r alloc.HostRefusal) apiwire.HostState {
 	switch r {
 	case "":
 		return apiwire.HostRoom

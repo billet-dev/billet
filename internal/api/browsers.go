@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -103,15 +104,17 @@ var (
 	ErrAllowedHostsUnreadable = errors.New("api: a list of allowed hosts is not one billet wrote")
 )
 
-// CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503.
-const CodeAllowedHostsUnreadable = "allowed_hosts_unreadable"
-
-// CodeAllowedHostsConflict is a session refused for ErrAllowedHostsConflict, answered 409.
-const CodeAllowedHostsConflict = "allowed_hosts_conflict"
-
-// CodeContextNotReady is a session asked of a context whose save is in flight (#1023),
-// answered 409 with a Retry-After.
-const CodeContextNotReady = "context_not_ready"
+// CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503;
+// CodeAllowedHostsConflict a session refused for ErrAllowedHostsConflict, answered 409; and
+// CodeContextNotReady a session asked of a context whose save is in flight (#1023), answered 409
+// with a Retry-After.
+const (
+	CodeAllowedHostsUnreadable = apiwire.CodeAllowedHostsUnreadable
+	CodeAllowedHostsConflict   = apiwire.CodeAllowedHostsConflict
+	CodeContextNotReady        = apiwire.CodeContextNotReady
+	// CodeEgressUnavailable is a strict context's session no host at its pin could run (#1565).
+	CodeEgressUnavailable = apiwire.CodeEgressUnavailable
+)
 
 // browserSessionsListed bounds a list of one application's sessions.
 const browserSessionsListed = 200
@@ -149,8 +152,8 @@ type StartBrowserSessionRequest struct {
 type BrowserSessionResponse struct {
 	ID string `json:"id"`
 	// State is starting, running, releasing, released or failed.
-	State       string `json:"state"`
-	Interactive bool   `json:"interactive"`
+	State       browser.State `json:"state"`
+	Interactive bool          `json:"interactive"`
 	// CDPURL is the session's CDP endpoint, a WebSocket reached with one of the
 	// application's keys as a bearer token, while it runs; for a session of a context, a key
 	// that carries browser:contexts.
@@ -167,9 +170,11 @@ type BrowserSessionResponse struct {
 	// absolute_timeout, application_removed, failed_start, operator, context_deleted (its
 	// context was deleted before its start restored it), context_unavailable (its context's
 	// version is kept where this control plane cannot read it), site_not_offered (its start
-	// was not yet recorded when its site left server.browsers.sites) or keep_alive (a
-	// keep-alive's session whose probe answered, or could not).
-	ReleaseReason string `json:"release_reason,omitempty"`
+	// was not yet recorded when its site left server.browsers.sites), keep_alive (a
+	// keep-alive's session whose probe answered, or could not), egress_mismatch (a strict
+	// context's session seen at its start from an address that is not its context's pin) or
+	// egress_unmeasured (a strict context's session whose address could not be measured).
+	ReleaseReason browser.ReleaseReason `json:"release_reason,omitempty"`
 	// ContextID is the context it starts from, Persist whether it saves to it at its
 	// release, and FromVersion the context's version it starts from, chosen when it was
 	// recorded, empty for a fresh profile: its start restores it, and a start that cannot ends
@@ -504,8 +509,22 @@ func (a *API) ownBrowserSession(ctx context.Context, g *webauth.Grant, id string
 	return v, nil
 }
 
+// EgressUnavailable is a strict context's session refused at its creation (#1565): no host is known
+// at the context's pin now.
+type EgressUnavailable struct{ ContextID, Pin string }
+
+func (e *EgressUnavailable) Error() string {
+	return "api: no host is known at the strict context's pin"
+}
+
 // browserRefusal is a Browsers error in billet's words.
 func browserRefusal(err error) *Refusal {
+	if unavailable, ok := errors.AsType[*EgressUnavailable](err); ok {
+		return &Refusal{http.StatusConflict, CodeEgressUnavailable, "the browser context is strict and pinned to " +
+			unavailable.Pin + ", and no host is known at that address now; to let its next session leave from " +
+			"another address, clear its pin with DELETE /api/v1/browser/contexts/" + unavailable.ContextID + "/egress"}
+	}
+
 	switch {
 	case errors.Is(err, ErrBrowsersNotOffered):
 		return refuseBrowsersNotOffered
@@ -530,10 +549,10 @@ func browserRefusal(err error) *Refusal {
 func (a *API) browserResponse(v BrowserSessionView) BrowserSessionResponse {
 	s := v.Session
 
-	out := BrowserSessionResponse{ID: s.ID, State: string(s.State), Interactive: s.Interactive,
+	out := BrowserSessionResponse{ID: s.ID, State: s.State, Interactive: s.Interactive,
 		CreatedAt: timeStamp(s.CreatedAt), StartedAt: timeStamp(s.StartedAt), EndedAt: timeStamp(s.EndedAt),
 		ExpiresAt: timeStamp(s.Deadline), IdleTimeoutSeconds: int64(s.IdleTimeout / time.Second),
-		ReleaseReason: string(s.Reason), Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
+		ReleaseReason: s.Reason, Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
 		ContextID: s.ContextID, Persist: s.Persist, FromVersion: s.FromVersion, SaveLost: s.SaveLost(),
 		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != "",
 		AllowedHosts: s.AllowedHosts, AllowedHostsUnreadable: s.AllowedHostsUnreadable, RecordsHosts: v.RecordsHosts}

@@ -351,6 +351,37 @@ func TestAProfileStreamCarriesThePackBothWays(t *testing.T) {
 // A PROFILE STREAM REACHES ONLY A BROWSER SESSION'S OWN SPOOL: a compute that is not one,
 // a session it does not hold, and an open naming no profile are each refused by their
 // closed codes, and a ledger that cannot say is could-not-tell.
+// A SPOOL THIS NODE CANNOT READ IS NO PACK IT HOLDS VERIFIED (#1187): a start naming it is
+// answered ProfileAbsent, nothing launched, so the plane pushes it again, a push replacing the
+// spool whole, rather than asked again of a spool nothing would ever mend.
+func TestASpoolThatCannotBeReadIsAbsent(t *testing.T) {
+	t.Parallel()
+
+	pack := bytes.Repeat([]byte("saved"), 5000)
+	host := newBrowsingHost(t, &fakeEngine{pack: pack})
+	r, launch := profilingRunner(t, host)
+
+	launch.Browser.Profile = &nodeapi.BrowserProfile{}
+	*launch.Browser.Profile = profileOfBytes(pack)
+
+	path, err := r.profilePath(launch.Compute, launch.Browser.Session, profileLoaded)
+	if err != nil {
+		t.Fatalf("profilePath: %v", err)
+	}
+
+	// NOT A FILE AT ALL, which an open by name refuses as something other than absent.
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false)
+	if res.OK || res.Workspace == nil || !res.Workspace.ProfileAbsent || !res.Workspace.NotAttempted ||
+		len(host.launched) != 0 {
+		t.Fatalf("a start naming a spool that cannot be read answered %+v (%s), launching %d", res.Workspace,
+			res.Error, len(host.launched))
+	}
+}
+
 func TestAProfileStreamReachesOnlyABrowserSessionsSpool(t *testing.T) {
 	t.Parallel()
 

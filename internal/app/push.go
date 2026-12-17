@@ -270,7 +270,7 @@ func serviceOf(endpoint string) string {
 	}
 	host := strings.ToLower(u.Hostname())
 	switch {
-	case host == "fcm.googleapis.com":
+	case host == "fcm.googleapis.com", host == "jmt17.google.com":
 		return PushServiceGoogle
 	case host == "updates.push.services.mozilla.com":
 		return PushServiceMozilla

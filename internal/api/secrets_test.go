@@ -306,6 +306,10 @@ func seed(f *fakeSecrets, s alloc.WorkspaceSecret, reach ...alloc.SecretReposito
 	if s.ValueState == "" {
 		s.ValueState = alloc.SecretUnset
 	}
+	// AS THE LEDGER'S WRITER DOES, a value of no source named is billet's own.
+	if s.Source == "" {
+		s.Source = alloc.SecretFromBillet
+	}
 	f.rows[s.ID] = s
 	f.reach[s.ID] = reach
 

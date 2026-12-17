@@ -542,6 +542,12 @@ type Controller struct {
 	// runs, under mu.
 	swept    time.Time
 	sweeping bool
+	// sweepBatch is how many objects a sweep asks about, blobsAPass when zero, which a test
+	// shortens.
+	sweepBatch int
+	// pushed is, by session, the pack this process pushed to its node (#1187), forgotten once
+	// the session is no longer open; under mu.
+	pushed map[string]nodeapi.BrowserProfile
 	// busySessions is the sessions whose own worker is still carrying a step.
 	busySessions map[string]bool
 	// startingOn counts, by host, the sessions whose own worker is carrying a start, held to
@@ -591,6 +597,7 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, egressProbe: o.egressProbe,
 		busy:         map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
+		pushed:   map[string]nodeapi.BrowserProfile{},
 		heldBack: map[string]bool{}, kicked: map[string]time.Time{},
 	}, nil
 }
@@ -698,6 +705,20 @@ func (c *Controller) Pass(ctx context.Context) error {
 	}
 
 	c.computes.Forget(open)
+
+	// WHAT WAS PUSHED FOR A SESSION NO LONGER OPEN IS FORGOTTEN.
+	openSessions := make(map[string]bool, len(sessions))
+	for i := range sessions {
+		openSessions[sessions[i].ID] = true
+	}
+
+	c.mu.Lock()
+	for session := range c.pushed {
+		if !openSessions[session] {
+			delete(c.pushed, session)
+		}
+	}
+	c.mu.Unlock()
 
 	nodes := make([]string, 0, len(byNode))
 	for node := range byNode {
@@ -942,7 +963,7 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 			return err
 		}
 
-		return c.computes.Stop(ctx, cmp)
+		return c.computes.StopBrowserSession(ctx, cmp, s.ID)
 	}
 
 	// A START IS ASKED ONLY BY A STEP COUNTED AGAINST ITS HOST'S BOUND (starting): a session a pass
@@ -983,7 +1004,7 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 			return c.keepAliveStep(ctx, s, cmp)
 		}
 	case workspace.PhaseStopping:
-		return c.computes.Stop(ctx, cmp)
+		return c.computes.StopBrowserSession(ctx, cmp, s.ID)
 	}
 
 	return nil
@@ -1094,8 +1115,30 @@ func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace
 	record := c.recordsNow(ctx, s, cmp)
 	probe := c.egressProbeOf(ctx, s, cmp)
 
+	// A STRICT SESSION NEVER RUNS UNMEASURED (#1565): where no probe is configured it is released,
+	// unmeasured, before its start is asked; a probe not made now (its host not reached, the ledger
+	// not read) is asked again on a later pass, and its start bound decides.
+	if s.Strict && probe == nil {
+		if c.egressProbe == "" {
+			c.log.Warn("a strict browser session is released before its start: no session's egress is measured",
+				"session", s.ID)
+
+			return c.alloc.RequestBrowserRelease(ctx, s.ID, browser.ReleaseEgressUnmeasured, controllerName)
+		}
+
+		return fmt.Errorf("strict session %s's egress probe could not be made now; its start is asked again", s.ID)
+	}
+
 	res, started, err := c.computes.StartAt(ctx, cmp, nodeapi.CommandBrowserLaunch,
 		c.launchBody(s, g, profile, record, probe), recordingWire(launchWireOf(s), record))
+
+	// A NODE THAT HOLDS NO SUCH PACK IS PUSHED IT AGAIN NEXT TIME (#1187), whether or not it says
+	// it attempted the start: one that took it and whose engine has since lost the launch says
+	// so beside an error, its spool gone once its engine started.
+	if !started && res != nil && res.ProfileAbsent {
+		c.forgetPushed(s.ID)
+	}
+
 	if err != nil || !started {
 		return err
 	}
@@ -1150,7 +1193,7 @@ func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile,
-			RecordHosts: record, EgressProbe: probe},
+			RecordHosts: record, EgressProbe: probe, StrictEgress: s.Strict},
 		Network: sessionNetwork(s, c.deny),
 	}
 }
@@ -1189,8 +1232,15 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 	}
 
 	record := c.recordsNow(ctx, s, cmp)
+	probe := c.egressProbeOf(ctx, s, cmp)
 
-	body := c.launchBody(s, g, profile, record, c.egressProbeOf(ctx, s, cmp))
+	// A STRICT SESSION'S START IS ASKED AGAIN ONLY WITH ITS PROBE (#1565), which its node presents
+	// again: one not made now is asked again on a later pass.
+	if s.Strict && probe == nil {
+		return fmt.Errorf("strict session %s's egress probe could not be made now; its start is asked again", s.ID)
+	}
+
+	body := c.launchBody(s, g, profile, record, probe)
 	body.Compute, body.Provider = cmp.ID, cmp.Provider
 
 	// THE PROCESS THAT RUNS THE HOST NOW IS ASKED, whichever took the start: a node
@@ -1198,6 +1248,12 @@ func (c *Controller) answeredAgain(ctx context.Context, s browser.Session, cmp w
 	// what its engine runs (#1022).
 	res, _, err := c.computes.Ask(ctx, cmp.Node, nodeapi.CommandBrowserLaunch, body,
 		nodeplane.WorkspaceDispatch{Provider: cmp.Provider, MinWire: recordingWire(launchWireOf(s), record)})
+
+	// A PROCESS THAT HOLDS NO SUCH PACK IS PUSHED IT AGAIN NEXT TIME (#1187).
+	if err == nil && !res.OK && res.Workspace != nil && res.Workspace.ProfileAbsent {
+		c.forgetPushed(s.ID)
+	}
+
 	if err != nil || !res.OK {
 		return workspacectl.ResultErr(res, err)
 	}

@@ -383,7 +383,8 @@
       "egress_probe": {
         "url": "Command.workspace.browser.egress_probe.url",
         "probe": "Command.workspace.browser.egress_probe.probe"
-      }
+      },
+      "strict_egress": true
     },
     "home_probe": {
       "efs": {

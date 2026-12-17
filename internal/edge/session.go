@@ -37,8 +37,9 @@ type live struct {
 
 // refusal is why a request was not authenticated: its status, code and words.
 type refusal struct {
-	status        int
-	code, message string
+	status  int
+	code    api.ErrorCode
+	message string
 	// clear says the browser's session cookies name nothing worth keeping.
 	clear bool
 }

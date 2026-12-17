@@ -240,6 +240,8 @@ WorkspaceCommand.browser.egress_probe pointer
 WorkspaceCommand.browser.egress_probe.url string
 WorkspaceCommand.browser.egress_probe.probe pointer
 WorkspaceCommand.browser.egress_probe.probe string
+WorkspaceCommand.browser.strict_egress tag omitempty
+WorkspaceCommand.browser.strict_egress bool
 WorkspaceCommand.home_probe tag omitempty
 WorkspaceCommand.home_probe pointer
 WorkspaceCommand.home_probe.efs pointer

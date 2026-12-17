@@ -62,9 +62,9 @@ func requiredEntries(m Manifest) []string {
 		required = append(required, EntryLedger)
 	}
 
-	// A BROKER HOLDS THE KEYS, which the manifest has to say; every other archive
-	// is not one without them.
-	if m.KeysWithBroker {
+	// A BROKER HOLDS THE KEYS, or the deployment serves no GitHub, which the manifest has to
+	// say; every other archive is not one without them.
+	if m.KeysWithBroker || m.NoGitHub {
 		return required
 	}
 
@@ -76,7 +76,9 @@ func requiredEntries(m Manifest) []string {
 		required = append(required, EntryAppKeyFor(target.Name))
 	}
 
-	return required
+	// AND EVERY SECOND APP'S KEY THE MANIFEST LISTS: the list is the claim, so an
+	// archive missing one is truncated, never one that chose not to carry it.
+	return append(required, secondAppEntries(m)...)
 }
 
 // knownEntries is the COMPLETE set schema 1 may declare.
@@ -114,9 +116,9 @@ func knownEntries(m Manifest) map[string]bool {
 		out[AuthorityEntry(f.Name)] = true
 	}
 
-	// AN ARCHIVE SAYING A BROKER HOLDS THE KEYS MAY NOT CARRY ONE: the manifest
-	// contradicts it, and a deployment that holds no key would be handed one.
-	if m.KeysWithBroker {
+	// AN ARCHIVE SAYING A BROKER HOLDS THE KEYS, OR THAT THERE IS NO GITHUB, MAY NOT CARRY ONE:
+	// the manifest contradicts it, and a deployment that holds no key would be handed one.
+	if m.KeysWithBroker || m.NoGitHub {
 		return out
 	}
 
@@ -127,6 +129,11 @@ func knownEntries(m Manifest) map[string]bool {
 	// something this archive cannot account for.
 	for _, target := range m.Targets {
 		out[EntryAppKeyFor(target.Name)] = true
+	}
+
+	// A second App's key is known only when the manifest lists it.
+	for _, entry := range secondAppEntries(m) {
+		out[entry] = true
 	}
 
 	return out
@@ -432,7 +439,7 @@ func (a *Archive) crossCheck() error {
 		}
 	}
 
-	if a.Manifest.KeysWithBroker {
+	if a.Manifest.KeysWithBroker || a.Manifest.NoGitHub {
 		return nil
 	}
 
@@ -448,6 +455,18 @@ func (a *Archive) crossCheck() error {
 		if err := github.ValidatePrivateKey(a.small[EntryAppKeyFor(target.Name)]); err != nil {
 			return fmt.Errorf("deployarchive: the GitHub App private key for target %q in this "+
 				"backup does not parse: %w", target.Name, err)
+		}
+	}
+
+	for _, s := range a.Manifest.SecondAppKeys {
+		// THE SERVICE'S OWN BOUND TOO: a key it would refuse to read is not restored as one.
+		if len(a.small[s.Entry()]) > github.MaxKeySize {
+			return fmt.Errorf("deployarchive: the private key for %s in this backup is larger than any key "+
+				"billet reads (%d bytes)", s, github.MaxKeySize)
+		}
+
+		if err := github.ValidatePrivateKey(a.small[s.Entry()]); err != nil {
+			return fmt.Errorf("deployarchive: the private key for %s in this backup does not parse: %w", s, err)
 		}
 	}
 

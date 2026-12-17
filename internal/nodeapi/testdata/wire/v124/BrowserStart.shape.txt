@@ -25,3 +25,5 @@ BrowserStart.egress_probe pointer
 BrowserStart.egress_probe.url string
 BrowserStart.egress_probe.probe pointer
 BrowserStart.egress_probe.probe string
+BrowserStart.strict_egress tag omitempty
+BrowserStart.strict_egress bool

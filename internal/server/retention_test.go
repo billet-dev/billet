@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -15,10 +16,12 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/state/ledgertest"
+	"github.com/billet-dev/billet/internal/usage"
 )
 
-// THE CONTROL PLANE DELETES JOB DETAIL PAST ITS RETENTION AND NUMBERS OLD USAGE, each
-// as a background loop in Run: what the allocator's tests prove works is used.
+// THE CONTROL PLANE DELETES JOB DETAIL PAST ITS RETENTION, NUMBERS OLD USAGE AND KEEPS
+// RUNS' WINDOWS BESIDE THEIR SERIES (#2104), each as a background loop in Run: what the
+// allocator's tests prove works is used.
 func TestTheControlPlaneRunsItsLedgerUpkeep(t *testing.T) {
 	t.Parallel()
 
@@ -50,7 +53,7 @@ func TestTheControlPlaneRunsItsLedgerUpkeep(t *testing.T) {
 			return true
 		})
 	}
-	for _, loop := range []string{"retireJobDetail", "numberUsage"} {
+	for _, loop := range []string{"retireJobDetail", "numberUsage", "deriveRunWindows"} {
 		if !started[loop] {
 			t.Errorf("(*Server).Run starts no background loop running %s", loop)
 		}
@@ -122,9 +125,9 @@ func TestARetentionPassRetiresOnlyWhatIsPastIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lease: %v", err)
 	}
-	usage := alloc.JobUsage{Source: alloc.UsageSourceHost, Unmeasured: []string{alloc.UsageEnergy},
+	measured := alloc.JobUsage{Source: alloc.UsageSourceHost, Unmeasured: []string{alloc.UsageEnergy},
 		Samples: 2, IntervalMillis: 1000, WindowMillis: 2000}
-	if err := p.a.RecordLeaseUsage(t.Context(), lease.ID, lease.Epoch, usage,
+	if err := p.a.RecordLeaseUsage(t.Context(), lease.ID, lease.Epoch, measured,
 		&alloc.UsageSeries{Codec: alloc.UsageSeriesCodec, Data: []byte{1}}); err != nil {
 		t.Fatalf("RecordLeaseUsage: %v", err)
 	}
@@ -215,5 +218,98 @@ func TestAPassNumbersFinishedLeasesPastOneBatch(t *testing.T) {
 	again, err := db.UsageSince(t.Context(), rows[len(rows)-1].Sequence, 1)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("a second pass numbered %d more (%v)", len(again), err)
+	}
+}
+
+// A SWEEP KEEPS THE RUN WINDOW OF EVERY FINISHED JOB WITH A SERIES (#2104), by rightsize's own
+// derivation, and says it read to the end; a job with no result yet keeps none, and nothing is
+// due after the pass.
+func TestASweepKeepsTheRunWindowOfEveryFinishedJob(t *testing.T) {
+	t.Parallel()
+
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB},
+		[]config.Tier{tier("billet-4vcpu-a")})
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	var points []usage.Point
+	for i := range 121 {
+		points = append(points, usage.Point{OffsetMillis: int64(i) * 5000, CPUUsage: int64(i) * 5_000_000})
+	}
+	data, _, err := usage.EncodeSeriesGaps(points, at, 1<<20)
+	if err != nil {
+		t.Fatalf("encode a series: %v", err)
+	}
+	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
+	started, finished := at.Add(time.Minute), at.Add(9*time.Minute)
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		for i := range 3 {
+			result := stamp(finished)
+			if i == 2 {
+				result = ""
+			}
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO job_history
+				(lease_id, tier, queued_at, started_at, result, result_at)
+				VALUES ($1, 'billet-4vcpu-a', 't', $2, 'succeeded', $3)`,
+				fmt.Sprintf("%032d", i), stamp(started), result); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(t.Context(), `INSERT INTO job_series (lease_id, codec, series)
+				VALUES ($1, $2, $3)`, fmt.Sprintf("%032d", i), usage.SeriesCodecGaps,
+				base64.StdEncoding.EncodeToString(data)); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	s := New(a, &fakeProvisioner{}, nil, "test", nil)
+	if next := s.deriveRunWindowsOnce(t.Context(), ""); next != "" {
+		t.Errorf("a pass over three series stopped at %q, want past the last", next)
+	}
+
+	var kept []string
+	if err := db.View(t.Context(), func(q state.Querier) error {
+		rows, err := q.QueryContext(t.Context(), `SELECT lease_id, inner_cpu_us FROM job_run_windows ORDER BY lease_id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				lease string
+				cpu   int64
+			)
+			if err := rows.Scan(&lease, &cpu); err != nil {
+				return err
+			}
+			kept = append(kept, fmt.Sprintf("%s:%d", lease, cpu))
+		}
+
+		return rows.Err()
+	}); err != nil {
+		t.Fatalf("read the kept windows: %v", err)
+	}
+	want := []string{fmt.Sprintf("%032d:480000000", 0), fmt.Sprintf("%032d:480000000", 1)}
+	if strings.Join(kept, ",") != strings.Join(want, ",") {
+		t.Errorf("kept %v, want the two finished jobs' eight busy minutes", kept)
+	}
+
+	page, err := a.RunWindowsDue(t.Context(), "", 10)
+	due := page.Due
+	if err != nil || len(due) != 0 {
+		t.Errorf("after the pass %d are still due (%v)", len(due), err)
 	}
 }

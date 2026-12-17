@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -283,7 +284,7 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		err   error
 		body  string
 		code  int
-		reply string
+		reply apiwire.ErrorCode
 		retry string
 	}{
 		"a context held": {api.ErrContextLocked, `{"context_id": "c1", "persist": true}`, http.StatusConflict,

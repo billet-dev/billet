@@ -315,7 +315,8 @@ func (a *Allocator) JobDetails(ctx context.Context, from, until time.Time, visit
 func (a *Allocator) jobDetails(ctx context.Context, from, until time.Time, page int,
 	visit func(*JobDetail) error,
 ) error {
-	params := ledgerdb.ListJobDetailPageParams{Since: ts(from), BeforeAt: ts(until), MaxRows: int64(page)}
+	params := ledgerdb.ListJobDetailPageParams{Since: ts(from), BeforeAt: ts(until), MaxRows: int64(page),
+		WindowRevision: RunWindowRevision}
 
 	for {
 		var rows []ledgerdb.ListJobDetailPageRow

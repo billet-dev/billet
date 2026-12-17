@@ -70,7 +70,7 @@ func TestTheEdgesFleetSaysEachHostsStateAndEachTiersQueue(t *testing.T) {
 	if got.MaxVCPU != 180 || got.MaxMemoryBytes != int64(512*config.GiB) || got.ReadAt != "2026-12-11T21:00:00Z" {
 		t.Errorf("ceiling %d, %d, read at %q", got.MaxVCPU, got.MaxMemoryBytes, got.ReadAt)
 	}
-	want := []string{api.HostServing, api.HostDraining, api.HostOffline}
+	want := []api.FleetHostState{api.HostServing, api.HostDraining, api.HostOffline}
 	if len(got.Hosts) != len(want) {
 		t.Fatalf("%d hosts, want %d", len(got.Hosts), len(want))
 	}

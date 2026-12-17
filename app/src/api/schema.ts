@@ -90,6 +90,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/browser/contexts/relogins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause */
+        get: operations["browserContextRelogins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/browser/contexts/{id}": {
         parameters: {
             query?: never;
@@ -103,6 +120,24 @@ export interface paths {
         post?: never;
         /** Delete one of the application's browser contexts; its saved state is unreadable from then on */
         delete: operations["deleteBrowserContext"];
+        options?: never;
+        head?: never;
+        /** Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address */
+        patch: operations["updateBrowserContext"];
+        trace?: never;
+    };
+    "/api/v1/browser/contexts/{id}/egress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Clear a strict browser context's pinned address, so its next measured session pins it anew */
+        delete: operations["clearBrowserContextEgress"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1020,7 +1055,8 @@ export interface components {
             lease: string;
             rule: string;
             settled_at: string;
-            state: string;
+            /** @enum {string} */
+            state: "pending" | "delivered" | "failed";
         };
         /** @description AlertRule is one rule. */
         "api.AlertRule": {
@@ -1054,15 +1090,15 @@ export interface components {
             prefix: string;
             scopes: string[] | null;
         };
-        /** @description ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name. */
+        /** @description ApplicationOwner is a GitHub account, a name the deployment's operator gave it (ADR-065), or, in `billet dev browsers`' own ledger, a developer's local name. */
         "api.ApplicationOwner": {
             /**
              * Format: int64
-             * @description ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner, never GitHub's: read Type first.
+             * @description ID is GitHub's id for a User or an Organization, and an id in its own space for an Operator or a Local owner, never GitHub's: read Type first.
              */
             id: number;
             login: string;
-            /** @description Type is User or Organization, or Local for an application `billet dev browsers` made, owned by a developer's local name. */
+            /** @description Type is User or Organization, Operator for an owner the deployment's operator named, or Local for an application `billet dev browsers` made, owned by a developer's local name. */
             type: string;
         };
         /** @description ApplicationQuotas are an application's quotas. */
@@ -1121,18 +1157,27 @@ export interface components {
         };
         /** @description AuditRecordResponse is one record of the audit. */
         "api.AuditRecordResponse": {
-            /** @description Actor is who acted: application (one of its keys), live_view (a live view's token's holder), operator, or controller (billet itself, a timeout or a proof). */
-            actor: string;
+            /**
+             * @description Actor is who acted: application (one of its keys), live_view (a live view's token's holder), operator, or controller (billet itself, a timeout or a proof).
+             * @enum {string}
+             */
+            actor: "application" | "live_view" | "operator" | "controller" | "other";
             /** @description At is when it happened, RFC 3339 on billet's clock: for a key's use or a live view's opens, the minute they were counted in. */
             at: string;
             id: string;
             /** @description KeyID and KeyPrefix are the key the record is of, by its id and its listed prefix: the key that asked, or for key_created and key_revoked the key made or revoked, which an operator did. */
             key_id?: string;
             key_prefix?: string;
-            /** @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest). */
-            kind: string;
-            /** @description Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered. */
-            method?: string;
+            /**
+             * @description Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, context_egress_changed (its strictness or its pin, #1565), live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).
+             * @enum {string}
+             */
+            kind: "application_created" | "application_removed" | "quotas_changed" | "key_created" | "key_revoked" | "embed_origins" | "webhook_set" | "webhook_secret_rotated" | "webhook_removed" | "webhook_tested" | "allowed_hosts" | "record_hosts" | "key_used" | "session_started" | "session_ended" | "session_release_asked" | "context_created" | "context_read" | "context_written" | "context_deleted" | "context_egress_changed" | "live_view_minted" | "live_view_revoked" | "live_view_opened";
+            /**
+             * @description Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.
+             * @enum {string}
+             */
+            method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "OTHER";
             /** @description Source is the network address the request came from, as the edge saw it: a proxy's where one stands in front. Absent for what no request asked. */
             source?: string;
             /** Format: int64 */
@@ -1151,8 +1196,11 @@ export interface components {
             measured_at?: string;
             /** @description SessionID is the session that wrote the context's READY version. */
             session_id: string;
-            /** @description State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown. */
-            state: string;
+            /**
+             * @description State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown.
+             * @enum {string}
+             */
+            state: "measured" | "unmeasured" | "not_probed" | "not_kept" | "unreadable";
         };
         /** @description BrowserContextList is the contexts a lookup found: none or one. */
         "api.BrowserContextList": {
@@ -1169,6 +1217,8 @@ export interface components {
             created_at: string;
             /** @description DeletedAt is when it was deleted, answered by its deletion alone. */
             deleted_at?: string;
+            egress_pin?: string;
+            egress_pinned_at?: string;
             egress_pool?: string;
             external_id: string;
             guest_report?: {
@@ -1183,9 +1233,14 @@ export interface components {
             last_egress?: components["schemas"]["api.BrowserContextEgressResponse"] | null;
             /** @description Ready is its READY version, absent before one is saved. */
             ready?: components["schemas"]["api.BrowserContextVersionResponse"] | null;
-            /** @description Status is empty (no version saved yet), ready, saving (a persisting session's save is in flight), failed (its newest save failed; any READY version is kept) or locked (a persisting session holds it). */
-            status: string;
+            /**
+             * @description Status is empty (no version saved yet), ready, saving (a persisting session's save is in flight), failed (its newest save failed; any READY version is kept) or locked (a persisting session holds it).
+             * @enum {string}
+             */
+            status: "empty" | "ready" | "locked" | "saving" | "failed";
             stealth: boolean;
+            /** @description StrictEgress says its sessions leave only from EgressPin (#1565); EgressPin is empty until its first measured session sets it, EgressPinnedAt when it was. */
+            strict_egress: boolean;
         };
         /** @description BrowserContextRunList is a page of a context's runs, newest first. */
         "api.BrowserContextRunList": {
@@ -1196,25 +1251,41 @@ export interface components {
         /** @description BrowserContextRunResponse is one run of a context. */
         "api.BrowserContextRunResponse": {
             created_at: string;
-            /** @description Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write). */
-            egress: string;
+            /**
+             * @description Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write).
+             * @enum {string}
+             */
+            egress: "measured" | "unmeasured" | "not_probed" | "not_kept" | "unreadable";
             egress_address?: string;
             egress_measured_at?: string;
-            /** @description EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it. */
-            egress_preference?: string;
+            /**
+             * @description EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it.
+             * @enum {string}
+             */
+            egress_preference?: "" | "at_last_address" | "last_address_unavailable" | "no_host_at_last_address" | "not_recorded" | "unreadable";
             ended_at?: string;
             /** @description KeepAlive is whether the context's keep-alive started it. */
             keep_alive: boolean;
-            /** @description ReleaseReason is why its release was asked, once it was. */
-            release_reason?: string;
+            /**
+             * @description ReleaseReason is why its release was asked, once it was.
+             * @enum {string}
+             */
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured";
             /** @description SessionID is the session the run was. */
             session_id: string;
-            /** @description SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in, signed_out or unknown, SignInReason saying why an answer was unknown), pending while it has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's run older than its answer is kept, or unreadable (the ledger holds an answer billet did not write). */
-            sign_in: string;
-            sign_in_reason?: string;
+            /**
+             * @description SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in, signed_out or unknown, SignInReason saying why an answer was unknown), pending while it has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's run older than its answer is kept, or unreadable (the ledger holds an answer billet did not write).
+             * @enum {string}
+             */
+            sign_in: "signed_in" | "signed_out" | "unknown" | "not_probed" | "pending" | "not_kept" | "unreadable";
+            /** @enum {string} */
+            sign_in_reason?: "neither" | "both" | "not_loaded" | "navigation_failed" | "invalid_selector" | "not_offered" | "not_run" | "locked" | "empty" | "awaiting_sign_in" | "quota" | "no_capacity";
             started_at?: string;
-            /** @description State is the session's state. */
-            state: string;
+            /**
+             * @description State is the session's state.
+             * @enum {string}
+             */
+            state: "starting" | "running" | "releasing" | "released" | "failed";
         };
         /** @description BrowserContextVersionResponse is a context's READY version: when it was saved and how large its profile is. */
         "api.BrowserContextVersionResponse": {
@@ -1270,8 +1341,11 @@ export interface components {
             product?: string;
             /** @description RecordsHosts says the session records the hostnames its requests name, and nothing else of them, for its application's operator (#1587): decided when it was made, while its operator's window was open, and never changed. Never a path, query, header or body. */
             records_hosts: boolean;
-            /** @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not). */
-            release_reason?: string;
+            /**
+             * @description ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites), keep_alive (a keep-alive's session whose probe answered, or could not), egress_mismatch (a strict context's session seen at its start from an address that is not its context's pin) or egress_unmeasured (a strict context's session whose address could not be measured).
+             * @enum {string}
+             */
+            release_reason?: "explicit" | "idle_timeout" | "absolute_timeout" | "application_removed" | "failed_start" | "operator" | "context_deleted" | "context_unavailable" | "site_not_offered" | "keep_alive" | "egress_mismatch" | "egress_unmeasured";
             /**
              * Format: int64
              * @description RestoreMillis and StartMillis are its start's measured times.
@@ -1282,12 +1356,16 @@ export interface components {
             /** Format: int64 */
             start_ms?: number;
             started_at?: string;
-            /** @description State is starting, running, releasing, released or failed. */
-            state: string;
+            /**
+             * @description State is starting, running, releasing, released or failed.
+             * @enum {string}
+             */
+            state: "starting" | "running" | "releasing" | "released" | "failed";
         };
         /** @description CacheOutcomes is what one cache did for the jobs seen. Observed is how many jobs it said anything of; a job it said nothing of is not among them, never counted as a miss. Warm and Cold are those it found warm or cold (none for the Actions cache, which serves calls rather than restores a store). */
         "api.CacheOutcomes": {
-            cache: string;
+            /** @enum {string} */
+            cache: "image" | "actions" | "sticky" | "git" | "bazel" | "go" | "npm";
             /** Format: int64 */
             cold: number;
             /** Format: int64 */
@@ -1320,6 +1398,8 @@ export interface components {
             };
             /** @description Stealth is refused: it is not offered. */
             stealth?: boolean;
+            /** @description StrictEgress makes the context strict (#1565): its sessions leave only from its pin, the address its first measured session left from, and one seen from another address, or not measured, is refused before its browser reaches anything. Refused 501 where this control plane measures no session's egress. */
+            strict_egress?: boolean;
         };
         /** @description DeclareSecretBody declares one name a scope's workspaces receive, with no value. */
         "api.DeclareSecretBody": {
@@ -1332,8 +1412,11 @@ export interface components {
             repositories?: string[] | null;
             /** @description Repository names a repository secret's repository, owner/name. */
             repository?: string;
-            /** @description Scope is owner (the caller's own) or repository. */
-            scope: string;
+            /**
+             * @description Scope is owner (the caller's own) or repository.
+             * @enum {string}
+             */
+            scope: "owner" | "repository";
         };
         /** @description EmbedOriginsRequest replaces the application's embed origins whole. */
         "api.EmbedOriginsRequest": {
@@ -1377,12 +1460,16 @@ export interface components {
         };
         /** @description ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote. */
         "api.ErrorBody": {
-            code: string;
+            /** @enum {string} */
+            code: "bad_request" | "unauthenticated" | "sign_in_again" | "forbidden" | "not_found" | "too_many_sessions" | "unavailable" | "access_untold" | "method_not_allowed" | "too_many_requests" | "internal" | "quota_exceeded" | "allowed_hosts_unreadable" | "allowed_hosts_conflict" | "egress_unavailable" | "context_not_ready" | "context_exists" | "context_locked" | "keep_alive_session" | "conflict" | "not_offered" | "unsaved_work" | "checkout_unread" | "host_full" | "host_no_golden" | "host_unavailable";
             /** @description ContextID names the context that has the external id a request answered 409 context_exists asked for. Absent otherwise. */
             context_id?: string;
             message: string;
-            /** @description Quota names the quota that refused a request answered 429 quota_exceeded: contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent otherwise. */
-            quota?: string;
+            /**
+             * @description Quota names the quota that refused a request answered 429 quota_exceeded, an application's or an owner's schedules'. Absent otherwise.
+             * @enum {string}
+             */
+            quota?: "contexts" | "concurrent_sessions" | "sessions_per_minute" | "embed_origin_changes" | "schedules" | "runs_now";
         };
         /** @description ErrorResponse is every refusal's body, the edge's and the API's alike. */
         "api.ErrorResponse": {
@@ -1393,7 +1480,7 @@ export interface components {
             context_id?: string;
             /** @description ExternalID is the context's external id, the application's own. */
             external_id?: string;
-            /** @description Mode is a live view's mode, view or input. */
+            /** @description Mode is a live view's mode, view or input. Like the type, this and the words below are answered as the event was told, a newer billet's included. */
             mode?: string;
             /** @description ProbedAt is when a context's sign-in was probed, RFC 3339. */
             probed_at?: string;
@@ -1424,7 +1511,7 @@ export interface components {
             seq: number;
             /** @description Timestamp is when it happened, RFC 3339 on billet's clock. */
             timestamp: string;
-            /** @description Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. */
+            /** @description Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. Open by design (#2111): a stored event is answered as it was told, so a type a newer billet told is answered too, and a reader ignores one it does not know. */
             type: string;
         };
         /** @description Fleet is the deployment's fleet as its viewers see it. */
@@ -1462,8 +1549,11 @@ export interface components {
             name: string;
             provider: string;
             site: string;
-            /** @description State is serving (in contact and taking work), draining (in contact, cordoned by an operator, finishing what it holds) or offline (not in contact, so what it holds is what the ledger last charged it, not what it is running). */
-            state: string;
+            /**
+             * @description State is serving (in contact and taking work), draining (in contact, cordoned by an operator, finishing what it holds) or offline (not in contact, so what it holds is what the ledger last charged it, not what it is running).
+             * @enum {string}
+             */
+            state: "serving" | "draining" | "offline";
             /** Format: int64 */
             vcpu: number;
         };
@@ -1477,11 +1567,13 @@ export interface components {
             /** @description Live is whether the host is in contact; an offline host's word is its last. */
             live: boolean;
             node: string;
-            reason: string;
+            /** @enum {string} */
+            reason: "" | "timeout" | "error";
             reported_at: string;
             /** @description Since is when it entered that state, and ReportedAt when the report arrived, RFC 3339. */
             since: string;
-            state: string;
+            /** @enum {string} */
+            state: "closed" | "open" | "probation";
             store: string;
         };
         /** @description FleetTier is one tier's queue as its listener last published it: work GitHub assigned that could not be bought room for. */
@@ -1648,8 +1740,11 @@ export interface components {
             /** @description RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order. */
             run_ms: number | null;
             started_at: string;
-            /** @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished). */
-            state: string;
+            /**
+             * @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished).
+             * @enum {string}
+             */
+            state: "waiting" | "running" | "finished" | "ended";
             tier: string;
             /** @description Usage is what the host measured, null when no report was recorded. */
             usage: components["schemas"]["api.UsageSummary"] | null;
@@ -1722,19 +1817,29 @@ export interface components {
             needs_sign_in: boolean;
             /** @description NextRunAt is the slot its next session starts at, RFC 3339. */
             next_run_at: string;
-            /** @description Paused is a reason no slot fires until the keep-alive is set again: not_offered (the context's browser golden's engine does not probe; an operator retires that golden and the context moves to the newest on its next persisting session) or invalid_selector (the browser refused a selector). */
-            paused?: string;
+            /**
+             * @description Paused is a reason no slot fires until the keep-alive is set again: not_offered (the context's browser golden's engine does not probe; an operator retires that golden and the context moves to the newest on its next persisting session) or invalid_selector (the browser refused a selector).
+             * @enum {string}
+             */
+            paused?: "neither" | "both" | "not_loaded" | "navigation_failed" | "invalid_selector" | "not_offered" | "not_run" | "locked" | "empty" | "awaiting_sign_in" | "quota" | "no_capacity";
             probe: components["schemas"]["api.KeepAliveProbeBody"];
             probed_at?: string;
-            /** @description SignIn is what its newest definite probe found, signed_in or signed_out, and ProbedAt when; NeedsSignIn is a sign-out no probe has since proved signed in, which context.needs_sign_in told once for its version. */
-            sign_in?: string;
+            /**
+             * @description SignIn is what its newest definite probe found, signed_in or signed_out, and ProbedAt when; NeedsSignIn is a sign-out no probe has since proved signed in, which context.needs_sign_in told once for its version.
+             * @enum {string}
+             */
+            sign_in?: "signed_in" | "signed_out" | "unknown";
         };
         /** @description KeepAliveRunResponse is one slot of a keep-alive: the session it started, or why none was. */
         "api.KeepAliveRunResponse": {
-            /** @description Answer is signed_in, signed_out or unknown once its probe answered or its session ended; Reason is why an unknown, or why its slot was skipped (locked, empty, quota, no_capacity, awaiting_sign_in). */
-            answer?: string;
+            /**
+             * @description Answer is signed_in, signed_out or unknown once its probe answered or its session ended; Reason is why an unknown, or why its slot was skipped (locked, empty, quota, no_capacity, awaiting_sign_in).
+             * @enum {string}
+             */
+            answer?: "signed_in" | "signed_out" | "unknown";
             ended_at?: string;
-            reason?: string;
+            /** @enum {string} */
+            reason?: "neither" | "both" | "not_loaded" | "navigation_failed" | "invalid_selector" | "not_offered" | "not_run" | "locked" | "empty" | "awaiting_sign_in" | "quota" | "no_capacity";
             session_id?: string;
             slot: string;
         };
@@ -1793,7 +1898,8 @@ export interface components {
             /** @description ExpiresAt is when the token stops opening views, to the nanosecond the ledger keeps. */
             expires_at: string;
             id: string;
-            mode: string;
+            /** @enum {string} */
+            mode: "view" | "input";
             session_id: string;
             subprotocol: string;
             token: string;
@@ -1848,9 +1954,51 @@ export interface components {
             expirationTime?: number | null;
             keys: components["schemas"]["api.PushSubscribeKeys"];
         };
+        /** @description ReloginCountResponse is one class's keep-alive runs answered in the report's window. */
+        "api.ReloginCountResponse": {
+            /**
+             * Format: int64
+             * @description Answered is how many were answered signed_in or signed_out, SignedOut how many signed_out, and Rate SignedOut over Answered, absent where none was answered.
+             */
+            answered: number;
+            /**
+             * @description Class is what the runs are against their context's previous answered run (signed in, signed out or unknown): same_address, changed_address, or not_comparable (either run's address was not measured, or the context had no answered run before it within the time an address is kept).
+             * @enum {string}
+             */
+            class: "same_address" | "changed_address" | "not_comparable";
+            rate?: number | null;
+            /** Format: int64 */
+            signed_out: number;
+            /**
+             * Format: int64
+             * @description Unknown is how many were answered unknown, counted apart and never as signed in or out.
+             */
+            unknown: number;
+        };
+        /** @description ReloginReportResponse is an application's re-login report over [since, until). */
+        "api.ReloginReportResponse": {
+            /** @description Classes are the window's runs by class: same_address, changed_address, not_comparable. */
+            classes: components["schemas"]["api.ReloginCountResponse"][] | null;
+            more?: boolean;
+            /** @description Relogins are the changed-address runs answered signed_out, newest first, at most 50; More says older ones were left out. */
+            relogins: components["schemas"]["api.ReloginResponse"][] | null;
+            since: string;
+            until: string;
+        };
+        /** @description ReloginResponse is one keep-alive run answered signed_out at another address than its context's previous measured answered run. */
+        "api.ReloginResponse": {
+            at: string;
+            context_id: string;
+            external_id: string;
+            /** @description FromAddress is the previous run's measured address, and ToAddress this run's. */
+            from_address: string;
+            session_id: string;
+            to_address: string;
+        };
         /** @description RepositoryCache is what one cache found for one repository's jobs: warm or cold. */
         "api.RepositoryCache": {
-            cache: string;
+            /** @enum {string} */
+            cache: "image" | "actions" | "sticky" | "git" | "bazel" | "go" | "npm";
             /** Format: int64 */
             cold: number;
             /** Format: int64 */
@@ -1869,7 +2017,8 @@ export interface components {
             /** @description ExpiresAt is when the token stops opening views, to the nanosecond the ledger keeps. */
             expires_at: string;
             id: string;
-            mode: string;
+            /** @enum {string} */
+            mode: "view" | "input";
             revoked_at: string;
             session_id: string;
             subprotocol: string;
@@ -1882,7 +2031,8 @@ export interface components {
         "api.RightsizeJob": {
             /** @description BusyP90 is CPU over the charged vCPUs at p90, and DemandP90 that CPU in whole cores. */
             busy_p90: number | null;
-            confidence: string;
+            /** @enum {string} */
+            confidence: "" | "low" | "medium" | "high";
             demand_p90: number | null;
             /** @description GuestP95 is the most memory the job's own VM said it used at p95, over what it saw, over GuestRuns runs, which only ever advises; HostP95 the host's memory peak at p95 over the charged memory, over HostRuns runs. */
             guest_p95: number | null;
@@ -1893,8 +2043,11 @@ export interface components {
             host_runs: number;
             job: string;
             memory_bytes: number | null;
-            /** @description MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither. */
-            memory_source: string;
+            /**
+             * @description MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither.
+             * @enum {string}
+             */
+            memory_source: "" | "guest" | "host";
             /** Format: int64 */
             not_measured: number;
             /** @description OOMKills is over the OOMMeasured runs whose host counts them, null where none did; and PressureP90 the share of the lease's life some task stalled for CPU at p90. */
@@ -1907,8 +2060,11 @@ export interface components {
             other_tiers: number;
             pressure_p90: number | null;
             reason: string;
-            /** @description Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for. */
-            recommendation: string;
+            /**
+             * @description Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for.
+             * @enum {string}
+             */
+            recommendation: "smaller" | "larger" | "keep" | "none";
             recommended_tier: string;
             repository: string;
             /**
@@ -1970,15 +2126,25 @@ export interface components {
             repositories?: components["schemas"]["api.SecretReach"][] | null;
             /** @description Repository is a repository secret's owner/name, as GitHub spelled it when it was declared. */
             repository?: string;
-            /** @description Scope is owner or repository. */
-            scope: string;
-            source: string;
+            /**
+             * @description Scope is owner or repository.
+             * @enum {string}
+             */
+            scope: "owner" | "repository";
+            /** @enum {string} */
+            source: "billet" | "reference";
             stale_reason?: string;
-            /** @description Target is env or file, and Name the variable or the path. */
-            target: string;
+            /**
+             * @description Target is env or file, and Name the variable or the path.
+             * @enum {string}
+             */
+            target: "env" | "file";
             value_at?: string;
-            /** @description ValueState is unset, current or stale. */
-            value_state: string;
+            /**
+             * @description ValueState is unset, current or stale.
+             * @enum {string}
+             */
+            value_state: "unset" | "current" | "stale";
             /** Format: int64 */
             version: number;
         };
@@ -2001,8 +2167,11 @@ export interface components {
         };
         /** @description SecretValueBody is a declaration's next value. Value is required: an empty value is "", and a body without one, or with null, writes nothing. */
         "api.SecretValueBody": {
-            /** @description Encoding is text (the default) or base64, standard and padded with no line breaks, for a file whose bytes are not text. */
-            encoding?: string;
+            /**
+             * @description Encoding is text (the default) or base64, standard and padded with no line breaks, for a file whose bytes are not text.
+             * @enum {string}
+             */
+            encoding?: "" | "text" | "base64";
             value: string;
         };
         /** @description SessionResponse is who a request is for and what they may see. */
@@ -2018,8 +2187,11 @@ export interface components {
             github_login?: string;
             /** @description Issuer is "github", or the issuer's identifier. */
             issuer: string;
-            /** @description Kind is how they were authenticated: github or oidc. */
-            kind: string;
+            /**
+             * @description Kind is how they were authenticated: github or oidc.
+             * @enum {string}
+             */
+            kind: "github" | "oidc";
             /** @description Linked says an issuer's subject counts as GitHubLogin through a link. */
             linked: boolean;
             /** @description Scope is what they may see now, which a recheck can narrow. */
@@ -2061,8 +2233,11 @@ export interface components {
         };
         /** @description StartLiveViewRequest asks for a live view's token. */
         "api.StartLiveViewRequest": {
-            /** @description Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input). */
-            mode: string;
+            /**
+             * @description Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input).
+             * @enum {string}
+             */
+            mode: "view" | "input";
             /**
              * Format: int64
              * @description TTLSeconds is how long the token may open views for: zero is ten minutes, and it is at least 30 seconds and at most an hour. A view already open ends with the token's revocation, its key's, or the session's end, never with this.
@@ -2074,13 +2249,17 @@ export interface components {
             /** Format: int64 */
             jobs: number;
             result: string;
-            state: string;
+            /** @enum {string} */
+            state: "waiting" | "running" | "finished" | "ended";
         };
         /** @description StatsBefore is the window just before a statistics answer's, over the same jobs the caller may see and asked for. Since and Until are its own ends, empty where it was not read (this window partial, the one before unreadable or not in time): it is read apart, within a minute of the window it is before. Tiers are its tiers' figures, as the answer's, given only when State is compared. The state is the deployment's, as Partial is: whether it recorded any job before the window before began, or held more than one read takes in either window, says nothing of any one repository. */
         "api.StatsBefore": {
             since: string;
-            /** @description State is compared, partial, unrecorded, unreadable or not_in_time. */
-            state: string;
+            /**
+             * @description State is compared, partial, unrecorded, unreadable or not_in_time.
+             * @enum {string}
+             */
+            state: "compared" | "partial" | "unrecorded" | "unreadable" | "not_in_time";
             tiers: components["schemas"]["api.TierStats"][] | null;
             until: string;
         };
@@ -2129,6 +2308,11 @@ export interface components {
             group: string;
             rest: boolean;
             total: components["schemas"]["api.TrendBucket"];
+        };
+        /** @description UpdateBrowserContextRequest changes a context's strictness (#1565). */
+        "api.UpdateBrowserContextRequest": {
+            /** @description StrictEgress makes the context strict, its pin its last address when that was measured, else its next measured session's; or not strict, its pin cleared. */
+            strict_egress: boolean | null;
         };
         /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
         "api.UsagePoint": {
@@ -2209,7 +2393,8 @@ export interface components {
         };
         /** @description ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first launch, which asks it; otherwise Request is the start its running workspace's guest accepted it under, which the workspace's agent shows beside what became of it. */
         "apiwire.ConfirmTaskResponse": {
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "auto" | "acceptEdits";
             request: string;
             rode: boolean;
             task: string;
@@ -2225,8 +2410,11 @@ export interface components {
             host?: string;
             /** @description Name is a lowercase DNS label, unique among the owner's open workspaces. */
             name: string;
-            /** @description PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt. */
-            permission_mode?: string;
+            /**
+             * @description PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
+             * @enum {string}
+             */
+            permission_mode?: "" | "acceptEdits" | "auto" | "bypassPermissions";
             /** @description Prompt is the task the workspace's agent is asked when its conversation begins (#519), as a scheduled run's agent is asked its schedule's prompt: at most 8 KiB of printable text, never beside Resume, whose conversation was asked before. Its guest runs it as a scheduled run's agent: an agent that crashes is started again to go on with it. */
             prompt?: string;
             /** @description Ref is the branch, tag or whole commit its checkout is cloned at (#1150); empty is the repository's default branch. A branch is checked out as a local branch tracking origin's, and a tag or a commit leaves HEAD detached. */
@@ -2247,13 +2435,15 @@ export interface components {
         /** @description GiveTaskRequest is a workspace's owner's task for its running agent (#1623): Prompt is asked as its conversation's next turn, at most 8 KiB of printable text; PermissionMode is how the agent asks for a tool's permission on that start, auto (the default), acceptEdits or bypassPermissions; and Interrupt ends a session whose agent says it is working, which is otherwise refused. An agent that crashes while on the task is started again on its conversation as any is, and is not told to go on with it. */
         "apiwire.GiveTaskRequest": {
             interrupt?: boolean;
-            permission_mode?: string;
+            /** @enum {string} */
+            permission_mode?: "" | "acceptEdits" | "auto" | "bypassPermissions";
             prompt: string;
         };
         /** @description GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome), and PermissionMode the mode it runs in. */
         "apiwire.GiveTaskResponse": {
             interrupt: boolean;
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "acceptEdits" | "auto" | "bypassPermissions";
             request: string;
             workspace: string;
         };
@@ -2274,8 +2464,11 @@ export interface components {
             requested_at: string;
             /** @description RequestedBy is the requester's GitHub login when it was asked, and Note their own words. */
             requested_by: string;
-            /** @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled. */
-            state: string;
+            /**
+             * @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.
+             * @enum {string}
+             */
+            state: "requested" | "building" | "built" | "failed" | "refused" | "cancelled";
         };
         /** @description GoldenRequestBody asks for a repository's first golden. */
         "apiwire.GoldenRequestBody": {
@@ -2306,8 +2499,11 @@ export interface components {
             requested_at: string;
             /** @description RequestedBy is the requester's GitHub login when it was asked, and Note their own words. */
             requested_by: string;
-            /** @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled. */
-            state: string;
+            /**
+             * @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.
+             * @enum {string}
+             */
+            state: "requested" | "building" | "built" | "failed" | "refused" | "cancelled";
         };
         /** @description GoldenSizeChoice is one size of a repository's goldens a create may ask for (#519), as its .billet/golden.yaml declares it. */
         "apiwire.GoldenSizeChoice": {
@@ -2324,8 +2520,11 @@ export interface components {
             free_vcpu?: number | null;
             /** @description Name is its node name, which a create's host names. */
             name: string;
-            /** @description State is room, full or no_golden. */
-            state: string;
+            /**
+             * @description State is room, full or no_golden.
+             * @enum {string}
+             */
+            state: "room" | "full" | "no_golden";
         };
         /** @description HostChoicesResponse is the hosts a create of a repository may name (#519), each by the judgement a create naming it makes; a host such a create would find unavailable is not among them. */
         "apiwire.HostChoicesResponse": {
@@ -2362,7 +2561,8 @@ export interface components {
             id?: string;
             requestable?: boolean;
             requested_at?: string;
-            state?: string;
+            /** @enum {string} */
+            state?: "requested" | "building" | "built" | "failed" | "refused" | "cancelled";
         };
         /** @description RunList is one schedule's runs, newest first. */
         "apiwire.RunList": {
@@ -2377,29 +2577,44 @@ export interface components {
              * @description AgentRestarts is how many times its guest's supervisor started its agent again after a crash, each told to go on with its task (#1464), and AgentOwnerStarts how many times its owner started it again (#1462): the guest's word, and none omitted.
              */
             agent_restarts?: number;
-            /** @description AgentState is what the agent's hooks last recorded, as its guest reported it. */
-            agent_state?: string;
+            /**
+             * @description AgentState is what the agent's hooks last recorded, as its guest reported it.
+             * @enum {string}
+             */
+            agent_state?: "working" | "waiting" | "finished";
             /** @description Branch is the branch its checkout was on, its guest's claim; BranchPushed what GitHub said of it (pushed, not_pushed or unknown); PRNumber and PRURL the pull request whose head GitHub said it is. */
             branch?: string;
-            branch_pushed?: string;
+            /** @enum {string} */
+            branch_pushed?: "pushed" | "not_pushed" | "unknown";
             /** @description Conversation is the agent's conversation; SessionTitle what its Remote Control session is called in the owner's claude.ai/code list, which SessionURL opens. */
             conversation?: string;
             created_at: string;
             ended_at?: string;
             id: string;
             manual?: boolean;
-            outcome?: string;
-            /** @description PRBy is who opened that pull request (billet, only from GitHub's own answer to billet's open, or found, one GitHub already had open); Publish what billet's publish of a finished run's branch came to (opened, found, refused or unread, #1321), and PublishDetail why it refused, from a closed set. */
-            pr_by?: string;
+            /** @enum {string} */
+            outcome?: "finished" | "timed_out" | "failed" | "refused" | "skipped" | "missed" | "ended_early";
+            /**
+             * @description PRBy is who opened that pull request (billet, only from GitHub's own answer to billet's open, or found, one GitHub already had open); Publish what billet's publish of a finished run's branch came to (opened, found, refused or unread, #1321), and PublishDetail why it refused, from a closed set.
+             * @enum {string}
+             */
+            pr_by?: "billet" | "found";
             /** Format: int64 */
             pr_number?: number;
             pr_url?: string;
-            publish?: string;
-            publish_detail?: string;
-            reason?: string;
-            /** @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due. */
-            removal?: string;
-            removal_detail?: string;
+            /** @enum {string} */
+            publish?: "opened" | "found" | "refused" | "unread";
+            /** @enum {string} */
+            publish_detail?: "base_branch" | "branch_differs" | "no_commits" | "rejected" | "remote_refused" | "layout" | "auth" | "golden_too_old" | "node_too_old" | "no_write_access" | "not_the_runs" | "commits_unlisted";
+            /** @enum {string} */
+            reason?: "overlap" | "quota_concurrent_runs" | "quota_runs_per_day" | "no_home" | "suspended_held" | "no_write_access" | "github_unanswered" | "no_capacity" | "no_golden" | "workspace_cap" | "start_window_passed" | "start_timeout" | "workspace_failed" | "agent_not_started" | "agent_exited" | "schedule_deleted" | "schedule_paused" | "golden_network" | "golden_too_old" | "node_too_old" | "golden_stale" | "mode_unsaved" | "schedule_unreadable";
+            /**
+             * @description Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due.
+             * @enum {string}
+             */
+            removal?: "requested" | "removed" | "refused" | "unread" | "kept";
+            /** @enum {string} */
+            removal_detail?: "unsaved" | "unread" | "not_running" | "unsaved_agent_restarted" | "unread_agent_restarted" | "unsaved_agent_stopped" | "unread_agent_stopped";
             remove_after?: string;
             renamed?: boolean;
             schedule_id: string;
@@ -2408,12 +2623,21 @@ export interface components {
             /** @description Slot is the run's slot, RFC 3339 in UTC; Manual a run its owner asked now. */
             slot: string;
             started_at?: string;
-            /** @description State is firing, starting, running, ending or ended; Outcome and Reason how it ended, each from a closed set. */
-            state: string;
-            /** @description Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it. */
-            suspension?: string;
-            /** @description SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init. */
-            suspension_detail?: string;
+            /**
+             * @description State is firing, starting, running, ending or ended; Outcome and Reason how it ended, each from a closed set.
+             * @enum {string}
+             */
+            state: "firing" | "starting" | "running" | "ending" | "ended";
+            /**
+             * @description Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it.
+             * @enum {string}
+             */
+            suspension?: "due" | "requested" | "done" | "refused";
+            /**
+             * @description SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init.
+             * @enum {string}
+             */
+            suspension_detail?: "no_sealing_key";
             /** @description WorkspaceID and WorkspaceName are the run's workspace, Renamed its name suffixed past one taken. */
             workspace_id?: string;
             workspace_name?: string;
@@ -2430,12 +2654,12 @@ export interface components {
         };
         /** @description ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent keeps it. Paused pauses or resumes it. */
         "apiwire.ScheduleEdit": {
-            end?: string | null;
+            end?: ("destroy" | "keep_hours" | "keep") | null;
             golden?: string | null;
             keep_hours?: number | null;
             max_suspended?: number | null;
             paused?: boolean | null;
-            permission_mode?: string | null;
+            permission_mode?: ("acceptEdits" | "auto" | "bypassPermissions") | null;
             prompt?: string | null;
             ref?: string | null;
             rule?: components["schemas"]["apiwire.ScheduleRule"] | null;
@@ -2447,8 +2671,10 @@ export interface components {
         };
         /** @description ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours. */
         "apiwire.ScheduleRequest": {
-            agent?: string;
-            end?: string;
+            /** @enum {string} */
+            agent?: "claude-code";
+            /** @enum {string} */
+            end?: "destroy" | "keep_hours" | "keep";
             golden?: string;
             /** Format: int64 */
             keep_hours?: number;
@@ -2458,7 +2684,8 @@ export interface components {
              */
             max_suspended?: number;
             name: string;
-            permission_mode?: string;
+            /** @enum {string} */
+            permission_mode?: "acceptEdits" | "auto" | "bypassPermissions";
             prompt: string;
             ref?: string;
             repository: string;
@@ -2467,7 +2694,8 @@ export interface components {
         };
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
-            agent: string;
+            /** @enum {string} */
+            agent: "claude-code";
             changed_by: components["schemas"]["apiwire.ScheduleAttribution"];
             /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
@@ -2475,7 +2703,8 @@ export interface components {
             deleted?: boolean;
             /** @description Description is the rule as the editor's row reads. */
             description: string;
-            end: string;
+            /** @enum {string} */
+            end: "destroy" | "keep_hours" | "keep";
             golden?: string;
             /** @description GoldenNote is said beside a schedule whose next run's golden is recorded too old for a scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said only on a recorded revision, never on could-not-tell. */
             golden_note?: string;
@@ -2494,7 +2723,8 @@ export interface components {
             next_run_at?: string;
             next_run_in?: string;
             paused: boolean;
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "default" | "acceptEdits" | "auto" | "bypassPermissions";
             /** @description PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner saves it in another. */
             permission_note?: string;
             prompt: string;
@@ -2511,23 +2741,28 @@ export interface components {
         /** @description ScheduleRule is when a schedule runs (#1321), as the editor offers it: every Interval (1 to 12) Units (day, week or month); for a day rule of interval 1 or a week rule, on Days (monday to sunday); for a month rule, on the Position (first, second, third, fourth or last) Day (monday to sunday, day or weekday); at At, a half hour as HH:MM in the deployment's timezone. */
         "apiwire.ScheduleRule": {
             at: string;
-            day?: string;
-            days?: string[] | null;
+            /** @enum {string} */
+            day?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday" | "day" | "weekday";
+            days?: ("monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday")[] | null;
             /** Format: int64 */
             interval: number;
-            position?: string;
-            unit: string;
+            /** @enum {string} */
+            position?: "first" | "second" | "third" | "fourth" | "last";
+            /** @enum {string} */
+            unit: "day" | "week" | "month";
         };
         /** @description SetupState is what became of a workspace's repository's setup, as its guest reports it (#1588): State is not_asked, none_declared (its repository declares none, which leaves setup to the person or the agent), running, ran or failed; a failure's Reason is declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed, start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at (warm_up, start). Commit is the commit the setup read its declaration at, and Seconds how long it took or has taken. A setup that failed leaves the workspace running. Only a read the guest answered says any of them, and its warm-up's output is in its guest's journal. */
         "apiwire.SetupState": {
             commit?: string;
             /** @enum {string} */
             read: "read" | "unknown";
-            reason?: string;
+            /** @enum {string} */
+            reason?: "declaration_refused" | "checkout_unread" | "stack_failed" | "stack_unhealthy" | "warm_up_failed" | "start_failed" | "timed_out" | "not_started" | "stopped";
             /** @enum {string} */
             reported_by: "guest";
             seconds?: number;
-            state?: string;
+            /** @enum {string} */
+            state?: "not_asked" | "none_declared" | "running" | "ran" | "failed";
             step?: string;
             /** @enum {string} */
             why?: "not_offered" | "node_too_old" | "no_service" | "starting" | "unreachable" | "unreadable" | "busy";
@@ -2604,14 +2839,16 @@ export interface components {
             /** @description EndHolders ends the processes holding the workspace's home rather than have the suspension refused for them (#514 (d)). */
             end_holders?: boolean;
         };
-        /** @description WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not. */
+        /** @description WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A workspace shows a task only while it is waiting or delivering; once it ends (delivered, discarded, refused or unknown) the member is absent, and a discard's answer is the one place an ended state is seen. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not. */
         "apiwire.WaitingTask": {
             asked_at: string;
             asked_by: string;
             id: string;
-            permission_mode: string;
+            /** @enum {string} */
+            permission_mode: "auto" | "acceptEdits";
             prompt: string;
-            state: string;
+            /** @enum {string} */
+            state: "waiting" | "delivering" | "delivered" | "discarded" | "refused" | "unknown";
         };
         /** @description WorkspaceHolder is one process holding a workspace's owner's home, as its guest named it. */
         "apiwire.WorkspaceHolder": {
@@ -2639,7 +2876,8 @@ export interface components {
             branch: string;
             /** @description CheckoutBranch is the branch its guest said its checkout was on when its removal read it: THE GUEST'S CLAIM, and what `resume` of its conversation is cloned at unless the create names a ref. Empty for none claimed. */
             checkout_branch: string;
-            clone: string;
+            /** @enum {string} */
+            clone: "" | "pending" | "cloned" | "refused";
             clone_refusal: string;
             /** @description Conversation is the conversation billet asked its agent to start on, a UUID, and ConversationResumed whether that was a resume of one an earlier workspace held (#1037): what billet asked, not a proof the agent did it, since the conversation is in its owner's home, which billet never reads. Empty for a workspace from before. */
             conversation: string;
@@ -2686,12 +2924,18 @@ export interface components {
             removal_refusal: string;
             /** @description Repository is owner/name, and Organisation its owner. */
             repository: string;
-            /** @description Request is an explicit request not yet carried out: suspend, resume, destroy or empty; RequestedBy and RequestedAt say who asked and when. */
-            request: string;
+            /**
+             * @description Request is an explicit request not yet carried out: suspend, resume, destroy, recover or empty; RequestedBy and RequestedAt say who asked and when.
+             * @enum {string}
+             */
+            request: "" | "suspend" | "resume" | "destroy" | "recover";
             requested_at: string;
             requested_by: string;
-            /** @description Role is what the asker reaches it as (#1322): owner, or viewer or collaborator for a person it is shared with. */
-            role: string;
+            /**
+             * @description Role is what the asker reaches it as (#1322): owner, or viewer or collaborator for a person it is shared with.
+             * @enum {string}
+             */
+            role: "owner" | "viewer" | "collaborator";
             /** @description SecretsRefusal says why its running VMM holds none of its secrets, so its application finds them missing: its golden predates the receiver, naming the golden to rebuild, or together they are past what a workspace receives (#1008). Empty when a set was applied or none was sent. */
             secrets_refusal: string;
             /** @description Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read when one workspace from the base golden is shown and it runs; absent otherwise. Present beside no golden_base, the golden it started from could not be read, so whether it is the base's is not told, and this says what its guest says of it. */
@@ -2704,8 +2948,11 @@ export interface components {
             start_waiting?: string;
             /** @description StartWaitingSince is when the wait StartWaiting names began: the hold of a create's start, or its host's first not attempting a resume. */
             start_waiting_since?: string;
-            /** @description State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed. */
-            state: string;
+            /**
+             * @description State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed.
+             * @enum {string}
+             */
+            state: "creating" | "running" | "suspending" | "suspended" | "resuming" | "destroying" | "destroyed" | "failed" | "needs_recovery" | "store_lost";
             /** @description Storage says what a destroyed workspace's checkout was settled on: discarded, none ever made, or the discard not performed because its store was acknowledged lost; empty for one not destroyed, or destroyed before it was recorded. */
             storage: string;
             /** @description SuspendEndHolders says the suspend Request names ends the processes holding its owner's home rather than be refused for them (#514 (d)). False beside any other request. */
@@ -2727,8 +2974,11 @@ export interface components {
             github_id?: number;
             granted_at: string;
             granted_by: string;
-            /** @description Grantee is person or writers. */
-            grantee: string;
+            /**
+             * @description Grantee is person or writers.
+             * @enum {string}
+             */
+            grantee: "person" | "writers";
             /** @description Login and GitHubID are a person's: the login as it was when the share was made, and GitHub's id for them, which decides. Empty for the writers. */
             login?: string;
             /**
@@ -3044,7 +3294,8 @@ export interface components {
         /** @description PredictionJSON is a job's prediction in its record. RuntimeSeconds and ErrorSeconds are null while the job has no runtime. */
         "jobrecord.PredictionJSON": {
             error_seconds: number | null;
-            level: string;
+            /** @enum {string} */
+            level: "job" | "name" | "tier" | "default";
             median_seconds: number;
             p90_seconds: number;
             runtime_seconds: number | null;
@@ -3529,6 +3780,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3587,6 +3847,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3673,6 +3942,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3747,6 +4025,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3808,6 +4095,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3901,6 +4197,92 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    browserContextRelogins: {
+        parameters: {
+            query?: {
+                /** @description the days before now the report covers, 1 to 30; absent, 7 */
+                days?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ReloginReportResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -3970,6 +4352,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4062,6 +4453,189 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    updateBrowserContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["api.UpdateBrowserContextRequest"];
+            };
+        };
+        responses: {
+            /** @description Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.BrowserContextResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    clearBrowserContextEgress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Clear a strict browser context's pinned address, so its next measured session pins it anew */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.BrowserContextResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4131,6 +4705,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4218,6 +4801,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4287,6 +4879,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4375,6 +4976,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4451,6 +5061,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4512,6 +5131,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4618,6 +5246,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4687,6 +5324,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4783,6 +5429,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4868,6 +5523,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -4931,6 +5595,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5011,6 +5684,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5060,6 +5742,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5153,6 +5844,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -5222,6 +5922,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5314,6 +6023,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -5398,6 +6116,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5462,6 +6189,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5540,6 +6276,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5611,6 +6356,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5675,6 +6429,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5764,6 +6527,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5839,6 +6611,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -5899,6 +6680,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5974,6 +6764,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6063,6 +6862,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6163,6 +6971,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6247,6 +7064,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -6322,6 +7148,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6387,6 +7222,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6445,6 +7289,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6530,6 +7383,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6599,6 +7461,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6685,6 +7556,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description who the caller is, what they may see, or what they asked for could not be read just now */
             503: {
                 headers: {
@@ -6737,6 +7617,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6821,6 +7710,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -6890,6 +7788,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6975,6 +7882,15 @@ export interface operations {
             };
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7071,6 +7987,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7157,6 +8082,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7226,6 +8160,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7303,6 +8246,15 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7388,6 +8340,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7490,6 +8451,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7567,6 +8537,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7660,6 +8639,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7764,6 +8752,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7861,6 +8858,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -7919,6 +8925,15 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8008,6 +9023,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8079,6 +9103,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8164,6 +9197,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8241,6 +9283,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8337,6 +9388,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8441,6 +9501,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8531,6 +9600,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8635,6 +9713,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8732,6 +9819,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -8818,6 +9914,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8922,6 +10027,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -9007,6 +10121,15 @@ export interface operations {
             };
             /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9104,6 +10227,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9209,6 +10341,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -9303,6 +10444,15 @@ export interface operations {
                     "application/json": components["schemas"]["api.ErrorResponse"];
                 };
             };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
             /** @description this control plane does not offer what was asked */
             501: {
                 headers: {
@@ -9389,6 +10539,15 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

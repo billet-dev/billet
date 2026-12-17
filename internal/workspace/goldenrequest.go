@@ -22,6 +22,12 @@ const (
 	GoldenRequestCancelled GoldenRequestState = "cancelled"
 )
 
+// GoldenRequestStates is every state a request for a first golden may be in.
+func GoldenRequestStates() []GoldenRequestState {
+	return []GoldenRequestState{GoldenRequestRequested, GoldenRequestBuilding, GoldenRequestBuilt, GoldenRequestFailed,
+		GoldenRequestRefused, GoldenRequestCancelled}
+}
+
 // Open says the request is still to be decided or built: one a repository at most.
 func (s GoldenRequestState) Open() bool {
 	return s == GoldenRequestRequested || s == GoldenRequestBuilding

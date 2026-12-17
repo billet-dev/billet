@@ -220,8 +220,10 @@ func TestASecondAppCreateComparesItsKeyPathOnTheHost(t *testing.T) {
 	calls := stubOnboard(t, testKey(t), errors.New("stop here"))
 	err := GitHubAppCreate(t.Context(), processEnv(), []string{"--comments", "--config", cfgPath, "--key-path",
 		filepath.Join(current, "beta.pem"), "--no-browser"})
-	if err == nil || !strings.Contains(err.Error(), "--key-path and targets[0].private_key_path are one file") ||
-		*calls != 0 {
+	// REFUSED FIRST either way: by the host's file check, or by the render once the path is resolved to
+	// the other target's own spelling.
+	if err == nil || (!strings.Contains(err.Error(), "--key-path and targets[0].private_key_path are one file") &&
+		!strings.Contains(err.Error(), "cannot take the comments App")) || *calls != 0 {
 		t.Errorf("a comments create at another target's missing key through a link: %v with %d flows; want it "+
 			"refused first", err, *calls)
 	}

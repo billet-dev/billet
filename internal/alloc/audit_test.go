@@ -766,12 +766,17 @@ func TestAnApplicationsShowLeavesTheAuditOut(t *testing.T) {
 
 // THE KINDS SHOW LEAVES OUT ARE THE AUDIT'S OWN, written in three places: Go's list,
 // ListApplicationEvents' NOT IN and the partial index that read is served by, in each
-// engine's migration, which a planner takes only where the two read alike. Each is held
-// to the Go list.
+// engine's migration, which a planner takes only where the two read alike; and each kind added
+// since migration 125 by a term of the read's own (`kind <> '...'`), which leaves the index alone.
+// Each is held to the Go list.
 func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 	t.Parallel()
 
+	// sinceIndex are the audit's kinds added after migration 125 made the index.
+	sinceIndex := []string{application.EventContextEgressChanged}
+
 	want := slices.Sorted(slices.Values(application.AuditEvents))
+	indexed := slices.DeleteFunc(slices.Clone(want), func(k string) bool { return slices.Contains(sinceIndex, k) })
 
 	migration := func(dir string) string {
 		b, err := os.ReadFile(filepath.Join("..", "state", dir, "0125_application_audit.sql"))
@@ -782,18 +787,14 @@ func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 		return string(b)
 	}
 
-	for where, text := range map[string]string{
-		"ListApplicationEvents":      generatedQueryIn(t, "applications.sql.go", "listApplicationEvents"),
-		"SQLite's partial index":     migration("migrations"),
-		"PostgreSQL's partial index": migration("pgmigrations"),
-	} {
+	notIn := func(where, text string) []string {
 		_, rest, ok := strings.Cut(text, "kind NOT IN (")
 		list, _, closed := strings.Cut(rest, ")")
 
 		if !ok || !closed {
 			t.Errorf("%s names no kinds it leaves out", where)
 
-			continue
+			return nil
 		}
 
 		var got []string
@@ -803,9 +804,39 @@ func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 
 		slices.Sort(got)
 
-		if !slices.Equal(got, want) {
-			t.Errorf("%s leaves out %v; want application.AuditEvents, %v", where, got, want)
+		return got
+	}
+
+	query := generatedQueryIn(t, "applications.sql.go", "listApplicationEvents")
+
+	for where, text := range map[string]string{
+		"ListApplicationEvents":      query,
+		"SQLite's partial index":     migration("migrations"),
+		"PostgreSQL's partial index": migration("pgmigrations"),
+	} {
+		if got := notIn(where, text); !slices.Equal(got, indexed) {
+			t.Errorf("%s's NOT IN leaves out %v; want application.AuditEvents but those added since, %v", where,
+				got, indexed)
 		}
+	}
+
+	// EVERY KIND ADDED SINCE, AND ONLY THOSE, by a term of the read's own.
+	var terms []string
+
+	for rest := query; ; {
+		_, after, ok := strings.Cut(rest, "kind <> '")
+		if !ok {
+			break
+		}
+
+		kind, tail, _ := strings.Cut(after, "'")
+		terms, rest = append(terms, kind), tail
+	}
+
+	slices.Sort(terms)
+
+	if !slices.Equal(terms, slices.Sorted(slices.Values(sinceIndex))) {
+		t.Errorf("ListApplicationEvents leaves out %v by terms of its own; want %v", terms, sinceIndex)
 	}
 }
 

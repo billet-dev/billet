@@ -203,7 +203,7 @@ func (ar *attachRig) dial(edit func(http.Header)) (*websocket.Stream, *http.Resp
 }
 
 // attachRefusal is what a refused upgrade answered: its status and the API's error code.
-func attachRefusal(t *testing.T, resp *http.Response) (int, string) {
+func attachRefusal(t *testing.T, resp *http.Response) (int, api.ErrorCode) {
 	t.Helper()
 
 	if resp == nil {
@@ -229,7 +229,7 @@ func TestAnAttachIsRefusedBeforeItIsUpgraded(t *testing.T) {
 		header  func(http.Header)
 		prepare func(ar *attachRig)
 		status  int
-		code    string
+		code    api.ErrorCode
 	}{
 		"another origin": {header: func(h http.Header) { h.Set("Origin", "https://elsewhere.example") },
 			status: http.StatusForbidden, code: api.CodeForbidden},

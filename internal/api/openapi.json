@@ -91,6 +91,11 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "pending",
+              "delivered",
+              "failed"
+            ],
             "type": "string"
           }
         },
@@ -221,10 +226,10 @@
       },
       "api.ApplicationOwner": {
         "additionalProperties": false,
-        "description": "ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name.",
+        "description": "ApplicationOwner is a GitHub account, a name the deployment's operator gave it (ADR-065), or, in `billet dev browsers`' own ledger, a developer's local name.",
         "properties": {
           "id": {
-            "description": "ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner, never GitHub's: read Type first.",
+            "description": "ID is GitHub's id for a User or an Organization, and an id in its own space for an Operator or a Local owner, never GitHub's: read Type first.",
             "format": "int64",
             "type": "integer"
           },
@@ -232,7 +237,7 @@
             "type": "string"
           },
           "type": {
-            "description": "Type is User or Organization, or Local for an application `billet dev browsers` made, owned by a developer's local name.",
+            "description": "Type is User or Organization, Operator for an owner the deployment's operator named, or Local for an application `billet dev browsers` made, owned by a developer's local name.",
             "type": "string"
           }
         },
@@ -412,6 +417,13 @@
         "properties": {
           "actor": {
             "description": "Actor is who acted: application (one of its keys), live_view (a live view's token's holder), operator, or controller (billet itself, a timeout or a proof).",
+            "enum": [
+              "application",
+              "live_view",
+              "operator",
+              "controller",
+              "other"
+            ],
             "type": "string"
           },
           "at": {
@@ -429,11 +441,47 @@
             "type": "string"
           },
           "kind": {
-            "description": "Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).",
+            "description": "Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, context_egress_changed (its strictness or its pin, #1565), live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).",
+            "enum": [
+              "application_created",
+              "application_removed",
+              "quotas_changed",
+              "key_created",
+              "key_revoked",
+              "embed_origins",
+              "webhook_set",
+              "webhook_secret_rotated",
+              "webhook_removed",
+              "webhook_tested",
+              "allowed_hosts",
+              "record_hosts",
+              "key_used",
+              "session_started",
+              "session_ended",
+              "session_release_asked",
+              "context_created",
+              "context_read",
+              "context_written",
+              "context_deleted",
+              "context_egress_changed",
+              "live_view_minted",
+              "live_view_revoked",
+              "live_view_opened"
+            ],
             "type": "string"
           },
           "method": {
             "description": "Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.",
+            "enum": [
+              "GET",
+              "HEAD",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "OPTIONS",
+              "OTHER"
+            ],
             "type": "string"
           },
           "source": {
@@ -479,6 +527,13 @@
           },
           "state": {
             "description": "State is what is known of its address, a run's Egress words: measured with Address and MeasuredAt, or unmeasured, not_probed or unreadable, when the context's last address is unknown.",
+            "enum": [
+              "measured",
+              "unmeasured",
+              "not_probed",
+              "not_kept",
+              "unreadable"
+            ],
             "type": "string"
           }
         },
@@ -533,6 +588,12 @@
             "description": "DeletedAt is when it was deleted, answered by its deletion alone.",
             "type": "string"
           },
+          "egress_pin": {
+            "type": "string"
+          },
+          "egress_pinned_at": {
+            "type": "string"
+          },
           "egress_pool": {
             "type": "string"
           },
@@ -581,9 +642,20 @@
           },
           "status": {
             "description": "Status is empty (no version saved yet), ready, saving (a persisting session's save is in flight), failed (its newest save failed; any READY version is kept) or locked (a persisting session holds it).",
+            "enum": [
+              "empty",
+              "ready",
+              "locked",
+              "saving",
+              "failed"
+            ],
             "type": "string"
           },
           "stealth": {
+            "type": "boolean"
+          },
+          "strict_egress": {
+            "description": "StrictEgress says its sessions leave only from EgressPin (#1565); EgressPin is empty until its first measured session sets it, EgressPinnedAt when it was.",
             "type": "boolean"
           }
         },
@@ -592,7 +664,8 @@
           "external_id",
           "id",
           "status",
-          "stealth"
+          "stealth",
+          "strict_egress"
         ],
         "type": "object"
       },
@@ -628,6 +701,13 @@
           },
           "egress": {
             "description": "Egress is what is known of the address it left from: measured (EgressAddress and EgressMeasuredAt say it), unmeasured (a probe was made and recorded nothing: in flight, failed, refused or too late), not_probed (none was made: the deployment measures none, its node was too old to, its start was not asked yet, or its probe could not be made), not_kept (it ended longer ago than an address is kept: it may have been measured, and nothing of it is kept) or unreadable (the ledger holds an address billet did not write).",
+            "enum": [
+              "measured",
+              "unmeasured",
+              "not_probed",
+              "not_kept",
+              "unreadable"
+            ],
             "type": "string"
           },
           "egress_address": {
@@ -638,6 +718,14 @@
           },
           "egress_preference": {
             "description": "EgressPreference is what became of its context's last address where it was placed: at_last_address (on a host last measured at it, a prediction its own egress may contradict), last_address_unavailable (standing hosts were last measured at it, and none could take it), no_host_at_last_address (none was), not_recorded (placed before billet recorded one) or unreadable; absent for a run that had none to prefer. Placement prefers the last address and never refuses for it.",
+            "enum": [
+              "",
+              "at_last_address",
+              "last_address_unavailable",
+              "no_host_at_last_address",
+              "not_recorded",
+              "unreadable"
+            ],
             "type": "string"
           },
           "ended_at": {
@@ -649,6 +737,20 @@
           },
           "release_reason": {
             "description": "ReleaseReason is why its release was asked, once it was.",
+            "enum": [
+              "explicit",
+              "idle_timeout",
+              "absolute_timeout",
+              "application_removed",
+              "failed_start",
+              "operator",
+              "context_deleted",
+              "context_unavailable",
+              "site_not_offered",
+              "keep_alive",
+              "egress_mismatch",
+              "egress_unmeasured"
+            ],
             "type": "string"
           },
           "session_id": {
@@ -657,9 +759,32 @@
           },
           "sign_in": {
             "description": "SignIn is what is known of its sign-in: what its keep-alive's probe found (signed_in, signed_out or unknown, SignInReason saying why an answer was unknown), pending while it has not answered, not_probed for a run no keep-alive started, or not_kept for a keep-alive's run older than its answer is kept, or unreadable (the ledger holds an answer billet did not write).",
+            "enum": [
+              "signed_in",
+              "signed_out",
+              "unknown",
+              "not_probed",
+              "pending",
+              "not_kept",
+              "unreadable"
+            ],
             "type": "string"
           },
           "sign_in_reason": {
+            "enum": [
+              "neither",
+              "both",
+              "not_loaded",
+              "navigation_failed",
+              "invalid_selector",
+              "not_offered",
+              "not_run",
+              "locked",
+              "empty",
+              "awaiting_sign_in",
+              "quota",
+              "no_capacity"
+            ],
             "type": "string"
           },
           "started_at": {
@@ -667,6 +792,13 @@
           },
           "state": {
             "description": "State is the session's state.",
+            "enum": [
+              "starting",
+              "running",
+              "releasing",
+              "released",
+              "failed"
+            ],
             "type": "string"
           }
         },
@@ -808,7 +940,21 @@
             "type": "boolean"
           },
           "release_reason": {
-            "description": "ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites) or keep_alive (a keep-alive's session whose probe answered, or could not).",
+            "description": "ReleaseReason is why its release was asked: explicit, idle_timeout, absolute_timeout, application_removed, failed_start, operator, context_deleted (its context was deleted before its start restored it), context_unavailable (its context's version is kept where this control plane cannot read it), site_not_offered (its start was not yet recorded when its site left server.browsers.sites), keep_alive (a keep-alive's session whose probe answered, or could not), egress_mismatch (a strict context's session seen at its start from an address that is not its context's pin) or egress_unmeasured (a strict context's session whose address could not be measured).",
+            "enum": [
+              "explicit",
+              "idle_timeout",
+              "absolute_timeout",
+              "application_removed",
+              "failed_start",
+              "operator",
+              "context_deleted",
+              "context_unavailable",
+              "site_not_offered",
+              "keep_alive",
+              "egress_mismatch",
+              "egress_unmeasured"
+            ],
             "type": "string"
           },
           "restore_ms": {
@@ -829,6 +975,13 @@
           },
           "state": {
             "description": "State is starting, running, releasing, released or failed.",
+            "enum": [
+              "starting",
+              "running",
+              "releasing",
+              "released",
+              "failed"
+            ],
             "type": "string"
           }
         },
@@ -848,6 +1001,15 @@
         "description": "CacheOutcomes is what one cache did for the jobs seen. Observed is how many jobs it said anything of; a job it said nothing of is not among them, never counted as a miss. Warm and Cold are those it found warm or cold (none for the Actions cache, which serves calls rather than restores a store).",
         "properties": {
           "cache": {
+            "enum": [
+              "image",
+              "actions",
+              "sticky",
+              "git",
+              "bazel",
+              "go",
+              "npm"
+            ],
             "type": "string"
           },
           "cold": {
@@ -945,6 +1107,10 @@
           "stealth": {
             "description": "Stealth is refused: it is not offered.",
             "type": "boolean"
+          },
+          "strict_egress": {
+            "description": "StrictEgress makes the context strict (#1565): its sessions leave only from its pin, the address its first measured session left from, and one seen from another address, or not measured, is refused before its browser reaches anything. Refused 501 where this control plane measures no session's egress.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -983,6 +1149,10 @@
           },
           "scope": {
             "description": "Scope is owner (the caller's own) or repository.",
+            "enum": [
+              "owner",
+              "repository"
+            ],
             "type": "string"
           }
         },
@@ -1123,6 +1293,34 @@
         "description": "ErrorBody is what was refused and why. Code is one word a program reads; Message is billet's own words for a person, and never quotes what a request, GitHub or a guest wrote.",
         "properties": {
           "code": {
+            "enum": [
+              "bad_request",
+              "unauthenticated",
+              "sign_in_again",
+              "forbidden",
+              "not_found",
+              "too_many_sessions",
+              "unavailable",
+              "access_untold",
+              "method_not_allowed",
+              "too_many_requests",
+              "internal",
+              "quota_exceeded",
+              "allowed_hosts_unreadable",
+              "allowed_hosts_conflict",
+              "egress_unavailable",
+              "context_not_ready",
+              "context_exists",
+              "context_locked",
+              "keep_alive_session",
+              "conflict",
+              "not_offered",
+              "unsaved_work",
+              "checkout_unread",
+              "host_full",
+              "host_no_golden",
+              "host_unavailable"
+            ],
             "type": "string"
           },
           "context_id": {
@@ -1133,7 +1331,15 @@
             "type": "string"
           },
           "quota": {
-            "description": "Quota names the quota that refused a request answered 429 quota_exceeded: contexts, concurrent_sessions, sessions_per_minute or embed_origin_changes. Absent otherwise.",
+            "description": "Quota names the quota that refused a request answered 429 quota_exceeded, an application's or an owner's schedules'. Absent otherwise.",
+            "enum": [
+              "contexts",
+              "concurrent_sessions",
+              "sessions_per_minute",
+              "embed_origin_changes",
+              "schedules",
+              "runs_now"
+            ],
             "type": "string"
           }
         },
@@ -1168,7 +1374,7 @@
             "type": "string"
           },
           "mode": {
-            "description": "Mode is a live view's mode, view or input.",
+            "description": "Mode is a live view's mode, view or input. Like the type, this and the words below are answered as the event was told, a newer billet's included.",
             "type": "string"
           },
           "probed_at": {
@@ -1240,7 +1446,7 @@
             "type": "string"
           },
           "type": {
-            "description": "Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test.",
+            "description": "Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. Open by design (#2111): a stored event is answered as it was told, so a type a newer billet told is answered too, and a reader ignores one it does not know.",
             "type": "string"
           }
         },
@@ -1349,6 +1555,11 @@
           },
           "state": {
             "description": "State is serving (in contact and taking work), draining (in contact, cordoned by an operator, finishing what it holds) or offline (not in contact, so what it holds is what the ledger last charged it, not what it is running).",
+            "enum": [
+              "serving",
+              "draining",
+              "offline"
+            ],
             "type": "string"
           },
           "vcpu": {
@@ -1388,6 +1599,11 @@
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "",
+              "timeout",
+              "error"
+            ],
             "type": "string"
           },
           "reported_at": {
@@ -1398,6 +1614,11 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "closed",
+              "open",
+              "probation"
+            ],
             "type": "string"
           },
           "store": {
@@ -1974,6 +2195,12 @@
           },
           "state": {
             "description": "State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished).",
+            "enum": [
+              "waiting",
+              "running",
+              "finished",
+              "ended"
+            ],
             "type": "string"
           },
           "tier": {
@@ -2229,6 +2456,20 @@
           },
           "paused": {
             "description": "Paused is a reason no slot fires until the keep-alive is set again: not_offered (the context's browser golden's engine does not probe; an operator retires that golden and the context moves to the newest on its next persisting session) or invalid_selector (the browser refused a selector).",
+            "enum": [
+              "neither",
+              "both",
+              "not_loaded",
+              "navigation_failed",
+              "invalid_selector",
+              "not_offered",
+              "not_run",
+              "locked",
+              "empty",
+              "awaiting_sign_in",
+              "quota",
+              "no_capacity"
+            ],
             "type": "string"
           },
           "probe": {
@@ -2239,6 +2480,11 @@
           },
           "sign_in": {
             "description": "SignIn is what its newest definite probe found, signed_in or signed_out, and ProbedAt when; NeedsSignIn is a sign-out no probe has since proved signed in, which context.needs_sign_in told once for its version.",
+            "enum": [
+              "signed_in",
+              "signed_out",
+              "unknown"
+            ],
             "type": "string"
           }
         },
@@ -2257,12 +2503,31 @@
         "properties": {
           "answer": {
             "description": "Answer is signed_in, signed_out or unknown once its probe answered or its session ended; Reason is why an unknown, or why its slot was skipped (locked, empty, quota, no_capacity, awaiting_sign_in).",
+            "enum": [
+              "signed_in",
+              "signed_out",
+              "unknown"
+            ],
             "type": "string"
           },
           "ended_at": {
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "neither",
+              "both",
+              "not_loaded",
+              "navigation_failed",
+              "invalid_selector",
+              "not_offered",
+              "not_run",
+              "locked",
+              "empty",
+              "awaiting_sign_in",
+              "quota",
+              "no_capacity"
+            ],
             "type": "string"
           },
           "session_id": {
@@ -2452,6 +2717,10 @@
             "type": "string"
           },
           "mode": {
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "session_id": {
@@ -2671,11 +2940,142 @@
         ],
         "type": "object"
       },
+      "api.ReloginCountResponse": {
+        "additionalProperties": false,
+        "description": "ReloginCountResponse is one class's keep-alive runs answered in the report's window.",
+        "properties": {
+          "answered": {
+            "description": "Answered is how many were answered signed_in or signed_out, SignedOut how many signed_out, and Rate SignedOut over Answered, absent where none was answered.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "class": {
+            "description": "Class is what the runs are against their context's previous answered run (signed in, signed out or unknown): same_address, changed_address, or not_comparable (either run's address was not measured, or the context had no answered run before it within the time an address is kept).",
+            "enum": [
+              "same_address",
+              "changed_address",
+              "not_comparable"
+            ],
+            "type": "string"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signed_out": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unknown": {
+            "description": "Unknown is how many were answered unknown, counted apart and never as signed in or out.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answered",
+          "class",
+          "signed_out",
+          "unknown"
+        ],
+        "type": "object"
+      },
+      "api.ReloginReportResponse": {
+        "additionalProperties": false,
+        "description": "ReloginReportResponse is an application's re-login report over [since, until).",
+        "properties": {
+          "classes": {
+            "description": "Classes are the window's runs by class: same_address, changed_address, not_comparable.",
+            "items": {
+              "$ref": "#/components/schemas/api.ReloginCountResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "relogins": {
+            "description": "Relogins are the changed-address runs answered signed_out, newest first, at most 50; More says older ones were left out.",
+            "items": {
+              "$ref": "#/components/schemas/api.ReloginResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "since": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "classes",
+          "relogins",
+          "since",
+          "until"
+        ],
+        "type": "object"
+      },
+      "api.ReloginResponse": {
+        "additionalProperties": false,
+        "description": "ReloginResponse is one keep-alive run answered signed_out at another address than its context's previous measured answered run.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "context_id": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "from_address": {
+            "description": "FromAddress is the previous run's measured address, and ToAddress this run's.",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "to_address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "context_id",
+          "external_id",
+          "from_address",
+          "session_id",
+          "to_address"
+        ],
+        "type": "object"
+      },
       "api.RepositoryCache": {
         "additionalProperties": false,
         "description": "RepositoryCache is what one cache found for one repository's jobs: warm or cold.",
         "properties": {
           "cache": {
+            "enum": [
+              "image",
+              "actions",
+              "sticky",
+              "git",
+              "bazel",
+              "go",
+              "npm"
+            ],
             "type": "string"
           },
           "cold": {
@@ -2737,6 +3137,10 @@
             "type": "string"
           },
           "mode": {
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "revoked_at": {
@@ -2784,6 +3188,12 @@
             "description": "BusyP90 is CPU over the charged vCPUs at p90, and DemandP90 that CPU in whole cores."
           },
           "confidence": {
+            "enum": [
+              "",
+              "low",
+              "medium",
+              "high"
+            ],
             "type": "string"
           },
           "demand_p90": {
@@ -2841,6 +3251,11 @@
           },
           "memory_source": {
             "description": "MemorySource is guest when the memory a recommendation rests on is the VM's own, host when it is the host's, and empty for neither.",
+            "enum": [
+              "",
+              "guest",
+              "host"
+            ],
             "type": "string"
           },
           "not_measured": {
@@ -2886,6 +3301,12 @@
           },
           "recommendation": {
             "description": "Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason says why) or none is asked for.",
+            "enum": [
+              "smaller",
+              "larger",
+              "keep",
+              "none"
+            ],
             "type": "string"
           },
           "recommended_tier": {
@@ -3140,9 +3561,17 @@
           },
           "scope": {
             "description": "Scope is owner or repository.",
+            "enum": [
+              "owner",
+              "repository"
+            ],
             "type": "string"
           },
           "source": {
+            "enum": [
+              "billet",
+              "reference"
+            ],
             "type": "string"
           },
           "stale_reason": {
@@ -3150,6 +3579,10 @@
           },
           "target": {
             "description": "Target is env or file, and Name the variable or the path.",
+            "enum": [
+              "env",
+              "file"
+            ],
             "type": "string"
           },
           "value_at": {
@@ -3157,6 +3590,11 @@
           },
           "value_state": {
             "description": "ValueState is unset, current or stale.",
+            "enum": [
+              "unset",
+              "current",
+              "stale"
+            ],
             "type": "string"
           },
           "version": {
@@ -3252,6 +3690,11 @@
         "properties": {
           "encoding": {
             "description": "Encoding is text (the default) or base64, standard and padded with no line breaks, for a file whose bytes are not text.",
+            "enum": [
+              "",
+              "text",
+              "base64"
+            ],
             "type": "string"
           },
           "value": {
@@ -3292,6 +3735,10 @@
           },
           "kind": {
             "description": "Kind is how they were authenticated: github or oidc.",
+            "enum": [
+              "github",
+              "oidc"
+            ],
             "type": "string"
           },
           "linked": {
@@ -3396,6 +3843,10 @@
         "properties": {
           "mode": {
             "description": "Mode is view (the session's frames alone) or input (its frames, and the pointer, keys and text of the viewer holding input).",
+            "enum": [
+              "view",
+              "input"
+            ],
             "type": "string"
           },
           "ttl_s": {
@@ -3421,6 +3872,12 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "waiting",
+              "running",
+              "finished",
+              "ended"
+            ],
             "type": "string"
           }
         },
@@ -3440,6 +3897,13 @@
           },
           "state": {
             "description": "State is compared, partial, unrecorded, unreadable or not_in_time.",
+            "enum": [
+              "compared",
+              "partial",
+              "unrecorded",
+              "unreadable",
+              "not_in_time"
+            ],
             "type": "string"
           },
           "tiers": {
@@ -3670,6 +4134,27 @@
           "group",
           "rest",
           "total"
+        ],
+        "type": "object"
+      },
+      "api.UpdateBrowserContextRequest": {
+        "additionalProperties": false,
+        "description": "UpdateBrowserContextRequest changes a context's strictness (#1565).",
+        "properties": {
+          "strict_egress": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "StrictEgress makes the context strict, its pin its last address when that was measured, else its next measured session's; or not strict, its pin cleared."
+          }
+        },
+        "required": [
+          "strict_egress"
         ],
         "type": "object"
       },
@@ -3920,6 +4405,10 @@
         "description": "ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first launch, which asks it; otherwise Request is the start its running workspace's guest accepted it under, which the workspace's agent shows beside what became of it.",
         "properties": {
           "permission_mode": {
+            "enum": [
+              "auto",
+              "acceptEdits"
+            ],
             "type": "string"
           },
           "request": {
@@ -3966,6 +4455,12 @@
           },
           "permission_mode": {
             "description": "PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt.",
+            "enum": [
+              "",
+              "acceptEdits",
+              "auto",
+              "bypassPermissions"
+            ],
             "type": "string"
           },
           "prompt": {
@@ -4026,6 +4521,12 @@
             "type": "boolean"
           },
           "permission_mode": {
+            "enum": [
+              "",
+              "acceptEdits",
+              "auto",
+              "bypassPermissions"
+            ],
             "type": "string"
           },
           "prompt": {
@@ -4045,6 +4546,11 @@
             "type": "boolean"
           },
           "permission_mode": {
+            "enum": [
+              "acceptEdits",
+              "auto",
+              "bypassPermissions"
+            ],
             "type": "string"
           },
           "request": {
@@ -4103,6 +4609,14 @@
           },
           "state": {
             "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4196,6 +4710,14 @@
           },
           "state": {
             "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4264,6 +4786,11 @@
           },
           "state": {
             "description": "State is room, full or no_golden.",
+            "enum": [
+              "room",
+              "full",
+              "no_golden"
+            ],
             "type": "string"
           }
         },
@@ -4376,6 +4903,14 @@
             "type": "string"
           },
           "state": {
+            "enum": [
+              "requested",
+              "building",
+              "built",
+              "failed",
+              "refused",
+              "cancelled"
+            ],
             "type": "string"
           }
         },
@@ -4412,6 +4947,11 @@
           },
           "agent_state": {
             "description": "AgentState is what the agent's hooks last recorded, as its guest reported it.",
+            "enum": [
+              "working",
+              "waiting",
+              "finished"
+            ],
             "type": "string"
           },
           "branch": {
@@ -4419,6 +4959,11 @@
             "type": "string"
           },
           "branch_pushed": {
+            "enum": [
+              "pushed",
+              "not_pushed",
+              "unknown"
+            ],
             "type": "string"
           },
           "conversation": {
@@ -4438,10 +4983,23 @@
             "type": "boolean"
           },
           "outcome": {
+            "enum": [
+              "finished",
+              "timed_out",
+              "failed",
+              "refused",
+              "skipped",
+              "missed",
+              "ended_early"
+            ],
             "type": "string"
           },
           "pr_by": {
             "description": "PRBy is who opened that pull request (billet, only from GitHub's own answer to billet's open, or found, one GitHub already had open); Publish what billet's publish of a finished run's branch came to (opened, found, refused or unread, #1321), and PublishDetail why it refused, from a closed set.",
+            "enum": [
+              "billet",
+              "found"
+            ],
             "type": "string"
           },
           "pr_number": {
@@ -4452,19 +5010,80 @@
             "type": "string"
           },
           "publish": {
+            "enum": [
+              "opened",
+              "found",
+              "refused",
+              "unread"
+            ],
             "type": "string"
           },
           "publish_detail": {
+            "enum": [
+              "base_branch",
+              "branch_differs",
+              "no_commits",
+              "rejected",
+              "remote_refused",
+              "layout",
+              "auth",
+              "golden_too_old",
+              "node_too_old",
+              "no_write_access",
+              "not_the_runs",
+              "commits_unlisted"
+            ],
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "overlap",
+              "quota_concurrent_runs",
+              "quota_runs_per_day",
+              "no_home",
+              "suspended_held",
+              "no_write_access",
+              "github_unanswered",
+              "no_capacity",
+              "no_golden",
+              "workspace_cap",
+              "start_window_passed",
+              "start_timeout",
+              "workspace_failed",
+              "agent_not_started",
+              "agent_exited",
+              "schedule_deleted",
+              "schedule_paused",
+              "golden_network",
+              "golden_too_old",
+              "node_too_old",
+              "golden_stale",
+              "mode_unsaved",
+              "schedule_unreadable"
+            ],
             "type": "string"
           },
           "removal": {
             "description": "Removal is what became of its workspace's removal (requested, removed, refused, unread or kept, #1429), RemovalDetail why one was refused or could not be read, and RemoveAfter when a kept one is due.",
+            "enum": [
+              "requested",
+              "removed",
+              "refused",
+              "unread",
+              "kept"
+            ],
             "type": "string"
           },
           "removal_detail": {
+            "enum": [
+              "unsaved",
+              "unread",
+              "not_running",
+              "unsaved_agent_restarted",
+              "unread_agent_restarted",
+              "unsaved_agent_stopped",
+              "unread_agent_stopped"
+            ],
             "type": "string"
           },
           "remove_after": {
@@ -4491,14 +5110,30 @@
           },
           "state": {
             "description": "State is firing, starting, running, ending or ended; Outcome and Reason how it ended, each from a closed set.",
+            "enum": [
+              "firing",
+              "starting",
+              "running",
+              "ending",
+              "ended"
+            ],
             "type": "string"
           },
           "suspension": {
             "description": "Suspension is what became of the suspend that stops the agent of a run billet ended before its agent finished, whose workspace stays (due, requested, done or refused): a workspace its run suspended stays, counted against its owner's workspace cap, until they resume or remove it.",
+            "enum": [
+              "due",
+              "requested",
+              "done",
+              "refused"
+            ],
             "type": "string"
           },
           "suspension_detail": {
             "description": "SuspensionDetail is why a refused suspend is refused where the ledger can say it (#1459): no_sealing_key, the deployment holding no sealing key, which an operator makes with billet sealing key init.",
+            "enum": [
+              "no_sealing_key"
+            ],
             "type": "string"
           },
           "workspace_id": {
@@ -4558,6 +5193,11 @@
           "end": {
             "anyOf": [
               {
+                "enum": [
+                  "destroy",
+                  "keep_hours",
+                  "keep"
+                ],
                 "type": "string"
               },
               {
@@ -4610,6 +5250,11 @@
           "permission_mode": {
             "anyOf": [
               {
+                "enum": [
+                  "acceptEdits",
+                  "auto",
+                  "bypassPermissions"
+                ],
                 "type": "string"
               },
               {
@@ -4681,9 +5326,17 @@
         "description": "ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours.",
         "properties": {
           "agent": {
+            "enum": [
+              "claude-code"
+            ],
             "type": "string"
           },
           "end": {
+            "enum": [
+              "destroy",
+              "keep_hours",
+              "keep"
+            ],
             "type": "string"
           },
           "golden": {
@@ -4702,6 +5355,11 @@
             "type": "string"
           },
           "permission_mode": {
+            "enum": [
+              "acceptEdits",
+              "auto",
+              "bypassPermissions"
+            ],
             "type": "string"
           },
           "prompt": {
@@ -4733,6 +5391,9 @@
         "description": "ScheduleResponse is one of the caller's schedules.",
         "properties": {
           "agent": {
+            "enum": [
+              "claude-code"
+            ],
             "type": "string"
           },
           "changed_by": {
@@ -4753,6 +5414,11 @@
             "type": "string"
           },
           "end": {
+            "enum": [
+              "destroy",
+              "keep_hours",
+              "keep"
+            ],
             "type": "string"
           },
           "golden": {
@@ -4796,6 +5462,12 @@
             "type": "boolean"
           },
           "permission_mode": {
+            "enum": [
+              "default",
+              "acceptEdits",
+              "auto",
+              "bypassPermissions"
+            ],
             "type": "string"
           },
           "permission_note": {
@@ -4857,10 +5529,30 @@
             "type": "string"
           },
           "day": {
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday",
+              "day",
+              "weekday"
+            ],
             "type": "string"
           },
           "days": {
             "items": {
+              "enum": [
+                "monday",
+                "tuesday",
+                "wednesday",
+                "thursday",
+                "friday",
+                "saturday",
+                "sunday"
+              ],
               "type": "string"
             },
             "type": [
@@ -4873,9 +5565,21 @@
             "type": "integer"
           },
           "position": {
+            "enum": [
+              "first",
+              "second",
+              "third",
+              "fourth",
+              "last"
+            ],
             "type": "string"
           },
           "unit": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
             "type": "string"
           }
         },
@@ -4901,6 +5605,17 @@
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "declaration_refused",
+              "checkout_unread",
+              "stack_failed",
+              "stack_unhealthy",
+              "warm_up_failed",
+              "start_failed",
+              "timed_out",
+              "not_started",
+              "stopped"
+            ],
             "type": "string"
           },
           "reported_by": {
@@ -4913,6 +5628,13 @@
             "type": "number"
           },
           "state": {
+            "enum": [
+              "not_asked",
+              "none_declared",
+              "running",
+              "ran",
+              "failed"
+            ],
             "type": "string"
           },
           "step": {
@@ -5170,7 +5892,7 @@
       },
       "apiwire.WaitingTask": {
         "additionalProperties": false,
-        "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
+        "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A workspace shows a task only while it is waiting or delivering; once it ends (delivered, discarded, refused or unknown) the member is absent, and a discard's answer is the one place an ended state is seen. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
         "properties": {
           "asked_at": {
             "type": "string"
@@ -5182,12 +5904,24 @@
             "type": "string"
           },
           "permission_mode": {
+            "enum": [
+              "auto",
+              "acceptEdits"
+            ],
             "type": "string"
           },
           "prompt": {
             "type": "string"
           },
           "state": {
+            "enum": [
+              "waiting",
+              "delivering",
+              "delivered",
+              "discarded",
+              "refused",
+              "unknown"
+            ],
             "type": "string"
           }
         },
@@ -5294,6 +6028,12 @@
             "type": "string"
           },
           "clone": {
+            "enum": [
+              "",
+              "pending",
+              "cloned",
+              "refused"
+            ],
             "type": "string"
           },
           "clone_refusal": {
@@ -5414,7 +6154,14 @@
             "type": "string"
           },
           "request": {
-            "description": "Request is an explicit request not yet carried out: suspend, resume, destroy or empty; RequestedBy and RequestedAt say who asked and when.",
+            "description": "Request is an explicit request not yet carried out: suspend, resume, destroy, recover or empty; RequestedBy and RequestedAt say who asked and when.",
+            "enum": [
+              "",
+              "suspend",
+              "resume",
+              "destroy",
+              "recover"
+            ],
             "type": "string"
           },
           "requested_at": {
@@ -5425,6 +6172,11 @@
           },
           "role": {
             "description": "Role is what the asker reaches it as (#1322): owner, or viewer or collaborator for a person it is shared with.",
+            "enum": [
+              "owner",
+              "viewer",
+              "collaborator"
+            ],
             "type": "string"
           },
           "secrets_refusal": {
@@ -5473,6 +6225,18 @@
           },
           "state": {
             "description": "State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed.",
+            "enum": [
+              "creating",
+              "running",
+              "suspending",
+              "suspended",
+              "resuming",
+              "destroying",
+              "destroyed",
+              "failed",
+              "needs_recovery",
+              "store_lost"
+            ],
             "type": "string"
           },
           "storage": {
@@ -5584,6 +6348,10 @@
           },
           "grantee": {
             "description": "Grantee is person or writers.",
+            "enum": [
+              "person",
+              "writers"
+            ],
             "type": "string"
           },
           "login": {
@@ -6541,6 +7309,12 @@
             ]
           },
           "level": {
+            "enum": [
+              "job",
+              "name",
+              "tier",
+              "default"
+            ],
             "type": "string"
           },
           "median_seconds": {
@@ -8018,6 +8792,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8085,6 +8869,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8187,6 +8981,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8302,6 +9106,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8385,6 +9199,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8487,6 +9311,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8514,6 +9348,100 @@
           }
         ],
         "summary": "Record a browser context for the application, keyed by its own external id"
+      }
+    },
+    "/api/v1/browser/contexts/relogins": {
+      "get": {
+        "operationId": "browserContextRelogins",
+        "parameters": [
+          {
+            "description": "the days before now the report covers, 1 to 30; absent, 7",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ReloginReportResponse"
+                }
+              }
+            },
+            "description": "How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ],
+        "summary": "How often the application's contexts' keep-alives found them signed out, against whether each context's address had changed; a correlation, never a cause"
       }
     },
     "/api/v1/browser/contexts/{id}": {
@@ -8589,6 +9517,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8681,6 +9619,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -8708,6 +9656,220 @@
           }
         ],
         "summary": "One of the application's browser contexts"
+      },
+      "patch": {
+        "operationId": "updateBrowserContext",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/api.UpdateBrowserContextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.BrowserContextResponse"
+                }
+              }
+            },
+            "description": "Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ],
+        "summary": "Make one of the application's browser contexts strict, or not: its sessions leave only from its pinned address"
+      }
+    },
+    "/api/v1/browser/contexts/{id}/egress": {
+      "delete": {
+        "operationId": "clearBrowserContextEgress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.BrowserContextResponse"
+                }
+              }
+            },
+            "description": "Clear a strict browser context's pinned address, so its next measured session pins it anew"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ],
+        "summary": "Clear a strict browser context's pinned address, so its next measured session pins it anew"
       }
     },
     "/api/v1/browser/contexts/{id}/keep-alive": {
@@ -8773,6 +9935,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8864,6 +10036,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -8965,6 +10147,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9077,6 +10269,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9170,6 +10372,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9253,6 +10465,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9383,6 +10605,16 @@
               }
             }
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9475,6 +10707,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -9589,6 +10831,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9692,6 +10944,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9787,6 +11049,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -9870,6 +11142,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -9927,6 +11209,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10023,6 +11315,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10122,6 +11424,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -10207,6 +11519,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10362,6 +11684,16 @@
             },
             "description": "the request is not allowed"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10458,6 +11790,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -10556,6 +11898,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10653,6 +12005,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10749,6 +12111,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -10866,6 +12238,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -10981,6 +12363,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -11058,6 +12450,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11146,6 +12548,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11265,6 +12677,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11373,6 +12795,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11470,6 +12902,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -11587,6 +13029,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -11654,6 +13106,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11727,6 +13189,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11818,6 +13290,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -11911,6 +13393,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12014,6 +13506,16 @@
             },
             "description": "nothing the caller may see is there"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -12082,6 +13584,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12168,6 +13680,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12267,6 +13789,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -12352,6 +13884,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12458,6 +14000,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12566,6 +14118,16 @@
               }
             }
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -12653,6 +14215,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12749,6 +14321,16 @@
               }
             },
             "description": "nothing the caller may see is there"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12848,6 +14430,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -12954,6 +14546,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13063,6 +14665,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13158,6 +14770,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13277,6 +14899,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13395,6 +15027,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13462,6 +15104,16 @@
               }
             },
             "description": "the request is not allowed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "503": {
             "content": {
@@ -13579,6 +15231,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13682,6 +15344,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13767,6 +15439,16 @@
               }
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -13885,6 +15567,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -13980,6 +15672,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14099,6 +15801,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14216,6 +15928,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14335,6 +16057,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14453,6 +16185,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14560,6 +16302,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14686,6 +16438,16 @@
             },
             "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -14801,6 +16563,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -14919,6 +16691,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {
@@ -15046,6 +16828,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -15162,6 +16954,16 @@
             },
             "description": ""
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
+          },
           "501": {
             "content": {
               "application/json": {
@@ -15269,6 +17071,16 @@
               }
             },
             "description": ""
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the answer could not be encoded (code internal); what was asked may have been done"
           },
           "501": {
             "content": {

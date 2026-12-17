@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/browser"
 	"github.com/billet-dev/billet/internal/browserctl"
@@ -141,8 +143,10 @@ func TestAContextsRoutesAreTheLedgersRules(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		body, code, words string
-		status            int
+		body   string
+		code   apiwire.ErrorCode
+		words  string
+		status int
 	}{
 		"its external id again": {`{"external_id": "user-1"}`, api.CodeContextExists, `"context_id":"` + made.ID + `"`,
 			http.StatusConflict},
@@ -156,7 +160,7 @@ func TestAContextsRoutesAreTheLedgersRules(t *testing.T) {
 			"the identity is not one JSON object of a browser's chosen fields", http.StatusBadRequest},
 	} {
 		code, body := e.send(t, e.app, http.MethodPost, "/api/v1/browser/contexts", tc.body)
-		if code != tc.status || !strings.Contains(body, `"code":"`+tc.code+`"`) || !strings.Contains(body, tc.words) {
+		if code != tc.status || !strings.Contains(body, `"code":"`+string(tc.code)+`"`) || !strings.Contains(body, tc.words) {
 			t.Errorf("%s: answered %d %s, want %d %s carrying %q", name, code, body, tc.status, tc.code, tc.words)
 		}
 
@@ -249,5 +253,66 @@ func TestAContextsViewCarriesItsLastAddress(t *testing.T) {
 		Egress: egress})
 	if err != nil || v.Egress != egress {
 		t.Errorf("the view carries %+v, %v; want the ledger's last address", v.Egress, err)
+	}
+}
+
+// A RE-LOGIN REPORT OF AN APPLICATION REMOVED IS ONE THAT DOES NOT STAND (#1565): the API's word,
+// 401, never could-not-tell; and a standing one's is answered.
+func TestAReloginReportOfARemovedApplicationIsTheAPIsWord(t *testing.T) {
+	t.Parallel()
+
+	db, err := state.Open(t.Context(), ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil,
+		alloc.WithClock(func() time.Time { return ledgerNow }))
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	app, err := a.CreateApplication(t.Context(), alloc.NewApplication{Name: "app-a",
+		Owner:    alloc.ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
+		Quotas:   application.Quotas{Contexts: 1, ConcurrentSessions: 3, SessionsPerMinute: 30},
+		Ceilings: application.Quotas{Contexts: 10, ConcurrentSessions: 10, SessionsPerMinute: 60},
+		By:       "operator ops"})
+	if err != nil {
+		t.Fatalf("CreateApplication: %v", err)
+	}
+
+	e := &edgeContexts{a: a}
+
+	if report, err := e.Relogins(t.Context(), app.ID, 7*24*time.Hour); err != nil || len(report.Counts) != 3 {
+		t.Fatalf("a standing application's report answered %+v, %v", report, err)
+	}
+
+	if _, err := a.RemoveApplication(t.Context(), app.ID, "operator ops"); err != nil {
+		t.Fatalf("RemoveApplication: %v", err)
+	}
+
+	if _, err := e.Relogins(t.Context(), app.ID, 7*24*time.Hour); !errors.Is(err, api.ErrNoApplication) {
+		t.Errorf("a removed application's report answered %v; want api.ErrNoApplication", err)
+	}
+}
+
+// tooManyRunsLedger is a ledger whose re-login report read past its bound.
+type tooManyRunsLedger struct{ contextLedger }
+
+func (tooManyRunsLedger) ReloginReport(context.Context, string, time.Duration) (browser.ReloginReport, error) {
+	return browser.ReloginReport{}, fmt.Errorf("alloc: report: %w", alloc.ErrReloginTooManyRuns)
+}
+
+// A RE-LOGIN REPORT READ PAST ITS BOUND IS THE API'S COULD-NOT-TELL OF ITS OWN (#1565), never a bare
+// ledger error.
+func TestAReloginReportPastItsBoundIsTheAPIsWord(t *testing.T) {
+	t.Parallel()
+
+	e := &edgeContexts{a: tooManyRunsLedger{}}
+
+	if _, err := e.Relogins(t.Context(), "app", time.Hour); !errors.Is(err, api.ErrReloginTooManyRuns) {
+		t.Errorf("a report past its bound answered %v; want api.ErrReloginTooManyRuns", err)
 	}
 }

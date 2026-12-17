@@ -85,8 +85,8 @@ func (f *edgeFleet) Fleet(ctx context.Context) (api.Fleet, error) {
 		if !members[s.Node] {
 			continue
 		}
-		out.Stores = append(out.Stores, api.FleetStore{Node: s.Node, Store: s.Store, State: string(s.State),
-			Since: stamp(s.Since), ReportedAt: stamp(s.ReceivedAt), Failures: s.Failures, Reason: string(s.Reason),
+		out.Stores = append(out.Stores, api.FleetStore{Node: s.Node, Store: s.Store, State: s.State,
+			Since: stamp(s.Since), ReportedAt: stamp(s.ReceivedAt), Failures: s.Failures, Reason: api.FleetStoreReason(s.Reason),
 			Live: s.Live})
 	}
 
@@ -104,7 +104,7 @@ func stamp(t time.Time) string {
 
 // hostState words a host's liveness and cordon: offline first, since a host not in contact is
 // neither serving nor draining anything the ledger can see.
-func hostState(h alloc.FleetHost) string {
+func hostState(h alloc.FleetHost) api.FleetHostState {
 	switch {
 	case !h.Live:
 		return api.HostOffline

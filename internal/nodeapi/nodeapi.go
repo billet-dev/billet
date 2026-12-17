@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 124
+	Version = 129
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1579,6 +1579,57 @@ const (
 	// does not move.
 	VersionGuestMemory = 123
 
+	// VersionBrowserStrictEgress is the version from which a node refuses a strict context's session
+	// (#1565) whose egress probe the edge did not answer recorded and matching its context's pin:
+	// BrowserStart.StrictEgress asks it, and a refused start answers WorkspaceResult.EgressRefused beside
+	// nothing started, before its guest's egress opened.
+	//
+	// REFUSED: the plane places a strict session only on a node at it (alloc.StrictEgressWireVersion,
+	// held equal); an older node decodes a start leniently and would run the session whatever its
+	// address. MinVersion does not move.
+	VersionBrowserStrictEgress = 124
+
+	// VersionCaptureUnfit is the version from which golden_capture's answer says the build's guest
+	// answered unfit at its hold (WorkspaceResult.CaptureUnfit, #2157), by the hold's closed reason
+	// in golden_held's words, so the plane fails a golden still unfit past its grace rather than
+	// asking again on every pass for ever.
+	//
+	// REPORTED, NEVER REFUSED: a node below it says nothing, and the plane asks again as before; a
+	// node strips it for a plane below it, whose strict decoder would refuse the answer.
+	// MinVersion does not move.
+	VersionCaptureUnfit = 125
+
+	// VersionChromeCheck is the version from which a browser golden's build checks Chrome's
+	// directory at its hold (#1109): golden_build says it builds a browser golden
+	// (WorkspaceCommand.BrowserGolden), golden_capture's answer says what its builder's guest said of
+	// Chrome's directory (WorkspaceResult.GoldenChrome), and a guest unfit for it answers UnfitChrome.
+	//
+	// REPORTED, NEVER REFUSED: a node below it ignores BrowserGolden and builds the golden unchecked, which
+	// the plane records as unverified; a node strips GoldenChrome for a plane below it, whose strict
+	// decoder would refuse the answer, and says UnfitChrome to one as UnfitGuest. MinVersion does
+	// not move.
+	VersionChromeCheck = 126
+
+	// VersionBrowserTeardown is the version from which a workspace_destroy of a browser session's
+	// compute names its session (WorkspaceCommand.BrowserSession, #1138), and a node whose backend
+	// can hold a teardown to it destroys only that session's fork, leaving an instance recorded as
+	// another's, or as no session's, and its charge as they are.
+	//
+	// REPORTED, NEVER REFUSED: a node below it ignores the field and destroys by the compute's
+	// name, as every node did, and the name is the compute's own. MinVersion does not move.
+	VersionBrowserTeardown = 127
+
+	// VersionSuspendGuestNotReady is the version from which an aborted suspend's answer says its
+	// node never reached the guest's barrier because nothing in the guest listened there yet
+	// (WorkspaceResult.AbortedFor, AbortedForGuest, #2186): a guest just started, or just recovered,
+	// whose checkout service is not up. The plane keeps such a suspension and asks it again, backing off, until
+	// a bound from its first refusal, rather than dropping its owner's request.
+	//
+	// REPORTED, NOT REFUSED: a node says it only to a plane at it, and below it says the abort with
+	// no reason, which such a plane reads as any other refusal and asks nothing again, as before.
+	// MinVersion does not move.
+	VersionSuspendGuestNotReady = 128
+
 	// VersionWorkspaceStack is the version from which a node opens a relay stream to what a
 	// workspace's guest says became of its application's stack (StreamWorkspaceStack, #518):
 	// the guest's agent-state service's `stack` request, answered with gueststack's record.
@@ -1587,7 +1638,7 @@ const (
 	// node below it refusing the kind as unknown, which the plane reads as could-not-tell
 	// (node_too_old), never as a stack that did not start. Nothing else changes. MinVersion does
 	// not move.
-	VersionWorkspaceStack = 124
+	VersionWorkspaceStack = 129
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
@@ -1620,9 +1671,15 @@ const (
 	StartColdNoRestorer = "no_restorer"
 )
 
-// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
-// within its bound (#1682): the one reason WorkspaceResult.AbortedFor names.
-const AbortedForAgent = "agent"
+// The reasons WorkspaceResult.AbortedFor names, a closed set.
+const (
+	// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
+	// within its bound (#1682).
+	AbortedForAgent = "agent"
+	// AbortedForGuest is an aborted suspend its node never asked of the guest's barrier because
+	// nothing in the guest listened there yet (#2186), from VersionSuspendGuestNotReady.
+	AbortedForGuest = "guest"
+)
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
 // enough that a claim an operator's resume released stops refusing a retry within

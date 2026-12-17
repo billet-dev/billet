@@ -629,6 +629,11 @@ func (d rbdDisk) GenerationComponents(context.Context, string) ([]string, bool, 
 	return []string{}, true, nil
 }
 
+// GenerationChrome answers that a real test's generations record no digest of Chrome's directory.
+func (d rbdDisk) GenerationChrome(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
 // GoldenSourceLive answers that every clone's generation is live: nothing reaps the
 // real test's generation while it runs.
 func (d rbdDisk) GoldenSourceLive(context.Context, string) error { return nil }
@@ -848,6 +853,12 @@ func TestRealFirecrackerLaunchesBesideATapNameAnotherDeviceHolds(t *testing.T) {
 	res, err := resourcesOf(p.jailFor(next))
 	if err != nil || res.Tap != tapPrefix+"1" {
 		t.Fatalf("the next launch's tap = %q (%v), want %s1", res.Tap, err, tapPrefix)
+	}
+
+	// NOR THE UID THAT OWNS ANOTHER'S TAP (#522), by the kernel's own /sys/class/net: a VMM
+	// given it could open that device.
+	if res.UID == env.cfg.JailUIDMin {
+		t.Errorf("the next launch was given uid %d, which owns another's tap %s", res.UID, taken)
 	}
 
 	if alias, present, err := sysTapAlias(res.Tap); err != nil || !present || alias != p.tapAliasOf(next) {

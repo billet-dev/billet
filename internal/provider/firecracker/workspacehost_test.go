@@ -1869,7 +1869,7 @@ func TestAWorkspacesMetadataNamesItsPreviewURLs(t *testing.T) {
 	billetOf := func(t *testing.T) map[string]any {
 		t.Helper()
 
-		md, err := metadata(spec)
+		md, err := metadata(spec, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -72,6 +72,8 @@ CommandResult.workspace.stopped tag omitempty
 CommandResult.workspace.stopped bool
 CommandResult.workspace.nothing_started tag omitempty
 CommandResult.workspace.nothing_started bool
+CommandResult.workspace.egress_refused tag omitempty
+CommandResult.workspace.egress_refused string
 CommandResult.workspace.not_attempted tag omitempty
 CommandResult.workspace.not_attempted bool
 CommandResult.workspace.storage_denied tag omitempty

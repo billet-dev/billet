@@ -711,7 +711,7 @@ func TestABuildsTimeoutIsRoundedUpForItsGuest(t *testing.T) {
 		spec := anApplicationBuild()
 		spec.Application.BuildTimeout = timeout
 
-		doc, err := metadata(spec)
+		doc, err := metadata(spec, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

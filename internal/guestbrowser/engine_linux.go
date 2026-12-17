@@ -104,8 +104,9 @@ type Engine struct {
 	// error is one that would not end, or could not be told. A unit test stands in for
 	// it, since its own account is no browser's.
 	accountEnded func(uid uint32) error
-	// reapOrphans reaps every child of the engine that has exited, in a MicroVM, where the
-	// engine is a child subreaper; a test whose process is none stands in for it.
+	// reapOrphans reaps every child of the engine that has exited, where its launches have
+	// leaves and the engine is their child subreaper; a test whose process is none stands in for
+	// it.
 	reapOrphans func()
 
 	op       sync.Mutex
@@ -484,7 +485,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 	// MicroVM the barrier is the agent's proof of a fork, which it makes before it starts the
 	// engine at all (guestmicrovm); a marker of root's could not be told from another's there.
 	switch {
-	case e.cfg.Launches != "":
+	case e.cfg.MicroVM:
 		if !e.namespaced {
 			e.cfg.Log.Warn("a MicroVM's engine not proved in its agent's namespace starts nothing")
 
@@ -572,7 +573,7 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 	// id, which proves nothing.
 	// What it may still read is whether they are there: a Chrome absent is said as absent, so its
 	// node ends the fork rather than asking again.
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		switch ok, err := present(e.cfg.Chrome); {
 		case err != nil:
 			e.cfg.Log.Warn("could not tell whether Chrome is installed", "error", ioClass(err))
@@ -661,7 +662,7 @@ func (e *Engine) admitAccount(id Identity, learn bool, hosts []string) (*browser
 	}
 
 	// IN A MICROVM, THE ACCOUNT ITS NAMESPACE WAS PROVED FOR, and no other.
-	if e.cfg.Launches != "" && (ids{uid, gid}) != e.browser {
+	if e.cfg.MicroVM && (ids{uid, gid}) != e.browser {
 		e.cfg.Log.Warn("the browser account is not the one the engine's namespace maps")
 
 		return nil, Addition{}, ErrInternal
@@ -730,7 +731,7 @@ func (e *Engine) admitAccount(id Identity, learn bool, hosts []string) (*browser
 // prepare makes the launch's directory, its profile and a home of its own, and restores
 // pack into the profile.
 func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error {
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return e.prepareMicroVM(ctx, b, pack)
 	}
 
@@ -827,7 +828,7 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 
 	// A MICROVM'S DEVTOOLS PORT IS FIXED, below the ephemeral range, so no connection the guest
 	// makes is ever given it first.
-	if e.cfg.Launches != "" && !fixedPort(e.cfg.DevToolsPort) {
+	if e.cfg.MicroVM && !fixedPort(e.cfg.DevToolsPort) {
 		e.cfg.Log.Warn("a MicroVM's DevTools port is not a fixed one below the ephemeral range")
 
 		return Started{}, ErrStartFailed
@@ -1008,13 +1009,13 @@ func (e *Engine) launchArgs(b *browser, add Addition) []string {
 	// IN A MICROVM CHROME'S ONE WAY OUT is the engine's relay: its proxy names it; the loopback
 	// stays direct, as Chrome keeps it by default (a loopback page loaded under a proxy nothing
 	// served, measured 2026-12-09).
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		args = append(args, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(e.cfg.EgressPort))
 	}
 
 	// A FRESH CONTAINER'S ONE WAY OUT is its deployment's gateway, where it names one: its container's
 	// network reaches nothing else (#1031).
-	if e.freshBoot && e.cfg.Launches == "" && e.cfg.Proxy != "" {
+	if e.freshBoot && !e.cfg.MicroVM && e.cfg.Proxy != "" {
 		// WEBRTC'S UDP NEVER GOES AROUND IT: Chrome sends none it cannot proxy.
 		args = append(args, "--proxy-server="+e.cfg.Proxy, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
 	}
@@ -1244,14 +1245,15 @@ func identityPair(m string, a, b, overflow uint32) bool {
 // devtoolsEndpoint finds where Chrome's DevTools listens: in a MicroVM, its fixed port, proved its
 // pipe's Chrome's (provePort); elsewhere, as Chrome writes it in its DevToolsActivePort.
 func (e *Engine) devtoolsEndpoint(ctx context.Context, b *browser) error {
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return e.provePort(ctx, b)
 	}
 
 	return e.readPortFile(ctx, b)
 }
 
-// makeLeaf makes b's leaf of the delegated subtree, in a MicroVM; elsewhere it makes nothing.
+// makeLeaf makes b's leaf of the delegated subtree, where there is one (a MicroVM's, or a
+// Firecracker guest's own unit's, #2156); elsewhere it makes nothing.
 // The leaf is named for the launch, which no other launch shares. It refuses unless the engine
 // is a child subreaper, as ServeOn makes it.
 func (e *Engine) makeLeaf(b *browser) error {
@@ -1282,7 +1284,7 @@ func (e *Engine) makeLeaf(b *browser) error {
 }
 
 // attr is how a process of b's launch is started as cred: in a group of its own, killed with
-// the engine. In a MicroVM it starts in a session of its own instead, so nothing of it shares
+// the engine. Given a leaf it starts in a session of its own instead, so nothing of it shares
 // the engine's session or its terminal; a session's leader leads a group of its own too, which
 // signalGroup's kill reaches (a group asked as well is refused, as setpgid always is of a
 // session's leader). And it is cloned into the launch's leaf, so it is never outside it.
@@ -1339,9 +1341,9 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 
 // reapExited reaps every child of the process that has exited, and returns once none that
 // has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
-// reaps is only what those left behind, which came to the engine as their subreaper: in a
-// MicroVM the process the engine runs in starts nothing but a launch's processes and its
-// helpers, which is what makes a wait for any child safe there. A helper is asked for the same
+// reaps is only what those left behind, which came to the engine as their subreaper: the
+// engine starts nothing but a launch's processes and, in a MicroVM, its helpers, which is what
+// makes a wait for any child safe wherever its launches have leaves. A helper is asked for the same
 // way, after its own run is reaped, and so runs only while no launch's process is unreaped
 // (prepare before Xvfb, save and removal after Chrome and its display are reaped): a helper
 // beside Chrome would let this reap what Chrome's watch waits on.
@@ -1369,7 +1371,7 @@ func (e *Engine) firstStart(d time.Duration) time.Duration { return max(d, e.cfg
 func (e *Engine) readPortFile(ctx context.Context, b *browser) error {
 	// IN A MICROVM THE PROFILE IS THE BROWSER ACCOUNT'S, which the engine cannot read, and no
 	// helper runs beside Chrome: Chrome's DevTools endpoint is found another way there.
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return errNoPortFile
 	}
 
@@ -1547,7 +1549,7 @@ func (b *browser) observe(exited, watchLost <-chan struct{}) {
 func (b *browser) watchCommits() {
 	b.cdp.tellOnRead(func(ev *cdpEvent) {
 		if ev.Method == "Page.screencastFrame" {
-			ev.Doc = b.hub.docOf(ev.Session)
+			ev.Doc = b.hub.frameDocOf(ev.Session)
 
 			return
 		}
@@ -1558,18 +1560,38 @@ func (b *browser) watchCommits() {
 			return
 		}
 
+		// A FIRST PAINT, read in its place among the frames (#2191): the hub holds it to its page's
+		// main frame, which the commit before it named.
+		if ev.Method == "Page.lifecycleEvent" && ev.Session != "" {
+			var p struct {
+				FrameID  string `json:"frameId"`
+				LoaderID string `json:"loaderId"`
+				Name     string `json:"name"`
+			}
+
+			if json.Unmarshal(ev.Params, &p) == nil && p.Name == "firstPaint" {
+				b.hub.painted(ev.Session, p.FrameID, p.LoaderID)
+			}
+
+			return
+		}
+
 		if ev.Method != "Page.frameNavigated" || ev.Session == "" {
 			return
 		}
 
 		var p struct {
 			Frame struct {
+				ID       string `json:"id"`
 				ParentID string `json:"parentId"`
+				LoaderID string `json:"loaderId"`
 			} `json:"frame"`
+			Type string `json:"type"`
 		}
 
+		// A DOCUMENT RESTORED FROM THE BACK-FORWARD CACHE has painted, and says no first paint again.
 		if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ParentID == "" {
-			b.hub.navigated(ev.Session)
+			b.hub.navigated(ev.Session, p.Frame.ID, p.Frame.LoaderID, p.Type == "BackForwardCacheRestore")
 		}
 	})
 }
@@ -1615,7 +1637,7 @@ type pageStep struct {
 
 // setupPage gives an attached page what every page gets before it runs: its page
 // events, which a screencast needs, the hook's scripts and a compact device's
-// emulation, and then lets it run. A page any of that failed for is closed rather than
+// emulation, its lifecycle events best-effort (#2191), and then lets it run. A page any of that failed for is closed rather than
 // let run with less than the identity, and is never shown to a viewer.
 func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info targetInfo, waiting bool) {
 	steps := []pageStep{{"Page.enable", nil}}
@@ -1650,6 +1672,17 @@ func (e *Engine) setupPage(ctx context.Context, b *browser, session string, info
 			prepared = false
 
 			break
+		}
+	}
+
+	// ITS LIFECYCLE EVENTS, best-effort (#2191): a page's first paint after its commit releases its
+	// held frame, which Chrome says only once they are enabled, and nothing a page runs sees them; a
+	// page without them has its held frames take input at the cap, and runs all the same.
+	if prepared {
+		if err := b.cdp.Call(sctx, session, "Page.setLifecycleEventsEnabled", map[string]any{"enabled": true},
+			nil); err != nil && ctx.Err() == nil && !closedChan(b.cdp.Done()) {
+			e.cfg.Log.Warn("a page's lifecycle events were not enabled: its live view's held frames take input at "+
+				"their cap", "error", err)
 		}
 	}
 
@@ -2112,9 +2145,9 @@ func chromeExited(b *browser, d time.Duration) bool {
 // exitPoll is how often a wait for Chrome's exit looks again for its watch lost.
 const exitPoll = 100 * time.Millisecond
 
-// fallbackWait is a process's one wait by its own handle, for when its watch was lost:
-// started once, by whichever finds the watch lost first, and from then the only answer
-// to whether it was reaped.
+// fallbackWait is a process's one wait by its own handle: started once, by the reap once its
+// watch says it exited or by whichever finds the watch lost first, and from then the only answer
+// to whether it was reaped, answered again to a stop asked again.
 type fallbackWait struct {
 	mu     sync.Mutex
 	done   chan struct{}
@@ -2138,8 +2171,11 @@ func (f *fallbackWait) start(cmd *exec.Cmd, after func()) <-chan struct{} {
 	go func() {
 		err := cmd.Wait()
 
-		// REAPED ONLY ON A STATUS: a wait that failed proved nothing.
-		reaped := cmd.ProcessState != nil
+		// REAPED ON A STATUS, or on ECHILD from the wait on the process's own handle: the kernel's
+		// word that it is no longer this process's child to reap, so it exited and was reaped
+		// already, its status lost (#1093), which no wait asked again would change. Any other
+		// failure proved nothing.
+		reaped := cmd.ProcessState != nil || errors.Is(err, syscall.ECHILD)
 
 		f.mu.Lock()
 		f.err, f.reaped = err, reaped
@@ -2167,6 +2203,7 @@ func (f *fallbackWait) signalGroup(cmd *exec.Cmd, lost *atomic.Bool, sig syscall
 	switch {
 	case f.done != nil:
 		return groupHanded
+	// DEFENSIVE: the state is written only by the one wait, which this answers groupHanded for.
 	case cmd.ProcessState != nil:
 		return groupReaped
 	case lost != nil && lost.Load():
@@ -2209,9 +2246,9 @@ func (f *fallbackWait) result() (bool, error) {
 // WHAT IT LEFT BEHIND GOES WITH IT, and its group is still its own: it is unreaped. Its
 // leader is ended besides through its own handle. A process that does not exit within
 // killBound of being killed (one held in the kernel) is not waited for: the stop holds no
-// lock for good on it, and the launch is kept, unproved, for a stop asked again. A watch
-// that was lost closes nothing, so the process is waited on by its own handle instead,
-// once, and that wait alone answers from then; a process still running then is killed
+// lock for good on it, and the launch is kept, unproved, for a stop asked again. It is reaped
+// by its one wait (fallbackWait), begun once it exited or once its watch was lost, which
+// closes nothing, and that wait alone answers from then; a process still running then is killed
 // through its handle all the same.
 func reapProcess(cmd *exec.Cmd, exited <-chan struct{}, lost *atomic.Bool, fb *fallbackWait, after func()) (bool, error) {
 	if cmd == nil {
@@ -2236,22 +2273,11 @@ func reapProcess(cmd *exec.Cmd, exited <-chan struct{}, lost *atomic.Bool, fb *f
 		return false, nil
 	}
 
-	// A WATCH LOST WHILE THIS WAITED handed the process to the wait on its handle, which
-	// has reaped it: that wait answers, never a second one.
-	if done := fb.started(); done != nil {
-		return joinFallback(cmd, done, fb)
-	}
-
-	err := cmd.Wait()
-	if cmd.ProcessState == nil {
-		return false, err
-	}
-
-	if after != nil {
-		after()
-	}
-
-	return true, err
+	// THE ONE WAIT ON ITS HANDLE, begun now or by a watch lost while this waited, answers, and
+	// answers again a stop asked again: a wait asked again on a process reaped elsewhere would
+	// only fail again, keeping the launch until the engine restarts (#1093), and one on a Cmd
+	// whose context could be cancelled would block on it.
+	return joinFallback(cmd, fb.start(cmd, after), fb)
 }
 
 // joinFallback kills cmd through its handle unless its wait has answered, and joins that
@@ -2282,6 +2308,7 @@ func reapDisplay(b *browser) bool {
 		return true
 	}
 
+	// ITS STATE IS WRITTEN ONLY BY ITS ONE WAIT, so the second test is defensive.
 	if b.xvfbWait.started() == nil && b.xvfb.ProcessState == nil {
 		if b.xvfbExited == nil {
 			b.xvfbExited, b.xvfbLost, _ = child(b.xvfb)
@@ -2290,11 +2317,12 @@ func reapDisplay(b *browser) bool {
 		b.xvfbWait.signalGroup(b.xvfb, b.xvfbLost, syscall.SIGTERM)
 
 		if within(b.xvfbExited, xvfbExitBound) {
-			// REAPED ONLY ON A STATUS, as everywhere: a wait that failed leaves the
-			// display unproved, and the launch kept.
-			_ = b.xvfb.Wait() //nolint:errcheck // judged by the status it leaves
+			// THE ONE WAIT ON ITS HANDLE, as Chrome's: its answer stands for a stop asked again.
+			<-b.xvfbWait.start(b.xvfb, nil)
 
-			return b.xvfb.ProcessState != nil
+			reaped, _ := b.xvfbWait.result() //nolint:errcheck // only whether it was reaped is asked
+
+			return reaped
 		}
 	}
 
@@ -2344,6 +2372,14 @@ func (e *Engine) processesEnded(ctx context.Context, b *browser) bool {
 		return false
 	}
 
+	// A PROCESS REAPED OUTSIDE ITS OWN WAIT is reaped, its status lost; but something reaped it
+	// that should not have, and its group may have been signalled once it was freed, so it is said.
+	for what, fb := range map[string]*fallbackWait{"Chrome": &b.chromeWait, "the display": &b.xvfbWait} {
+		if _, err := fb.result(); errors.Is(err, syscall.ECHILD) {
+			e.cfg.Log.Warn("a launch's process was reaped outside its own wait, its status lost", "process", what)
+		}
+	}
+
 	if !e.leafEnded(ctx, b) {
 		return false
 	}
@@ -2368,7 +2404,7 @@ func (e *Engine) removeDir(ctx context.Context, b *browser) {
 	}
 
 	// IN A MICROVM THE LAUNCH'S TREE IS THE BROWSER ACCOUNT'S, removed as it by the helper.
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		if err := e.runHelper(ctx, b.uid, b.gid, HelperRemove, filepath.Base(b.dir), nil, nil); err != nil {
 			e.cfg.Log.Warn("a launch directory was not removed", "error", ioClass(err))
 		}
@@ -2405,7 +2441,7 @@ func (e *Engine) save(ctx context.Context, b *browser) error {
 
 	var size int64
 
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		size, err = e.packByHelper(ctx, b, f)
 	} else {
 		size, err = packInto(b.profile, f)
@@ -2491,7 +2527,7 @@ func (e *Engine) stateDir() error { return e.proveDir(e.cfg.State, stateDirMode)
 // itself the engine's own account's and written by no other, its ancestors the agent's to prove,
 // as real root, before it started the engine.
 func (e *Engine) proveDir(dir string, mode os.FileMode) error {
-	if e.cfg.Launches != "" {
+	if e.cfg.MicroVM {
 		return ownDir(dir, e.stateOwner, e.browser)
 	}
 
@@ -2539,7 +2575,7 @@ func (e *Engine) sweep(ctx context.Context) error {
 		}
 	}
 
-	if e.cfg.Launches == "" || first != nil {
+	if !e.cfg.MicroVM || first != nil {
 		return first
 	}
 
@@ -2653,39 +2689,49 @@ func (e *Engine) liveHub() *hub {
 // ServeOn serves the engine on ls until ctx ends or one of them fails, then ends any
 // browser without saving. What an earlier engine left is removed first.
 func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
-	// IN A MICROVM THE ENGINE REAPS what a launch leaves: the agent above it, PID 1, reaps only
-	// what it started, so a launch's orphans would otherwise stay zombies charged to the
-	// launches' pids.max until no launch could start (measured 2026-12-09).
-	if e.cfg.Launches != "" {
+	closeAll := func() {
+		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+			_ = l.Close()
+		}
+	}
+
+	// A MICROVM'S ENGINE HAS ITS LAUNCHES' LEAVES ALWAYS: its agent delegated them.
+	if e.cfg.MicroVM && e.cfg.Launches == "" {
+		closeAll()
+
+		return errors.New("guestbrowser: a MicroVM's engine is given no launches' subtree")
+	}
+
+	if e.cfg.MicroVM {
 		if err := e.relayConfig(); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return err
 		}
 
 		if err := e.proveNamespace(); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return err
 		}
 
 		// ITS NETWORK IS ITS OWN LOOPBACK ALONE before the relay binds there.
 		if err := e.proveNetwork(); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return err
 		}
+	}
 
+	// WHERE LAUNCHES HAVE LEAVES THE ENGINE REAPS what a launch leaves: in a MicroVM the agent
+	// above it, PID 1, reaps only what it started, so a launch's orphans would otherwise stay
+	// zombies charged to the launches' pids.max until no launch could start (measured
+	// 2026-12-09), and in a Firecracker guest they would go to systemd, out of the engine's
+	// reach while its leaf still counts them. The engine starts nothing but a launch's processes
+	// (and, in a MicroVM, its helpers), so a wait for any child takes no other's.
+	if e.cfg.Launches != "" {
 		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
-				_ = l.Close()
-			}
+			closeAll()
 
 			return fmt.Errorf("guestbrowser: become the launches' subreaper: %w", err)
 		}
@@ -2699,7 +2745,7 @@ func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
 		return err
 	}
 
-	if e.cfg.Launches == "" {
+	if !e.cfg.MicroVM {
 		return serveAll(ctx, e, e.devtools, e.liveHub, ls, e.cfg.Log, e.Shutdown)
 	}
 
@@ -2844,6 +2890,16 @@ func (b *browser) recordNetwork(ev cdpEvent) {
 	}
 }
 
+// LaunchMode is how the engine ends a launch's processes (#2156): by its leaf, given a delegated
+// subtree, or by its sweep of the browser account.
+func (e *Engine) LaunchMode() LaunchMode {
+	if e.cfg.Launches != "" {
+		return LaunchesInLeaves
+	}
+
+	return LaunchesSwept
+}
+
 // Hosts is what launch's requests named so far, for a recording launch (#1587).
 func (e *Engine) Hosts(_ context.Context, launch string) (RecordedHosts, error) {
 	e.mu.Lock()
@@ -2901,7 +2957,9 @@ type freshPlace struct {
 
 // serveFresh is ServeFresh, in place, with what serves the engine its caller's.
 func serveFresh(ctx context.Context, cfg Config, place freshPlace, serve func(context.Context, *Engine, Listeners) error) error {
-	if cfg.Launches != "" {
+	// A FRESH ENGINE IS NEITHER A MICROVM'S NOR GIVEN LEAVES: its container's processes are ended
+	// with the container.
+	if cfg.MicroVM || cfg.Launches != "" {
 		return ErrFreshMicroVM
 	}
 
@@ -3068,5 +3126,15 @@ func closeListeners(ls *Listeners) {
 		if l != nil {
 			_ = l.Close()
 		}
+	}
+}
+
+// closedChan says whether ch is closed, without waiting.
+func closedChan(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }

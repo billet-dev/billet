@@ -62,7 +62,7 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 			Annotations: &sdk.ToolAnnotations{Title: "Create a schedule", DestructiveHint: boolPtr(true),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in api.ScheduleRequest) (api.ScheduleResponse, *api.Refusal) {
-				if r := api.RefuseBypass(in.PermissionMode); r != nil {
+				if r := api.RefuseBypass(string(in.PermissionMode)); r != nil {
 					return api.ScheduleResponse{}, r
 				}
 
@@ -78,7 +78,7 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in scheduleEditArgs) (api.ScheduleResponse, *api.Refusal) {
 				if in.Edit.PermissionMode != nil {
-					if r := api.RefuseBypass(*in.Edit.PermissionMode); r != nil {
+					if r := api.RefuseBypass(string(*in.Edit.PermissionMode)); r != nil {
 						return api.ScheduleResponse{}, r
 					}
 				}

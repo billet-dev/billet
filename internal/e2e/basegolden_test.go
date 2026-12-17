@@ -132,7 +132,7 @@ func TestARepositoryWithNoGoldenStartsFromTheBaseAndSaysItsSetup(t *testing.T) {
 	}
 
 	var created api.WorkspaceResponse
-	if err := json.Unmarshal([]byte(printed), &created); err != nil || created.State != string(workspace.StateRunning) {
+	if err := json.Unmarshal([]byte(printed), &created); err != nil || created.State != apiwire.WorkspaceRunning {
 		t.Fatalf("ws new printed %s", printed)
 	}
 

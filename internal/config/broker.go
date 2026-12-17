@@ -132,6 +132,97 @@ type BrokerInstallation struct {
 	// whose tier sets `retry.disrupted` needs to re-run a job billet disrupted, or
 	// `retry.stranded` to cancel and re-run a run whose job GitHub stopped offering.
 	ActionsWrite bool `yaml:"actions_write,omitempty"`
+	// Kind is which of a target's Apps this is (ADR-025's amendment, #2149): `runner`,
+	// absent being one, or a second App, `workspaces` or `comments`, whose tokens are a
+	// read token and one repository's for a purpose billet names.
+	Kind string `yaml:"kind,omitempty"`
+	// Repositories are the owner/name of each repository a second App's tokens may reach where
+	// its target is an organisation, and required there: an installation selecting a whole
+	// organisation must not mean every repository of it by default. A repository target is
+	// that repository alone, and names none.
+	Repositories []string `yaml:"repositories,omitempty"`
+}
+
+// The kinds of a broker's registration (ADR-025's amendment).
+const (
+	BrokerKindRunner     = "runner"
+	BrokerKindWorkspaces = "workspaces"
+	BrokerKindComments   = "comments"
+)
+
+// EffectiveKind is the registration's kind, absent being a runner App's.
+func (b *BrokerInstallation) EffectiveKind() string {
+	if b.Kind == "" {
+		return BrokerKindRunner
+	}
+
+	return b.Kind
+}
+
+// SecondApp says the registration is a target's second App's, a workspaces or comments App.
+func (b *BrokerInstallation) SecondApp() bool {
+	k := b.EffectiveKind()
+
+	return k == BrokerKindWorkspaces || k == BrokerKindComments
+}
+
+// secondAppErrors refuses what a registration's kind cannot hold: a kind billet does not know,
+// actions on a second App, repositories on a runner's or a repository target's, and an
+// organisation's second App with none, or naming one outside the organisation or twice.
+func (b *BrokerInstallation) secondAppErrors(at string, isRepository bool) []error {
+	var errs []error
+
+	switch b.EffectiveKind() {
+	case BrokerKindRunner:
+		if len(b.Repositories) > 0 {
+			errs = append(errs, fmt.Errorf("%s.repositories is for a workspaces or comments App; a runner "+
+				"App's tokens reach its target", at))
+		}
+
+		return errs
+	case BrokerKindWorkspaces, BrokerKindComments:
+	default:
+		return []error{fmt.Errorf("%s.kind %q is not runner, workspaces or comments", at, b.Kind)}
+	}
+
+	if b.ActionsRead || b.ActionsWrite {
+		errs = append(errs, fmt.Errorf("%s: actions_read and actions_write are a runner App's; a %s App's "+
+			"tokens carry billet's own permissions for its purpose", at, b.Kind))
+	}
+
+	if isRepository {
+		if len(b.Repositories) > 0 {
+			errs = append(errs, fmt.Errorf("%s.repositories: a repository target is that repository alone, "+
+				"and names no list", at))
+		}
+
+		return errs
+	}
+
+	if len(b.Repositories) == 0 {
+		errs = append(errs, fmt.Errorf("%s.repositories is required for a %s App on an organisation: name "+
+			"each repository its tokens may reach, as owner/name, since the installation's selection is "+
+			"not this deployment's to widen", at, b.Kind))
+	}
+
+	seen := map[string]bool{}
+
+	for _, repo := range b.Repositories {
+		owner, _, ok := SplitRepository(repo)
+
+		switch {
+		case !ok:
+			errs = append(errs, fmt.Errorf("%s.repositories: %q is not owner/name", at, repo))
+		case !strings.EqualFold(owner, b.Target):
+			errs = append(errs, fmt.Errorf("%s.repositories: %s is not under the target %s", at, repo, b.Target))
+		case seen[strings.ToLower(repo)]:
+			errs = append(errs, fmt.Errorf("%s.repositories: %s is listed twice", at, repo))
+		}
+
+		seen[strings.ToLower(repo)] = true
+	}
+
+	return errs
 }
 
 // LoadBroker reads and validates the broker's file, refusing a key it does not know
@@ -277,6 +368,8 @@ func (c *BrokerConfig) Validate() error {
 				continue
 			}
 
+			errs = append(errs, inst.secondAppErrors(at, isRepository)...)
+
 			key := fmt.Sprintf("%d/%d/%s", inst.AppID, inst.InstallationID, strings.ToLower(inst.Target))
 			if seen[key] {
 				errs = append(errs, fmt.Errorf("%s: this installation and target are listed twice", at))
@@ -284,13 +377,26 @@ func (c *BrokerConfig) Validate() error {
 
 			seen[key] = true
 
-			target := strings.ToLower(inst.Target)
-			if other, held := registered[target]; held && other != d.ID {
-				errs = append(errs, fmt.Errorf("%s: target %s is already registered to deployment %s, and a "+
-					"token for it reaches what that deployment holds", at, inst.Target, other))
+			// WHAT A REGISTRATION'S TOKENS REACH, each held by one deployment: its target, or, for an
+			// organisation's second App, each repository it names.
+			reached := []string{strings.ToLower(inst.Target)}
+			if inst.SecondApp() && !isRepository {
+				reached = reached[:0]
+				for _, repo := range inst.Repositories {
+					reached = append(reached, strings.ToLower(repo))
+				}
 			}
 
-			registered[target] = d.ID
+			for _, target := range reached {
+				if other, held := registered[target]; held && other != d.ID {
+					errs = append(errs, fmt.Errorf("%s: target %s is already registered to deployment %s, and a "+
+						"token for it reaches what that deployment holds", at, target, other))
+				}
+
+				registered[target] = d.ID
+			}
+
+			target := strings.ToLower(inst.Target)
 
 			owner, _, _ := strings.Cut(target, "/")
 			if holders[owner] == nil {
@@ -299,7 +405,8 @@ func (c *BrokerConfig) Validate() error {
 
 			holders[owner][d.ID] = true
 
-			if !isRepository {
+			// A SECOND APP'S ORGANISATION IS NOT HELD WHOLE: its tokens reach the repositories it names.
+			if !isRepository && !inst.SecondApp() {
 				whole[owner] = true
 			}
 		}

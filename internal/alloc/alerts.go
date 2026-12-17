@@ -427,6 +427,11 @@ const (
 	AlertNoticeFailed    = "failed"
 )
 
+// AlertNoticeStates are every state of a notice (#2111), which the API's words are held to.
+func AlertNoticeStates() []string {
+	return []string{AlertNoticePending, AlertNoticeDelivered, AlertNoticeFailed}
+}
+
 // SettleAlertNotice ends a notice: delivered, or given up on and why.
 func (a *Allocator) SettleAlertNotice(ctx context.Context, id string, delivered bool, failure string) error {
 	settled := AlertNoticeFailed

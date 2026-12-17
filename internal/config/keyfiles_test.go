@@ -81,6 +81,11 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 		"a doubled separator inside a missing directory": {[]KeyPath{kp("github.workspaces_app.private_key_path",
 			realDir+"/fresh//key.pem"), kp("github.comments_app.private_key_path", realDir+"/fresh/key.pem")},
 			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are one file"},
+		"a missing key where another's directory would be": {[]KeyPath{kp("github.workspaces_app.private_key_path",
+			filepath.Join(realDir, "keys", "app")), kp("github.comments_app.private_key_path",
+			filepath.Join(realDir, "keys", "app", "comments.pem"))},
+			"github.workspaces_app.private_key_path and github.comments_app.private_key_path are a file and the " +
+				"directory"},
 		"two missing keys of one name in two directories": {[]KeyPath{kp("github.workspaces_app.private_key_path",
 			filepath.Join(realDir, "k.pem")), kp("github.comments_app.private_key_path", filepath.Join(realDir, "sub", "k.pem"))},
 			""},
@@ -100,12 +105,25 @@ func TestTwoSpellingsOfOneKeyFileAreFound(t *testing.T) {
 	for name, paths := range map[string][]KeyPath{
 		"names differing in case": {kp("github.workspaces_app.private_key_path", filepath.Join(realDir, "Case.pem")),
 			kp("github.comments_app.private_key_path", filepath.Join(realDir, "case.pem"))},
+		"a case-folded directory of another": {kp("github.workspaces_app.private_key_path",
+			filepath.Join(realDir, "keys", "App")), kp("github.comments_app.private_key_path",
+			filepath.Join(realDir, "keys", "app", "comments.pem"))},
+		"names a volume may normalize as one": {kp("github.workspaces_app.private_key_path",
+			realDir+"/caf\u00e9.pem"), kp("github.comments_app.private_key_path",
+			realDir+"/cafe\u0301.pem")},
 		"a trailing separator": {kp("github.workspaces_app.private_key_path", filepath.Join(realDir, "slash.pem")+"/"),
 			kp("github.comments_app.private_key_path", filepath.Join(realDir, "slash.pem"))},
 	} {
+		// BOTH OF AN AMBIGUOUS PAIR, never one: either could be the other's file. A path naming a directory
+		// is could-not-tell alone, its partner a file's path like any other.
+		want := []string{"github.comments_app.private_key_path", "github.workspaces_app.private_key_path"}
+		if name == "a trailing separator" {
+			want = []string{"github.workspaces_app.private_key_path"}
+		}
+
 		shared, unread := SharedKeyFiles(paths)
-		if len(shared) != 0 || !slices.Contains(unread, "github.workspaces_app.private_key_path") {
-			t.Errorf("%s: shared %q, unread %v; want could-not-tell", name, shared, unread)
+		if len(shared) != 0 || !slices.Equal(unread, want) {
+			t.Errorf("%s: shared %q, unread %v; want could-not-tell for exactly %v", name, shared, unread, want)
 		}
 	}
 }

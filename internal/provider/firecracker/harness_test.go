@@ -396,6 +396,12 @@ type fakeDisk struct {
 	componentsUnrecorded bool
 	componentsAsked      []string
 
+	// chrome is the digest of Chrome's directory each generation's completion said (#1109), none
+	// when empty; chromeErr fails reading it, and chromeAsked is each ref asked.
+	chrome      string
+	chromeErr   error
+	chromeAsked []string
+
 	// rootStore is the store a new clone is made in, and rootStoreNow the one a clone is kept in
 	// now, each "ceph:fake/billet-cache" when empty; rootStoreErr fails reading either.
 	rootStore, rootStoreNow string
@@ -768,6 +774,19 @@ func (d *fakeDisk) GenerationComponents(_ context.Context, ref string) ([]string
 	}
 
 	return append([]string{}, d.components...), true, nil
+}
+
+func (d *fakeDisk) GenerationChrome(_ context.Context, ref string) (string, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.chromeAsked = append(d.chromeAsked, ref)
+
+	if d.chromeErr != nil {
+		return "", false, d.chromeErr
+	}
+
+	return d.chrome, d.chrome != "", nil
 }
 
 func (d *fakeDisk) GoldenNameFree(context.Context, string) error {
@@ -1164,6 +1183,8 @@ type harness struct {
 	// `ip link del` change it as they would change the kernel's, and a test puts a
 	// device billet did not make here to see what teardown does with it.
 	devices map[string]int
+	// deviceOwnersErr makes listing which uids own a device fail (#522).
+	deviceOwnersErr error
 	// aliases is each device's alias, as `ip link set dev <name> alias` leaves it; none
 	// for a device never given one.
 	aliases map[string]string
@@ -1246,6 +1267,11 @@ type fakeHold struct {
 	// says is the revision a guest answers when asked its revision at its hold (#1321); zero,
 	// it hangs up, as a guest whose billet predates the question does.
 	says int
+	// chrome is the line a guest answers when asked what it found of Chrome's directory (#1109);
+	// empty, it hangs up, as a guest whose billet predates the question does. chromeCut writes it
+	// without its newline and hangs up, a line cut short in transit.
+	chrome    string
+	chromeCut bool
 	// steps is the line a proved guest answers when asked its barrier's steps (#1910); empty, it hangs
 	// up, as a guest whose billet predates the question does.
 	steps string
@@ -1440,6 +1466,27 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 
 			if _, err := io.WriteString(guest, line+"\n"); err != nil {
 				f.record("unanswered " + instance)
+			}
+
+			return
+		}
+
+		// WHAT IT FOUND OF CHROME'S DIRECTORY, answered where it says something (#1109).
+		if err == nil && line == guesthold.Chrome {
+			f.mu.Lock()
+			chrome, cut := f.chrome, f.chromeCut
+			f.mu.Unlock()
+
+			f.record("chrome " + instance)
+
+			if chrome != "" {
+				if !cut {
+					chrome += "\n"
+				}
+
+				if _, err := io.WriteString(guest, chrome); err != nil {
+					f.record("unanswered " + instance)
+				}
 			}
 
 			return
@@ -1690,6 +1737,27 @@ func (f *fakeHold) events() []string {
 	return append([]string(nil), f.asked...)
 }
 
+// deviceOwners is every uid that owns a device on the fake host, with the devices it
+// owns, or deviceOwnersErr.
+func (h *harness) deviceOwners() (map[int][]string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.deviceOwnersErr != nil {
+		return nil, h.deviceOwnersErr
+	}
+
+	owners := map[int][]string{}
+
+	for name, owner := range h.devices {
+		if owner >= 0 {
+			owners[owner] = append(owners[owner], name)
+		}
+	}
+
+	return owners, nil
+}
+
 // tapOwner is the kernel's answer for the fake host.
 func (h *harness) tapOwner(tap string) (int, bool, error) {
 	h.mu.Lock()
@@ -1902,6 +1970,7 @@ func tryHarness(t *testing.T, opts ...Option) (*harness, error) {
 		WithLogger(slog.New(slog.DiscardHandler)),
 		withRunner(h.record),
 		withTapOwner(h.tapOwner),
+		withDeviceOwners(h.deviceOwners),
 		withTapAlias(h.tapAlias),
 		withCgroups(h.cgroupState, h.cgroupKill),
 		// mknod and chown need root and a real device; what matters for these tests

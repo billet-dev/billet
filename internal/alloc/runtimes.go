@@ -66,6 +66,11 @@ const (
 	RuntimeByDefault RuntimeLevel = "default"
 )
 
+// RuntimeLevels are every level a prediction is learned at (#2111), which a job record's words are held to.
+func RuntimeLevels() []RuntimeLevel {
+	return []RuntimeLevel{RuntimeByJob, RuntimeByName, RuntimeByTier, RuntimeByDefault}
+}
+
 // JobKey names what a runtime is learned under.
 //
 // NO TARGET, because the tier names it: a tier belongs to one target, and a

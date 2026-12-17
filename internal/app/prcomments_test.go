@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -9,9 +10,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/awsssm"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/server"
@@ -56,17 +61,17 @@ func commentsConfig(t *testing.T, enabled, missing bool) *config.Config {
 func TestPullRequestCommentsAreAssembledFromEachTargetsApp(t *testing.T) {
 	t.Parallel()
 
-	if got := BuildPullRequestComments(commentsConfig(t, false, false), slog.Default()); got != nil {
+	if got := BuildPullRequestComments(t.Context(), commentsConfig(t, false, false), slog.Default()); got != nil {
 		t.Errorf("comments off assembled %+v", got)
 	}
 
-	on := BuildPullRequestComments(commentsConfig(t, true, false), slog.Default())
+	on := BuildPullRequestComments(t.Context(), commentsConfig(t, true, false), slog.Default())
 	if on == nil || len(on.ByTarget) != 1 || on.ByTarget[config.DefaultTargetName].Commenter == nil ||
 		on.ByTarget[config.DefaultTargetName].Writer != (alloc.CommentWriter{Path: "acme", AppID: 999}) || on.Edge != "" {
 		t.Fatalf("comments on assembled %+v; want the default target's App and no edge", on)
 	}
 
-	missing := BuildPullRequestComments(commentsConfig(t, true, true), slog.Default())
+	missing := BuildPullRequestComments(t.Context(), commentsConfig(t, true, true), slog.Default())
 	if missing == nil || len(missing.ByTarget) != 0 {
 		t.Errorf("a missing key assembled %+v; want no App for its target", missing)
 	}
@@ -94,4 +99,50 @@ func TestACommentsAppsRefusalsAreTheLoopsOwn(t *testing.T) {
 		errors.Is(got, server.ErrCommentNotReached) {
 		t.Errorf("an error of neither kind became %v", got)
 	}
+}
+
+// stallingParameters is an identity store that answers nothing until the asker gives up.
+type stallingParameters struct{ asked atomic.Int32 }
+
+func (s *stallingParameters) Get(ctx context.Context, _ string) (awsssm.Parameter, error) {
+	s.asked.Add(1)
+	<-ctx.Done()
+
+	return awsssm.Parameter{}, ctx.Err()
+}
+
+// A SLOW STORE DELAYS THE START BY ONE BOUND, HOWEVER MANY TARGETS HOLD A COMMENTS APP (#991): every
+// key's read shares commentsKeysRead, and a key not read by then comments on nothing.
+func TestCommentsKeysFromASlowStoreShareOneBound(t *testing.T) {
+	t.Parallel()
+
+	body := "github:\n  org: acme\n  app_id: 1\n  installation_id: 2\n" +
+		"  comments_app:\n    app_id: 999\n    installation_id: 1000\n" +
+		"targets:\n  - name: beta\n    org: beta\n    app_id: 3\n    installation_id: 4\n" +
+		"    comments_app:\n      app_id: 5\n      installation_id: 6\n" +
+		"server:\n  identity_dir: " + t.TempDir() + "\n  identity:\n    backend: aws-ssm\n" +
+		"    aws_ssm:\n      region: us-west-2\n      prefix: /billet/prod\n" +
+		"  max_vcpu: 4\n  max_memory: 8GiB\n  pull_request_comments:\n    enabled: true\n"
+
+	cfg, err := config.Parse("billet.yaml", []byte(body))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		store := &stallingParameters{}
+		start := time.Now()
+
+		out := buildPullRequestComments(t.Context(), cfg, slog.New(slog.DiscardHandler),
+			func(*config.IdentitySSMConfig) keyParameters { return store })
+
+		if took := time.Since(start); took > commentsKeysRead {
+			t.Errorf("two stalled keys held the start %s, want %s at most", took, commentsKeysRead)
+		}
+
+		if store.asked.Load() != 2 || out == nil || len(out.ByTarget) != 0 {
+			t.Errorf("asked %d times, %d targets commenting, want both asked and none commenting",
+				store.asked.Load(), len(out.ByTarget))
+		}
+	})
 }

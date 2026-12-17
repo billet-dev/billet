@@ -1,0 +1,108 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BilletMicroVMImageCreate",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateMicrovmImage"
+      ],
+      "Resource": [
+        "*"
+      ],
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sh.billet.owner"
+          ]
+        },
+        "Null": {
+          "aws:RequestTag/sh.billet.owner": "false"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMImageTag",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:TagResource"
+      ],
+      "Resource": [
+        "*"
+      ],
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sh.billet.owner"
+          ]
+        },
+        "Null": {
+          "aws:RequestTag/sh.billet.owner": "false",
+          "aws:ResourceTag/sh.billet.owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMImageTagOwn",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:TagResource"
+      ],
+      "Resource": [
+        "*"
+      ],
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sh.billet.owner"
+          ]
+        },
+        "Null": {
+          "aws:RequestTag/sh.billet.owner": "false",
+          "aws:ResourceTag/sh.billet.owner": "false"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMImageBuildEgress",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:PassNetworkConnector"
+      ],
+      "Resource": [
+        "arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:INTERNET_EGRESS"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMPassBuildRole",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::000000000000:role/TFBUILDROLE"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "lambda.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMImageBuilderRunsNothing",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:RunMicrovm",
+        "lambda:GetMicrovm",
+        "lambda:TerminateMicrovm",
+        "lambda:CreateMicrovmAuthToken",
+        "lambda:SuspendMicrovm",
+        "lambda:ResumeMicrovm",
+        "lambda:UpdateMicrovmImage"
+      ],
+      "Resource": [
+        "*"
+      ]
+    }
+  ]
+}

@@ -309,7 +309,7 @@ func TestAQuotasRefusalSaysWhich(t *testing.T) {
 			t.Fatal(err)
 		}
 		if rec.Code != http.StatusTooManyRequests || got.Error.Code != api.CodeQuotaExceeded ||
-			got.Error.Quota != c.err.Which || got.Error.Message != c.err.Error() ||
+			string(got.Error.Quota) != c.err.Which || got.Error.Message != c.err.Error() ||
 			rec.Header().Get("Retry-After") != c.retry {
 			t.Errorf("%s: %d %+v Retry-After %q", c.err.Which, rec.Code, got, rec.Header().Get("Retry-After"))
 		}

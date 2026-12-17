@@ -119,7 +119,28 @@ Measured on 2026-12-14 on the shared test host, under its heavy lock, on two pin
 
 The backfill read and kept all 7,780 peaks in 23.4 s cold (204,406 pages, every report once), 256 a read and a short write, and a second run read nothing to keep in 0.1 s (245 pages). Every run measured the same 7,982 runs and read the VM's figure for the same 7,730, before and after.
 
-**The 30 s cold target #1043 set is not claimed met.** These series were the test fixture's, 84 bytes each, so this ledger's series cost nothing to read, while the reference ledger's series alone took 33 s cold in #1016's measurement. Keeping the series' figures small too is #2104. Once a release carrying this is installed there, one read-only cold timing on the reference controller is recorded here.
+These series were the test fixture's, 84 bytes each, so this ledger's series cost nothing to read, while the reference ledger's series alone took 33 s cold in #1016's measurement.
+
+**The 30 s cold target is met on the reference deployment.** Its controller (2 vCPU, 1.8 GiB) ran v0.76.0, which carries this and not #2104, on 2026-12-15 at 07:47 UTC, serving throughout. `billet jobs guest-memory backfill`, run once, read 8,102 guest reports without a peak and kept 8,082 in 12.70 s (9.78 s user, 82 MiB peak RSS); the other 20 held no bytes this build decodes, or a lease id the record cannot hold. Then `billet jobs rightsize --since 7d` over the week to 07:47:41 UTC, at most 12,982 runs' detail read, took 10.82 s cold (3.58 s user, 107 MiB peak RSS) and 2.77 s warm straight after. Cold there was the ledger's own pages evicted with `posix_fadvise(DONTNEED)` on its 762 MiB `billet.db` (mincore: 186,083 of 195,108 pages resident before, 2 after, 15,757 after the run), the 5.7 MiB WAL and `-shm` left cached. Whether the backfill delayed the controller's writes was not measured. The read was made by the reference deployment's operator; no copy of its ledger left its host.
+
+## Keeping what each run's series says of it beside the series (#2104)
+
+After #1043 a cold `rightsize` still read every run's whole series, to integrate the CPU over the whole sample intervals inside the run. #2104 keeps the figures it reads of a series in a small row beside it (`job_run_windows`): how much of the run's window, from GitHub starting it to its result, the series covers, and, over the whole intervals inside the window, how much of them it covers and the CPU they hold. They are figures, not a verdict: how much coverage measures a run stays rightsize's rule, applied to the row as to the series, so a change of that rule needs no row derived again. The row is for the window the job's history held when it was derived, and is not read once the history holds another, since GitHub's result can be written again.
+
+The window is known only from GitHub's start and result, which only the control plane holds, so no node can derive it as a node derives a guest report's peak. The control plane derives it with a sweep: every ten minutes a pass reads up to 800 pages of 32 series' keys in lease order (a page holding at most about 40 MiB of series), resuming where the last stopped and starting again from the first once it reads a short last page, and derives a row only for a series whose job has a start and a result and no row for that window of the current derivation's revision. `billet jobs run-windows backfill` runs the same pass to its end. Both derive the row with the one function rightsize itself uses when no row is kept (`rightsize.RunWindowOf`), so a row reads back to the judgement its series would have made. The row is deleted with its series at `server.job_series_retention`, so it never says a run was measured once its series is gone. The detail page does not join a series whose row is kept.
+
+Measured on 2026-12-15 on the shared test host, under its heavy lock, on two pinned CPUs, as #1043 was, against the same synthesised ledger of the reference deployment's shape (16,288 jobs, 7,982 series, 7,780 guest reports with their peaks kept) with one change. Its series were rewritten as the node's own encoding of a point every 5 seconds, every 10 past the first hour, from up to 30 s before each job's start to up to 30 s after its result, every column moving. That made them 11 KB at the median, 20 KB at p90 and 22 KB at most, 90.5 MB in all, and the file 1,015 MB.
+
+| `rightsize --since 7d` | Wall time | Pages read |
+|---|---|---|
+| Before the backfill, cold | 7.2 and 7.2 s | 34,990 and 34,812 (143 MB) |
+| Before the backfill, warm | 2.7 s | 0 |
+| After the backfill, cold | 2.2 and 2.1 s | 3,868 (15.8 MB) |
+| After the backfill, warm | 0.4 s | 0 |
+
+Every run measured the same 7,982 runs, and the report as a whole (every job's figures and recommendation, serialised) hashed the same before and after. The backfill, then reading 256 keys a page, kept all 7,982 rows in 6.7 s cold (32,555 pages, every series once), and a second run found none due in 1.2 s cold (1,803 pages: the series' keys and their jobs' rows), which is what each pass of the sweep reads once it has caught up. The same runs on the fixture's 84-byte series, earlier that day, measured the same report before and after too (2.5 to 2.9 s cold before, 2.1 to 2.2 s after).
+
+The 30 s target was met before this (10.82 s cold on the reference deployment, above), so #2104 is an improvement, not the target: what is measured here is that a cold read no longer reads a series at all once its row is kept. The reference ledger's series took 33 s cold in #1016's measurement, against 7.2 s for these, so its series are larger or its disk slower than this host's. One read-only cold timing on the reference controller, with both backfills run first, is to be recorded here once a release carrying this is installed there.
 
 ## What is not covered
 

@@ -165,6 +165,11 @@ func (d poolRootDisk) GenerationComponents(ctx context.Context, ref string) ([]s
 	return d.store.GenerationComponents(ctx, ref)
 }
 
+// GenerationChrome asks the store.
+func (d poolRootDisk) GenerationChrome(ctx context.Context, ref string) (string, bool, error) {
+	return d.store.GenerationChrome(ctx, ref)
+}
+
 // GoldenSourceLive asks the store.
 func (d poolRootDisk) GoldenSourceLive(ctx context.Context, name string) error {
 	return d.store.GoldenSourceLive(ctx, name)

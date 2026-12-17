@@ -35,6 +35,14 @@ type Target struct {
 	// KeysWithBroker says this host's config takes its tokens from a broker, so no
 	// App key is installed here, whatever the archive carries.
 	KeysWithBroker bool
+	// NoGitHub says this host's config serves no GitHub at all (ADR-065): it names no App and no
+	// target, so it takes no archive of a deployment that had one, and gives an archive that had
+	// none nothing to install.
+	NoGitHub bool
+	// SecondApps are the second Apps (workspaces, comments) the config declares, each
+	// with where its key lands. Every one the archive carries must be here with the
+	// same identity; one here the archive does not carry plans nothing.
+	SecondApps []SecondAppPath
 
 	// LedgerBackend is what THIS host's config says its ledger is — "sqlite",
 	// "postgres", or empty for a config that names none (which is sqlite).
@@ -329,6 +337,8 @@ func planFor(ctx context.Context, a *Archive, t Target, intent Intent) (Plan, er
 
 	p.planAuthority()
 	p.planAppKey()
+	p.planSecondAppKeys()
+	p.checkKeyDestinationsDistinct()
 
 	return p, nil
 }
@@ -363,6 +373,33 @@ func (p *Plan) checkBinaryUnderstandsArchive() {
 // authenticates as nothing and reports a bare 401 on its first poll, hours after
 // whoever ran the restore has gone home.
 func (p *Plan) checkConfigNamesThisApp() {
+	// NO GITHUB ON ONE SIDE ONLY IS REFUSED, EITHER WAY (ADR-065): a deployment that had none
+	// restored beside an App would serve a GitHub its ledger never knew, and one that had an App
+	// restored beside none would lose its key and every target with it.
+	switch m := p.Archive.Manifest; {
+	case m.NoGitHub && p.Target.NoGitHub:
+		return
+	case m.NoGitHub:
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("this backup is of a deployment that served no GitHub, and %s names %s",
+				p.Target.ConfigPath, p.Target.GitHub),
+			Remedy: "restore or recover it with the configuration it had, with no github section and no " +
+				"targets, and add GitHub to that configuration afterwards; billet will not put a deployment " +
+				"that had no GitHub back beside an App",
+		})
+
+		return
+	case p.Target.NoGitHub:
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("%s serves no GitHub, and this backup is of a deployment on %s",
+				p.Target.ConfigPath, m.GitHub),
+			Remedy: "the App key is part of the deployment unit, not an extra — add the github block this " +
+				"backup belongs to, or point --config at the configuration that has it",
+		})
+
+		return
+	}
+
 	if p.Target.GitHub.Same(p.Archive.Manifest.GitHub) {
 		return
 	}
@@ -1205,6 +1242,12 @@ func (p *Plan) planAppKey() {
 		return
 	}
 
+	// NO GITHUB, NO KEY: a deployment that serves none installs none, and one whose archive
+	// says it had none was refused beside a config naming an App (checkConfigNamesThisApp).
+	if p.Target.NoGitHub || p.Archive.Manifest.NoGitHub {
+		return
+	}
+
 	// THE ARCHIVE HAS NONE AND THE CONFIG WANTS ONE: nothing here could install it,
 	// and a control plane restored without it fails its first token.
 	if p.Archive.Manifest.KeysWithBroker {
@@ -1243,6 +1286,18 @@ func (p *Plan) planOneAppKey(entry, field, path, what string) {
 			What: fmt.Sprintf("%s names no %s, so billet has nowhere to put "+
 				"this deployment's %s", p.Target.ConfigPath, field, what),
 			Remedy: fmt.Sprintf("set %s in that config and run this again", field),
+		})
+
+		return
+	}
+
+	// A PATH THAT CLIMBS WITH ".." can name one directory to the check below, which cleans it, and
+	// another to the kernel, which resolves it after any link before it.
+	if hasParentElement(path) {
+		p.refuse(lifeops.Refusal{
+			What: fmt.Sprintf("%s names %s as %s, which climbs with \"..\"", p.Target.ConfigPath, path, field),
+			Remedy: fmt.Sprintf("name %s without \"..\"; billet will not install a key where a link and the "+
+				"spelling could disagree on the directory", field),
 		})
 
 		return

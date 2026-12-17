@@ -308,9 +308,9 @@ func samePublished(src, dst string) error {
 // state file: the golden carries the device its capture asked the hold over, and a
 // fork's is reached only through its own jail, by this node.
 func (p *Provider) restoreInto(
-	ctx context.Context, api *vmmAPI, j jail, spec provider.Spec, res resources,
+	ctx context.Context, api *vmmAPI, j jail, spec provider.Spec, res resources, held *leaseLock,
 ) (*Instance, error) {
-	md, err := metadata(spec)
+	md, err := metadata(spec, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +347,22 @@ func (p *Provider) restoreInto(
 	// identity and random state, and one never proved unique is never released, so it
 	// runs nothing, and the unwind ends it. Recorded before the release, so a fork found
 	// released and running is one this node proved.
-	id, revision, err := p.proveUnique(ctx, spec.Name)
+	//
+	// WITHOUT THE HOST-WIDE SHARE WHILE IT IS ASKED (#1051): a guest that does not answer
+	// is asked until proveTimeout, and every List on the host would wait on it. The lease's
+	// own lock stays held, so no teardown of it runs meanwhile.
+	var (
+		id       guesthold.Identity
+		revision int
+	)
+
+	err = held.withoutHost(ctx, func() error {
+		var proveErr error
+
+		id, revision, proveErr = p.proveUnique(ctx, spec.Name)
+
+		return proveErr
+	})
 	if err != nil {
 		// A GUEST THAT SAYS IT WAS RELEASED may be running its job on this lease's metadata,
 		// which it was given before it was asked, so its job never starts cold (#939).
@@ -428,8 +443,26 @@ func (p *Provider) restoreInto(
 
 	// ONLY ONCE IT RUNS WITH ITS OWN METADATA: a fork released before that would read
 	// an empty document, and one never released runs nothing, which the unwind ends.
+	//
+	// A RUNNER'S FORK WHOSE RELEASE WAS WRITTEN WHOLE AND NEITHER ANSWERED NOR REFUSED WITHIN ITS
+	// BOUND IS TAKEN AS RELEASED (#1057): its guest may have read the release and gone on to register
+	// its runner and start its job, which an unwind would kill. It
+	// proved itself unique, so it reaches its network as one released. If it did go on, its job's
+	// end ends it; if its hold ended without releasing it, it runs nothing, as a cold guest whose
+	// agent exits does, and the listener's watch of an offline member retires it. A workspace's or
+	// a browser's is unwound: what its start asks of its guest next would find a held one at once.
+	unconfirmed := false
+
 	if err := p.releaseHold(ctx, spec.Name); err != nil {
-		return nil, err
+		if !spec.Forked || spec.Workload != provider.WorkloadJob || !errors.Is(err, errReleaseUnconfirmed) {
+			return nil, err
+		}
+
+		p.log.Warn("a runner's fork neither answered nor refused the release written to it, so it is taken as "+
+			"released: it may be running its job, and if it is not, the listener retires its runner as offline",
+			"instance", spec.Name, "error", err)
+
+		unconfirmed = true
 	}
 
 	released := p.phaseTime()
@@ -439,7 +472,7 @@ func (p *Provider) restoreInto(
 		"barrier_ms", proved.Sub(loaded).Milliseconds(), "prepare_ms", (prepared.Sub(proved) - asked).Milliseconds(),
 		"asks_ms", asked.Milliseconds(),
 		"release_ms", released.Sub(prepared).Milliseconds(), "total_ms", released.Sub(begun).Milliseconds(),
-		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts))
+		"guest_steps", guestSteps(steps), "guest_parts", guestParts(parts), "release_confirmed", !unconfirmed)
 
 	return &Instance{ID: spec.Name, Name: spec.Name, Running: true}, nil
 }

@@ -73,22 +73,25 @@ type JobStats struct {
 	Before *StatsBefore `json:"before"`
 }
 
+// StatsBeforeState is what became of a comparison with the window before.
+type StatsBeforeState string
+
 // The states of a comparison with the window before, a closed set.
 const (
 	// BeforeCompared: both windows are whole, and the ledger was recording jobs before the
 	// window before began; Tiers holds its figures.
-	BeforeCompared = "compared"
+	BeforeCompared StatsBeforeState = "compared"
 	// BeforePartial: the jobs the caller may see in this window or the one before are more than one read takes, so one
 	// lost its oldest and a change between them would be the bound's.
-	BeforePartial = "partial"
+	BeforePartial StatsBeforeState = "partial"
 	// BeforeUnrecorded: the ledger records no job that started before the window before
 	// began, so it may not have been recording then, and its few jobs or none say nothing.
-	BeforeUnrecorded = "unrecorded"
+	BeforeUnrecorded StatsBeforeState = "unrecorded"
 	// BeforeUnreadable: the window before could not be read.
-	BeforeUnreadable = "unreadable"
+	BeforeUnreadable StatsBeforeState = "unreadable"
 	// BeforeNotInTime: the window before was not read in time for this answer; it is still
 	// being read, and a request a moment later is likely to have it.
-	BeforeNotInTime = "not_in_time"
+	BeforeNotInTime StatsBeforeState = "not_in_time"
 )
 
 // StatsBefore is the window just before a statistics answer's, over the same jobs the caller
@@ -100,10 +103,10 @@ const (
 // nothing of any one repository.
 type StatsBefore struct {
 	// State is compared, partial, unrecorded, unreadable or not_in_time.
-	State string      `json:"state"`
-	Since string      `json:"since"`
-	Until string      `json:"until"`
-	Tiers []TierStats `json:"tiers"`
+	State StatsBeforeState `json:"state"`
+	Since string           `json:"since"`
+	Until string           `json:"until"`
+	Tiers []TierStats      `json:"tiers"`
 }
 
 // TierStats is one tier's figures.

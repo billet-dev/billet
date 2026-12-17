@@ -36,6 +36,13 @@ const GoldenTooOldDetail = "golden_too_old: its golden is too old for a schedule
 const NodeTooOldDetail = "node_too_old: its host is older than the control plane, which carries no scheduled " +
 	"run there: upgrade the host"
 
+// EgressMismatchDetail and EgressUnmeasuredDetail are a strict context's session refused at its start
+// (#1565): the refused compute's detail, closed, which its session's end reads as its reason.
+const (
+	EgressMismatchDetail   = "egress_mismatch: its measured address is not its strict context's pin"
+	EgressUnmeasuredDetail = "egress_unmeasured: its strict context's session's address could not be measured"
+)
+
 // ModeUnsavedDetail is what the control plane records as a workspace compute's detail when a
 // scheduled run's start, made before #1321's PR 3, asks its agent in the default mode, which no
 // run is started in any more, and is ended rather than sent: its owner saves the schedule's mode.
@@ -67,16 +74,14 @@ const (
 	StateNeedsRecovery State = "needs_recovery"
 )
 
-// Valid reports whether s is one of the closed vocabulary.
-func (s State) Valid() bool {
-	switch s {
-	case StateCreating, StateRunning, StateSuspending, StateSuspended, StateResuming,
-		StateDestroying, StateDestroyed, StateFailed, StateNeedsRecovery:
-		return true
-	default:
-		return false
-	}
+// States is every state a workspace may be in, in the order a life passes through them.
+func States() []State {
+	return []State{StateCreating, StateRunning, StateSuspending, StateSuspended, StateResuming, StateDestroying,
+		StateDestroyed, StateFailed, StateNeedsRecovery}
 }
+
+// Valid reports whether s is one of the closed vocabulary.
+func (s State) Valid() bool { return slices.Contains(States(), s) }
 
 // Terminal reports whether s has no successor.
 func (s State) Terminal() bool { return s == StateDestroyed || s == StateFailed }
@@ -95,6 +100,11 @@ const (
 	// its process memory, its old system disk and its suspensions given up.
 	RequestRecover Request = "recover"
 )
+
+// Requests are every request a workspace may hold, none included (#2111), which the API's words are held to.
+func Requests() []Request {
+	return []Request{RequestNone, RequestSuspend, RequestResume, RequestDestroy, RequestRecover}
+}
 
 // Valid reports whether r is one of the closed vocabulary.
 func (r Request) Valid() bool {
@@ -209,6 +219,19 @@ const (
 	GoldenRemoving   GoldenState = "removing"
 	GoldenRemoved    GoldenState = "removed"
 	GoldenFailed     GoldenState = "failed"
+)
+
+// GoldenChrome is what a browser golden's builder said of Chrome's directory at its hold (#1109),
+// the guest's word: a closed set, empty for nothing said.
+type GoldenChrome string
+
+const (
+	// GoldenChromeVerified: the builder's guest said Chrome's directory matched the digest its
+	// image's completion said, which its node gave it.
+	GoldenChromeVerified GoldenChrome = "verified"
+	// GoldenChromeUnverified: its node gave no digest to compare (a generation whose completion
+	// said none), or an older node or guest checked nothing.
+	GoldenChromeUnverified GoldenChrome = "unverified"
 )
 
 // GoldenKind is what a golden is restored as. The zero value is a repository's, which
@@ -591,14 +614,12 @@ const agentStartHint = "start it again from the workspace's terminal with " +
 	"`sudo systemctl restart billet-guest-coding-agent` once a minute has passed since its removal was refused"
 
 // Valid reports whether r is one of the reasons.
-func (r RemovalRefusal) Valid() bool {
-	switch r {
-	case RemovalUnsaved, RemovalUnread, RemovalNotRunning, RemovalUnsavedAgentRestarted, RemovalUnreadAgentRestarted,
-		RemovalUnsavedAgentStopped, RemovalUnreadAgentStopped:
-		return true
-	default:
-		return false
-	}
+func (r RemovalRefusal) Valid() bool { return slices.Contains(RemovalRefusals(), r) }
+
+// RemovalRefusals are why a removal may be refused (#2111), the one list Valid and the API read.
+func RemovalRefusals() []RemovalRefusal {
+	return []RemovalRefusal{RemovalUnsaved, RemovalUnread, RemovalNotRunning, RemovalUnsavedAgentRestarted,
+		RemovalUnreadAgentRestarted, RemovalUnsavedAgentStopped, RemovalUnreadAgentStopped}
 }
 
 // Describe is how a refusal is shown to the owner and an operator, or "" for none.
@@ -848,6 +869,10 @@ type Golden struct {
 	// it (#1321): at its capture, or at a launch refused for a golden too old. Zero is
 	// could-not-tell, which decides nothing; recorded once, never changed.
 	BarrierRevision int
+	// Chrome is what a browser golden's builder said of Chrome's directory at its hold, as its
+	// node said it (#1109): GoldenChromeVerified, GoldenChromeUnverified, or empty where nothing
+	// was said. The guest's word, never billet's proof; recorded once, never changed.
+	Chrome GoldenChrome
 	// Application is the application the golden was built from (#518): the canonical
 	// encoding of its repository's .billet/golden.yaml (goldenspec), read at
 	// ApplicationCommit, whose file's digest as read is ApplicationDigest. Written once,
@@ -1122,6 +1147,9 @@ const (
 	// CloneRefused is a clone that ended without the repository, for its CloneRefusal.
 	CloneRefused CloneState = "refused"
 )
+
+// CloneStates is every state a clone asked may be in; its zero value, no clone asked, is none of them.
+func CloneStates() []CloneState { return []CloneState{ClonePending, CloneCloned, CloneRefused} }
 
 // CloneRefusal is why a workspace's clone was refused (#1150): a closed set, never
 // anything git or the guest wrote. The guest's own reasons are its word, and decide

@@ -62,6 +62,37 @@ func NewContextStore(block *config.BrowserContextsConfig) (contextstore.Store, e
 	return contextstore.NewDirectory(block.Store.Directory)
 }
 
+// ContextBucketRetention is what server.browsers.contexts' bucket keeps of a deleted
+// version's object (#1185), asked of the bucket itself, of deployment's versions where it is
+// named and of every deployment's under the store's prefix otherwise; bucket is false for a
+// store that is no bucket, which keeps nothing a delete removed.
+func ContextBucketRetention(ctx context.Context, block *config.BrowserContextsConfig, deployment string,
+) (contextstore.Retention, bool, error) {
+	s3 := block.ContextStoreS3()
+	if s3 == nil {
+		return contextstore.Retention{}, false, nil
+	}
+
+	store, err := contextstore.NewS3(*s3, awscreds.Default())
+	if err != nil {
+		return contextstore.Retention{}, true, err
+	}
+
+	retention, err := store.Retention(ctx, deployment)
+
+	return retention, true, err
+}
+
+// contextStoreIdentity is the identity of the store server.browsers.contexts names, as its
+// versions record it, without making the store (a directory's is created when made).
+func contextStoreIdentity(block *config.BrowserContextsConfig) string {
+	if s3 := block.ContextStoreS3(); s3 != nil {
+		return contextstore.S3Identity(*s3)
+	}
+
+	return contextstore.DirectoryIdentity(block.Store.Directory)
+}
+
 // contextsKept says server.browsers.contexts names a store.
 func contextsKept(cfg *config.Config) bool {
 	return cfg.Server != nil && cfg.Server.Browsers != nil && cfg.Server.Browsers.Contexts != nil
@@ -404,25 +435,51 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Restorable answers the pack session s restores from version v, once everything a push
+// holds it to holds now: the version is its session's context's, has a profile, is kept in
+// this control plane's store, and its context's data key stands (a deleted context's is
+// shredded). A start that names a pack its node already holds asks this alone (#1187).
+func (p *browserProfiles) Restorable(ctx context.Context, s browser.Session, v browser.Version) (
+	nodeapi.BrowserProfile, error,
+) {
+	_, want, err := p.restorable(ctx, s, v)
+
+	return want, err
+}
+
+// restorable is Restorable, with the data key a push opens the version under.
+func (p *browserProfiles) restorable(ctx context.Context, s browser.Session, v browser.Version) (
+	alloc.DataKey, nodeapi.BrowserProfile, error,
+) {
+	want := nodeapi.BrowserProfile{Size: v.PlainSize, Digest: v.PlainDigest}
+	if v.ContextID == "" || v.ContextID != s.ContextID {
+		return alloc.DataKey{}, nodeapi.BrowserProfile{}, fmt.Errorf("version %s is not of session %s's context",
+			v.ID, s.ID)
+	}
+
+	if !nodeapi.ValidProfile(want) || v.State == browser.VersionSaving || v.State == browser.VersionFailed {
+		return alloc.DataKey{}, nodeapi.BrowserProfile{}, fmt.Errorf("version %s is %s, with no profile to restore",
+			v.ID, v.State)
+	}
+
+	if err := p.inStore(v); err != nil {
+		return alloc.DataKey{}, nodeapi.BrowserProfile{}, err
+	}
+
+	dk, err := p.versionKey(ctx, v)
+	if err != nil {
+		return alloc.DataKey{}, nodeapi.BrowserProfile{}, err
+	}
+
+	return dk, want, nil
+}
+
 // Push opens the READY version v and writes it to the node that runs session s, and
 // answers the pack once the node verified and kept it.
 func (p *browserProfiles) Push(ctx context.Context, node string, s browser.Session, v browser.Version) (
 	nodeapi.BrowserProfile, error,
 ) {
-	want := nodeapi.BrowserProfile{Size: v.PlainSize, Digest: v.PlainDigest}
-	if v.ContextID == "" || v.ContextID != s.ContextID {
-		return nodeapi.BrowserProfile{}, fmt.Errorf("version %s is not of session %s's context", v.ID, s.ID)
-	}
-
-	if !nodeapi.ValidProfile(want) || v.State == browser.VersionSaving || v.State == browser.VersionFailed {
-		return nodeapi.BrowserProfile{}, fmt.Errorf("version %s is %s, with no profile to restore", v.ID, v.State)
-	}
-
-	if err := p.inStore(v); err != nil {
-		return nodeapi.BrowserProfile{}, err
-	}
-
-	dk, err := p.versionKey(ctx, v)
+	dk, want, err := p.restorable(ctx, s, v)
 	if err != nil {
 		return nodeapi.BrowserProfile{}, err
 	}

@@ -63,7 +63,7 @@ var (
 type StartLiveViewRequest struct {
 	// Mode is view (the session's frames alone) or input (its frames, and the pointer,
 	// keys and text of the viewer holding input).
-	Mode string `json:"mode"`
+	Mode browser.ViewMode `json:"mode"`
 	// TTLSeconds is how long the token may open views for: zero is ten minutes, and it
 	// is at least 30 seconds and at most an hour. A view already open ends with the
 	// token's revocation, its key's, or the session's end, never with this.
@@ -72,9 +72,9 @@ type StartLiveViewRequest struct {
 
 // LiveViewResponse is one live view's token as it is kept: never the token itself.
 type LiveViewResponse struct {
-	ID        string `json:"id"`
-	SessionID string `json:"session_id"`
-	Mode      string `json:"mode"`
+	ID        string           `json:"id"`
+	SessionID string           `json:"session_id"`
+	Mode      browser.ViewMode `json:"mode"`
 	// URL is the session's view, a WebSocket. The token goes in its subprotocols, never
 	// in the URL: offer Subprotocol and "billet.token." followed by the token.
 	URL         string `json:"url,omitempty"`
@@ -161,7 +161,7 @@ func (a *API) mintLiveView(w http.ResponseWriter, r *http.Request, g *webauth.Gr
 		return
 	}
 
-	mode := browser.ViewMode(req.Mode)
+	mode := req.Mode
 
 	ttl := browser.DefaultViewTTL
 	if req.TTLSeconds != 0 {
@@ -236,7 +236,7 @@ func liveViewRefusal(err error) *Refusal {
 
 // liveViewResponse is v as the API answers it, without its token.
 func (a *API) liveViewResponse(v browser.LiveView) LiveViewResponse {
-	out := LiveViewResponse{ID: v.ID, SessionID: v.SessionID, Mode: string(v.Mode), Subprotocol: LiveViewSubprotocol,
+	out := LiveViewResponse{ID: v.ID, SessionID: v.SessionID, Mode: v.Mode, Subprotocol: LiveViewSubprotocol,
 		CreatedAt: timeStamp(v.CreatedAt), ExpiresAt: v.ExpiresAt.UTC().Format(time.RFC3339Nano)}
 
 	if a.cdpOrigin != "" {

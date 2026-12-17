@@ -632,10 +632,20 @@ func TestAnOpenRoutedGuestsRulesArePutBackWithoutTheHostsRoutes(t *testing.T) {
 	before := len(f.allScripts())
 	h.verify(t.Context())
 
-	if after := f.allScripts()[before:]; !slices.ContainsFunc(after, func(s string) bool {
+	after := f.allScripts()[before:]
+
+	if !slices.ContainsFunc(after, func(s string) bool {
 		return strings.Contains(s, "add rule ip billet_egress_nat dns_"+guestKey+" udp dport 53")
 	}) {
 		t.Errorf("an open routed guest's rules were not put back while the routes could not be read:\n%s",
+			strings.Join(after, "\n"))
+	}
+
+	// AND ITS REFUSAL WITH THEM, AS IT WAS WRITTEN (#2093), not its DNS alone.
+	if !slices.ContainsFunc(after, func(s string) bool {
+		return strings.Contains(s, "goto refuse_"+guestKey) && strings.Contains(s, "10.0.0.0/8")
+	}) {
+		t.Errorf("an open routed guest's refusal was not put back while the routes could not be read:\n%s",
 			strings.Join(after, "\n"))
 	}
 }

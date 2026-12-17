@@ -7,6 +7,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
@@ -98,14 +99,14 @@ func (e *edgeWorkspaces) RepositoryGoldenRequest(ctx context.Context, ws workspa
 		requestable = !has
 	}
 
-	return &api.RepositoryGoldenRequest{ID: r.ID, State: string(r.State), RequestedAt: r.RequestedAt,
+	return &api.RepositoryGoldenRequest{ID: r.ID, State: apiwire.GoldenRequestState(r.State), RequestedAt: r.RequestedAt,
 		Requestable: requestable}
 }
 
 // goldenRequestRefusal is a request's error as the API answers it: the ledger's own refusals in
 // their words, and a workspace's otherwise.
 func goldenRequestRefusal(err error, repository string) error {
-	refuse := func(status int, code, words string) error {
+	refuse := func(status int, code apiwire.ErrorCode, words string) error {
 		return &api.Refusal{Status: status, Code: code, Message: words}
 	}
 

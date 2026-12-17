@@ -114,7 +114,19 @@ type SnapshotEvidence struct {
 	// will prove. Zero when it could not tell. A capture's alone, and outside what a restore
 	// compares, which judges each fork by its own proof.
 	BarrierRevision int
+	// Chrome is what a browser golden's builder said of Chrome's directory at its hold (#1109):
+	// ChromeVerified only where it said it matched the digest its generation's completion said and
+	// that is the digest the backend gave it, ChromeUnverified where it compared none, and empty
+	// where it said nothing or the golden is no browser golden. The guest's word, never the
+	// backend's proof; a capture's alone, and outside what a restore compares.
+	Chrome string
 }
+
+// What a browser golden's builder said of Chrome's directory (SnapshotEvidence.Chrome).
+const (
+	ChromeVerified   = "verified"
+	ChromeUnverified = "unverified"
+)
 
 // Missing names the first field the evidence leaves empty, or "" when none is.
 func (e SnapshotEvidence) Missing() string {

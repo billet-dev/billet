@@ -19,6 +19,7 @@
   },
   "stopped": true,
   "nothing_started": true,
+  "egress_refused": "WorkspaceResult.egress_refused",
   "not_attempted": true,
   "storage_denied": {
     "deny": "WorkspaceResult.storage_denied.deny",

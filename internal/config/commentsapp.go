@@ -20,8 +20,8 @@ type CommentsAppConfig struct {
 	// nothing signs with it.
 	ClientID       string `yaml:"client_id,omitempty"`
 	InstallationID int64  `yaml:"installation_id"`
-	// PrivateKeyPath is the App's private key. Under the file identity backend only, as a workspaces
-	// App's is: Parameter Store, a token broker and the backup archive do not carry it yet (#991).
+	// PrivateKeyPath is the App's private key, kept as a workspaces App's is: a file under the file
+	// identity backend, the store's parameter under aws-ssm, where this is refused (#991).
 	PrivateKeyPath string `yaml:"private_key_path"`
 }
 
@@ -161,14 +161,18 @@ func (c *Config) validateCommentsAppKeyPaths(keyPaths map[string]string) []error
 		switch {
 		case c.Server != nil && c.Server.TokenBroker != nil:
 			errs = append(errs, fmt.Errorf("%s is written and server.token_broker is set: a broker mints no "+
-				"comments token, and a comments App's key is kept only in a file on this host (%s)", where,
-				WorkspacesAppKeyFollowUp))
+				"comments token yet, and a brokered deployment holds no key (%s)", where,
+				BrokerSecondAppsFollowUp))
 
 			continue
 		case c.Server != nil && c.Server.IdentityBackendKind() == IdentitySSM:
-			errs = append(errs, fmt.Errorf("%s is written and server.identity.backend is %s: a comments App's "+
-				"key is kept only in a file under the file backend so far (%s)", where, IdentitySSM,
-				WorkspacesAppKeyFollowUp))
+			// ONE PLACE FOR THE KEY, as the runner key's and a workspaces App's rule say.
+			if ca.PrivateKeyPath != "" {
+				errs = append(errs, fmt.Errorf("%s.private_key_path is written and server.identity.backend is "+
+					"%s, which are two spellings of where the key lives. With this backend the key is a "+
+					"SecureString under %s, so remove the path; `billet github-app create --comments` "+
+					"writes it there", where, IdentitySSM, c.Server.identityPrefix()))
+			}
 
 			continue
 		}

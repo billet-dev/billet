@@ -721,3 +721,15 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// MaxBrowserStreams IS WHAT THE EDGE HOLDS (#2176): its CDP connections' and its live views' slots
+// together, which a CDPSource sizes its watches by.
+func TestMaxBrowserStreamsIsWhatTheEdgeHolds(t *testing.T) {
+	t.Parallel()
+
+	r := newCDPRig(t)
+
+	if got := cap(r.srv.cdps.slots) + cap(r.srv.views.slots); got != MaxBrowserStreams {
+		t.Errorf("the edge holds %d browser streams, MaxBrowserStreams says %d", got, MaxBrowserStreams)
+	}
+}

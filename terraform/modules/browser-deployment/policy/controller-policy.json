@@ -1,0 +1,40 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BilletSealingKeys",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": [
+        "arn:aws:kms:us-west-2:000000000000:key/TFSEALINGKEY"
+      ]
+    },
+    {
+      "Sid": "BilletBrowserContextObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::tfcontextsbucket/contexts/*/browser-contexts/*"
+      ]
+    },
+    {
+      "Sid": "BilletBrowserContextBucketRetention",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketVersioning",
+        "s3:GetLifecycleConfiguration"
+      ],
+      "Resource": [
+        "arn:aws:s3:::tfcontextsbucket"
+      ]
+    }
+  ]
+}

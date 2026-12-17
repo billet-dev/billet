@@ -66,7 +66,7 @@ export const turnedOnWords: Record<Exclude<TurnedOn, "on">, string> = {
 };
 
 const serviceWords: Record<string, string> = {
-  google: "Chrome or Android",
+  google: "Chrome, Chromium or Android",
   mozilla: "Firefox",
   apple: "Safari or an iPhone",
   microsoft: "Windows",

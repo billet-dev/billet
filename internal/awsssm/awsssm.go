@@ -109,8 +109,11 @@ func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 // giving it a redacted rendering would make it look safe to log — which is the
 // opposite of what a caller should conclude. Nothing in billet prints one.
 type Parameter struct {
-	Name    string
-	Value   string
+	Name  string
+	Value string
+	// Type is Parameter Store's word for how the value is kept: SecureString for a value
+	// encrypted at rest, String or StringList for one that is not.
+	Type    string
 	Version int64
 }
 
@@ -124,6 +127,7 @@ func (c *Client) Get(ctx context.Context, name string) (Parameter, error) {
 		Parameter struct {
 			Name    string `json:"Name"`
 			Value   string `json:"Value"`
+			Type    string `json:"Type"`
 			Version int64  `json:"Version"`
 		} `json:"Parameter"`
 	}
@@ -154,6 +158,7 @@ func (c *Client) Get(ctx context.Context, name string) (Parameter, error) {
 	return Parameter{
 		Name:    out.Parameter.Name,
 		Value:   out.Parameter.Value,
+		Type:    out.Parameter.Type,
 		Version: out.Parameter.Version,
 	}, nil
 }

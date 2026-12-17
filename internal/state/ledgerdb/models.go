@@ -107,27 +107,31 @@ type BrowserContext struct {
 	DeletedAt      string
 	DeletedBy      string
 	AllowedHosts   string
+	StrictEgress   int64
+	EgressPin      string
+	EgressPinnedAt string
 }
 
 type BrowserContextVersion struct {
-	ID          string
-	ContextID   string
-	SessionID   string
-	State       string
-	GoldenID    string
-	Chrome      string
-	Identity    string
-	ObjectKey   string
-	Store       string
-	DataKeyID   string
-	PlainSize   int64
-	PlainDigest string
-	SealedSize  int64
-	Reason      string
-	SaveBy      string
-	CreatedAt   string
-	SettledAt   string
-	BlobGoneAt  string
+	ID                  string
+	ContextID           string
+	SessionID           string
+	State               string
+	GoldenID            string
+	Chrome              string
+	Identity            string
+	ObjectKey           string
+	Store               string
+	DataKeyID           string
+	PlainSize           int64
+	PlainDigest         string
+	SealedSize          int64
+	Reason              string
+	SaveBy              string
+	CreatedAt           string
+	SettledAt           string
+	BlobGoneAt          string
+	BlobAttemptFailedAt string
 }
 
 type BrowserKeepaliveRun struct {
@@ -198,6 +202,7 @@ type BrowserSession struct {
 	KeepAliveRun     string
 	AllowedHosts     string
 	EgressPreference string
+	StrictEgress     int64
 }
 
 type BrowserSessionEgress struct {
@@ -314,6 +319,7 @@ type Golden struct {
 	Rebuild           string
 	RootBytes         int64
 	Sizes             string
+	Chrome            string
 }
 
 type GoldenCopy struct {

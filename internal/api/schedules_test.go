@@ -326,6 +326,19 @@ func TestAScheduleIsRecordedOnlyAsItsRulesAllow(t *testing.T) {
 		}
 	}
 
+	// A CLOSED WORD A REQUEST NAMES WRONGLY IS REFUSED BY THE SCHEDULE'S OWN RULE, which names it (#2111): never
+	// by the decoder of a body its typed members now read.
+	for word, bad := range map[string]string{
+		"funday": strings.Replace(good, `"friday"`, `"funday"`, 1),
+		"codex":  strings.Replace(good, `"prompt"`, `"agent":"codex","prompt"`, 1),
+		"plan":   strings.Replace(good, `"acceptEdits"`, `"plan"`, 1),
+	} {
+		if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", bad); code !=
+			http.StatusBadRequest || !strings.Contains(string(body), word) {
+			t.Errorf("a request naming %q answered %d %s, want 400 naming it", word, code, body)
+		}
+	}
+
 	if len(f.created) != 1 {
 		t.Errorf("a refused schedule reached the backend: %+v", f.created)
 	}
@@ -447,7 +460,7 @@ func TestARefusedSuspendNamesAMissingSealingKey(t *testing.T) {
 		g := person(t, "")
 		mine := "/api/v1/schedules/" + scheduleID(1)
 
-		want := ""
+		var want apiwire.SuspensionDetail
 		if missing {
 			want = api.SuspensionNoSealingKey
 		}
@@ -469,7 +482,7 @@ func TestARefusedSuspendNamesAMissingSealingKey(t *testing.T) {
 			judged++
 
 			wantHere := want
-			if r.Suspension != string(schedule.SuspensionRefused) {
+			if string(r.Suspension) != string(schedule.SuspensionRefused) {
 				wantHere = ""
 			}
 

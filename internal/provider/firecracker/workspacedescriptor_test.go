@@ -15,7 +15,7 @@ func TestAWorkspacesMetadataNamesItsGolden(t *testing.T) {
 	spec := aCheckoutSpec(t)
 	spec.Workspace.GoldenID = golden
 
-	doc, err := metadata(spec)
+	doc, err := metadata(spec, nil)
 	if err != nil {
 		t.Fatalf("metadata: %v", err)
 	}
@@ -30,7 +30,7 @@ func TestAWorkspacesMetadataNamesItsGolden(t *testing.T) {
 
 	spec.Workspace.GoldenID = ""
 
-	if doc, err = metadata(spec); err != nil {
+	if doc, err = metadata(spec, nil); err != nil {
 		t.Fatalf("metadata: %v", err)
 	}
 

@@ -58,7 +58,7 @@ func TestAScheduledRunOpensAWorkspaceAskedItsPrompt(t *testing.T) {
 
 	var refused apiwire.RunResponse
 	if err := json.Unmarshal([]byte(printed), &refused); err != nil || refused.Outcome != "refused" ||
-		refused.Reason != string(schedule.ReasonNoHome) || refused.WorkspaceID != "" {
+		refused.Reason != apiwire.ReasonNoHome || refused.WorkspaceID != "" {
 		t.Fatalf("a run before any home was proved printed %s (%v), want refused for no_home", printed, err)
 	}
 

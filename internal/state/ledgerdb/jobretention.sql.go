@@ -81,6 +81,21 @@ func (q *Queries) DeleteRetiredJobGuestReports(ctx context.Context, stamp string
 	return result.RowsAffected()
 }
 
+const deleteRetiredJobRunWindows = `-- name: DeleteRetiredJobRunWindows :execrows
+DELETE FROM job_run_windows
+ WHERE lease_id IN (SELECT lease_id FROM job_history WHERE series_retired_at = CAST($1 AS TEXT))
+`
+
+// What the series of the jobs a series batch stamped said of their runs, which
+// goes with them (#2104): a run is measured only while its series is kept.
+func (q *Queries) DeleteRetiredJobRunWindows(ctx context.Context, stamp string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteRetiredJobRunWindows, stamp)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteRetiredJobSeries = `-- name: DeleteRetiredJobSeries :execrows
 DELETE FROM job_series
  WHERE lease_id IN (SELECT lease_id FROM job_history WHERE series_retired_at = CAST($1 AS TEXT))

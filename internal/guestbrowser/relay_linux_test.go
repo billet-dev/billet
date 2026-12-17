@@ -351,7 +351,7 @@ func TestOnlyAMicroVMsChromeIsStartedWithTheRelayAsItsProxy(t *testing.T) {
 	b := &browser{id: Identity{}, profile: "/p"}
 	relay := "--proxy-server=http://127.0.0.1:9223"
 
-	micro := NewEngine(Config{Launches: "/l", DevToolsPort: 9222, EgressPort: 9223}).launchArgs(b, Addition{Args: []string{"--x"}})
+	micro := NewEngine(Config{MicroVM: true, Launches: "/l", DevToolsPort: 9222, EgressPort: 9223}).launchArgs(b, Addition{Args: []string{"--x"}})
 	if !slices.Contains(micro, relay) || micro[len(micro)-1] != "about:blank" || micro[len(micro)-2] != "--x" {
 		t.Errorf("a MicroVM's Chrome is started with %q", micro)
 	}
@@ -399,7 +399,7 @@ func TestAMicroVMEngineWithARelayItCouldNotServeServesNothing(t *testing.T) {
 		ls[i] = loopback(t)
 	}
 
-	e := NewEngine(Config{User: "nobody", State: t.TempDir(), Launches: t.TempDir(), DevToolsPort: 9222, EgressPort: 9222,
+	e := NewEngine(Config{User: "nobody", State: t.TempDir(), MicroVM: true, Launches: t.TempDir(), DevToolsPort: 9222, EgressPort: 9222,
 		EgressSocket: "/run/x.sock"})
 
 	err := ServeOn(t.Context(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})

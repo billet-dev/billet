@@ -24,6 +24,8 @@ WorkspaceResult.stopped tag omitempty
 WorkspaceResult.stopped bool
 WorkspaceResult.nothing_started tag omitempty
 WorkspaceResult.nothing_started bool
+WorkspaceResult.egress_refused tag omitempty
+WorkspaceResult.egress_refused string
 WorkspaceResult.not_attempted tag omitempty
 WorkspaceResult.not_attempted bool
 WorkspaceResult.storage_denied tag omitempty

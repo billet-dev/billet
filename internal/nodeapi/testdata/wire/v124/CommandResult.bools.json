@@ -49,6 +49,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -212,6 +213,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -375,6 +377,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -537,6 +540,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -699,6 +703,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -862,6 +867,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -1024,6 +1030,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -1186,6 +1193,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -1349,6 +1357,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -1512,6 +1521,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -1675,6 +1685,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -1838,6 +1849,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -2001,6 +2013,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -2164,6 +2177,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -2327,6 +2341,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -2490,6 +2505,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -2653,6 +2669,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -2816,6 +2833,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -2979,6 +2997,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -3142,6 +3161,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -3306,6 +3326,7 @@
         "refused_incomplete": true,
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -3469,6 +3490,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -3631,6 +3653,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -3794,6 +3817,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -3957,6 +3981,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -4120,6 +4145,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "not_attempted": true,
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
@@ -4284,6 +4310,7 @@
         "output": "CommandResult.workspace.hold.output"
       },
       "nothing_started": true,
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -4446,6 +4473,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -4609,6 +4637,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -4772,6 +4801,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -4935,6 +4965,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -5099,6 +5130,7 @@
         "output": "CommandResult.workspace.hold.output"
       },
       "stopped": true,
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"
@@ -5261,6 +5293,7 @@
         ],
         "output": "CommandResult.workspace.hold.output"
       },
+      "egress_refused": "CommandResult.workspace.egress_refused",
       "storage_denied": {
         "deny": "CommandResult.workspace.storage_denied.deny",
         "storage": "CommandResult.workspace.storage_denied.storage"

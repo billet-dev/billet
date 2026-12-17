@@ -52,6 +52,8 @@ const (
 // configuration names no edge or it could not be served.
 type ServingEdge struct {
 	addr net.Addr
+	// guard is what holds its terminals' opens to their installations' allowances (#2102).
+	guard *allowanceGuard
 }
 
 // Addr is where the edge listens, nil when it does not.
@@ -113,6 +115,9 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 		return &ServingEdge{}, nil
 	}
 
+	// WHAT ITS TERMINALS HOLD IS SERVED once the edge listens (#2102).
+	cp.workspacesGuard.store(served.guard)
+
 	return served, nil
 }
 
@@ -122,6 +127,21 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 type edgeTerminals struct {
 	targets []server.Target
 	book    *attachSessions
+}
+
+// edgeForApplicationsAlone says cfg's edge serves applications' keys alone (ADR-065): its
+// configuration names applications' keys, no GitHub target and nothing a person signs in with,
+// neither the sign-in App nor an issuer. Read from the configuration alone, never from a GitHub that
+// did not answer. One naming no applications is no edge for them, and edge.New refuses it as one
+// with nothing to sign anybody in with.
+func edgeForApplicationsAlone(cfg *config.Config) bool {
+	if cfg.Server == nil || cfg.Server.Edge == nil {
+		return false
+	}
+
+	e := cfg.Server.Edge
+
+	return e.Applications != nil && cfg.ServesNoGitHub() && e.GitHub == nil && len(e.OIDC) == 0
 }
 
 // serveEdge builds the edge from cfg over the allocator, binds it, and runs it
@@ -149,8 +169,9 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		return nil, err
 	}
 
-	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031): no person signs in to it.
-	opts.ApplicationsOnly = applicationsOnly
+	// A DEVELOPER'S EDGE IS APPLICATIONS' ALONE (#1031), AND SO IS A DEPLOYMENT'S THAT SERVES NO
+	// GITHUB AND SIGNS NOBODY IN (ADR-065): no person signs in to it.
+	opts.ApplicationsOnly = applicationsOnly || edgeForApplicationsAlone(cfg)
 
 	// EACH ISSUER'S GRANT RESOLVED TO GITHUB'S IDS (#519), now and every few minutes, read by the
 	// edge without waiting on GitHub.
@@ -167,8 +188,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	var bindings *edgePreviews
 	// pushRead is the agent reader web push's notifier reads through, nil where no node wire is served.
 	var pushRead func(context.Context, workspace.Workspace) api.AgentState
-	attach := &edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
-		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}
+	// AN OPEN IS HELD BACK WHILE ITS INSTALLATION'S ALLOWANCE IS NEEDED for the rechecks of the
+	// terminals open on it (#2102), by the record every workspaces client of this process feeds.
+	attach := (&edgeAttach{ops: served.Workspaces(), prover: workspaces.req, computes: a, base: ctx,
+		owners: newOwnerProofs(time.Now), recheck: e.Recheck()}).guardedBy(cfg, workspacesAllowances)
 	// A TERMINAL'S PREFLIGHT ASKS THE ATTACH'S OWN DECISION, set here, before anything is served.
 	workspaces.terminal = attach
 
@@ -365,7 +388,7 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	log.Info("serving the edge", "listen", ln.Addr().String(), "origin", e.Origin(), "tls", tlsConfig != nil)
 
-	return &ServingEdge{addr: ln.Addr()}, nil
+	return &ServingEdge{addr: ln.Addr(), guard: attach.guard}, nil
 }
 
 // edgeBrowserOptions gives the edge a browser session's CDP and live view where the API
@@ -448,7 +471,7 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		// AND ITS BROWSER CONTEXTS where server.browsers.contexts keeps them (#1023), and
 		// their keep-alives where those are configured (#1032).
 		if cfg.Server.Browsers.Contexts != nil {
-			apiOpts = append(apiOpts, api.WithContexts(&edgeContexts{a: a}))
+			apiOpts = append(apiOpts, api.WithContexts(&edgeContexts{a: a, strict: egressProbeURL(cfg) != ""}))
 
 			if cfg.Server.Browsers.Contexts.KeepAlive != nil {
 				apiOpts = append(apiOpts, api.WithKeepAlives(&edgeKeepAlives{requests: browsers.requests}))

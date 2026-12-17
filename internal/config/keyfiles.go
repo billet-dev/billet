@@ -65,7 +65,14 @@ func SharedKeyFiles(paths []KeyPath) ([]string, []string) {
 				switch {
 				case an == bn:
 					shared = append(shared, fmt.Sprintf("%s and %s are one file on this host", a.where, b.where))
-				case strings.EqualFold(an, bn):
+				case strings.HasPrefix(bn+"/", an+"/") || strings.HasPrefix(an+"/", bn+"/"):
+					// ONE IS THE OTHER'S DIRECTORY: the name would have to be a file and a directory at once.
+					shared = append(shared, fmt.Sprintf("%s and %s are a file and the directory it would be "+
+						"created in, on this host", a.where, b.where))
+				case strings.EqualFold(an, bn), foldedPrefix(an, bn), !isASCII(an) || !isASCII(bn):
+					// COULD-NOT-TELL, NEVER DISTINCT, where the volume's own rules may fold the names together:
+					// one file under case folding, one the other's directory under it, or non-ASCII names a
+					// normalization-insensitive volume (APFS) may hold as one, which this compares no further.
 					unread = append(unread, a.where, b.where)
 				}
 			}
@@ -76,6 +83,24 @@ func SharedKeyFiles(paths []KeyPath) ([]string, []string) {
 	slices.Sort(unread)
 
 	return shared, slices.Compact(unread)
+}
+
+// foldedPrefix says whether one path is the other's directory once case is folded.
+func foldedPrefix(a, b string) bool {
+	la, lb := strings.ToLower(a)+"/", strings.ToLower(b)+"/"
+
+	return strings.HasPrefix(la, lb) || strings.HasPrefix(lb, la)
+}
+
+// isASCII says whether s is ASCII alone, whose names no volume normalizes.
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+
+	return true
 }
 
 // locateKeyPath is where the kernel would open or create raw, a relative path read from the working

@@ -86,6 +86,9 @@ const (
 	// controlProbeEdge is a probe at an edge the gateway does not name: another's, or none, its
 	// file naming no edge_origin.
 	controlProbeEdge = "probe_edge"
+	// controlProbeMismatch is a strict context's session the edge saw from an address that is not
+	// its context's pin (#1565).
+	controlProbeMismatch = "probe_mismatch"
 )
 
 // ErrControl is a request the gateway refused, or an answer the client could not read.
@@ -187,6 +190,8 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 		case err == nil:
 		case errors.Is(err, egressprobe.ErrRefused):
 			ans = controlAnswer{Error: controlProbeRefused}
+		case errors.Is(err, egressprobe.ErrMismatch):
+			ans = controlAnswer{Error: controlProbeMismatch}
 		case errors.Is(err, errProbeURL):
 			// AN EDGE ITS FILE DOES NOT NAME is said apart, never as a failed probe.
 			ans = controlAnswer{Error: controlProbeEdge}
@@ -438,6 +443,8 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return ans, egressprobe.ErrRefused
 	case controlProbeFailed:
 		return ans, fmt.Errorf("%w: the gateway could not present the probe", ErrControl)
+	case controlProbeMismatch:
+		return ans, egressprobe.ErrMismatch
 	case controlProbeEdge:
 		return ans, fmt.Errorf("%w: the gateway names another edge, or none (its edge_origin)", ErrControl)
 	default:

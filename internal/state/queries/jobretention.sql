@@ -99,6 +99,12 @@ UPDATE job_history
 DELETE FROM job_series
  WHERE lease_id IN (SELECT lease_id FROM job_history WHERE series_retired_at = CAST(@stamp AS TEXT));
 
+-- name: DeleteRetiredJobRunWindows :execrows
+-- What the series of the jobs a series batch stamped said of their runs, which
+-- goes with them (#2104): a run is measured only while its series is kept.
+DELETE FROM job_run_windows
+ WHERE lease_id IN (SELECT lease_id FROM job_history WHERE series_retired_at = CAST(@stamp AS TEXT));
+
 -- name: DeleteRetiredJobDestinations :execrows
 -- The destinations of the jobs a batch stamped.
 DELETE FROM job_destinations

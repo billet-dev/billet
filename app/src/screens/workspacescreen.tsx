@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Api } from "../api/client";
+import type { components } from "../api/schema";
 import { Refusal } from "../api/client";
 import { Button, Loading, Refused, Screen } from "../ui/kit";
 import { useLoad } from "../ui/load";
@@ -11,6 +12,9 @@ import { usePoll } from "../ui/poll";
 import { moving, startSettled } from "../workspaces/words";
 import { WorkspaceView } from "./workspace";
 import { WorkspaceTerminalView } from "./workspaceterminal";
+
+// TaskMode is the API's word for the mode a person chose for a task, which it judges.
+type TaskMode = NonNullable<components["schemas"]["apiwire.GiveTaskRequest"]["permission_mode"]>;
 
 // How long an agent start is followed, as `billet ws agent start` follows one: past it, its
 // guest has not said, and the workspace's agent shows whatever it says later.
@@ -327,7 +331,9 @@ function WorkspacePage({ id, api, ask, open, active = true, again }: Props & { a
               ask(
                 api.POST("/api/v1/workspaces/{id}/agent/task", {
                   ...path,
-                  body: interrupt ? { prompt, permission_mode: mode, interrupt } : { prompt, permission_mode: mode },
+                  body: interrupt
+                    ? { prompt, permission_mode: mode as TaskMode, interrupt }
+                    : { prompt, permission_mode: mode as TaskMode },
                 }),
               ),
             (given) => {

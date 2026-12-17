@@ -104,8 +104,8 @@ var ledgerFamilies = []metrics.Family{
 // pool, never the writer slot scheduling uses; and how the writes themselves
 // went, told by the ledger as they happen.
 func (cp *ControlPlane) LedgerMetrics() MetricsSource {
-	return withEFSTunnels(withListenerTimings(ledgerSource(cp.allocator, cp.db, cp.cfg.Tiers), cp.listenerTimings),
-		cp.allocator, cp.cfg, time.Now)
+	return withContextObjects(withEFSTunnels(withListenerTimings(ledgerSource(cp.allocator, cp.db, cp.cfg.Tiers),
+		cp.listenerTimings), cp.allocator, cp.cfg, time.Now), cp.allocator, cp.cfg)
 }
 
 // withListenerTimings has a source also serve how long the listeners' loops take, told

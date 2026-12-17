@@ -322,6 +322,12 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			alloc.RecordHostsWireVersion)
 	}
 
+	if VersionBrowserStrictEgress != alloc.StrictEgressWireVersion {
+		t.Errorf("nodeapi.VersionBrowserStrictEgress = %d, alloc.StrictEgressWireVersion = %d: a host between the "+
+			"two would be placed a strict session it runs whatever its address", VersionBrowserStrictEgress,
+			alloc.StrictEgressWireVersion)
+	}
+
 	if MaxBrowserHosts != guestbrowser.MaxRecordedHosts {
 		t.Errorf("nodeapi.MaxBrowserHosts = %d, guestbrowser.MaxRecordedHosts = %d: a record the engine keeps "+
 			"whole would be refused by the plane, or the plane would read one the engine never keeps",

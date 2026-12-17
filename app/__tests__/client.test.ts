@@ -102,6 +102,12 @@ describe("answer", () => {
     expect((gone as Refusal).couldNotTell).toBe(true);
   });
 
+  it("says could-not-tell for an answer that could not be encoded, and for no other 500", () => {
+    expect(refusalOf(500, { error: { code: "internal", message: "the answer could not be encoded" } }).couldNotTell).toBe(true);
+    expect(refusalOf(500, { error: { code: "bad_request", message: "x" } }).couldNotTell).toBe(false);
+    expect(refusalOf(409, { error: { code: "internal", message: "x" } }).couldNotTell).toBe(false);
+  });
+
   it("does not read a body that is not the API's error as its words", () => {
     expect(refusalOf(502, "<html>bad gateway</html>")).toMatchObject({ status: 502, code: "unreadable" });
     expect(refusalOf(503, null)).toMatchObject({ code: "unavailable" });

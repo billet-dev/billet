@@ -198,6 +198,9 @@ type fakeEngine struct {
 	hostsOf      []string
 }
 
+// LaunchMode answers the leaves' mode (#2156), which the node logs and nothing decides from.
+func (e *fakeEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesInLeaves }
+
 func (e *fakeEngine) Hosts(_ context.Context, launch string) (guestbrowser.RecordedHosts, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -516,9 +519,11 @@ func TestABrowserSessionIsARestoreWithItsEngineStarted(t *testing.T) {
 			engine.learns, engine.started)
 	}
 
+	// AND ONCE MORE, ITS LAUNCHES' MODE ASKED once it started (#2156), which the node logs.
 	if !slices.Equal(host.dialed, []int{guestbrowser.ControlPort, guestbrowser.ControlPort,
-		guestbrowser.ControlPort, guestbrowser.ControlPort}) {
-		t.Errorf("the engine was dialled on %v, want the control port until it listened, then a status and a start",
+		guestbrowser.ControlPort, guestbrowser.ControlPort, guestbrowser.ControlPort}) {
+		t.Errorf("the engine was dialled on %v, want the control port until it listened, then a status, a start "+
+			"and its launches' mode",
 			host.dialed)
 	}
 

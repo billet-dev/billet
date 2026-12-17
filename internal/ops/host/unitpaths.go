@@ -16,6 +16,7 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/hostauthority"
+	"github.com/billet-dev/billet/internal/jailuid"
 	opsimages "github.com/billet-dev/billet/internal/ops/images"
 	"github.com/billet-dev/billet/internal/retirement"
 	"github.com/billet-dev/billet/internal/state"
@@ -217,6 +218,8 @@ func nodePaths(_ cli.Env, cfg *config.Config, cfgPath string) []unitpath.Need {
 	if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
 		needs = append(needs, unitpath.Need{Path: cfg.Node.Firecracker.ChrootBase, Access: unitpath.Write, Create: true, Mode: 0o700,
 			Why: "the jailer's chroot base, where every guest runs"},
+			unitpath.Need{Path: jailuid.Dir, Access: unitpath.Write, Create: true, Mode: 0o700,
+				Why: "the host's registry of its deployments' jail-uid ranges, where the node registers its own (#1336)"},
 			// AS A SUSPENSION'S SCRATCH IS OPENED, under the unit's own syscall filters (#2071):
 			// RestrictSUIDSGID= answers openat2 ENOSYS, which the open must get through.
 			unitpath.Need{Path: "/tmp", Access: unitpath.NoLinks,

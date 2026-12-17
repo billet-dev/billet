@@ -11,7 +11,6 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/guestagentstate"
-	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // serveAgentState has the workspace's guest answer its agent's state as the real service's
@@ -78,7 +77,7 @@ func TestAWorkspacesShowSaysWhatItsAgentIsDoing(t *testing.T) {
 	}
 
 	var created api.WorkspaceResponse
-	if err := json.Unmarshal([]byte(printed), &created); err != nil || created.State != string(workspace.StateRunning) {
+	if err := json.Unmarshal([]byte(printed), &created); err != nil || created.State != apiwire.WorkspaceRunning {
 		t.Fatalf("ws new printed %s", printed)
 	}
 

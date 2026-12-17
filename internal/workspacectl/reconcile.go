@@ -52,11 +52,22 @@ func (c *Controller) goldens(ctx context.Context) error {
 		}
 	}
 
-	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten.
+	// A BUILD THAT ENDED, failed or captured, has its tokens revoked and is forgotten, and so is
+	// when its guest first answered unfit (#2157).
 	c.settleBuildTokens(building)
+
+	for id := range c.unfitCaptures {
+		if !building[id] {
+			delete(c.unfitCaptures, id)
+		}
+	}
 
 	return errors.Join(errs...)
 }
+
+// captureUnfitGrace is how long a golden's capture must go on being answered unfit at its hold
+// before the golden fails (#2157): longer than a guest's barrier takes to judge again.
+const captureUnfitGrace = 2 * time.Minute
 
 // build starts a golden's builder, captures it once it runs, and records the
 // evidence only from the node process that took the builder's launch.
@@ -139,6 +150,43 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 				"build it again")
 	}
 
+	// A CAPTURE WHOSE GUEST ANSWERED UNFIT AT ITS HOLD (#2157), only from a process whose pairing
+	// carries the word and with nothing published: the golden fails with the hold's closed reason,
+	// its builder stopped on proof as any failed golden's is. BUT ONLY ONCE IT IS STILL UNFIT
+	// captureUnfitGrace AFTER IT FIRST WAS: a guest's barrier answers unfit where it could not tell
+	// (its judgement past its bound, a read that failed, a unit starting), which a later asking can
+	// answer held, and could-not-tell never fails a golden for good. Only the capture's own hold is
+	// weighed: an answer between that is not its unfit (an error, no answer, an application's
+	// golden_held) begins nothing again, so no pair of answers can hold a golden building for
+	// ever; a guest held at its capture is captured, and its golden leaves building.
+	if res.Workspace != nil && res.Workspace.CaptureUnfit != "" && res.Workspace.Evidence == nil &&
+		target.Wire >= nodeapi.VersionCaptureUnfit {
+		reason := res.Workspace.CaptureUnfit
+		if !nodeapi.ValidUnfit(reason) || nodeapi.NodeUnfit(reason) {
+			reason = nodeapi.UnfitGuest
+		}
+
+		first, seen := c.unfitCaptures[b.ID]
+		if !seen {
+			first = c.now()
+			c.unfitCaptures[b.ID] = first
+			c.log.Info("a golden's guest answered unfit at its hold; its capture is asked again until it is "+
+				"still unfit past the grace", "golden", g.ID, "builder", b.ID, "node", b.Node, "reason", reason,
+				"grace", captureUnfitGrace)
+		}
+
+		if c.since(first) < captureUnfitGrace {
+			return nil
+		}
+
+		c.log.Warn("a golden's guest is still unfit at its hold; the build fails", "golden", g.ID,
+			"builder", b.ID, "node", b.Node, "reason", reason, "error", res.Error)
+
+		return c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding,
+			"its guest refused at its hold: "+reason+", and still did "+captureUnfitGrace.String()+
+				" later, so it can never be captured; build it again")
+	}
+
 	// EVIDENCE TRAVELS WITH A CAPTURE THAT PUBLISHED, durable or not yet: a restore
 	// can already find it, so the record is written either way.
 	if res.Workspace == nil || res.Workspace.Evidence == nil {
@@ -152,6 +200,22 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	var components *[]string
 	if target.Wire >= nodeapi.VersionGoldenComponents {
 		components = res.Workspace.GoldenComponents
+	}
+
+	// WHAT A BROWSER GOLDEN'S BUILDER SAID OF CHROME'S DIRECTORY (#1109), BEFORE ITS EVIDENCE, so a write
+	// that failed is asked again with the capture, which answers the same once it published: verified
+	// only where a process whose pairing carries the word says it, unverified for anything else, an
+	// older node's or guest's silence among it.
+	if checksChrome(g) {
+		chrome := workspace.GoldenChromeUnverified
+		if target.Wire >= nodeapi.VersionChromeCheck && res.Workspace.GoldenChrome == nodeapi.ChromeVerified {
+			chrome = workspace.GoldenChromeVerified
+		}
+
+		if _, err := c.alloc.RecordGoldenChrome(ctx, g.ID, chrome); err != nil {
+			return fmt.Errorf("capture of %s on %s: record what its builder said of Chrome's directory: %w",
+				b.ID, b.Node, err)
+		}
 	}
 
 	err = c.alloc.RecordGoldenEvidenceWith(ctx, b.ID, b.Epoch, incarnation, c.deployment, workspace.GoldenEvidence{
@@ -174,6 +238,13 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 	return err
 }
 
+// checksChrome reports whether g's build checks Chrome's directory at its hold (#1109): a browser
+// golden's, on Firecracker, whose builder holds for its capture. Another backend's browser golden
+// has no such hold, and records nothing of Chrome.
+func checksChrome(g workspace.Golden) bool {
+	return g.Kind == workspace.GoldenBrowser && g.Provider == config.ProviderFirecracker
+}
+
 // launchBuild asks a golden build's host to start it: an application's through its own
 // launch, which brings its stack up in the guest.
 func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b workspace.Compute) error {
@@ -194,8 +265,11 @@ func (c *Controller) launchBuild(ctx context.Context, g workspace.Golden, b work
 		}
 	}
 
+	// A BROWSER GOLDEN'S BUILD CHECKS CHROME'S DIRECTORY AT ITS HOLD (#1109), on a backend whose hold
+	// does; a node below VersionChromeCheck ignores it, and its golden records unverified.
 	_, _, err := c.StartAt(ctx, b, nodeapi.CommandGoldenBuild,
-		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk}, minWire)
+		nodeapi.WorkspaceCommand{Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Disk: g.RootDisk,
+			BrowserGolden: checksChrome(g)}, minWire)
 
 	return err
 }
@@ -705,6 +779,11 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		why := ""
 		if target.Wire >= nodeapi.VersionSuspendAgentBusy {
 			why = res.Workspace.AbortedFor
+		}
+
+		// A GUEST NOT READY ONLY FROM A PROCESS AT THE WIRE THAT NAMES IT (#2186).
+		if why == nodeapi.AbortedForGuest && target.Wire < nodeapi.VersionSuspendGuestNotReady {
+			why = ""
 		}
 
 		c.noteSuspendRefused(ctx, ws, why)
@@ -2184,10 +2263,24 @@ func (c *Controller) firstLeftAlone(store, builder string) bool {
 // measured case, has ended by then.
 const agentRetryAfter = 30 * time.Second
 
-// agentRetry is a suspension asked again once: the request it repeats (who asked it and whether it
-// ends the holders of its home), when it is due, the workspace's epoch and last use once its
-// refusal was recorded, which anything asked of it or done with it since moves (a request, an
-// agent's start, a task, a preview's use), and whether it was asked.
+// guestRetryBound is how long from its first refusal a suspension its node refused because nothing
+// in the guest listened at its barrier yet is asked again (#2186): a guest just started or just
+// recovered has its checkout service up within seconds, and no retry is asked past this; the
+// suspension is then refused for good, said.
+const guestRetryBound = 10 * time.Minute
+
+// guestRetryAfter is how long after its attempt'th refusal a not-ready guest's suspension is asked
+// again: 5 s, doubling, to a minute at most.
+func guestRetryAfter(attempt int) time.Duration {
+	return min(5*time.Second<<min(max(attempt, 1)-1, 4), time.Minute)
+}
+
+// agentRetry is a suspension asked again: the request it repeats (who asked it and whether it ends
+// the holders of its home), when it is due, the workspace's epoch and last use once its refusal was
+// recorded, which anything asked of it or done with it since moves (a request, an agent's start, a
+// task, a preview's use), and whether it was asked. One refused for its coding agent is asked once;
+// one refused because its guest was not ready (guest) is asked, backing off by its attempt, while
+// within guestRetryBound of its first refusal (first).
 type agentRetry struct {
 	due        time.Time
 	by         string
@@ -2195,52 +2288,124 @@ type agentRetry struct {
 	epoch      int64
 	used       string
 	asked      bool
+	guest      bool
+	first      time.Time
+	attempt    int
+}
+
+// refusedFor is a refusal's reason as a log line says it, from AbortedFor's closed set.
+func refusedFor(why string) string {
+	switch why {
+	case nodeapi.AbortedForAgent:
+		return "agent"
+	case nodeapi.AbortedForGuest:
+		return "guest"
+	default:
+		return "other"
+	}
+}
+
+// reason is what a retry's log lines say it was refused for.
+func (r agentRetry) reason() string {
+	if r.guest {
+		return "its guest was not ready to be suspended"
+	}
+
+	return "its workspace's coding agent did not end in time"
 }
 
 // noteSuspendRefused records what ws's refused suspension leaves to ask: the retry it was is spent,
 // whatever its refusal, since while a retry's request is outstanding no other suspension can be
 // recorded; any other refusal replaces a retry held for an earlier one, since the request it
 // answered is the newer word, and is asked again once, a little later, only when its guest refused
-// it for the coding agent.
+// it for the coding agent. One its node refused because the guest was not ready (#2186) is asked
+// again, backing off, while within guestRetryBound of its first such refusal, and then refused for
+// good; a retry of it its guest refused for the coding agent has the agent's one retry still.
 func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Workspace, why string) {
 	c.retryMu.Lock()
 	prior, held := c.agentRetries[ws.ID]
 	delete(c.agentRetries, ws.ID)
 	c.retryMu.Unlock()
 
-	if held && prior.asked {
+	guest := why == nodeapi.AbortedForGuest
+
+	// A GUEST NOT READY GOES ON BEING ASKED (#2186), its retry's own refusal for the same reason the
+	// next attempt, within its bound. A REFUSAL OF A NEWER REQUEST, while a retry is held unasked,
+	// begins a chain of its own.
+	continued := guest && held && prior.guest && prior.asked
+
+	// A GUEST THAT CAME UP TO REFUSE FOR ITS AGENT has the agent's one retry still, the case #1682
+	// measured being a guest whose agent had only just started.
+	handoff := why == nodeapi.AbortedForAgent && held && prior.guest && prior.asked
+
+	// ANY OTHER RETRY'S REFUSAL IS THE LAST WORD, said.
+	if held && prior.asked && !continued && !handoff {
+		c.log.Warn("a suspension asked again was refused again; it is not asked again", "workspace", ws.ID,
+			"first_refused_for", prior.reason(), "refused_for", refusedFor(why))
+
 		return
 	}
 
-	if why != nodeapi.AbortedForAgent {
+	if why != nodeapi.AbortedForAgent && !guest {
+		return
+	}
+
+	r := agentRetry{by: ws.RequestedBy, endHolders: ws.RequestEndHolders, guest: guest, first: c.now(), attempt: 1}
+	if continued {
+		r.first, r.attempt = prior.first, prior.attempt+1
+	}
+
+	wait := agentRetryAfter
+	if guest {
+		wait = guestRetryAfter(r.attempt)
+	}
+
+	// PAST ITS BOUND, REFUSED FOR GOOD AND SAID: the request its owner made is not kept for ever, and
+	// no retry is asked once its bound has passed.
+	if guest && c.now().Add(wait).After(r.first.Add(guestRetryBound)) {
+		c.log.Warn("a suspension was refused: its guest was not ready to be suspended within the bound; it is not "+
+			"asked again", "workspace", ws.ID, "bound", guestRetryBound, "attempts", r.attempt)
+
 		return
 	}
 
 	// THE EPOCH ITS REFUSAL LEFT: a workspace that cannot be read now is asked nothing again.
 	after, err := c.alloc.Workspace(ctx, ws.ID)
 	if err != nil {
-		c.log.Warn("a suspension refused because its workspace's coding agent did not end in time is not asked "+
-			"again: the workspace could not be read", "workspace", ws.ID, "error", err)
+		c.log.Warn("a suspension refused because "+r.reason()+" is not asked again: the workspace could not be read",
+			"workspace", ws.ID, "error", err)
 
 		return
 	}
+
+	// A USE MADE WHILE A RETRY'S REQUEST WAS OUTSTANDING (a task, an agent's start, a preview's use,
+	// none of which waits on a request) overtook it as one made between retries does: the chain goes on
+	// only from the use the retry's own request left, read once it was recorded (askRetry).
+	if (continued || handoff) && after.LastActivityAt != prior.used {
+		c.log.Info("a suspension asked again was refused again and its workspace was used meanwhile; it is not "+
+			"asked again", "workspace", ws.ID, "refused_for", refusedFor(why))
+
+		return
+	}
+
+	r.epoch, r.used = after.Epoch, after.LastActivityAt
+	r.due = c.now().Add(wait)
 
 	c.retryMu.Lock()
 	if c.agentRetries == nil {
 		c.agentRetries = map[string]agentRetry{}
 	}
 
-	c.agentRetries[ws.ID] = agentRetry{due: c.now().Add(agentRetryAfter), by: ws.RequestedBy,
-		endHolders: ws.RequestEndHolders, epoch: after.Epoch, used: after.LastActivityAt}
+	c.agentRetries[ws.ID] = r
 	c.retryMu.Unlock()
 
-	c.log.Info("a suspension was refused because its workspace's coding agent did not end in time; it is "+
-		"asked again once", "workspace", ws.ID, "after", agentRetryAfter)
+	c.log.Info("a suspension was refused because "+r.reason()+"; it is asked again", "workspace", ws.ID,
+		"after", wait, "attempt", r.attempt)
 }
 
-// retrySuspends asks again each suspension due its one retry, while its workspace still runs and
-// nothing has been asked of it since its refusal, and forgets each retry once its request was
-// answered or the workspace was overtaken.
+// retrySuspends asks again each suspension due a retry, while its workspace still runs and nothing
+// has been asked of it since its refusal, and forgets each retry once its request was answered or
+// the workspace was overtaken.
 func (c *Controller) retrySuspends(ctx context.Context) error {
 	c.retryMu.Lock()
 	ids := make([]string, 0, len(c.agentRetries))
@@ -2278,6 +2443,12 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 			// refusal, whenever its host answers, is known as the retry's own.
 			if ws.Request != workspace.RequestSuspend {
 				c.forgetRetry(id)
+
+				// ONE WHOSE REQUEST IS GONE WITH NOTHING ASKED SINCE is said as it is forgotten.
+				if ws.State == workspace.StateRunning && ws.Request == workspace.RequestNone {
+					c.log.Info("a suspension asked again has no request any more; it is not asked again",
+						"workspace", id)
+				}
 			}
 		case ws.State != workspace.StateRunning || ws.Request != workspace.RequestNone || ws.Epoch != r.epoch ||
 			ws.LastActivityAt != r.used:
@@ -2299,8 +2470,7 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 // is the retry's own, never retried again, and one that did not leaves no request, which forgets it.
 func (c *Controller) askRetry(ctx context.Context, id string, r agentRetry) {
 	if err := c.alloc.RequestSuspend(ctx, id, r.by, r.endHolders); err != nil {
-		c.log.Warn("a suspension refused because its workspace's coding agent did not end in time was not asked "+
-			"again", "workspace", id, "error", err)
+		c.log.Warn("a suspension refused because "+r.reason()+" was not asked again", "workspace", id, "error", err)
 
 		if errors.Is(err, alloc.ErrWorkspaceRefused) {
 			c.forgetRetry(id)
@@ -2309,13 +2479,19 @@ func (c *Controller) askRetry(ctx context.Context, id string, r agentRetry) {
 		}
 	}
 
+	// THE USE ITS OWN REQUEST LEFT, a request being recorded as its workspace's use: what its
+	// refusal is held to. One that cannot be read leaves the use before it, which its refusal then
+	// finds moved, and goes on no further.
+	if after, err := c.alloc.Workspace(ctx, id); err == nil {
+		r.used = after.LastActivityAt
+	}
+
 	c.retryMu.Lock()
 	r.asked = true
 	c.agentRetries[id] = r
 	c.retryMu.Unlock()
 
-	c.log.Info("a suspension refused because its workspace's coding agent did not end in time was asked again",
-		"workspace", id)
+	c.log.Info("a suspension refused because "+r.reason()+" was asked again", "workspace", id)
 }
 
 // forgetRetry forgets id's retry.
