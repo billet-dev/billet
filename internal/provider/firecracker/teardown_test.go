@@ -27,6 +27,8 @@ func TestTeardownStopsBeforeItDestroysAnything(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	j := h.p.jailFor(theInstance)
@@ -66,6 +68,8 @@ func TestAMicroVMThatCouldNotBeStoppedStaysInTheInventory(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	if err := os.WriteFile(h.p.jailFor(theInstance).pidFile(), []byte("nonsense"), 0o600); err != nil {
@@ -308,6 +312,8 @@ func TestAVMMThatIgnoresSIGTERMIsKilled(t *testing.T) {
 	requireProc(t)
 
 	h := newHarness(t)
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 
 	var pid int
 
@@ -373,6 +379,8 @@ func TestAPidBilletCannotVerifyIsNeverKilled(t *testing.T) {
 		}
 	}
 
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 	if _, err := h.p.Launch(t.Context(), aSpec()); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
@@ -713,6 +721,8 @@ func TestDestroySendsAJailedVMMSIGKILLAlone(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	vmm := withRecordedVMM(h, func(_ int, dead bool) (bool, error) { return !dead, nil })
@@ -738,6 +748,8 @@ func TestAnUnanswerableCheckWithTheHandleHeldKillsNothing(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	vmm := withRecordedVMM(h, func(check int, dead bool) (bool, error) {

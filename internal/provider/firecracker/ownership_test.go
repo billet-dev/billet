@@ -1425,7 +1425,7 @@ func TestARemovalsEmptyRemainderIsNoJail(t *testing.T) {
 		h.launch(t)
 
 		j := h.p.jailFor(theInstance)
-		if err := j.remove(); err != nil {
+		if err := h.stopThenRemoveJail(theInstance); err != nil {
 			t.Fatalf("remove the jail: %v", err)
 		}
 

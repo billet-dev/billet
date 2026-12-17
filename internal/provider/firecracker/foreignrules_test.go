@@ -732,7 +732,7 @@ func TestALifecycleOnlyCleanupKeepsItsTapsNameUntilItsRulesAreOff(t *testing.T) 
 
 	launchListed(t, h, nil)
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatalf("remove the jail as a crash after its removal leaves it: %v", err)
 	}
 
