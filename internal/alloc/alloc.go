@@ -2428,9 +2428,9 @@ type NodeRegistration struct {
 	GuestImages      []string
 	GuestImagesKnown bool
 	// WorkspaceVolumeBytes is the size the node said it creates a workspace's checkout at
-	// (nodeapi.VersionWorkspaceVolumeBytes, #516), recorded only for a node that runs
-	// workspaces; 0 is none said, which a workspace placed there is charged as a size the
-	// ledger cannot tell.
+	// (nodeapi.VersionWorkspaceVolumeBytes, #516), recorded on the node only for a node that
+	// runs workspaces, as the size a checkout it creates will have; 0 is none said. No
+	// workspace is charged it: a workspace is charged what its start read.
 	WorkspaceVolumeBytes int64
 }
 
@@ -2442,6 +2442,22 @@ const (
 	OwnAddressCouldNotTell = "could-not-tell"
 )
 
+// recordedVolumeBytes is what of reg's checkout size is recorded on its node (#516): the size
+// said by a node that runs workspaces, within the bounds a checkout is created in and whole MiB
+// as the store creates it, and none otherwise.
+func recordedVolumeBytes(reg NodeRegistration) int64 {
+	const mib = int64(1) << 20
+
+	size := reg.WorkspaceVolumeBytes
+
+	if !reg.RunsWorkspaces || size < int64(config.MinWorkspaceVolume) || size > int64(config.MaxWorkspaceVolume) ||
+		size%mib != 0 {
+		return 0
+	}
+
+	return size
+}
+
 // recordedOwnAddress is what of reg's own-address answer is recorded: one of the three only
 // from a node at OwnAddressWireVersion that runs workspaces or browser sessions or builds
 // goldens, and unknown otherwise.
@@ -2449,14 +2465,6 @@ const (
 // NOT ONLY ONE THAT RUNS WORKSPACES: the plane registers a node that attaches no home of the
 // deployment's backend as running none, and it still runs sessions, which the requirement
 // places only on a host that said yes (#1511).
-func recordedVolumeBytes(reg NodeRegistration) int64 {
-	if !reg.RunsWorkspaces || reg.WorkspaceVolumeBytes < 0 {
-		return 0
-	}
-
-	return reg.WorkspaceVolumeBytes
-}
-
 func recordedOwnAddress(reg NodeRegistration) string {
 	runsDriven := reg.RunsWorkspaces || reg.RunsBrowsers || reg.BuildsGoldens
 	if !runsDriven || reg.WireVersion < OwnAddressWireVersion {

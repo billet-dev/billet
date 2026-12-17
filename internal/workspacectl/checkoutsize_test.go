@@ -31,6 +31,12 @@ func TestACheckoutsSizeIsBelievedOnlyWhereAStartReadIt(t *testing.T) {
 		{"a launch below the wire", nodeapi.CommandWorkspaceLaunch, at - 1, read, 0},
 		{"a launch that read none", nodeapi.CommandWorkspaceLaunch, at, &nodeapi.WorkspaceResult{}, 0},
 		{"a negative read", nodeapi.CommandWorkspaceLaunch, at, &nodeapi.WorkspaceResult{CheckoutBytes: -1}, 0},
+		{"a read of no whole sectors", nodeapi.CommandWorkspaceLaunch, at,
+			&nodeapi.WorkspaceResult{CheckoutBytes: size + 1}, 0},
+		{"a read past the largest checkout", nodeapi.CommandWorkspaceLaunch, at,
+			&nodeapi.WorkspaceResult{CheckoutBytes: maxCheckoutBytes + 512}, 0},
+		{"a read of the largest checkout", nodeapi.CommandWorkspaceLaunch, at,
+			&nodeapi.WorkspaceResult{CheckoutBytes: maxCheckoutBytes}, maxCheckoutBytes},
 		{"no answer", nodeapi.CommandWorkspaceLaunch, at, nil, 0},
 	} {
 		if got := provedCheckoutBytes(tc.kind, tc.wire, tc.res); got != tc.want {

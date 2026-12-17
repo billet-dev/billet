@@ -508,8 +508,8 @@ type WorkspaceHost interface {
 }
 
 // WorkspaceVolumeSizer is a WorkspaceHost that says the size it creates a workspace's checkout
-// at (#516), which the control plane charges a checkout it creates: the ceiling of what the
-// checkout may hold, since it is never resized. A host without it says no size.
+// at (#516), which its node registers: the ceiling of what a checkout it creates may hold,
+// since it is never resized. A host without it says no size.
 type WorkspaceVolumeSizer interface {
 	WorkspaceHost
 

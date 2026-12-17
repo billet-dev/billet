@@ -2060,7 +2060,8 @@ func (q *Queries) RecordWorkspaceVolumeBytes(ctx context.Context, arg RecordWork
 
 const recoverWorkspace = `-- name: RecoverWorkspace :execrows
 UPDATE workspaces SET golden_id = $1, recovered_at = $2, conversation = $3,
-       conversation_resumed = $4, conversation_home = $5
+       conversation_resumed = $4, conversation_home = $5,
+       volume_bytes = 0
  WHERE id = $6 AND epoch = $7 AND state = 'needs_recovery'
 `
 
@@ -2077,7 +2078,9 @@ type RecoverWorkspaceParams struct {
 // A recovery begun (#1688): the golden its start restores, when it was begun, and the conversation
 // its agent starts on (its own, or a new one billet chose, neither resumed nor kept anywhere yet),
 // written only on the row its writer read and only while it needs recovery, in the transaction
-// that moves it to creating, which moves its epoch.
+// that moves it to creating, which moves its epoch. Its checkout's size is forgotten (#516): the
+// recovery's launch claims the checkout again and reads it again, and one a restored ledger still
+// names may have been deleted since, and is created again at whatever size its node creates.
 func (q *Queries) RecoverWorkspace(ctx context.Context, arg RecoverWorkspaceParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recoverWorkspace,
 		arg.GoldenID,

@@ -2667,7 +2667,7 @@ func execute(
 			}
 
 			// A CHECKOUT'S SIZE ONLY ON THE WIRE THAT CARRIES IT (#516): a plane below it would refuse
-			// the whole answer, and charges what its placement read.
+			// the whole answer, and charges no size.
 			if out.Workspace != nil && negotiated < nodeapi.VersionWorkspaceVolumeBytes {
 				out.Workspace.CheckoutBytes = 0
 			}

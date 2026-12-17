@@ -37,9 +37,10 @@ func TestAStartedWorkspaceIsChargedTheSizeItsCheckoutWasReadAt(t *testing.T) {
 		t.Fatalf("a workspace not yet started was charged %d", ws.VolumeBytes)
 	}
 
-	awaitWorkspace(t, s, ws.ID, workspace.StateRunning)
-
-	waitUntil(t, "the checkout's size to be charged", func() bool {
-		return workspaceIn(t, s, ws.ID).VolumeBytes == size
-	})
+	// CHARGED BY THE TIME IT RUNS: the size is recorded with its compute's start, which comes before
+	// the workspace is running.
+	if got := awaitWorkspace(t, s, ws.ID, workspace.StateRunning); got.VolumeBytes != size {
+		t.Fatalf("a running workspace is charged %d for its checkout, want the %d its launch read", got.VolumeBytes,
+			size)
+	}
 }

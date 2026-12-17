@@ -22,6 +22,9 @@ func TestARegistrationsCheckoutSizeIsRecordedOnlyFromANodeThatRunsWorkspaces(t *
 		{"said by a node that runs none", NodeRegistration{BuildsGoldens: true, RunsBrowsers: true,
 			WorkspaceVolumeBytes: 1 << 35}, 0},
 		{"negative", NodeRegistration{RunsWorkspaces: true, WorkspaceVolumeBytes: -1}, 0},
+		{"below a checkout's bound", NodeRegistration{RunsWorkspaces: true, WorkspaceVolumeBytes: 1 << 29}, 0},
+		{"past a checkout's bound", NodeRegistration{RunsWorkspaces: true, WorkspaceVolumeBytes: 1<<44 + 1<<20}, 0},
+		{"no whole MiB", NodeRegistration{RunsWorkspaces: true, WorkspaceVolumeBytes: 1<<35 + 1}, 0},
 		{"not said", NodeRegistration{RunsWorkspaces: true}, 0},
 	} {
 		if got := recordedVolumeBytes(tc.reg); got != tc.wanted {
@@ -30,10 +33,31 @@ func TestARegistrationsCheckoutSizeIsRecordedOnlyFromANodeThatRunsWorkspaces(t *
 	}
 }
 
+// sizedWorkspaceHost registers wsHost again saying it creates checkouts at bytes, its fingerprint
+// recorded under the new registration.
+func sizedWorkspaceHost(t *testing.T, a *Allocator, bytes int64) {
+	t.Helper()
+
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, bytes
+
+	e, err := a.RegisterNode(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("RegisterNode saying %d: %v", bytes, err)
+	}
+
+	if err := a.RecordNodeFingerprint(t.Context(), wsHost, e, wsImage, wsFingerprint); err != nil {
+		t.Fatalf("RecordNodeFingerprint: %v", err)
+	}
+}
+
 // A WORKSPACE'S CHECKOUT IS CHARGED ONLY THE SIZE ITS START READ IT AT, IN THE TRANSACTION THAT
-// MARKS THAT START'S COMPUTE RUNNING (#516): nothing is charged before, a start that read none
-// leaves what was recorded, a start fenced off records nothing, and a later read is what the
-// checkout is.
+// MARKS THAT START'S COMPUTE RUNNING (#516): nothing is charged before, not even what its node says
+// it creates a checkout at, a start that read none leaves what was recorded, a start fenced off
+// records nothing, and a later read is what the checkout is.
 func TestAWorkspaceIsChargedTheSizeItsStartReadItsCheckoutAt(t *testing.T) {
 	t.Parallel()
 
@@ -41,10 +65,12 @@ func TestAWorkspaceIsChargedTheSizeItsStartReadItsCheckoutAt(t *testing.T) {
 	a, epoch := newWorkspaceAllocator(t)
 	g := publishedGolden(t, a, epoch)
 
+	sizedWorkspaceHost(t, a, int64(32*config.GiB))
+
 	ws, c := createWorkspace(t, a, g, "read")
 
 	if got := wsOf(t, a, ws.ID).VolumeBytes; got != 0 {
-		t.Fatalf("a workspace not yet started is charged %d for its checkout", got)
+		t.Fatalf("a workspace not yet started is charged %d for its checkout, its node's word taken for it", got)
 	}
 
 	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
@@ -91,5 +117,49 @@ func TestAWorkspaceIsChargedTheSizeItsStartReadItsCheckoutAt(t *testing.T) {
 
 	if got := wsOf(t, a, ws.ID).VolumeBytes; got != int64(64*config.GiB) {
 		t.Fatalf("a later read charged %d, want %d", got, 64*config.GiB)
+	}
+}
+
+// A RECOVERY FORGETS ITS CHECKOUT'S SIZE (#516): its launch claims the checkout again and reads it
+// again, and one a restored ledger still names may have been deleted and is created again at
+// whatever size its node creates, so what was read before is never carried across.
+func TestARecoveryForgetsItsCheckoutsSize(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	ws, c := createWorkspace(t, a, g, "recovered")
+
+	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	running, err := a.MarkComputeRunningWithCheckout(ctx, c.ID, launching, int64(48*config.GiB))
+	if err != nil {
+		t.Fatalf("MarkComputeRunningWithCheckout: %v", err)
+	}
+
+	if err := a.MarkComputeGone(ctx, c.ID, running, workspace.ProofInventoryAbsent, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	asked := wsOf(t, a, ws.ID)
+	if asked.VolumeBytes != int64(48*config.GiB) {
+		t.Fatalf("before its recovery began the workspace is charged %d, want what its start read", asked.VolumeBytes)
+	}
+
+	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, g.ID, "", false); err != nil {
+		t.Fatalf("BeginRecover: %v", err)
+	}
+
+	if got := wsOf(t, a, ws.ID).VolumeBytes; got != 0 {
+		t.Errorf("a recovery begun kept the charge %d its checkout was read at before", got)
 	}
 }
