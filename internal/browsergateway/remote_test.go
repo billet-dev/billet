@@ -65,7 +65,7 @@ type remoteRig struct {
 // rigHooks are a remote rig's server's test hooks, each made from the rig: read runs between reading
 // a request and judging its admission, answered once it is judged and answered and the lock let go.
 type rigHooks struct {
-	read, answered func(*remoteRig) func()
+	read, judged, answered func(*remoteRig) func()
 }
 
 // newRemoteRig is a remote rig admitting keys, with public its public addresses.
@@ -103,6 +103,10 @@ func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr, h
 
 	if hooks != nil && hooks.read != nil {
 		s.read = hooks.read(r)
+	}
+
+	if hooks != nil && hooks.judged != nil {
+		s.judged = hooks.judged(r)
 	}
 
 	if hooks != nil && hooks.answered != nil {
@@ -354,48 +358,64 @@ func TestARequestReadBeforeAReloadIsJudgedByIt(t *testing.T) {
 	}
 }
 
-// A REQUEST IS CARRIED OUT UNDER THE ADMISSION IT WAS JUDGED BY: a reload that removes its node once
-// it is answered sweeps what it registered, so nothing it registered outlives the reload.
+// A REQUEST IS CARRIED OUT UNDER THE ADMISSION IT WAS JUDGED BY: its registration is in the registry
+// while the admission's lock is still held, which a reload's swap cannot take, and a reload that
+// removes its node once the lock is let go sweeps it, so nothing it registered outlives the reload.
 func TestARegistrationIsMadeUnderTheAdmissionThatJudgedIt(t *testing.T) {
 	t.Parallel()
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
-
-	var (
-		once sync.Once
-		held []Digest
-	)
-
 	d := Digest(sha256.Sum256([]byte("judged")))
 
-	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, &rigHooks{answered: func(r *remoteRig) func() {
-		return func() {
-			once.Do(func() {
-				// MADE BY THE TIME ITS JUDGEMENT'S LOCK IS LET GO, so the reload's sweep finds it.
-				held = r.reg.Registered("node:a")
+	type seen struct {
+		held   []Digest
+		locked bool
+	}
 
-				if removed := r.admission.Replace(r.reg, nil, nil); !slices.Equal(removed, []string{"a"}) {
-					t.Errorf("the reload removed %v, want [a]", removed)
+	underLock := make(chan seen, 1)
+
+	var once sync.Once
+
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, &rigHooks{
+		judged: func(r *remoteRig) func() {
+			return func() {
+				// THE LOCK HELD: a writer cannot take it.
+				locked := !r.admission.mu.TryLock()
+				if !locked {
+					r.admission.mu.Unlock()
 				}
-			})
-		}
-	}})
+
+				underLock <- seen{held: r.reg.Registered("node:a"), locked: locked}
+			}
+		},
+		answered: func(r *remoteRig) func() {
+			return func() {
+				once.Do(func() {
+					if removed := r.admission.Replace(r.reg, nil, nil); !slices.Equal(removed, []string{"a"}) {
+						t.Errorf("the reload removed %v, want [a]", removed)
+					}
+				})
+			}
+		},
+	})
 
 	if err := r.node(key).Register(t.Context(), d, nil); err != nil {
 		t.Fatalf("a registration admitted before the reload: %v", err)
 	}
 
-	if !slices.Equal(held, []Digest{d}) {
-		t.Errorf("as its judgement's lock was let go the registry held %x, want the registration made", held)
+	got := <-underLock
+	if !got.locked || !slices.Equal(got.held, []Digest{d}) {
+		t.Errorf("with its judgement's lock held (%v) the registry held %x, want the registration made under it",
+			got.locked, got.held)
 	}
 
-	if got := r.reg.Registered("node:a"); len(got) != 0 {
-		t.Errorf("a removed node holds %x, registered outside the admission that judged it", got)
+	if held := r.reg.Registered("node:a"); len(held) != 0 {
+		t.Errorf("a removed node holds %x, registered outside the admission that judged it", held)
 	}
 }
 
 // A PEER WHOSE KEY IS NOT LISTED HAS A SECOND TO ASK: one that sends nothing is answered not admitted
-// at once, never held the ten seconds an admitted request has.
+// once its second is up, never held the ten seconds an admitted request has.
 func TestAnUnlistedPeerIsAnsweredWithinASecond(t *testing.T) {
 	t.Parallel()
 
@@ -418,11 +438,16 @@ func TestAnUnlistedPeerIsAnsweredWithinASecond(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// SILENT: nothing is written, and the gateway ends the wait.
-	_, _ = io.ReadAll(conn) //nolint:errcheck // the gateway closing is what is waited for
+	// SILENT: nothing is written, and the gateway answers once its wait for the request is up.
+	ans, err := readControlWithin[controlAnswer](conn, maxAnswer)
+	waited := time.Since(begun)
 
-	if waited := time.Since(begun); waited >= controlWait/2 {
-		t.Errorf("an unlisted peer was held %v, want about %v", waited, unlistedWait)
+	if err != nil || ans.Error != controlRefusedPeer {
+		t.Errorf("a silent unlisted peer was answered %+v, %v, want not admitted", ans, err)
+	}
+
+	if waited < unlistedWait || waited >= 3*unlistedWait {
+		t.Errorf("a silent unlisted peer was answered after %v, want about %v", waited, unlistedWait)
 	}
 }
 
@@ -471,8 +496,54 @@ func TestAnAdmittedNodeIsNotHeldToItsAddressesShare(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 	}
 
-	if _, err := r.node(key).Registered(t.Context()); err != nil {
-		t.Errorf("an admitted node past its address's share: %v, want answered", err)
+	// ASKED AGAIN WITHIN 3 S, far inside the 10 s the held connections wait: the last of them may not
+	// yet have given its share back as its dial returns.
+	deadline := time.Now().Add(3 * time.Second)
+
+	for {
+		_, err := r.node(key).Registered(t.Context())
+		if err == nil {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("an admitted node past its address's share: %v, want answered", err)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A NODE STARTING MANY SESSIONS AT ONCE IS NEVER REFUSED BY ITS OWN GATEWAY: its requests wait their
+// turn under its address's share, and every one is answered.
+func TestANodesBurstOfRequestsIsAllAnswered(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+	node := r.node(key)
+
+	const burst = 4 * maxRemoteConnsFrom
+
+	errs := make(chan error, burst)
+
+	var wg sync.WaitGroup
+
+	for i := range burst {
+		wg.Go(func() { errs <- node.Register(t.Context(), Digest(sha256.Sum256([]byte{byte(i)})), nil) })
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Errorf("a request of a node's burst: %v, want answered", err)
+		}
+	}
+
+	if got := r.reg.Registered("node:a"); len(got) != burst {
+		t.Errorf("the burst registered %d sessions, want %d", len(got), burst)
 	}
 }
 

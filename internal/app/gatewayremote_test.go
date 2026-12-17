@@ -322,10 +322,16 @@ func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
 		t.Errorf("node a after b's revocation reads back %x, %v, want its own", got, err)
 	}
 
-	// B'S SESSION FORGOTTEN WITH IT: another node may now register it.
-	if err := ca.Register(ctx, db, nil); err != nil {
-		t.Errorf("node b's session after its revocation: %v, want forgotten and free", err)
-	}
+	// B'S SESSION FORGOTTEN WITH IT, once the reload's sweep, after its swap, is done: another node may
+	// then register it, and nothing but b's holding it refuses that.
+	within(t, "node b's session forgotten and free", func() bool {
+		err := ca.Register(ctx, db, nil)
+		if err != nil && !errors.Is(err, browsergateway.ErrRegistrant) {
+			t.Fatalf("node a registering b's former session: %v", err)
+		}
+
+		return err == nil
+	})
 
 	if err := ca.Forget(ctx, db); err != nil {
 		t.Fatal(err)
@@ -463,8 +469,10 @@ func TestARemoteGatewaysRefusalsNeedItsPublicAddress(t *testing.T) {
 		fixed = append(fixed, browsergateway.Refusal{What: "billet's " + p, Verdict: browsergateway.RefusalRefused})
 	}
 
+	ownAddress := browsergateway.Refusal{What: gatewayOwnAddressRefusal + " 1", Verdict: browsergateway.RefusalNoAnswer}
+
 	with := func(rows ...browsergateway.Refusal) []browsergateway.Refusal {
-		return append(slices.Clone(fixed), rows...)
+		return append(append(slices.Clone(fixed), ownAddress), rows...)
 	}
 
 	public := func(verdict string) browsergateway.Refusal {
@@ -481,8 +489,10 @@ func TestARemoteGatewaysRefusalsNeedItsPublicAddress(t *testing.T) {
 		{"its public address open", with(public(browsergateway.RefusalOpen)), gatewayPublicRefusal + " 1 open"},
 		{"its public address could not be told", with(public(browsergateway.RefusalCouldNotTell)),
 			gatewayPublicRefusal + " 1 could-not-tell"},
-		{"a fixed target left out", append(slices.Clone(fixed[1:]), public(browsergateway.RefusalNoAnswer)),
+		{"a fixed target left out", append(slices.Clone(fixed[1:]), ownAddress, public(browsergateway.RefusalNoAnswer)),
 			"did not prove " + fixed[0].What},
+		{"none of its own addresses", append(slices.Clone(fixed), public(browsergateway.RefusalNoAnswer)),
+			"none of its host's own addresses"},
 		{"its own addresses unread", with(public(browsergateway.RefusalNoAnswer),
 			browsergateway.Refusal{What: gatewayOwnRefusal, Verdict: browsergateway.RefusalCouldNotTell}),
 			gatewayOwnRefusal + " could-not-tell"},
@@ -565,15 +575,33 @@ func TestANodesGatewayKeyWaitsForItsLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var unlockOnce sync.Once
+
+	release := func() { unlockOnce.Do(unlock) }
+
 	made := make(chan error, 1)
 
+	// JOINED ON EVERY WAY OUT, its lock let go first.
+	t.Cleanup(func() {
+		release()
+		<-made
+	})
+
+	started := make(chan struct{})
+
 	go func() {
+		close(started)
+
 		_, err := NodeGatewayKey(node, false)
 		made <- err
 	}()
 
+	<-started
+
 	select {
 	case err := <-made:
+		made <- err
+
 		t.Fatalf("a key was made while another held the lock: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
@@ -582,10 +610,12 @@ func TestANodesGatewayKeyWaitsForItsLock(t *testing.T) {
 		t.Fatalf("the key is there while another held the lock: %v", err)
 	}
 
-	unlock()
+	release()
 
 	select {
 	case err := <-made:
+		made <- err
+
 		if err != nil {
 			t.Errorf("the key once the lock was let go: %v", err)
 		}
@@ -602,12 +632,16 @@ func TestANodesGatewayKeyDirectoryIsItsOwn(t *testing.T) {
 	node := remoteNodeConfig(t, "", [32]byte{})
 	dir := nodeGatewayKeyIn(node.Node.StateDir)
 
-	if err := os.Mkdir(dir, 0o750); err != nil {
-		t.Fatal(err)
+	if err := os.Mkdir(dir, 0o700); err != nil || os.Chmod(dir, 0o770) != nil {
+		t.Fatalf("make a key directory another account may change: %v", err)
 	}
 
-	if _, err := NodeGatewayKey(node, false); err == nil || !strings.Contains(err.Error(), "not this account's alone") {
-		t.Errorf("a key directory another account may read: %v, want refused", err)
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o770 {
+		t.Fatalf("the key directory is %v, %v, want 0770", info, err)
+	}
+
+	if _, err := NodeGatewayKey(node, false); err == nil || !strings.Contains(err.Error(), "another account may change it") {
+		t.Errorf("a key directory another account may change: %v, want refused", err)
 	}
 
 	linked := remoteNodeConfig(t, "", [32]byte{})
@@ -646,4 +680,61 @@ func TestANodesGatewayKeyIsSyncedBeforeItIsPrinted(t *testing.T) {
 	if _, err := NodeGatewayKey(node, false); !errors.Is(err, failed) {
 		t.Errorf("a key whose directory did not sync: %v, want the sync's failure", err)
 	}
+}
+
+// A RELOAD TAKES ONLY A FILE ITS START WOULD TAKE: one whose resolver its sessions' rule refuses keeps
+// the nodes admitted as they were, as a reload the unit checked first would.
+func TestAReloadRefusesWhatItsStartWould(t *testing.T) {
+	t.Parallel()
+
+	node := [32]byte{1}
+	remote := browsergateway.NewAdmission(map[[32]byte]string{node: "a"}, nil)
+	reg := browsergateway.NewRegistry()
+
+	base := &config.GatewayConfig{Listen: "10.0.1.5:3128", Resolvers: []string{"1.1.1.1:53"}, ControlListen: "10.0.1.5:7443",
+		Nodes: []config.GatewayNode{{Name: "a", Keys: []string{hex.EncodeToString(node[:])}}}}
+
+	refused := *base
+	refused.Resolvers = []string{"[64:ff9b::a00:2]:53"}
+	refused.Nodes = nil
+
+	reloads := make(chan struct{})
+	second := make(chan struct{})
+	checked := make(chan struct{})
+
+	var calls int
+
+	run := GatewayRun{Reloads: reloads, Reread: func() (*config.GatewayConfig, error) {
+		calls++
+		if calls == 1 {
+			return &refused, nil
+		}
+
+		// THE FIRST RELOAD IS TAKEN UP WHOLE BEFORE THE SECOND IS READ, which waits for the test's look
+		// so its own file, which admits the node, is not what the look sees.
+		close(second)
+		<-checked
+
+		return base, nil
+	}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		gatewayReloads(ctx, base, run, remote, reg, slog.New(slog.DiscardHandler))
+	}()
+
+	reloads <- struct{}{}
+	reloads <- struct{}{}
+	<-second
+
+	if name, ok := remote.Lookup(node); !ok || name != "a" {
+		t.Errorf("after a reload of a file its start refuses, the node is admitted as %q, %v; want as before", name, ok)
+	}
+
+	close(checked)
+	cancel()
+	<-done
 }

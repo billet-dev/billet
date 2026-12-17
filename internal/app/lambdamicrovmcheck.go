@@ -241,12 +241,13 @@ func proveRemoteGatewayRefusals(ctx context.Context, control *browsergateway.Rem
 	proof.Refusals = refusals
 
 	var (
-		open   []string
-		public bool
+		open        []string
+		public, own bool
 	)
 
 	for _, r := range refusals {
 		public = public || strings.HasPrefix(r.What, gatewayPublicRefusal)
+		own = own || strings.HasPrefix(r.What, gatewayOwnAddressRefusal)
 
 		if !r.Held() {
 			open = append(open, r.What+" "+r.Verdict)
@@ -280,6 +281,9 @@ func proveRemoteGatewayRefusals(ctx context.Context, control *browsergateway.Rem
 		proof.RefusalsErr = fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", "))
 	case len(missing) > 0:
 		proof.RefusalsErr = fmt.Errorf("the gateway did not prove %s", strings.Join(missing, ", "))
+	case !own:
+		// A GATEWAY AT AN ADDRESS OF ITS HOST'S holds at least one: none proved is none read.
+		proof.RefusalsErr = errors.New("the gateway proved none of its host's own addresses unreached")
 	case !public:
 		proof.RefusalsErr = errors.New("the gateway's file names no public_addresses, so it has not proved its own " +
 			"public address unreached")

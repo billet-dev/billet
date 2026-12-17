@@ -469,21 +469,22 @@ gateway_sandbox() {
         gateway_stop
         return 1
     fi
-    if ! sed '/^nodes:$/,$d' /tmp/billet-gateway.yaml.kept >/etc/billet-gateway/gateway.yaml ||
-        cmp -s /etc/billet-gateway/gateway.yaml /tmp/billet-gateway.yaml.kept; then
-        cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
+    if ! sed '/^nodes:$/,$d' /tmp/billet-gateway.yaml.kept >/etc/billet-gateway/gateway.yaml; then
+        gateway_restore_file
         why="the gateway's file could not be changed for its reload"
         gateway_stop
         return 1
     fi
-    if ! journalctl --sync; then
-        why="journald could not be synced before billet-gateway's reload"
+    # CHANGED, as cmp says: 1 is different, 0 the same, anything else could not tell.
+    status=0
+    cmp -s /etc/billet-gateway/gateway.yaml /tmp/billet-gateway.yaml.kept || status=$?
+    if [ "${status}" -ne 1 ]; then
         gateway_restore_file
+        why="the gateway's file was not changed for its reload (cmp ${status})"
         gateway_stop
         return 1
     fi
-    cursor=$(journalctl -n 1 --show-cursor -o cat --no-pager 2>/dev/null | sed -n 's/^-- cursor: //p')
-    if [ -z "${cursor}" ]; then
+    if ! cursor=$(journal_cursor) || [ -z "${cursor}" ]; then
         why="journald gave no cursor before billet-gateway's reload"
         gateway_restore_file
         gateway_stop
@@ -519,8 +520,7 @@ gateway_sandbox() {
     # A RELOAD OF A FILE THAT IS NOT ONE FAILS, by the check's own refusal,
     # rather than reporting a reload the gateway did not take: its revocation
     # would otherwise read as done. The serving process is left as it was.
-    cursor=$(journalctl -n 1 --show-cursor -o cat --no-pager 2>/dev/null | sed -n 's/^-- cursor: //p')
-    if [ -z "${cursor}" ] || ! echo "not_a_key: 1" >>/etc/billet-gateway/gateway.yaml; then
+    if ! cursor=$(journal_cursor) || [ -z "${cursor}" ] || ! echo "not_a_key: 1" >>/etc/billet-gateway/gateway.yaml; then
         why="the gateway's file could not be broken for its refused reload"
         gateway_restore_file
         gateway_stop
@@ -532,9 +532,12 @@ gateway_sandbox() {
         gateway_stop
         return 1
     fi
-    gateway_restore_file
-    journalctl --sync >/dev/null 2>&1 || true
-    if ! refused=$(journalctl -u billet-gateway.service --after-cursor="${cursor}" -o cat --no-pager); then
+    if ! gateway_restore_file; then
+        why="the gateway's file could not be put back after its refused reload"
+        gateway_stop
+        return 1
+    fi
+    if ! journalctl --sync || ! refused=$(journalctl -u billet-gateway.service --after-cursor="${cursor}" -o cat --no-pager); then
         why="billet-gateway's log of its refused reload could not be read"
         gateway_stop
         return 1
@@ -620,9 +623,19 @@ gateway_stop() {
 }
 
 # gateway_restore_file puts back the file the reload exercise kept, so the next
-# start of the gateway reads the one it was started on.
+# start of the gateway reads the one it was started on, answering whether it did.
 gateway_restore_file() {
-    cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
+    cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml &&
+        cmp -s /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
+}
+
+# journal_cursor prints journald's cursor now, once journald is synced, and
+# answers 1 where either could not be had: journalctl's own status is judged,
+# never sed's at the end of a pipe.
+journal_cursor() {
+    journalctl --sync || return 1
+    out=$(journalctl -n 1 --show-cursor -o cat --no-pager) || return 1
+    printf '%s\n' "${out}" | sed -n 's/^-- cursor: //p'
 }
 
 if ! gateway_sandbox; then

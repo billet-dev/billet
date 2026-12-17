@@ -51,12 +51,30 @@ type RemoteControl struct {
 	Address string
 	Pin     [32]byte
 	Key     func() (tls.Certificate, error)
+
+	// turns holds the node's requests to remoteAtOnce at a time, made at its first.
+	turnsOnce sync.Once
+	turns     chan struct{}
 }
 
-// ask sends req and reads its answer.
+// remoteAtOnce is how many requests a node has on its way to its gateway at once: under the share an
+// address has until it is admitted (maxRemoteConnsFrom), so a node starting its sessions together
+// waits its turn rather than being refused at its own gateway.
+const remoteAtOnce = maxRemoteConnsFrom / 2
+
+// ask sends req and reads its answer, once a turn is free or ctx ends.
 func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAnswer, error) {
 	if c.Key == nil {
 		return controlAnswer{}, errors.New("browsergateway: no key to present to the gateway")
+	}
+
+	c.turnsOnce.Do(func() { c.turns = make(chan struct{}, remoteAtOnce) })
+
+	select {
+	case c.turns <- struct{}{}:
+		defer func() { <-c.turns }()
+	case <-ctx.Done():
+		return controlAnswer{}, fmt.Errorf("browsergateway: waiting for a turn to ask the gateway: %w", ctx.Err())
 	}
 
 	cert, err := c.Key()
@@ -186,9 +204,9 @@ const maxRemoteConns = 64
 
 // Admission is which nodes a gateway's remote control channel admits (#2200): each by the SHA-256 of
 // its key's public key, under its name, the registrant its sessions are held under, and this host's
-// public addresses, which a remote node's refusals are proved against. A request is answered under
-// the admission it was admitted by, and Replace waits for every such request, so no node a reload
-// removed registers anything once its sessions are forgotten.
+// public addresses, which a remote node's refusals are proved against. A registration is made under
+// the admission that judged it, and Replace swaps the table only once no such registration is under
+// way, so no node a reload removed registers anything once its sessions are forgotten.
 type Admission struct {
 	mu     sync.RWMutex
 	keys   map[[32]byte]string
@@ -360,10 +378,11 @@ func remoteSource(conn net.Conn) netip.Prefix {
 
 // handleTLS is one remote connection: its handshake within handshakeWait, its request read with no
 // lock held (within unlistedWait for a key not listed as it is read, its address's count given back
-// through admitted once it is), then its admission decided and its answer made under the
-// admission's read lock, so a reload's sweep comes before or after them both. A refusals proof and a
-// probe are made after the lock is let go: a probe asked by a node a reload removed as it ran is
-// still presented, recording at the edge only the gateway's own address, which every probe does.
+// through admitted once it is), then its admission decided, and a registration made, under the
+// admission's read lock, so a reload's swap comes before or after them both. Every other request is
+// carried out after the lock is let go, a refusals proof and a probe among them: a probe asked by a
+// node a reload removed as it ran is still presented, recording at the edge only the gateway's own
+// address, which every probe does.
 func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted func()) {
 	defer raw.Close()
 
@@ -391,7 +410,7 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	wait := controlWait
 
-	_, listed := s.Remote.lookup(key)
+	_, listed := s.Remote.Lookup(key)
 	if listed {
 		admitted()
 	} else {
@@ -408,8 +427,8 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 		s.read()
 	}
 
-	// ADMITTED AND ANSWERED UNDER ONE READ LOCK: what the request changes is the admission's as it
-	// stands, never one a reload has swept since.
+	// JUDGED, AND A REGISTRATION MADE, UNDER ONE READ LOCK: what a registration adds is to the
+	// admission as it stands, never one a reload has swapped since.
 	s.Remote.mu.RLock()
 
 	name, ok := s.Remote.keys[key]
@@ -421,6 +440,10 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 	// node could keep, and a forget closes connections, which may wait on their peers.
 	if ok && readErr == nil && req.Op == opRegister {
 		ans = s.answer(RemoteRegistrant(name), req)
+	}
+
+	if s.judged != nil {
+		s.judged()
 	}
 
 	s.Remote.mu.RUnlock()
@@ -449,17 +472,29 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 	switch {
 	case !ok:
 		s.Log.Info("the gateway's remote control channel refused a peer it does not admit")
+
+		// ITS REFUSAL WRITTEN WITHIN A BOUND OF ITS OWN: the read's, spent waiting on a silent peer,
+		// would fail the write.
+		if err := conn.SetDeadline(time.Now().Add(unlistedWait)); err != nil {
+			return
+		}
+
 		writeControl(conn, controlAnswer{Error: controlRefusedPeer})
 	case readErr != nil:
 		s.Log.Info("the gateway's control channel refused a request", "why", controlRefusedRequest)
+
+		if err := conn.SetDeadline(time.Now().Add(unlistedWait)); err != nil {
+			return
+		}
+
 		writeControl(conn, controlAnswer{Error: controlRefusedRequest})
 	default:
 		s.respond(ctx, conn, req, ans, public, true)
 	}
 }
 
-// lookup is the node key is admitted under, read under the admission's lock.
-func (a *Admission) lookup(key [32]byte) (string, bool) {
+// Lookup is the name key is admitted under, read under the admission's lock.
+func (a *Admission) Lookup(key [32]byte) (string, bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 

@@ -86,10 +86,10 @@ func lockNodeGatewayKey(stateDir string) (func(), error) {
 		_ = f.Close()
 
 		return nil, fmt.Errorf("%s: its directory: %w", nodeGatewayKeyWho, err)
-	case !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0o077 != 0:
+	case !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0o022 != 0:
 		_ = f.Close()
 
-		return nil, fmt.Errorf("%s: %s is not this account's alone", nodeGatewayKeyWho, dir)
+		return nil, fmt.Errorf("%s: %s is not this account's, or another account may change it", nodeGatewayKeyWho, dir)
 	}
 
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
@@ -134,6 +134,10 @@ func NodeGatewayKey(cfg *config.Config, next bool) ([32]byte, error) {
 	dir := nodeGatewayKeyIn(cfg.Node.StateDir)
 
 	_, digest, err := ownKey(dir, name, nodeGatewayKeyWho, x509.ExtKeyUsageClientAuth, true)
+	if next && errors.Is(err, errNotAKey) {
+		return digest, fmt.Errorf("%w (remove %s to begin the rotation again)", err, filepath.Join(dir, name))
+	}
+
 	if err != nil {
 		return digest, err
 	}

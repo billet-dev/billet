@@ -275,6 +275,12 @@ func gatewayReloads(ctx context.Context, cfg *config.GatewayConfig, run GatewayR
 		}
 
 		next, err := run.Reread()
+		if err == nil {
+			// THE CHECKS OF ITS START, as `billet gateway check` makes them: a file the unit's reload
+			// would refuse is never taken by a signal sent another way.
+			err = CheckGateway(next)
+		}
+
 		if err != nil {
 			log.Error("the gateway's reload could not read its file, so it admits the nodes it admitted", "error", err)
 
@@ -629,8 +635,12 @@ func listening(l *net.UnixListener) bool {
 // unit: the instance metadata service (its IPv4 and IPv6 addresses) and AWS's resolver beside it,
 // loopback, every address of this host's own, the public ones its node names, and billet's state.
 // What it says of each names no address of this host's, which is named nowhere off it (#1437).
-// gatewayPublicRefusal begins the name of each refusal of the host's public addresses.
-const gatewayPublicRefusal = "this host's public address"
+// gatewayPublicRefusal and gatewayOwnAddressRefusal begin the name of each refusal of the host's
+// public addresses and of its own interfaces' addresses.
+const (
+	gatewayPublicRefusal     = "this host's public address"
+	gatewayOwnAddressRefusal = "this host's address"
+)
 
 func gatewayRefusalTargets(own, public []netip.Addr) browsergateway.RefusalTargets {
 	t := browsergateway.RefusalTargets{
@@ -646,7 +656,7 @@ func gatewayRefusalTargets(own, public []netip.Addr) browsergateway.RefusalTarge
 	}
 
 	for i, a := range own {
-		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf("this host's address %d", i+1),
+		t.Dials = append(t.Dials, browsergateway.RefusalDial{What: fmt.Sprintf(gatewayOwnAddressRefusal+" %d", i+1),
 			Addr: netip.AddrPortFrom(a, 22)})
 	}
 
