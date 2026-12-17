@@ -165,6 +165,23 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 		t.Errorf("remove with --by given the next option answered %v; want it refused", err)
 	}
 
+	// A FLAG GIVEN TWICE, or a removal swallowed by another flag and its value replaced after: refused.
+	for _, tc := range []struct {
+		line []string
+		says string
+	}{
+		{[]string{"--by", "--removal=" + r.ID, "--by", "ana"}, "--by is given more than once"},
+		{[]string{"--by", "ana", "--removal", r.ID, "--removal", "0123456789abcdef0123456789abcdef"},
+			"--removal is given more than once"},
+		{[]string{"--by", "ana", "--config", "--removal=" + r.ID, "--config", cfgPath},
+			"taken as another flag's value"},
+	} {
+		args := append([]string{"remove", "--config", cfgPath, "--org", "9", "--user", "7"}, tc.line...)
+		if _, err := runHomes(t, args...); err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("remove %v answered %v; want it refused, saying %q", tc.line, err, tc.says)
+		}
+	}
+
 	// NAMED AS NOTHING: refused, never taken as a removal begun.
 	for _, empty := range []string{"--removal=", "--removal= "} {
 		_, err := runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", empty, "--by", "ana")

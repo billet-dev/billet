@@ -56,6 +56,18 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	removalID := fs.String("removal", "", "carry on this open removal and no other: refused, and none begun, "+
 		"where it is not the owner's open one")
 
+	// EACH OF THESE ONCE, AND A REMOVAL NAMED ON THE LINE IS ONE THE PARSE SET: a flag given no value takes the
+	// next argument as its own, so `--by --removal=ID` would leave the removal named unread, and a command
+	// that would then begin a removal of its own is refused instead.
+	byGiven, removalGiven := flagOccurrences(args, "by"), flagOccurrences(args, "removal")
+
+	switch {
+	case byGiven > 1:
+		return errors.New("--by is given more than once; give it once")
+	case removalGiven > 1:
+		return errors.New("--removal is given more than once; give it once")
+	}
+
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
@@ -73,6 +85,11 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	named := false
 
 	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "removal" })
+
+	if removalGiven > 0 && !named {
+		return errors.New("--removal on the command line was taken as another flag's value: give every flag its " +
+			"value, quoting a name that is empty")
+	}
 
 	if named && strings.TrimSpace(*removalID) == "" {
 		return errors.New("--removal names no removal; pass the id `billet workspaces homes removals --open` lists, " +
@@ -110,6 +127,9 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 			"open, since no workspace of theirs is created there while it is, and establish by hand what remains at their "+
 			"home and whether a new home of theirs is there; once it is seen to, abandon the removal (billet "+
 			"workspaces homes abandon %s)", removal.ID, *org, *user, err, removal.ID)
+	case errors.Is(err, app.ErrRemovalElsewhere) && !removal.Open && named:
+		return fmt.Errorf("owner %d/%d's removal %s, begun on another backend or file system, is no longer open (%s); "+
+			"it is not carried on, and none is begun in its place: %w", *org, *user, removal.ID, removal.Detail, err)
 	case errors.Is(err, app.ErrRemovalElsewhere) && !removal.Open:
 		return fmt.Errorf("owner %d/%d's removal %s, begun on another backend or file system, is no longer open (%s); "+
 			"running this again begins a removal here: %w", *org, *user, removal.ID, removal.Detail, err)
@@ -358,4 +378,27 @@ func homeRemovalHistory(ctx context.Context, env cli.Env, a *alloc.Allocator, or
 	}
 
 	return nil
+}
+
+// flagOccurrences is how many arguments before a `--` spell flag name, with or without its value after
+// `=`, with one dash or two: what the command line said, whatever the parse made of it.
+func flagOccurrences(args []string, name string) int {
+	n := 0
+
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+
+		bare := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		if bare == arg {
+			continue
+		}
+
+		if key, _, _ := strings.Cut(bare, "="); key == name {
+			n++
+		}
+	}
+
+	return n
 }

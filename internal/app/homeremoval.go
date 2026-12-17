@@ -117,6 +117,10 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 			// COULD-NOT-TELL WHETHER THE ONE NAMED IS OPEN, said as that beside the cluster's answer.
 			return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether removal %s is open could not be read: "+
 				"%w", expect, openErr))
+		case openErr != nil:
+			// COULD-NOT-TELL WHETHER ONE IS OPEN, which may be holding the owner's workspaces: never said as none.
+			return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether a removal of the owner's home is open "+
+				"could not be read: %w", openErr))
 		case openErr == nil && !found && expect != "":
 			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; "+
 				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect)

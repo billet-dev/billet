@@ -215,9 +215,10 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 		says   string
 		unread bool
 	}{
-		"another open":        {&removalLedgerFake{open: "r2"}, "the owner's open removal is r2", false},
-		"none open":           {&removalLedgerFake{}, "the owner has no open removal", false},
-		"the read that fails": {&removalLedgerFake{openErr: errors.New("the ledger is away")}, "could not be read", true},
+		"another open": {&removalLedgerFake{open: "r2"}, "the owner's open removal is r2", false},
+		"none open":    {&removalLedgerFake{}, "the owner has no open removal", false},
+		"the read that fails": {&removalLedgerFake{openErr: errors.New("the ledger is away")}, "whether removal r9 is open could not be read",
+			true},
 	} {
 		homes = &removerFake{availableErr: ceph.ErrRemovalUnavailable}
 
@@ -227,6 +228,15 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 			t.Errorf("%s, no cap, r9 named: %v; want it saying %q, refused %t, nothing removed", name, err, tc.says,
 				!tc.unread)
 		}
+	}
+
+	// NONE NAMED, THE LEDGER UNREAD: said as that, never as no removal open.
+	a, homes = &removalLedgerFake{openErr: errors.New("the ledger is away")},
+		&removerFake{availableErr: ceph.ErrRemovalUnavailable}
+
+	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator ana", ""); err == nil ||
+		!strings.Contains(err.Error(), "whether a removal of the owner's home is open could not be read") {
+		t.Fatalf("no cap and the ledger unread: %v; want it saying the open removal could not be read", err)
 	}
 
 	// A NAME THE TRAIL CANNOT HOLD: refused before the cluster is asked.

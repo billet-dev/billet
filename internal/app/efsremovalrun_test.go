@@ -1416,12 +1416,14 @@ func TestAnAbandonNamesItsOperatorBeforeItTakesAnything(t *testing.T) {
 	homes := &revoker{place: removalPlace}
 	waited := false
 
-	err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, " ", false, f.clock.now,
-		func(context.Context, time.Duration) error { waited = true; return nil })
-	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 0 || waited ||
-		removalOf(t, f.a, 10, r.ID).Run != "" {
-		t.Fatalf("an abandon naming no one: %v after revoking %v (waited %t); want it refused before anything",
-			err, homes.revoked, waited)
+	for _, by := range []string{" ", "operator \xff", "operator a\x00b", "operator " + strings.Repeat("a", 300)} {
+		err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, by, false, f.clock.now,
+			func(context.Context, time.Duration) error { waited = true; return nil })
+		if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 0 || waited ||
+			removalOf(t, f.a, 10, r.ID).Run != "" {
+			t.Fatalf("an abandon by %q: %v after revoking %v (waited %t); want it refused before anything", by,
+				err, homes.revoked, waited)
+		}
 	}
 }
 

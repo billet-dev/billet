@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1140,8 +1141,10 @@ func TestAnOwnersRequestBindsTheAccessPointRecordedWhereItIsAdmitted(t *testing.
 
 	done := make(chan answer, 1)
 
-	// THE WRITER HELD while the request is asked and the record is replaced: a read the request made outside
-	// its own transaction would see the first, uncommitted replacement unseen.
+	// THE WRITER HELD while the request is asked and the record is replaced, until the request is proved
+	// waiting for it: a read the request made outside its own transaction, before it waited, saw the first.
+	waited := a.db.PoolStats().Writer.WaitCount
+
 	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		go func() {
 			r, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-west-2 "+fileSystem, fileSystem)
@@ -1155,8 +1158,16 @@ func TestAnOwnersRequestBindsTheAccessPointRecordedWhereItIsAdmitted(t *testing.
 			return err
 		}
 
-		// THE REQUEST'S OWN READS, IF IT MADE ANY OUTSIDE ITS TRANSACTION, are let happen before the commit.
-		time.Sleep(100 * time.Millisecond)
+		// THE REQUEST WAITS FOR THE WRITER, so whatever it read before it waited was read before this commit.
+		deadline := time.Now().Add(30 * time.Second)
+
+		for a.db.PoolStats().Writer.WaitCount == waited {
+			if time.Now().After(deadline) {
+				return errors.New("the request never waited for the ledger's writer")
+			}
+
+			runtime.Gosched()
+		}
 
 		return nil
 	}); err != nil {
