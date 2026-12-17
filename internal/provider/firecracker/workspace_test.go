@@ -2061,7 +2061,7 @@ func TestALifecycleOnlyCleanupKeepsTheIndexOfAVethItCannotProve(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatalf("remove the jail as a crash after its removal leaves it: %v", err)
 	}
 
@@ -2603,6 +2603,9 @@ func TestADestroyThatFindsNoJailLetsTheNamespaceGo(t *testing.T) {
 	if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
+
+	// GONE AS A TEARDOWN LEAVES IT, its VMM first (#2260).
+	h.stopVMMOf(theInstance)
 
 	if err := os.RemoveAll(h.p.jailFor(theInstance).dir()); err != nil {
 		t.Fatal(err)

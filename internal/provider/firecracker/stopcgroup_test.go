@@ -539,6 +539,8 @@ func TestACgroupGoneSinceABootIsItsVMMsEnd(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
+			// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+			h.noCgroups = true
 			h.launch(t)
 
 			j := h.p.jailFor(theInstance)
@@ -650,6 +652,8 @@ func TestTheGuardRefusesWhileTheCgroupMayHoldTheVMM(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
+			// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+			h.noCgroups = true
 			h.launch(t)
 
 			j := h.p.jailFor(theInstance)
@@ -1155,6 +1159,8 @@ func TestAJailClaimedInAnEarlierBootIsItsVMMsEnd(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
+			// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+			h.noCgroups = true
 			h.launch(t)
 
 			j := h.p.jailFor(theInstance)
@@ -1377,6 +1383,8 @@ func TestAClaimCutShortBeforeItsRecordHoldsNothing(t *testing.T) {
 			return syncTestDirectory(dir)
 		},
 	))
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	if visibleUnsynced || !stagedSynced || !latched || !placedAtClaim {

@@ -165,7 +165,7 @@ func TestALifecycleOnlyCleanupDiscardsOnlyWhereItsRootRecordSays(t *testing.T) {
 
 	h.launch(t)
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatalf("remove the jail as a crash after its removal leaves it: %v", err)
 	}
 
@@ -428,7 +428,7 @@ func TestAnUnreadableRootRecordKeepsTheLease(t *testing.T) {
 	h.disk.rootStore = "ceph:aaaa/billet-cache"
 	h.launch(t)
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatal(err)
 	}
 
@@ -531,7 +531,7 @@ func TestAThinRootRecordIsCleanedUpWithoutTheStore(t *testing.T) {
 
 	h.launch(t)
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatal(err)
 	}
 
@@ -572,7 +572,7 @@ func TestARootDiskOfADiskThatNamesNoStoreIsDiscardedByName(t *testing.T) {
 		t.Fatalf("the root record of a disk that names no store = %+v, %t, %v, want byname", record, found, err)
 	}
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatal(err)
 	}
 
@@ -629,7 +629,7 @@ func TestARelaunchOverARootRecordOfAnotherStoreWaitsForIt(t *testing.T) {
 	h.disk.rootStore = "ceph:aaaa/billet-cache"
 	h.launch(t)
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatal(err)
 	}
 
@@ -678,7 +678,7 @@ func TestARootRecordBilletDidNotLeaveIsCouldNotTell(t *testing.T) {
 			h.disk.rootStore = "ceph:aaaa/billet-cache"
 			h.launch(t)
 
-			if err := h.p.jailFor(theInstance).remove(); err != nil {
+			if err := h.stopThenRemoveJail(theInstance); err != nil {
 				t.Fatal(err)
 			}
 
@@ -710,7 +710,7 @@ func TestAClaimsFailureBesideAKeptRootDiskFailsTheList(t *testing.T) {
 	h.disk.rootStore = "ceph:aaaa/billet-cache"
 	h.launch(t)
 
-	if err := h.p.jailFor(theInstance).remove(); err != nil {
+	if err := h.stopThenRemoveJail(theInstance); err != nil {
 		t.Fatal(err)
 	}
 
@@ -885,7 +885,7 @@ func TestARootKeptForAnotherStoreIsForgotten(t *testing.T) {
 		h.disk.rootStore = "ceph:aaaa/billet-cache"
 		h.launch(t)
 
-		if err := h.p.jailFor(theInstance).remove(); err != nil {
+		if err := h.stopThenRemoveJail(theInstance); err != nil {
 			t.Fatalf("remove the jail as a crash after its removal leaves it: %v", err)
 		}
 
