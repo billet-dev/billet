@@ -32,6 +32,13 @@ func (b *fakeSecondBroker) Tokens(Target, int64, int64) TokenSource {
 	return staticTokens(NewToken(b.read, time.Now().Add(time.Hour), grant))
 }
 
+func (b *fakeSecondBroker) ReadToken(ctx context.Context, target Target, appID, installationID int64,
+) (Token, string, error) {
+	tok, err := b.Tokens(target, appID, installationID).InstallationToken(ctx)
+
+	return tok, KindWorkspaces, err
+}
+
 func (b *fakeSecondBroker) RepositoryToken(_ context.Context, _ Target, _, _ int64, purpose TokenPurpose,
 	repositoryID int64,
 ) (RepositoryToken, error) {

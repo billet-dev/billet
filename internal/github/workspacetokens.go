@@ -218,6 +218,9 @@ type SecondAppBroker interface {
 	Tokens(target Target, appID, installationID int64) TokenSource
 	RepositoryToken(ctx context.Context, target Target, appID, installationID int64, purpose TokenPurpose,
 		repositoryID int64) (RepositoryToken, error)
+	// ReadToken is an installation's read token asked once, with the kind of App its registration
+	// names, empty from a broker too old to say: what `billet check` reads.
+	ReadToken(ctx context.Context, target Target, appID, installationID int64) (Token, string, error)
 }
 
 // newWorkspacesHTTPClient is the bounded client every workspaces request is made on.
@@ -1321,6 +1324,15 @@ func foldKey(name string) string {
 	}
 
 	return b.String()
+}
+
+// UnbelievedToken is tok, from an answer that was refused, with the latest expiry GitHub could have
+// given it as of now, so a caller asking again for its revocation does not stop early on an expiry
+// the refused answer stated.
+func UnbelievedToken(tok RepositoryToken, now time.Time) RepositoryToken {
+	tok.token = NewToken(tok.Bearer(), now.Add(repositoryTokenLife+repositoryTokenSkew), tok.Permissions())
+
+	return tok
 }
 
 // CheckSecondAppReadToken refuses a second App's read token from a broker that holds anything but

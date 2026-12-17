@@ -40,7 +40,7 @@ A deployment on a broker held no runner App key, and refused a target's workspac
 | workspaces | `pull-request` | `pull_requests: write`, `contents: read` |
 | comments | `comment` | `pull_requests: write` |
 
-`POST /v1/installation-token` answers a second App's entry with its read token, `metadata: read`, which every proof reads through. Revoking a token needs only the token, never a key, so the control plane revokes what it holds as it does now.
+`POST /v1/installation-token` answers a second App's entry with its read token, `metadata: read`, which every proof reads through, and names the registration's `kind`, which `billet check` holds the config's App to: the route is asked by ids alone, so without it a workspaces App registered as a comments App would pass the check and fail every repository token. A broker from before the field says none, which the check reports as could-not-tell, and a client from before it ignores it. Revoking a token needs only the token, never a key, so the control plane revokes what it holds as it does now.
 
 **What the broker checks before it mints a repository's token:**
 

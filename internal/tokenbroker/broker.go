@@ -64,6 +64,10 @@ type tokenResponse struct {
 	// RepositoryID and Repository are the one repository a repository token reaches.
 	RepositoryID int64  `json:"repository_id,omitempty"`
 	Repository   string `json:"repository,omitempty"`
+	// Kind is the kind of App the registration that minted an installation token names, so
+	// `billet check` can tell a workspaces App registered as a comments App (#2149). An older
+	// broker leaves it out, and an older client ignores it.
+	Kind string `json:"kind,omitempty"`
 }
 
 // The closed set of refusals a caller branches on. Each has one status, and a message
@@ -408,7 +412,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if err := json.NewEncoder(w).Encode(tokenResponse{
 		Deployment: deployment, Token: token.Bearer(), ExpiresAt: token.ExpiresAt().Format(time.RFC3339),
-		Permissions: maps.Clone(token.Permissions()),
+		Permissions: maps.Clone(token.Permissions()), Kind: inst.kind,
 	}); err != nil {
 		s.log.Warn("could not write a token to its caller", "deployment", deployment, "error", err)
 	}

@@ -2,14 +2,22 @@ package host
 
 import (
 	"bytes"
+	"crypto/tls"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/tokenbroker"
 )
 
@@ -83,5 +91,101 @@ func TestTheCheckReachesTheSecondAppsUnderABroker(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the check does not say %q:\n%s", want, out)
 		}
+	}
+}
+
+// A SECOND APP IS VERIFIED THROUGH A BROKER ONLY AS THE KIND ITS REGISTRATION NAMES (#2149): the
+// installation-token route mints the same read token for every kind, so a workspaces App the broker
+// registered as a comments App fails the check rather than passing it and failing every repository
+// token; a broker too old to say is could-not-tell, and a read token wider than metadata: read too.
+func TestASecondAppIsVerifiedAsTheKindTheBrokerRegistered(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		kind  string
+		grant map[string]string
+		says  string
+		fails bool
+	}{
+		"its own kind":       {kind: "workspaces", says: "workspaces  verified through the token broker"},
+		"another kind":       {kind: "comments", says: "workspaces  FAILED", fails: true},
+		"a broker too old":   {says: "workspaces  UNVERIFIED: the token broker minted the read token"},
+		"a wider read grant": {kind: "workspaces", grant: map[string]string{"metadata": "read", "contents": "write"}, says: "workspaces  UNVERIFIED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+
+			deployment, err := state.DeploymentID(dir)
+			if err != nil {
+				t.Fatalf("DeploymentID: %v", err)
+			}
+
+			clientKey := filepath.Join(t.TempDir(), "client.key")
+			if _, err := tokenbroker.CreateClientKey(clientKey); err != nil {
+				t.Fatalf("CreateClientKey: %v", err)
+			}
+
+			grant := tc.grant
+			if grant == nil {
+				grant = map[string]string{"metadata": "read"}
+			}
+
+			var asked atomic.Int32
+
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
+
+				var req struct {
+					AppID          int64 `json:"app_id"`
+					InstallationID int64 `json:"installation_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AppID != 997 ||
+					req.InstallationID != 998 {
+					t.Errorf("the broker was asked %+v (%v), want app 997's installation 998", req, err)
+				}
+
+				if err := json.NewEncoder(w).Encode(map[string]any{
+					"deployment": deployment, "token": "a-token", "kind": tc.kind,
+					"expires_at":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+					"permissions": grant,
+				}); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+				}
+			}))
+			srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			roots := filepath.Join(t.TempDir(), "roots.pem")
+			if err := os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{
+				Type: "CERTIFICATE", Bytes: srv.Certificate().Raw,
+			}), 0o600); err != nil {
+				t.Fatalf("write the roots: %v", err)
+			}
+
+			cfg := &config.Config{Server: &config.ServerConfig{
+				IdentityDir: dir,
+				TokenBroker: &config.TokenBrokerConfig{URL: srv.URL, CAFile: roots, ClientKeyPath: clientKey},
+			}}
+
+			var out bytes.Buffer
+
+			err = checkSecondAppThroughBroker(t.Context(), cli.Env{Stdout: &out, Stderr: &out, Getenv: os.Getenv}, cfg,
+				config.GitHubTarget{Name: config.DefaultTargetName, Org: "acme"}, "workspaces", 997, 998, false)
+
+			if (err != nil) != tc.fails {
+				t.Errorf("the check answered %v, want a failure: %v\n%s", err, tc.fails, out.String())
+			}
+
+			if !strings.Contains(out.String(), tc.says) {
+				t.Errorf("printed:\n%s\nwant it to say %q", out.String(), tc.says)
+			}
+
+			if n := asked.Load(); n != 1 {
+				t.Errorf("the broker was asked %d times, want once", n)
+			}
+		})
 	}
 }

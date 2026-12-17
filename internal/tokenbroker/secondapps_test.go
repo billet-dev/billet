@@ -354,11 +354,15 @@ func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
 			Permissions: want},
 		"another grant": {Deployment: deploymentA, Token: "ghs_x", RepositoryID: 101, Repository: "acme/app",
 			Permissions: map[string]string{"pull_requests": "write", "contents": "write"}},
+		"an expiry already past": {Deployment: deploymentA, Token: "ghs_x", RepositoryID: 101, Repository: "acme/app",
+			Permissions: want, ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			answer.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			if answer.ExpiresAt == "" {
+				answer.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			}
 
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				answerJSON(w, answer)
@@ -379,9 +383,13 @@ func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
 				t.Errorf("an answer for %s was taken: %v", name, err)
 			}
 
-			// AND THE TOKEN IT WAS IS ENDED, not left alive for its hour.
+			// AND THE TOKEN IT WAS IS ENDED, not left alive for its hour, and nothing is handed back.
 			if got := gh.revoked.Load(); got != 1 {
 				t.Errorf("the refused token was revoked %d times, want once", got)
+			}
+
+			if left, ok := errors.AsType[*github.UnrevokedTokens](err); ok {
+				t.Errorf("a token GitHub confirmed revoked was handed back: %v", left)
 			}
 
 			// OR, WHERE GITHUB DID NOT CONFIRM IT, HANDED BACK to be asked again until it expires.
@@ -390,9 +398,16 @@ func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
 
 			_, err = NewClient(ClientOptions{URL: srv.URL, Certificate: cert, Roots: roots, GitHubAPI: failing.URL}).
 				RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22, github.PurposeComment, 101)
-			if left, ok := errors.AsType[*github.UnrevokedTokens](err); !ok || len(left.Tokens) != 1 ||
-				left.Tokens[0].Bearer() != "ghs_x" || !errors.Is(err, github.ErrTokenUnavailable) {
-				t.Errorf("a refused token GitHub did not confirm revoked answered %v", err)
+			left, ok := errors.AsType[*github.UnrevokedTokens](err)
+			if !ok || len(left.Tokens) != 1 || left.Tokens[0].Bearer() != "ghs_x" ||
+				!errors.Is(err, github.ErrTokenUnavailable) || failing.revoked.Load() != 1 {
+				t.Fatalf("a refused token GitHub did not confirm revoked answered %v", err)
+			}
+
+			// ITS EXPIRY THE LATEST GITHUB COULD HAVE GIVEN IT, never the refused answer's.
+			if until := time.Until(left.Tokens[0].ExpiresAt()); until < time.Hour {
+				t.Errorf("a refused token is asked again for %s, want at least the hour GitHub could have given it",
+					until)
 			}
 		})
 	}
@@ -538,6 +553,16 @@ func TestAWorkspaceAndACommentRunThroughABrokerWithNoKeyOnTheHost(t *testing.T) 
 	}
 
 	session.Close(t.Context())
+
+	// THE READ TOKEN SAYS WHICH KIND OF APP ITS REGISTRATION NAMES, which `billet check` holds the
+	// config's to.
+	for client, want := range map[*Client]string{workspaces: config.BrokerKindWorkspaces,
+		comments: config.BrokerKindComments} {
+		if _, kind, err := client.ReadToken(t.Context(), github.OrganizationTarget("acme"), appID, 22); err != nil ||
+			kind != want {
+			t.Errorf("a %s registration's read token said kind %q (%v)", want, kind, err)
+		}
+	}
 
 	if got := cs.revoked.Load(); got != 1 {
 		t.Errorf("the comment's token was revoked %d times on close, want once", got)
