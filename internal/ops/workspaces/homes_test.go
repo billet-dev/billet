@@ -198,6 +198,25 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 		}
 	}
 
+	// A LISTING SWALLOWED BY ANOTHER FLAG, and another left in its place: refused.
+	for _, line := range [][]string{
+		{"removals", "--config", "--open", "--config", cfgPath, "--history"},
+		{"removals", "--config", "--history", "--config", cfgPath, "--open"},
+	} {
+		if _, err := runHomes(t, line...); err == nil || !strings.Contains(err.Error(), "is given once, standing on "+
+			"its own") {
+			t.Errorf("homes %v answered %v; want it refused", line, err)
+		}
+	}
+
+	// AN OWNER'S ID IS WRITTEN AS ONE: never a base guessed, a sign or a padding read as another id.
+	for _, id := range []string{"010", "0x9", "+9", "-9", "9.0", " 9"} {
+		if _, err := runHomes(t, "removals", "--config", cfgPath, "--org", id, "--user", "7"); err == nil ||
+			!strings.Contains(err.Error(), "is no GitHub id") {
+			t.Errorf("--org %q answered %v; want it refused as no GitHub id", id, err)
+		}
+	}
+
 	// NAMED AS NOTHING: refused, never taken as a removal begun.
 	for _, empty := range []string{"--removal=", "--removal= "} {
 		_, err := runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", empty, "--by", "ana")
@@ -219,5 +238,65 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 
 	if _, open, err := a.OpenHomeRemoval(t.Context(), 9, 7); err != nil || open {
 		t.Fatalf("a removal named and refused opened one (%t, %v)", open, err)
+	}
+}
+
+// THE LISTINGS SAY WHAT THE LEDGER HOLDS (#1465): --open every owner's open removal and no other, --history every
+// move newest first with who made it, and an owner's history theirs alone.
+func TestTheRemovalListingsSayWhatTheLedgerHolds(t *testing.T) {
+	cfgPath := efsHomesHost(t)
+
+	a, _, closeDB, err := app.OpenOperator(t.Context(), cfgPath)
+	if err != nil {
+		t.Fatalf("OpenOperator: %v", err)
+	}
+
+	open, err := a.BeginHomeRemoval(t.Context(), 9, 7, config.HomesCephFS, "cephfs fsid homes/billet", "",
+		"operator ana")
+
+	var done alloc.HomeRemoval
+	if err == nil {
+		done, err = a.BeginHomeRemoval(t.Context(), 9, 8, config.HomesCephFS, "cephfs fsid homes/billet", "",
+			"operator bo")
+	}
+
+	if err == nil {
+		err = a.FinishHomeRemoval(t.Context(), done.ID, "operator cy", "removed")
+	}
+
+	closeDB()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runHomes(t, "removals", "--config", cfgPath, "--open")
+	if err != nil || !strings.Contains(out, open.ID) || strings.Contains(out, done.ID) {
+		t.Fatalf("--open listed %q, %v; want %s alone", out, err, open.ID)
+	}
+
+	out, err = runHomes(t, "removals", "--config", cfgPath, "--history")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// NEWEST FIRST, each with who made it.
+	moves := []string{"carried_out  owner 9/8  removal " + done.ID + "  by operator cy",
+		"requested    owner 9/8  removal " + done.ID + "  by operator bo",
+		"requested    owner 9/7  removal " + open.ID + "  by operator ana"}
+	at := -1
+
+	for _, m := range moves {
+		i := strings.Index(out, m)
+		if i <= at {
+			t.Fatalf("--history listed %q; want %q after what came before it, newest first", out, m)
+		}
+
+		at = i
+	}
+
+	out, err = runHomes(t, "removals", "--config", cfgPath, "--history", "--org", "9", "--user", "8")
+	if err != nil || !strings.Contains(out, done.ID) || strings.Contains(out, open.ID) {
+		t.Fatalf("owner 9/8's history listed %q, %v; want theirs alone", out, err)
 	}
 }

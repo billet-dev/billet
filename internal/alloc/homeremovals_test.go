@@ -1214,7 +1214,32 @@ func TestAMoveAndItsEventAreOneWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// AN EFS REMOVAL AT ITS DELETE, finished by its run.
+	const target = "fsap-0123456789abcdef0"
+
+	ran, err := a.BeginHomeRemoval(ctx, 47, 48, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+		"operator ana")
+	if err == nil {
+		err = a.ClaimHomeRemovalRun(ctx, ran.ID, target, "run1", time.Now().Add(time.Hour))
+	}
+
+	if err == nil {
+		err = a.MarkHomeRemovalEmptied(ctx, ran.ID, target, "run1", "emptied")
+	}
+
+	if err == nil {
+		err = a.ClaimHomeRemovalDeleting(ctx, ran.ID, target, "run1", time.Now().Add(time.Hour))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	trail(true)
+
+	if err := a.FinishHomeRemovalOfRun(ctx, ran.ID, target, "run1", "operator ana", "deleted"); err == nil {
+		t.Error("a run's finish whose event could not be written was answered as done")
+	}
 
 	if _, err := a.BeginHomeRemoval(ctx, 45, 46, config.HomesCephFS, testPlace, "", "operator ana"); err == nil {
 		t.Error("an admission whose event could not be written was answered as admitted")
@@ -1229,6 +1254,11 @@ func TestAMoveAndItsEventAreOneWrite(t *testing.T) {
 	}
 
 	trail(false)
+
+	if r, open, err := a.OpenHomeRemoval(ctx, 47, 48); err != nil || !open || r.Run != "run1" ||
+		r.Phase != HomeRemovalDeleting {
+		t.Errorf("the EFS removal reads %+v, %t, %v; want it open, still its run's, at its delete", r, open, err)
+	}
 
 	for owner, want := range map[[2]int64]bool{{45, 46}: false, {41, 42}: true, {43, 44}: true} {
 		if _, open, err := a.OpenHomeRemoval(ctx, owner[0], owner[1]); err != nil || open != want {
@@ -1249,7 +1279,12 @@ func TestAMoveAndItsEventAreOneWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := a.FinishHomeRemovalOfRun(ctx, ran.ID, target, "run1", "operator ana", "deleted"); err != nil {
+		t.Fatal(err)
+	}
+
 	for owner, kinds := range map[[2]int64][]string{
+		{47, 48}: {HomeRemovalCarriedOut, HomeRemovalRequested},
 		{45, 46}: {HomeRemovalRequested},
 		{41, 42}: {HomeRemovalCarriedOut, HomeRemovalRequested},
 		{43, 44}: {HomeRemovalAbandonedEvent, HomeRemovalRequested},

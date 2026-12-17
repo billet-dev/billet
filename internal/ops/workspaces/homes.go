@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -33,10 +34,38 @@ func homes(ctx context.Context, env cli.Env, args []string) error {
 }
 
 // ownerFlags are an owner named by GitHub's numeric ids, never a login: a person who left
-// may have no login GitHub still resolves, and another may have taken theirs.
+// may have no login GitHub still resolves, and another may have taken theirs. Each is a decimal id
+// written as one (ownerID), never flag.Int64's guess of a base, which reads 010 as 8.
 func ownerFlags(fs *flag.FlagSet) (*int64, *int64) {
-	return fs.Int64("org", 0, "the owner's GitHub organisation, by its numeric id (required)"),
-		fs.Int64("user", 0, "the owner's GitHub user, by their numeric id (required)")
+	org, user := new(ownerID), new(ownerID)
+
+	fs.Var(org, "org", "the owner's GitHub organisation, by its numeric id (required)")
+	fs.Var(user, "user", "the owner's GitHub user, by their numeric id (required)")
+
+	return (*int64)(org), (*int64)(user)
+}
+
+// ownerID is a GitHub numeric id on the command line: decimal, positive, and written as the id is (no sign,
+// no leading zero, no base prefix), so no spelling of one names another.
+type ownerID int64
+
+func (g *ownerID) String() string {
+	if g == nil {
+		return "0"
+	}
+
+	return strconv.FormatInt(int64(*g), 10)
+}
+
+func (g *ownerID) Set(s string) error {
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != s {
+		return fmt.Errorf("%q is no GitHub id: write the positive decimal id, as a workspace's show names it", s)
+	}
+
+	*g = ownerID(id)
+
+	return nil
 }
 
 func requireOwner(org, user int64) error {
@@ -267,6 +296,19 @@ func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 	if given := flagOccurrences(args, "org") + flagOccurrences(args, "user"); given != parsed {
 		return errors.New("--org and --user are each given once, with their values: one was taken as another " +
 			"flag's value, or given twice")
+	}
+
+	// A LISTING ASKED FOR IS ONE THE PARSE SET, so a listing swallowed by another flag never leaves another
+	// listed in its place.
+	for _, f := range []string{"open", "history"} {
+		set := false
+
+		fs.Visit(func(v *flag.Flag) { set = set || v.Name == f })
+
+		if given := flagOccurrences(args, f); given > 1 || (given == 1) != set {
+			return fmt.Errorf("--%s is given once, standing on its own: it was taken as another flag's value, or "+
+				"given twice", f)
+		}
 	}
 
 	switch {
