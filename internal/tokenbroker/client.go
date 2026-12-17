@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -121,7 +120,7 @@ func (b brokerTokens) InstallationToken(ctx context.Context) (github.Token, erro
 		return b.token, nil
 	}
 
-	token, err := b.ask(ctx)
+	token, _, err := b.ask(ctx)
 	if err == nil {
 		b.token = token
 
@@ -147,13 +146,21 @@ func (b brokerTokens) InstallationToken(ctx context.Context) (github.Token, erro
 	return github.Token{}, err
 }
 
+// ReadToken asks the broker for an installation's read token once, uncached, with the kind of App
+// its registration names, empty from a broker too old to say (#2149): what `billet check` reads.
+func (c *Client) ReadToken(ctx context.Context, target github.Target, appID, installationID int64,
+) (github.Token, string, error) {
+	return brokerTokens{&brokerState{client: c, target: target, appID: appID, installationID: installationID}}.
+		ask(ctx)
+}
+
 // ask puts the question to the broker and classifies what comes back. Every failure
 // to get an answer is could-not-tell, and no answer of the broker's reads as the
 // installation being gone but the one that says so.
-func (b brokerTokens) ask(ctx context.Context) (github.Token, error) {
+func (b brokerTokens) ask(ctx context.Context) (github.Token, string, error) {
 	request, err := json.Marshal(tokenRequest{AppID: b.appID, InstallationID: b.installationID, Target: b.target.Path()})
 	if err != nil {
-		return github.Token{}, fmt.Errorf("%w: encode the request: %w", github.ErrTokenUnavailable, err)
+		return github.Token{}, "", fmt.Errorf("%w: encode the request: %w", github.ErrTokenUnavailable, err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, clientRequestFor)
@@ -161,7 +168,7 @@ func (b brokerTokens) ask(ctx context.Context) (github.Token, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.client.url+tokenRoute, bytes.NewReader(request))
 	if err != nil {
-		return github.Token{}, fmt.Errorf("%w: build the request: %w", github.ErrTokenUnavailable, err)
+		return github.Token{}, "", fmt.Errorf("%w: build the request: %w", github.ErrTokenUnavailable, err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -170,40 +177,40 @@ func (b brokerTokens) ask(ctx context.Context) (github.Token, error) {
 	if err != nil {
 		// A KEY THE BROKER DOES NOT KNOW ENDS IN THE HANDSHAKE, and the alert reaches
 		// here as nothing structural, so this says what to look at either way.
-		return github.Token{}, fmt.Errorf("%w: ask the broker (is this host's key registered there? `billet "+
+		return github.Token{}, "", fmt.Errorf("%w: ask the broker (is this host's key registered there? `billet "+
 			"broker client-key --show` prints it): %w", github.ErrTokenUnavailable, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
-		return github.Token{}, fmt.Errorf("%w: read the broker's answer: %w", github.ErrTokenUnavailable, err)
+		return github.Token{}, "", fmt.Errorf("%w: read the broker's answer: %w", github.ErrTokenUnavailable, err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return github.Token{}, b.refusal(resp.StatusCode, body)
+		return github.Token{}, "", b.refusal(resp.StatusCode, body)
 	}
 
 	var out tokenResponse
 	if err := json.Unmarshal(body, &out); err != nil {
 		// NEVER QUOTED: the body may hold the token this failed to read.
-		return github.Token{}, fmt.Errorf("%w: the broker's answer was not one", github.ErrTokenUnavailable)
+		return github.Token{}, "", fmt.Errorf("%w: the broker's answer was not one", github.ErrTokenUnavailable)
 	}
 
 	expiresAt, err := time.Parse(time.RFC3339, out.ExpiresAt)
 	if out.Token == "" || err != nil {
-		return github.Token{}, fmt.Errorf("%w: the broker's answer was incomplete", github.ErrTokenUnavailable)
+		return github.Token{}, "", fmt.Errorf("%w: the broker's answer was incomplete", github.ErrTokenUnavailable)
 	}
 
 	if time.Until(expiresAt) <= tokenLastUsable {
-		return github.Token{}, fmt.Errorf("%w: the broker's token expires at %s", github.ErrTokenUnavailable, out.ExpiresAt)
+		return github.Token{}, "", fmt.Errorf("%w: the broker's token expires at %s", github.ErrTokenUnavailable, out.ExpiresAt)
 	}
 
 	if err := b.client.isOurs(out.Deployment); err != nil {
-		return github.Token{}, err
+		return github.Token{}, "", err
 	}
 
-	return github.NewToken(out.Token, expiresAt, out.Permissions), nil
+	return github.NewToken(out.Token, expiresAt, out.Permissions), out.Kind, nil
 }
 
 // isOurs refuses a token minted for another deployment: this host's key is registered
@@ -340,13 +347,18 @@ func (c *Client) RepositoryToken(ctx context.Context, target github.Target, appI
 		if revoked := github.RevokeRepositoryToken(context.WithoutCancel(ctx), c.githubAPI, tok); revoked != nil {
 			slog.Default().Error("could not revoke a repository token the broker answered and this host refused",
 				"repository", out.Repository, "error", revoked)
+
+			// HANDED BACK, so its caller asks again until it expires: it may reach more than was asked,
+			// and its expiry is the latest GitHub could have given it, since the answer was not believed.
+			return fmt.Errorf("%w; its token was not confirmed revoked: %w", err,
+				&github.UnrevokedTokens{Tokens: []github.RepositoryToken{github.UnbelievedToken(tok, time.Now())}})
 		}
 
 		return err
 	}
 
 	switch {
-	case out.RepositoryID != repositoryID || !maps.Equal(out.Permissions, asked):
+	case out.RepositoryID != repositoryID || !github.HoldsExactly(out.Permissions, asked):
 		return github.RepositoryToken{}, refused(fmt.Errorf("%w: the broker answered a token for another "+
 			"repository or another grant than was asked", github.ErrTokenUnavailable))
 	case time.Until(expiresAt) <= tokenLastUsable:

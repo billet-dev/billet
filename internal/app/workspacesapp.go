@@ -99,6 +99,9 @@ type WorkspaceAccess struct {
 
 	mu   sync.Mutex
 	apps map[string]keptApp
+	// broker is the deployment's token broker client, made once it is first needed, under a broker
+	// (ADR-025's amendment, #2149).
+	broker github.SecondAppBroker
 }
 
 // keptApp is a target's App and the digest of the key it was built from, compared
@@ -377,6 +380,12 @@ func (a *WorkspaceAccess) tokensFor(ctx context.Context, repository string) (git
 		return github.WorkspaceTokens{}, err
 	}
 
+	// A BROKER HOLDS THE KEY (ADR-025's amendment, #2149): the App's proofs read through its read token,
+	// and its tokens are the broker's, for a purpose; the App is built once a target.
+	if a.cfg.Server != nil && a.cfg.Server.TokenBroker != nil {
+		return a.brokerTokensFor(ctx, target)
+	}
+
 	key, err := a.keys.resolve(ctx, a.cfg, workspacesSecond, target.Name, target.WorkspacesApp.PrivateKeyPath)
 	if err != nil {
 		return github.WorkspaceTokens{}, err
@@ -396,6 +405,32 @@ func (a *WorkspaceAccess) tokensFor(ctx context.Context, repository string) (git
 	tokens := github.NewWorkspaceTokensAt(GitHubAPIBase, GitHubTargetOf(target), target.WorkspacesApp.AppID,
 		target.WorkspacesApp.InstallationID, key).CountedBy(a.allowances)
 	a.apps[target.Name] = keptApp{keyDigest: digest, tokens: tokens}
+
+	return tokens, nil
+}
+
+// brokerTokensFor is target's workspaces App through the deployment's token broker, built once.
+func (a *WorkspaceAccess) brokerTokensFor(ctx context.Context, target config.GitHubTarget,
+) (github.WorkspaceTokens, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if kept, ok := a.apps[target.Name]; ok {
+		return kept.tokens, nil
+	}
+
+	if a.broker == nil {
+		cred, err := TargetCredentialOf(ctx, a.cfg, target)
+		if err != nil {
+			return github.WorkspaceTokens{}, fmt.Errorf("the token broker's client: %w", err)
+		}
+
+		a.broker = cred.Broker
+	}
+
+	tokens := github.NewWorkspaceTokensFromBroker(GitHubAPIBase, GitHubTargetOf(target), target.WorkspacesApp.AppID,
+		target.WorkspacesApp.InstallationID, a.broker).CountedBy(a.allowances)
+	a.apps[target.Name] = keptApp{tokens: tokens}
 
 	return tokens, nil
 }

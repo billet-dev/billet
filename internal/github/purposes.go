@@ -83,12 +83,7 @@ func (w WorkspaceTokens) RepositoryNameByID(ctx context.Context, id int64) (stri
 func (w WorkspaceTokens) MintForPurpose(ctx context.Context, repositoryID int64, repository string,
 	purpose TokenPurpose,
 ) (RepositoryToken, error) {
-	asked, ok := purpose.Permissions()
-	if !ok {
-		return RepositoryToken{}, errUnknownPurpose(purpose)
-	}
-
-	return w.mint(ctx, repositoryID, repository, asked)
+	return w.mintFor(ctx, repositoryID, repository, purpose)
 }
 
 // NewPurposeToken is a repository token a token broker minted for a purpose (ADR-025's amendment):
