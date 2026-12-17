@@ -12,7 +12,6 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/goldenspec"
-	"github.com/billet-dev/billet/internal/tokenbroker"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
@@ -102,7 +101,7 @@ type WorkspaceAccess struct {
 	apps map[string]keptApp
 	// broker is the deployment's token broker client, made once it is first needed, under a broker
 	// (ADR-025's amendment, #2149).
-	broker *tokenbroker.Client
+	broker github.SecondAppBroker
 }
 
 // keptApp is a target's App and the digest of the key it was built from, compared
@@ -384,7 +383,7 @@ func (a *WorkspaceAccess) tokensFor(ctx context.Context, repository string) (git
 	// A BROKER HOLDS THE KEY (ADR-025's amendment, #2149): the App's proofs read through its read token,
 	// and its tokens are the broker's, for a purpose; the App is built once a target.
 	if a.cfg.Server != nil && a.cfg.Server.TokenBroker != nil {
-		return a.brokerTokensFor(target)
+		return a.brokerTokensFor(ctx, target)
 	}
 
 	key, err := a.keys.resolve(ctx, a.cfg, workspacesSecond, target.Name, target.WorkspacesApp.PrivateKeyPath)
@@ -411,7 +410,8 @@ func (a *WorkspaceAccess) tokensFor(ctx context.Context, repository string) (git
 }
 
 // brokerTokensFor is target's workspaces App through the deployment's token broker, built once.
-func (a *WorkspaceAccess) brokerTokensFor(target config.GitHubTarget) (github.WorkspaceTokens, error) {
+func (a *WorkspaceAccess) brokerTokensFor(ctx context.Context, target config.GitHubTarget,
+) (github.WorkspaceTokens, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -420,12 +420,12 @@ func (a *WorkspaceAccess) brokerTokensFor(target config.GitHubTarget) (github.Wo
 	}
 
 	if a.broker == nil {
-		client, err := NewBrokerClient(a.cfg)
+		cred, err := TargetCredentialOf(ctx, a.cfg, target)
 		if err != nil {
 			return github.WorkspaceTokens{}, fmt.Errorf("the token broker's client: %w", err)
 		}
 
-		a.broker = client
+		a.broker = cred.Broker
 	}
 
 	tokens := github.NewWorkspaceTokensFromBroker(GitHubAPIBase, GitHubTargetOf(target), target.WorkspacesApp.AppID,

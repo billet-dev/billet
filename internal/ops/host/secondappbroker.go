@@ -27,14 +27,14 @@ func checkSecondAppThroughBroker(ctx context.Context, env cli.Env, cfg *config.C
 		return nil
 	}
 
-	client, err := app.NewBrokerClient(cfg)
+	cred, err := app.TargetCredentialOf(ctx, cfg, target)
 	if err != nil {
 		fmt.Fprintf(env.Stdout, "%s  FAILED: the token broker's client: %v\n", label, err)
 
 		return fmt.Errorf("target %s's %s App: the token broker's client: %w", target.Name, label, err)
 	}
 
-	_, err = client.Tokens(app.GitHubTargetOf(target), appID, installationID).InstallationToken(ctx)
+	_, err = cred.Broker.Tokens(app.GitHubTargetOf(target), appID, installationID).InstallationToken(ctx)
 
 	switch {
 	case errors.Is(err, github.ErrTokenUnavailable), github.Undecided(err):
