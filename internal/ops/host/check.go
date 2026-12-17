@@ -818,6 +818,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			// the failure this line exists to catch is a refresh timer that stopped
 			// firing, which looks exactly like one that is working.
 			reportGuestImageFreshness(ctx, env, cfg)
+			reportGuestSources(ctx, env, cfg)
 			opsimages.ReportImageComponents(ctx, env, cfg)
 			opsimages.ReportImageArchitectures(ctx, env, cfg)
 			if !skipNetworkProbes {
