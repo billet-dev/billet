@@ -120,7 +120,7 @@
     - name: The refusal is guarded by the node's provider alone
       ansible.builtin.assert:
         that:
-          - billet_browser_check_refusal.when == ['billet_lambda_microvm_node | bool', 'not billet_retirement_node_ordinary | bool']
+          - billet_browser_check_refusal.when == ['not billet_retirement_node_ordinary | bool', 'billet_lambda_microvm_node | bool']
 
     - name: Judge the refusal, its task file removed whatever the cases find
       block:
@@ -346,9 +346,9 @@
     - name: The refusal runs wherever this converge ends sessions, unless told
       ansible.builtin.assert:
         that:
-          - billet_browser_check_sessions_rule.when == ['billet_ends_browser_sessions | bool',
-              'billet_installed_binary.stat.exists | default(false)',
-              'not billet_browser_upgrade_may_end_sessions | bool', 'not billet_retirement_node_ordinary | bool']
+          - billet_browser_check_sessions_rule.when == ['not billet_retirement_node_ordinary | bool',
+              'billet_ends_browser_sessions | default(false) | bool', 'billet_installed_binary.stat.exists | default(false)',
+              'not billet_browser_upgrade_may_end_sessions | bool']
 
     - name: Judge the refusal, its task file removed whatever the cases find
       block:

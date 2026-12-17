@@ -756,8 +756,8 @@
       check_mode: false
       become: true
       when:
-        - billet_lambda_microvm_node | bool
         - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
 
     - name: Preview the browser gateway's units and drop-in
       ansible.builtin.template:
@@ -776,8 +776,8 @@
       check_mode: true
       become: true
       when:
-        - billet_lambda_microvm_node | bool
         - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
 
     - name: Decide whether this converge ends a browser host's sessions
       ansible.builtin.set_fact:
@@ -813,10 +813,10 @@
       check_mode: false
       become: true
       when:
-        - billet_ends_browser_sessions | bool
+        - not billet_retirement_node_ordinary | bool
+        - billet_ends_browser_sessions | default(false) | bool
         - billet_installed_binary.stat.exists | default(false)
         - not billet_browser_upgrade_may_end_sessions | bool
-        - not billet_retirement_node_ordinary | bool
 
     - name: Refuse to end browser sessions that are open
       ansible.builtin.assert:
@@ -838,10 +838,10 @@
           --node <name> --wait`), then converge again; or set
           billet_browser_upgrade_may_end_sessions to true to accept ending them.
       when:
-        - billet_ends_browser_sessions | bool
+        - not billet_retirement_node_ordinary | bool
+        - billet_ends_browser_sessions | default(false) | bool
         - billet_installed_binary.stat.exists | default(false)
         - not billet_browser_upgrade_may_end_sessions | bool
-        - not billet_retirement_node_ordinary | bool
 
     # A PIN THAT MOVES ON A BROWSER HOST TAKES A BACKUP FIRST, through the deployment
     # backup's own unit (its account, its sandbox, its upload to backup.s3), before
@@ -856,11 +856,11 @@
       check_mode: false
       become: true
       when:
+        - not billet_retirement_node_ordinary | bool
         - billet_lambda_microvm_node | bool
         - billet_binary_upgrade | default(false) | bool
         - billet_installed_binary.stat.exists | default(false)
         - (billet_effective_config.backup | default({})).s3 is defined
-        - not billet_retirement_node_ordinary | bool
 
     - name: Back the deployment up before billet is replaced
       ansible.builtin.systemd_service:
@@ -868,13 +868,13 @@
         state: started
       become: true
       when:
+        - not billet_retirement_node_ordinary | bool
         - billet_lambda_microvm_node | bool
         - billet_binary_upgrade | default(false) | bool
         - billet_installed_binary.stat.exists | default(false)
         - (billet_effective_config.backup | default({})).s3 is defined
         - billet_backup_unit_before_upgrade.stat.exists | default(false)
         - not ansible_check_mode
-        - not billet_retirement_node_ordinary | bool
 
     # A ONESHOT STARTED IS A ONESHOT THAT RAN: systemd returns once it exited, and its
     # result says whether the backup succeeded.
@@ -886,13 +886,13 @@
       check_mode: false
       become: true
       when:
+        - not billet_retirement_node_ordinary | bool
         - billet_lambda_microvm_node | bool
         - billet_binary_upgrade | default(false) | bool
         - billet_installed_binary.stat.exists | default(false)
         - (billet_effective_config.backup | default({})).s3 is defined
         - billet_backup_unit_before_upgrade.stat.exists | default(false)
         - not ansible_check_mode
-        - not billet_retirement_node_ordinary | bool
 
     - name: Refuse to replace billet when the backup before it failed
       ansible.builtin.assert:
@@ -905,13 +905,13 @@
           commits. Read `journalctl -u billet-backup.service`, fix it, and converge
           again.
       when:
+        - not billet_retirement_node_ordinary | bool
         - billet_lambda_microvm_node | bool
         - billet_binary_upgrade | default(false) | bool
         - billet_installed_binary.stat.exists | default(false)
         - (billet_effective_config.backup | default({})).s3 is defined
         - billet_backup_unit_before_upgrade.stat.exists | default(false)
         - not ansible_check_mode
-        - not billet_retirement_node_ordinary | bool
 
     # A GATEWAY THIS ROLE RENDERED IS NEVER LEFT RUNNING UNSAID on a host whose node
     # is no longer lambda-microvm: its sessions' way out would stay enabled across
@@ -923,8 +923,8 @@
       check_mode: false
       become: true
       when:
-        - not billet_lambda_microvm_node | bool
         - not billet_retirement_node_ordinary | bool
+        - not billet_lambda_microvm_node | bool
 
     - name: Refuse a browser gateway left behind by a lambda-microvm node
       ansible.builtin.assert:
@@ -938,8 +938,8 @@
           billet-gateway.service` and remove both units and their drop-in directory
           before converging this host as anything else.
       when:
-        - not billet_lambda_microvm_node | bool
         - not billet_retirement_node_ordinary | bool
+        - not billet_lambda_microvm_node | bool
 
     - name: Read the image billet's local file before any write
       ansible.builtin.stat:
@@ -951,9 +951,9 @@
       become: false
       check_mode: false
       when:
+        - not billet_retirement_node_ordinary | bool
         - billet_lambda_microvm_node | bool
         - billet_lambda_microvm_billet_src | length > 0
-        - not billet_retirement_node_ordinary | bool
 
     - name: Refuse a lambda-microvm node missing what it starts with
       ansible.builtin.assert:
@@ -999,8 +999,8 @@
           billet_lambda_microvm_billet_src, a regular file on the machine running
           this converge, the release its image's billet is taken from.
       when:
-        - billet_lambda_microvm_node | bool
         - not billet_retirement_node_ordinary | bool
+        - billet_lambda_microvm_node | bool
 
     # THE REFUSAL IN THAT FILE ONLY EXISTS IF SOMETHING RUNS IT. network-disable.yml
     # was written to stop a live firecracker host being converted to ec2 or docker
