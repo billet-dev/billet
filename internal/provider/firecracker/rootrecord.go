@@ -412,13 +412,13 @@ func (p *Provider) lifecycleStoreHolds(ctx context.Context, id, store string) er
 	if !ok {
 		return fmt.Errorf("%w: %s's root disk was made in %s, and this node's root disk cannot say where it is "+
 			"kept now; its lifecycle record is kept until a node with that store destroys it, or a person "+
-			"discards the disk there and removes the record", errRootKept, id, store)
+			"removes the disk there and runs `billet node forget-root %s`", errRootKept, id, store, id)
 	}
 
 	if err := stores.RootStoreHolds(ctx, id, store); err != nil {
 		return fmt.Errorf("%w: %s's root disk was made in %s and is not discarded here; its lifecycle record is "+
-			"kept until a node with that store destroys it, or a person discards the disk there and removes the "+
-			"record: %w", errRootKept, id, store, err)
+			"kept until a node with that store destroys it, or a person removes the disk there and runs "+
+			"`billet node forget-root %s`: %w", errRootKept, id, store, id, err)
 	}
 
 	return nil
@@ -459,4 +459,82 @@ func (p *Provider) replaceFile(dir, path, contents, kind, id string) error {
 	}
 
 	return p.syncDirectoryAncestors(dir)
+}
+
+// ForgetRoot forgets the root disk id's lifecycle record keeps for a store that is not this node's
+// (#1383), answering that store: what a node configured with it would discard, which a person forgets
+// once it is removed there by hand, or the store is gone for good. Under the lease's lock, with no jail
+// of the lease there, the record this deployment's and its root recorded in a store this node's does
+// not hold, it marks the root released and nothing else: the node's next List finishes the lease's
+// lifecycle cleanup, which proves its cgroup empty before it lets go of anything, and discards nothing
+// anywhere. Every other state refuses, and so does a store that cannot be told.
+func (p *Provider) ForgetRoot(ctx context.Context, id string) (string, error) {
+	if _, ours := provider.LeaseOf(id); !ours {
+		return "", fmt.Errorf("firecracker: %s names no lease", bounded(id))
+	}
+
+	unlock, err := p.lockLease(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
+	if j, found, err := p.findJail(id); err != nil {
+		return "", err
+	} else if found {
+		return "", fmt.Errorf("firecracker: a jail of %s is still there (%s): this forgets a root disk kept after "+
+			"its jail is gone, and a lease with its jail is the node's to destroy", id, j.dir())
+	}
+
+	record, err := lifecycleRecordOf(p.lifecycleFile(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("firecracker: %s has no lifecycle record, so nothing of it is kept", id)
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("firecracker: read the lifecycle record of %s: %w", id, err)
+	}
+
+	if record.owner != p.owner {
+		return "", fmt.Errorf("firecracker: %s is deployment %s's, not this one's", id, bounded(record.owner))
+	}
+
+	root, err := p.lifecycleRootOf(id)
+	if err != nil {
+		return "", err
+	}
+
+	if root.store == "" {
+		return "", fmt.Errorf("firecracker: %s's record keeps no root disk for another store, so there is "+
+			"nothing to forget; the node's next List or a Destroy finishes it", id)
+	}
+
+	stores, ok := p.disk.(RootStores)
+	if !ok {
+		return "", fmt.Errorf("firecracker: this node's root disk cannot say which store it holds, so whether "+
+			"%s's root disk in %s is kept cannot be told", id, root.store)
+	}
+
+	// HELD HERE IS THE NODE'S TO DISCARD, and a store that cannot be told is no proof it is not.
+	if err := stores.RootStoreHolds(ctx, id, root.store); err == nil {
+		return "", fmt.Errorf("firecracker: %s's root disk was made in %s, which this node holds; a Destroy "+
+			"discards it there", id, root.store)
+	}
+
+	now, err := stores.RootStoreID(ctx)
+	if err != nil {
+		return "", fmt.Errorf("firecracker: which store this node holds could not be told, so whether %s's root "+
+			"disk in %s is kept cannot be either: %w", id, root.store, err)
+	}
+
+	if now == root.store {
+		return "", fmt.Errorf("firecracker: %s's root disk was made in %s, which this node holds; a Destroy "+
+			"discards it there", id, root.store)
+	}
+
+	if err := p.recordRoot(id, rootRecord{kind: rootReleased}); err != nil {
+		return "", err
+	}
+
+	return root.store, nil
 }
