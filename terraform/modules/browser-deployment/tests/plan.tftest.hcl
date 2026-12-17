@@ -376,7 +376,7 @@ run "the_state_volume_is_kept_with_the_host" {
   }
 
   assert {
-    condition     = aws_volume_attachment.state.stop_instance_before_detaching && aws_volume_attachment.state.device_name == "/dev/sdf" && aws_volume_attachment.state.timeouts.delete == "30m"
+    condition     = aws_volume_attachment.state.stop_instance_before_detaching && aws_volume_attachment.state.device_name == "/dev/sdf"
     error_message = "the state volume can be detached from a running host"
   }
 }
@@ -408,7 +408,7 @@ run "a_zone_not_of_the_region_is_refused" {
   command = plan
 
   variables {
-    availability_zones = ["eu-west-1b", "eu-west-1-lax-1a"]
+    availability_zones = ["eu-west-1b", "eu-west-1-wl1-dub-wlz-1"]
   }
 
   expect_failures = [aws_subnet.host]

@@ -19,7 +19,7 @@ A browser-only deployment shares nothing with any other billet deployment: no ho
 - **Two buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from, and the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks.
 - **A KMS key** for the control plane's sealing key.
 - **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
-- **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, through its own shutdown, so drain it before any apply that replaces the host or the volume and before a destroy; replacing the attachment alone leaves the host stopped, to be started again): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
+- **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, through its own shutdown; see [Replacing the host](#replacing-the-host)): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
 
 ## It upgrades only when its operator's pin moves
 
@@ -34,6 +34,17 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 - Format the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mount it as billet's state directory; install billet. Both are the host's converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<state_volume_id without its dash>`, not `/dev/sdf`.
 - Make the control plane's sealing key in the module's KMS key: `billet sealing key init --kms $(terraform output -raw sealing_kms_key_arn)`.
 - Merge `billet_config` into the host's `billet.yaml`.
+
+## Replacing the host
+
+An apply that replaces the host or its state volume, and a destroy, stop the host before the volume is detached, so the ledger is never pulled from under a running billet. Before one:
+
+1. Cordon the host, so no new session is placed on it: `billet drain --node <name>`. A drain never ends a browser session, and says which still run.
+2. Release the sessions still running, or accept that they lose their egress while the host is down.
+3. Apply. The provider waits for the stop on a bound of its own; a stop that outlasts it fails the apply, which is safe to run again once the host has stopped.
+4. After a replacement, place sessions on the host again: `billet resume --node <name>`. The cordon is in the ledger, on the volume the new host is given.
+
+Replacing the attachment alone leaves the host stopped: start it again.
 
 ## What it does not
 

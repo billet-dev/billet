@@ -12,6 +12,17 @@ data "aws_ec2_instance_type_offerings" "host" {
   }
 }
 
+# WHAT THE REGION'S STANDARD ZONES ARE, whatever state each is in now, so a named zone impaired
+# during an incident does not refuse every plan; the pick above takes available zones alone.
+data "aws_availability_zones" "standard" {
+  all_availability_zones = true
+
+  filter {
+    name   = "zone-type"
+    values = ["availability-zone"]
+  }
+}
+
 data "aws_availability_zones" "usable" {
   state = "available"
 
@@ -27,6 +38,7 @@ locals {
     toset(data.aws_availability_zones.usable.names),
   )))
   standard_zones = sort(data.aws_availability_zones.usable.names)
+  region_zones   = data.aws_availability_zones.standard.names
 
   # EVERY INDEX IS GUARDED BY try(), since Terraform's && and || need not short-circuit: a type sold
   # nowhere is answered by the preconditions' words, never an invalid index.
@@ -90,8 +102,8 @@ resource "aws_subnet" "host" {
     # kept; this one judges only the zones the module would create in.
     precondition {
       condition = (length(local.zones) >= 2 && try(local.zones[0], "") != try(local.zones[1], "") &&
-      alltrue([for z in local.zones : contains(local.standard_zones, z)]))
-      error_message = "The connector needs subnets in two different standard zones of this region, and these name fewer than that: ${join(", ", local.zones)}."
+      alltrue([for z in local.zones : contains(local.region_zones, z)]))
+      error_message = "The connector needs subnets in two different standard zones of this region (${join(", ", sort(local.region_zones))}); these are: ${join(", ", local.zones)}."
     }
   }
 }

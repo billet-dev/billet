@@ -68,19 +68,16 @@ resource "aws_ebs_volume" "state" {
 
 # A DETACH STOPS THE HOST FIRST: a replacement or a destroy detaches the volume before the instance
 # goes, and a detach under a mounted ledger either sticks busy or pulls the disk from under SQLite's
-# writes. The stop is the host's own shutdown, which waits on billet's units, and a node's stop
-# drains what it holds for as long as that takes; so a host is drained (`billet drain`, waited out)
-# before any apply that replaces it or its volume, and before a destroy, and the stop is then quick.
-# Replacing the attachment alone leaves the host stopped, to be started again.
+# writes. The stop is the host's own shutdown, which waits on billet's units, and the provider waits
+# for it on a fixed bound of its own, which no timeout here changes: a stop that outlasts it fails
+# the apply, which is safe to run again once the host has stopped. So the host is cordoned and its
+# sessions released before any apply that replaces it or its volume, and before a destroy (the
+# README's steps). Replacing the attachment alone leaves the host stopped, to be started again.
 resource "aws_volume_attachment" "state" {
   device_name                    = "/dev/sdf"
   volume_id                      = aws_ebs_volume.state.id
   instance_id                    = aws_instance.host.id
   stop_instance_before_detaching = true
-
-  timeouts {
-    delete = "30m"
-  }
 }
 
 # THE DEPLOYMENT'S FIXED EGRESS ADDRESS: every session's traffic leaves through the gateway, from this.
