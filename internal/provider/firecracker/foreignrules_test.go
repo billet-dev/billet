@@ -274,8 +274,11 @@ func TestATapThatWouldNotGoKeepsItsGuestsRules(t *testing.T) {
 		return nil
 	}
 
-	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
-		t.Fatal("Destroy succeeded although the tap would not go")
+	// REFUSED FOR THE TAP, AND ONLY FOR IT (#1344): any other failure would leave the rules for
+	// another reason.
+	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil ||
+		!strings.Contains(err.Error(), "remove the network device bt-0") {
+		t.Fatalf("Destroy = %v, want it refused for the tap bt-0 that would not go", err)
 	}
 
 	if k.holds("delete chain bridge billet_egress job_" + theInstance) {
