@@ -321,7 +321,57 @@ func TestANodeWaitingForTheTablesPassesOverTheLastOwnersNames(t *testing.T) {
 		t.Fatalf("NameFree(bt-8), which no record names = %v, want it free", err)
 	}
 
+	// HELD BY THE RECORD, NOT THE DEVICE: once the last owner's guest has ended and before the
+	// node takes the tables, a guest of its own drawn there would hold its takeover off again.
 	running.Store(false)
+
+	if err := other.NameFree(t.Context(), guestTap, BridgePort); !errors.Is(err, ErrNameHeld) {
+		t.Fatalf("NameFree(%s), the last owner's guest ended and the tables not yet taken = %v, want it held",
+			guestTap, err)
+	}
+
+	// ONE RECORD THAT CANNOT BE READ, READ FIRST, HIDES NO OTHER'S NAME.
+	if err := os.WriteFile(filepath.Join(first.stateDir, "billet-000-unreadable"+recordSuffix), []byte("not json"),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := other.NameFree(t.Context(), guestTap, BridgePort); !errors.Is(err, ErrNameHeld) {
+		t.Fatalf("NameFree(%s) beside an unreadable record = %v, want it held", guestTap, err)
+	}
+
+	if err := os.Remove(filepath.Join(first.stateDir, "billet-000-unreadable"+recordSuffix)); err != nil {
+		t.Fatal(err)
+	}
+
+	// AN ATTACH THERE IS REFUSED AND NOT COUNTED: no rule of another node's refused it, so the
+	// foreign rules' metric says nothing of it.
+	var refused atomic.Int32
+
+	other.OnForeignRulesRefused(func() { refused.Add(1) })
+
+	open := Attachment{Key: "billet-open", Interface: guestTap, Network: "billet0", Kind: BridgePort}
+	if err := other.Attach(t.Context(), open, nil); !errors.Is(err, ErrNameHeld) || refused.Load() != 0 {
+		t.Fatalf("an open guest's attach on %s = %v, counted %d times as foreign rules; want it held and "+
+			"counted none", guestTap, err, refused.Load())
+	}
+
+	// A LOCK DIRECTORY A TAKER WOULD NOT TAKE THE LOCK IN NAMES NO LAST OWNER.
+	if err := os.Chmod(filepath.Dir(lock), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	unsafeErr := other.NameFree(t.Context(), guestTap, BridgePort)
+
+	if err := os.Chmod(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if unsafeErr != nil {
+		t.Fatalf("NameFree(%s), the lock's directory writable by others = %v, want nothing passed over", guestTap,
+			unsafeErr)
+	}
+
 	other.Reconcile(t.Context(), map[string]bool{})
 
 	if err := other.Ready(); err != nil {

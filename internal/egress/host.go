@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
@@ -2786,7 +2787,7 @@ func (h *Host) attachLocked(ctx context.Context, a Attachment, p *Policy) error 
 	// it was given (#1297): a guest attached on a name they carry rules for would run under
 	// another node's rules, a dead guest's list among them, which only their owner takes off.
 	if err := h.NameFree(ctx, a.Interface, a.Kind); err != nil {
-		if errors.Is(err, ErrNameHeld) {
+		if errors.Is(err, ErrNameHeld) && !errors.Is(err, errNameRecorded) {
 			h.countRefused()
 		}
 
@@ -3174,6 +3175,10 @@ func (h *Host) nameClearable(iface string) error {
 // holds a record of, which would keep this node from taking the tables (#1344).
 var ErrNameHeld = errors.New("egress: the interface carries rules in tables another node owns")
 
+// errNameRecorded is an ErrNameHeld for a name only the last owner's records hold, no rule
+// of the tables' (#1344): passed over as any held name is, never counted as foreign rules.
+var errNameRecorded = errors.New("held by the last owner's records alone")
+
 // NameFree answers nil when a guest of kind may be attached on iface as far as the
 // network namespace's tables go: always for the node that owns them and has read them,
 // which clears what it may and refuses the rest at its attach; and for any other, only once a read of the one
@@ -3228,7 +3233,8 @@ func (h *Host) NameFree(ctx context.Context, iface string, kind Kind) error {
 	// would keep this node from taking the tables for as long as it is busy. A record that cannot
 	// be read passes over nothing: it refuses the takeover by itself, and decides no guest's rules.
 	if holder, held, err := h.lastOwnersName(iface); err == nil && held {
-		return fmt.Errorf("%w: %s, of which the last owner, %s, holds a record", ErrNameHeld, iface, holder)
+		return fmt.Errorf("%w: %w: %s, of which the last owner, %s, holds a record", ErrNameHeld, errNameRecorded,
+			iface, holder)
 	}
 
 	return nil
@@ -3236,14 +3242,35 @@ func (h *Host) NameFree(ctx context.Context, iface string, kind Kind) error {
 
 // lastOwnersName says whether the exclusion's record names another state directory than this
 // node's, and that directory holds a record of a guest on iface: the owner whose guests keep
-// mayTakeOver refusing while their devices are there.
+// mayTakeOver refusing while their devices are there. The record is read only from a lock
+// directory a taker would take the lock in (lockDirSafe), never made; and each of that owner's
+// records is read alone, so one that cannot be read hides no other's name.
 func (h *Host) lastOwnersName(iface string) (Holder, bool, error) {
 	path, err := h.owner.lockPath()
 	if err != nil {
 		return Holder{}, false, err
 	}
 
-	holder, err := readHolderFile(HolderPath(path))
+	dir, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Holder{}, false, nil
+	}
+
+	if err != nil {
+		return Holder{}, false, err
+	}
+	defer dir.Close()
+
+	info, err := dir.Stat()
+	if err != nil {
+		return Holder{}, false, err
+	}
+
+	if err := lockDirSafe(dir.Name(), info); err != nil {
+		return Holder{}, false, err
+	}
+
+	holder, err := readHolderAt(dir, filepath.Base(HolderPath(path)))
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && (holder.StateDir == "" || holder.Names(h.stateDir))) {
 		return holder, false, nil
 	}
@@ -3252,13 +3279,39 @@ func (h *Host) lastOwnersName(iface string) (Holder, bool, error) {
 		return Holder{}, false, err
 	}
 
-	records, err := recordsOf(holder)
+	state, err := holder.openStateDir()
+	if err != nil || state == nil {
+		return holder, false, err
+	}
+	defer state.Close()
+
+	entries, err := state.ReadDir(-1)
 	if err != nil {
 		return holder, false, err
 	}
 
-	for i := range records {
-		if records[i].Interface == iface {
+	// IN NAME ORDER, so what is read does not depend on the directory's own.
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+
+	for _, e := range entries {
+		key, ok := strings.CutSuffix(e.Name(), recordSuffix)
+		if !ok || !keyRe.MatchString(key) {
+			continue
+		}
+
+		f, _, err := regularfile.OpenAt(state, e.Name())
+		if err != nil {
+			continue
+		}
+
+		data, err := regularfile.ReadAllLimited(f, f.Name(), maxRecordBytes)
+		_ = f.Close()
+
+		if err != nil {
+			continue
+		}
+
+		if r, err := parseRecord(data, key); err == nil && r.Interface == iface {
 			return holder, true, nil
 		}
 	}
