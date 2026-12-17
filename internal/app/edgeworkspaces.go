@@ -124,7 +124,7 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []worksp
 		return nil, err
 	}
 
-	return &edgeWorkspaces{a: a, req: req, now: time.Now, homeTarget: ownerHomeTarget(cfg, a)}, nil
+	return &edgeWorkspaces{a: a, req: req, now: time.Now, homeTarget: ownerHomeTarget(cfg)}, nil
 }
 
 var _ api.Workspaces = (*edgeWorkspaces)(nil)

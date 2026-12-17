@@ -1442,7 +1442,7 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 			FileSystemID: "fs-0123456789abcdef0"}}}}}
 	var targeted int
 
-	resolve := ownerHomeTarget(cfg, f.a)
+	resolve := ownerHomeTarget(cfg)
 	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
 		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, error) {
 			targeted++
@@ -1556,9 +1556,8 @@ func TestAnOwnersRequestIsCarriedOutOnlyThroughTheirOneAccessPoint(t *testing.T)
 			t.Parallel()
 
 			f := newRunFixture(t)
-			ctx := t.Context()
 
-			r, err := f.a.BeginHomeRemovalAs(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, alloc.OwnerActor(10))
+			r, err := f.ownerRequest(t)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1593,7 +1592,7 @@ func TestARemovalNamedIsCarriedOnOrNothingIs(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
 
-	listed, err := f.a.BeginHomeRemovalAs(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, alloc.OwnerActor(10))
+	listed, err := f.ownerRequest(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1615,8 +1614,9 @@ func TestARemovalNamedIsCarriedOnOrNothingIs(t *testing.T) {
 			f.homes.asked)
 	}
 
-	// ANOTHER OPEN IN ITS PLACE: refused, that one untouched.
-	other, err := f.a.BeginHomeRemovalAs(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, alloc.OwnerActor(10))
+	// ANOTHER OPEN IN ITS PLACE: refused, that one untouched; and asked by no one the trail can name, refused
+	// before its run claims it.
+	other, err := f.ownerRequest(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1627,12 +1627,19 @@ func TestARemovalNamedIsCarriedOnOrNothingIs(t *testing.T) {
 			err)
 	}
 
-	if r := removalOf(t, f.a, 10, other.ID); !r.Open || r.Run != "" || len(f.homes.authorized) != 0 {
-		t.Fatalf("the open removal reads %+v, tagged %v; want it open and untouched", r, f.homes.authorized)
+	named.expect = other.ID
+
+	if _, err := named.remove(ctx, 9, 10, ""); !errors.Is(err, alloc.ErrHomeRemovalRefused) {
+		t.Fatalf("remove by no one: %v; want it refused", err)
+	}
+
+	if r := removalOf(t, f.a, 10, other.ID); !r.Open || r.Run != "" || len(f.homes.authorized) != 0 ||
+		len(f.emptier.asks) != 0 || len(f.homes.deleted) != 0 {
+		t.Fatalf("the open removal reads %+v, tagged %v, %d asks, deleted %v; want it open and untouched", r,
+			f.homes.authorized, len(f.emptier.asks), f.homes.deleted)
 	}
 
 	// THE ONE NAMED, OPEN: carried out.
-	named.expect = other.ID
 
 	if got, err := named.remove(ctx, 9, 10, "operator ana"); err != nil || got.ID != other.ID || got.Open {
 		t.Fatalf("remove of the open removal named: %+v, %v; want it done", got, err)
@@ -1650,7 +1657,7 @@ func TestAnOwnerReadsTheRemovalWhoseMoveCameLast(t *testing.T) {
 	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
 		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
 			FileSystemID: "fs-0123456789abcdef0"}}}}}
-	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg, f.a)}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg)}
 	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
 
 	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
@@ -1688,4 +1695,17 @@ func TestAnOwnerReadsTheRemovalWhoseMoveCameLast(t *testing.T) {
 	if err != nil || !found || read.State != apiwire.HomeRemovalAbandoned {
 		t.Fatalf("the owner reads %+v (%t, %v); want the declined one, whose move came last", read, found, err)
 	}
+}
+
+// ownerRequest is owner 9/10's own request for their home's removal, through targetA, recorded as their
+// access point first, as a start records it.
+func (f *runFixture) ownerRequest(t *testing.T) (alloc.HomeRemoval, error) {
+	t.Helper()
+
+	if err := f.a.RecordEFSHomeAccessPoint(t.Context(), "fs-0123456789abcdef0", 9, 10, alloc.EFSHomeAccessPoint{
+		ID: targetA, ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + targetA}); err != nil {
+		t.Fatal(err)
+	}
+
+	return f.a.RequestHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fs-0123456789abcdef0")
 }

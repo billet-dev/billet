@@ -760,45 +760,66 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 	ctx := t.Context()
 
 	const (
-		efsPlace = "efs us-west-2 fs-0123456789abcdef0"
-		target   = "fsap-0123456789abcdef0"
+		efsPlace   = "efs us-west-2 fs-0123456789abcdef0"
+		fileSystem = "fs-0123456789abcdef0"
+		target     = "fsap-0123456789abcdef0"
 	)
 
-	for name, actor := range map[string]HomeRemovalActor{
-		"an owner with no id":     {Owner: true},
-		"an owner with a name":    {Owner: true, ID: 1, Name: "ana"},
-		"an operator with an id":  {ID: 5, Name: "ana"},
-		"an operator with no one": {},
+	for name, tc := range map[string]struct {
+		actor HomeRemovalActor
+		says  string
+	}{
+		"an owner, as an operator's": {HomeRemovalActor{Owner: true, ID: 1}, "is RequestHomeRemoval's"},
+		"an operator with an id":     {HomeRemovalActor{ID: 5, Name: "ana"}, "names no one who asked"},
+		"an operator with no one":    {HomeRemovalActor{}, "names no one who asked"},
 	} {
-		if _, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, target, actor); !errors.Is(err,
-			ErrHomeRemovalRefused) {
-			t.Errorf("a removal asked by %s answered %v; want it refused", name, err)
+		if _, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, target, tc.actor); !errors.Is(err,
+			ErrHomeRemovalRefused) || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("a removal asked by %s answered %v; want it refused, saying %q", name, err, tc.says)
 		}
 	}
 
-	// AN OWNER ASKS FOR THEIR OWN HOME ALONE, and never for an EFS removal of nothing, which is done as it
-	// is admitted and only an operator's admission may be.
-	if _, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, target, OwnerActor(2)); !errors.Is(err,
-		ErrHomeRemovalRefused) {
-		t.Errorf("another owner's request answered %v; want it refused", err)
+	// AN OWNER BY A POSITIVE ID, never for an EFS removal of nothing, which is done as it is admitted and only an
+	// operator's admission may be, and never naming no file system.
+	if _, err := a.RequestHomeRemoval(ctx, 96, 0, config.HomesEFS, efsPlace, fileSystem); !errors.Is(err,
+		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "by their GitHub user id alone") {
+		t.Errorf("a request by owner 0 answered %v; want it refused, naming the owner's id", err)
 	}
 
-	if _, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, "", OwnerActor(1)); !errors.Is(err,
-		ErrHomeRemovalRefused) {
-		t.Errorf("an owner's request of a removal of nothing answered %v; want it refused", err)
+	if _, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem); !errors.Is(err,
+		ErrNoAccessPointRecorded) {
+		t.Errorf("an owner's request with no access point recorded answered %v; want ErrNoAccessPointRecorded", err)
+	}
+
+	// ANOTHER'S HOME, which RequestHomeRemoval never asks, since it asks as the owner themselves: held at the
+	// admission all the same.
+	if _, err := a.beginHomeRemoval(ctx, "", 96, 1, config.HomesEFS, efsPlace, "", OwnerActor(2),
+		fileSystem); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(),
+		"their own home's removal alone") {
+		t.Errorf("owner 2 asking for owner 1's home answered %v; want it refused", err)
+	}
+
+	if _, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, ""); !errors.Is(err,
+		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "names its file system") {
+		t.Errorf("an owner's EFS request naming no file system answered %v; want it refused, saying so", err)
 	}
 
 	if events, err := a.HomeRemovalEvents(ctx, 0, 0, 10); err != nil || len(events) != 0 {
 		t.Fatalf("refused admissions left %+v, %v in the trail", events, err)
 	}
 
-	// THE OWNER ASKS, the operator abandons it.
-	asked, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, target, OwnerActor(1))
-	if err != nil || asked.RequestedBy != "owner github:1" {
-		t.Fatalf("an owner's request: %+v, %v", asked, err)
+	if err := a.RecordEFSHomeAccessPoint(ctx, fileSystem, 96, 1, EFSHomeAccessPoint{ID: target,
+		ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + target}); err != nil {
+		t.Fatal(err)
 	}
 
-	again, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, target, OwnerActor(1))
+	// THE OWNER ASKS, bound to the access point recorded for them, and the operator abandons it.
+	asked, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem)
+	if err != nil || asked.RequestedBy != "owner github:1" || asked.Target != target {
+		t.Fatalf("an owner's request: %+v, %v; want it asked by them, bound to %s", asked, err, target)
+	}
+
+	again, err := a.RequestHomeRemoval(ctx, 96, 1, config.HomesEFS, efsPlace, fileSystem)
 	if err != nil || again.ID != asked.ID {
 		t.Fatalf("the owner asking again: %+v, %v; want the same removal", again, err)
 	}
@@ -911,7 +932,7 @@ func TestNoWorkspaceIsMadeUnderItsOwnersHomesRemoval(t *testing.T) {
 	ctx := t.Context()
 
 	// createWorkspace's owner, 9919/583231, asks for their own home's removal.
-	r, err := a.BeginHomeRemovalAs(ctx, 9919, 583231, config.HomesCephFS, testPlace, "", OwnerActor(583231))
+	r, err := a.RequestHomeRemoval(ctx, 9919, 583231, config.HomesCephFS, testPlace, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,8 +1001,8 @@ func TestAnOwnerIsAnsweredTheOpenRemovalAsItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := a.BeginHomeRemovalAs(ctx, 41, 42, config.HomesEFS, "efs us-east-1 fs-0fedcba9876543210",
-		"fsap-0fedcba9876543210", OwnerActor(42))
+	got, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-east-1 fs-0fedcba9876543210",
+		"fs-0fedcba9876543210")
 	if err != nil || got.ID != opened.ID || got.Target != opened.Target || got.Place != opened.Place {
 		t.Fatalf("the owner asking meanwhile was answered %+v, %v; want removal %s as it is", got, err, opened.ID)
 	}
@@ -1006,7 +1027,7 @@ func TestARemovalNamedIsResumedOrNothingIs(t *testing.T) {
 		t.Fatalf("a refused resume opened a removal (%t, %v)", open, err)
 	}
 
-	r, err := a.BeginHomeRemovalAs(ctx, 41, 42, config.HomesCephFS, testPlace, "", OwnerActor(42))
+	r, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "")
 	if err != nil {
 		t.Fatal(err)
 	}

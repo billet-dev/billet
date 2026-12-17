@@ -2,7 +2,10 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,8 +18,10 @@ import (
 type removingWorkspaces struct {
 	*fakeWorkspaces
 
-	mu      sync.Mutex
-	asked   []int64
+	mu    sync.Mutex
+	asked []int64
+	// calls is who asked what of which organisation, as the API handed it on.
+	calls   []string
 	open    *api.HomeRemovalRecord
 	refusal error
 }
@@ -27,6 +32,7 @@ func (r *removingWorkspaces) RequestHomeRemoval(_ context.Context, owner api.Wor
 	defer r.mu.Unlock()
 
 	r.asked = append(r.asked, org)
+	r.calls = append(r.calls, fmt.Sprintf("request %d/%s %d", owner.ID, owner.Login, org))
 
 	switch {
 	case r.refusal != nil:
@@ -36,16 +42,18 @@ func (r *removingWorkspaces) RequestHomeRemoval(_ context.Context, owner api.Wor
 			Message: "no home of yours in that organisation"}
 	case r.open == nil:
 		r.open = &api.HomeRemovalRecord{ID: "0123456789abcdef0123456789abcdef", State: apiwire.HomeRemovalOpen,
-			RequestedAt: "2026-12-17T09:00:00Z", AskedByOwner: owner.ID == 1001}
+			RequestedAt: "2026-12-17T09:00:00Z", AskedByOwner: true}
 	}
 
 	return *r.open, nil
 }
 
-func (r *removingWorkspaces) HomeRemovalOf(_ context.Context, _ api.WorkspaceOwner, org int64,
+func (r *removingWorkspaces) HomeRemovalOf(_ context.Context, owner api.WorkspaceOwner, org int64,
 ) (api.HomeRemovalRecord, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	r.calls = append(r.calls, fmt.Sprintf("read %d/%s %d", owner.ID, owner.Login, org))
 
 	if org != 42 || r.open == nil {
 		return api.HomeRemovalRecord{}, false, nil
@@ -63,6 +71,8 @@ func TestAPersonAsksThatTheirHomeBeRemoved(t *testing.T) {
 	ws := &removingWorkspaces{fakeWorkspaces: backend()}
 	a := workspacesAPI(t, ws)
 
+	var ids []string
+
 	for range 2 {
 		code, body := send(t, a, person(t, ""), http.MethodPost, "/api/v1/homes/{org}/removal",
 			"/api/v1/homes/42/removal", `{"confirm":"42"}`)
@@ -78,13 +88,29 @@ func TestAPersonAsksThatTheirHomeBeRemoved(t *testing.T) {
 			"Until then, no workspace of yours can be created in this organisation."; got.Removal.Message != want {
 			t.Errorf("the request says %q; want %q", got.Removal.Message, want)
 		}
+
+		ids = append(ids, got.Removal.ID)
 	}
 
 	code, body := send(t, a, person(t, ""), http.MethodGet, "/api/v1/homes/{org}/removal", "/api/v1/homes/42/removal",
 		"")
-	if got := decode[apiwire.HomeRemovalResponse](t, body); code != http.StatusOK || got.Removal == nil ||
-		got.Removal.State != apiwire.HomeRemovalOpen {
+
+	got := decode[apiwire.HomeRemovalResponse](t, body)
+	if code != http.StatusOK || got.Removal == nil || got.Removal.State != apiwire.HomeRemovalOpen {
 		t.Fatalf("the removal read back: %d %s", code, body)
+	}
+
+	// ONE REMOVAL, BY ITS ID, ASKED AND READ AS THE SIGNED-IN PERSON, of the organisation the path names.
+	ids = append(ids, got.Removal.ID)
+	if ids[0] == "" || ids[1] != ids[0] || ids[2] != ids[0] {
+		t.Errorf("the answers name removals %q; want one, the same each time", ids)
+	}
+
+	who := ws.calls[0][len("request "):strings.Index(ws.calls[0], " 42")]
+	if !strings.HasPrefix(who, "1001/") || !slices.Equal(ws.calls, []string{"request " + who + " 42",
+		"request " + who + " 42", "read " + who + " 42"}) {
+		t.Errorf("the backend was asked %q; want two requests and a read, by the person (1001) of organisation 42",
+			ws.calls)
 	}
 }
 

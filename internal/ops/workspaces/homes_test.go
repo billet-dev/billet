@@ -138,8 +138,16 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 		t.Fatalf("OpenOperator: %v", err)
 	}
 
-	r, err := a.BeginHomeRemovalAs(t.Context(), 9, 7, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
-		"fsap-0123456789abcdef0", alloc.OwnerActor(7))
+	err = a.RecordEFSHomeAccessPoint(t.Context(), "fs-0123456789abcdef0", 9, 7, alloc.EFSHomeAccessPoint{
+		ID: "fsap-0123456789abcdef0", ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" +
+			"fsap-0123456789abcdef0"})
+
+	var r alloc.HomeRemoval
+	if err == nil {
+		r, err = a.RequestHomeRemoval(t.Context(), 9, 7, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
+			"fs-0123456789abcdef0")
+	}
+
 	if err == nil {
 		err = a.AbandonHomeRemoval(t.Context(), r.ID, "operator bo")
 	}
@@ -148,6 +156,14 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// NAMED AS NOTHING: refused, never taken as a removal begun.
+	for _, empty := range []string{"--removal=", "--removal= "} {
+		_, err := runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", empty, "--by", "ana")
+		if err == nil || !strings.Contains(err.Error(), "--removal names no removal") {
+			t.Errorf("remove %s answered %v; want it refused, naming no removal", empty, err)
+		}
 	}
 
 	_, err = runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", "--removal", r.ID, "--by", "ana")

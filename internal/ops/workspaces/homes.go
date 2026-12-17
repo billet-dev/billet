@@ -68,6 +68,17 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// A REMOVAL NAMED AS NOTHING IS NO REMOVAL NAMED, never one omitted: `--removal ""` or an empty variable
+	// would otherwise begin a removal where the operator meant to carry one on.
+	named := false
+
+	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "removal" })
+
+	if named && strings.TrimSpace(*removalID) == "" {
+		return errors.New("--removal names no removal; pass the id `billet workspaces homes removals --open` lists, " +
+			"or leave it out to begin one")
+	}
+
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return err

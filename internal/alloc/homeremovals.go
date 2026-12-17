@@ -165,6 +165,13 @@ func (a HomeRemovalActor) check() error {
 	return nil
 }
 
+// CheckHomeRemovalOperator refuses an operator name a removal's trail could not record (empty, or too
+// long), as a finish would refuse it: a command asks it before anything of a removal is touched, so a
+// home is never removed by a run whose record would then be refused.
+func CheckHomeRemovalOperator(by string) error {
+	return OperatorActor(by).check()
+}
+
 // The moves a removal's trail records (migration 168).
 const (
 	// HomeRemovalRequested is a removal admitted.
@@ -387,8 +394,34 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, backend, place, target string,
 	actor HomeRemovalActor,
 ) (HomeRemoval, error) {
-	return a.beginHomeRemoval(ctx, "", org, user, backend, place, target, actor)
+	if actor.Owner {
+		return HomeRemoval{}, fmt.Errorf("%w: an owner's request is RequestHomeRemoval's, which finds their access "+
+			"point where it admits it", ErrHomeRemovalRefused)
+	}
+
+	return a.beginHomeRemoval(ctx, "", org, user, backend, place, target, actor, "")
 }
+
+// RequestHomeRemoval is the owner org/user's own request for their home's removal (#1465): admitted as an
+// operator's is and nothing more, by their GitHub user id. An EFS home's is bound to the access point the
+// ledger records for them on fileSystem, read in the transaction that admits it, so a record replaced
+// meanwhile is never bound; one with none recorded is ErrNoAccessPointRecorded. A CephFS home's names no
+// file system. An open removal is answered as it is.
+func (a *Allocator) RequestHomeRemoval(ctx context.Context, org, user int64, backend, place, fileSystem string,
+) (HomeRemoval, error) {
+	switch {
+	case backend == config.HomesEFS && strings.TrimSpace(fileSystem) == "":
+		return HomeRemoval{}, fmt.Errorf("%w: an EFS home's request names its file system", ErrHomeRemovalRefused)
+	case backend != config.HomesEFS && fileSystem != "":
+		return HomeRemoval{}, fmt.Errorf("%w: only an EFS home's request names a file system", ErrHomeRemovalRefused)
+	}
+
+	return a.beginHomeRemoval(ctx, "", org, user, backend, place, "", OwnerActor(user), fileSystem)
+}
+
+// ErrNoAccessPointRecorded is an owner's request for an EFS home the ledger records no access point of
+// theirs for: whatever it holds is an operator's to see to.
+var ErrNoAccessPointRecorded = errors.New("no access point of the owner's is recorded")
 
 // ResumeHomeRemoval is BeginHomeRemoval held to removal id, by an operator: it resumes that removal,
 // open in the transaction that reads it, and refuses anything else, never admitting one. An operator who
@@ -401,16 +434,17 @@ func (a *Allocator) ResumeHomeRemoval(ctx context.Context, id string, org, user 
 		return HomeRemoval{}, fmt.Errorf("%w: it names no removal to resume", ErrHomeRemovalRefused)
 	}
 
-	return a.beginHomeRemoval(ctx, id, org, user, backend, place, target, OperatorActor(by))
+	return a.beginHomeRemoval(ctx, id, org, user, backend, place, target, OperatorActor(by), "")
 }
 
 // ErrHomeAlreadyRemoved is a removal bound to an access point a removal already carried out, and so
 // deleted: the owner has been given no home through another since.
 var ErrHomeAlreadyRemoved = errors.New("the home was removed already, and none has been given since")
 
-// beginHomeRemoval is BeginHomeRemovalAs, held to the open removal expect where it names one.
+// beginHomeRemoval is BeginHomeRemovalAs, held to the open removal expect where it names one; an owner's
+// EFS request names fileSystem, and its target is read where it is admitted.
 func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, user int64, backend, place,
-	target string, actor HomeRemovalActor,
+	target string, actor HomeRemovalActor, fileSystem string,
 ) (HomeRemoval, error) {
 	if err := actor.check(); err != nil {
 		return HomeRemoval{}, err
@@ -419,11 +453,11 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 	switch {
 	case actor.Owner && actor.ID != user:
 		return HomeRemoval{}, fmt.Errorf("%w: an owner asks for their own home's removal alone", ErrHomeRemovalRefused)
-	case actor.Owner && backend == config.HomesEFS && target == "":
-		// AN OWNER NEVER CARRIES A REMOVAL OUT, not even one of nothing: an EFS removal bound to no access
-		// point is done as it is admitted, which only an operator's admission may be.
-		return HomeRemoval{}, fmt.Errorf("%w: no access point of yours is recorded there, so there is nothing for "+
-			"an operator to remove", ErrHomeRemovalRefused)
+	case actor.Owner && target != "":
+		return HomeRemoval{}, fmt.Errorf("%w: an owner's request is bound where it is admitted, never by its asker",
+			ErrHomeRemovalRefused)
+	case !actor.Owner && fileSystem != "":
+		return HomeRemoval{}, fmt.Errorf("%w: an operator's removal names its access point", ErrHomeRemovalRefused)
 	}
 
 	by := actor.String()
@@ -477,6 +511,27 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 			out = homeRemovalOf(&open)
 
 			return nil
+		}
+
+		// AN OWNER'S EFS REQUEST IS BOUND TO THE ACCESS POINT THE LEDGER RECORDS FOR THEM NOW, read here, so a
+		// record replaced since anything else read it is never bound; with none recorded, nothing is admitted.
+		// AN OWNER NEVER CARRIES A REMOVAL OUT, not even one of nothing: an EFS removal bound to no access point
+		// is done as it is admitted, which only an operator's admission may be.
+		if actor.Owner && backend == config.HomesEFS {
+			ap, err := state.ReadQueries(tx).ReadEFSHomeAccessPoint(ctx, ledgerdb.ReadEFSHomeAccessPointParams{
+				FileSystemID: fileSystem, OrgID: org, UserID: user})
+
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				return fmt.Errorf("%w: %w", ErrHomeRemovalRefused, ErrNoAccessPointRecorded)
+			case err != nil:
+				return fmt.Errorf("alloc: read owner %d/%d's access point: %w", org, user, err)
+			case !homeAccessPointRe.MatchString(ap.AccessPointID):
+				return fmt.Errorf("%w: the owner's access point is recorded as %q, which is no access point's id",
+					ErrHomeRemovalDamaged, ap.AccessPointID)
+			}
+
+			target = ap.AccessPointID
 		}
 
 		switch {

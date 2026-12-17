@@ -104,10 +104,20 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by,
 	expect string,
 ) (alloc.HomeRemoval, error) {
+	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is removed.
+	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
 	if err := homes.RemovalAvailable(ctx); err != nil {
-		// AN OPEN REMOVAL IS NAMED, since starts wait on it while it stays open.
+		// AN OPEN REMOVAL IS NAMED, since starts wait on it while it stays open; one named, only as itself.
 		open, found, openErr := a.OpenHomeRemoval(ctx, org, user)
-		if openErr == nil && found {
+
+		switch {
+		case openErr == nil && found && expect != "" && open.ID != expect:
+			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; "+
+				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect, open.ID)
+		case openErr == nil && found:
 			err = fmt.Errorf("removal %s is open and waits for this: %w", open.ID, err)
 		}
 
@@ -300,6 +310,12 @@ var ErrRemovalUnread = errors.New("app: what became of the removal could not be 
 // A RUN THAT DOES NOT FINISH leaves the removal open, saying what it could not tell, and this command
 // run again goes on from where it was.
 func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (alloc.HomeRemoval, error) {
+	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is claimed, tagged or removed: a
+	// run whose finish its record would refuse never begins.
+	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
 	open, found, err := e.ledger.OpenHomeRemoval(ctx, org, user)
 	if err != nil {
 		return alloc.HomeRemoval{}, err

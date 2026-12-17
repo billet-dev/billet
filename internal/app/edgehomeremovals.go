@@ -25,9 +25,10 @@ var _ api.HomeRemovals = (*edgeWorkspaces)(nil)
 // out or `abandon` to decline it. Nothing here, nor anything the control plane runs, carries it out.
 
 // homeTargetOf is where an owner's home is to be removed from: its backend, the place a removal is
-// admitted at, and, for EFS, the owner's own access point by id. An *api.Refusal is an answer for the
-// person; any other error is could-not-tell.
-type homeTargetOf func(ctx context.Context, owner agentauth.Owner) (backend, place, target string, err error)
+// admitted at, and, for EFS, the file system the ledger records the owner's access point on, which the
+// admission reads (alloc.RequestHomeRemoval). An *api.Refusal is an answer for the person; any other error
+// is could-not-tell.
+type homeTargetOf func(ctx context.Context, owner agentauth.Owner) (backend, place, fileSystem string, err error)
 
 // refuseHomeRemovedAlready is a request after a removal of the owner's home there was carried out, before
 // any start gave them another.
@@ -40,25 +41,16 @@ var refuseNoAccessPoint = &api.Refusal{Status: http.StatusConflict, Code: api.Co
 	Message: "no access point of yours is recorded there, so billet cannot remove your home from here; an " +
 		"operator can see to it"}
 
-// ownerHomeTarget is homeTargetOf for cfg's homes, or nil where the deployment keeps no homes. An EFS home's
-// access point is the one the ledger records for the owner, never one listed or described: a person's
-// request asks nothing of EFS, and one the ledger has no record of is an operator's.
-func ownerHomeTarget(cfg *config.Config, a *alloc.Allocator) homeTargetOf {
+// ownerHomeTarget is homeTargetOf for cfg's homes, or nil where the deployment keeps no homes. An EFS home is
+// named by its file system alone: its access point is the one the ledger records for the owner, read where
+// the request is admitted, never one listed or described, so a person's request asks nothing of EFS.
+func ownerHomeTarget(cfg *config.Config) homeTargetOf {
 	switch cfg.HomesBackend() {
 	case config.HomesEFS:
 		efs := *cfg.Server.Workspaces.Homes.EFS
 
-		return func(ctx context.Context, owner agentauth.Owner) (string, string, string, error) {
-			ap, found, err := a.ReadEFSHomeAccessPoint(ctx, efs.FileSystemID, owner.Org, owner.User)
-
-			switch {
-			case err != nil:
-				return "", "", "", err
-			case !found:
-				return "", "", "", refuseNoAccessPoint
-			}
-
-			return config.HomesEFS, config.EFSHomesPlace(efs.Region, efs.FileSystemID), ap.ID, nil
+		return func(context.Context, agentauth.Owner) (string, string, string, error) {
+			return config.HomesEFS, config.EFSHomesPlace(efs.Region, efs.FileSystemID), efs.FileSystemID, nil
 		}
 	case config.HomesCephFS:
 		return func(ctx context.Context, _ agentauth.Owner) (string, string, string, error) {
@@ -114,7 +106,7 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 		return homeRemovalRecordOf(&open), nil
 	}
 
-	backend, place, target, err := e.homeTarget(ctx, agentauth.Owner{Org: org, User: owner.ID})
+	backend, place, fileSystem, err := e.homeTarget(ctx, agentauth.Owner{Org: org, User: owner.ID})
 	if err != nil {
 		// A REFUSAL IS THE PERSON'S ANSWER; ANYTHING ELSE IS COULD-NOT-TELL, said apart and never as a refusal.
 		if refused, ok := errors.AsType[*api.Refusal](err); ok {
@@ -127,9 +119,11 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 		return api.HomeRemovalRecord{}, refuseHomeUnread
 	}
 
-	r, err := e.a.BeginHomeRemovalAs(ctx, org, owner.ID, backend, place, target, alloc.OwnerActor(owner.ID))
+	r, err := e.a.RequestHomeRemoval(ctx, org, owner.ID, backend, place, fileSystem)
 
 	switch {
+	case errors.Is(err, alloc.ErrNoAccessPointRecorded):
+		return api.HomeRemovalRecord{}, refuseNoAccessPoint
 	case errors.Is(err, alloc.ErrHomeAlreadyRemoved):
 		// IN WORDS OF ITS OWN, never the access point the ledger names.
 		return api.HomeRemovalRecord{}, refuseHomeRemovedAlready
