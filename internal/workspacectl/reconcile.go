@@ -1492,7 +1492,6 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 
 	c.startedWithToken(ctx, ws, cmp, deliveries, res)
 	c.startedWithHome(cmp, deliveries, homeMade, target.Incarnation)
-	c.startedWithCheckout(ctx, ws, res)
 	c.homePersistStarted(ctx, ws, kind, home != nil, persisted, target.Wire, firstSend, res)
 
 	// ITS CONVERSATION IS IN ITS OWNER'S HOME (#1037): a launch or fork the node accepted

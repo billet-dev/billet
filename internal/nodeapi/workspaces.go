@@ -168,10 +168,9 @@ type WorkspaceCapability struct {
 	// none.
 	OwnAddress string `json:"own_address,omitempty"`
 	// VolumeBytes is the size its node creates a workspace's checkout at, its
-	// node.firecracker.workspace_volume, from VersionWorkspaceVolumeBytes (#516): the
-	// ceiling a checkout it creates is charged at, since the store allocates only what is
-	// written and the checkout is never resized. Absent or 0, it says no size, which the
-	// plane records as one it cannot tell.
+	// node.firecracker.workspace_volume rounded up to a whole MiB as the store creates it, from
+	// VersionWorkspaceVolumeBytes (#516), which the plane records on the node. Absent or 0, it
+	// says no size, which the plane records as one it cannot tell.
 	VolumeBytes int64 `json:"volume_bytes,omitempty"`
 }
 
@@ -1356,8 +1355,8 @@ type GoldenDisk struct {
 // still using.
 type WorkspaceResult struct {
 	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a started workspace's
-	// checkout as its launch read it from its device (#516): the size it was created at, which
-	// the plane records as its charge in place of what placement read. 0 where none was read.
+	// checkout as its launch or fork read it from its device (#516): the size it was created at,
+	// which the plane records as its charge. 0 where none was read.
 	CheckoutBytes int64 `json:"checkout_bytes,omitempty"`
 	// Hold is golden_held's answer (VersionApplicationGolden, #518).
 	Hold *GoldenHold `json:"hold,omitempty"`

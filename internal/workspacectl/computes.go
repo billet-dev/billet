@@ -361,7 +361,10 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
 		defer cancel()
 
-		if _, err := c.ledger.MarkComputeRunning(recordCtx, cmp.ID, epoch); err != nil {
+		// THE SIZE ITS CHECKOUT WAS READ AT, in the same transaction (#516), so a crash between
+		// them never leaves it running on what was not recorded.
+		if _, err := c.ledger.MarkComputeRunningWithCheckout(recordCtx, cmp.ID, epoch,
+			provedCheckoutBytes(kind, target.Wire, res.Workspace)); err != nil {
 			return nil, false, err
 		}
 

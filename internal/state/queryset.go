@@ -390,7 +390,6 @@ type ReadOps interface {
 	ReadGolden(ctx context.Context, id string) (ledgerdb.Golden, error)
 	GetGoldenBuildOutput(ctx context.Context, goldenID string) ([]ledgerdb.GetGoldenBuildOutputRow, error)
 	ReadNodeDecommissionedAt(ctx context.Context, name string) (string, error)
-	ReadNodeWorkspaceVolumeBytes(ctx context.Context, name string) (int64, error)
 	ReadWorkspace(ctx context.Context, id string) (ledgerdb.Workspace, error)
 	ReadWorkspaceCompute(ctx context.Context, id string) (ledgerdb.WorkspaceCompute, error)
 	ReadWorkspaceGeneration(ctx context.Context, id string) (ledgerdb.WorkspaceGeneration, error)

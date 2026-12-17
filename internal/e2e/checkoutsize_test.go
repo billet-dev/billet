@@ -9,8 +9,8 @@ import (
 )
 
 // A STARTED WORKSPACE IS CHARGED THE SIZE ITS LAUNCH READ ITS CHECKOUT AT (#516), through the
-// plane, the wire and the node as they run: its node registered saying no size, so placement
-// charged one the ledger cannot tell, and the launch's read of the checkout it created replaces it.
+// plane, the wire and the node as they run: nothing is charged before its start, and the launch's
+// read of the checkout it created is recorded once it runs.
 func TestAStartedWorkspaceIsChargedTheSizeItsCheckoutWasReadAt(t *testing.T) {
 	host := simulated.NewHost()
 	gate := &gatedProvider{}
@@ -34,7 +34,7 @@ func TestAStartedWorkspaceIsChargedTheSizeItsCheckoutWasReadAt(t *testing.T) {
 	}
 
 	if ws.VolumeBytes != 0 {
-		t.Fatalf("a workspace placed on a node that said no size was charged %d", ws.VolumeBytes)
+		t.Fatalf("a workspace not yet started was charged %d", ws.VolumeBytes)
 	}
 
 	awaitWorkspace(t, s, ws.ID, workspace.StateRunning)

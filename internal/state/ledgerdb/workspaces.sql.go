@@ -258,11 +258,11 @@ INSERT INTO workspaces
    (id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
     epoch, current_compute, forked_from, fork_view, branch, created_by, created_at, updated_at,
     owner_id, organisation_id, repository_id, network, ref, clone_state, conversation,
-    conversation_resumed, resume_home, volume_bytes)
+    conversation_resumed, resume_home)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
         $9, 0, $10, $11, $12, $13, $14,
         $15, $16, $17, $18, $19, $20, $21,
-        $22, $23, $24, $25, $26)
+        $22, $23, $24, $25)
 `
 
 type InsertWorkspaceParams struct {
@@ -291,7 +291,6 @@ type InsertWorkspaceParams struct {
 	Conversation        string
 	ConversationResumed int64
 	ResumeHome          string
-	VolumeBytes         int64
 }
 
 // Workspaces, their compute leases, generations and views (migration 86, ADR-017).
@@ -326,7 +325,6 @@ func (q *Queries) InsertWorkspace(ctx context.Context, arg InsertWorkspaceParams
 		arg.Conversation,
 		arg.ConversationResumed,
 		arg.ResumeHome,
-		arg.VolumeBytes,
 	)
 	return err
 }
@@ -1617,20 +1615,6 @@ func (q *Queries) ReadNodeDecommissionedAt(ctx context.Context, name string) (st
 	return decommissioned_at, err
 }
 
-const readNodeWorkspaceVolumeBytes = `-- name: ReadNodeWorkspaceVolumeBytes :one
-SELECT workspace_volume_bytes FROM nodes WHERE name = $1
-`
-
-// The size a node's newest registration says it creates a workspace's checkout at (#516), 0
-// where it did not say: what a VMM placed on it is charged for the checkout it creates, read in
-// the transaction that places it.
-func (q *Queries) ReadNodeWorkspaceVolumeBytes(ctx context.Context, name string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, readNodeWorkspaceVolumeBytes, name)
-	var workspace_volume_bytes int64
-	err := row.Scan(&workspace_volume_bytes)
-	return workspace_volume_bytes, err
-}
-
 const readOpenLostWorkspaceStore = `-- name: ReadOpenLostWorkspaceStore :one
 SELECT id, store_id, reason, acknowledged_by, acknowledged_at FROM lost_workspace_stores
  WHERE store_id = $1 AND ended_at = ''
@@ -2063,9 +2047,9 @@ type RecordWorkspaceVolumeBytesParams struct {
 	ID          string
 }
 
-// The size a started launch read its workspace's checkout at (#516), recorded as its charge in
-// place of what placement read: an observation of the checkout's device, which no VMM after the
-// one that created it changes, so it is recorded whenever it differs, without moving the epoch.
+// The size a started launch read its workspace's checkout at from its device (#516), recorded as
+// its charge in the transaction that marks the launch's compute running: no VMM after the one
+// that created the checkout changes its size, so it is recorded whenever it differs.
 func (q *Queries) RecordWorkspaceVolumeBytes(ctx context.Context, arg RecordWorkspaceVolumeBytesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordWorkspaceVolumeBytes, arg.VolumeBytes, arg.ID)
 	if err != nil {

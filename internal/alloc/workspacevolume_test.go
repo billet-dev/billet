@@ -1,9 +1,11 @@
 package alloc
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/workspace"
 )
 
 // A REGISTRATION'S CHECKOUT SIZE IS RECORDED ONLY FROM A NODE THAT RUNS WORKSPACES (#516): one
@@ -28,161 +30,66 @@ func TestARegistrationsCheckoutSizeIsRecordedOnlyFromANodeThatRunsWorkspaces(t *
 	}
 }
 
-// A WORKSPACE'S CHECKOUT IS CHARGED THE SIZE ITS CREATING NODE SAID WHEN IT WAS PLACED (#516): a
-// create's and a fork's alike, each of which creates a checkout of its own, read back from the
-// ledger; a later registration saying another size changes no workspace already charged; and a
-// node that says no size charges one the ledger cannot tell, recorded 0, never a size guessed.
-func TestAWorkspaceIsChargedTheCheckoutSizeItsNodeSaid(t *testing.T) {
+// A WORKSPACE'S CHECKOUT IS CHARGED ONLY THE SIZE ITS START READ IT AT, IN THE TRANSACTION THAT
+// MARKS THAT START'S COMPUTE RUNNING (#516): nothing is charged before, a start that read none
+// leaves what was recorded, a start fenced off records nothing, and a later read is what the
+// checkout is.
+func TestAWorkspaceIsChargedTheSizeItsStartReadItsCheckoutAt(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
 	a, epoch := newWorkspaceAllocator(t)
 	g := publishedGolden(t, a, epoch)
 
-	saying := func(bytes int64) {
-		t.Helper()
+	ws, c := createWorkspace(t, a, g, "read")
 
-		reg := testRegistration(wsHost, config.ProviderFirecracker)
-		reg.VCPU, reg.Memory = 8, 16*config.GiB
-		reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
-		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
-		reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, bytes
-
-		e, err := a.RegisterNode(ctx, reg)
-		if err != nil {
-			t.Fatalf("RegisterNode saying %d: %v", bytes, err)
-		}
-
-		if err := a.RecordNodeFingerprint(ctx, wsHost, e, wsImage, wsFingerprint); err != nil {
-			t.Fatalf("RecordNodeFingerprint: %v", err)
-		}
+	if got := wsOf(t, a, ws.ID).VolumeBytes; got != 0 {
+		t.Fatalf("a workspace not yet started is charged %d for its checkout", got)
 	}
 
-	charged := func(id string, want int64) {
-		t.Helper()
-
-		if got := wsOf(t, a, id).VolumeBytes; got != want {
-			t.Errorf("workspace %s is charged %d for its checkout, want %d", id, got, want)
-		}
-	}
-
-	saying(int64(40 * config.GiB))
-
-	source, _ := runningWorkspace(t, a, g, "source")
-	charged(source.ID, int64(40*config.GiB))
-
-	saying(int64(48 * config.GiB))
-
-	fork, _, _, err := a.ForkWorkspace(ctx, source.ID, "forked", "", "test", 0, octocatOnTest)
+	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
 	if err != nil {
-		t.Fatalf("ForkWorkspace: %v", err)
+		t.Fatalf("MarkComputeLaunching: %v", err)
 	}
 
-	if fork.VolumeBytes != int64(48*config.GiB) {
-		t.Errorf("ForkWorkspace answered a charge of %d, want the forking node's %d", fork.VolumeBytes, 48*config.GiB)
+	// FENCED: a start answered on an epoch it no longer holds records nothing of what it read.
+	if _, err := a.MarkComputeRunningWithCheckout(ctx, c.ID, launching-1, int64(48*config.GiB)); !errors.Is(err,
+		ErrFenced) {
+		t.Fatalf("a start on a stale epoch answered %v, want fenced", err)
 	}
 
-	charged(fork.ID, int64(48*config.GiB))
-	charged(source.ID, int64(40*config.GiB))
+	if got := wsOf(t, a, ws.ID).VolumeBytes; got != 0 {
+		t.Fatalf("a fenced start charged %d", got)
+	}
 
-	saying(0)
-
-	unsized, _, err := a.CreateWorkspace(ctx, CreateRequest{
-		Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777,
-		Repository: "acme/test", Name: "unsized", GoldenID: g.ID, CreatedBy: "test",
-	})
+	running, err := a.MarkComputeRunningWithCheckout(ctx, c.ID, launching, int64(48*config.GiB))
 	if err != nil {
-		t.Fatalf("CreateWorkspace on a node that says no size: %v", err)
+		t.Fatalf("MarkComputeRunningWithCheckout: %v", err)
 	}
 
-	charged(unsized.ID, 0)
-	charged(source.ID, int64(40*config.GiB))
-}
-
-// A CREATE IS CHARGED THE SIZE OF THE HOST IT IS PLACED ON, NEVER ANOTHER'S (#516): two hosts
-// saying two sizes charge each workspace placed on one that one's, a create asked of a host
-// included.
-func TestACreateIsChargedTheSizeOfTheHostItIsPlacedOn(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t)
-	g := publishedGolden(t, a, epoch)
-
-	const other = "ws-host-2"
-
-	register := func(name string, bytes int64) {
-		t.Helper()
-
-		reg := testRegistration(name, config.ProviderFirecracker)
-		reg.VCPU, reg.Memory = 8, 16*config.GiB
-		reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
-		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
-		reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, bytes
-
-		e, err := a.RegisterNode(ctx, reg)
-		if err != nil {
-			t.Fatalf("RegisterNode %s: %v", name, err)
-		}
-
-		if err := a.RecordNodeFingerprint(ctx, name, e, wsImage, wsFingerprint); err != nil {
-			t.Fatalf("RecordNodeFingerprint %s: %v", name, err)
-		}
+	if got, err := a.WorkspaceCompute(ctx, c.ID); err != nil || got.Phase != workspace.PhaseRunning {
+		t.Fatalf("the compute is %+v (%v), want running", got, err)
 	}
 
-	register(wsHost, int64(40*config.GiB))
-	register(other, int64(64*config.GiB))
-
-	// SHARED THROUGH THE STORE, so either host may restore it.
-	if err := a.MarkGoldenShared(ctx, g.ID); err != nil {
-		t.Fatalf("MarkGoldenShared: %v", err)
+	if got := wsOf(t, a, ws.ID).VolumeBytes; got != int64(48*config.GiB) {
+		t.Fatalf("a start that read its checkout at %d charged %d", 48*config.GiB, got)
 	}
 
-	for _, host := range []string{other, wsHost} {
-		ws, c, err := a.CreateWorkspace(ctx, CreateRequest{
-			Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777,
-			Repository: "acme/test", Name: "on-" + host, GoldenID: g.ID, CreatedBy: "test", Host: host,
-		})
-		if err != nil {
-			t.Fatalf("CreateWorkspace on %s: %v", host, err)
-		}
-
-		want := int64(40 * config.GiB)
-		if host == other {
-			want = int64(64 * config.GiB)
-		}
-
-		if got := wsOf(t, a, ws.ID).VolumeBytes; c.Node != host || got != want {
-			t.Errorf("a create asked of %s was placed on %s and charged %d, want %d", host, c.Node, got, want)
-		}
-	}
-}
-
-// A STARTED LAUNCH'S READ OF ITS CHECKOUT IS RECORDED AS ITS CHARGE (#516), whatever placement read,
-// without moving the workspace's epoch; a size that is no size is refused.
-func TestACheckoutsSizeReadAtItsLaunchIsItsCharge(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-	a, epoch := newWorkspaceAllocator(t)
-	g := publishedGolden(t, a, epoch)
-
-	ws, _ := runningWorkspace(t, a, g, "read")
-	before := wsOf(t, a, ws.ID)
-
-	for _, bytes := range []int64{0, -1} {
-		if err := a.RecordCheckoutBytes(ctx, ws.ID, bytes); err == nil {
-			t.Errorf("a checkout read at %d bytes was recorded", bytes)
-		}
+	// A START THAT READ NONE LEAVES WHAT WAS READ.
+	if _, err := a.MarkComputeRunningWithCheckout(ctx, c.ID, running, 0); err != nil {
+		t.Fatalf("MarkComputeRunningWithCheckout reading none: %v", err)
 	}
 
-	if err := a.RecordCheckoutBytes(ctx, ws.ID, int64(48*config.GiB)); err != nil {
-		t.Fatalf("RecordCheckoutBytes: %v", err)
+	if got := wsOf(t, a, ws.ID).VolumeBytes; got != int64(48*config.GiB) {
+		t.Fatalf("a start that read none changed the charge to %d", got)
 	}
 
-	got := wsOf(t, a, ws.ID)
-	if got.VolumeBytes != int64(48*config.GiB) || got.Epoch != before.Epoch || got.UpdatedAt != before.UpdatedAt {
-		t.Errorf("after the read the workspace is charged %d at epoch %d (updated %s); want %d at %d (%s)",
-			got.VolumeBytes, got.Epoch, got.UpdatedAt, 48*config.GiB, before.Epoch, before.UpdatedAt)
+	// A START ASKED AGAIN THAT READ IT AT ANOTHER SIZE IS WHAT THE DEVICE SAYS.
+	if _, err := a.MarkComputeRunningWithCheckout(ctx, c.ID, running, int64(64*config.GiB)); err != nil {
+		t.Fatalf("MarkComputeRunningWithCheckout asked again: %v", err)
+	}
+
+	if got := wsOf(t, a, ws.ID).VolumeBytes; got != int64(64*config.GiB) {
+		t.Fatalf("a later read charged %d, want %d", got, 64*config.GiB)
 	}
 }

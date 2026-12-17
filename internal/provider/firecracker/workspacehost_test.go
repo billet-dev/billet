@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/provider"
 )
 
@@ -412,7 +413,8 @@ func TestTheCheckoutSizeANodeSaysIsWholeMiB(t *testing.T) {
 		{1<<30 + 1, 1<<30 + 1<<20},
 		{1<<30 + 1<<20 - 1, 1<<30 + 1<<20},
 	} {
-		if got := wholeMiB(tc.configured); got != tc.said {
+		p := &Provider{cfg: config.FirecrackerConfig{WorkspaceVolume: config.ByteSize(tc.configured)}}
+		if got := p.WorkspaceVolumeBytes(); got != tc.said {
 			t.Errorf("a checkout configured at %d bytes is said to be %d, want %d", tc.configured, got, tc.said)
 		}
 	}

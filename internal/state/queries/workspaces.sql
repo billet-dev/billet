@@ -9,11 +9,11 @@ INSERT INTO workspaces
    (id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
     epoch, current_compute, forked_from, fork_view, branch, created_by, created_at, updated_at,
     owner_id, organisation_id, repository_id, network, ref, clone_state, conversation,
-    conversation_resumed, resume_home, volume_bytes)
+    conversation_resumed, resume_home)
 VALUES (@id, @owner, @organisation, @repository, @name, @golden_id, @volume, @volume_holder,
         @state, 0, @current_compute, @forked_from, @fork_view, @branch, @created_by,
         @created_at, @updated_at, @owner_id, @organisation_id, @repository_id, @network, @ref,
-        @clone_state, @conversation, @conversation_resumed, @resume_home, @volume_bytes);
+        @clone_state, @conversation, @conversation_resumed, @resume_home);
 
 -- name: ReadWorkspace :one
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
@@ -499,17 +499,12 @@ UPDATE nodes
  WHERE name = @name;
 
 -- name: RecordWorkspaceVolumeBytes :execrows
--- The size a started launch read its workspace's checkout at (#516), recorded as its charge in
--- place of what placement read: an observation of the checkout's device, which no VMM after the
--- one that created it changes, so it is recorded whenever it differs, without moving the epoch.
+-- The size a started launch read its workspace's checkout at from its device (#516), recorded as
+-- its charge in the transaction that marks the launch's compute running: no VMM after the one
+-- that created the checkout changes its size, so it is recorded whenever it differs.
 UPDATE workspaces SET volume_bytes = @volume_bytes
  WHERE id = @id AND volume_bytes <> @volume_bytes;
 
--- name: ReadNodeWorkspaceVolumeBytes :one
--- The size a node's newest registration says it creates a workspace's checkout at (#516), 0
--- where it did not say: what a VMM placed on it is charged for the checkout it creates, read in
--- the transaction that places it.
-SELECT workspace_volume_bytes FROM nodes WHERE name = @name;
 
 -- name: DeleteNodeFingerprintsFor :exec
 -- Every host's fingerprint recorded under one key: a removed golden's own (#1781), which nothing

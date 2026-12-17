@@ -1652,17 +1652,17 @@ const (
 
 	// VersionWorkspaceVolumeBytes is the version from which a registration says the size its
 	// node creates a workspace's checkout at (WorkspaceCapability.VolumeBytes, #516), which the
-	// plane records on the node and charges a workspace whose checkout a VMM placed there
-	// creates: a create's or a fork's first. A started launch's answer says the size it read
-	// from the checkout's device (WorkspaceResult.CheckoutBytes), which the plane records in
-	// place of what placement read, since a checkout is created by whichever VMM claims it
-	// first, at that node's size then.
+	// plane records on the node, and a started launch's or fork's answer says the size it read
+	// from the checkout's device (WorkspaceResult.CheckoutBytes), which the plane records as the
+	// workspace's charge in the transaction that marks its compute running: a checkout is
+	// created by whichever VMM first claims it, at that node's size then, and never resized.
 	//
-	// REPORTED, NEVER REFUSED: below it the plane records the size unknown, and a workspace
-	// placed there is charged a size the ledger cannot tell, which is never read as none. A node
-	// that runs workspaces sends the field before any version is negotiated, which an older
-	// plane's strict decoder refuses, so such a node is upgraded after its plane; one that runs
-	// none omits it. MinVersion does not move.
+	// REPORTED, NEVER REFUSED: below it the plane records neither, and a workspace started there
+	// is charged a size the ledger cannot tell, which is never read as none; an answer's size from
+	// a process below it is not believed. A node that runs workspaces sends the registration's
+	// field before any version is negotiated, which an older plane's strict decoder refuses, so
+	// such a node is upgraded after its plane; one that runs none omits it. MinVersion does not
+	// move.
 	VersionWorkspaceVolumeBytes = 131
 )
 

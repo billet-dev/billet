@@ -410,14 +410,6 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
-		// ITS CHECKOUT IS CHARGED AT THE SIZE THE NODE THAT CREATES IT SAID (#516): this VMM
-		// claims a checkout of its own there, a create's and a fork's alike, which is never
-		// resized. 0 is a node that did not say, a charge the ledger cannot tell.
-		volumeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
-		if err != nil {
-			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
-		}
-
 		wsID, err := newLeaseID()
 		if err != nil {
 			return err
@@ -443,7 +435,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			ForkedFrom: req.ForkedFrom, ForkView: req.View, Branch: req.Branch,
 			CreatedBy: req.CreatedBy, CreatedAt: now, UpdatedAt: now, Ref: req.Ref,
 			Conversation: req.Conversation, ConversationResumed: req.ConversationResumed,
-			ResumeHome: req.ResumeHome, VolumeBytes: volumeBytes,
+			ResumeHome: req.ResumeHome,
 		}
 
 		// A CREATE'S CHECKOUT IS CLONED; A FORK'S IS ITS SOURCE'S COPY (#1150).
@@ -459,7 +451,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			OwnerID: ws.OwnerID, OrganisationID: ws.OrganisationID, RepositoryID: ws.RepositoryID,
 			Network: ws.Network, Ref: ws.Ref, CloneState: string(ws.Clone),
 			Conversation: ws.Conversation, ConversationResumed: boolInt(ws.ConversationResumed),
-			ResumeHome: ws.ResumeHome, VolumeBytes: ws.VolumeBytes,
+			ResumeHome: ws.ResumeHome,
 		}); err != nil {
 			return fmt.Errorf("alloc: record workspace %s: %w", ws.Name, err)
 		}
@@ -1158,6 +1150,45 @@ func (a *Allocator) MarkComputeRunning(ctx context.Context, id string, epoch int
 	return a.moveCompute(ctx, id, epoch, workspace.PhaseRunning, func(*workspace.Compute) {})
 }
 
+// MarkComputeRunningWithCheckout is MarkComputeRunning recording, in the same transaction and
+// fenced on the same epoch, the size its start read its workspace's checkout at from the device
+// (#516) as the workspace's charge: the checkout is what its device says it is, created by
+// whichever VMM first claimed it at that node's size then, and never resized. 0 records nothing,
+// leaving whatever was recorded; a golden build's or a browser session's compute has no checkout.
+func (a *Allocator) MarkComputeRunningWithCheckout(ctx context.Context, id string, epoch, checkoutBytes int64,
+) (int64, error) {
+	if checkoutBytes <= 0 {
+		return a.MarkComputeRunning(ctx, id, epoch)
+	}
+
+	var next int64
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		c, moved, err := moveComputeTx(ctx, q, id, epoch, workspace.PhaseRunning, func(*workspace.Compute) {})
+		if err != nil {
+			return err
+		}
+
+		next = moved
+
+		if c.Kind != workspace.KindWorkspace || c.WorkspaceID == "" {
+			return nil
+		}
+
+		if _, err := q.RecordWorkspaceVolumeBytes(ctx, ledgerdb.RecordWorkspaceVolumeBytesParams{
+			ID: c.WorkspaceID, VolumeBytes: checkoutBytes,
+		}); err != nil {
+			return fmt.Errorf("alloc: record the size of workspace %s's checkout: %w", c.WorkspaceID, err)
+		}
+
+		return nil
+	})
+
+	return next, err
+}
+
 // MarkComputeStopping records that the compute's host was asked to stop it.
 func (a *Allocator) MarkComputeStopping(ctx context.Context, id string, epoch int64) (int64, error) {
 	return a.moveCompute(ctx, id, epoch, workspace.PhaseStopping, func(c *workspace.Compute) {
@@ -1432,36 +1463,43 @@ func (a *Allocator) moveCompute(ctx context.Context, id string, epoch int64, to 
 	var next int64
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		q := state.WriteQueries(tx)
+		var err error
 
-		c, err := readComputeTx(ctx, q, id)
-		if err != nil {
-			return err
-		}
-
-		if c.Epoch != epoch {
-			return fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
-		}
-
-		if c.Phase == to {
-			next = c.Epoch
-
-			return nil
-		}
-
-		if !computeMayMove(c.Phase, to) {
-			return fmt.Errorf("%w: compute %s: %s -> %s", ErrBadTransition, id, c.Phase, to)
-		}
-
-		c.Phase = to
-		edit(&c)
-
-		next, err = setComputeTx(ctx, q, c)
+		_, next, err = moveComputeTx(ctx, state.WriteQueries(tx), id, epoch, to, edit)
 
 		return err
 	})
 
 	return next, err
+}
+
+// moveComputeTx is moveCompute inside tx, answering the compute as it read it and its next epoch.
+func moveComputeTx(ctx context.Context, q state.WriteOps, id string, epoch int64, to workspace.Phase,
+	edit func(*workspace.Compute),
+) (workspace.Compute, int64, error) {
+	c, err := readComputeTx(ctx, q, id)
+	if err != nil {
+		return workspace.Compute{}, 0, err
+	}
+
+	if c.Epoch != epoch {
+		return c, 0, fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
+	}
+
+	if c.Phase == to {
+		return c, c.Epoch, nil
+	}
+
+	if !computeMayMove(c.Phase, to) {
+		return c, 0, fmt.Errorf("%w: compute %s: %s -> %s", ErrBadTransition, id, c.Phase, to)
+	}
+
+	c.Phase = to
+	edit(&c)
+
+	next, err := setComputeTx(ctx, q, c)
+
+	return c, next, err
 }
 
 // setComputeTx writes a compute lease's phase and facts, fenced on the epoch it
@@ -2847,27 +2885,6 @@ func (a *Allocator) SetWorkspaceClone(ctx context.Context, id string, outcome wo
 			ID: id, CloneState: string(outcome), CloneRefusal: string(why),
 		}); err != nil {
 			return fmt.Errorf("alloc: record what became of workspace %s's clone: %w", id, err)
-		}
-
-		return nil
-	})
-}
-
-// RecordCheckoutBytes records the size a started launch read workspace id's checkout at from its
-// device (#516) as its charge, in place of what placement read: the checkout is created by
-// whichever VMM claims it first, at that node's size then, and no VMM after resizes it, so what a
-// launch read is the size it has. An observation, recorded without moving the epoch; a size that
-// is no size is refused.
-func (a *Allocator) RecordCheckoutBytes(ctx context.Context, id string, bytes int64) error {
-	if bytes <= 0 {
-		return fmt.Errorf("alloc: workspace %s's checkout cannot be recorded at %d bytes", id, bytes)
-	}
-
-	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := state.WriteQueries(tx).RecordWorkspaceVolumeBytes(ctx, ledgerdb.RecordWorkspaceVolumeBytesParams{
-			ID: id, VolumeBytes: bytes,
-		}); err != nil {
-			return fmt.Errorf("alloc: record the size of workspace %s's checkout: %w", id, err)
 		}
 
 		return nil

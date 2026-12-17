@@ -1,62 +1,40 @@
 package workspacectl
 
 import (
-	"log/slog"
 	"testing"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/workspace"
 )
 
-// A START ANSWERED OK WITH THE SIZE ITS CHECKOUT WAS READ AT RECORDS IT AS THE CHARGE (#516), in
-// place of what placement read; an answer that read none, or the size already recorded, leaves
-// the charge as it was.
-func TestAStartRecordsTheSizeItsCheckoutWasReadAt(t *testing.T) {
+// A CHECKOUT'S SIZE IS BELIEVED ONLY FROM A LAUNCH OR A FORK, AT THE WIRE THAT SAYS IT (#516): a
+// resume claims the checkout that exists and reads nothing, a process below the wire never read
+// it whatever its answer carries, and a size that is no size is none.
+func TestACheckoutsSizeIsBelievedOnlyWhereAStartReadIt(t *testing.T) {
 	t.Parallel()
 
-	h := newNetworkHarness(t, workspace.Network{Allow: []string{}, PreviewPorts: []uint16{}})
-	g := h.publish(t, nil)
+	const size = int64(1) << 35
 
-	ws, err := h.create(t, "sized", g.ID, nil)
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	read := &nodeapi.WorkspaceResult{CheckoutBytes: size}
+	at := nodeapi.VersionWorkspaceVolumeBytes
 
-	if ws.VolumeBytes != 0 {
-		t.Fatalf("a workspace placed on a node that said no size is charged %d", ws.VolumeBytes)
-	}
-
-	c := &Controller{Requests: h.req, log: slog.New(slog.DiscardHandler)}
-
-	charged := func() int64 {
-		t.Helper()
-
-		got, err := h.a.Workspace(t.Context(), ws.ID)
-		if err != nil {
-			t.Fatalf("Workspace: %v", err)
+	for _, tc := range []struct {
+		name string
+		kind nodeapi.CommandKind
+		wire int
+		res  *nodeapi.WorkspaceResult
+		want int64
+	}{
+		{"a launch at the wire", nodeapi.CommandWorkspaceLaunch, at, read, size},
+		{"a fork at the wire", nodeapi.CommandWorkspaceFork, at, read, size},
+		{"a resume at the wire", nodeapi.CommandWorkspaceResume, at, read, 0},
+		{"a golden build at the wire", nodeapi.CommandGoldenBuild, at, read, 0},
+		{"a launch below the wire", nodeapi.CommandWorkspaceLaunch, at - 1, read, 0},
+		{"a launch that read none", nodeapi.CommandWorkspaceLaunch, at, &nodeapi.WorkspaceResult{}, 0},
+		{"a negative read", nodeapi.CommandWorkspaceLaunch, at, &nodeapi.WorkspaceResult{CheckoutBytes: -1}, 0},
+		{"no answer", nodeapi.CommandWorkspaceLaunch, at, nil, 0},
+	} {
+		if got := provedCheckoutBytes(tc.kind, tc.wire, tc.res); got != tc.want {
+			t.Errorf("%s: believed %d, want %d", tc.name, got, tc.want)
 		}
-
-		return got.VolumeBytes
-	}
-
-	c.startedWithCheckout(t.Context(), ws, &nodeapi.WorkspaceResult{})
-	c.startedWithCheckout(t.Context(), ws, nil)
-
-	if got := charged(); got != 0 {
-		t.Fatalf("an answer that read no size charged %d", got)
-	}
-
-	c.startedWithCheckout(t.Context(), ws, &nodeapi.WorkspaceResult{CheckoutBytes: 1 << 35})
-
-	if got := charged(); got != 1<<35 {
-		t.Fatalf("a start that read its checkout at %d charged %d", 1<<35, got)
-	}
-
-	// A LATER START READ AT ANOTHER SIZE IS WHAT THE CHECKOUT HAS: the device is the proof.
-	ws.VolumeBytes = 1 << 35
-	c.startedWithCheckout(t.Context(), ws, &nodeapi.WorkspaceResult{CheckoutBytes: 1 << 36})
-
-	if got := charged(); got != 1<<36 {
-		t.Fatalf("a start that read its checkout at %d charged %d", 1<<36, got)
 	}
 }

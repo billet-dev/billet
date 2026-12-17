@@ -56,6 +56,8 @@ type generationRecord struct {
 	ran      bool
 	// clone is what became of the clone of the volume it copied, which its resume carries.
 	clone *guestclone.Outcome
+	// bytes is the size of the volume it copied, which its resume carries (#516).
+	bytes int64
 	// sealed is the generation's state as its suspend sealed it, which its resume opens
 	// (#514): a resume given another key than its suspend's is refused, as a real one is.
 	sealed []byte
@@ -678,7 +680,7 @@ func (p *Provider) SuspendWorkspace(
 
 	g := &generationRecord{owner: p.owner, evidence: ev, sealed: sealed}
 	if v != nil {
-		g.files, g.branch, g.clone = maps.Clone(v.files), v.branch, v.clone
+		g.files, g.branch, g.clone, g.bytes = maps.Clone(v.files), v.branch, v.clone, v.bytes
 	}
 
 	p.host.generations[generation] = g
@@ -754,7 +756,7 @@ func (p *Provider) ResumeWorkspace(
 	g.ran = true
 
 	p.host.volumes[spec.Workspace.Volume] = &volumeRecord{owner: p.owner, files: maps.Clone(g.files), branch: g.branch,
-		clone: g.clone}
+		clone: g.clone, bytes: g.bytes}
 
 	return p.recordLocked(spec, spec.Workspace.WorkspaceID, spec.Workspace.Volume)
 }
@@ -840,7 +842,14 @@ func (p *Provider) ForkCheckout(ctx context.Context, instance string, from provi
 		return fmt.Errorf("simulated: there is no workspace VMM %s to fork into", instance)
 	}
 
-	p.host.volumes[r.volume] = &volumeRecord{owner: p.owner, files: maps.Clone(files), branch: branch}
+	// THE FORK'S OWN CHECKOUT KEEPS THE SIZE IT WAS CREATED AT (#516): a copy fills it, and never
+	// resizes it.
+	var size int64
+	if v, ok := p.host.volumes[r.volume]; ok {
+		size = v.bytes
+	}
+
+	p.host.volumes[r.volume] = &volumeRecord{owner: p.owner, files: maps.Clone(files), branch: branch, bytes: size}
 
 	return nil
 }
