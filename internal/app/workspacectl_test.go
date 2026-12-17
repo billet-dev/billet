@@ -107,6 +107,14 @@ type scriptedWire struct {
 	// probes is what every EFS homes probe answers, nil for every target the probe names
 	// reached.
 	probes []nodeapi.HomeProbeTarget
+	// emptied is what every ask to empty a home answers, nil for emptied with nothing removed,
+	// and emptyFails every one answered not OK, as a node that could not tell.
+	emptied    *nodeapi.HomeEmptiedAnswer
+	emptyFails bool
+	// emptyFailsOn answers every ask to empty a home sent to the nodes it names not OK.
+	emptyFailsOn map[string]bool
+	// emptyAsked is every home an emptying named, in order.
+	emptyAsked []nodeapi.HomeEmpty
 	// homeUnsettled is what every destroy and suspend naming a home answers of its settlement
 	// (#1316): settled, as a current node's guest does, when empty, unsettled for its reason
 	// otherwise; and homeSilent answers nothing of it, as a node that asked nothing.
@@ -421,6 +429,23 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			res.Workspace.Hold = &hold
 		}
 		w.mu.Unlock()
+	case nodeapi.CommandHomeEmpty:
+		w.mu.Lock()
+		if body.HomeEmpty != nil {
+			w.emptyAsked = append(w.emptyAsked, *body.HomeEmpty)
+		}
+
+		answer, fails := nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone}, w.emptyFails || w.emptyFailsOn[node]
+		if w.emptied != nil {
+			answer = *w.emptied
+		}
+		w.mu.Unlock()
+
+		if fails {
+			return nodeapi.CommandResult{Error: "the tunnel did not answer"}, incarnation, nil
+		}
+
+		res.Workspace.HomeEmptied = &answer
 	case nodeapi.CommandHomesProbe:
 		res.Workspace.Probes = w.probes
 
@@ -514,6 +539,17 @@ func controllerLogging(
 ) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
 	t.Helper()
 
+	return controllerWithAllocator(t, cfg, log, nil, opts...)
+}
+
+// controllerWithAllocator is controllerLogging whose allocator takes allocOpts, a test's clock among
+// them, so the ledger's times and the controller's are one.
+func controllerWithAllocator(
+	t *testing.T, cfg *config.WorkspacesConfig, log *slog.Logger, allocOpts []alloc.Option,
+	opts ...workspacectl.Option,
+) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
+	t.Helper()
+
 	dir := ledgertest.Dir(t)
 
 	db, err := state.Open(t.Context(), dir)
@@ -523,7 +559,7 @@ func controllerLogging(
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil)
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil, allocOpts...)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}

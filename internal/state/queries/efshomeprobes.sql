@@ -15,6 +15,6 @@ DO UPDATE SET incarnation = excluded.incarnation, file_system_id = excluded.file
 -- name: ListEFSHomeProbes :many
 -- Every node's last answer, by node, of the process it presents now: an answer of an
 -- earlier process says nothing about the node now.
-SELECT p.node, p.file_system_id, p.outcomes, p.probed_at
+SELECT p.node, p.incarnation, p.file_system_id, p.outcomes, p.probed_at
   FROM efs_home_probes p JOIN nodes n ON n.name = p.node AND n.incarnation = p.incarnation
  ORDER BY p.node;

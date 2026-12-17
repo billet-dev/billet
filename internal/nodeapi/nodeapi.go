@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 129
+	Version = 130
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1639,6 +1639,16 @@ const (
 	// (node_too_old), never as a stack that did not start. Nothing else changes. MinVersion does
 	// not move.
 	VersionWorkspaceStack = 129
+
+	// VersionHomeEmpty is the version from which a node that attaches EFS homes empties one
+	// owner's home through that owner's own access point (CommandHomeEmpty, #1465), for a
+	// removal the ledger admitted: WorkspaceCommand.HomeEmpty names the home, and
+	// WorkspaceResult.HomeEmptied answers what became of it.
+	//
+	// REFUSED BELOW IT: the plane sends the command to no process below it, and a node below
+	// it refuses the kind as unknown; its answer is sent only to a plane that asked it.
+	// MinVersion does not move.
+	VersionHomeEmpty = 130
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,
