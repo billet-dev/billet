@@ -71,8 +71,9 @@ const remoteOpen = maxRemoteConns / 4
 // asked again (remoteRedials), so a share crowded for a moment delays a request rather than refusing it.
 const remoteAtOnce = 3
 
-// remoteRedials bounds how many times a dial ended before its handshake is asked again, the waits
-// between them doubling from remoteRedialFirst.
+// remoteRedials bounds how many times a dial that failed is asked again, the waits between them
+// doubling from remoteRedialFirst: a gateway closing it unread for its address's share, or a gateway
+// restarting, refusing it for a moment. A dial to a gateway that is not the one pinned is never.
 const (
 	remoteRedials     = 5
 	remoteRedialFirst = 50 * time.Millisecond
@@ -101,7 +102,9 @@ func take(ctx context.Context, ch chan struct{}, what string) (func(), error) {
 }
 
 // ask sends req and reads its answer: it holds one of the node's open requests until its answer,
-// and its dial one of its turns until its handshake is done.
+// a probe excepted, and its dial one of its turns until its handshake is done. A probe's deadline is
+// its session's start's, set before it asks, so it never waits for another request's answer; how
+// many a node presents at once is bounded by how many sessions it starts at once.
 func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAnswer, error) {
 	if c.Key == nil {
 		return controlAnswer{}, errors.New("browsergateway: no key to present to the gateway")
@@ -112,11 +115,13 @@ func (c *RemoteControl) ask(ctx context.Context, req controlRequest) (controlAns
 		c.turns = make(chan struct{}, remoteAtOnce)
 	})
 
-	closeOpen, err := take(ctx, c.open, "an open request")
-	if err != nil {
-		return controlAnswer{}, err
+	if req.Op != opProbe {
+		closeOpen, err := take(ctx, c.open, "an open request")
+		if err != nil {
+			return controlAnswer{}, err
+		}
+		defer closeOpen()
 	}
-	defer closeOpen()
 
 	giveBack, err := take(ctx, c.turns, "a turn")
 	if err != nil {
@@ -194,8 +199,12 @@ func (c *RemoteControl) dial(ctx context.Context, dialer *tls.Dialer) (net.Conn,
 
 	for attempt := 0; ; attempt++ {
 		conn, err := dialer.DialContext(ctx, "tcp", c.Address)
-		if err == nil || errors.Is(err, ErrNotTheGateway) || ctx.Err() != nil || attempt == remoteRedials {
+
+		switch {
+		case err == nil || errors.Is(err, ErrNotTheGateway) || attempt == remoteRedials:
 			return conn, err
+		case ctx.Err() != nil:
+			return nil, cancelled(ctx, err)
 		}
 
 		t := time.NewTimer(wait)
@@ -205,7 +214,7 @@ func (c *RemoteControl) dial(ctx context.Context, dialer *tls.Dialer) (net.Conn,
 		case <-ctx.Done():
 			t.Stop()
 
-			return nil, err
+			return nil, cancelled(ctx, err)
 		}
 
 		wait *= 2
@@ -363,6 +372,11 @@ func RemoteRegistrant(name string) string { return "node:" + name }
 // unlistedWait bounds a peer's request when its key is not listed: it is answered not admitted, and
 // holds its slot no longer than this.
 const unlistedWait = time.Second
+
+// maxRemoteConnsPerNode is how many of the gateway's slots one admitted node may hold at once, its
+// answers among them, whatever its own client holds itself to: room for a node's open requests and
+// the probes of its session starts, and always some for the gateway's other nodes.
+const maxRemoteConnsPerNode = maxRemoteConns * 3 / 4
 
 // maxRemoteConnsFrom is how many remote connections one address may hold before it is admitted (its
 // handshake, or a key the file does not list), so no one address, a node removed but still let
@@ -532,7 +546,19 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	// A REGISTRATION ALONE IS MADE UNDER THE LOCK: what else a request does adds nothing a removed
 	// node could keep, and a forget closes connections, which may wait on their peers.
-	if ok && readErr == nil && req.Op == opRegister {
+	// ONE NODE'S SHARE, counted once it is judged and before anything is registered: a request past
+	// it is refused and registers nothing.
+	busy := false
+
+	if ok && readErr == nil {
+		if s.openRemote(name) {
+			defer s.closeRemote(name)
+		} else {
+			busy = true
+		}
+	}
+
+	if ok && readErr == nil && !busy && req.Op == opRegister {
 		ans = s.answer(RemoteRegistrant(name), req)
 	}
 
@@ -542,7 +568,7 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	s.Remote.mu.RUnlock()
 
-	if ok && readErr == nil && req.Op != opRegister {
+	if ok && readErr == nil && !busy && req.Op != opRegister {
 		ans = s.answer(RemoteRegistrant(name), req)
 		if req.Op == opIdentity && ans.Error == "" {
 			ans.Node = name
@@ -564,6 +590,10 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 	}
 
 	switch {
+	case busy:
+		s.Log.Info("the gateway's remote control channel refused a node holding as many of its slots as one may",
+			"node", name)
+		writeControl(conn, controlAnswer{Error: controlRefusedBusy})
 	case !ok:
 		s.Log.Info("the gateway's remote control channel refused a peer it does not admit")
 
@@ -597,9 +627,45 @@ func (a *Admission) Lookup(key [32]byte) (string, bool) {
 	return name, ok
 }
 
-// peeked is the name key was admitted under as the table was last swapped, read without the lock.
+// peeked is whether key was admitted as the table was last swapped, read without the lock; an
+// Admission never swapped admits nothing.
 func (a *Admission) peeked(key [32]byte) bool {
-	_, ok := (*a.peek.Load())[key]
+	m := a.peek.Load()
+	if m == nil {
+		return false
+	}
+
+	_, ok := (*m)[key]
 
 	return ok
+}
+
+// openRemote counts one more open request of name's, answering false where name already holds
+// maxRemoteConnsPerNode.
+func (s *ControlServer) openRemote(name string) bool {
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+
+	if s.openBy == nil {
+		s.openBy = map[string]int{}
+	}
+
+	if s.openBy[name] >= maxRemoteConnsPerNode {
+		return false
+	}
+
+	s.openBy[name]++
+
+	return true
+}
+
+// closeRemote counts one of name's open requests ended.
+func (s *ControlServer) closeRemote(name string) {
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+
+	s.openBy[name]--
+	if s.openBy[name] <= 0 {
+		delete(s.openBy, name)
+	}
 }

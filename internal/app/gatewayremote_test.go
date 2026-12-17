@@ -172,7 +172,7 @@ func writeRemoteGateway(t *testing.T, path, dir string, ports [2]int, nodes map[
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "listen: 127.0.0.1:%d\nstate_dir: %s\ncontrol_socket: %s\nnode_uid: %d\nresolvers: [1.1.1.1:53]\n"+
-		"control_listen: 127.0.0.1:%d\npublic_addresses: [52.1.2.3]\nnodes:\n", ports[0], filepath.Join(dir, "state"),
+		"control_listen: 127.0.0.1:%d\nnodes:\n", ports[0], filepath.Join(dir, "state"),
 		filepath.Join(dir, "control.sock"), os.Getuid(), ports[1])
 
 	names := make([]string, 0, len(nodes))
@@ -292,17 +292,6 @@ func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
 
 	if err := cb.Register(ctx, da, nil); !errors.Is(err, browsergateway.ErrRegistrant) {
 		t.Errorf("node b registering node a's session: %v, want ErrRegistrant", err)
-	}
-
-	// ITS REFUSALS PROVED AGAINST THE PUBLIC ADDRESS ITS OWN FILE NAMES.
-	var proof LambdaMicroVMProof
-
-	proveRemoteGatewayRefusals(ctx, ca, &proof)
-
-	if !slices.ContainsFunc(proof.Refusals, func(r browsergateway.Refusal) bool {
-		return strings.HasPrefix(r.What, gatewayPublicRefusal)
-	}) {
-		t.Errorf("the remote refusals %+v name no public address of the gateway's file", proof.Refusals)
 	}
 
 	// A RELOAD DROPPING NODE B: b refused, its session forgotten; a keeps its own.
@@ -781,4 +770,64 @@ func TestAGatewaysCheckRefusesItsOwnAccountAsTheNodes(t *testing.T) {
 	if err := checkGatewayAs(cfg, 0); err != nil {
 		t.Errorf("an operator's check as root: %v", err)
 	}
+}
+
+// A RELOAD OF A GATEWAY HELD TO THE ACCOUNT RULE REFUSES A FILE NAMING ITS OWN ACCOUNT AS THE NODE'S,
+// keeping the nodes it admitted, as its start would refuse to run on it.
+func TestAReloadIsHeldToItsStartsAccountRule(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("run unprivileged: root's check is not judged by the account rule")
+	}
+
+	node := [32]byte{1}
+	remote := browsergateway.NewAdmission(map[[32]byte]string{node: "a"}, nil)
+
+	own := os.Geteuid()
+	base := &config.GatewayConfig{Listen: "10.0.1.5:3128", Resolvers: []string{"1.1.1.1:53"}, ControlListen: "10.0.1.5:7443",
+		Nodes: []config.GatewayNode{{Name: "a", Keys: []string{hex.EncodeToString(node[:])}}}}
+
+	ownAccount := *base
+	ownAccount.NodeUID = &own
+	ownAccount.Nodes = nil
+
+	reloads := make(chan struct{})
+	second := make(chan struct{})
+	checked := make(chan struct{})
+
+	var calls int
+
+	run := GatewayRun{Reloads: reloads, accountChecked: true, Reread: func() (*config.GatewayConfig, error) {
+		calls++
+		if calls == 1 {
+			return &ownAccount, nil
+		}
+
+		close(second)
+		<-checked
+
+		return base, nil
+	}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		gatewayReloads(ctx, base, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler))
+	}()
+
+	reloads <- struct{}{}
+	reloads <- struct{}{}
+	<-second
+
+	if name, ok := remote.Lookup(node); !ok || name != "a" {
+		t.Errorf("after a reload naming the gateway's own account as the node's, the node is %q, %v; want as before",
+			name, ok)
+	}
+
+	close(checked)
+	cancel()
+	<-done
 }

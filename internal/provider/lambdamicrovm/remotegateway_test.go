@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/big"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -198,5 +199,65 @@ func TestTheKeeperForgetsARegistrationNoRecordNames(t *testing.T) {
 
 	if !keptHeld {
 		t.Error("a recorded session's registration was forgotten")
+	}
+}
+
+// A RECORDS DIRECTORY GONE FORGETS NOTHING: the keeper's sweep reads it as could-not-tell, never as
+// no session held, so a mount lost never ends every session's way out.
+func TestAKeeperWithoutItsRecordsForgetsNothing(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-gone", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	d := mustDigest(t, mustRecord(t, r.p, spec.Name))
+
+	if err := os.RemoveAll(r.p.rs.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.p.keepOnce(t.Context()); err == nil {
+		t.Error("a keeper pass without its records directory answered nothing wrong")
+	}
+
+	r.g.mu.Lock()
+	_, held := r.g.held[d]
+	r.g.mu.Unlock()
+
+	if !held {
+		t.Error("a keeper pass without its records directory had the gateway forget a session")
+	}
+}
+
+// A RECORD THAT CANNOT BE READ KEEPS THE SWEEP FROM WHAT IT MAY NAME: the keeper forgets nothing
+// while any record is could-not-tell.
+func TestAnUnreadableRecordKeepsTheSweepBack(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	stray := browsergateway.Digest{7}
+
+	r.g.mu.Lock()
+	r.g.held[stray] = nil
+	r.g.mu.Unlock()
+
+	if err := os.WriteFile(r.p.rs.path("billet-ws-garbled"), []byte("{not a record"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.p.keepOnce(t.Context()); err == nil {
+		t.Error("a keeper pass over an unreadable record answered nothing wrong")
+	}
+
+	r.g.mu.Lock()
+	_, held := r.g.held[stray]
+	r.g.mu.Unlock()
+
+	if !held {
+		t.Error("a keeper pass over an unreadable record had the gateway forget a registration")
 	}
 }

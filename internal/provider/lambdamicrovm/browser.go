@@ -601,8 +601,9 @@ func (p *Provider) open(ctx context.Context, instance, session string, s microvm
 
 // Keep holds the gateway to every session the node registered, until ctx ends: the gateway keeps
 // its registrations in memory, so after its restart (an upgrade's, among them) each is registered
-// again from its record. It forgets nothing: only a release asked does (ADR-057), and a record
-// it cannot read registers nothing and is said.
+// again from its record. It has the gateway forget only what no readable record names, and a
+// releasing session's registration (ADR-057); a record it cannot read registers nothing, forgets
+// nothing, and is said.
 func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -644,7 +645,7 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 		return fmt.Errorf("ask the gateway what it holds: %w", err)
 	}
 
-	names, err := p.rs.names()
+	names, err := p.rs.namesWhole()
 	if err != nil {
 		return err
 	}
@@ -662,7 +663,10 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 		if r, found, err := p.rs.get(name); err != nil {
 			errs = append(errs, err)
 		} else if found {
-			if d, err := digestOf(r); err == nil {
+			// A DIGEST THAT CANNOT BE MADE IS COULD-NOT-TELL, keeping the sweep from what it may name.
+			if d, err := digestOf(r); err != nil {
+				errs = append(errs, err)
+			} else {
 				recorded[d] = true
 			}
 		}
@@ -712,7 +716,7 @@ func (p *Provider) keepName(ctx context.Context, name string, holds map[[32]byte
 		return err
 	}
 
-	if !found || !r.Registered || r.Ended || r.Releasing {
+	if !found {
 		return nil
 	}
 
@@ -721,7 +725,19 @@ func (p *Provider) keepName(ctx context.Context, name string, holds map[[32]byte
 		return err
 	}
 
-	if holds[d] {
+	// RELEASING, ITS REGISTRATION IS ONE TO FORGET: a cancelled registration that landed after its
+	// destroy's forget, its MicroVM not yet proved ended, would let it reach out again.
+	if r.Releasing {
+		if holds[d] {
+			if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
+				return fmt.Errorf("forget releasing %s: %w", name, err)
+			}
+		}
+
+		return nil
+	}
+
+	if !r.Registered || r.Ended || holds[d] {
 		return nil
 	}
 

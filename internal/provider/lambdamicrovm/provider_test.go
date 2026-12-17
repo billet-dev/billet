@@ -1494,6 +1494,24 @@ func TestAReleaseTheGatewayWasToldOfStaysReleased(t *testing.T) {
 		t.Fatal("the keeper registered again a session whose release the gateway was told of")
 	}
 
+	// A LATE REGISTRATION, a cancelled launch's landing after the release's forget, is forgotten by
+	// the keeper while the release stands, its MicroVM not yet proved ended.
+	r.g.mu.Lock()
+	r.g.held[d] = []string{"example.com"}
+	r.g.mu.Unlock()
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	_, held = r.g.held[d]
+	r.g.mu.Unlock()
+
+	if held {
+		t.Fatal("the keeper left a releasing session's late registration held")
+	}
+
 	// A LAUNCH ASKED OF ITS NAME FINISHES THE RELEASE, and is a new run of a new token.
 	old := mustRecord(t, r.p, spec.Name)
 

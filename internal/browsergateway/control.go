@@ -83,6 +83,8 @@ const (
 	controlRefusedRegistrant = "registrant"
 	// controlRefusedPeer is a remote peer whose key the gateway's file does not list (#2200).
 	controlRefusedPeer = "peer"
+	// controlRefusedBusy is an admitted node holding as many of the gateway's slots as one node may.
+	controlRefusedBusy = "busy"
 	// controlProbeRefused is a probe the edge recorded nothing for, and controlProbeFailed one the
 	// gateway could not present.
 	controlProbeRefused = "probe_refused"
@@ -116,6 +118,11 @@ type ControlServer struct {
 	// Remote admits ServeTLS's peers (#2200): each node by its key, and this host's public addresses,
 	// which a remote node's refusals request is proved against, since it cannot name them.
 	Remote *Admission
+
+	// openMu and openBy count each admitted node's open remote requests, which maxRemoteConnsPerNode
+	// bounds whatever the node's own client does.
+	openMu sync.Mutex
+	openBy map[string]int
 
 	// read, judged and answered, a test's alone, run once a remote peer's request is read and before
 	// its admission is judged, once it is judged and a registration made with the lock still held,
@@ -490,6 +497,8 @@ func controlAnswerErr(ans controlAnswer) (controlAnswer, error) {
 		return ans, fmt.Errorf("%w: the request", ErrControl)
 	case controlRefusedPeer:
 		return ans, ErrNotAdmitted
+	case controlRefusedBusy:
+		return ans, fmt.Errorf("%w: the gateway holds as many of this node's requests as it takes", ErrControl)
 	case controlProbeRefused:
 		return ans, egressprobe.ErrRefused
 	case controlProbeFailed:

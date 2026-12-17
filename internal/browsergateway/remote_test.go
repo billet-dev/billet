@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/billet-dev/billet/internal/egressprobe"
 )
 
 // testKey is a fresh key and a self-signed certificate of it, as both a gateway and a node make
@@ -59,8 +61,10 @@ type remoteRig struct {
 
 	mu     sync.Mutex
 	proved [][]netip.Addr
-	// slow is how long the rig's gateway takes to prove its refusals.
+	// slow is how long the rig's gateway takes to prove its refusals, and gate, if set, what each
+	// proof waits for besides.
 	slow time.Duration
+	gate chan struct{}
 }
 
 // rigHooks are a remote rig's server's test hooks, each made from the rig: read runs between reading
@@ -89,10 +93,14 @@ func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr, h
 		Refusals: func(_ context.Context, public []netip.Addr) []Refusal {
 			r.mu.Lock()
 			r.proved = append(r.proved, public)
-			slow := r.slow
+			slow, gate := r.slow, r.gate
 			r.mu.Unlock()
 
 			time.Sleep(slow)
+
+			if gate != nil {
+				<-gate
+			}
 
 			out := []Refusal{{What: "loopback", Verdict: RefusalRefused}}
 			for _, a := range public {
@@ -705,8 +713,8 @@ func TestARequestEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// ONE NODE'S FLOOD OF SLOW REQUESTS LEAVES ROOM FOR ANOTHER: a node holds at most remoteOpen of its
-// gateway's slots, so a second node is answered while the first's are still being answered.
+// ONE NODE'S FLOOD LEAVES ROOM FOR ANOTHER: a node holds exactly remoteOpen of its requests at its
+// gateway, the rest waiting at the node, and a second node is answered while the first's are held.
 func TestOneNodesFloodLeavesRoomForAnother(t *testing.T) {
 	t.Parallel()
 
@@ -714,50 +722,267 @@ func TestOneNodesFloodLeavesRoomForAnother(t *testing.T) {
 	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
 	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
 
+	gate := make(chan struct{})
+
 	r.mu.Lock()
-	// LONGER THAN A SECOND NODE'S REDIALS, so without the cap it would find every slot held.
-	r.slow = 2500 * time.Millisecond
+	r.gate = gate
 	r.mu.Unlock()
 
 	flood := r.node(ka)
-	done := make(chan error, maxRemoteConns+1)
 
-	for range maxRemoteConns + 1 {
+	const sent = remoteOpen + 8
+
+	done := make(chan error, sent)
+
+	var released sync.Once
+
+	release := func() { released.Do(func() { close(gate) }) }
+
+	t.Cleanup(func() {
+		release()
+
+		for range sent {
+			<-done
+		}
+	})
+
+	for range sent {
 		go func() {
 			_, err := flood.Refusals(t.Context())
 			done <- err
 		}()
 	}
 
-	// THE FLOOD UNDER WAY, as many of its requests at the gateway as it may hold.
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	at := func() int {
 		r.mu.Lock()
-		under := len(r.proved)
-		r.mu.Unlock()
+		defer r.mu.Unlock()
 
-		if under >= remoteOpen {
-			break
-		}
+		return len(r.proved)
+	}
 
+	for deadline := time.Now().Add(5 * time.Second); at() < remoteOpen; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d of the flood's requests reached the gateway", under)
+			t.Fatalf("%d of the flood's requests reached the gateway, want %d", at(), remoteOpen)
 		}
 	}
 
-	begun := time.Now()
+	// HELD, THE REST WAIT AT THE NODE: none past remoteOpen reaches the gateway.
+	time.Sleep(300 * time.Millisecond)
+
+	if got := at(); got != remoteOpen {
+		t.Errorf("%d of a node's requests are open at its gateway, want %d", got, remoteOpen)
+	}
 
 	if _, err := r.node(kb).Registered(t.Context()); err != nil {
 		t.Errorf("a second node beside the first's flood: %v, want answered", err)
 	}
 
-	if waited := time.Since(begun); waited >= 2*time.Second {
-		t.Errorf("a second node beside the first's flood waited %v", waited)
-	}
+	release()
 
-	for range maxRemoteConns + 1 {
-		if err := <-done; err != nil && t.Context().Err() == nil {
+	for range sent {
+		if err := <-done; err != nil {
 			t.Errorf("a request of the flood: %v", err)
 		}
+
+		done <- nil
+	}
+}
+
+// A PROBE NEVER WAITS FOR ANOTHER REQUEST'S ANSWER: with every open place a node has held, a probe,
+// whose deadline is its session's start's, is still asked and answered within its own bound.
+func TestAProbeTakesNoOpenPlace(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	gate := make(chan struct{})
+
+	r.mu.Lock()
+	r.gate = gate
+	r.mu.Unlock()
+
+	node := r.node(key)
+	done := make(chan error, remoteOpen)
+
+	var released sync.Once
+
+	release := func() { released.Do(func() { close(gate) }) }
+
+	t.Cleanup(func() {
+		release()
+
+		for range remoteOpen {
+			<-done
+		}
+	})
+
+	for range remoteOpen {
+		go func() {
+			_, err := node.Refusals(t.Context())
+			done <- err
+		}()
+	}
+
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		r.mu.Lock()
+		at := len(r.proved)
+		r.mu.Unlock()
+
+		if at == remoteOpen {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of the held requests reached the gateway", at)
+		}
+	}
+
+	// THE RIG'S GATEWAY NAMES NO EDGE, so the probe is answered at once that it presents none.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	secret := egressprobe.NewSecret("probe")
+
+	err := node.Probe(ctx, "https://edge.example/browser/egress-probe", secret)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "an open request") {
+		t.Errorf("a probe beside a node's held requests: %v, want answered by the gateway", err)
+	}
+}
+
+// AN ADMITTED NODE IS HELD TO ITS SHARE OF THE GATEWAY'S SLOTS whatever its client does: requests of
+// one node past maxRemoteConnsPerNode are refused, registering nothing, and another node is answered.
+func TestAnAdmittedNodeIsHeldToItsShareOfTheGateway(t *testing.T) {
+	t.Parallel()
+
+	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
+	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
+
+	gate := make(chan struct{})
+
+	r.mu.Lock()
+	r.gate = gate
+	r.mu.Unlock()
+
+	// CLIENTS OF ONE KEY, each with places of its own: together past the node's share.
+	const clients = maxRemoteConnsPerNode/remoteOpen + 1
+
+	done := make(chan error, clients*remoteOpen)
+
+	var released sync.Once
+
+	release := func() { released.Do(func() { close(gate) }) }
+
+	t.Cleanup(func() {
+		release()
+
+		for range clients * remoteOpen {
+			<-done
+		}
+	})
+
+	for range clients {
+		c := r.node(ka)
+
+		for range remoteOpen {
+			go func() {
+				_, err := c.Refusals(t.Context())
+				done <- err
+			}()
+		}
+	}
+
+	busy := 0
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		r.mu.Lock()
+		at := len(r.proved)
+		r.mu.Unlock()
+
+		if at == maxRemoteConnsPerNode && len(done) == clients*remoteOpen-maxRemoteConnsPerNode {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of one node's requests at the gateway and %d refused, want %d and the rest", at, len(done),
+				maxRemoteConnsPerNode)
+		}
+	}
+
+	for range clients*remoteOpen - maxRemoteConnsPerNode {
+		if err := <-done; errors.Is(err, ErrControl) && strings.Contains(err.Error(), "as many of this node's") {
+			busy++
+		}
+
+		done <- nil
+	}
+
+	if busy != clients*remoteOpen-maxRemoteConnsPerNode {
+		t.Errorf("%d of one node's requests past its share were refused as such, want all %d", busy,
+			clients*remoteOpen-maxRemoteConnsPerNode)
+	}
+
+	if _, err := r.node(kb).Registered(t.Context()); err != nil {
+		t.Errorf("another node beside one holding its share: %v, want answered", err)
+	}
+}
+
+// A GATEWAY THAT IS NOT THE ONE PINNED IS DIALLED ONCE: a refusal of its key is never asked again.
+func TestAWrongGatewayIsDialledOnce(t *testing.T) {
+	t.Parallel()
+
+	key, _ := testKey(t, x509.ExtKeyUsageClientAuth)
+	cert, _ := testKey(t, x509.ExtKeyUsageServerAuth)
+
+	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert},
+		MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu      sync.Mutex
+		accepts int
+	)
+
+	served := make(chan struct{})
+
+	go func() {
+		defer close(served)
+
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+
+			mu.Lock()
+			accepts++
+			mu.Unlock()
+
+			_ = c.(*tls.Conn).HandshakeContext(t.Context()) //nolint:errcheck // the node's refusal ends it
+			_ = c.Close()
+		}
+	}()
+
+	defer func() {
+		_ = l.Close()
+		<-served
+	}()
+
+	node := &RemoteControl{Address: l.Addr().String(), Pin: [32]byte{1},
+		Key: func() (tls.Certificate, error) { return key, nil }}
+
+	if _, err := node.Registered(t.Context()); !errors.Is(err, ErrNotTheGateway) {
+		t.Fatalf("a gateway under another key: %v, want ErrNotTheGateway", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if accepts != 1 {
+		t.Errorf("a gateway under another key was dialled %d times, want once", accepts)
 	}
 }
 
@@ -786,8 +1011,13 @@ func TestAFailedKeyGivesItsTurnBack(t *testing.T) {
 	}}
 
 	for range 2 * remoteOpen {
-		if _, err := node.Registered(t.Context()); err == nil {
-			t.Fatal("a request with no key was answered")
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		_, err := node.Registered(ctx)
+
+		cancel()
+
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a request with no key: %v, want refused at once, never waiting for a place", err)
 		}
 	}
 
@@ -835,6 +1065,34 @@ func TestADialClosedUnreadIsAskedAgain(t *testing.T) {
 	}
 }
 
+// A REDIAL CUT SHORT BY ITS CONTEXT SAYS SO: a node whose gateway refuses its dials, cancelled while
+// it waits to dial again, answers its cancel, not the dial before it.
+func TestARedialCutShortSaysItsCancel(t *testing.T) {
+	t.Parallel()
+
+	key, _ := testKey(t, x509.ExtKeyUsageClientAuth)
+
+	// AN ADDRESS NOTHING LISTENS ON: every dial is refused at once.
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr := l.Addr().String()
+	_ = l.Close()
+
+	node := &RemoteControl{Address: addr, Key: func() (tls.Certificate, error) { return key, nil }}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stop := time.AfterFunc(2*remoteRedialFirst, cancel)
+
+	defer stop.Stop()
+
+	if _, err := node.Registered(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("a redial cut short: %v, want its cancel", err)
+	}
+}
+
 // NO ONE ADDRESS TAKES EVERY SLOT: connections that never finish a handshake hold at most their
 // address's share, beyond which the next is closed unread, and their ending frees it.
 func TestNoOneAddressHoldsEverySlot(t *testing.T) {
@@ -842,6 +1100,8 @@ func TestNoOneAddressHoldsEverySlot(t *testing.T) {
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
 	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	opened := time.Now()
 
 	var idle []net.Conn
 
@@ -862,19 +1122,14 @@ func TestNoOneAddressHoldsEverySlot(t *testing.T) {
 		_ = c.Close()
 	}
 
-	// FREED BY THEIR CLOSE, within less than the handshake's own bound, which would free them anyway.
-	deadline := time.Now().Add(handshakeWait / 2)
+	// FREED BY THEIR CLOSE, never by the handshakes' own bound, which would free them anyway: answered
+	// before that bound passes from when they were opened.
+	if _, err := r.node(key).Registered(t.Context()); err != nil {
+		t.Fatalf("once its idle connections ended: %v", err)
+	}
 
-	for {
-		if _, err := r.node(key).Registered(t.Context()); err == nil {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("the address's share was not freed within %v of its idle connections ending", handshakeWait/2)
-		}
-
-		time.Sleep(20 * time.Millisecond)
+	if waited := time.Since(opened); waited >= handshakeWait {
+		t.Errorf("the share was given back %v after its idle connections were opened, no sooner than their own bound", waited)
 	}
 }
 
@@ -930,10 +1185,22 @@ func TestAControlMessageIsOneObject(t *testing.T) {
 		t.Errorf("an empty object: %+v, %v, want success", ans, err)
 	}
 
-	_, err := readControlWithin[controlAnswer](strings.NewReader(`{"error": 7, "secret-from-the-peer": 1}`+"\n"), maxAnswer)
-	if err == nil || strings.Contains(err.Error(), "secret-from-the-peer") || strings.Contains(err.Error(), "error") &&
-		strings.Contains(err.Error(), "number") {
-		t.Errorf("a malformed object: %v, want refused quoting nothing of it", err)
+	for _, raw := range []string{`{"secret-from-the-peer": 1}`, `{"error": "secret-from-the-peer", "x": 1}`,
+		`{"error": ["secret-from-the-peer"]}`} {
+		_, err := readControlWithin[controlAnswer](strings.NewReader(raw+"\n"), maxAnswer)
+		if !errors.Is(err, ErrControl) || strings.Contains(err.Error(), "secret-from-the-peer") {
+			t.Errorf("%s: %v, want refused quoting nothing of it", raw, err)
+		}
+	}
+
+	for _, raw := range []string{"\n", " \n", "\ufeff{}\n"} {
+		if _, err := readControlWithin[controlAnswer](strings.NewReader(raw), maxAnswer); !errors.Is(err, ErrControl) {
+			t.Errorf("%q: %v, want refused", raw, err)
+		}
+	}
+
+	if _, err := readControlWithin[controlAnswer](strings.NewReader(" \t{}\n"), maxAnswer); err != nil {
+		t.Errorf("an object after spaces: %v", err)
 	}
 }
 

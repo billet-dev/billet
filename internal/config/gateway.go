@@ -269,12 +269,13 @@ func httpsOrigin(o string) bool {
 	return err != nil || a.Is4() && publicResolver(a)
 }
 
-// notRoutedPrefixes are the ranges reserved for documentation and benchmarking (RFC 5737, 3849 and
-// 2544), which no host holds: an example left in a file is never taken for this host's address.
+// notRoutedPrefixes are the ranges reserved for documentation and benchmarking (RFC 5737, 3849,
+// 9637, 2544 and 5180), and "this network" and the reserved class E (RFC 1122, 1112), which no host holds: an example left in a file is never taken for this host's address.
 var notRoutedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("3fff::/20"), netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("240.0.0.0/4"),
 }
 
 // notRouted is whether a is in a documentation or benchmarking range.
