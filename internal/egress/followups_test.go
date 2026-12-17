@@ -1610,3 +1610,52 @@ func TestAnUnparsableRecordDoesNotHoldAStaleName(t *testing.T) {
 		t.Fatalf("an unparsable record held the stale name: %v", err)
 	}
 }
+
+// A REMOVAL TAKES NO REFUSAL OF A NAME THE BOOKS GIVE ANOTHER GUEST (#1344): the bridge_ports and
+// closed_ports sets are keyed by the name alone, and a flush that stopped partway can take that
+// guest's dispatch and leave its refusals, so rules kept for later on that name, removed again,
+// would take its IP-layer and peer refusals with them.
+func TestARemovalTakesNoRefusalOfANameAnotherGuestHolds(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE NAME IS ANOTHER GUEST'S ON THE BOOKS, ITS DISPATCH FLUSHED AND ITS REFUSALS LEFT.
+	const other = "billet-fedcba9876543210"
+
+	h.mu.Lock()
+	h.byIface[guestTap] = other
+	h.mu.Unlock()
+
+	f.mu.Lock()
+	f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+	f.bridgePorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+	f.closedPorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+	f.mu.Unlock()
+
+	h.Detach(t.Context(), guestKey)
+
+	script := scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
+
+	for _, gone := range []string{
+		`delete element inet billet_egress_routed bridge_ports { "` + guestTap + `" }`,
+		`delete element bridge billet_egress closed_ports { "` + guestTap + `" }`,
+	} {
+		if strings.Contains(script, gone) {
+			t.Errorf("the removal took the refusal of a name another guest holds, %q:\n%s", gone, script)
+		}
+	}
+
+	h.mu.Lock()
+	holder := h.byIface[guestTap]
+	h.mu.Unlock()
+
+	if holder != other {
+		t.Errorf("after the removal, %s is booked to %q, want it still %s's", guestTap, holder, other)
+	}
+}

@@ -1250,8 +1250,9 @@ func (a *attached) interfaces() []string {
 	return append([]string{a.Interface}, a.also...)
 }
 
-// bookFoundLocked books a as rules an earlier process left, under every interface it holds;
-// the caller holds mu.
+// bookFoundLocked books a as rules an earlier process left, under every interface of its that
+// no other guest holds (#1344): a name another holds stays that guest's, so taking a off the
+// books (takeLocked) never takes it from them; the caller holds mu.
 func (h *Host) bookFoundLocked(a *attached) {
 	// RULES AN EARLIER PROCESS LEFT MAY BE MAIN'S (#2088), and stay so taken, wherever this entry goes,
 	// until a write of this process's replaces them or its drop goes in.
@@ -1259,7 +1260,9 @@ func (h *Host) bookFoundLocked(a *attached) {
 	h.foundOnStart[a.Key] = a
 
 	for _, iface := range a.interfaces() {
-		h.byIface[iface] = a.Key
+		if holder, held := h.byIface[iface]; !held || holder == a.Key {
+			h.byIface[iface] = a.Key
+		}
 	}
 }
 
@@ -3654,24 +3657,17 @@ func (h *Host) settleFailedInstall(ctx context.Context, a *attached, restoring b
 }
 
 // keepForLater puts rules that would not come off back on the books, for the next guest on
-// their interface and the next recovery, which owe them only their removal: UNDER EVERY NAME OF
-// THEIRS NO OTHER GUEST HOLDS (#1344), so a name another holds stays that guest's, and the rest
-// are never handed out as free while these rules still dispatch on them. Their removal reads
-// what dispatches to their key alone (dispatchOf), and their unbooking (takeLocked) drops only
-// a name booked to them.
+// their interface and the next recovery, which owe them only their removal: EVEN WHERE ANOTHER
+// GUEST HOLDS THEIR PRIMARY INTERFACE (#1344), under each of their names no other holds, so a
+// guest given one of those finds them at its attach (clearName) and their removal is tried before
+// its rules go in. Their removal takes only what dispatches to their key, and none of a name
+// another guest holds (dispatchOf).
 func (h *Host) keepForLater(a *attached) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	a.removalOnly = true
-	a.mayByMain = a.mayByMain || a.anyRouted()
-	h.foundOnStart[a.Key] = a
-
-	for _, iface := range a.interfaces() {
-		if holder, held := h.byIface[iface]; !held || holder == a.Key {
-			h.byIface[iface] = a.Key
-		}
-	}
+	h.bookFoundLocked(a)
 }
 
 // admit adds addresses to a guest's set and returns once they are there. What is
@@ -4121,11 +4117,21 @@ func (h *Host) dispatchOf(ctx context.Context, a *attached) (dispatch, error) {
 			return d, err
 		}
 
+		// NOR ONE THE BOOKS GIVE ANOTHER GUEST (#1344): a flush that stopped partway can take that
+		// guest's dispatch and leave its refusals, which are its own until its removal.
+		h.mu.Lock()
+		books := maps.Clone(h.byIface)
+		h.mu.Unlock()
+
 		for _, iface := range slices.Concat(a.interfaces(), d.guests, d.ports) {
 			job, inGuests := guests[iface]
 			fwd, inPorts := ports[iface]
 
 			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) {
+				continue
+			}
+
+			if holder, booked := books[iface]; booked && holder != a.Key {
 				continue
 			}
 
