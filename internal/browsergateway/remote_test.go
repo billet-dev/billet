@@ -56,6 +56,7 @@ func testKey(t *testing.T, usage x509.ExtKeyUsage) (tls.Certificate, [32]byte) {
 type remoteRig struct {
 	reg       *Registry
 	admission *Admission
+	server    *ControlServer
 	addr      string
 	identity  [32]byte
 
@@ -109,6 +110,8 @@ func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr, h
 
 			return out
 		}}
+
+	r.server = s
 
 	if hooks != nil && hooks.read != nil {
 		s.read = hooks.read(r)
@@ -713,6 +716,77 @@ func TestARequestEndsWithItsContext(t *testing.T) {
 	}
 }
 
+// heldRequests runs n of fn at once against a rig whose refusals wait at its gate, collecting each
+// result once; release opens the gate, and results waits for every one, joined on every way out.
+type heldRequests struct {
+	gate    chan struct{}
+	once    sync.Once
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	results []error
+}
+
+func holdRequests(t *testing.T, r *remoteRig) *heldRequests {
+	t.Helper()
+
+	h := &heldRequests{gate: make(chan struct{})}
+
+	r.mu.Lock()
+	r.gate = h.gate
+	r.mu.Unlock()
+
+	t.Cleanup(func() {
+		h.release()
+		h.wg.Wait()
+	})
+
+	return h
+}
+
+func (h *heldRequests) run(n int, fn func() error) {
+	for range n {
+		h.wg.Go(func() {
+			err := fn()
+
+			h.mu.Lock()
+			h.results = append(h.results, err)
+			h.mu.Unlock()
+		})
+	}
+}
+
+func (h *heldRequests) release() { h.once.Do(func() { close(h.gate) }) }
+
+// all releases the gate and answers every result, once each has come.
+func (h *heldRequests) all() []error {
+	h.release()
+	h.wg.Wait()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Clone(h.results)
+}
+
+// proved is how many refusals proofs the rig's gateway has begun.
+func (r *remoteRig) provedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return len(r.proved)
+}
+
+// waitFor waits for cond within ten seconds, failing with what.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not hold within 10 s", what)
+		}
+	}
+}
+
 // ONE NODE'S FLOOD LEAVES ROOM FOR ANOTHER: a node holds exactly remoteOpen of its requests at its
 // gateway, the rest waiting at the node, and a second node is answered while the first's are held.
 func TestOneNodesFloodLeavesRoomForAnother(t *testing.T) {
@@ -721,55 +795,23 @@ func TestOneNodesFloodLeavesRoomForAnother(t *testing.T) {
 	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
 	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
 	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
-
-	gate := make(chan struct{})
-
-	r.mu.Lock()
-	r.gate = gate
-	r.mu.Unlock()
-
+	h := holdRequests(t, r)
 	flood := r.node(ka)
 
 	const sent = remoteOpen + 8
 
-	done := make(chan error, sent)
+	h.run(sent, func() error {
+		_, err := flood.Refusals(t.Context())
 
-	var released sync.Once
-
-	release := func() { released.Do(func() { close(gate) }) }
-
-	t.Cleanup(func() {
-		release()
-
-		for range sent {
-			<-done
-		}
+		return err
 	})
 
-	for range sent {
-		go func() {
-			_, err := flood.Refusals(t.Context())
-			done <- err
-		}()
-	}
+	waitFor(t, "the flood's open requests reaching the gateway", func() bool { return r.provedCount() >= remoteOpen })
 
-	at := func() int {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-
-		return len(r.proved)
-	}
-
-	for deadline := time.Now().Add(5 * time.Second); at() < remoteOpen; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of the flood's requests reached the gateway, want %d", at(), remoteOpen)
-		}
-	}
-
-	// HELD, THE REST WAIT AT THE NODE: none past remoteOpen reaches the gateway.
+	// THE REST WAIT AT THE NODE: none past remoteOpen reaches the gateway while they are held.
 	time.Sleep(300 * time.Millisecond)
 
-	if got := at(); got != remoteOpen {
+	if got := r.provedCount(); got != remoteOpen {
 		t.Errorf("%d of a node's requests are open at its gateway, want %d", got, remoteOpen)
 	}
 
@@ -777,14 +819,14 @@ func TestOneNodesFloodLeavesRoomForAnother(t *testing.T) {
 		t.Errorf("a second node beside the first's flood: %v, want answered", err)
 	}
 
-	release()
-
-	for range sent {
-		if err := <-done; err != nil {
+	for _, err := range h.all() {
+		if err != nil {
 			t.Errorf("a request of the flood: %v", err)
 		}
+	}
 
-		done <- nil
+	if got := r.provedCount(); got != sent {
+		t.Errorf("the gateway began %d of the flood's proofs, want all %d once released", got, sent)
 	}
 }
 
@@ -795,136 +837,126 @@ func TestAProbeTakesNoOpenPlace(t *testing.T) {
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
 	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
-
-	gate := make(chan struct{})
-
-	r.mu.Lock()
-	r.gate = gate
-	r.mu.Unlock()
-
+	h := holdRequests(t, r)
 	node := r.node(key)
-	done := make(chan error, remoteOpen)
 
-	var released sync.Once
+	h.run(remoteOpen, func() error {
+		_, err := node.Refusals(t.Context())
 
-	release := func() { released.Do(func() { close(gate) }) }
-
-	t.Cleanup(func() {
-		release()
-
-		for range remoteOpen {
-			<-done
-		}
+		return err
 	})
 
-	for range remoteOpen {
-		go func() {
-			_, err := node.Refusals(t.Context())
-			done <- err
-		}()
-	}
-
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		r.mu.Lock()
-		at := len(r.proved)
-		r.mu.Unlock()
-
-		if at == remoteOpen {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of the held requests reached the gateway", at)
-		}
-	}
+	waitFor(t, "the node's open places held", func() bool { return r.provedCount() == remoteOpen })
 
 	// THE RIG'S GATEWAY NAMES NO EDGE, so the probe is answered at once that it presents none.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 
-	secret := egressprobe.NewSecret("probe")
-
-	err := node.Probe(ctx, "https://edge.example/browser/egress-probe", secret)
-	if err == nil || errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "an open request") {
-		t.Errorf("a probe beside a node's held requests: %v, want answered by the gateway", err)
+	err := node.Probe(ctx, "https://edge.example/browser/egress-probe", egressprobe.NewSecret("probe"))
+	if !errors.Is(err, ErrControl) || !strings.Contains(err.Error(), "names another edge, or none") {
+		t.Errorf("a probe beside a node's held requests: %v, want the gateway's answer that it names no edge", err)
 	}
 }
 
-// AN ADMITTED NODE IS HELD TO ITS SHARE OF THE GATEWAY'S SLOTS whatever its client does: requests of
-// one node past maxRemoteConnsPerNode are refused, registering nothing, and another node is answered.
+// AN ADMITTED NODE IS HELD TO ITS SHARE OF THE GATEWAY'S SLOTS whatever its client does: a request of
+// one node past maxRemoteConnsPerNode is refused, a registration among them registering nothing,
+// another node is answered all the while, and the node has its whole share again once they end.
 func TestAnAdmittedNodeIsHeldToItsShareOfTheGateway(t *testing.T) {
 	t.Parallel()
 
 	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
 	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
 	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
+	h := holdRequests(t, r)
 
-	gate := make(chan struct{})
-
-	r.mu.Lock()
-	r.gate = gate
-	r.mu.Unlock()
-
-	// CLIENTS OF ONE KEY, each with places of its own: together past the node's share.
-	const clients = maxRemoteConnsPerNode/remoteOpen + 1
-
-	done := make(chan error, clients*remoteOpen)
-
-	var released sync.Once
-
-	release := func() { released.Do(func() { close(gate) }) }
-
-	t.Cleanup(func() {
-		release()
-
-		for range clients * remoteOpen {
-			<-done
-		}
-	})
-
-	for range clients {
+	// CLIENTS OF ONE KEY, each with places of its own, holding the node's share between them.
+	for range maxRemoteConnsPerNode / remoteOpen {
 		c := r.node(ka)
 
-		for range remoteOpen {
-			go func() {
-				_, err := c.Refusals(t.Context())
-				done <- err
-			}()
-		}
+		h.run(remoteOpen, func() error {
+			_, err := c.Refusals(t.Context())
+
+			return err
+		})
 	}
 
-	busy := 0
+	waitFor(t, "the node's share held", func() bool { return r.provedCount() == maxRemoteConnsPerNode })
 
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		r.mu.Lock()
-		at := len(r.proved)
-		r.mu.Unlock()
+	d := Digest(sha256.Sum256([]byte("past the share")))
 
-		if at == maxRemoteConnsPerNode && len(done) == clients*remoteOpen-maxRemoteConnsPerNode {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of one node's requests at the gateway and %d refused, want %d and the rest", at, len(done),
-				maxRemoteConnsPerNode)
-		}
+	err := r.node(ka).Register(t.Context(), d, nil)
+	if !errors.Is(err, ErrControl) || !strings.Contains(err.Error(), "as many of this node's") {
+		t.Errorf("a registration past the node's share: %v, want refused as busy", err)
 	}
 
-	for range clients*remoteOpen - maxRemoteConnsPerNode {
-		if err := <-done; errors.Is(err, ErrControl) && strings.Contains(err.Error(), "as many of this node's") {
-			busy++
-		}
-
-		done <- nil
-	}
-
-	if busy != clients*remoteOpen-maxRemoteConnsPerNode {
-		t.Errorf("%d of one node's requests past its share were refused as such, want all %d", busy,
-			clients*remoteOpen-maxRemoteConnsPerNode)
+	if got := r.reg.Registered("node:a"); len(got) != 0 {
+		t.Errorf("a registration refused as busy registered %x", got)
 	}
 
 	if _, err := r.node(kb).Registered(t.Context()); err != nil {
 		t.Errorf("another node beside one holding its share: %v, want answered", err)
+	}
+
+	for _, err := range h.all() {
+		if err != nil {
+			t.Errorf("a request holding the node's share: %v", err)
+		}
+	}
+
+	// ITS WHOLE SHARE AGAIN, every held request ended.
+	waitFor(t, "the node's share given back", func() bool {
+		r.server.openMu.Lock()
+		defer r.server.openMu.Unlock()
+
+		return r.server.openBy["a"] == 0
+	})
+
+	if err := r.node(ka).Register(t.Context(), d, nil); err != nil {
+		t.Errorf("a registration once the node's share was given back: %v", err)
+	}
+}
+
+// A NODE'S SILENT CONNECTIONS COUNT AGAINST ITS SHARE from its handshake: a key holding its share of
+// the gateway with connections that send nothing is answered busy past it, and another node is
+// answered all the while.
+func TestANodesSilentConnectionsCountAgainstItsShare(t *testing.T) {
+	t.Parallel()
+
+	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
+	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
+
+	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ka},
+		InsecureSkipVerify: true, VerifyConnection: pinned(r.identity)}}
+
+	held := func() int {
+		r.server.openMu.Lock()
+		defer r.server.openMu.Unlock()
+
+		return r.server.openBy["a"]
+	}
+
+	for range maxRemoteConnsPerNode {
+		c, err := dialer.DialContext(t.Context(), "tcp", r.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = c.Close() })
+	}
+
+	for deadline := time.Now().Add(5 * time.Second); held() < maxRemoteConnsPerNode; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of the node's silent connections counted, want %d", held(), maxRemoteConnsPerNode)
+		}
+	}
+
+	if _, err := r.node(ka).Registered(t.Context()); err == nil || !strings.Contains(err.Error(), "as many of this node's") {
+		t.Errorf("a request of a node holding its share silently: %v, want refused as busy", err)
+	}
+
+	if _, err := r.node(kb).Registered(t.Context()); err != nil {
+		t.Errorf("another node beside one holding its share silently: %v, want answered", err)
 	}
 }
 

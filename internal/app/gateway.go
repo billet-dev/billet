@@ -207,6 +207,10 @@ func checkGatewayAs(cfg *config.GatewayConfig, euid int) error {
 		return err
 	}
 
+	if _, err := gatewayPublic(cfg); err != nil {
+		return err
+	}
+
 	_, err := gatewayResolvers(cfg)
 
 	return err
@@ -266,6 +270,12 @@ func gatewayPublic(cfg *config.GatewayConfig) ([]netip.Addr, error) {
 		addr, err := netip.ParseAddr(a)
 		if err != nil {
 			return nil, fmt.Errorf("billet gateway: public_addresses %q: %w", a, err)
+		}
+
+		// PUBLIC BY THE RULE ITS SESSIONS ARE HELD TO, which names more than the config's: a refusal
+		// proved against an address no host holds proves nothing of this one's.
+		if !browsergateway.Public(addr) {
+			return nil, fmt.Errorf("billet gateway: public_addresses %q is not a public address", a)
 		}
 
 		out = append(out, addr)

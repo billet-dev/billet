@@ -367,6 +367,8 @@ type fakeGateway struct {
 	probeErr   error
 	probeBlock bool
 	probeLeft  time.Duration
+	// onRegister, if set, runs at each registration, outside the gateway's lock.
+	onRegister func()
 }
 
 func (g *fakeGateway) Probe(ctx context.Context, url string, probe *egressprobe.Secret) error {
@@ -396,10 +398,14 @@ func (g *fakeGateway) Probe(ctx context.Context, url string, probe *egressprobe.
 
 func (g *fakeGateway) Register(_ context.Context, d browsergateway.Digest, hosts []string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-
 	g.held[d] = hosts
 	*g.order = append(*g.order, "register")
+	hook := g.onRegister
+	g.mu.Unlock()
+
+	if hook != nil {
+		hook()
+	}
 
 	return nil
 }

@@ -201,10 +201,12 @@ func (c *RemoteControl) dial(ctx context.Context, dialer *tls.Dialer) (net.Conn,
 		conn, err := dialer.DialContext(ctx, "tcp", c.Address)
 
 		switch {
-		case err == nil || errors.Is(err, ErrNotTheGateway) || attempt == remoteRedials:
+		case err == nil || errors.Is(err, ErrNotTheGateway):
 			return conn, err
 		case ctx.Err() != nil:
 			return nil, cancelled(ctx, err)
+		case attempt == remoteRedials:
+			return nil, err
 		}
 
 		t := time.NewTimer(wait)
@@ -382,8 +384,8 @@ const maxRemoteConnsPerNode = maxRemoteConns * 3 / 4
 // handshake, or a key the file does not list), so no one address, a node removed but still let
 // through among them, takes every slot. It is a share an address has, not a host: one holding many
 // addresses holds many shares, and the security group in front of control_listen is what keeps
-// out anything but the deployment's nodes. An admitted node's connections are not counted against
-// it; its own open requests are held to remoteOpen.
+// out anything but the deployment's nodes. An admitted node's connections are counted against its
+// own share of the gateway (maxRemoteConnsPerNode) instead, from its handshake.
 const maxRemoteConnsFrom = 8
 
 // ServeTLS serves the control channel to nodes on other hosts on l, a listener whose connections
@@ -518,10 +520,30 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	wait := controlWait
 
-	listed := s.Remote.peeked(key)
-	if listed {
+	// ITS NODE'S SHARE COUNTED FROM THE PEEK, before anything is read, so connections a node holds
+	// silent count against it as its requests do; one past the share keeps its address's count and
+	// an unlisted peer's second, and is answered busy.
+	counted := ""
+
+	defer func() {
+		if counted != "" {
+			s.closeRemote(counted)
+		}
+	}()
+
+	peekedName, listed := s.Remote.peeked(key)
+
+	busyAtPeek := false
+
+	switch {
+	case !listed:
+		wait = unlistedWait
+	case s.openRemote(peekedName):
+		counted = peekedName
+
 		admitted()
-	} else {
+	default:
+		busyAtPeek = true
 		wait = unlistedWait
 	}
 
@@ -546,13 +568,13 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	// A REGISTRATION ALONE IS MADE UNDER THE LOCK: what else a request does adds nothing a removed
 	// node could keep, and a forget closes connections, which may wait on their peers.
-	// ONE NODE'S SHARE, counted once it is judged and before anything is registered: a request past
-	// it is refused and registers nothing.
-	busy := false
+	// ONE NODE'S SHARE, counted at the peek or, for a node listed only since, once it is judged, and
+	// always before anything is registered: a request past it is refused and registers nothing.
+	busy := busyAtPeek
 
-	if ok && readErr == nil {
+	if ok && readErr == nil && !busy && counted == "" {
 		if s.openRemote(name) {
-			defer s.closeRemote(name)
+			counted = name
 		} else {
 			busy = true
 		}
@@ -581,7 +603,7 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	// ADMITTED AFTER A PEEK THAT DID NOT LIST IT (a reload between them): its answer has the bound an
 	// admitted request has, not an unlisted one's second.
-	if ok && !listed {
+	if ok && !listed && !busy {
 		admitted()
 
 		if err := conn.SetDeadline(time.Now().Add(controlWait)); err != nil {
@@ -627,17 +649,25 @@ func (a *Admission) Lookup(key [32]byte) (string, bool) {
 	return name, ok
 }
 
-// peeked is whether key was admitted as the table was last swapped, read without the lock; an
-// Admission never swapped admits nothing.
-func (a *Admission) peeked(key [32]byte) bool {
+// peeked is the name key was admitted under as the table was last swapped, read without the lock;
+// an Admission never swapped admits nothing.
+func (a *Admission) peeked(key [32]byte) (string, bool) {
 	m := a.peek.Load()
 	if m == nil {
-		return false
+		return "", false
 	}
 
-	_, ok := (*m)[key]
+	name, ok := (*m)[key]
 
-	return ok
+	return name, ok
+}
+
+// Public is this host's public addresses as the admission names them now.
+func (a *Admission) Public() []netip.Addr {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	return slices.Clone(a.public)
 }
 
 // openRemote counts one more open request of name's, answering false where name already holds

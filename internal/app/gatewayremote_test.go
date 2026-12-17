@@ -831,3 +831,90 @@ func TestAReloadIsHeldToItsStartsAccountRule(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// THE FILE'S PUBLIC ADDRESSES ARE THE ADMISSION'S, at the remote channel's start and through a reload,
+// which a remote node's refusals are proved against. Nothing is dialled.
+func TestAGatewaysPublicAddressesReachItsAdmission(t *testing.T) {
+	t.Parallel()
+
+	cert, _, err := gatewayKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := []netip.Addr{netip.MustParseAddr("52.1.2.3")}
+	cfg := &config.GatewayConfig{Listen: "127.0.0.1:1", Resolvers: []string{"1.1.1.1:53"},
+		ControlListen: "127.0.0.1:0", PublicAddresses: []string{"52.1.2.3"}}
+
+	remote, l, err := gatewayRemote(cfg, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer l.Close()
+
+	if got := remote.Public(); !slices.Equal(got, first) {
+		t.Errorf("the admission's public addresses at start are %v, want %v", got, first)
+	}
+
+	next := *cfg
+	next.PublicAddresses = []string{"52.1.2.4"}
+
+	reloads := make(chan struct{})
+	second := make(chan struct{})
+	checked := make(chan struct{})
+
+	var calls int
+
+	run := GatewayRun{Reloads: reloads, Reread: func() (*config.GatewayConfig, error) {
+		calls++
+		if calls == 1 {
+			return &next, nil
+		}
+
+		close(second)
+		<-checked
+
+		return cfg, nil
+	}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		gatewayReloads(ctx, cfg, run, remote, browsergateway.NewRegistry(), slog.New(slog.DiscardHandler))
+	}()
+
+	reloads <- struct{}{}
+	reloads <- struct{}{}
+	<-second
+
+	if got, want := remote.Public(), []netip.Addr{netip.MustParseAddr("52.1.2.4")}; !slices.Equal(got, want) {
+		t.Errorf("the admission's public addresses after a reload are %v, want %v", got, want)
+	}
+
+	close(checked)
+	cancel()
+	<-done
+}
+
+// A GATEWAY'S PUBLIC ADDRESSES ARE HELD TO THE RULE ITS SESSIONS ARE: one its file's own validation
+// takes and that rule refuses (the discard-only prefix) fails the gateway's check, its start and its
+// reload alike.
+func TestAGatewaysPublicAddressesAreHeldToItsRule(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.GatewayConfig{Listen: "10.0.1.5:3128", Resolvers: []string{"1.1.1.1:53"},
+		ControlListen: "10.0.1.5:7443", PublicAddresses: []string{"100::1"}}
+
+	if err := checkGatewayAs(cfg, 0); err == nil || !strings.Contains(err.Error(), "public_addresses") {
+		t.Errorf("a public address the sessions' rule refuses: %v, want refused", err)
+	}
+
+	cfg.PublicAddresses = []string{"52.1.2.3"}
+
+	if err := checkGatewayAs(cfg, 0); err != nil {
+		t.Errorf("a public address: %v", err)
+	}
+}

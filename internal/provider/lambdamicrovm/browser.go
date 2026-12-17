@@ -655,17 +655,21 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 		holds[d] = true
 	}
 
-	var errs []error
+	var errs, unread []error
 
 	recorded := map[[32]byte]bool{}
 
 	for _, name := range names {
 		if r, found, err := p.rs.get(name); err != nil {
-			errs = append(errs, err)
-		} else if found {
+			unread = append(unread, err)
+		} else if !found {
+			// LISTED, THEN NOT FOUND: a record removed since the listing, or its directory gone under
+			// it, which is could-not-tell, never a session the node does not hold.
+			unread = append(unread, fmt.Errorf("lambdamicrovm: %s's run record went between its listing and its read", name))
+		} else {
 			// A DIGEST THAT CANNOT BE MADE IS COULD-NOT-TELL, keeping the sweep from what it may name.
 			if d, err := digestOf(r); err != nil {
-				errs = append(errs, err)
+				unread = append(unread, err)
 			} else {
 				recorded[d] = true
 			}
@@ -677,9 +681,10 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 	}
 
 	// A REGISTRATION NO RECORD NAMES, a cancelled launch's that landed after its destroy's forget,
-	// is forgotten, unless a record could not be read, which leaves every one as it is.
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	// is forgotten, unless a record or its digest could not be read, which leaves every one as it
+	// is; a record whose own registration failed holds back nothing else.
+	if len(unread) > 0 {
+		return errors.Join(append(unread, errs...)...)
 	}
 
 	for _, d := range held {
