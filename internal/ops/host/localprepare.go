@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -34,6 +35,41 @@ type hostPrepareAnswer struct {
 	IdentityDirAbsent bool     `json:"identity_dir_absent"`
 	Repaired          []string `json:"repaired"`
 	Account           string   `json:"account"`
+	// UpdateTimers is what the configuration asks of billet-upgrade.timer and
+	// billet-images-refresh.timer, which the package's postinstall acts on (#2222).
+	UpdateTimers string `json:"update_timers"`
+}
+
+// The answers UpdateTimers gives: enable them (no configuration yet, or one that
+// updates itself), disable them (one that says `release.automatic: false`, whose
+// runs would do nothing), or leave them as they are (a configuration that could
+// not be read, which says neither).
+const (
+	updateTimersEnable  = "enable"
+	updateTimersDisable = "disable"
+	updateTimersLeave   = "leave"
+)
+
+// updateTimersFor reads what the configuration at path asks of the update timers.
+// An absent configuration is a fresh install's, which billet's default updates; any
+// other failure to read it is could-not-tell, and leaves the timers as they are.
+func updateTimersFor(path string) string {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return updateTimersEnable
+	} else if err != nil {
+		return updateTimersLeave
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		return updateTimersLeave
+	}
+
+	if !cfg.Release.AutomaticUpdates() {
+		return updateTimersDisable
+	}
+
+	return updateTimersEnable
 }
 
 // cmdLocalPrepare moves a host onto the global authority exclusion, or repairs
@@ -96,6 +132,7 @@ func cmdLocalPrepare(ctx context.Context, env cli.Env, args []string) error {
 	ans := hostPrepareAnswer{
 		Schema: 1, Status: "absent", Created: res.Created, IdentityDirAbsent: res.IdentityDirAbsent,
 		Repaired: res.Repaired, Account: fmt.Sprintf("%s:%s", acct.User, acct.Group),
+		UpdateTimers: updateTimersFor(*cfgPath),
 	}
 
 	if res.Presence == retirement.StatusPresent {

@@ -516,9 +516,13 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		reportContextBucket(ctx, env, cfg, skipNetworkProbes, readContextBucket)
 		reportBedrockPrincipal(ctx, env, cfg, skipNetworkProbes, bedrockWhoami)
 
-		reportTimer(ctx, env, "updates", deploy.UpgradeTimerName,
-			"a recorded rollout waits on this host until somebody runs "+
-				"billet host-upgrade --from-rollout")
+		if cfg.Release.AutomaticUpdates() {
+			reportTimer(ctx, env, "updates", deploy.UpgradeTimerName,
+				"a recorded rollout waits on this host until somebody runs "+
+					"billet host-upgrade --from-rollout")
+		} else {
+			reportHeldTimer(ctx, env, "updates", deploy.UpgradeTimerName)
+		}
 
 		a, err := app.NewAllocator(cfg, db)
 		if err != nil {
@@ -1261,6 +1265,21 @@ func reportTimer(ctx context.Context, env cli.Env, label, timer, consequence str
 	default:
 		fmt.Fprintf(env.Stdout, "%-8s %s is NOT enabled; %s (billet local up enables it, or: "+
 			"systemctl enable --now %s)\n", label, timer, consequence, timer)
+	}
+}
+
+// reportHeldTimer is reportTimer's word under `release.automatic: false` (#2222): off is
+// right, since its runs would do nothing, and on is said, since `billet local up` disables it.
+func reportHeldTimer(ctx context.Context, env cli.Env, label, timer string) {
+	switch enabled, err := timerEnabled(ctx, timer); {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "%-8s could not tell whether %s is enabled: %v\n", label, timer, err)
+	case enabled:
+		fmt.Fprintf(env.Stdout, "%-8s %s is enabled, though release.automatic is false: its runs do nothing, "+
+			"and billet local up disables it (or: systemctl disable --now %s)\n", label, timer, timer)
+	default:
+		fmt.Fprintf(env.Stdout, "%-8s %s is off, as release.automatic: false asks; a release reaches this host "+
+			"only by its operator's hand\n", label, timer)
 	}
 }
 

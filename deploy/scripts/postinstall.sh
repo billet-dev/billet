@@ -352,6 +352,41 @@ seed_config() {
     return 0
 }
 
+# update_timers acts on what billet's own answer under the lifecycle lock says the
+# configuration asks of the two update timers (#2222): "disable" for one that says
+# `release: {automatic: false}`, whose runs would do nothing, so a pinned host keeps
+# nothing scheduled that could act on a release, even across the package upgrade that
+# moves its pin; "leave" for a configuration billet could not read, which says
+# neither; and "enable", or an answer that says nothing, as before.
+update_timers() {
+    case "$1" in
+        *'"update_timers":"disable"'*)
+            disable_timers
+            ;;
+        *'"update_timers":"leave"'*)
+            echo "billet: ${CONF} could not be read, so billet-upgrade.timer and" >&2
+            echo "        billet-images-refresh.timer were left as they were; once it reads," >&2
+            echo "        \`billet local up\` enables or disables them as its release block says." >&2
+            ;;
+        *)
+            enable_timers
+            ;;
+    esac
+}
+
+disable_timers() {
+    if [ ! -d /run/systemd/system ]; then
+        return 0
+    fi
+
+    for timer in billet-upgrade.timer billet-images-refresh.timer; do
+        if ! systemctl disable --now "${timer}" >/dev/null 2>&1; then
+            echo "billet: ${timer} could not be disabled, though ${CONF} says" >&2
+            echo "        release.automatic is false; run \`systemctl disable --now ${timer}\`." >&2
+        fi
+    done
+}
+
 enable_timers() {
     # AN IMAGE BUILD OR A CHROOT HAS NO RUNNING SYSTEMD, and booting it does not
     # re-run this scriptlet, so work skipped here is work nobody will do unless
@@ -426,7 +461,7 @@ unit_decisions() {
     seeded=0
     seed_config || seeded=$?
 
-    enable_timers
+    update_timers "${again}"
 
     return "${seeded}"
 }
