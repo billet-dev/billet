@@ -79,8 +79,12 @@ func TestAJailsRemovalStopsAtARealMount(t *testing.T) {
 			mounted := true
 
 			t.Cleanup(func() {
-				if mounted {
-					_ = unix.Unmount(at, unix.MNT_DETACH)
+				if !mounted {
+					return
+				}
+
+				if err := unix.Unmount(at, unix.MNT_DETACH); err != nil {
+					t.Errorf("unmount %s: %v", at, err)
 				}
 			})
 
