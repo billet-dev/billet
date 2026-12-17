@@ -3104,9 +3104,9 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	// THE CGROUP LAST OF WHAT THE VMM HAD, ONCE ITS JAIL IS GONE (#1392): emptied, it is the
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
-	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free its uid and CPUs (#1403), and its tap's name waits for
-	// the lifecycle cleanup, which holds it until its guest's rules are off (#1344).
+	// One that will not go stops this teardown before it releases the claims itself, and the reaper
+	// frees none of them while its lifecycle record stands (#1344, #1403): the lifecycle cleanup
+	// that finishes it lets them go once the cgroup is removed.
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 
@@ -3715,9 +3715,9 @@ func (p *Provider) unwind(
 	// THE CGROUP LAST OF WHAT THE VMM HAD, ONCE ITS JAIL IS GONE (#1392): emptied, it is the
 	// stop's proof, so a teardown retried before the jail went finds it and reads the VMM
 	// gone from it, never from the chroot's pid file, which the VMM could leave malformed.
-	// One that will not go stops this teardown before it releases the claims itself; with the
-	// jail gone, the reaper may still free its uid and CPUs (#1403), and its tap's name waits for
-	// the lifecycle cleanup, which holds it until its guest's rules are off (#1344).
+	// One that will not go stops this teardown before it releases the claims itself, and the reaper
+	// frees none of them while its lifecycle record stands (#1344, #1403): the lifecycle cleanup
+	// that finishes it lets them go once the cgroup is removed.
 	if err := p.removeCgroupFn(j); err != nil {
 		failures = append(failures, err)
 

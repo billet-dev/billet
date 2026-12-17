@@ -6,6 +6,9 @@ import (
 	"go/parser"
 	"go/token"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -95,5 +98,41 @@ func TestACgroupThatCannotBeReadIsSaidOnceAWindow(t *testing.T) {
 
 	if n := said(); n != 2 {
 		t.Fatalf("said %d times once the window was over, want twice:\n%s", n, logs.String())
+	}
+}
+
+// A UID A CLEANUP STILL OWES IS NOT REAPED (#1403): a teardown whose jail went but whose cgroup would not
+// stops before its claims, and its lifecycle record stands for the cleanup that finishes it. A launch's
+// reaper took the uid on the jail's absence alone, though that record said it was owed. It now keeps
+// every claim while its holder's lifecycle record stands, and reaps it once the cleanup has finished.
+func TestAUIDACleanupStillOwesIsNotReaped(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.launch(t)
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.UID == 0 {
+		t.Fatalf("the launch's resources = %+v, %v; want a uid", res, err)
+	}
+
+	uid := res.UID
+
+	if err := h.p.jailFor(theInstance).remove(); err != nil {
+		t.Fatalf("remove the jail as a teardown stopped after it leaves it: %v", err)
+	}
+
+	claim := filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(uid))
+
+	if h.p.reapClaim(claim) {
+		t.Fatal("a launch's reaper took a uid whose holder's lifecycle record still stands")
+	}
+
+	if err := os.Remove(h.p.lifecycleFile(theInstance)); err != nil {
+		t.Fatal(err)
+	}
+
+	if !h.p.reapClaim(claim) {
+		t.Fatal("a uid was not reaped once its holder's lifecycle record had gone")
 	}
 }
