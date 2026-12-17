@@ -60,6 +60,10 @@ locals {
 # THE VPC ANSWERS NO NAME. A security group does not govern the VPC's resolver, which answered a
 # session behind a gateway-only group (measured), so the node refuses a connector whose VPC has DNS
 # support on.
+# No flow logs by default: the sessions' VPC carries one kind of traffic, sessions to the gateway,
+# which the gateway itself admits or refuses, and flow logs are a cost the beta shape does not want.
+# An operator who wants them adds them to the VPC the module outputs (vpc_id).
+#trivy:ignore:AVD-AWS-0178
 resource "aws_vpc" "this" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = false
@@ -173,7 +177,7 @@ resource "aws_vpc_security_group_egress_rule" "sessions_to_gateway" {
 # APIs, SSM, its resolvers and the sites sessions reach through the gateway.
 resource "aws_security_group" "host" {
   name                   = "${var.name}-host"
-  description            = "billet browser host: the gateway's port from the sessions"
+  description            = "billet browser host: the gateway port from the sessions"
   vpc_id                 = aws_vpc.this.id
   revoke_rules_on_delete = true
 
@@ -184,7 +188,7 @@ resource "aws_vpc_security_group_ingress_rule" "host_gateway" {
   count = 2
 
   security_group_id = aws_security_group.host.id
-  description       = "the browser gateway, from the sessions' connector"
+  description       = "the browser gateway, from the sessions connector"
   ip_protocol       = "tcp"
   from_port         = var.gateway_port
   to_port           = var.gateway_port
@@ -198,7 +202,7 @@ resource "aws_vpc_security_group_ingress_rule" "host_edge" {
   for_each = toset(var.edge_ingress_cidrs)
 
   security_group_id = aws_security_group.host.id
-  description       = "the control plane's edge"
+  description       = "the control plane edge"
   ip_protocol       = "tcp"
   from_port         = var.edge_port
   to_port           = var.edge_port
@@ -208,7 +212,7 @@ resource "aws_vpc_security_group_ingress_rule" "host_edge" {
 #trivy:ignore:AVD-AWS-0104
 resource "aws_vpc_security_group_egress_rule" "host_out" {
   security_group_id = aws_security_group.host.id
-  description       = "AWS's APIs, SSM, the resolvers, and the sites sessions reach through the gateway"
+  description       = "AWS APIs, SSM, the resolvers, and the sites sessions reach through the gateway"
   ip_protocol       = "-1"
   cidr_ipv4         = "0.0.0.0/0"
 }

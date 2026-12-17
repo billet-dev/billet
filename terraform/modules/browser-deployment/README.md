@@ -32,7 +32,7 @@ module "browsers" {
 - **Two buckets**, private, TLS-only and encrypted: the code artifacts a golden's image is built from, and the browser contexts' bucket, versioned with its superseded versions expired as `billet check`'s retention check asks.
 - **A KMS key** for the control plane's sealing key.
 - **The host**: an Ubuntu 24.04 instance at a fixed private address, IMDSv2 alone, its root encrypted, and its Elastic IP, the deployment's fixed egress address. An operator reaches it through SSM Session Manager (`session_manager`), never SSH.
-- **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, through its own shutdown; see [Replacing the host](#replacing-the-host)): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole; a real one's ledger is kept by its backups (`billet local backup`).
+- **The host's state volume**, encrypted and attached as `/dev/sdf`, kept when the host is replaced (a detach stops the host first, through its own shutdown; see [Replacing the host](#replacing-the-host)): billet's state directory, and in the beta shape its SQLite ledger and identity, on which every sealed context's keys depend. It carries no `prevent_destroy`, so a throwaway deployment is destroyed whole: see [Every plan is read by hand](#every-plan-is-read-by-hand) and [Backups](#backups).
 
 ## It upgrades only when its operator's pin moves
 
@@ -47,6 +47,22 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 - Format the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mount it as billet's state directory; install billet. Both are the host's converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<state_volume_id without its dash>`, not `/dev/sdf`.
 - Make the control plane's sealing key in the module's KMS key: `billet sealing key init --kms $(terraform output -raw sealing_kms_key_arn)`.
 - Merge `billet_config` into the host's `billet.yaml`.
+
+## Every plan is read by hand
+
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it destroys or replaces the state volume, the host or the sealing key:
+
+```sh
+terraform plan -out plan
+terraform show -json plan | jq -e '[.resource_changes[] | select(.change.actions | index("delete")) | .address
+  | select(test("aws_ebs_volume.state|aws_volume_attachment.state|aws_instance.host|aws_kms_key.sealing"))] | length == 0'
+```
+
+A non-zero exit is a plan to read again, never to apply. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
+
+## Backups
+
+`billet-backup.timer` writes `billet local backup`'s archive daily under `/var/lib/billet/backups`, which is on the state volume itself, so losing the volume loses its archives too. billet uploads each archive to S3 when `backup.s3` names a bucket, but the module makes no bucket for it and grants the host nothing there yet ([#2237](https://github.com/billet-dev/billet/issues/2237)). Until it does, copy the archive off the host yourself, or take snapshots of the volume (`state_volume_id`) by a policy of your own. The sealing key lives in KMS and outlives the volume; the ledger's data keys wrapped under it do not.
 
 ## Replacing the host
 
