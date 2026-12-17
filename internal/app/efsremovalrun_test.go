@@ -797,12 +797,18 @@ type revoker struct {
 	place   string
 	err     error
 	revoked []string
+	// outside is every untag sent with a context ended, unbounded, or bounded past a removal untag's own.
+	outside []string
 }
 
 func (r *revoker) Where() string { return r.place }
 
-func (r *revoker) RevokeRemoval(_ context.Context, target, removal string) error {
+func (r *revoker) RevokeRemoval(ctx context.Context, target, removal string) error {
 	r.revoked = append(r.revoked, target+" "+removal)
+
+	if deadline, bounded := ctx.Deadline(); ctx.Err() != nil || !bounded || time.Until(deadline) > removalUntagBound {
+		r.outside = append(r.outside, fmt.Sprintf("an untag (deadline %v, %t, %v)", deadline, bounded, ctx.Err()))
+	}
 
 	return r.err
 }
@@ -1367,5 +1373,49 @@ func TestAnAbandonWhoseClaimPassedTakesNothingMoreOff(t *testing.T) {
 	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 1 || !removalOf(t, f.a, 10, r.ID).Open {
 		t.Fatalf("an abandon paused past its hold: %v after revoking %v; want it refused, one untag, the removal "+
 			"open", err, homes.revoked)
+	}
+}
+
+// AN ABANDON SENDS NO UNTAG INTO ITS CLAIM'S LAST SLACK (#1465): woken inside it, its second untag is
+// never sent, it is refused, and the removal stays open; every untag it did send was bounded.
+func TestAnAbandonSendsNoUntagIntoItsClaimsSlack(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	r := f.staged(t, alloc.HomeRemovalAdmitted)
+	homes := &revoker{place: removalPlace}
+
+	err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, "operator ana", false, f.clock.now,
+		func(ctx context.Context, d time.Duration) error {
+			f.clock.advance(abandonHold - abandonSlack + time.Second)
+
+			return ctx.Err()
+		})
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 1 || !removalOf(t, f.a, 10, r.ID).Open {
+		t.Fatalf("an abandon woken inside its claim's slack: %v after revoking %v; want it refused, one untag, the "+
+			"removal open", err, homes.revoked)
+	}
+
+	if len(homes.outside) != 0 {
+		t.Errorf("untags sent unbounded: %v", homes.outside)
+	}
+}
+
+// AN ABANDON NAMES ITS OPERATOR BEFORE IT TAKES ANYTHING (#1465): with no name, nothing is claimed,
+// untagged or waited on.
+func TestAnAbandonNamesItsOperatorBeforeItTakesAnything(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	r := f.staged(t, alloc.HomeRemovalAdmitted)
+	homes := &revoker{place: removalPlace}
+	waited := false
+
+	err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, " ", false, f.clock.now,
+		func(context.Context, time.Duration) error { waited = true; return nil })
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 0 || waited ||
+		removalOf(t, f.a, 10, r.ID).Run != "" {
+		t.Fatalf("an abandon naming no one: %v after revoking %v (waited %t); want it refused before anything",
+			err, homes.revoked, waited)
 	}
 }

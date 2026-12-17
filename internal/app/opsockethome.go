@@ -195,10 +195,12 @@ func (s *operatorServer) admitEmptying(ctx context.Context, ask HomeEmptyAsk) er
 	switch {
 	case ask.Removal == "" || ask.Run == "":
 		return errors.New("an emptying names its removal and its run")
-	case ask.FileSystem != s.homes.fileSystem || ask.Home.FileSystem != s.homes.fileSystem ||
-		config.EFSHomesPlace(ask.Home.Region, ask.Home.FileSystem) != s.homes.place:
+	case ask.FileSystem != s.homes.fileSystem || ask.Home.FileSystem != s.homes.fileSystem:
 		return fmt.Errorf("an emptying names file system %q and a home on %q, and this control plane's homes are "+
 			"on %s", ask.FileSystem, ask.Home.FileSystem, s.homes.fileSystem)
+	case config.EFSHomesPlace(ask.Home.Region, ask.Home.FileSystem) != s.homes.place:
+		return fmt.Errorf("an emptying names a home at %s, and this control plane's homes are at %s",
+			config.EFSHomesPlace(ask.Home.Region, ask.Home.FileSystem), s.homes.place)
 	case !ask.NotAfter.After(now) || ask.NotAfter.After(now.Add(homeEmptyWindow+homeEmptySkew)):
 		return fmt.Errorf("an emptying ends after now and within %s", homeEmptyWindow)
 	}

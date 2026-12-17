@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -794,6 +795,10 @@ var ErrRemovalTagLeft = errors.New("the removal's authority is on an access poin
 func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemovalRevoker, id, by string,
 	untaggedByHand bool, now func() time.Time, sleep func(context.Context, time.Duration) error,
 ) error {
+	if strings.TrimSpace(by) == "" {
+		return fmt.Errorf("%w: an abandonment names the operator", alloc.ErrHomeRemovalRefused)
+	}
+
 	r, found, err := a.HomeRemoval(ctx, id)
 
 	switch {
@@ -827,12 +832,22 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 
 	holdUntil := now().Add(abandonHold)
 
+	// THE LAST INSTANT AN UNTAG MAY RUN TO, by the wall clock the ledger's window is on (Round(0) drops the
+	// monotonic reading, which would otherwise be what a comparison of two readings of time.Now reads).
+	untagStop := holdUntil.Add(-abandonSlack).Round(0)
+
 	revoke := func() error {
 		if !reaches {
 			return nil
 		}
 
-		untagCtx, cancel := context.WithTimeout(holdCtx, removalUntagBound)
+		left := untagStop.Sub(now().Round(0))
+		if left <= 0 || holdCtx.Err() != nil {
+			return fmt.Errorf("%w: this abandon's claim of removal %s has no time left for an untag, so nothing more "+
+				"is taken off and it is not abandoned; abandon it again", alloc.ErrHomeRemovalRefused, id)
+		}
+
+		untagCtx, cancel := context.WithTimeout(holdCtx, min(removalUntagBound, left))
 		defer cancel()
 
 		if err := homes.RevokeRemoval(untagCtx, r.Target, r.ID); err != nil {
@@ -885,7 +900,11 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 
 	// A STEP'S WHOLE WINDOW ON THIS CLOCK, whatever the ledger says: a restored row's window says nothing
 	// of a step sent since the backup it came from.
-	if err := sleep(ctx, removalStepFence); err != nil {
+	if err := sleep(holdCtx, removalStepFence); err != nil {
+		if holdCtx.Err() != nil && ctx.Err() == nil {
+			err = fmt.Errorf("%w: this abandon's claim ran out while it waited", alloc.ErrHomeRemovalRefused)
+		}
+
 		return fmt.Errorf("removal %s's authority is off its access point, and it was not abandoned; this abandon "+
 			"holds it until %s, and the abandon run again after takes it: %w", id, mark.AttemptedUntil, err)
 	}
@@ -906,7 +925,7 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 	}
 
 	// ITS CLAIM NOT YET PASSED, by this clock, or nothing more is taken off.
-	if !holdUntil.After(now()) {
+	if !untagStop.After(now().Round(0)) {
 		return fmt.Errorf("%w: this abandon's claim of removal %s passed while it waited, so nothing more is taken off "+
 			"and it is not abandoned; abandon it again", alloc.ErrHomeRemovalRefused, id)
 	}
