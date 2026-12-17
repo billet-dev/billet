@@ -12,3 +12,4 @@ HomeEmpty.efs.secret_access_key string
 HomeEmpty.efs.session_token pointer
 HomeEmpty.efs.session_token string
 HomeEmpty.efs.expires_at time
+HomeEmpty.not_after time

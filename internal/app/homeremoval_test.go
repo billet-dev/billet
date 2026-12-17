@@ -21,7 +21,7 @@ type removalLedgerFake struct {
 	open string
 }
 
-func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, by string,
+func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, _, by string,
 ) (alloc.HomeRemoval, error) {
 	f.calls = append(f.calls, "begin "+backend+" "+place+" "+by)
 	if f.beginErr != nil {

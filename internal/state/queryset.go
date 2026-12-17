@@ -920,6 +920,8 @@ type WriteOps interface {
 	FinishHomeRemoval(ctx context.Context, arg ledgerdb.FinishHomeRemovalParams) (int64, error)
 	AbandonHomeRemoval(ctx context.Context, arg ledgerdb.AbandonHomeRemovalParams) (int64, error)
 	NoteHomeRemoval(ctx context.Context, arg ledgerdb.NoteHomeRemovalParams) (int64, error)
+	AttemptHomeRemoval(ctx context.Context, arg ledgerdb.AttemptHomeRemovalParams) (int64, error)
+	MarkHomeRemovalEmptied(ctx context.Context, arg ledgerdb.MarkHomeRemovalEmptiedParams) (int64, error)
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	SetApplicationHostRecording(ctx context.Context, arg ledgerdb.SetApplicationHostRecordingParams) error
 	ClearApplicationHostRecording(ctx context.Context, applicationID string) (int64, error)

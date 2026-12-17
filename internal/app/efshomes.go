@@ -122,6 +122,9 @@ func (*EFSHomes) Backend() string { return config.HomesEFS }
 // Where is the place a removal of one of these homes is admitted and proved at (#1465).
 func (h *EFSHomes) Where() string { return config.EFSHomesPlace(h.cfg.Region, h.cfg.FileSystemID) }
 
+// FileSystem is the homes' file system's id.
+func (h *EFSHomes) FileSystem() string { return h.cfg.FileSystemID }
+
 var _ workspacectl.HomeRemover = (*EFSHomes)(nil)
 
 // RenewAfter is efshome.RenewAfter: half an hour credential's life.
@@ -207,18 +210,69 @@ func (h *EFSHomes) deliver(ctx context.Context, owner agentauth.Owner, ap alloc.
 	}, nil
 }
 
-// RemovalHome is owner's home as a removal empties it (#1465), with a credential minted now for
-// removal, or false for an owner this deployment never gave a uid, who was never given a home
-// on any file system. A home is made again under the owner's own token if it was removed
-// outside billet, so what the file system keeps at the owner's path is reached and emptied.
-func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, removal string) (nodeapi.HomeDelivery,
-	bool, error,
-) {
+// RemovalTarget is the access point a removal of owner's home is bound to (#1465): the one the
+// ledger records for them, or found by listing the file system for one made under the owner's
+// own token (any generation), which a ledger restored from before the owner was given a home may
+// not record. "" is none, only once the listing answered whole. Two of the owner's is refused,
+// for an operator to tell apart; anything EFS could not answer is an error, and no removal is
+// admitted.
+func (h *EFSHomes) RemovalTarget(ctx context.Context, owner agentauth.Owner) (string, error) {
 	if err := owner.Validate(); err != nil {
-		return nodeapi.HomeDelivery{}, false, err
+		return "", err
 	}
 
-	if _, known, err := h.ledger.ReadEFSHomeUID(ctx, owner.Org, owner.User); err != nil || !known {
+	aps, err := h.listJudged(ctx)
+	if err != nil {
+		return "", fmt.Errorf("app: list %s's access points for owner %s's: %w", h.cfg.FileSystemID, owner, err)
+	}
+
+	theirs := map[string]bool{}
+
+	for _, ap := range aps {
+		if efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner) &&
+			ap.LifeCycleState != "deleted" && ap.LifeCycleState != "deleting" {
+			theirs[ap.ID] = true
+		}
+	}
+
+	// THE LEDGER'S RECORD TOO, which a listing made just after it was made may not show yet.
+	recorded, found, err := h.ledger.ReadEFSHomeAccessPoint(ctx, h.cfg.FileSystemID, owner.Org, owner.User)
+	if err != nil {
+		return "", err
+	}
+
+	if found && !theirs[recorded.ID] {
+		ap, err := h.efs.DescribeAccessPoint(ctx, recorded.ID)
+
+		switch {
+		case notFound(err):
+		case err != nil:
+			return "", fmt.Errorf("app: describe owner %s's access point %s: %w", owner, recorded.ID, err)
+		case efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner):
+			theirs[ap.ID] = true
+		}
+	}
+
+	switch len(theirs) {
+	case 0:
+		return "", nil
+	case 1:
+		for id := range theirs {
+			return id, nil
+		}
+	}
+
+	return "", fmt.Errorf("app: %s holds %d access points made under owner %s's tokens; remove all but their "+
+		"home's by hand before removing it", h.cfg.FileSystemID, len(theirs), owner)
+}
+
+// RemovalHome is owner's home through target, the access point their removal was bound to
+// (#1465), with a credential minted now for removal: proved the owner's (made under their own
+// token, available, and their home as a start would prove it), never found or made again. gone
+// is EFS answering target not found by its id; an error is anything else it could not prove.
+func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, removal, target string,
+) (nodeapi.HomeDelivery, bool, error) {
+	if err := owner.Validate(); err != nil {
 		return nodeapi.HomeDelivery{}, false, err
 	}
 
@@ -226,8 +280,31 @@ func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 		return nodeapi.HomeDelivery{}, false, err
 	}
 
-	ap, uid, err := h.Ensure(ctx, owner)
-	if err != nil {
+	ap, err := h.efs.DescribeAccessPoint(ctx, target)
+
+	switch {
+	case notFound(err):
+		return nodeapi.HomeDelivery{}, true, nil
+	case err != nil:
+		return nodeapi.HomeDelivery{}, false, err
+	case !efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner):
+		return nodeapi.HomeDelivery{}, false, fmt.Errorf("app: access point %s was not made under owner %s's "+
+			"token", target, owner)
+	case ap.PosixUser == nil:
+		return nodeapi.HomeDelivery{}, false, fmt.Errorf("app: access point %s forces no uid", target)
+	}
+
+	uid := ap.PosixUser.UID
+
+	// THE LEDGER'S UID, WHERE IT HOLDS ONE, IS THE ONE IT FORCES.
+	if given, known, err := h.ledger.ReadEFSHomeUID(ctx, owner.Org, owner.User); err != nil {
+		return nodeapi.HomeDelivery{}, false, err
+	} else if known && given != uid {
+		return nodeapi.HomeDelivery{}, false, fmt.Errorf("app: access point %s forces uid %d, and owner %s was "+
+			"given %d", target, uid, owner, given)
+	}
+
+	if err := h.prove(efshome.HomeSpec(h.cfg.FileSystemID, owner, uid), ap, owner); err != nil {
 		return nodeapi.HomeDelivery{}, false, err
 	}
 
@@ -236,51 +313,38 @@ func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 		return nodeapi.HomeDelivery{}, false, err
 	}
 
-	home, err := h.deliver(ctx, owner, ap, uid, session)
+	home, err := h.deliver(ctx, owner, alloc.EFSHomeAccessPoint{ID: ap.ID, ARN: ap.ARN}, uid, session)
 
-	return home, err == nil, err
+	return home, false, err
 }
 
-// DeleteHome deletes owner's access point, the one the ledger records, once a removal emptied
-// the home through it (#1465), and answers nil only once EFS answers AccessPointNotFound for it
-// by id, asked every h.poll for h.settle: the file system's list names one deleted for a while
-// after (measured 2026-12-13: gone by id about five seconds after), so its absence there proves
-// nothing. An owner the ledger records no access point for has none billet made on this file
-// system. A delete EFS took and could not yet be proved is an error, asked again.
-func (h *EFSHomes) DeleteHome(ctx context.Context, owner agentauth.Owner) error {
-	ap, found, err := h.ledger.ReadEFSHomeAccessPoint(ctx, h.cfg.FileSystemID, owner.Org, owner.User)
-	if err != nil || !found {
-		return err
+// DeleteHome deletes target, the access point a removal emptied the home through (#1465), and
+// answers gone only once EFS answers it not found by its id: the file system's list names one
+// deleted for a while after (measured 2026-12-13, gone by id about five seconds after), so its
+// absence there proves nothing. One delete and one describe a call: a delete EFS took and could
+// not yet prove is answered not gone, and asked again by the next pass.
+func (h *EFSHomes) DeleteHome(ctx context.Context, target string) (bool, error) {
+	switch _, err := h.efs.DescribeAccessPoint(ctx, target); {
+	case notFound(err):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("describe access point %s: %w", target, err)
 	}
 
-	switch err := h.efs.DeleteAccessPoint(ctx, ap.ID); {
+	switch err := h.efs.DeleteAccessPoint(ctx, target); {
 	case err == nil, notFound(err):
 	default:
-		return fmt.Errorf("delete owner %s's access point %s: %w", owner, ap.ID, err)
+		return false, fmt.Errorf("delete access point %s: %w", target, err)
 	}
 
-	for attempt := range max(1, int(h.settle/h.poll)) {
-		if attempt > 0 {
-			t := time.NewTimer(h.poll)
-
-			select {
-			case <-ctx.Done():
-				t.Stop()
-
-				return ctx.Err()
-			case <-t.C:
-			}
-		}
-
-		switch _, err := h.efs.DescribeAccessPoint(ctx, ap.ID); {
-		case notFound(err):
-			return nil
-		case err != nil:
-			return fmt.Errorf("prove owner %s's access point %s gone: %w", owner, ap.ID, err)
-		}
+	switch _, err := h.efs.DescribeAccessPoint(ctx, target); {
+	case notFound(err):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("prove access point %s gone: %w", target, err)
 	}
 
-	return fmt.Errorf("owner %s's access point %s is still described %s after its delete", owner, ap.ID, h.settle)
+	return false, nil
 }
 
 // Named is ws's EFS home as a destroy names it: its owner and its access point as the

@@ -3,13 +3,15 @@ package node
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
 // aHomeToEmpty is the plane's emptying of an owner's EFS home.
 func aHomeToEmpty() *nodeapi.HomeEmpty {
-	return &nodeapi.HomeEmpty{EFS: anEFSHomeDelivery("ASIAEXAMPLEEXAMPLE01").Home.EFS}
+	return &nodeapi.HomeEmpty{EFS: anEFSHomeDelivery("ASIAEXAMPLEEXAMPLE01").Home.EFS,
+		NotAfter: time.Now().Add(time.Minute)}
 }
 
 // A NODE EMPTIES AN OWNER'S HOME AS THE PLANE ASKS IT, under the command's own credential, and
@@ -32,6 +34,10 @@ func TestANodeEmptiesAnOwnersEFSHome(t *testing.T) {
 		t.Errorf("the attacher was asked %v, not the command's credential", homes.emptied)
 	}
 
+	if len(homes.emptyBy) != 1 || homes.emptyBy[0].IsZero() {
+		t.Errorf("the attacher was asked to end by %v, not the command's window", homes.emptyBy)
+	}
+
 	if specs := host.specs(); len(specs) != 0 || len(homes.attached) != 0 {
 		t.Errorf("an emptying started %d specs and attached %d homes", len(specs), len(homes.attached))
 	}
@@ -45,6 +51,12 @@ func TestAnEmptyingTheNodeCannotCarryOutIsRefused(t *testing.T) {
 	noCredential := aHomeToEmpty()
 	noCredential.EFS.SessionToken = nil
 
+	noWindow := aHomeToEmpty()
+	noWindow.NotAfter = time.Time{}
+
+	pastWindow := aHomeToEmpty()
+	pastWindow.NotAfter = time.Now().Add(-time.Second)
+
 	for name, c := range map[string]struct {
 		cmd    nodeapi.WorkspaceCommand
 		homes  HomeAttacher
@@ -53,6 +65,8 @@ func TestAnEmptyingTheNodeCannotCarryOutIsRefused(t *testing.T) {
 	}{
 		"no home":           {nodeapi.WorkspaceCommand{}, &efsTestHomes{}, nodeapi.HomeEmptiedAnswer{}, "names no home"},
 		"no credential":     {nodeapi.WorkspaceCommand{HomeEmpty: noCredential}, &efsTestHomes{}, nodeapi.HomeEmptiedAnswer{}, "refused"},
+		"no window":         {nodeapi.WorkspaceCommand{HomeEmpty: noWindow}, &efsTestHomes{}, nodeapi.HomeEmptiedAnswer{}, "does not say when"},
+		"past its window":   {nodeapi.WorkspaceCommand{HomeEmpty: pastWindow}, &efsTestHomes{}, nodeapi.HomeEmptiedAnswer{}, "window ended"},
 		"no EFS attacher":   {nodeapi.WorkspaceCommand{HomeEmpty: aHomeToEmpty()}, &recordingHomes{where: efsWhere}, nodeapi.HomeEmptiedAnswer{}, "provisions no home"},
 		"an undefined word": {nodeapi.WorkspaceCommand{HomeEmpty: aHomeToEmpty()}, &efsTestHomes{}, nodeapi.HomeEmptiedAnswer{Outcome: "gone"}, "does not define"},
 		"a count below none": {nodeapi.WorkspaceCommand{HomeEmpty: aHomeToEmpty()}, &efsTestHomes{},

@@ -467,3 +467,4 @@ Command.workspace.home_empty.efs.secret_access_key string
 Command.workspace.home_empty.efs.session_token pointer
 Command.workspace.home_empty.efs.session_token string
 Command.workspace.home_empty.efs.expires_at time
+Command.workspace.home_empty.not_after time

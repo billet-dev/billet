@@ -8,58 +8,21 @@ import (
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
-// A REMOVAL'S HOME IS THE OWNER'S OWN ACCESS POINT, MINTED FOR THE REMOVAL (#1465), and an owner
-// this deployment never gave a uid has none: nothing is made for them.
-func TestARemovalsHomeIsTheOwnersOwnAccessPoint(t *testing.T) {
+// A REMOVAL IS BOUND TO THE OWNER'S OWN ACCESS POINT, FOUND AND NEVER MADE (#1465): none for an
+// owner the file system holds none for, nothing made; the one the ledger records; and one a ledger
+// restored from before it was made does not record, found by listing for the owner's token.
+func TestARemovalsTargetIsTheOwnersOwnAccessPoint(t *testing.T) {
 	t.Parallel()
 
 	h, efs, _, _ := testEFSHomes(t)
 	ctx := t.Context()
-	removal := strings.Repeat("c", 32)
 
-	if home, found, err := h.RemovalHome(ctx, agentauth.Owner{Org: 9, User: 10}, removal); err != nil || found ||
-		home.EFS != nil {
-		t.Fatalf("an owner never given a home: RemovalHome = %+v, %t, %v; want none", home, found, err)
+	if target, err := h.RemovalTarget(ctx, agentauth.Owner{Org: 9, User: 10}); err != nil || target != "" {
+		t.Fatalf("an owner never given a home: RemovalTarget = %q, %v; want none", target, err)
 	}
 
 	if efs.created != 0 {
-		t.Fatalf("an owner never given a home had %d access points made", efs.created)
-	}
-
-	given, err := h.Home(ctx, ownedWorkspace(7, 8), workspace.Compute{})
-	if err != nil {
-		t.Fatalf("Home: %v", err)
-	}
-
-	home, found, err := h.RemovalHome(ctx, agentauth.Owner{Org: 7, User: 8}, removal)
-	if err != nil || !found || home.EFS == nil || home.EFS.AccessPoint != given.EFS.AccessPoint ||
-		home.EFS.UID != given.EFS.UID || home.Owner.Org != 7 || home.Owner.User != 8 {
-		t.Fatalf("RemovalHome = %+v, %t, %v; want the owner's own access point %s", home, found, err,
-			given.EFS.AccessPoint)
-	}
-
-	if efs.created != 1 {
-		t.Errorf("a removal's home made %d access points, want the one the owner was given", efs.created)
-	}
-
-	if err := home.Check(); err != nil {
-		t.Errorf("a removal's home is not one a node takes: %v", err)
-	}
-}
-
-// A HOME'S ACCESS POINT IS DELETED AND PROVED GONE BY ID (#1465): a delete EFS took is not proof,
-// the describe answering it gone is; one still described past the settle is could-not-tell, and
-// a refused delete says so; and an owner billet made no access point for has nothing to delete.
-func TestAHomesAccessPointIsProvedGoneByID(t *testing.T) {
-	t.Parallel()
-
-	h, efs, _, _ := testEFSHomes(t)
-	ctx := t.Context()
-	owner := agentauth.Owner{Org: 7, User: 8}
-
-	if err := h.DeleteHome(ctx, owner); err != nil || efs.deletes != 0 {
-		t.Fatalf("an owner with no access point: DeleteHome = %v after %d deletes, want nothing done", err,
-			efs.deletes)
+		t.Fatalf("finding a removal's target made %d access points", efs.created)
 	}
 
 	given, err := h.Home(ctx, ownedWorkspace(7, 8), workspace.Compute{})
@@ -67,37 +30,119 @@ func TestAHomesAccessPointIsProvedGoneByID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	efs.deleteFails = true
-
-	if err := h.DeleteHome(ctx, owner); err == nil || !strings.Contains(err.Error(), "delete owner") {
-		t.Fatalf("a refused delete: DeleteHome = %v, want it said", err)
+	if target, err := h.RemovalTarget(ctx, agentauth.Owner{Org: 7, User: 8}); err != nil ||
+		target != given.EFS.AccessPoint {
+		t.Fatalf("RemovalTarget = %q, %v; want the owner's %s", target, err, given.EFS.AccessPoint)
 	}
 
-	efs.deleteFails = false
-	efs.lag = 1000
+	// A LEDGER THAT DOES NOT RECORD IT, over the same file system.
+	restored, _, _, _ := testEFSHomes(t)
+	restored.efs = efs
 
-	h.settle = 3 * h.poll
+	if target, err := restored.RemovalTarget(ctx, agentauth.Owner{Org: 7, User: 8}); err != nil ||
+		target != given.EFS.AccessPoint {
+		t.Fatalf("a ledger that does not record it: RemovalTarget = %q, %v; want the listed %s", target, err,
+			given.EFS.AccessPoint)
+	}
 
-	if err := h.DeleteHome(ctx, owner); err == nil || !strings.Contains(err.Error(), "still described") {
-		t.Fatalf("an access point still described: DeleteHome = %v, want could-not-tell", err)
+	// A LISTING EFS CUT SHORT tells nothing, and nothing is bound.
+	efs.mu.Lock()
+	efs.listFails = true
+	efs.mu.Unlock()
+
+	if target, err := restored.RemovalTarget(ctx, agentauth.Owner{Org: 7, User: 8}); err == nil {
+		t.Errorf("a listing that failed: RemovalTarget = %q, want could-not-tell", target)
+	}
+}
+
+// A REMOVAL'S HOME IS ITS TARGET, PROVED THE OWNER'S AND MINTED FOR THE REMOVAL (#1465): a target
+// gone is said gone, never made again; another owner's access point is refused.
+func TestARemovalsHomeIsItsTargetAlone(t *testing.T) {
+	t.Parallel()
+
+	h, efs, _, _ := testEFSHomes(t)
+	ctx := t.Context()
+	removal := strings.Repeat("c", 32)
+
+	given, err := h.Home(ctx, ownedWorkspace(7, 8), workspace.Compute{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := h.Home(ctx, ownedWorkspace(7, 9), workspace.Compute{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, gone, err := h.RemovalHome(ctx, agentauth.Owner{Org: 7, User: 8}, removal, given.EFS.AccessPoint)
+	if err != nil || gone || home.EFS == nil || home.EFS.AccessPoint != given.EFS.AccessPoint ||
+		home.EFS.UID != given.EFS.UID || home.Owner.Org != 7 || home.Owner.User != 8 {
+		t.Fatalf("RemovalHome = %+v, %t, %v; want the owner's own %s", home, gone, err, given.EFS.AccessPoint)
+	}
+
+	if err := home.Check(); err != nil {
+		t.Errorf("a removal's home is not one a node takes: %v", err)
+	}
+
+	if _, _, err := h.RemovalHome(ctx, agentauth.Owner{Org: 7, User: 8}, removal, other.EFS.AccessPoint); err == nil {
+		t.Error("another owner's access point was taken for this owner's removal")
+	}
+
+	created := efs.created
+
+	if _, gone, err := h.RemovalHome(ctx, agentauth.Owner{Org: 7, User: 8}, removal,
+		"fsap-00000000000000000"); err != nil || !gone {
+		t.Errorf("a target EFS does not hold: gone %t, %v; want it said gone", gone, err)
+	}
+
+	if efs.created != created {
+		t.Errorf("a removal made %d access points", efs.created-created)
+	}
+}
+
+// A TARGET IS DELETED AND PROVED GONE BY ID, ONE DELETE AND ONE DESCRIBE A CALL (#1465): a delete EFS
+// took and still describes is not gone, a refused delete says so, and one already gone is gone.
+func TestATargetIsProvedGoneByID(t *testing.T) {
+	t.Parallel()
+
+	h, efs, _, _ := testEFSHomes(t)
+	ctx := t.Context()
+
+	given, err := h.Home(ctx, ownedWorkspace(7, 8), workspace.Compute{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target := given.EFS.AccessPoint
+
+	efs.mu.Lock()
+	efs.deleteFails = true
+	efs.mu.Unlock()
+
+	if gone, err := h.DeleteHome(ctx, target); err == nil || gone {
+		t.Fatalf("a refused delete: DeleteHome = %t, %v; want it said", gone, err)
 	}
 
 	efs.mu.Lock()
-	efs.deleting[given.EFS.AccessPoint] = 2
+	efs.deleteFails, efs.lag = false, 2
 	efs.mu.Unlock()
 
-	h.settle = 100 * h.poll
-
-	if err := h.DeleteHome(ctx, owner); err != nil {
-		t.Fatalf("an access point gone after its delete: DeleteHome = %v", err)
+	if gone, err := h.DeleteHome(ctx, target); err != nil || gone {
+		t.Fatalf("a delete EFS still describes: DeleteHome = %t, %v; want not gone yet", gone, err)
 	}
 
-	if _, err := h.efs.DescribeAccessPoint(ctx, given.EFS.AccessPoint); !notFound(err) {
+	if gone, err := h.DeleteHome(ctx, target); err != nil || !gone {
+		t.Fatalf("a delete EFS no longer describes: DeleteHome = %t, %v; want gone", gone, err)
+	}
+
+	if _, err := h.efs.DescribeAccessPoint(ctx, target); !notFound(err) {
 		t.Errorf("the access point is described after DeleteHome answered it gone: %v", err)
 	}
 
-	// AND ONCE GONE, DELETED AGAIN: already gone is gone.
-	if err := h.DeleteHome(ctx, owner); err != nil {
-		t.Errorf("an access point already gone: DeleteHome = %v", err)
+	deletes := efs.deletes
+
+	if gone, err := h.DeleteHome(ctx, target); err != nil || !gone || efs.deletes != deletes {
+		t.Errorf("a target already gone: DeleteHome = %t, %v after %d more deletes; want gone, none asked", gone,
+			err, efs.deletes-deletes)
 	}
 }

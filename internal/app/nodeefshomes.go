@@ -41,9 +41,9 @@ type efsHomes struct {
 	// emptyDir is where a home a removal empties is mounted (#1465), under node.state_dir,
 	// each in a directory of its own made for it; empty, no home is emptied here.
 	emptyDir string
-	// emptyNFS empties the home a tunnel carries on 127.0.0.1:port at dir: homeempty's, or a
-	// test's.
-	emptyNFS func(ctx context.Context, dir string, port int, uid int64) (homeempty.Result, error)
+	// emptyNFS empties the home a tunnel carries on 127.0.0.1:port at dir, its walk ended by walk
+	// and the whole given up at hard: homeempty's, or a test's.
+	emptyNFS func(walk, hard context.Context, dir string, port int, uid int64) (homeempty.Result, error)
 
 	mu      sync.Mutex
 	tunnels map[string]*efsTunnel
@@ -71,10 +71,16 @@ var (
 // homeEmptyDir is the directory under node.state_dir a removal's home is mounted beneath.
 const homeEmptyDir = "home-empty"
 
-// homeEmptyBound bounds one emptying on this node, below the plane's 75 s wait for its answer
-// (workspacectl's homeEmptyAsk), so the controller's pass is held no longer than a probe holds
-// it: one it bounds is answered partial, and the next pass goes on.
-const homeEmptyBound = 45 * time.Second
+// The bounds of one emptying on this node (#1465), below the plane's wait for its answer: its
+// walk ends by homeEmptyBound, and its tunnel, which the read back after the walk still needs,
+// is closed at homeEmptyCap or the command's NotAfter, whichever is sooner, homeEmptyReserve
+// after the walk at the least. A walk its bound ends is answered partial, and the next pass goes
+// on; nothing of the emptying reaches the home after the tunnel is closed.
+const (
+	homeEmptyBound   = 45 * time.Second
+	homeEmptyCap     = 60 * time.Second
+	homeEmptyReserve = 15 * time.Second
+)
 
 // Empty empties the owner's home through their own access point (#1465): a tunnel of its own
 // under home's credential, carried on a loopback listener made for it, the home mounted at a
@@ -82,7 +88,8 @@ const homeEmptyBound = 45 * time.Second
 // (homeempty.EmptyNFS), its root proved the uid's the access point forces, and everything
 // under it removed within homeEmptyBound. Only the file system node.efs_homes names is
 // emptied, and only under a credential STS still accepts.
-func (e *efsHomes) Empty(ctx context.Context, home agentauth.EFSHome) (nodeapi.HomeEmptiedAnswer, error) {
+func (e *efsHomes) Empty(ctx context.Context, home agentauth.EFSHome, notAfter time.Time,
+) (nodeapi.HomeEmptiedAnswer, error) {
 	switch {
 	case home.FileSystem != e.cfg.FileSystemID || home.Region != e.cfg.Region:
 		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("the home is on %s in %s, and this node carries homes to "+
@@ -91,6 +98,8 @@ func (e *efsHomes) Empty(ctx context.Context, home agentauth.EFSHome) (nodeapi.H
 		return nodeapi.HomeEmptiedAnswer{}, errors.New("the home's credential has expired")
 	case e.emptyDir == "":
 		return nodeapi.HomeEmptiedAnswer{}, errors.New("this node empties no home: it names no state directory")
+	case !e.now().Add(homeEmptyReserve).Before(notAfter):
+		return nodeapi.HomeEmptiedAnswer{}, errors.New("the emptying's window ends too soon to empty anything")
 	}
 
 	if err := home.Validate(); err != nil {
@@ -107,19 +116,33 @@ func (e *efsHomes) Empty(ctx context.Context, home agentauth.EFSHome) (nodeapi.H
 	}
 	defer func() { _ = tunnel.Close() }()
 
-	ctx, cancel := context.WithTimeout(ctx, homeEmptyBound)
-	defer cancel()
+	hardEnd := e.now().Add(homeEmptyCap)
+	if notAfter.Before(hardEnd) {
+		hardEnd = notAfter
+	}
+
+	walkEnd := e.now().Add(homeEmptyBound)
+	if reserved := hardEnd.Add(-homeEmptyReserve); reserved.Before(walkEnd) {
+		walkEnd = reserved
+	}
+
+	hard, cancelHard := context.WithDeadline(ctx, hardEnd)
+	defer cancelHard()
+
+	walk, cancelWalk := context.WithDeadline(hard, walkEnd)
+	defer cancelWalk()
 
 	// LOOPBACK, made for this emptying alone: the tunnel admits only a connection from a
 	// reserved port, which only root makes.
 	var lc net.ListenConfig
 
-	ln, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
+	ln, err := lc.Listen(hard, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("listen for the home's tunnel: %w", err)
 	}
 
-	if err := tunnel.Carry(ctx, ln); err != nil {
+	// CLOSED AT THE HARD END, whatever the walk is doing: nothing reaches the home after it.
+	if err := tunnel.Carry(hard, ln); err != nil {
 		_ = ln.Close()
 
 		return nodeapi.HomeEmptiedAnswer{}, fmt.Errorf("carry the home's tunnel: %w", err)
@@ -142,7 +165,7 @@ func (e *efsHomes) Empty(ctx context.Context, home agentauth.EFSHome) (nodeapi.H
 	// EMPTY, AND IN NO NAMESPACE BUT ITS THREAD'S: removed once that thread let it go.
 	defer func() { _ = os.Remove(dir) }()
 
-	res, err := e.emptyNFS(ctx, dir, addr.Port, home.UID)
+	res, err := e.emptyNFS(walk, hard, dir, addr.Port, home.UID)
 	if err != nil {
 		return nodeapi.HomeEmptiedAnswer{}, err
 	}

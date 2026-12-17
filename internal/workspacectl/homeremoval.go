@@ -15,32 +15,51 @@ import (
 
 // AN OPERATOR'S OR AN OWNER'S REMOVAL OF AN EFS HOME IS CARRIED OUT HERE (#1465), on the
 // controller alone, once the ledger admitted it (alloc.BeginHomeRemoval: nothing of the owner's
-// runs, and no start gives them a home while it is open). Each pass takes the oldest open
-// removal: the owner's own access point, proved and minted for the removal; a node that attaches
-// EFS homes asked to empty the home through it, within its bound; and once a node answers it
-// emptied, the access point deleted and proved gone by id. Only then is the removal recorded
-// done. Anything else leaves it open, its detail saying what could not be told, for a later
-// pass; nothing is ever recorded done on a guess.
+// runs, and no start gives them a home while it is open), bound at its admission to one access
+// point, its target (migration 167), which is all it ever acts on: never one it finds or makes.
+// Each pass takes the open removal least recently attempted, and carries it one step:
+//
+//   - admitted: its target proved the owner's home and a credential minted for it; the dispatch
+//     recorded, with the window it may run in, only if the removal is still where it was read;
+//     a node that attaches EFS homes asked to empty the home through it, by the window's end;
+//     and the removal moved to emptied only on the node's word that it read the root back empty.
+//   - emptied: the target deleted and proved gone by id, and only then the removal done.
+//
+// Anything else leaves it open, its detail saying what could not be told; nothing is ever
+// recorded done on a guess. A target gone before the removal emptied it leaves the removal
+// open for its operator, since what the file system keeps there can no longer be reached.
 
-// HomeRemover is a Homes that carries out a removal of an owner's home (#1465): the home a
-// removal empties, with a credential minted for it, or false for an owner never given one; and
-// the owner's access point deleted and proved gone, nil only on that proof. Where is the place a
+// HomeRemover is a Homes that carries out a removal of an owner's home (#1465), through target
+// alone: the home a removal empties, with a credential minted for it, or gone for a target EFS
+// answers not found by id; and target deleted, gone only on that answer. Where is the place a
 // removal is admitted and proved at.
 type HomeRemover interface {
-	RemovalHome(ctx context.Context, owner agentauth.Owner, removal string) (nodeapi.HomeDelivery, bool, error)
-	DeleteHome(ctx context.Context, owner agentauth.Owner) error
+	RemovalHome(ctx context.Context, owner agentauth.Owner, removal, target string) (nodeapi.HomeDelivery, bool,
+		error)
+	DeleteHome(ctx context.Context, target string) (bool, error)
 	Where() string
 }
 
-// homeEmptyAsk bounds one ask of a node to empty a home: the node's own bound, 45 s, and room for
-// its command loop to reach it. A home its bound did not empty is answered partial, and the next
-// pass goes on.
-const homeEmptyAsk = 75 * time.Second
+// The bounds of one removal's step (#1465). homeEmptyWindow is what a dispatch is given, ended on
+// the node by its NotAfter; homeEmptyAsk is how long the plane waits for its answer, past the
+// window by the node's command loop's reach; homeEmptyFence is when the dispatch may no longer
+// run at all, recorded before it is sent, which an abandonment waits out; and homeRemovalStep
+// bounds the whole step, so the controller's serial pass is held no longer.
+const (
+	homeEmptyWindow = 60 * time.Second
+	homeEmptyAsk    = 75 * time.Second
+	homeEmptyFence  = 2 * time.Minute
+	homeRemovalStep = 100 * time.Second
+)
 
-// homeRemovalRetry is how soon a removal a pass could not carry forward is asked again.
-const homeRemovalRetry = time.Minute
+// How soon a removal is carried on again: after a step that could not tell or found the home
+// stuck, and after one that removed part of the home.
+const (
+	homeRemovalRetry   = time.Minute
+	homeRemovalPartial = 15 * time.Second
+)
 
-// removeHomes carries the oldest open EFS removal forward by one step.
+// removeHomes carries the least recently attempted open EFS removal forward by one step.
 func (c *Controller) removeHomes(ctx context.Context) error {
 	if c.homes == nil || c.homes.Backend() != config.HomesEFS {
 		return nil
@@ -51,92 +70,144 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 		return nil
 	}
 
-	open, err := c.alloc.OpenHomeRemovals(ctx, config.HomesEFS, 100)
+	open, err := c.alloc.OpenHomeRemovals(ctx, config.HomesEFS, 1000)
 	if err != nil {
 		return err
 	}
 
 	now := c.now()
 
-	for _, r := range open {
+	// WHAT THIS PROCESS WAITS ON FOR A REMOVAL NO LONGER OPEN IS FORGOTTEN.
+	listed := map[string]bool{}
+	for i := range open {
+		listed[open[i].ID] = true
+	}
+
+	for id := range c.homeRemovals {
+		if !listed[id] {
+			delete(c.homeRemovals, id)
+		}
+	}
+
+	for i := range open {
+		r := &open[i]
 		if next, waiting := c.homeRemovals[r.ID]; waiting && now.Before(next) {
 			continue
 		}
 
-		done, err := c.removeHome(ctx, remover, r)
-		if err != nil {
-			c.homeRemovals[r.ID] = c.now().Add(homeRemovalRetry)
+		stepCtx, cancel := context.WithTimeout(ctx, homeRemovalStep)
+		wait, err := c.removeHome(stepCtx, remover, *r)
 
-			// WHAT COULD NOT BE TOLD IS SAID ON THE REMOVAL, for its operator to read.
-			if noteErr := c.alloc.NoteHomeRemoval(context.WithoutCancel(ctx), r.ID, err.Error()); noteErr != nil {
-				return errors.Join(err, noteErr)
-			}
+		cancel()
 
-			return fmt.Errorf("home removal %s: %w", r.ID, err)
-		}
-
-		if done {
+		if wait > 0 {
+			c.homeRemovals[r.ID] = c.now().Add(wait)
+		} else {
 			delete(c.homeRemovals, r.ID)
 		}
 
-		// ONE REMOVAL A PASS: each holds the pass for its node's bound at most.
+		if err != nil {
+			// WHAT COULD NOT BE TOLD IS SAID ON THE REMOVAL, for its operator to read.
+			noteCtx, cancelNote := context.WithTimeout(context.WithoutCancel(ctx), homeProbeRecordBudget)
+			noteErr := c.alloc.NoteHomeRemoval(noteCtx, r.ID, err.Error())
+
+			cancelNote()
+
+			return errors.Join(fmt.Errorf("home removal %s: %w", r.ID, err), noteErr)
+		}
+
+		// ONE REMOVAL A PASS: each holds the pass for its step's bound at most.
 		return nil
 	}
 
 	return nil
 }
 
-// removeHome carries r one step forward, and says whether it is done.
-func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval) (bool, error) {
+// removeHome carries r one step forward, and says how long to wait before the next; an error is
+// what could not be told, said on the removal.
+func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval,
+) (time.Duration, error) {
 	// THE PLACE IT WAS ADMITTED AT, or nothing here proves anything of it.
 	if r.Place != remover.Where() {
-		return false, fmt.Errorf("this removal was admitted at %s, and this control plane's homes are at %s; "+
-			"abandon it (billet workspaces homes abandon)", r.Place, remover.Where())
+		return homeRemovalRetry, fmt.Errorf("this removal was admitted at %s, and this control plane's homes are "+
+			"at %s; abandon it (billet workspaces homes abandon)", r.Place, remover.Where())
+	}
+
+	if r.Target == "" {
+		return homeRemovalRetry, errors.New("this removal names no access point to remove; running " +
+			"`billet workspaces homes remove` again finishes it")
 	}
 
 	owner := agentauth.Owner{Org: r.Org, User: r.User}
 
-	home, found, err := remover.RemovalHome(ctx, owner, r.ID)
+	if r.Phase == alloc.HomeRemovalEmptied {
+		return c.deleteTarget(ctx, remover, r)
+	}
+
+	home, gone, err := remover.RemovalHome(ctx, owner, r.ID, r.Target)
+
+	switch {
+	case err != nil:
+		return homeRemovalRetry, fmt.Errorf("its access point %s could not be proved the owner's home: %w",
+			r.Target, err)
+	case gone:
+		return homeRemovalRetry, fmt.Errorf("its access point %s is gone, and this removal did not empty the home "+
+			"through it, so whatever the file system keeps there cannot be reached from here; abandon it (billet "+
+			"workspaces homes abandon) and remove the home by hand", r.Target)
+	}
+
+	answer, node, err := c.emptyHome(ctx, r, *home.EFS)
 	if err != nil {
-		return false, fmt.Errorf("the owner's home could not be made ready to empty: %w", err)
+		return homeRemovalRetry, err
 	}
 
-	if !found {
-		const never = "the owner was never given a home in this deployment: there is nothing to remove"
-
-		return true, c.alloc.FinishHomeRemoval(context.WithoutCancel(ctx), r.ID, never)
-	}
-
-	answer, node, err := c.emptyHome(ctx, *home.EFS)
-	if err != nil {
-		return false, err
-	}
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeProbeRecordBudget)
+	defer cancel()
 
 	switch answer.Outcome {
 	case nodeapi.HomeEmptyPartial:
-		return false, c.alloc.NoteHomeRemoval(context.WithoutCancel(ctx), r.ID, fmt.Sprintf("node %s removed %d "+
-			"entries of the home and has more to remove; the next pass goes on", node, answer.Removed))
+		return homeRemovalPartial, c.alloc.NoteHomeRemoval(record, r.ID, fmt.Sprintf("node %s removed %d entries "+
+			"of the home and has more to remove; the next pass goes on", node, answer.Removed))
 	case nodeapi.HomeEmptyStuck:
-		return false, fmt.Errorf("node %s removed %d entries of the home and found one it could not remove, "+
-			"or one on another file system; nothing is deleted while the home holds it", node, answer.Removed)
+		return homeRemovalRetry, fmt.Errorf("node %s removed %d entries of the home and found one it could not "+
+			"remove, or one on another file system; nothing is deleted while the home holds it", node,
+			answer.Removed)
 	}
 
-	// EMPTIED, READ BACK BY THE NODE: only now is its access point deleted, and proved gone.
-	if err := remover.DeleteHome(ctx, owner); err != nil {
-		return false, fmt.Errorf("node %s emptied the home, and its access point is not yet proved gone: %w",
-			node, err)
-	}
-
-	done := fmt.Sprintf("node %s emptied the home through the owner's own access point (%d entries removed in "+
-		"its last pass), and the access point is proved gone by id; the home's empty directory is all that "+
-		"remains", node, answer.Removed)
-
-	return true, c.alloc.FinishHomeRemoval(context.WithoutCancel(ctx), r.ID, done)
+	// EMPTIED, READ BACK BY THE NODE: recorded so, only where it was read; its target's delete is
+	// the next step.
+	return 0, c.alloc.MarkHomeRemovalEmptied(record, r.ID, r.Target, fmt.Sprintf("node %s read the home back "+
+		"empty through access point %s (%d entries removed in its last step); the access point is deleted next",
+		node, r.Target, answer.Removed))
 }
 
-// emptyHome asks one node that attaches EFS homes, at the wire that carries it, to empty home,
-// and answers what it said and which node said it.
-func (c *Controller) emptyHome(ctx context.Context, home nodeapi.EFSHomeDelivery,
+// deleteTarget deletes r's target once its home was emptied, and records r done only on EFS's
+// answer that the target is gone by id.
+func (c *Controller) deleteTarget(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval,
+) (time.Duration, error) {
+	gone, err := remover.DeleteHome(ctx, r.Target)
+
+	switch {
+	case err != nil:
+		return homeRemovalRetry, fmt.Errorf("the home is emptied, and its access point %s is not yet proved gone: %w",
+			r.Target, err)
+	case !gone:
+		return homeRemovalPartial, fmt.Errorf("the home is emptied, and EFS still describes its access point %s "+
+			"after its delete; asked again", r.Target)
+	}
+
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeProbeRecordBudget)
+	defer cancel()
+
+	return 0, c.alloc.FinishHomeRemoval(record, r.ID, fmt.Sprintf("the home was emptied through the owner's own "+
+		"access point %s, and the access point is proved gone by id; the home's empty directory is all that "+
+		"remains", r.Target))
+}
+
+// emptyHome asks one node that attaches EFS homes, at the wire that carries it, to empty r's home,
+// once the dispatch is recorded with the window it may run in, and answers what it said and which
+// node said it.
+func (c *Controller) emptyHome(ctx context.Context, r alloc.HomeRemoval, home nodeapi.EFSHomeDelivery,
 ) (nodeapi.HomeEmptiedAnswer, string, error) {
 	nodes, err := c.alloc.WorkspaceNodes(ctx)
 	if err != nil {
@@ -159,15 +230,26 @@ func (c *Controller) emptyHome(ctx context.Context, home nodeapi.EFSHomeDelivery
 			"empties one; upgrade one", nodeapi.VersionHomeEmpty)
 	}
 
+	// RECORDED BEFORE IT IS SENT, and only where it was read: an abandonment meanwhile sends nothing,
+	// and one after waits out the fence.
+	now := c.now()
+	notAfter := now.Add(homeEmptyWindow)
+
+	if err := c.alloc.AttemptHomeRemoval(ctx, r.ID, alloc.HomeRemovalAdmitted, r.Target,
+		now.Add(homeEmptyFence)); err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, "", fmt.Errorf("the removal moved while it was read, so nothing was "+
+			"sent: %w", err)
+	}
+
 	askCtx, cancel := context.WithTimeout(ctx, homeEmptyAsk)
 	defer cancel()
 
 	res, _, err := c.Ask(askCtx, target.Node, nodeapi.CommandHomeEmpty, nodeapi.WorkspaceCommand{
-		HomeEmpty: &nodeapi.HomeEmpty{EFS: &home}},
+		HomeEmpty: &nodeapi.HomeEmpty{EFS: &home, NotAfter: notAfter}},
 		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, MinWire: nodeapi.VersionHomeEmpty})
 	if err != nil {
-		return nodeapi.HomeEmptiedAnswer{}, target.Node, fmt.Errorf("node %s was not asked to empty it: %w",
-			target.Node, err)
+		return nodeapi.HomeEmptiedAnswer{}, target.Node, fmt.Errorf("node %s did not answer its emptying, which "+
+			"may have run until %s: %w", target.Node, notAfter.UTC().Format(time.RFC3339), err)
 	}
 
 	// THE NODE'S WORDS ARE NOT QUOTED: its own log says why.

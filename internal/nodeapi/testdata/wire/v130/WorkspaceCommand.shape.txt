@@ -278,3 +278,4 @@ WorkspaceCommand.home_empty.efs.secret_access_key string
 WorkspaceCommand.home_empty.efs.session_token pointer
 WorkspaceCommand.home_empty.efs.session_token string
 WorkspaceCommand.home_empty.efs.expires_at time
+WorkspaceCommand.home_empty.not_after time

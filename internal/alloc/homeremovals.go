@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
@@ -47,7 +49,27 @@ type HomeRemoval struct {
 	// could not tell.
 	Detail     string
 	FinishedAt string
+	// Target is the access point an EFS removal acts on, bound at its admission and never found
+	// or made again (migration 167): '' for a CephFS removal, or an EFS one that found none.
+	Target string
+	// Phase is how far an open removal has gone: HomeRemovalAdmitted, then HomeRemovalEmptied.
+	Phase string
+	// AttemptedUntil is when its last dispatch to a node may still run, on the control plane's
+	// clock; '' for none.
+	AttemptedUntil string
 }
+
+// The phases an open removal moves through, forward only (migration 167).
+const (
+	// HomeRemovalAdmitted is a removal nothing has yet emptied.
+	HomeRemovalAdmitted = "admitted"
+	// HomeRemovalEmptied is one a node read the home back empty for, through its target: only
+	// the target's delete and its proof remain.
+	HomeRemovalEmptied = "emptied"
+)
+
+// homeAccessPointRe is an EFS access point's id, as a removal's target names it.
+var homeAccessPointRe = regexp.MustCompile(`^fsap-[0-9a-f]{8,40}$`)
 
 // maxHomeRemovalDetail is what a removal's detail holds, in bytes, cut at a rune.
 const maxHomeRemovalDetail = 512
@@ -59,17 +81,24 @@ func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 	return HomeRemoval{
 		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, Place: r.Place, RequestedBy: r.RequestedBy,
 		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned", Detail: r.Detail,
-		FinishedAt: r.FinishedAt,
+		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil,
 	}
 }
 
 // BeginHomeRemoval admits the removal of an owner's home on backend at place, asked by by,
 // or answers the removal already open for them, which a run resumes only on the same backend
 // at the same place, and only while nothing holds the home. The owner is named by GitHub's
-// numeric ids.
-func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, by string,
+// numeric ids. An EFS removal is bound to target, the owner's access point as the admission
+// found it, ” for none, which it acts on alone (migration 167); a CephFS one names none. A
+// resumed removal keeps the target it was admitted with.
+func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string,
 ) (HomeRemoval, error) {
 	switch {
+	case backend == config.HomesCephFS && target != "":
+		return HomeRemoval{}, fmt.Errorf("%w: a CephFS home's removal names no access point", ErrHomeRemovalRefused)
+	case backend == config.HomesEFS && target != "" && !homeAccessPointRe.MatchString(target):
+		return HomeRemoval{}, fmt.Errorf("%w: an EFS home's removal names its access point by its id",
+			ErrHomeRemovalRefused)
 	case org <= 0 || user <= 0:
 		return HomeRemoval{}, fmt.Errorf("%w: its owner is a GitHub organisation and user, each by a positive id",
 			ErrHomeRemovalRefused)
@@ -143,12 +172,12 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 
 		now := ts(a.now())
 		if err := q.InsertHomeRemoval(ctx, ledgerdb.InsertHomeRemovalParams{ID: id, OrgID: org, UserID: user,
-			Backend: backend, Place: place, RequestedBy: by, RequestedAt: now}); err != nil {
+			Backend: backend, Place: place, RequestedBy: by, RequestedAt: now, Target: target}); err != nil {
 			return fmt.Errorf("alloc: record owner %d/%d's home removal: %w", org, user, err)
 		}
 
 		out = HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
-			RequestedAt: now, Open: true}
+			RequestedAt: now, Open: true, Target: target, Phase: HomeRemovalAdmitted}
 
 		return nil
 	})
@@ -166,18 +195,67 @@ func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, detail string) er
 }
 
 // AbandonHomeRemoval records open removal id given up by by, an operator: one this deployment
-// can no longer carry out (its backend or its cluster changed). It proves nothing, so the
-// home may remain where the removal was begun, and the words say so.
+// can no longer carry out (its backend or its cluster changed, or its access point went
+// outside it). It proves nothing, so the home may remain where the removal was begun, and the
+// words say so. REFUSED WHILE A DISPATCH OF IT MAY STILL RUN (attempted_until, migration 167):
+// an abandonment lets the owner's starts go on, and none may be given the home a node is
+// emptying.
 func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error {
 	if strings.TrimSpace(by) == "" {
 		return fmt.Errorf("%w: an abandonment names the operator", ErrHomeRemovalRefused)
 	}
 
 	detail := "abandoned by " + by + ", unproved: the home may remain where the removal was begun"
+	now := ts(a.now())
 
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		n, err := q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id,
+			Detail: boundRemovalDetail(detail), FinishedAt: now})
+		if err != nil {
+			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
+		}
+
+		if n == 1 {
+			return nil
+		}
+
+		// WHY NOTHING MOVED, said whole: not open, or a dispatch that may still run.
+		all, err := q.ListOpenHomeRemovals(ctx, ledgerdb.ListOpenHomeRemovalsParams{Backend: config.HomesEFS,
+			RowLimit: 1000})
+		if err != nil {
+			return fmt.Errorf("alloc: read home removal %s: %w", id, err)
+		}
+
+		for i := range all {
+			if all[i].ID == id {
+				return fmt.Errorf("%w: removal %s was dispatched to a node that may still be emptying the home "+
+					"until %s; abandon it after", ErrHomeRemovalRefused, id, all[i].AttemptedUntil)
+			}
+		}
+
+		return fmt.Errorf("alloc: home removal %s is not open", id)
+	})
+}
+
+// AttemptHomeRemoval records that open removal id, at phase and bound to target, is about to
+// be dispatched to a node that may run until until (migration 167): refused, and nothing sent,
+// when it moved meanwhile (abandoned, finished, at another phase).
+func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target string, until time.Time) error {
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
-		return q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
-			FinishedAt: ts(a.now())})
+		return q.AttemptHomeRemoval(ctx, ledgerdb.AttemptHomeRemovalParams{ID: id, Phase: phase, Target: target,
+			AttemptedUntil: ts(until)})
+	})
+}
+
+// MarkHomeRemovalEmptied records that a node read open removal id's home back holding nothing,
+// through target (migration 167), saying so in detail: only its target's delete and proof
+// remain. Refused when it moved meanwhile.
+func (a *Allocator) MarkHomeRemovalEmptied(ctx context.Context, id, target, detail string) error {
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.MarkHomeRemovalEmptied(ctx, ledgerdb.MarkHomeRemovalEmptiedParams{ID: id, Target: target,
+			Detail: boundRemovalDetail(detail)})
 	})
 }
 

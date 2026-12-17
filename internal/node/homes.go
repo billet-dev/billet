@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/config"
@@ -93,11 +94,11 @@ func (r *Runner) homesProbe(ctx context.Context, cmd nodeapi.WorkspaceCommand, o
 // HomeEmptier is an attacher that empties one owner's home through that owner's own access
 // point (#1465), for a removal the ledger admitted: a tunnel of its own under the home's
 // credential, a mount of the home in a mount namespace of its own, everything under its
-// root removed by descriptor following no link, within ctx, and the root read back. Its
-// answer is one of nodeapi's outcomes and the entries it removed; anything it could not
+// root removed by descriptor following no link, ended by notAfter, and the root read back.
+// Its answer is one of nodeapi's outcomes and the entries it removed; anything it could not
 // tell (the tunnel, the mount, the read back) is an error, never an outcome.
 type HomeEmptier interface {
-	Empty(ctx context.Context, home agentauth.EFSHome) (nodeapi.HomeEmptiedAnswer, error)
+	Empty(ctx context.Context, home agentauth.EFSHome, notAfter time.Time) (nodeapi.HomeEmptiedAnswer, error)
 }
 
 // homeEmpty answers the plane's emptying of an owner's EFS home, refusing one that is not
@@ -121,7 +122,12 @@ func (r *Runner) homeEmpty(ctx context.Context, cmd nodeapi.WorkspaceCommand, ou
 		return fmt.Errorf("the emptying is refused: %w", err)
 	}
 
-	got, err := emptier.Empty(ctx, home)
+	// TAKEN PAST ITS WINDOW, IT NEVER STARTS: its removal may be abandoned by then.
+	if !time.Now().Before(cmd.HomeEmpty.NotAfter) {
+		return errors.New("the emptying is refused: its window ended before this node took it")
+	}
+
+	got, err := emptier.Empty(ctx, home, cmd.HomeEmpty.NotAfter)
 	if err != nil {
 		return fmt.Errorf("empty the owner's EFS home: %w", err)
 	}

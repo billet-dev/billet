@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/workspace"
@@ -21,7 +22,7 @@ func TestAHomesRemovalIsAdmittedOnlyWhileNothingHoldsIt(t *testing.T) {
 	ctx := t.Context()
 
 	// THE WORKSPACE'S OWNER (createWorkspace's ids) STILL HOLDS THEIR HOME.
-	if _, err := a.BeginHomeRemoval(ctx, 9919, 583231, config.HomesCephFS, testPlace, "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 9919, 583231, config.HomesCephFS, testPlace, "", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "1 workspace(s) that are not destroyed") {
 		t.Fatalf("a removal while the owner's workspace runs answered %v; want it refused, naming the workspace", err)
 	}
@@ -30,17 +31,17 @@ func TestAHomesRemovalIsAdmittedOnlyWhileNothingHoldsIt(t *testing.T) {
 		t.Fatalf("a refused removal left an open record: %t, %v", open, err)
 	}
 
-	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "operator")
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator")
 	if err != nil || !r.Open || r.ID == "" || r.Org != 41 || r.User != 42 || r.Backend != config.HomesCephFS {
 		t.Fatalf("an owner holding nothing was answered %+v, %v; want an open removal", r, err)
 	}
 
-	again, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "someone else")
+	again, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "someone else")
 	if err != nil || again.ID != r.ID || again.RequestedBy != "operator" {
 		t.Fatalf("asking again answered %+v, %v; want the open removal %s resumed", again, err, r.ID)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "fsap-0123456789abcdef0", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Fatalf("an open cephfs removal resumed on efs answered %v; want it refused", err)
 	}
@@ -66,7 +67,7 @@ func TestAHomesRemovalIsAdmittedOnlyWhileNothingHoldsIt(t *testing.T) {
 		t.Fatalf("a finished removal still reads open: %t, %v", found, err)
 	}
 
-	next, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "operator")
+	next, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, testPlace, "fsap-0123456789abcdef0", "operator")
 	if err != nil || next.ID == r.ID {
 		t.Fatalf("a removal after a finished one answered %+v, %v; want a new one", next, err)
 	}
@@ -87,12 +88,12 @@ func TestAHomesRemovalIsResumedOnlyWhereItWasBegun(t *testing.T) {
 	a, _ := newWorkspaceAllocator(t)
 	ctx := t.Context()
 
-	r, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, testPlace, "operator")
+	r, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, testPlace, "", "operator")
 	if err != nil || r.Place != testPlace {
 		t.Fatalf("BeginHomeRemoval = %+v, %v", r, err)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet",
+	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet", "",
 		"operator"); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon it") {
 		t.Fatalf("a resume at another place answered %v; want it refused, saying to abandon it", err)
 	}
@@ -115,7 +116,7 @@ func TestAHomesRemovalIsResumedOnlyWhereItWasBegun(t *testing.T) {
 		t.Fatal("an abandoned removal was finished")
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet",
+	if _, err := a.BeginHomeRemoval(ctx, 71, 72, config.HomesCephFS, "cephfs another homes/billet", "",
 		"operator"); err != nil {
 		t.Fatalf("a removal after an abandoned one answered %v", err)
 	}
@@ -129,7 +130,7 @@ func TestNoHomeKeyIsRecordedUnderARemoval(t *testing.T) {
 	_, c := runningWorkspace(t, a, g, "racing")
 	ctx := t.Context()
 
-	r, err := a.BeginHomeRemoval(ctx, 61, 62, config.HomesCephFS, testPlace, "operator")
+	r, err := a.BeginHomeRemoval(ctx, 61, 62, config.HomesCephFS, testPlace, "", "operator")
 	if err != nil {
 		t.Fatalf("BeginHomeRemoval: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestAnOwedHomeKeyRefusesTheRemoval(t *testing.T) {
 		t.Fatalf("RecordComputeHome: %v", err)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "still owed their revocation") {
 		t.Fatalf("a removal with a key owed answered %v; want it refused, naming the key", err)
 	}
@@ -169,7 +170,7 @@ func TestAnOwedHomeKeyRefusesTheRemoval(t *testing.T) {
 		t.Fatalf("MarkComputeHomeRevoked: %v", err)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "operator"); err != nil {
+	if _, err := a.BeginHomeRemoval(ctx, 51, 52, config.HomesCephFS, testPlace, "", "operator"); err != nil {
 		t.Fatalf("a removal with its key revoked answered %v; want it admitted", err)
 	}
 }
@@ -190,7 +191,7 @@ func TestAHomesRemovalNamesItsOwnerBackendAndAsker(t *testing.T) {
 		{1, 1, config.HomesCephFS, " "},
 		{1, 1, config.HomesCephFS, strings.Repeat("x", 257)},
 	} {
-		if _, err := a.BeginHomeRemoval(ctx, c.org, c.user, c.backend, testPlace, c.by); !errors.Is(err,
+		if _, err := a.BeginHomeRemoval(ctx, c.org, c.user, c.backend, testPlace, "", c.by); !errors.Is(err,
 			ErrHomeRemovalRefused) {
 			t.Errorf("BeginHomeRemoval(%d, %d, %q, asker of %d bytes) answered %v; want it refused", c.org, c.user, c.backend,
 				len(c.by), err)
@@ -209,7 +210,7 @@ func TestAHomesRemovalNamesItsOwnerBackendAndAsker(t *testing.T) {
 		t.Errorf("an invalid byte was kept as %q", got)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 1, 1, config.HomesCephFS, "", "operator"); !errors.Is(err,
+	if _, err := a.BeginHomeRemoval(ctx, 1, 1, config.HomesCephFS, "", "", "operator"); !errors.Is(err,
 		ErrHomeRemovalRefused) {
 		t.Errorf("a removal naming no place answered %v", err)
 	}
@@ -223,12 +224,12 @@ func TestTheOpenRemovalsOfABackendAreListed(t *testing.T) {
 
 	const efsPlace = "efs us-west-2 fs-0123456789abcdef0"
 
-	first, err := a.BeginHomeRemoval(ctx, 81, 1, config.HomesEFS, efsPlace, "operator")
+	first, err := a.BeginHomeRemoval(ctx, 81, 1, config.HomesEFS, efsPlace, "fsap-0123456789abcdef0", "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	done, err := a.BeginHomeRemoval(ctx, 81, 2, config.HomesEFS, efsPlace, "operator")
+	done, err := a.BeginHomeRemoval(ctx, 81, 2, config.HomesEFS, efsPlace, "fsap-0123456789abcdef0", "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +238,7 @@ func TestTheOpenRemovalsOfABackendAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	given, err := a.BeginHomeRemoval(ctx, 81, 3, config.HomesEFS, efsPlace, "operator")
+	given, err := a.BeginHomeRemoval(ctx, 81, 3, config.HomesEFS, efsPlace, "fsap-0123456789abcdef0", "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +247,11 @@ func TestTheOpenRemovalsOfABackendAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := a.BeginHomeRemoval(ctx, 81, 4, config.HomesCephFS, testPlace, "operator"); err != nil {
+	if _, err := a.BeginHomeRemoval(ctx, 81, 4, config.HomesCephFS, testPlace, "", "operator"); err != nil {
 		t.Fatal(err)
 	}
 
-	second, err := a.BeginHomeRemoval(ctx, 81, 5, config.HomesEFS, efsPlace, "operator")
+	second, err := a.BeginHomeRemoval(ctx, 81, 5, config.HomesEFS, efsPlace, "fsap-0123456789abcdef0", "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,5 +263,113 @@ func TestTheOpenRemovalsOfABackendAreListed(t *testing.T) {
 
 	if got, err := a.OpenHomeRemovals(ctx, config.HomesEFS, 1); err != nil || len(got) != 1 || got[0].ID != first.ID {
 		t.Errorf("OpenHomeRemovals at most one = %+v, %v; want the oldest", got, err)
+	}
+}
+
+// AN EFS REMOVAL MOVES ONLY FORWARD, AND ONLY FROM WHERE IT WAS READ (#1465, migration 167): a
+// dispatch is recorded only of an open removal at its phase and target; the home is recorded
+// emptied only once, through its target; an abandonment is refused while a dispatch may still run,
+// and taken once it may not; and nothing moves a removal that moved meanwhile.
+func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	const (
+		efsPlace = "efs us-west-2 fs-0123456789abcdef0"
+		target   = "fsap-0123456789abcdef0"
+	)
+
+	r, err := a.BeginHomeRemoval(ctx, 91, 1, config.HomesEFS, efsPlace, target, "operator")
+	if err != nil || r.Target != target || r.Phase != HomeRemovalAdmitted || r.AttemptedUntil != "" {
+		t.Fatalf("BeginHomeRemoval = %+v, %v; want it bound to %s, admitted, never attempted", r, err, target)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalEmptied, target, time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("a dispatch was recorded at a phase the removal is not at")
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalAdmitted, "fsap-00000000000000000",
+		time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("a dispatch was recorded through another access point than the removal's")
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalAdmitted, target, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("AttemptHomeRemoval: %v", err)
+	}
+
+	// A DISPATCH THAT MAY STILL RUN refuses the abandonment, saying until when.
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), "may still be emptying") {
+		t.Fatalf("an abandonment while a dispatch may run answered %v; want it refused", err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, "fsap-00000000000000000", "emptied"); err == nil {
+		t.Fatal("a home was recorded emptied through another access point than the removal's")
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "a node read it back empty"); err != nil {
+		t.Fatalf("MarkHomeRemovalEmptied: %v", err)
+	}
+
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, target, "again"); err == nil {
+		t.Fatal("a home was recorded emptied twice")
+	}
+
+	got, err := a.HomeRemovals(ctx, 91, 1, 10)
+	if err != nil || len(got) != 1 || got[0].Phase != HomeRemovalEmptied || got[0].Detail != "a node read it back empty" {
+		t.Fatalf("the emptied removal reads %+v, %v", got, err)
+	}
+
+	// THE WINDOW PASSED: the abandonment is taken.
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalEmptied, target, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatalf("AttemptHomeRemoval at emptied: %v", err)
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); err != nil {
+		t.Fatalf("an abandonment once no dispatch may run answered %v", err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalEmptied, target, time.Now()); err == nil {
+		t.Fatal("a dispatch was recorded of an abandoned removal")
+	}
+
+	// A TARGET IS AN EFS REMOVAL'S, by an access point's id.
+	if _, err := a.BeginHomeRemoval(ctx, 91, 2, config.HomesCephFS, testPlace, target, "operator"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a CephFS removal naming an access point answered %v", err)
+	}
+
+	if _, err := a.BeginHomeRemoval(ctx, 91, 2, config.HomesEFS, efsPlace, "/homes/91/2", "operator"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("an EFS removal naming a path for its access point answered %v", err)
+	}
+}
+
+// THE CONTROLLER IS HANDED THE LEAST RECENTLY ATTEMPTED REMOVAL FIRST (#1465): one whose dispatch
+// keeps failing goes behind the others.
+func TestTheLeastRecentlyAttemptedRemovalIsListedFirst(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	const efsPlace = "efs us-west-2 fs-0123456789abcdef0"
+
+	first, err := a.BeginHomeRemoval(ctx, 92, 1, config.HomesEFS, efsPlace, "fsap-0123456789abcdef1", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := a.BeginHomeRemoval(ctx, 92, 2, config.HomesEFS, efsPlace, "fsap-0123456789abcdef2", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, first.ID, HomeRemovalAdmitted, first.Target,
+		time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := a.OpenHomeRemovals(ctx, config.HomesEFS, 10)
+	if err != nil || len(got) != 2 || got[0].ID != second.ID || got[1].ID != first.ID {
+		t.Fatalf("OpenHomeRemovals = %+v, %v; want the never attempted %s first", got, err, second.ID)
 	}
 }

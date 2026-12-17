@@ -235,7 +235,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.browser.learn": {
@@ -474,7 +475,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.browser.open": {
@@ -713,7 +715,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.browser.record_hosts": {
@@ -952,7 +955,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.browser.strict_egress": {
@@ -1191,7 +1195,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.browser_golden": {
@@ -1430,7 +1435,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.cleared_tokens[0].revoked": {
@@ -1669,7 +1675,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.clone.setup": {
@@ -1908,7 +1915,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.end_holders": {
@@ -2147,7 +2155,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.keep_volume": {
@@ -2386,7 +2395,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   },
   "WorkspaceCommand.network.public": {
@@ -2625,7 +2635,8 @@
         "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
         "session_token": "WorkspaceCommand.home_empty.efs.session_token",
         "expires_at": "2033-09-29T06:23:30Z"
-      }
+      },
+      "not_after": "2041-01-22T11:15:28Z"
     }
   }
 }

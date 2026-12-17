@@ -244,6 +244,7 @@
       "secret_access_key": "WorkspaceCommand.home_empty.efs.secret_access_key",
       "session_token": "WorkspaceCommand.home_empty.efs.session_token",
       "expires_at": "2033-09-29T06:23:30Z"
-    }
+    },
+    "not_after": "2041-01-22T11:15:28Z"
   }
 }

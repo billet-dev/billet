@@ -551,8 +551,12 @@ func TestANodeEmptiesAHomeAtADirectoryOfItsOwn(t *testing.T) {
 
 	var uid int64
 
-	e.emptyNFS = func(_ context.Context, d string, p int, u int64) (homeempty.Result, error) {
+	var walkEnd, hardEnd time.Time
+
+	e.emptyNFS = func(walk, hard context.Context, d string, p int, u int64) (homeempty.Result, error) {
 		dir, port, uid = d, p, u
+		walkEnd, _ = walk.Deadline()
+		hardEnd, _ = hard.Deadline()
 
 		if entries, err := os.ReadDir(d); err != nil || len(entries) != 0 {
 			t.Errorf("the mount was handed %s holding %v (%v), want a directory made for it, empty", d, entries, err)
@@ -561,9 +565,18 @@ func TestANodeEmptiesAHomeAtADirectoryOfItsOwn(t *testing.T) {
 		return homeempty.Result{Outcome: homeempty.Partial, Removed: 9}, nil
 	}
 
-	got, err := e.Empty(t.Context(), *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS)
+	notAfter := e.now().Add(50 * time.Second)
+
+	got, err := e.Empty(t.Context(), *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS, notAfter)
 	if err != nil || got != (nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyPartial, Removed: 9}) {
 		t.Fatalf("Empty = %+v, %v; want partial, 9", got, err)
+	}
+
+	// THE TUNNEL LASTS TO THE WINDOW'S END, AND THE WALK ENDS ITS RESERVE BEFORE, so the read back
+	// still has a tunnel and nothing reaches the home after the window.
+	if !hardEnd.Equal(notAfter) || !walkEnd.Equal(notAfter.Add(-homeEmptyReserve)) {
+		t.Errorf("the tunnel ends %v and the walk %v; want the window's end %v and %s before it", hardEnd, walkEnd,
+			notAfter, homeEmptyReserve)
 	}
 
 	if !strings.HasPrefix(dir, e.emptyDir+"/home-") || port <= 0 || uid != 1_000_000_000 {
@@ -576,7 +589,7 @@ func TestANodeEmptiesAHomeAtADirectoryOfItsOwn(t *testing.T) {
 
 	// A HOME THIS NODE MAY NOT EMPTY IS REFUSED BEFORE ANYTHING IS MOUNTED.
 	mounts := 0
-	e.emptyNFS = func(context.Context, string, int, int64) (homeempty.Result, error) {
+	e.emptyNFS = func(context.Context, context.Context, string, int, int64) (homeempty.Result, error) {
 		mounts++
 
 		return homeempty.Result{Outcome: homeempty.Emptied}, nil
@@ -592,7 +605,7 @@ func TestANodeEmptiesAHomeAtADirectoryOfItsOwn(t *testing.T) {
 		home := *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS
 		change(&home)
 
-		if got, err := e.Empty(t.Context(), home); err == nil {
+		if got, err := e.Empty(t.Context(), home, notAfter); err == nil {
 			t.Errorf("an emptying with %s answered %+v", name, got)
 		}
 	}
@@ -600,8 +613,14 @@ func TestANodeEmptiesAHomeAtADirectoryOfItsOwn(t *testing.T) {
 	none := nodeEFSHomesAt4()
 	none.emptyNFS = e.emptyNFS
 
-	if got, err := none.Empty(t.Context(), *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS); err == nil {
+	if got, err := none.Empty(t.Context(), *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS,
+		notAfter); err == nil {
 		t.Errorf("a node naming no state directory answered %+v", got)
+	}
+
+	if got, err := e.Empty(t.Context(), *efsRequest(apA, 1_000_000_000, "ASIAEXAMPLEEXAMPLE01").EFS,
+		e.now().Add(homeEmptyReserve)); err == nil {
+		t.Errorf("a window ending within the reserve answered %+v", got)
 	}
 
 	if mounts != 0 {

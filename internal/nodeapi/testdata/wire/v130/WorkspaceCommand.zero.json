@@ -203,6 +203,7 @@
       "secret_access_key": "",
       "session_token": "",
       "expires_at": "0001-01-01T00:00:00Z"
-    }
+    },
+    "not_after": "0001-01-01T00:00:00Z"
   }
 }

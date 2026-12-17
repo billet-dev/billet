@@ -1,12 +1,14 @@
 // Package awsefs is billet's client for the EFS calls the control plane's credential
-// homes need (#1176): create and describe an owner's access point, describe the file
-// system and its policy, and list its mount targets. EFS speaks REST with JSON bodies,
-// signed by billet's own signer.
+// homes need (#1176): create, describe and, for a home's removal, delete an owner's access
+// point, describe the file system and its policy, and list its mount targets. EFS speaks REST
+// with JSON bodies, signed by billet's own signer.
 //
-// IT CREATES AND NEVER DELETES. An owner's home is kept across every workspace of
-// theirs and outlives each, so nothing here removes an access point or changes a
-// policy; IAMActions is exactly what is called, and the control plane's grant is built
-// from it.
+// IT DELETES ONE THING: an owner's access point, for a removal of their home an operator or the
+// owner asked and the ledger admitted (#1465), once a node emptied the home through it, the
+// delete proved only by a describe answering it not found. An owner's home otherwise outlives
+// every workspace of theirs, and no policy is ever changed; IAMActions is exactly what is
+// called, and the control plane's grant is built from it, its delete held to a home's access
+// point by billet's tag.
 //
 // A LEAF BESIDE internal/awssts: billet's signer, its credential chain, config's
 // partition rule and efshome's words, and nothing that reaches the ledger.

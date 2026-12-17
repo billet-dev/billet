@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 
@@ -50,9 +51,9 @@ func Empty(ctx context.Context, root int) (Result, error) {
 		return Result{}, errors.New("homeempty: the home's root is not a directory")
 	}
 
-	e := emptier{ctx: ctx, dev: uint64(self.Dev)} //nolint:unconvert // Dev's type differs by platform
+	e := emptier{dev: devOf(&self)}
 
-	if err := e.children(root, &self); err != nil {
+	if err := e.children(ctx, root, &self); err != nil {
 		return Result{}, err
 	}
 
@@ -75,14 +76,13 @@ func Empty(ctx context.Context, root int) (Result, error) {
 
 // emptier is one emptying's state.
 type emptier struct {
-	ctx     context.Context
 	dev     uint64
 	removed int64
 	stuck   bool
 }
 
 // children removes every entry of the directory dir, whose stat is st.
-func (e *emptier) children(dir int, st *unix.Stat_t) error {
+func (e *emptier) children(ctx context.Context, dir int, st *unix.Stat_t) error {
 	// A DIRECTORY ITS OWNER MAY NOT WRITE OR ENTER is made so, which the owner may.
 	if st.Mode&0o700 != 0o700 {
 		if err := unix.Fchmod(dir, 0o700); err != nil {
@@ -90,26 +90,45 @@ func (e *emptier) children(dir int, st *unix.Stat_t) error {
 		}
 	}
 
-	list, err := names(dir)
+	// IN BATCHES, the bound asked between them: a directory too large to read whole within it is
+	// still gone on with.
+	dup, err := unix.Openat(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return e.stuckOr(err, "read a directory")
 	}
 
-	for _, n := range list {
-		if e.ctx.Err() != nil {
+	f := os.NewFile(uintptr(dup), "home-dir")
+	defer f.Close()
+
+	for ctx.Err() == nil {
+		batch, err := f.Readdirnames(readBatch)
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 
-		if err := e.entry(dir, n); err != nil {
-			return err
+		if err != nil {
+			return e.stuckOr(err, "read a directory")
+		}
+
+		for _, n := range batch {
+			if ctx.Err() != nil {
+				return nil
+			}
+
+			if err := e.entry(ctx, dir, n); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
 }
 
+// readBatch is how many names a directory is read in at a time.
+const readBatch = 256
+
 // entry removes the entry name of dir, emptying it first when it is a directory.
-func (e *emptier) entry(dir int, name string) error {
+func (e *emptier) entry(ctx context.Context, dir int, name string) error {
 	var st unix.Stat_t
 	if err := unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -120,7 +139,7 @@ func (e *emptier) entry(dir int, name string) error {
 	}
 
 	// ANOTHER FILESYSTEM is never entered or removed.
-	if uint64(st.Dev) != e.dev { //nolint:unconvert // Dev's type differs by platform
+	if devOf(&st) != e.dev {
 		e.stuck = true
 
 		return nil
@@ -130,7 +149,7 @@ func (e *emptier) entry(dir int, name string) error {
 		return e.unlink(dir, name, 0)
 	}
 
-	sub, err := e.openDir(dir, name)
+	sub, err := e.openDir(dir, name, &st)
 	if err != nil {
 		return e.stuckOr(err, "open a directory")
 	}
@@ -146,20 +165,22 @@ func (e *emptier) entry(dir int, name string) error {
 	}
 
 	if err == nil {
-		err = e.children(sub, &subSt)
+		err = e.children(ctx, sub, &subSt)
 	}
 
 	_ = unix.Close(sub)
 
-	if err != nil || e.ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil {
 		return err
 	}
 
 	return e.unlink(dir, name, unix.AT_REMOVEDIR)
 }
 
-// openDir opens dir's directory name following no link, made enterable first when it is not.
-func (e *emptier) openDir(dir int, name string) (int, error) {
+// openDir opens dir's directory name following no link, made enterable first when it is not:
+// through a descriptor pinned to the directory st read, never by its name, which a link put there
+// meanwhile would have the change follow.
+func (e *emptier) openDir(dir int, name string, st *unix.Stat_t) (int, error) {
 	const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 
 	fd, err := unix.Openat(dir, name, flags, 0)
@@ -167,7 +188,7 @@ func (e *emptier) openDir(dir int, name string) (int, error) {
 		return fd, err
 	}
 
-	if err := unix.Fchmodat(dir, name, 0o700, 0); err != nil {
+	if err := chmodPinned(dir, name, st); err != nil {
 		return -1, err
 	}
 

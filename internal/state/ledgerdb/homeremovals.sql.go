@@ -12,7 +12,7 @@ import (
 const abandonHomeRemoval = `-- name: AbandonHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'abandoned', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing'
+ WHERE id = $3 AND state = 'removing' AND attempted_until <= $2
 `
 
 type AbandonHomeRemovalParams struct {
@@ -21,9 +21,38 @@ type AbandonHomeRemovalParams struct {
 	ID         string
 }
 
-// Records an open removal an operator gave up, saying who and why. Only an open row moves.
+// Records an open removal an operator gave up, saying who and why. Only an open row moves, and only
+// once no dispatch of it may still be running (migration 167).
 func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, abandonHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const attemptHomeRemoval = `-- name: AttemptHomeRemoval :execrows
+UPDATE home_removals
+   SET attempted_until = $1
+ WHERE id = $2 AND state = 'removing' AND phase = $3 AND target = $4
+`
+
+type AttemptHomeRemovalParams struct {
+	AttemptedUntil string
+	ID             string
+	Phase          string
+	Target         string
+}
+
+// Records that an open removal at phase is about to be dispatched, and may run until until. Only an
+// open row at that phase, bound to that target, moves.
+func (q *Queries) AttemptHomeRemoval(ctx context.Context, arg AttemptHomeRemovalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, attemptHomeRemoval,
+		arg.AttemptedUntil,
+		arg.ID,
+		arg.Phase,
+		arg.Target,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -95,8 +124,8 @@ func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalPa
 }
 
 const insertHomeRemoval = `-- name: InsertHomeRemoval :exec
-INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'removing')
+INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state, target)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'removing', $8)
 `
 
 type InsertHomeRemovalParams struct {
@@ -107,9 +136,11 @@ type InsertHomeRemovalParams struct {
 	Place       string
 	RequestedBy string
 	RequestedAt string
+	Target      string
 }
 
-// Records an admitted removal, open. The partial unique index refuses a second open one.
+// Records an admitted removal, open, bound to its target (migration 167). The partial unique index
+// refuses a second open one.
 func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalParams) error {
 	_, err := q.db.ExecContext(ctx, insertHomeRemoval,
 		arg.ID,
@@ -119,12 +150,14 @@ func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalPa
 		arg.Place,
 		arg.RequestedBy,
 		arg.RequestedAt,
+		arg.Target,
 	)
 	return err
 }
 
 const listHomeRemovalsOfOwner = `-- name: ListHomeRemovalsOfOwner :many
-SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2
  ORDER BY requested_at DESC, id DESC
@@ -158,6 +191,9 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 			&i.State,
 			&i.Detail,
 			&i.FinishedAt,
+			&i.Target,
+			&i.Phase,
+			&i.AttemptedUntil,
 		); err != nil {
 			return nil, err
 		}
@@ -173,10 +209,11 @@ func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemov
 }
 
 const listOpenHomeRemovals = `-- name: ListOpenHomeRemovals :many
-SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until
   FROM home_removals
  WHERE backend = $1 AND state = 'removing'
- ORDER BY requested_at, id
+ ORDER BY attempted_until, requested_at, id
  LIMIT CAST($2 AS BIGINT)
 `
 
@@ -185,7 +222,8 @@ type ListOpenHomeRemovalsParams struct {
 	RowLimit int64
 }
 
-// Every removal on a backend not yet proved done, oldest first: what the controller carries out.
+// Every removal on a backend not yet proved done, least recently attempted first, then oldest:
+// what the controller carries out.
 func (q *Queries) ListOpenHomeRemovals(ctx context.Context, arg ListOpenHomeRemovalsParams) ([]HomeRemoval, error) {
 	rows, err := q.db.QueryContext(ctx, listOpenHomeRemovals, arg.Backend, arg.RowLimit)
 	if err != nil {
@@ -206,6 +244,9 @@ func (q *Queries) ListOpenHomeRemovals(ctx context.Context, arg ListOpenHomeRemo
 			&i.State,
 			&i.Detail,
 			&i.FinishedAt,
+			&i.Target,
+			&i.Phase,
+			&i.AttemptedUntil,
 		); err != nil {
 			return nil, err
 		}
@@ -218,6 +259,28 @@ func (q *Queries) ListOpenHomeRemovals(ctx context.Context, arg ListOpenHomeRemo
 		return nil, err
 	}
 	return items, nil
+}
+
+const markHomeRemovalEmptied = `-- name: MarkHomeRemovalEmptied :execrows
+UPDATE home_removals
+   SET phase = 'emptied', detail = $1
+ WHERE id = $2 AND state = 'removing' AND phase = 'admitted' AND target = $3
+`
+
+type MarkHomeRemovalEmptiedParams struct {
+	Detail string
+	ID     string
+	Target string
+}
+
+// Records that a node read an open removal's home back holding nothing, through its target. Only an
+// open, admitted row bound to that target moves.
+func (q *Queries) MarkHomeRemovalEmptied(ctx context.Context, arg MarkHomeRemovalEmptiedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markHomeRemovalEmptied, arg.Detail, arg.ID, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const noteHomeRemoval = `-- name: NoteHomeRemoval :execrows
@@ -241,7 +304,8 @@ func (q *Queries) NoteHomeRemoval(ctx context.Context, arg NoteHomeRemovalParams
 }
 
 const readOpenHomeRemoval = `-- name: ReadOpenHomeRemoval :one
-SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until
   FROM home_removals
  WHERE org_id = $1 AND user_id = $2 AND state = 'removing'
 `
@@ -266,6 +330,9 @@ func (q *Queries) ReadOpenHomeRemoval(ctx context.Context, arg ReadOpenHomeRemov
 		&i.State,
 		&i.Detail,
 		&i.FinishedAt,
+		&i.Target,
+		&i.Phase,
+		&i.AttemptedUntil,
 	)
 	return i, err
 }

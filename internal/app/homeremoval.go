@@ -9,6 +9,7 @@ import (
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
@@ -33,7 +34,8 @@ type homeRemoverClient interface {
 
 // homeRemovalLedger is what a removal asks of the ledger: the allocator, or a test's.
 type homeRemovalLedger interface {
-	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, by string) (alloc.HomeRemoval, error)
+	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
+		error)
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
 	FinishHomeRemoval(ctx context.Context, id, detail string) error
 	NoteHomeRemoval(ctx context.Context, id, detail string) error
@@ -60,10 +62,17 @@ func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org
 	switch cfg.HomesBackend() {
 	case config.HomesCephFS:
 	case config.HomesEFS:
-		efs := cfg.Server.Workspaces.Homes.EFS
+		deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+		if err != nil {
+			return alloc.HomeRemoval{}, err
+		}
 
-		return a.BeginHomeRemoval(ctx, org, user, config.HomesEFS, config.EFSHomesPlace(efs.Region,
-			efs.FileSystemID), by)
+		homes, err := NewEFSHomes(*cfg.Server.Workspaces.Homes.EFS, deployment, a)
+		if err != nil {
+			return alloc.HomeRemoval{}, err
+		}
+
+		return removeEFSHome(ctx, a, homes, org, user, by)
 	default:
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: server.workspaces.homes names no backend, so no home was made",
 			ErrHomeRemovalUnavailable)
@@ -110,7 +119,7 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 		return alloc.HomeRemoval{}, fmt.Errorf("where the home is reached could not be told: %w", err)
 	}
 
-	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesCephFS, place, by)
+	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesCephFS, place, "", by)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
 	}
@@ -168,9 +177,9 @@ func WaitHomeRemoval(ctx context.Context, a *alloc.Allocator, org, user int64, i
 
 		var now alloc.HomeRemoval
 
-		for _, r := range all {
-			if r.ID == id {
-				now = r
+		for i := range all {
+			if all[i].ID == id {
+				now = all[i]
 			}
 		}
 
@@ -188,4 +197,80 @@ func WaitHomeRemoval(ctx context.Context, a *alloc.Allocator, org, user int64, i
 		case <-t.C:
 		}
 	}
+}
+
+// efsRemovalLedger is what an EFS home's admission asks of the ledger: the allocator, or a test's.
+type efsRemovalLedger interface {
+	homeRemovalLedger
+	WorkspaceNodes(ctx context.Context) ([]alloc.WorkspaceNode, error)
+	EFSHomeProbes(ctx context.Context) ([]alloc.EFSHomeProbe, error)
+}
+
+// efsRemovalTargets is what an EFS home's admission asks of the homes: EFSHomes, or a test's.
+type efsRemovalTargets interface {
+	RemovalTarget(ctx context.Context, owner agentauth.Owner) (string, error)
+	Where() string
+	FileSystem() string
+}
+
+// removeEFSHome admits the removal of owner org/user's EFS home, bound to the access point the
+// file system holds for them (#1465). AN UNAVAILABLE REMOVAL OPENS NOTHING: one no node can carry
+// out (none at the emptying's wire has proved it reaches this file system) would hold the owner's
+// starts for nothing, and one whose access point could not be found or told apart is refused. An
+// owner the ledger and the file system hold no access point for has nothing to remove, and the
+// removal is recorded done at once, saying so.
+func removeEFSHome(ctx context.Context, a efsRemovalLedger, homes efsRemovalTargets, org, user int64, by string,
+) (alloc.HomeRemoval, error) {
+	if err := efsRemovalAvailable(ctx, a, homes.FileSystem()); err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
+	target, err := homes.RemovalTarget(ctx, agentauth.Owner{Org: org, User: user})
+	if err != nil {
+		return alloc.HomeRemoval{}, fmt.Errorf("the owner's access point could not be found: %w", err)
+	}
+
+	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesEFS, homes.Where(), target, by)
+	if err != nil || removal.Target != "" {
+		return removal, err
+	}
+
+	const none = "no access point of the owner's is recorded or listed on the file system: there is nothing to remove"
+	if err := a.FinishHomeRemoval(ctx, removal.ID, none); err != nil {
+		return removal, fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
+	}
+
+	removal.Open, removal.Detail = false, none
+
+	return removal, nil
+}
+
+// efsRemovalAvailable is nil once a node at the emptying's wire has recorded a probe of fileSystem,
+// which only a node attaching its homes answers.
+func efsRemovalAvailable(ctx context.Context, a efsRemovalLedger, fileSystem string) error {
+	nodes, err := a.WorkspaceNodes(ctx)
+	if err != nil {
+		return err
+	}
+
+	probes, err := a.EFSHomeProbes(ctx)
+	if err != nil {
+		return err
+	}
+
+	probed := map[string]bool{}
+	for _, p := range probes {
+		if p.FileSystem == fileSystem {
+			probed[p.Node] = true
+		}
+	}
+
+	for _, n := range nodes {
+		if n.Wire >= nodeapi.VersionHomeEmpty && probed[n.Name] {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: no node at wire %d has proved it reaches %s, and only one can empty a home there; "+
+		"upgrade a node that attaches EFS homes", ErrHomeRemovalUnavailable, nodeapi.VersionHomeEmpty, fileSystem)
 }

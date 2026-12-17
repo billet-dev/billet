@@ -17,14 +17,16 @@ SELECT CAST(COUNT(*) AS BIGINT)
 
 -- name: ReadOpenHomeRemoval :one
 -- An owner's removal that is not yet proved done, if there is one.
-SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id AND state = 'removing';
 
 -- name: InsertHomeRemoval :exec
--- Records an admitted removal, open. The partial unique index refuses a second open one.
-INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state)
-VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing');
+-- Records an admitted removal, open, bound to its target (migration 167). The partial unique index
+-- refuses a second open one.
+INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, requested_at, state, target)
+VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing', @target);
 
 -- name: FinishHomeRemoval :execrows
 -- Records an open removal proved done. Only an open row moves.
@@ -33,10 +35,11 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing';
 
 -- name: AbandonHomeRemoval :execrows
--- Records an open removal an operator gave up, saying who and why. Only an open row moves.
+-- Records an open removal an operator gave up, saying who and why. Only an open row moves, and only
+-- once no dispatch of it may still be running (migration 167).
 UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing';
+ WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
 
 -- name: NoteHomeRemoval :execrows
 -- Records what an open removal's last attempt could not tell, leaving it open.
@@ -46,16 +49,33 @@ UPDATE home_removals
 
 -- name: ListHomeRemovalsOfOwner :many
 -- An owner's removals, newest first.
-SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id
  ORDER BY requested_at DESC, id DESC
  LIMIT CAST(@row_limit AS BIGINT);
 
 -- name: ListOpenHomeRemovals :many
--- Every removal on a backend not yet proved done, oldest first: what the controller carries out.
-SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at
+-- Every removal on a backend not yet proved done, least recently attempted first, then oldest:
+-- what the controller carries out.
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until
   FROM home_removals
  WHERE backend = @backend AND state = 'removing'
- ORDER BY requested_at, id
+ ORDER BY attempted_until, requested_at, id
  LIMIT CAST(@row_limit AS BIGINT);
+
+-- name: AttemptHomeRemoval :execrows
+-- Records that an open removal at phase is about to be dispatched, and may run until until. Only an
+-- open row at that phase, bound to that target, moves.
+UPDATE home_removals
+   SET attempted_until = @attempted_until
+ WHERE id = @id AND state = 'removing' AND phase = @phase AND target = @target;
+
+-- name: MarkHomeRemovalEmptied :execrows
+-- Records that a node read an open removal's home back holding nothing, through its target. Only an
+-- open, admitted row bound to that target moves.
+UPDATE home_removals
+   SET phase = 'emptied', detail = @detail
+ WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND target = @target;

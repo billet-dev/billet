@@ -353,6 +353,10 @@ type WorkspaceCommand struct {
 // to that access point, which the file system's policy lets reach nothing else.
 type HomeEmpty struct {
 	EFS *EFSHomeDelivery `json:"efs"`
+	// NotAfter is when the node stops emptying, on the plane's clock, and a command it takes at or
+	// after it is refused unstarted: the plane records it before it sends the command, so no
+	// emptying is running past the window its removal's abandonment waits out.
+	NotAfter time.Time `json:"not_after"`
 }
 
 // LogValue renders a home to empty without its credential.
@@ -367,8 +371,11 @@ func (h HomeEmpty) LogValue() slog.Value {
 // Check refuses a home a node could not empty as written. Its words name a field, never a
 // credential.
 func (h HomeEmpty) Check() error {
-	if h.EFS == nil {
+	switch {
+	case h.EFS == nil:
 		return errors.New("a home to empty names no EFS file system")
+	case h.NotAfter.IsZero():
+		return errors.New("a home to empty does not say when its emptying ends")
 	}
 
 	return h.EFS.check()

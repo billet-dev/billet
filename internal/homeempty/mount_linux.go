@@ -12,12 +12,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// EmptyNFS mounts the EFS home a tunnel carries on 127.0.0.1:port at the empty directory
-// dir, in a mount namespace of its own that only this call's thread holds, so no other
-// process, and no other goroutine of this one, ever sees the home; empties it (Empty),
-// after proving its root is owned by uid, the uid its access point forces; and unmounts it.
-// The thread ends with the call, its namespace with it, whatever became of the unmount.
-func EmptyNFS(ctx context.Context, dir string, port int, uid int64) (Result, error) {
+// ErrThreadNotHome is a thread that mounted a home in a namespace of its own and could not go back
+// to its own: it ends with its goroutine, unless it is the process's first, which the runtime parks
+// for good, still in that namespace, until the node restarts.
+var ErrThreadNotHome = errors.New("homeempty: a thread that emptied a home could not go back to its own mount " +
+	"namespace; restart the node")
+
+// EmptyNFS mounts the EFS home a tunnel carries on 127.0.0.1:port at the empty directory dir, in a
+// mount namespace of its own that only this call's thread holds, so no other process, and no other
+// goroutine of this one, ever sees the home; empties it (Empty) within walk, after proving its root
+// is owned by uid, the uid its access point forces; unmounts it; and puts the thread back in its
+// own namespace before it ends, as a VMM's scratch is mounted (the firecracker provider's
+// inVMMNamespace), since the process's first thread, parked rather than ended, would otherwise
+// keep the home's namespace for good. It answers by hard's end whatever the thread is doing: a
+// mount that has not answered then is given up, and its tunnel, closed at hard by its caller,
+// fails it.
+func EmptyNFS(walk, hard context.Context, dir string, port int, uid int64) (Result, error) {
 	type answer struct {
 		res Result
 		err error
@@ -26,39 +36,73 @@ func EmptyNFS(ctx context.Context, dir string, port int, uid int64) (Result, err
 	done := make(chan answer, 1)
 
 	go func() {
-		// NEVER UNLOCKED: the thread leaves the process with this goroutine, and the
-		// namespace it alone held goes with it.
+		// NEVER UNLOCKED, even back home, since its filesystem attributes stay its own.
 		runtime.LockOSThread()
 
-		res, err := emptyInNamespace(ctx, dir, port, uid)
+		res, err := emptyInNamespace(walk, dir, port, uid)
 		done <- answer{res, err}
 	}()
 
-	a := <-done
-
-	return a.res, a.err
+	select {
+	case a := <-done:
+		return a.res, a.err
+	case <-hard.Done():
+		return Result{}, fmt.Errorf("homeempty: the emptying did not end within its window: %w", hard.Err())
+	}
 }
 
 // emptyInNamespace is EmptyNFS on its locked thread.
 func emptyInNamespace(ctx context.Context, dir string, port int, uid int64) (Result, error) {
+	if err := unix.Unshare(unix.CLONE_FS); err != nil {
+		return Result{}, fmt.Errorf("homeempty: unshare the thread's filesystem attributes: %w", err)
+	}
+
+	home, err := unix.Open("/proc/thread-self/ns/mnt", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return Result{}, fmt.Errorf("homeempty: open the thread's own mount namespace: %w", err)
+	}
+	defer unix.Close(home)
+
 	if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
 		return Result{}, fmt.Errorf("homeempty: a mount namespace of its own: %w", err)
 	}
 
-	// NOTHING MOUNTED HERE REACHES THE HOST'S NAMESPACE.
-	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
-		return Result{}, fmt.Errorf("homeempty: make the namespace's mounts private: %w", err)
+	res, err := mountAndEmpty(ctx, dir, port, uid)
+
+	// BACK HOME BEFORE IT ENDS: the namespace, its last holder gone, goes with the home's mount.
+	if homeErr := unix.Setns(home, unix.CLONE_NEWNS); homeErr != nil {
+		return Result{}, errors.Join(err, fmt.Errorf("%w: %w", ErrThreadNotHome, homeErr))
+	}
+
+	return res, err
+}
+
+// mountAndEmpty is the namespace's work: its mounts made slaves of the host's, so nothing made here
+// reaches the host and a host's unmount reaches here; the home mounted at dir, proved uid's, and
+// emptied; and unmounted.
+func mountAndEmpty(ctx context.Context, dir string, port int, uid int64) (Result, error) {
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); err != nil {
+		return Result{}, fmt.Errorf("homeempty: make the namespace's mounts slaves of the host's: %w", err)
 	}
 
 	opts := "vers=4.1,proto=tcp,port=" + strconv.Itoa(port) + ",addr=127.0.0.1,soft,timeo=100,retrans=1," +
-		"rsize=1048576,wsize=1048576"
+		"rsize=1048576,wsize=1048576,nosharecache"
 
-	// ON THIS THREAD, the namespace's only one: a mount made on another would be the host's.
-	if err := mountWithin(ctx, dir, opts); err != nil {
+	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 
-	defer func() { _ = unix.Unmount(dir, unix.MNT_DETACH) }()
+	// ON THIS THREAD, the namespace's only one: a mount made on another would be the host's.
+	if err := unix.Mount("127.0.0.1:/", dir, "nfs4", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, opts); err != nil {
+		return Result{}, fmt.Errorf("homeempty: mount the home: %w", err)
+	}
+
+	// AN UNMOUNT REFUSED LEAVES NOTHING: the namespace goes, with the mount, once its thread is home.
+	defer func() {
+		if err := unix.Unmount(dir, unix.MNT_DETACH); err != nil {
+			return
+		}
+	}()
 
 	root, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -77,19 +121,4 @@ func emptyInNamespace(ctx context.Context, dir string, port int, uid int64) (Res
 	}
 
 	return Empty(ctx, root)
-}
-
-// mountWithin mounts the home at dir on this thread. mount(2) is not interrupted by ctx: a soft
-// mount (timeo=100, retrans=1) answers within its own timeouts, and ctx's end before it began is
-// answered at once.
-func mountWithin(ctx context.Context, dir, opts string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if err := unix.Mount("127.0.0.1:/", dir, "nfs4", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, opts); err != nil {
-		return fmt.Errorf("homeempty: mount the home: %w", err)
-	}
-
-	return nil
 }
