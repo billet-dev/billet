@@ -43,9 +43,10 @@ type runHomes struct {
 	// now is the clock the run records its windows on, nil where a test reads no window.
 	now    func() time.Time
 	target string
-	// targetErr fails every search for the owner's target; asked counts them.
+	// targetErr fails every search for the owner's target; asked counts them, and owners says whose.
 	targetErr error
 	asked     int
+	owners    []agentauth.Owner
 	held      map[string]bool
 	tags      map[string]string
 	// authorizeErr fails every tag; authorityErr every read of one; afterAuthorize is run once a tag
@@ -107,11 +108,12 @@ func (h *runHomes) inWindow(ctx context.Context, what string) {
 	}
 }
 
-func (h *runHomes) RemovalTarget(context.Context, agentauth.Owner) (string, error) {
+func (h *runHomes) RemovalTarget(_ context.Context, owner agentauth.Owner) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	h.asked++
+	h.owners = append(h.owners, owner)
 
 	return h.target, h.targetErr
 }
@@ -1506,8 +1508,10 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 
 	// ASKED AGAIN BEFORE A NEW HOME IS GIVEN: the ledger still records the access point the removal deleted,
 	// and no removal is bound to it again.
-	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusConflict) {
-		t.Fatalf("a request after the removal was carried out: %v; want 409", err)
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusConflict) ||
+		!errors.Is(err, refuseHomeRemovedAlready) || strings.Contains(err.Error(), targetA) {
+		t.Fatalf("a request after the removal was carried out: %v; want 409 in its own words, naming no access "+
+			"point", err)
 	}
 
 	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
@@ -1541,9 +1545,12 @@ func isRefusal(err error, status int) bool {
 func TestAnOwnersRequestIsCarriedOutOnlyThroughTheirOneAccessPoint(t *testing.T) {
 	t.Parallel()
 
-	for name, set := range map[string]func(h *runHomes){
-		"another access point": func(h *runHomes) { h.target = targetB },
-		"could not be told":    func(h *runHomes) { h.targetErr = errors.New("the listing was cut short") },
+	for name, tc := range map[string]struct {
+		set     func(h *runHomes)
+		refused bool
+	}{
+		"another access point": {func(h *runHomes) { h.target = targetB }, true},
+		"could not be told":    {func(h *runHomes) { h.targetErr = errors.New("the listing was cut short") }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1556,12 +1563,13 @@ func TestAnOwnersRequestIsCarriedOutOnlyThroughTheirOneAccessPoint(t *testing.T)
 				t.Fatal(err)
 			}
 
-			set(f.homes)
+			tc.set(f.homes)
 
 			got, err := f.remove(t)
-			if err == nil || got.ID != r.ID || f.homes.asked != 1 {
-				t.Fatalf("remove: %+v, %v (asked %d); want it refused or could-not-tell, asked once", got, err,
-					f.homes.asked)
+			if err == nil || errors.Is(err, alloc.ErrHomeRemovalRefused) != tc.refused || got.ID != r.ID ||
+				!slices.Equal(f.homes.owners, []agentauth.Owner{{Org: 9, User: 10}}) {
+				t.Fatalf("remove: %+v, %v (asked for %v); want it refused %t, owner 9/10 asked once", got, err,
+					f.homes.owners, tc.refused)
 			}
 
 			if len(f.homes.authorized) != 0 || len(f.homes.readied) != 0 || len(f.emptier.asks) != 0 ||
@@ -1574,5 +1582,110 @@ func TestAnOwnersRequestIsCarriedOutOnlyThroughTheirOneAccessPoint(t *testing.T)
 				t.Errorf("the removal reads %+v; want it open, unclaimed, still bound to %s", now, targetA)
 			}
 		})
+	}
+}
+
+// AN OPERATOR WHO NAMES A REMOVAL CARRIES ON THAT ONE OR NOTHING (#1465): an owner's request a listing showed,
+// closed since, is never followed by another removal of their home, which may since be a new one.
+func TestARemovalNamedIsCarriedOnOrNothingIs(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	listed, err := f.a.BeginHomeRemovalAs(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, alloc.OwnerActor(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.a.AbandonHomeRemoval(ctx, listed.ID, "operator bo"); err != nil {
+		t.Fatal(err)
+	}
+
+	named := f.run()
+	named.expect = listed.ID
+
+	if got, err := named.remove(ctx, 9, 10, "operator ana"); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+		got.ID != "" || !strings.Contains(err.Error(), "the owner has no open removal") {
+		t.Fatalf("remove of a closed removal: %+v, %v; want it refused, saying nothing is open, none begun", got, err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open || f.homes.asked != 0 {
+		t.Fatalf("a closed removal named began one (%t, %v), its owner's access point asked %d times", open, err,
+			f.homes.asked)
+	}
+
+	// ANOTHER OPEN IN ITS PLACE: refused, that one untouched.
+	other, err := f.a.BeginHomeRemovalAs(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, alloc.OwnerActor(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := named.remove(ctx, 9, 10, "operator ana"); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), other.ID) {
+		t.Fatalf("remove naming %s while %s is open: %v; want it refused, naming the open one", listed.ID, other.ID,
+			err)
+	}
+
+	if r := removalOf(t, f.a, 10, other.ID); !r.Open || r.Run != "" || len(f.homes.authorized) != 0 {
+		t.Fatalf("the open removal reads %+v, tagged %v; want it open and untouched", r, f.homes.authorized)
+	}
+
+	// THE ONE NAMED, OPEN: carried out.
+	named.expect = other.ID
+
+	if got, err := named.remove(ctx, 9, 10, "operator ana"); err != nil || got.ID != other.ID || got.Open {
+		t.Fatalf("remove of the open removal named: %+v, %v; want it done", got, err)
+	}
+}
+
+// AN OWNER READS THE REMOVAL WHOSE MOVE CAME LAST (#1465): by the trail's sequence, never by when each was
+// asked, which a clock stepped back between them orders the other way.
+func TestAnOwnerReadsTheRemovalWhoseMoveCameLast(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
+			FileSystemID: "fs-0123456789abcdef0"}}}}}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg, f.a)}
+	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A REMOVAL CARRIED OUT, a new access point given, then, the clock stepped back a minute, another asked
+	// and declined.
+	for i, ap := range []string{targetA, targetB} {
+		f.clock.advance(time.Duration(1-2*i) * time.Minute)
+
+		if err := f.a.RecordEFSHomeAccessPoint(ctx, "fs-0123456789abcdef0", 9, 10, alloc.EFSHomeAccessPoint{ID: ap,
+			ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + ap}); err != nil {
+			t.Fatal(err)
+		}
+
+		r, err := edge.RequestHomeRemoval(ctx, owner, 9)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if i == 0 {
+			err = f.a.FinishHomeRemoval(ctx, r.ID, "operator ana", "removed")
+		} else {
+			err = f.a.AbandonHomeRemoval(ctx, r.ID, "operator bo")
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	read, found, err := edge.HomeRemovalOf(ctx, owner, 9)
+	if err != nil || !found || read.State != apiwire.HomeRemovalAbandoned {
+		t.Fatalf("the owner reads %+v (%t, %v); want the declined one, whose move came last", read, found, err)
 	}
 }

@@ -53,6 +53,8 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	cfgPath := cli.AddConfigFlag(fs)
 	org, user := ownerFlags(fs)
 	by := fs.String("by", "", "the operator removing it, recorded with the removal (required)")
+	removalID := fs.String("removal", "", "carry on this open removal and no other: refused, and none begun, "+
+		"where it is not the owner's open one")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -73,7 +75,7 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 
 	// ONLY A BACKEND WHOSE HOMES CAN BE REMOVED OPENS THE LEDGER.
 	if b := cfg.HomesBackend(); b != config.HomesCephFS && b != config.HomesEFS {
-		_, err := app.RemoveHome(ctx, cfg, nil, *org, *user, operatorName(*by))
+		_, err := app.RemoveHomeRemoval(ctx, cfg, nil, *org, *user, operatorName(*by), *removalID)
 
 		return err
 	}
@@ -84,7 +86,7 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	}
 	defer closeDB()
 
-	removal, err := app.RemoveHome(ctx, cfg, a, *org, *user, operatorName(*by))
+	removal, err := app.RemoveHomeRemoval(ctx, cfg, a, *org, *user, operatorName(*by), *removalID)
 
 	switch {
 	case errors.Is(err, app.ErrRemovalUnread):
@@ -303,8 +305,9 @@ func openHomeRemovals(ctx context.Context, env cli.Env, a *alloc.Allocator) erro
 		fmt.Fprintf(env.Stdout, "These are the oldest %d open; carry out or decline some to see the rest.\n", listLimit)
 	}
 
-	fmt.Fprintln(env.Stdout, "Carry one out with `billet workspaces homes remove --org ID --user ID --by NAME`, or "+
-		"decline it with `billet workspaces homes abandon <removal> --by NAME`.")
+	fmt.Fprintln(env.Stdout, "Carry one out with `billet workspaces homes remove --org ID --user ID --removal "+
+		"<removal> --by NAME`, which carries on that removal and no other, or decline it with `billet workspaces "+
+		"homes abandon <removal> --by NAME`.")
 
 	return nil
 }

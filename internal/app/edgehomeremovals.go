@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -27,6 +28,11 @@ var _ api.HomeRemovals = (*edgeWorkspaces)(nil)
 // admitted at, and, for EFS, the owner's own access point by id. An *api.Refusal is an answer for the
 // person; any other error is could-not-tell.
 type homeTargetOf func(ctx context.Context, owner agentauth.Owner) (backend, place, target string, err error)
+
+// refuseHomeRemovedAlready is a request after a removal of the owner's home there was carried out, before
+// any start gave them another.
+var refuseHomeRemovedAlready = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+	Message: "your home there was removed already, and none has been given you since"}
 
 // refuseNoAccessPoint is an owner the ledger records no EFS access point for: whatever their home holds is
 // an operator's to see to, by the command that lists the file system.
@@ -124,6 +130,9 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 	r, err := e.a.BeginHomeRemovalAs(ctx, org, owner.ID, backend, place, target, alloc.OwnerActor(owner.ID))
 
 	switch {
+	case errors.Is(err, alloc.ErrHomeAlreadyRemoved):
+		// IN WORDS OF ITS OWN, never the access point the ledger names.
+		return api.HomeRemovalRecord{}, refuseHomeRemovedAlready
 	case errors.Is(err, alloc.ErrHomeRemovalRefused):
 		return api.HomeRemovalRecord{}, &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
 			Message: strings.TrimPrefix(err.Error(), alloc.ErrHomeRemovalRefused.Error()+": ")}
@@ -145,19 +154,40 @@ func (e *edgeWorkspaces) HomeRemovalOf(ctx context.Context, owner api.WorkspaceO
 		return api.HomeRemovalRecord{}, false, refused
 	}
 
-	all, err := e.a.HomeRemovals(ctx, org, owner.ID, 100)
+	// THE ONE OPEN, READ AS ITSELF.
+	open, found, err := e.a.OpenHomeRemoval(ctx, org, owner.ID)
+
+	switch {
+	case err != nil:
+		return api.HomeRemovalRecord{}, false, err
+	case found:
+		return homeRemovalRecordOf(&open), true, nil
+	}
+
+	// ELSE THE ONE WHOSE MOVE THE TRAIL RECORDS LAST, by its sequence, never by a time two removals may share.
+	events, err := e.a.HomeRemovalEvents(ctx, org, owner.ID, 1)
 	if err != nil {
 		return api.HomeRemovalRecord{}, false, err
 	}
 
-	for i := range all {
-		if all[i].Open {
-			return homeRemovalRecordOf(&all[i]), true, nil
+	if len(events) == 1 {
+		r, found, err := e.a.HomeRemoval(ctx, events[0].RemovalID)
+
+		switch {
+		case err != nil:
+			return api.HomeRemovalRecord{}, false, err
+		case !found:
+			return api.HomeRemovalRecord{}, false, fmt.Errorf("app: removal %s, which the trail names, is not "+
+				"recorded", events[0].RemovalID)
 		}
+
+		return homeRemovalRecordOf(&r), true, nil
 	}
 
-	if len(all) == 0 {
-		return api.HomeRemovalRecord{}, false, nil
+	// A LEDGER WHOSE REMOVALS ALL PREDATE THE TRAIL (migration 168): its newest, as it records them.
+	all, err := e.a.HomeRemovals(ctx, org, owner.ID, 1)
+	if err != nil || len(all) == 0 {
+		return api.HomeRemovalRecord{}, false, err
 	}
 
 	return homeRemovalRecordOf(&all[0]), true, nil

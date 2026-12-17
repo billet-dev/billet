@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +30,18 @@ func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64,
 	}
 
 	return alloc.HomeRemoval{ID: "r1", Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
+		Open: true}, nil
+}
+
+func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org, user int64, backend, place, _,
+	by string,
+) (alloc.HomeRemoval, error) {
+	f.calls = append(f.calls, "resume "+id+" "+backend+" "+place+" "+by)
+	if f.beginErr != nil {
+		return alloc.HomeRemoval{}, f.beginErr
+	}
+
+	return alloc.HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
 		Open: true}, nil
 }
 
@@ -97,7 +110,7 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 
 	a, homes := &removalLedgerFake{}, &removerFake{}
 
-	r, err := removeHome(ctx, a, homes, 9, 10, "operator")
+	r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "")
 	if err != nil || r.Open {
 		t.Fatalf("removeHome = %+v, %v; want it done", r, err)
 	}
@@ -111,35 +124,35 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 
 	// NO CAP OPENS NOTHING.
 	a, homes = &removalLedgerFake{}, &removerFake{availableErr: ceph.ErrRemovalUnavailable}
-	if _, err := removeHome(ctx, a, homes, 9, 10, "operator"); !errors.Is(err, ErrHomeRemovalUnavailable) ||
+	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", ""); !errors.Is(err, ErrHomeRemovalUnavailable) ||
 		len(a.calls) != 0 {
 		t.Fatalf("a missing cap answered %v and asked the ledger %v; want unavailable and nothing opened", err, a.calls)
 	}
 
 	// A PROBE THAT COULD NOT TELL IS NOT READ AS A MISSING CAP, and opens nothing either.
 	a, homes = &removalLedgerFake{}, &removerFake{availableErr: errors.New("signal: killed")}
-	if _, err := removeHome(ctx, a, homes, 9, 10, "operator"); err == nil || errors.Is(err,
+	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", ""); err == nil || errors.Is(err,
 		ErrHomeRemovalUnavailable) || len(a.calls) != 0 {
 		t.Fatalf("a probe that could not tell answered %v and asked the ledger %v", err, a.calls)
 	}
 
 	// A REFUSED ADMISSION REMOVES NOTHING.
 	a, homes = &removalLedgerFake{beginErr: alloc.ErrHomeRemovalRefused}, &removerFake{}
-	if _, err := removeHome(ctx, a, homes, 9, 10, "operator"); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", ""); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
 		slices.Contains(homes.calls, "remove org 9 user 10") {
 		t.Fatalf("a refused admission answered %v and asked the cluster %v; want nothing removed", err, homes.calls)
 	}
 
 	// AN OPEN REMOVAL IS NAMED WHEN THE CAP IS GONE, since starts wait on it.
 	a, homes = &removalLedgerFake{open: "r0"}, &removerFake{availableErr: ceph.ErrRemovalUnavailable}
-	if r, err := removeHome(ctx, a, homes, 9, 10, "operator"); !errors.Is(err, ErrHomeRemovalUnavailable) ||
+	if r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", ""); !errors.Is(err, ErrHomeRemovalUnavailable) ||
 		r.ID != "r0" || !strings.Contains(err.Error(), "removal r0 is open") {
 		t.Fatalf("a missing cap under an open removal answered %+v, %v; want it named", r, err)
 	}
 
 	// A PROOF TAKEN WHILE THE PLACE MOVED IS NO PROOF: the removal stays open.
 	a, homes = &removalLedgerFake{}, &removerFake{places: []string{"cephfs a homes/billet", "cephfs b homes/billet"}}
-	if r, err := removeHome(ctx, a, homes, 9, 10, "operator"); err == nil || !r.Open ||
+	if r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", ""); err == nil || !r.Open ||
 		!strings.HasPrefix(a.calls[len(a.calls)-1], "note r1 ") {
 		t.Fatalf("a removal proved after its place moved = %+v, %v, ledger %v; want it open", r, err, a.calls)
 	}
@@ -147,7 +160,7 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 	// A REMOVAL THAT COULD NOT BE PROVED STAYS OPEN, saying why.
 	a, homes = &removalLedgerFake{}, &removerFake{removeErr: errors.New("the home could not be read")}
 
-	r, err = removeHome(ctx, a, homes, 9, 10, "operator")
+	r, err = removeHomeOf(ctx, a, homes, 9, 10, "operator", "")
 	if err == nil || !r.Open || len(a.calls) != 2 || !strings.HasPrefix(a.calls[1], "note r1 ") ||
 		!strings.Contains(a.calls[1], "the home could not be read") {
 		t.Fatalf("an unproved removal = %+v, %v, ledger %v; want it open with its reason", r, err, a.calls)
@@ -161,5 +174,29 @@ func TestAHomeRemovalIsRefusedWhereThereAreNoHomes(t *testing.T) {
 	if _, err := RemoveHome(t.Context(), &config.Config{Server: &config.ServerConfig{}}, nil, 9, 10,
 		"operator"); !errors.Is(err, ErrHomeRemovalUnavailable) {
 		t.Fatalf("a deployment with no homes answered %v; want it unavailable", err)
+	}
+}
+
+// A CEPHFS REMOVAL NAMED IS RESUMED, NEVER ADMITTED (#1465): the ledger is asked for that removal alone, and
+// one it refuses removes nothing.
+func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	a, homes := &removalLedgerFake{}, &removerFake{}
+
+	r, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "r9")
+	if err != nil || r.ID != "r9" || r.Open || len(a.calls) != 2 ||
+		a.calls[0] != "resume r9 cephfs cephfs fsid homes/billet operator" {
+		t.Fatalf("removeHomeOf = %+v, %v, the ledger asked %v; want removal r9 resumed and done", r, err, a.calls)
+	}
+
+	a, homes = &removalLedgerFake{beginErr: fmt.Errorf("%w: removal r9 is not open", alloc.ErrHomeRemovalRefused)},
+		&removerFake{}
+
+	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator", "r9"); !errors.Is(err, alloc.ErrHomeRemovalRefused) ||
+		slices.Contains(homes.calls, "remove org 9 user 10") {
+		t.Fatalf("a refused resume: %v, the cluster asked %v; want it refused, nothing removed", err, homes.calls)
 	}
 }

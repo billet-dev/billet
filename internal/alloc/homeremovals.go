@@ -387,6 +387,31 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, backend, place, target string,
 	actor HomeRemovalActor,
 ) (HomeRemoval, error) {
+	return a.beginHomeRemoval(ctx, "", org, user, backend, place, target, actor)
+}
+
+// ResumeHomeRemoval is BeginHomeRemoval held to removal id, by an operator: it resumes that removal,
+// open in the transaction that reads it, and refuses anything else, never admitting one. An operator who
+// carries out the request a listing showed them names it, so a request closed meanwhile is never followed
+// by another of the owner's home, which may since be a new one.
+func (a *Allocator) ResumeHomeRemoval(ctx context.Context, id string, org, user int64, backend, place, target,
+	by string,
+) (HomeRemoval, error) {
+	if strings.TrimSpace(id) == "" {
+		return HomeRemoval{}, fmt.Errorf("%w: it names no removal to resume", ErrHomeRemovalRefused)
+	}
+
+	return a.beginHomeRemoval(ctx, id, org, user, backend, place, target, OperatorActor(by))
+}
+
+// ErrHomeAlreadyRemoved is a removal bound to an access point a removal already carried out, and so
+// deleted: the owner has been given no home through another since.
+var ErrHomeAlreadyRemoved = errors.New("the home was removed already, and none has been given since")
+
+// beginHomeRemoval is BeginHomeRemovalAs, held to the open removal expect where it names one.
+func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, user int64, backend, place,
+	target string, actor HomeRemovalActor,
+) (HomeRemoval, error) {
 	if err := actor.check(); err != nil {
 		return HomeRemoval{}, err
 	}
@@ -431,6 +456,20 @@ func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, bac
 		open, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: org, UserID: user})
 
 		resume := err == nil
+
+		// THE REMOVAL NAMED, OPEN NOW, OR NOTHING: none is admitted in its place.
+		if expect != "" {
+			switch {
+			case !resume && !errors.Is(err, sql.ErrNoRows):
+				return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
+			case !resume:
+				return fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; none is begun in "+
+					"its place", ErrHomeRemovalRefused, expect)
+			case open.ID != expect:
+				return fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; none is begun in "+
+					"its place", ErrHomeRemovalRefused, expect, open.ID)
+			}
+		}
 
 		// AN OWNER'S REQUEST IS ANSWERED THE OPEN REMOVAL AS IT IS, whoever opened it and wherever: the checks
 		// below are an operator's resume, and their words name access points and places the owner is not told.
@@ -499,8 +538,8 @@ func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, bac
 			}
 
 			if removed > 0 {
-				return fmt.Errorf("%w: the home that access point %s reached was removed already, and no home has been "+
-					"given since", ErrHomeRemovalRefused, target)
+				return fmt.Errorf("%w: %w: through access point %s", ErrHomeRemovalRefused, ErrHomeAlreadyRemoved,
+					target)
 			}
 		}
 

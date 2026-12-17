@@ -40,6 +40,8 @@ type homeRemoverClient interface {
 type homeRemovalLedger interface {
 	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
 		error)
+	ResumeHomeRemoval(ctx context.Context, id string, org, user int64, backend, place, target, by string) (
+		alloc.HomeRemoval, error)
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
 	FinishHomeRemoval(ctx context.Context, id, by, detail string) error
 	NoteHomeRemoval(ctx context.Context, id, detail string) error
@@ -62,10 +64,18 @@ type homeRemovalLedger interface {
 // which this host's control plane asks for it (EmptyHomeThrough).
 func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
 ) (alloc.HomeRemoval, error) {
+	return RemoveHomeRemoval(ctx, cfg, a, org, user, by, "")
+}
+
+// RemoveHomeRemoval is RemoveHome held to removal, where it names one: that removal, open as it is
+// carried on, or nothing, never another admitted in its place (alloc.ResumeHomeRemoval).
+func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by,
+	removal string,
+) (alloc.HomeRemoval, error) {
 	switch cfg.HomesBackend() {
 	case config.HomesCephFS:
 	case config.HomesEFS:
-		return removeEFSHomeOf(ctx, cfg, a, org, user, by)
+		return removeEFSHomeOf(ctx, cfg, a, org, user, by, removal)
 	default:
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: server.workspaces.homes names no backend, so no home was made",
 			ErrHomeRemovalUnavailable)
@@ -87,11 +97,12 @@ func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
 	}
 
-	return removeHome(ctx, a, remover, org, user, by)
+	return removeHomeOf(ctx, a, remover, org, user, by, removal)
 }
 
-// removeHome is RemoveHome over a ledger and a cluster a test replaces.
-func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by string,
+// removeHomeOf is RemoveHomeRemoval over a ledger and a cluster a test replaces.
+func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by,
+	expect string,
 ) (alloc.HomeRemoval, error) {
 	if err := homes.RemovalAvailable(ctx); err != nil {
 		// AN OPEN REMOVAL IS NAMED, since starts wait on it while it stays open.
@@ -112,7 +123,15 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 		return alloc.HomeRemoval{}, fmt.Errorf("where the home is reached could not be told: %w", err)
 	}
 
-	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesCephFS, place, "", by)
+	begin := a.BeginHomeRemoval
+	if expect != "" {
+		begin = func(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
+			error) {
+			return a.ResumeHomeRemoval(ctx, expect, org, user, backend, place, target, by)
+		}
+	}
+
+	removal, err := begin(ctx, org, user, config.HomesCephFS, place, "", by)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
 	}
@@ -227,10 +246,14 @@ type efsRemoval struct {
 	empty  homeEmptier
 	now    func() time.Time
 	sleep  func(ctx context.Context, d time.Duration) error
+	// expect, where it names one, is the removal the operator carries on: that removal, open as it is read,
+	// or nothing, never one admitted in its place.
+	expect string
 }
 
 // removeEFSHomeOf is RemoveHome for EFS homes, which its operator's command carries out itself (#1465).
-func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
+func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by,
+	removal string,
 ) (alloc.HomeRemoval, error) {
 	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
 	if err != nil {
@@ -246,8 +269,8 @@ func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator
 		return EmptyHomeThrough(ctx, cfg, ask)
 	}
 
-	return efsRemoval{ledger: a, homes: homes, empty: empty, now: time.Now, sleep: sleepCtx}.remove(ctx, org,
-		user, by)
+	return efsRemoval{ledger: a, homes: homes, empty: empty, now: time.Now, sleep: sleepCtx,
+		expect: removal}.remove(ctx, org, user, by)
 }
 
 // ErrRemovalElsewhere is an owner's removal open on another backend or file system than this control
@@ -283,6 +306,17 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 	}
 
 	r := open
+
+	// THE REMOVAL NAMED, OPEN AS IT IS READ, OR NOTHING: its run's claim is by its id, so one closed since is
+	// refused there, and none is admitted in its place.
+	switch {
+	case e.expect != "" && !found:
+		return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; "+
+			"none is begun in its place", alloc.ErrHomeRemovalRefused, e.expect)
+	case e.expect != "" && open.ID != e.expect:
+		return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; "+
+			"none is begun in its place", alloc.ErrHomeRemovalRefused, e.expect, open.ID)
+	}
 
 	switch {
 	case found && (open.Backend != config.HomesEFS || open.Place != e.homes.Where()):

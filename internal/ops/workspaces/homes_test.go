@@ -2,9 +2,11 @@ package workspaces
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
@@ -86,5 +88,80 @@ func TestAHomeRemovalCommandNamesItsOwnerAndSaysWhatBecameOfIt(t *testing.T) {
 	out, err = runHomes(t, "removals", "--config", cfgPath, "--org", "9", "--user", "7")
 	if err != nil || !strings.Contains(out, "ABANDONED") || !strings.Contains(out, "abandoned by operator bo") {
 		t.Fatalf("an abandoned removal listed %q, %v", out, err)
+	}
+}
+
+// efsHomesHost is secretsHost's deployment with EFS homes: a configuration a removal of an EFS home reads.
+func efsHomesHost(t *testing.T) string {
+	t.Helper()
+
+	cfgPath := secretsHost(t)
+
+	body, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	withHomes := strings.Replace(string(body), "  max_memory: 32GiB\n", `  max_memory: 32GiB
+  workspaces:
+    golden_images: [acme-web@verified]
+    max_vcpu: 4
+    max_memory: 8GiB
+    network:
+      egress:
+        allow: [registry.npmjs.org]
+    homes:
+      backend: efs
+      efs:
+        region: us-west-2
+        file_system_id: fs-0123456789abcdef0
+        client_role_arn: arn:aws:iam::123456789012:role/billet-homes-client
+`, 1)
+	if withHomes == string(body) {
+		t.Fatal("the test's configuration no longer has the line the homes block goes under")
+	}
+
+	if err := os.WriteFile(cfgPath, []byte(withHomes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return cfgPath
+}
+
+// A REMOVAL NAMED IS CARRIED ON OR NOTHING IS (#1465): `homes remove --removal ID` hands the removal it names
+// to the command, which refuses one that is not the owner's open removal and begins none in its place.
+func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
+	cfgPath := efsHomesHost(t)
+
+	a, _, closeDB, err := app.OpenOperator(t.Context(), cfgPath)
+	if err != nil {
+		t.Fatalf("OpenOperator: %v", err)
+	}
+
+	r, err := a.BeginHomeRemovalAs(t.Context(), 9, 7, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
+		"fsap-0123456789abcdef0", alloc.OwnerActor(7))
+	if err == nil {
+		err = a.AbandonHomeRemoval(t.Context(), r.ID, "operator bo")
+	}
+
+	closeDB()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", "--removal", r.ID, "--by", "ana")
+	if err == nil || !strings.Contains(err.Error(), "removal "+r.ID+" is not open") {
+		t.Fatalf("remove naming the abandoned %s answered %v; want it refused as not open", r.ID, err)
+	}
+
+	a, _, closeDB, err = app.OpenOperator(t.Context(), cfgPath)
+	if err != nil {
+		t.Fatalf("OpenOperator: %v", err)
+	}
+	defer closeDB()
+
+	if _, open, err := a.OpenHomeRemoval(t.Context(), 9, 7); err != nil || open {
+		t.Fatalf("a removal named and refused opened one (%t, %v)", open, err)
 	}
 }

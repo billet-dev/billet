@@ -5,7 +5,7 @@ type HomeRemovalState string
 
 // The states a removal is read in.
 const (
-	// HomeRemovalOpen is a removal admitted and not yet carried out: the person's workspace starts in
+	// HomeRemovalOpen is a removal admitted and not yet carried out: the person's workspace creates in
 	// its organisation are refused until an operator carries it out or declines it.
 	HomeRemovalOpen HomeRemovalState = "open"
 	// HomeRemovalRemoved is a removal an operator carried out, the home proved gone.
@@ -16,8 +16,9 @@ const (
 
 // HomeRemovalRequestBody asks that the caller's own home in one organisation be removed (#1465).
 type HomeRemovalRequestBody struct {
-	// Confirm is the organisation's id, as the path names it, so a request replayed or made by
-	// mistake opens nothing.
+	// Confirm is the organisation's id, as the path names it, so a request made by mistake, or sent to
+	// another organisation's path, opens nothing. A request asked again while its removal is open is
+	// answered that removal; once it is carried out or declined, asking again asks anew.
 	Confirm string `json:"confirm"`
 }
 

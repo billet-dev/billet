@@ -990,3 +990,47 @@ func TestAnOwnerIsAnsweredTheOpenRemovalAsItIs(t *testing.T) {
 		t.Fatalf("the trail reads %+v, %v; want the operator's request alone", events, err)
 	}
 }
+
+// A REMOVAL NAMED IS RESUMED OR NOTHING IS (#1465): ResumeHomeRemoval carries on the owner's open removal
+// it names, refuses one closed or another open, and admits none in its place.
+func TestARemovalNamedIsResumedOrNothingIs(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	if _, err := a.ResumeHomeRemoval(ctx, "r9", 41, 42, config.HomesCephFS, testPlace, "", "operator ana"); !errors.Is(err,
+		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "the owner has no open removal") {
+		t.Fatalf("a resume with nothing open answered %v; want it refused, saying nothing is open", err)
+	}
+
+	if _, open, err := a.OpenHomeRemoval(ctx, 41, 42); err != nil || open {
+		t.Fatalf("a refused resume opened a removal (%t, %v)", open, err)
+	}
+
+	r, err := a.BeginHomeRemovalAs(ctx, 41, 42, config.HomesCephFS, testPlace, "", OwnerActor(42))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.ResumeHomeRemoval(ctx, "r9", 41, 42, config.HomesCephFS, testPlace, "", "operator ana"); !errors.Is(err,
+		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), r.ID) {
+		t.Fatalf("a resume naming another while %s is open answered %v; want it refused, naming it", r.ID, err)
+	}
+
+	got, err := a.ResumeHomeRemoval(ctx, r.ID, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err != nil || got.ID != r.ID || !got.Open {
+		t.Fatalf("a resume of the open removal answered %+v, %v; want removal %s", got, err, r.ID)
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator bo"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.ResumeHomeRemoval(ctx, r.ID, 41, 42, config.HomesCephFS, testPlace, "", "operator ana"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Fatalf("a resume of an abandoned removal answered %v; want it refused", err)
+	}
+
+	if _, open, err := a.OpenHomeRemoval(ctx, 41, 42); err != nil || open {
+		t.Fatalf("a resume of an abandoned removal opened one (%t, %v)", open, err)
+	}
+}

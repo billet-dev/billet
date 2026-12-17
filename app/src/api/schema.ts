@@ -2550,7 +2550,7 @@ export interface components {
         };
         /** @description HomeRemovalRequestBody asks that the caller's own home in one organisation be removed (#1465). */
         "apiwire.HomeRemovalRequestBody": {
-            /** @description Confirm is the organisation's id, as the path names it, so a request replayed or made by mistake opens nothing. */
+            /** @description Confirm is the organisation's id, as the path names it, so a request made by mistake, or sent to another organisation's path, opens nothing. A request asked again while its removal is open is answered that removal; once it is carried out or declined, asking again asks anew. */
             confirm: string;
         };
         /** @description HomeRemovalResponse is the caller's removal of their home in one organisation; Removal is absent where there is none. */
