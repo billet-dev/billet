@@ -27,7 +27,9 @@ bridge_b=billetmirror1
 address_a=192.0.2.71
 address_b=192.0.2.72
 guest=billet-mirror-guest
-guest_address=192.0.2.80
+# INSIDE ITS BRIDGE'S NETWORK (192.0.2.72/29, registry-mirror-check.yml), as a real guest's lease
+# is: the guard drops a bridge guest's packet from any other source (#1404).
+guest_address=192.0.2.74
 
 fail() {
     echo "registry-mirror-check: $*" >&2
