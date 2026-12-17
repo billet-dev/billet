@@ -11,7 +11,7 @@ A node of this kind (`provider: lambda-microvm`) runs browser sessions and nothi
 | | Beta, the smallest | Production |
 |---|---|---|
 | Control plane | on the one host | where it runs today |
-| Node and gateway | on the one host, the gateway a unit of its own (below) | together on a small instance in the sessions' VPC, holding the Elastic IP: a node reaches its gateway's control socket on its own host only, so ADR-057's gateway on an instance of its own waits on that being built ([Browser gateway](browser-gateway.md#production)) |
+| Node and gateway | on the one host, the gateway a unit of its own (below) | together on a small instance in the sessions' VPC, holding the Elastic IP, or the gateway on an instance of its own, its nodes reaching it over TLS ([Nodes on other hosts](browser-gateway.md#nodes-on-other-hosts)) |
 | Host | one `t4g.small` with an Elastic IP: about $16 a month, before its root volume | the node's and gateway's small instance and its Elastic IP, beside what runs today |
 | A session | at its MicroVM's 1 GB baseline while it runs, every session's: $0.0743 an hour, x86, before use above the baseline | the same |
 
@@ -82,9 +82,9 @@ node:
       billet: /opt/billet/linux-amd64/billet   # a linux/amd64 billet you put there
 ```
 
-`gateway.address` is the gateway's own IP literal and port, which a session's forwarder dials; the node and the gateway share a host, since a node reaches the gateway's control socket on its own host only. `build.billet` is the `linux/amd64` billet of the same release, which the package does not install: fetch it from the release and put it where this names, whatever the node's own machine is (a `t4g` is arm64), since the image is x86_64. Every key is in [the configuration reference](../reference/configuration.md).
+`gateway.address` is the gateway's own IP literal and port, which a session's forwarder dials; a node on the gateway's host reaches it by its control socket, and one on another host by `gateway.control` in place of `control_socket` and `account` ([Nodes on other hosts](browser-gateway.md#nodes-on-other-hosts)). `build.billet` is the `linux/amd64` billet of the same release, which the package does not install: fetch it from the release and put it where this names, whatever the node's own machine is (a `t4g` is arm64), since the image is x86_64. Every key is in [the configuration reference](../reference/configuration.md).
 
-`billet check` on the node's host then proves what a session and a golden need, each on a `microvm` line: the `linux/amd64` billet, the gateway's answer on its control socket and its own refusals (the metadata service, loopback, this host's addresses, billet's state, each proved unreached from inside its unit, and counted by whether the unit is what holds it), the connector by the provider's own proof, and the image builder assumed, nothing created. It fails while any of them is not, since such a node serves no session.
+`billet check` on the node's host then proves what a session and a golden need, each on a `microvm` line: the `linux/amd64` billet, the gateway's answer on its control socket (or, for a gateway on another host, its answer at its control address under the key the node pins, with the refusals proved against the public addresses its own file names) and its own refusals (the metadata service, loopback, this host's addresses, billet's state, each proved unreached from inside its unit, and counted by whether the unit is what holds it), the connector by the provider's own proof, and the image builder assumed, nothing created. It fails while any of them is not proved, since a session needs each.
 
 ## 5. A golden, then a session
 

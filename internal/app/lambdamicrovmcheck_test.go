@@ -1,13 +1,17 @@
 package app
 
 import (
+	"context"
 	"debug/elf"
 	"encoding/binary"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/config"
 )
@@ -134,5 +138,96 @@ func TestAProofThatMayNotAskAWSProvesOnlyWhatIsLocal(t *testing.T) {
 
 	if _, err := ProveLambdaMicroVMNode(t.Context(), &config.Config{Node: &config.NodeConfig{}}, "d", false); err == nil {
 		t.Error("a node with no lambda_microvm block was proved")
+	}
+}
+
+// A MAINTENANCE PROOF ASKS NO GATEWAY ON ANOTHER HOST: it dials nothing, says the gateway unasked and
+// its refusals unproved, never passed.
+func TestAMaintenanceProofAsksNoRemoteGateway(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	billet := filepath.Join(dir, "billet")
+
+	if err := os.WriteFile(billet, elfHeader(elf.ELFCLASS64, elf.ET_EXEC, elf.EM_X86_64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var dials atomic.Int32
+
+	accepting := make(chan struct{})
+
+	go func() {
+		defer close(accepting)
+
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+
+			dials.Add(1)
+
+			_ = c.Close()
+		}
+	}()
+
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-accepting
+	})
+
+	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderLambdaMicroVM, StateDir: dir,
+		LambdaMicroVM: &config.LambdaMicroVMConfig{
+			Region: "us-west-2", EgressConnector: "arn:aws:lambda:us-west-2:111122223333:network-connector:nc-1",
+			Gateway: config.LambdaMicroVMGateway{Address: "10.0.1.5:3128",
+				Control: &config.LambdaMicroVMGatewayControl{Address: l.Addr().String(),
+					Identity: strings.Repeat("ab", 32)}},
+			Build: config.LambdaMicroVMBuild{Billet: billet,
+				BuilderRole: "arn:aws:iam::111122223333:role/billet-image-builder"},
+		}}}
+
+	// A KEY TO PRESENT, so nothing short of a dial keeps a request from the listener.
+	if _, err := NodeGatewayKey(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	proof, err := ProveLambdaMicroVMNode(t.Context(), cfg, "d", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	asked := dials.Load()
+
+	// THE CONTROL: the same gateway asked outside maintenance is dialled.
+	control, err := remoteGateway(dir, cfg.Node.LambdaMicroVM.Gateway.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	if _, err := control.Identity(ctx); err == nil {
+		t.Error("a listener that closes every connection answered an identity")
+	}
+
+	if dials.Load() == 0 {
+		t.Fatal("the gateway asked directly was never dialled: the test cannot see a dial")
+	}
+
+	switch {
+	case asked != 0:
+		t.Errorf("a maintenance proof dialled the gateway on another host %d times", asked)
+	case !proof.Remote || !proof.RemoteUnasked:
+		t.Errorf("a maintenance proof of a remote gateway: remote %v, unasked %v, want both", proof.Remote,
+			proof.RemoteUnasked)
+	case proof.Gateway == nil || proof.RefusalsErr == nil || proof.Err() == nil:
+		t.Error("a gateway not asked is proved, or its refusals are")
 	}
 }

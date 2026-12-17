@@ -17,7 +17,7 @@ import (
 )
 
 // A LAMBDA-MICROVM NODE'S CHECK SAYS EACH PART, AND FAILS ON ONE UNPROVED: it fails on a gateway that
-// does not answer, since such a node serves no session; a maintenance probe asks AWS nothing, says
+// does not answer, since a session needs each part proved; a maintenance probe asks AWS nothing, says
 // each part, and fails on none, so a gateway already down never rolls an upgrade back.
 func TestALambdaMicroVMNodesCheckSaysEachPartAndFailsOnOne(t *testing.T) {
 	t.Parallel()
@@ -67,6 +67,34 @@ func TestALambdaMicroVMNodesCheckSaysEachPartAndFailsOnOne(t *testing.T) {
 
 	if strings.Contains(out.String(), "connector:") || strings.Contains(out.String(), "builder:") {
 		t.Errorf("a maintenance probe judged AWS's parts:\n%s", out.String())
+	}
+
+	// A GATEWAY ON ANOTHER HOST, IN MAINTENANCE: said not asked, its refusals not proved, nothing failed.
+	remote := *cfg.Node.LambdaMicroVM
+	remote.Gateway = config.LambdaMicroVMGateway{Address: "10.0.1.5:3128",
+		Control: &config.LambdaMicroVMGatewayControl{Address: "127.0.0.1:1", Identity: strings.Repeat("ab", 32)}}
+
+	node := *cfg.Node
+	node.LambdaMicroVM = &remote
+
+	out.Reset()
+
+	if err := checkLambdaMicroVM(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, &config.Config{Node: &node}, true); err != nil {
+		t.Errorf("a maintenance probe failed on a gateway on another host: %v", err)
+	}
+
+	for _, want := range []string{
+		"microvm  gateway: at 127.0.0.1:1 on another host, not asked during maintenance",
+		"microvm  refusals: not proved, their gateway not asked during maintenance",
+		"said, not failed, during maintenance",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the check said no %q:\n%s", want, out.String())
+		}
+	}
+
+	if strings.Contains(out.String(), "FAILED") {
+		t.Errorf("a maintenance probe of a gateway on another host said a failure:\n%s", out.String())
 	}
 }
 

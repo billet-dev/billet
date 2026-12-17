@@ -601,8 +601,9 @@ func (p *Provider) open(ctx context.Context, instance, session string, s microvm
 
 // Keep holds the gateway to every session the node registered, until ctx ends: the gateway keeps
 // its registrations in memory, so after its restart (an upgrade's, among them) each is registered
-// again from its record. It forgets nothing: only a release asked does (ADR-057), and a record
-// it cannot read registers nothing and is said.
+// again from its record. It has the gateway forget only what this process released (ADR-057): a
+// releasing session's registration, and one that landed after its destroy's forget; a record it
+// cannot read registers nothing and is said.
 func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -632,20 +633,17 @@ func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	}
 }
 
-// keepOnce registers again every recorded, registered session the gateway does not hold. Each is
-// read again under its name's lock, taken only if free, and registered there, so a destroy, which
-// forgets under the same lock before it removes the record, is never followed by a registration of
-// what it forgot.
+// releasedFor is how long the keeper holds a released session's digest, within which a registration
+// a cancelled launch sent before its destroy's forget has landed long since.
+const releasedFor = time.Hour
+
+// keepOnce registers again every recorded, registered session the gateway does not hold, and has it
+// forget every session it holds that this process released (Provider.released): never one merely
+// absent from the records, which a lost directory or a restart could make of a live session. Each
+// recorded one is read again under its name's lock, taken only if free, and registered there, so a
+// destroy, which forgets under the same lock before it removes the record, is never followed by a
+// registration of what it forgot.
 func (p *Provider) keepOnce(ctx context.Context) error {
-	names, err := p.rs.names()
-	if err != nil {
-		return err
-	}
-
-	if len(names) == 0 {
-		return nil
-	}
-
 	held, err := p.cfg.Gateway.Registered(ctx)
 	if err != nil {
 		return fmt.Errorf("ask the gateway what it holds: %w", err)
@@ -657,6 +655,39 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 	}
 
 	var errs []error
+
+	// RELEASED, AND HELD AGAIN: a registration that landed after this process's forget.
+	p.mu.Lock()
+	var again [][32]byte
+
+	for d, at := range p.released {
+		switch {
+		case holds[d]:
+			again = append(again, d)
+		case p.cfg.Now().Sub(at) > releasedFor:
+			delete(p.released, d)
+		}
+	}
+	p.mu.Unlock()
+
+	for _, d := range again {
+		// ASKED ONCE THIS PASS, whatever its answer: a releasing record naming it asks nothing more, and
+		// a forget that failed is asked again at the next pass.
+		delete(holds, d)
+
+		if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
+			errs = append(errs, fmt.Errorf("forget a released session held again: %w", err))
+
+			continue
+		}
+
+		p.cfg.Log.Info("had the gateway forget a released session it held again")
+	}
+
+	names, err := p.rs.names()
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
 
 	for _, name := range names {
 		if err := p.keepName(ctx, name, holds); err != nil {
@@ -684,7 +715,7 @@ func (p *Provider) keepName(ctx context.Context, name string, holds map[[32]byte
 		return err
 	}
 
-	if !found || !r.Registered || r.Ended || r.Releasing {
+	if !found {
 		return nil
 	}
 
@@ -693,7 +724,19 @@ func (p *Provider) keepName(ctx context.Context, name string, holds map[[32]byte
 		return err
 	}
 
-	if holds[d] {
+	// RELEASING, ITS REGISTRATION IS ONE TO FORGET: a cancelled registration that landed after its
+	// destroy's forget, its MicroVM not yet proved ended, would let it reach out again.
+	if r.Releasing {
+		if holds[d] {
+			if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
+				return fmt.Errorf("forget releasing %s: %w", name, err)
+			}
+		}
+
+		return nil
+	}
+
+	if !r.Registered || r.Ended || holds[d] {
 		return nil
 	}
 

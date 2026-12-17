@@ -115,12 +115,12 @@ func TestAGatewayServesSessionsUnderTheKeyItsNodesPin(t *testing.T) {
 		told := ready
 
 		go func() {
-			done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler), func() error {
+			done <- serveGateway(ctx, cfg, slog.New(slog.DiscardHandler), GatewayRun{Ready: func() error {
 				unbound = bound()
 				close(told)
 
 				return nil
-			})
+			}})
 		}()
 
 		return cancel, done
@@ -359,7 +359,7 @@ func TestAGatewayRunsAsAnAccountOfItsOwn(t *testing.T) {
 	cfg := &config.GatewayConfig{Listen: "127.0.0.1:1", StateDir: "/nonexistent", ControlSocket: "/nonexistent/control.sock",
 		NodeUID: &own, Resolvers: []string{"1.1.1.1:53"}}
 
-	if err := ServeGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), nil); err == nil ||
+	if err := ServeGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), GatewayRun{}); err == nil ||
 		(!strings.Contains(err.Error(), "never the node's") && !strings.Contains(err.Error(), "never root's")) {
 		t.Errorf("a gateway as its node's account: %v, want refused", err)
 	}
@@ -615,7 +615,7 @@ func TestAGatewaysResolversArePublicByItsSessionsRule(t *testing.T) {
 		NodeUID: &node, Resolvers: []string{"1.1.1.1:53", "[64:ff9b::a00:2]:53"},
 	}
 
-	if err := serveGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), nil); err == nil || !strings.Contains(err.Error(), "not a public address") {
+	if err := serveGateway(t.Context(), cfg, slog.New(slog.DiscardHandler), GatewayRun{}); err == nil || !strings.Contains(err.Error(), "not a public address") {
 		t.Errorf("a NAT64 resolver: %v, want refused", err)
 	}
 
