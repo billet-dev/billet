@@ -102,12 +102,30 @@ func (p *Provider) CheckHost(ctx context.Context, needsRootResize bool) (HostRep
 		}
 	}
 
+	if err := p.checkStoppable(); err != nil {
+		return report, err
+	}
+
 	// REPORTED HERE, NEVER FATAL HERE: accounting is monitoring's, and a host
 	// without it launches exactly as it always has. A node with node.monitoring
 	// is refused by RequireJobAccounting instead.
 	report.Accounting = p.hostAccounting()
 
 	return report, nil
+}
+
+// checkStoppable proves a microVM started on this host could be stopped through its cgroup, as each
+// launch asks first (stoppable, #1403): the cgroup-v2 hierarchy the host's own, in its first cgroup
+// namespace, a kernel that kills a cgroup whole (cgroup.kill, 5.14), and a boot to record. A host where
+// it fails (a container, a unit with private cgroups, an older kernel) refuses every launch, so it is
+// refused here, never registered to advertise capacity it cannot use.
+func (p *Provider) checkStoppable() error {
+	if err := p.stoppable(); err != nil {
+		return fmt.Errorf("firecracker: a microVM started on this host could not be stopped through its cgroup, "+
+			"so every launch would be refused: %w", err)
+	}
+
+	return nil
 }
 
 // checkResize2fs proves this host can turn a grown root device into filesystem

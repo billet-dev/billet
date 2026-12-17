@@ -50,6 +50,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -443,6 +444,8 @@ type Provider struct {
 	mountIDFn         func(path string) (uint64, error)
 	bootIDPath        string
 	kernelRelease     func() (string, error)
+	// cgroupUnreadSaid is when cgroupKnown last said a cgroup could not be read, in unix nanoseconds.
+	cgroupUnreadSaid atomic.Int64
 
 	// bootWait bounds how long Launch waits for a VMM to answer its own API.
 	bootWait time.Duration
