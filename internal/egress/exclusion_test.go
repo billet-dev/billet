@@ -311,6 +311,9 @@ func TestANodeWaitingForTheTablesPassesOverTheLastOwnersNames(t *testing.T) {
 		t.Fatalf("another node's readiness, the last owner's guest running = %v, want the tables in use", err)
 	}
 
+	// ITS REFUSED TAKE HELD THE LOCK FOR A MOMENT, which a child forked meanwhile holds until its exec.
+	waitReleased(t, lock)
+
 	err := other.NameFree(t.Context(), guestTap, BridgePort)
 	if !errors.Is(err, ErrNameHeld) || !strings.Contains(err.Error(), first.stateDir) {
 		t.Fatalf("NameFree(%s) on a node waiting for the tables = %v, want it held, naming %s", guestTap, err,

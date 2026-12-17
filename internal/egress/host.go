@@ -3173,7 +3173,7 @@ func (h *Host) nameClearable(iface string) error {
 // given an interface name those tables carry rules for: a guest on it would run under
 // another node's rules, which this node may not take off (#1297); or one the last owner
 // holds a record of, which would keep this node from taking the tables (#1344).
-var ErrNameHeld = errors.New("egress: the interface carries rules in tables another node owns")
+var ErrNameHeld = errors.New("egress: the interface is held for another node's guest")
 
 // errNameRecorded is an ErrNameHeld for a name only the last owner's records hold, no rule
 // of the tables' (#1344): passed over as any held name is, never counted as foreign rules.
@@ -3285,21 +3285,23 @@ func (h *Host) lastOwnersName(iface string) (Holder, bool, error) {
 	}
 	defer state.Close()
 
-	entries, err := state.ReadDir(-1)
+	// NAMES ALONE, as the directory lists them, so no entry's metadata ends the listing; each
+	// record's own checks are its open's. In name order, so what is read does not depend on the
+	// directory's own.
+	names, err := state.Readdirnames(-1)
 	if err != nil {
 		return holder, false, err
 	}
 
-	// IN NAME ORDER, so what is read does not depend on the directory's own.
-	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	slices.Sort(names)
 
-	for _, e := range entries {
-		key, ok := strings.CutSuffix(e.Name(), recordSuffix)
+	for _, name := range names {
+		key, ok := strings.CutSuffix(name, recordSuffix)
 		if !ok || !keyRe.MatchString(key) {
 			continue
 		}
 
-		f, _, err := regularfile.OpenAt(state, e.Name())
+		f, _, err := regularfile.OpenAt(state, name)
 		if err != nil {
 			continue
 		}
