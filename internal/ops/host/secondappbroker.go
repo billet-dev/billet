@@ -35,6 +35,17 @@ func checkSecondAppThroughBroker(ctx context.Context, env cli.Env, cfg *config.C
 	}
 
 	tok, kind, err := cred.Broker.ReadToken(ctx, app.GitHubTargetOf(target), appID, installationID)
+
+	// ANOTHER KIND FIRST: a runner registration's read token is wider than metadata: read, and
+	// would otherwise read as could-not-tell where every repository token will be refused.
+	if err == nil && kind != "" && kind != label {
+		err = fmt.Errorf("the token broker registered app %d as a %s App, and this config names it the %s App",
+			appID, kind, label)
+		fmt.Fprintf(env.Stdout, "%s  FAILED: %v\n", label, err)
+
+		return fmt.Errorf("target %s's %s App through the token broker: %w", target.Name, label, err)
+	}
+
 	if err == nil {
 		err = github.CheckSecondAppReadToken(tok)
 	}
@@ -46,12 +57,6 @@ func checkSecondAppThroughBroker(ctx context.Context, env cli.Env, cfg *config.C
 			"would pass here and be refused at its first repository token\n", label, label)
 
 		return nil
-	case err == nil && kind != label:
-		err = fmt.Errorf("the token broker registered app %d as a %s App, and this config names it the %s App",
-			appID, kind, label)
-		fmt.Fprintf(env.Stdout, "%s  FAILED: %v\n", label, err)
-
-		return fmt.Errorf("target %s's %s App through the token broker: %w", target.Name, label, err)
 	case errors.Is(err, github.ErrTokenUnavailable), github.Undecided(err):
 		fmt.Fprintf(env.Stdout, "%s  UNVERIFIED: %v\n", label, err)
 

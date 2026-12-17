@@ -343,7 +343,7 @@ func (w WorkspaceTokens) mintFor(ctx context.Context, repositoryID int64, reposi
 
 		if err := w.Revoke(context.WithoutCancel(ctx), tok); err != nil {
 			return RepositoryToken{}, fmt.Errorf("%w; its token was not confirmed revoked: %w", renamed,
-				&UnrevokedTokens{Tokens: []RepositoryToken{tok}})
+				&UnrevokedTokens{Tokens: []RepositoryToken{UnbelievedToken(tok, w.now())}})
 		}
 
 		return RepositoryToken{}, renamed

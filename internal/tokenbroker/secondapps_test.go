@@ -396,18 +396,23 @@ func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
 			failing := newSecondGitHub(t, config.BrokerKindComments, nil)
 			failing.revokeFails = true
 
+			before := time.Now()
+
 			_, err = NewClient(ClientOptions{URL: srv.URL, Certificate: cert, Roots: roots, GitHubAPI: failing.URL}).
 				RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22, github.PurposeComment, 101)
+
+			after := time.Now()
 			left, ok := errors.AsType[*github.UnrevokedTokens](err)
 			if !ok || len(left.Tokens) != 1 || left.Tokens[0].Bearer() != "ghs_x" ||
 				!errors.Is(err, github.ErrTokenUnavailable) || failing.revoked.Load() != 1 {
 				t.Fatalf("a refused token GitHub did not confirm revoked answered %v", err)
 			}
 
-			// ITS EXPIRY THE LATEST GITHUB COULD HAVE GIVEN IT, never the refused answer's.
-			if until := time.Until(left.Tokens[0].ExpiresAt()); until < time.Hour {
-				t.Errorf("a refused token is asked again for %s, want at least the hour GitHub could have given it",
-					until)
+			// ITS EXPIRY THE LATEST GITHUB COULD HAVE GIVEN IT, an hour and its skew from now, never the
+			// refused answer's.
+			const latest = time.Hour + 5*time.Minute
+			if at := left.Tokens[0].ExpiresAt(); at.Before(before.Add(latest)) || at.After(after.Add(latest)) {
+				t.Errorf("a refused token is asked again until %s, want an hour and five minutes from the refusal", at)
 			}
 		})
 	}

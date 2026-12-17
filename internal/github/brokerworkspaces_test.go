@@ -21,6 +21,8 @@ type fakeSecondBroker struct {
 	refusing error
 	// readGrant, when set, is the grant the read token states instead of metadata: read.
 	readGrant map[string]string
+	// expiresIn, when set, is how long a repository token's answer says it lives, an hour otherwise.
+	expiresIn time.Duration
 }
 
 func (b *fakeSecondBroker) Tokens(Target, int64, int64) TokenSource {
@@ -54,7 +56,12 @@ func (b *fakeSecondBroker) RepositoryToken(_ context.Context, _ Target, _, _ int
 	perms, _ := purpose.Permissions()
 	perms["metadata"] = "read"
 
-	return NewPurposeToken(mintedTok+"_from_broker", time.Now().Add(time.Hour), perms, repositoryID, b.answers), nil
+	life := time.Hour
+	if b.expiresIn != 0 {
+		life = b.expiresIn
+	}
+
+	return NewPurposeToken(mintedTok+"_from_broker", time.Now().Add(life), perms, repositoryID, b.answers), nil
 }
 
 // staticTokens is a token source answering one token.
@@ -132,11 +139,23 @@ func TestABrokersTokenForARenamedRepositoryIsRefusedAndRevoked(t *testing.T) {
 	failing.revokeStatus = http.StatusBadGateway
 	failingSrv := failing.server(t)
 
+	before := time.Now()
+
 	_, err := NewWorkspaceTokensFromBroker(failingSrv.URL, OrganizationTarget("acme"), 7, 42,
-		&fakeSecondBroker{read: "ghs_broker_read", answers: "acme/renamed"}).Mint(t.Context(), adaOnWidgets)
-	if left, ok := errors.AsType[*UnrevokedTokens](err); !ok || len(left.Tokens) != 1 ||
-		left.Tokens[0].Bearer() != mintedTok+"_from_broker" || !Undecided(err) {
-		t.Errorf("a renamed repository's token GitHub did not confirm revoked answered %v", err)
+		&fakeSecondBroker{read: "ghs_broker_read", answers: "acme/renamed", expiresIn: 2 * time.Minute}).
+		Mint(t.Context(), adaOnWidgets)
+
+	after := time.Now()
+
+	left, ok := errors.AsType[*UnrevokedTokens](err)
+	if !ok || len(left.Tokens) != 1 || left.Tokens[0].Bearer() != mintedTok+"_from_broker" || !Undecided(err) {
+		t.Fatalf("a renamed repository's token GitHub did not confirm revoked answered %v", err)
+	}
+
+	// ITS EXPIRY THE LATEST GITHUB COULD HAVE GIVEN IT, never the refused answer's two minutes.
+	latest := repositoryTokenLife + repositoryTokenSkew
+	if at := left.Tokens[0].ExpiresAt(); at.Before(before.Add(latest)) || at.After(after.Add(latest)) {
+		t.Errorf("a renamed repository's token is asked again until %s, want %s from the refusal", at, latest)
 	}
 
 	refusing := NewWorkspaceTokensFromBroker(srv.URL, OrganizationTarget("acme"), 7, 42,

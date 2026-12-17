@@ -107,9 +107,11 @@ func TestASecondAppIsVerifiedAsTheKindTheBrokerRegistered(t *testing.T) {
 		says  string
 		fails bool
 	}{
-		"its own kind":       {kind: "workspaces", says: "workspaces  verified through the token broker"},
-		"another kind":       {kind: "comments", says: "workspaces  FAILED", fails: true},
-		"a broker too old":   {says: "workspaces  UNVERIFIED: the token broker minted the read token"},
+		"its own kind":     {kind: "workspaces", says: "workspaces  verified through the token broker"},
+		"another kind":     {kind: "comments", says: "workspaces  FAILED", fails: true},
+		"a broker too old": {says: "workspaces  UNVERIFIED: the token broker minted the read token"},
+		"a runner registration": {kind: "runner", grant: map[string]string{"metadata": "read",
+			"organization_self_hosted_runners": "write"}, says: "workspaces  FAILED", fails: true},
 		"a wider read grant": {kind: "workspaces", grant: map[string]string{"metadata": "read", "contents": "write"}, says: "workspaces  UNVERIFIED"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -146,11 +148,18 @@ func TestASecondAppIsVerifiedAsTheKindTheBrokerRegistered(t *testing.T) {
 					t.Errorf("the broker was asked %+v (%v), want app 997's installation 998", req, err)
 				}
 
-				if err := json.NewEncoder(w).Encode(map[string]any{
-					"deployment": deployment, "token": "a-token", "kind": tc.kind,
+				answer := map[string]any{
+					"deployment": deployment, "token": "a-token",
 					"expires_at":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 					"permissions": grant,
-				}); err != nil {
+				}
+
+				// AN OLDER BROKER WRITES NO KIND AT ALL, rather than an empty one.
+				if tc.kind != "" {
+					answer["kind"] = tc.kind
+				}
+
+				if err := json.NewEncoder(w).Encode(answer); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 				}
 			}))
