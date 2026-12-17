@@ -35,6 +35,10 @@ import (
 	"github.com/billet-dev/billet/internal/regularfile"
 )
 
+// errNotAKey is a key file read whole that holds no key: its bytes, never its directory, ownership
+// or mode, are at fault.
+var errNotAKey = errors.New("it holds no key")
+
 // gatewayKeyName is the gateway's key under its state directory, made at its first start and never
 // replaced: a session's grant pins its public key, so a new key ends every session's way out.
 const gatewayKeyName = "key.pem"
@@ -87,20 +91,9 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		return err
 	}
 
-	resolvers := make([]netip.AddrPort, 0, len(cfg.Resolvers))
-	for _, r := range cfg.Resolvers {
-		ap, err := netip.ParseAddrPort(r)
-		if err != nil {
-			return fmt.Errorf("billet gateway: resolver %q: %w", r, err)
-		}
-
-		// PUBLIC BY THE RULE ITS SESSIONS ARE HELD TO, which names more than the config's: a NAT64
-		// address could reach a VPC's resolver.
-		if !browsergateway.Public(ap.Addr()) {
-			return fmt.Errorf("billet gateway: resolver %q is not a public address", r)
-		}
-
-		resolvers = append(resolvers, ap)
+	resolvers, err := gatewayResolvers(cfg)
+	if err != nil {
+		return err
 	}
 
 	reg := browsergateway.NewRegistry()
@@ -186,6 +179,40 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 	wg.Wait()
 
 	return errors.Join(errs[:]...)
+}
+
+// CheckGateway is whether the gateway would take cfg at its start, beyond its file's own validation:
+// each resolver public by the rule its sessions are held to, and its deny prefixes. `billet gateway
+// check` and the unit's reload ask it.
+func CheckGateway(cfg *config.GatewayConfig) error {
+	if _, err := gatewayDeny(cfg); err != nil {
+		return err
+	}
+
+	_, err := gatewayResolvers(cfg)
+
+	return err
+}
+
+// gatewayResolvers is cfg's resolvers, each public by the rule its sessions are held to, which names
+// more than the config's: a NAT64 address could reach a VPC's resolver.
+func gatewayResolvers(cfg *config.GatewayConfig) ([]netip.AddrPort, error) {
+	resolvers := make([]netip.AddrPort, 0, len(cfg.Resolvers))
+
+	for _, r := range cfg.Resolvers {
+		ap, err := netip.ParseAddrPort(r)
+		if err != nil {
+			return nil, fmt.Errorf("billet gateway: resolver %q: %w", r, err)
+		}
+
+		if !browsergateway.Public(ap.Addr()) {
+			return nil, fmt.Errorf("billet gateway: resolver %q is not a public address", r)
+		}
+
+		resolvers = append(resolvers, ap)
+	}
+
+	return resolvers, nil
 }
 
 // gatewayRemote is the gateway's remote control channel (#2200), when its file names one: the nodes
@@ -395,12 +422,12 @@ func readGatewayKey(path, who string) (*ecdsa.PrivateKey, error) {
 
 	block, rest := pem.Decode(raw)
 	if block == nil || block.Type != "EC PRIVATE KEY" || len(rest) != 0 {
-		return nil, fmt.Errorf(who+": %s is not one EC private key", path)
+		return nil, fmt.Errorf(who+": %s is not one EC private key: %w", path, errNotAKey)
 	}
 
 	key, err := x509.ParseECPrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf(who+": %s: %w", path, err)
+		return nil, fmt.Errorf(who+": %s: %w: %w", path, errNotAKey, err)
 	}
 
 	return key, nil

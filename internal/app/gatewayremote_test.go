@@ -25,6 +25,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/durablefile"
 )
 
 const (
@@ -450,17 +451,41 @@ func TestARemoteGatewaysRefusalsNeedItsPublicAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// EVERY FIXED TARGET, HELD: what a gateway of this billet always proves.
+	var fixed []browsergateway.Refusal
+
+	targets := gatewayRefusalTargets(nil, nil)
+	for _, d := range targets.Dials {
+		fixed = append(fixed, browsergateway.Refusal{What: d.What, Verdict: browsergateway.RefusalNoAnswer})
+	}
+
+	for _, p := range targets.Paths {
+		fixed = append(fixed, browsergateway.Refusal{What: "billet's " + p, Verdict: browsergateway.RefusalRefused})
+	}
+
+	with := func(rows ...browsergateway.Refusal) []browsergateway.Refusal {
+		return append(slices.Clone(fixed), rows...)
+	}
+
+	public := func(verdict string) browsergateway.Refusal {
+		return browsergateway.Refusal{What: gatewayPublicRefusal + " 1", Verdict: verdict}
+	}
+
 	for _, tc := range []struct {
 		name     string
 		refusals []browsergateway.Refusal
 		want     string
 	}{
-		{"no public address", []browsergateway.Refusal{{What: "loopback", Verdict: browsergateway.RefusalRefused}},
-			"names no public_addresses"},
-		{"its public address held", []browsergateway.Refusal{{What: "loopback", Verdict: browsergateway.RefusalRefused},
-			{What: gatewayPublicRefusal + " 1", Verdict: browsergateway.RefusalNoAnswer}}, ""},
-		{"its public address open", []browsergateway.Refusal{{What: "loopback", Verdict: browsergateway.RefusalRefused},
-			{What: gatewayPublicRefusal + " 1", Verdict: browsergateway.RefusalOpen}}, gatewayPublicRefusal + " 1 open"},
+		{"no public address", with(), "names no public_addresses"},
+		{"its public address held", with(public(browsergateway.RefusalNoAnswer)), ""},
+		{"its public address open", with(public(browsergateway.RefusalOpen)), gatewayPublicRefusal + " 1 open"},
+		{"its public address could not be told", with(public(browsergateway.RefusalCouldNotTell)),
+			gatewayPublicRefusal + " 1 could-not-tell"},
+		{"a fixed target left out", append(slices.Clone(fixed[1:]), public(browsergateway.RefusalNoAnswer)),
+			"did not prove " + fixed[0].What},
+		{"its own addresses unread", with(public(browsergateway.RefusalNoAnswer),
+			browsergateway.Refusal{What: gatewayOwnRefusal, Verdict: browsergateway.RefusalCouldNotTell}),
+			gatewayOwnRefusal + " could-not-tell"},
 	} {
 		l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert},
 			MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true})
@@ -553,6 +578,10 @@ func TestANodesGatewayKeyWaitsForItsLock(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
+	if _, err := os.Lstat(filepath.Join(nodeGatewayKeyIn(node.Node.StateDir), nodeGatewayKeyName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the key is there while another held the lock: %v", err)
+	}
+
 	unlock()
 
 	select {
@@ -562,5 +591,59 @@ func TestANodesGatewayKeyWaitsForItsLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the key was not made within 10 s of the lock being let go")
+	}
+}
+
+// A NODE'S GATEWAY KEY DIRECTORY IS ITS OWN ALONE: one another account may read, or a link, is
+// refused before anything is made in it.
+func TestANodesGatewayKeyDirectoryIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	node := remoteNodeConfig(t, "", [32]byte{})
+	dir := nodeGatewayKeyIn(node.Node.StateDir)
+
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NodeGatewayKey(node, false); err == nil || !strings.Contains(err.Error(), "not this account's alone") {
+		t.Errorf("a key directory another account may read: %v, want refused", err)
+	}
+
+	linked := remoteNodeConfig(t, "", [32]byte{})
+	target := t.TempDir()
+
+	if err := os.Symlink(target, nodeGatewayKeyIn(linked.Node.StateDir)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NodeGatewayKey(linked, false); err == nil {
+		t.Error("a key directory that is a link was taken")
+	}
+
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Errorf("something was made through a linked key directory: %v, %v", entries, err)
+	}
+}
+
+// A NODE'S GATEWAY KEY IS PRINTED ONLY ONCE ITS DIRECTORY IS SYNCED: a key there already, made by a
+// run cut short or a promotion whose sync failed, is not answered while its name may not last a
+// power cut. Not parallel: it replaces the package's sync, before any parallel test runs.
+func TestANodesGatewayKeyIsSyncedBeforeItIsPrinted(t *testing.T) {
+	node := remoteNodeConfig(t, "", [32]byte{})
+
+	if _, err := NodeGatewayKey(node, false); err != nil {
+		t.Fatal(err)
+	}
+
+	kept := nodeGatewayKeySync
+
+	t.Cleanup(func() { nodeGatewayKeySync = kept })
+
+	failed := errors.New("the disk refused the sync")
+	nodeGatewayKeySync = durablefile.Installer{SyncDir: func(string) error { return failed }}
+
+	if _, err := NodeGatewayKey(node, false); !errors.Is(err, failed) {
+		t.Errorf("a key whose directory did not sync: %v, want the sync's failure", err)
 	}
 }

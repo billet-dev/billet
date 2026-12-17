@@ -58,13 +58,18 @@ type remoteRig struct {
 
 	mu     sync.Mutex
 	proved [][]netip.Addr
+	// slow is how long the rig's gateway takes to prove its refusals.
+	slow time.Duration
 }
 
-// newRemoteRig is a remote rig admitting keys, with public its public addresses; read, if any, is
-// the hook its server runs between reading a request and judging its admission.
-func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr,
-	read func(*remoteRig) func(),
-) *remoteRig {
+// rigHooks are a remote rig's server's test hooks, each made from the rig: read runs between reading
+// a request and judging its admission, answered once it is judged and answered and the lock let go.
+type rigHooks struct {
+	read, answered func(*remoteRig) func()
+}
+
+// newRemoteRig is a remote rig admitting keys, with public its public addresses.
+func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr, hooks *rigHooks) *remoteRig {
 	t.Helper()
 
 	cert, identity := testKey(t, x509.ExtKeyUsageServerAuth)
@@ -83,7 +88,10 @@ func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr,
 		Refusals: func(_ context.Context, public []netip.Addr) []Refusal {
 			r.mu.Lock()
 			r.proved = append(r.proved, public)
+			slow := r.slow
 			r.mu.Unlock()
+
+			time.Sleep(slow)
 
 			out := []Refusal{{What: "loopback", Verdict: RefusalRefused}}
 			for _, a := range public {
@@ -93,8 +101,12 @@ func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr,
 			return out
 		}}
 
-	if read != nil {
-		s.read = read(r)
+	if hooks != nil && hooks.read != nil {
+		s.read = hooks.read(r)
+	}
+
+	if hooks != nil && hooks.answered != nil {
+		s.answered = hooks.answered(r)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -298,8 +310,14 @@ func TestAReloadRevokesANodeItNoLongerNames(t *testing.T) {
 		t.Errorf("a removed node still holds %x", got)
 	}
 
-	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
-		t.Errorf("a removed node's open connection read %v, want it closed", err)
+	// A PIPE WHOSE FAR END IS CLOSED SAYS SO AT ITS DEADLINE, which bounds the read otherwise.
+	err := peer.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err == nil {
+		_, err = peer.Read(make([]byte, 1))
+	}
+
+	if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("a removed node's open connection: %v, want it closed", err)
 	}
 
 	if err := a.Register(ctx, sa, nil); !errors.Is(err, ErrNotAdmitted) {
@@ -318,13 +336,13 @@ func TestARequestReadBeforeAReloadIsJudgedByIt(t *testing.T) {
 	t.Parallel()
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, func(r *remoteRig) func() {
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, &rigHooks{read: func(r *remoteRig) func() {
 		return func() {
 			if removed := r.admission.Replace(r.reg, nil, nil); !slices.Equal(removed, []string{"a"}) {
 				t.Errorf("the reload removed %v, want [a]", removed)
 			}
 		}
-	})
+	}})
 
 	d := Digest(sha256.Sum256([]byte("late")))
 	if err := r.node(key).Register(t.Context(), d, nil); !errors.Is(err, ErrNotAdmitted) {
@@ -333,6 +351,128 @@ func TestARequestReadBeforeAReloadIsJudgedByIt(t *testing.T) {
 
 	if got := r.reg.Registered("node:a"); len(got) != 0 {
 		t.Errorf("a removed node holds %x, registered by a request read before the reload", got)
+	}
+}
+
+// A REQUEST IS CARRIED OUT UNDER THE ADMISSION IT WAS JUDGED BY: a reload that removes its node once
+// it is answered sweeps what it registered, so nothing it registered outlives the reload.
+func TestARegistrationIsMadeUnderTheAdmissionThatJudgedIt(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+
+	var (
+		once sync.Once
+		held []Digest
+	)
+
+	d := Digest(sha256.Sum256([]byte("judged")))
+
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, &rigHooks{answered: func(r *remoteRig) func() {
+		return func() {
+			once.Do(func() {
+				// MADE BY THE TIME ITS JUDGEMENT'S LOCK IS LET GO, so the reload's sweep finds it.
+				held = r.reg.Registered("node:a")
+
+				if removed := r.admission.Replace(r.reg, nil, nil); !slices.Equal(removed, []string{"a"}) {
+					t.Errorf("the reload removed %v, want [a]", removed)
+				}
+			})
+		}
+	}})
+
+	if err := r.node(key).Register(t.Context(), d, nil); err != nil {
+		t.Fatalf("a registration admitted before the reload: %v", err)
+	}
+
+	if !slices.Equal(held, []Digest{d}) {
+		t.Errorf("as its judgement's lock was let go the registry held %x, want the registration made", held)
+	}
+
+	if got := r.reg.Registered("node:a"); len(got) != 0 {
+		t.Errorf("a removed node holds %x, registered outside the admission that judged it", got)
+	}
+}
+
+// A PEER WHOSE KEY IS NOT LISTED HAS A SECOND TO ASK: one that sends nothing is answered not admitted
+// at once, never held the ten seconds an admitted request has.
+func TestAnUnlistedPeerIsAnsweredWithinASecond(t *testing.T) {
+	t.Parallel()
+
+	_, listed := testKey(t, x509.ExtKeyUsageClientAuth)
+	other, _ := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{listed: "a"}, nil, nil)
+
+	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{other},
+		InsecureSkipVerify: true, VerifyConnection: pinned(r.identity)}}
+
+	conn, err := dialer.DialContext(t.Context(), "tcp", r.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	begun := time.Now()
+
+	if err := conn.SetDeadline(begun.Add(controlWait)); err != nil {
+		t.Fatal(err)
+	}
+
+	// SILENT: nothing is written, and the gateway ends the wait.
+	_, _ = io.ReadAll(conn) //nolint:errcheck // the gateway closing is what is waited for
+
+	if waited := time.Since(begun); waited >= controlWait/2 {
+		t.Errorf("an unlisted peer was held %v, want about %v", waited, unlistedWait)
+	}
+}
+
+// A PEER LISTED AFTER THE PEEK THAT DID NOT LIST IT HAS AN ADMITTED REQUEST'S BOUND: a reload
+// between the two admits it, and its answer, taking longer than an unlisted peer's second, reaches it.
+func TestAPeerListedAfterItsPeekHasTheAdmittedBound(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+
+	var once sync.Once
+
+	r := newRemoteRig(t, map[[32]byte]string{}, nil, &rigHooks{read: func(r *remoteRig) func() {
+		return func() {
+			once.Do(func() { r.admission.Replace(r.reg, map[[32]byte]string{digest: "a"}, nil) })
+		}
+	}})
+
+	r.mu.Lock()
+	r.slow = 2 * unlistedWait
+	r.mu.Unlock()
+
+	if _, err := r.node(key).Refusals(t.Context()); err != nil {
+		t.Errorf("a refusals proof longer than an unlisted peer's bound, for a peer listed after its peek: %v", err)
+	}
+}
+
+// AN ADMITTED NODE IS NOT HELD TO ITS ADDRESS'S SHARE: it opens a connection a request and starts its
+// sessions together, so more than the share at once are all answered.
+func TestAnAdmittedNodeIsNotHeldToItsAddressesShare(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{key},
+		InsecureSkipVerify: true, VerifyConnection: pinned(r.identity)}}
+
+	// THE SHARE HELD BY ADMITTED CONNECTIONS, each past its handshake and waiting to send.
+	for range maxRemoteConnsFrom {
+		c, err := dialer.DialContext(t.Context(), "tcp", r.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = c.Close() })
+	}
+
+	if _, err := r.node(key).Registered(t.Context()); err != nil {
+		t.Errorf("an admitted node past its address's share: %v, want answered", err)
 	}
 }
 
@@ -363,7 +503,8 @@ func TestNoOneAddressHoldsEverySlot(t *testing.T) {
 		_ = c.Close()
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	// FREED BY THEIR CLOSE, within less than the handshake's own bound, which would free them anyway.
+	deadline := time.Now().Add(handshakeWait / 2)
 
 	for {
 		if _, err := r.node(key).Registered(t.Context()); err == nil {
@@ -371,7 +512,7 @@ func TestNoOneAddressHoldsEverySlot(t *testing.T) {
 		}
 
 		if time.Now().After(deadline) {
-			t.Fatal("the address's share was not freed once its idle connections ended")
+			t.Fatalf("the address's share was not freed within %v of its idle connections ending", handshakeWait/2)
 		}
 
 		time.Sleep(20 * time.Millisecond)

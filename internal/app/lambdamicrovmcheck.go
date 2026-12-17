@@ -93,7 +93,12 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 		}
 
 		// THE PIN PROVED BY THE HANDSHAKE, ADMISSION BY THE ANSWER, AND ITS IDENTITY HELD TO THE PIN.
-		if proof.Identity, err = control.Identity(ctx); err != nil {
+		if proof.Identity, err = control.Identity(ctx); errors.Is(err, browsergateway.ErrNotAdmitted) {
+			proof.Gateway = fmt.Errorf("the gateway at %s does not admit this node's key: list `billet node "+
+				"gateway-key`'s digest under nodes in its file and reload it: %w", c.Address, err)
+
+			break
+		} else if err != nil {
 			proof.Gateway = fmt.Errorf("the gateway does not answer at %s: %w", c.Address, err)
 
 			break
@@ -248,9 +253,33 @@ func proveRemoteGatewayRefusals(ctx context.Context, control *browsergateway.Rem
 		}
 	}
 
+	// EVERY FIXED TARGET ANSWERED, a gateway of this billet proving each: an answer leaving one out is
+	// not proved, whatever it holds.
+	answered := map[string]bool{}
+	for _, r := range refusals {
+		answered[r.What] = true
+	}
+
+	var missing []string
+
+	fixed := gatewayRefusalTargets(nil, nil)
+	for _, d := range fixed.Dials {
+		if !answered[d.What] {
+			missing = append(missing, d.What)
+		}
+	}
+
+	for _, p := range fixed.Paths {
+		if !answered["billet's "+p] {
+			missing = append(missing, "billet's "+p)
+		}
+	}
+
 	switch {
 	case len(open) > 0:
 		proof.RefusalsErr = fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", "))
+	case len(missing) > 0:
+		proof.RefusalsErr = fmt.Errorf("the gateway did not prove %s", strings.Join(missing, ", "))
 	case !public:
 		proof.RefusalsErr = errors.New("the gateway's file names no public_addresses, so it has not proved its own " +
 			"public address unreached")

@@ -26,6 +26,10 @@ const (
 	nodeGatewayKeyWho  = "billet node's gateway key"
 )
 
+// nodeGatewayKeySync syncs a node's key directory before its digest is printed; a test alone, run
+// before any parallel one, replaces it.
+var nodeGatewayKeySync = durablefile.Installer{}
+
 // ErrNoNodeGatewayKey is a node with no key for its gateway: `billet node gateway-key` makes it.
 var ErrNoNodeGatewayKey = errors.New("this node has no key for its gateway: `billet node gateway-key` makes one, " +
 	"whose digest the gateway's file lists under nodes")
@@ -61,16 +65,31 @@ func remoteGateway(stateDir string, c *config.LambdaMicroVMGatewayControl) (*bro
 }
 
 // lockNodeGatewayKey takes the lock every change to a node's gateway keys holds, so a key made, a
-// rotation begun and a promotion are each whole to the others, under its directory, which it makes.
+// rotation begun and a promotion are each whole to the others: the key directory itself, which it
+// makes, opened following no link and proved this account's alone before it is locked, so nothing
+// is made through a directory that is not its own.
 func lockNodeGatewayKey(stateDir string) (func(), error) {
 	dir := nodeGatewayKeyIn(stateDir)
 	if err := (durablefile.Installer{}).MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("%s: its directory: %w", nodeGatewayKeyWho, err)
 	}
 
-	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, fmt.Errorf("%s: its lock: %w", nodeGatewayKeyWho, err)
+		return nil, fmt.Errorf("%s: its directory %s, which must be a directory and no link: %w", nodeGatewayKeyWho, dir, err)
+	}
+
+	info, err := f.Stat()
+
+	switch st, ok := statOf(info); {
+	case err != nil:
+		_ = f.Close()
+
+		return nil, fmt.Errorf("%s: its directory: %w", nodeGatewayKeyWho, err)
+	case !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0o077 != 0:
+		_ = f.Close()
+
+		return nil, fmt.Errorf("%s: %s is not this account's alone", nodeGatewayKeyWho, dir)
 	}
 
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
@@ -80,6 +99,17 @@ func lockNodeGatewayKey(stateDir string) (func(), error) {
 	}
 
 	return func() { _ = f.Close() }, nil
+}
+
+// statOf is info's system record, where it has one.
+func statOf(info os.FileInfo) (*syscall.Stat_t, bool) {
+	if info == nil {
+		return nil, false
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+
+	return st, ok
 }
 
 // NodeGatewayKey is the SHA-256 of the key this node presents to its gateway, made if it has none
@@ -101,10 +131,20 @@ func NodeGatewayKey(cfg *config.Config, next bool) ([32]byte, error) {
 		name = nodeGatewayKeyNext
 	}
 
-	_, digest, err := ownKey(nodeGatewayKeyIn(cfg.Node.StateDir), name, nodeGatewayKeyWho, x509.ExtKeyUsageClientAuth,
-		true)
+	dir := nodeGatewayKeyIn(cfg.Node.StateDir)
 
-	return digest, err
+	_, digest, err := ownKey(dir, name, nodeGatewayKeyWho, x509.ExtKeyUsageClientAuth, true)
+	if err != nil {
+		return digest, err
+	}
+
+	// ITS DIRECTORY SYNCED, whoever made the key: one a promotion renamed, or an install cut short,
+	// is printed only once its name lasts a power cut, since the gateway's file is changed by it.
+	if err := nodeGatewayKeySync.SyncDirectory(dir); err != nil {
+		return digest, fmt.Errorf("%s: whether the key lasts a power cut could not be told: %w", nodeGatewayKeyWho, err)
+	}
+
+	return digest, nil
 }
 
 // PromoteNodeGatewayKey makes the next key this node's own, once its gateway is proved to admit it
@@ -115,8 +155,12 @@ func NodeGatewayKey(cfg *config.Config, next bool) ([32]byte, error) {
 func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, error) {
 	var digest [32]byte
 
+	if cfg == nil || cfg.Node == nil || cfg.Node.LambdaMicroVM == nil {
+		return digest, errors.New("billet: no lambda-microvm node to promote a gateway key for")
+	}
+
 	b := cfg.Node.LambdaMicroVM
-	if b == nil || b.Gateway.Control == nil {
+	if b.Gateway.Control == nil {
 		return digest, errors.New("billet: node.lambda_microvm.gateway names no remote control to promote a key for")
 	}
 
@@ -128,16 +172,22 @@ func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, e
 
 	dir := nodeGatewayKeyIn(cfg.Node.StateDir)
 
+	// THE CURRENT KEY FIRST, which reads the directory both keys are in: a next key that fails after
+	// it is next.pem's own fault, which removing it begins again.
+	current, err := nodeGatewayCert(cfg.Node.StateDir)
+	if err != nil {
+		return digest, err
+	}
+
 	next, digest, err := ownKey(dir, nodeGatewayKeyNext, nodeGatewayKeyWho, x509.ExtKeyUsageClientAuth, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return digest, errors.New("billet: no next key to promote: `billet node gateway-key rotate` makes one")
 	}
 
-	if err != nil {
+	if errors.Is(err, errNotAKey) {
 		return digest, fmt.Errorf("%w (remove %s to begin the rotation again)", err, filepath.Join(dir, nodeGatewayKeyNext))
 	}
 
-	current, err := nodeGatewayCert(cfg.Node.StateDir)
 	if err != nil {
 		return digest, err
 	}

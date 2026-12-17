@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"net/url"
 	"os"
@@ -101,6 +102,12 @@ func ParseGateway(name string, data []byte) (*GatewayConfig, error) {
 		return nil, fmt.Errorf("gateway config %s: %w", name, err)
 	}
 
+	// ONE DOCUMENT: a second is one nothing would read.
+	var more yaml.Node
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("gateway config %s: holds more than one document", name)
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("gateway config %s: %w", name, err)
 	}
@@ -172,9 +179,10 @@ func (c *GatewayConfig) Validate() error {
 }
 
 // validateRemote refuses a remote control channel that is not one (#2200): an address that is not
-// an IP literal and a port other than listen's, no node to admit, a node's name or key that is not
-// one, a key named twice, more than two keys for a node, or a public address that is not one; and
-// nodes or a control address apart from each other.
+// an IP literal and a port other than listen's, a node's name or key that is not one, a key named
+// twice, more than two keys for a node, or a public address that is not one; and nodes or public
+// addresses with no control address. A control address naming no node admits nobody, as its first
+// start and the removal of its last node leave it.
 func (c *GatewayConfig) validateRemote() error {
 	for _, a := range c.PublicAddresses {
 		addr, err := netip.ParseAddr(a)
@@ -202,10 +210,6 @@ func (c *GatewayConfig) validateRemote() error {
 
 	if l, err := netip.ParseAddrPort(c.Listen); err == nil && l == ap {
 		return errors.New("control_listen is listen's own address: nodes and sessions are reached apart")
-	}
-
-	if len(c.Nodes) == 0 {
-		return errors.New("control_listen names an address, and nodes names no node to admit there")
 	}
 
 	names, keys := map[string]bool{}, map[string]bool{}

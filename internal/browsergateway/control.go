@@ -117,9 +117,10 @@ type ControlServer struct {
 	// which a remote node's refusals request is proved against, since it cannot name them.
 	Remote *Admission
 
-	// read, a test's alone, runs once a remote peer's request is read and before its admission is
-	// judged.
-	read func()
+	// read and answered, a test's alone, run once a remote peer's request is read and before its
+	// admission is judged, and once it is judged and answered and the lock let go.
+	read     func()
+	answered func()
 }
 
 // Serve serves l until ctx ends.

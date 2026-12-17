@@ -48,9 +48,10 @@ func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error
 		Reread: func() (*config.GatewayConfig, error) { return config.LoadGateway(*path) }})
 }
 
-// gatewayCheck is `billet gateway check`: whether the gateway would take its file, as a reload reads
-// it (#2200), which the unit's reload runs before it signals the gateway, so a reload of a file it
-// would not take fails rather than leaving the nodes it admitted.
+// gatewayCheck is `billet gateway check`: whether the gateway would take its file, by its own
+// validation and the checks of its start (#2200), which the unit's reload runs before it signals the
+// gateway, so a reload of a file it would not take fails rather than leaving the nodes it admitted.
+// It says nothing of what a running gateway admits.
 func gatewayCheck(env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet gateway check", env.Stdout)
 	path := fs.String("config", "", "the gateway's own config file, never a billet.yaml")
@@ -68,7 +69,12 @@ func gatewayCheck(env cli.Env, args []string) error {
 		return fmt.Errorf("billet gateway check: %w", err)
 	}
 
-	_, err = fmt.Fprintf(env.Stdout, "%s: the gateway takes it, admitting %d nodes from other hosts\n", *path, len(cfg.Nodes))
+	if err := app.CheckGateway(cfg); err != nil {
+		return fmt.Errorf("billet gateway check: %w", err)
+	}
+
+	_, err = fmt.Fprintf(env.Stdout, "%s: a file the gateway would take, naming %d nodes on other hosts; a running "+
+		"gateway's journal says what it admits\n", *path, len(cfg.Nodes))
 
 	return err
 }

@@ -166,7 +166,7 @@ On a control-plane host configured with `server.token_broker`: make the key this
 
 ### `billet gateway check --config gateway.yaml`
 
-Whether the gateway would take its file, read as `billet gateway serve` and a reload read it, saying how many nodes on other hosts it admits; a file it would refuse fails, naming why. The packaged unit's reload runs it before it signals the gateway, so `systemctl reload billet-gateway` of a file the gateway would not take fails, rather than leaving the nodes it admitted while saying it reloaded (#2200).
+Whether the gateway would take its file: its own validation (one document, no key it lacks) and the checks its start makes (each resolver public by the rule its sessions are held to), saying how many nodes on other hosts it names; a file it would refuse fails, naming why. It says nothing of what a running gateway admits, which its journal says. The packaged unit's reload runs it before it signals the gateway, so `systemctl reload billet-gateway` of a file the gateway would not take fails, rather than leaving the nodes it admitted while saying it reloaded (#2200).
 
 ### `billet gateway serve --config gateway.yaml`
 

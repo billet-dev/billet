@@ -49,12 +49,18 @@ func TestTheGatewayCheckIsTheGatewaysOwnReading(t *testing.T) {
 		return out.String(), err
 	}
 
-	if out, err := check(checkedGateway); err != nil || !strings.Contains(out, "admitting 1 nodes") {
+	if out, err := check(checkedGateway); err != nil || !strings.Contains(out, "naming 1 nodes") {
 		t.Errorf("a file the gateway takes: %q, %v", out, err)
 	}
 
 	if _, err := check(checkedGateway + "not_a_key: 1\n"); err == nil || !strings.Contains(err.Error(), "not_a_key") {
 		t.Errorf("a file with a key it lacks: %v, want refused naming it", err)
+	}
+
+	// A RESOLVER ITS FILE TAKES AND ITS START REFUSES, by the stricter rule its sessions are held to.
+	nat64 := strings.Replace(checkedGateway, "resolvers: [1.1.1.1:53]", `resolvers: ["[64:ff9b::a00:2]:53"]`, 1)
+	if _, err := check(nat64); err == nil || !strings.Contains(err.Error(), "not a public address") {
+		t.Errorf("a resolver the gateway's start refuses: %v", err)
 	}
 
 	broken := strings.Replace(checkedGateway, "name: browser-node-1", "name: Browser-Node", 1)

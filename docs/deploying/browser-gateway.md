@@ -81,7 +81,7 @@ Where `server.browsers.egress_probe` is set, a session's node asks this gateway,
 
 A node reaches a gateway on its own host through its socket. A gateway on a host of its own takes nodes on other hosts at `control_listen` instead (#2200): the same requests as its socket, over TLS 1.3, each side held to a key the other names, and no authority trusted. Set one up in this order:
 
-1. On the gateway's host, add `control_listen` and `public_addresses` (this host's Elastic IP) to `gateway.yaml` and restart the gateway: a listener it was not started with waits for a restart, never a reload. `journalctl -u billet-gateway` names its identity, the SHA-256 of its key's public key, at every start.
+1. On the gateway's host, add `control_listen` and `public_addresses` (this host's Elastic IP) to `gateway.yaml` and restart the gateway: a listener it was not started with waits for a restart, never a reload. Naming no node yet, it admits nobody. `journalctl -u billet-gateway` names its identity, the SHA-256 of its key's public key, at every start.
 
    ```yaml
    control_listen: 10.0.1.5:7443
@@ -118,7 +118,7 @@ A node reaches a gateway on its own host through its socket. A gateway on a host
 
 A node's sessions are held under its name, and no node reads, forgets or takes over another's. The gateway's security group admits `control_listen`'s port from its nodes alone. No one address holds more than eight of the channel's connections at once.
 
-**A reload revokes.** `systemctl reload billet-gateway` checks the file (`billet gateway check`) and fails on one the gateway would not take, leaving the nodes admitted as they were; otherwise it signals the gateway, which reads the file again as the signal arrives and says so in its journal. A node no longer named has every session it registered forgotten and each connection they held closed, and its next request is refused as not admitted; a request read before the reload is judged by it. Every other key in the file waits for a restart, and the journal names any that changed.
+**A reload revokes.** `systemctl reload billet-gateway` checks the file (`billet gateway check`, the gateway's own validation and its start's checks) and fails on one the gateway would not take, leaving the nodes admitted as they were. Otherwise it signals the gateway and returns: the gateway reads the file again as the signal arrives, and its journal, not the command's success, says it took it (`the gateway's reload read its file, and admits its nodes`, with the nodes it removed). A node no longer named has every session it registered forgotten and each connection they held closed, and its next request is refused as not admitted; a request read before the reload is judged by it. Removing the last node leaves the listener admitting nobody. Every other key in the file waits for a restart, and the journal names any that changed.
 
 **Remove a node once its sessions have ended.** A node cannot have its gateway forget a session once the gateway no longer admits it, and it ends a session's MicroVM only after the gateway has forgotten it, so a node removed while sessions run holds their teardown: their MicroVMs keep running, reaching nothing, and their leases stay held, until the node is listed again and its next sweep ends them. Drain it first (`billet drain --node <name>`) and wait for its sessions to end. A node removed because it is no longer trusted is not listed again: end its sessions' MicroVMs in Lambda and settle what it held as for any node that is gone.
 

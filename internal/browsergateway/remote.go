@@ -201,11 +201,12 @@ func NewAdmission(keys map[[32]byte]string, public []netip.Addr) *Admission {
 }
 
 // Replace admits keys and public from now, and forgets in reg every session of a node it no longer
-// names, answering those nodes' names: under the write lock, so no request admitted before it is
-// still being answered, and none admitted after it is a removed node's.
+// names, answering those nodes' names. The table is swapped under the write lock, which no request
+// judged by the old one still holds, so every registration a removed node made is in reg by then;
+// its sessions are forgotten after the lock is let go, since no request judged by the new table is
+// that node's, and a forget closes connections, which may wait on their peers.
 func (a *Admission) Replace(reg *Registry, keys map[[32]byte]string, public []netip.Addr) []string {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 
 	kept := map[string]bool{}
 	for _, name := range keys {
@@ -223,6 +224,7 @@ func (a *Admission) Replace(reg *Registry, keys map[[32]byte]string, public []ne
 	slices.Sort(removed)
 
 	a.keys, a.public = maps.Clone(keys), slices.Clone(public)
+	a.mu.Unlock()
 
 	for _, name := range removed {
 		registrant := RemoteRegistrant(name)
@@ -241,9 +243,10 @@ func RemoteRegistrant(name string) string { return "node:" + name }
 // holds its slot no longer than this.
 const unlistedWait = time.Second
 
-// maxRemoteConnsFrom is how many of the remote connections one address may hold at once, so no one
-// host, a node removed but still let through or anything else its security group admits, takes
-// every slot.
+// maxRemoteConnsFrom is how many remote connections one address may hold before it is admitted (its
+// handshake, or a key the file does not list), so no one host, a node removed but still let through
+// or anything else its security group admits, takes every slot. An admitted node's connections are
+// not counted against it: a node opens one a request, and starts its sessions together.
 const maxRemoteConnsFrom = 8
 
 // ServeTLS serves the control channel to nodes on other hosts on l, a listener whose connections
@@ -264,8 +267,19 @@ func (s *ControlServer) ServeTLS(ctx context.Context, l net.Listener) error {
 
 	var (
 		mu   sync.Mutex
-		from = map[netip.Addr]int{}
+		from = map[netip.Prefix]int{}
 	)
+
+	// let go is one connection's count of its address given back, the entry gone at none.
+	letGo := func(peer netip.Prefix) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		from[peer]--
+		if from[peer] <= 0 {
+			delete(from, peer)
+		}
+	}
 
 	for {
 		conn, err := l.Accept()
@@ -280,7 +294,7 @@ func (s *ControlServer) ServeTLS(ctx context.Context, l net.Listener) error {
 			continue
 		}
 
-		peer := remoteAddr(conn)
+		peer := remoteSource(conn)
 
 		mu.Lock()
 		crowded := from[peer] >= maxRemoteConnsFrom
@@ -301,44 +315,56 @@ func (s *ControlServer) ServeTLS(ctx context.Context, l net.Listener) error {
 			// BOUNDED, as the socket's peers are by their kernel's: one too many is closed unread.
 			_ = conn.Close()
 
-			mu.Lock()
-			from[peer]--
-			mu.Unlock()
+			letGo(peer)
 
 			continue
 		}
 
 		wg.Go(func() {
+			var once sync.Once
+
+			admitted := func() { once.Do(func() { letGo(peer) }) }
+
 			defer func() {
 				<-slots
-
-				mu.Lock()
-				from[peer]--
-				if from[peer] == 0 {
-					delete(from, peer)
-				}
-				mu.Unlock()
+				admitted()
 			}()
 
-			s.handleTLS(ctx, conn)
+			s.handleTLS(ctx, conn, admitted)
 		})
 	}
 }
 
-// remoteAddr is conn's peer's address, or the zero address for one that is not TCP's.
-func remoteAddr(conn net.Conn) netip.Addr {
-	if a, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
-		return a.AddrPort().Addr().Unmap()
+// remoteSource is where conn's peer is counted from: its IPv4 address, or its IPv6 address's /64,
+// which one host holds whole; the zero prefix for a peer that is not TCP's.
+func remoteSource(conn net.Conn) netip.Prefix {
+	a, ok := conn.RemoteAddr().(*net.TCPAddr)
+	if !ok {
+		return netip.Prefix{}
 	}
 
-	return netip.Addr{}
+	addr := a.AddrPort().Addr().Unmap()
+
+	bits := 32
+	if addr.Is6() {
+		bits = 64
+	}
+
+	p, err := addr.Prefix(bits)
+	if err != nil {
+		return netip.Prefix{}
+	}
+
+	return p
 }
 
 // handleTLS is one remote connection: its handshake within handshakeWait, its request read with no
-// lock held (within unlistedWait for a key not listed as it is read), then its admission decided and
-// its answer made under the admission's read lock, so a reload's sweep comes before or after them
-// both. A refusals proof and a probe, which change nothing, are made after the lock is let go.
-func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn) {
+// lock held (within unlistedWait for a key not listed as it is read, its address's count given back
+// through admitted once it is), then its admission decided and its answer made under the
+// admission's read lock, so a reload's sweep comes before or after them both. A refusals proof and a
+// probe are made after the lock is let go: a probe asked by a node a reload removed as it ran is
+// still presented, recording at the edge only the gateway's own address, which every probe does.
+func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted func()) {
 	defer raw.Close()
 
 	conn, ok := raw.(*tls.Conn)
@@ -366,7 +392,9 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn) {
 	wait := controlWait
 
 	_, listed := s.Remote.lookup(key)
-	if !listed {
+	if listed {
+		admitted()
+	} else {
 		wait = unlistedWait
 	}
 
@@ -384,22 +412,42 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn) {
 	// stands, never one a reload has swept since.
 	s.Remote.mu.RLock()
 
-	name, admitted := s.Remote.keys[key]
+	name, ok := s.Remote.keys[key]
 	public := s.Remote.public
 
 	var ans controlAnswer
 
-	if admitted && readErr == nil {
+	// A REGISTRATION ALONE IS MADE UNDER THE LOCK: what else a request does adds nothing a removed
+	// node could keep, and a forget closes connections, which may wait on their peers.
+	if ok && readErr == nil && req.Op == opRegister {
+		ans = s.answer(RemoteRegistrant(name), req)
+	}
+
+	s.Remote.mu.RUnlock()
+
+	if ok && readErr == nil && req.Op != opRegister {
 		ans = s.answer(RemoteRegistrant(name), req)
 		if req.Op == opIdentity && ans.Error == "" {
 			ans.Node = name
 		}
 	}
 
-	s.Remote.mu.RUnlock()
+	if s.answered != nil {
+		s.answered()
+	}
+
+	// ADMITTED AFTER A PEEK THAT DID NOT LIST IT (a reload between them): its answer has the bound an
+	// admitted request has, not an unlisted one's second.
+	if ok && !listed {
+		admitted()
+
+		if err := conn.SetDeadline(time.Now().Add(controlWait)); err != nil {
+			return
+		}
+	}
 
 	switch {
-	case !admitted:
+	case !ok:
 		s.Log.Info("the gateway's remote control channel refused a peer it does not admit")
 		writeControl(conn, controlAnswer{Error: controlRefusedPeer})
 	case readErr != nil:

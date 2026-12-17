@@ -363,6 +363,8 @@ if ! id billet-gateway >/dev/null 2>&1; then
     fail "the package did not make the billet-gateway account"
 fi
 
+# A REMOTE CONTROL CHANNEL ADMITTING ONE NODE, which the reload below removes
+# (#2200): its key a digest of nothing, since nothing dials it here.
 cat >/etc/billet-gateway/gateway.yaml <<EOF
 listen: ${gateway_address}:3128
 state_dir: /var/lib/billet-gateway
@@ -370,6 +372,10 @@ control_socket: /run/billet-gateway/control.sock
 node_uid: 0
 resolvers: [1.1.1.1:53]
 deny: []
+control_listen: ${gateway_address}:7443
+nodes:
+  - name: sandbox-a
+    keys: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
 EOF
 chown root:billet-gateway /etc/billet-gateway/gateway.yaml
 chmod 0640 /etc/billet-gateway/gateway.yaml
@@ -455,16 +461,37 @@ gateway_sandbox() {
 
     # A RELOAD UNDER ITS SANDBOX (#2200): its ExecReload checks the file, then
     # signals the one process, which reads it again and keeps serving, never a
-    # restart and never an end. Its log after the cursor says it took this
-    # reload, which a SIGHUP left to its default would never write.
+    # restart and never an end. The reload drops the one node the file listed,
+    # and its log after the cursor says the gateway removed it, which only its
+    # remote admission's replacement writes.
+    if ! cp /etc/billet-gateway/gateway.yaml /tmp/billet-gateway.yaml.kept; then
+        why="the gateway's file could not be kept for its reload"
+        gateway_stop
+        return 1
+    fi
+    if ! sed '/^nodes:$/,$d' /tmp/billet-gateway.yaml.kept >/etc/billet-gateway/gateway.yaml ||
+        cmp -s /etc/billet-gateway/gateway.yaml /tmp/billet-gateway.yaml.kept; then
+        cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
+        why="the gateway's file could not be changed for its reload"
+        gateway_stop
+        return 1
+    fi
+    if ! journalctl --sync; then
+        why="journald could not be synced before billet-gateway's reload"
+        gateway_restore_file
+        gateway_stop
+        return 1
+    fi
     cursor=$(journalctl -n 1 --show-cursor -o cat --no-pager 2>/dev/null | sed -n 's/^-- cursor: //p')
     if [ -z "${cursor}" ]; then
         why="journald gave no cursor before billet-gateway's reload"
+        gateway_restore_file
         gateway_stop
         return 1
     fi
     if ! systemctl reload billet-gateway.service; then
         why="systemctl reload billet-gateway failed under its sandbox"
+        gateway_restore_file
         gateway_stop
         return 1
     fi
@@ -473,7 +500,7 @@ gateway_sandbox() {
         journalctl --sync >/dev/null 2>&1 || true
         if log=$(journalctl -u billet-gateway.service _PID="${pid}" --after-cursor="${cursor}" -o cat --no-pager); then
             case "${log}" in
-                *"the gateway's reload read its file"*)
+                *"the gateway's reload read its file, and admits its nodes"*"removed=[sandbox-a]"*)
                     reloaded=yes
                     break
                     ;;
@@ -483,22 +510,43 @@ gateway_sandbox() {
     done
     if [ -z "${reloaded}" ] || [ "$(systemctl show --property=MainPID --value billet-gateway.service)" != "${pid}" ] ||
         [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
-        why="billet-gateway did not take a reload in the process that serves: reloaded '${reloaded}', main pid $(systemctl show --property=MainPID --value billet-gateway.service), want ${pid}"
+        why="billet-gateway did not take a reload removing its node in the process that serves: reloaded '${reloaded}', main pid $(systemctl show --property=MainPID --value billet-gateway.service), want ${pid}"
+        gateway_restore_file
         gateway_stop
         return 1
     fi
 
-    # A RELOAD OF A FILE THAT IS NOT ONE FAILS, rather than reporting a reload
-    # the gateway did not take: its revocation would otherwise read as done.
-    cp /etc/billet-gateway/gateway.yaml /tmp/billet-gateway.yaml.kept
-    echo "not_a_key: 1" >>/etc/billet-gateway/gateway.yaml
-    if systemctl reload billet-gateway.service; then
-        cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
-        why="a reload of a file the gateway does not take succeeded"
+    # A RELOAD OF A FILE THAT IS NOT ONE FAILS, by the check's own refusal,
+    # rather than reporting a reload the gateway did not take: its revocation
+    # would otherwise read as done. The serving process is left as it was.
+    cursor=$(journalctl -n 1 --show-cursor -o cat --no-pager 2>/dev/null | sed -n 's/^-- cursor: //p')
+    if [ -z "${cursor}" ] || ! echo "not_a_key: 1" >>/etc/billet-gateway/gateway.yaml; then
+        why="the gateway's file could not be broken for its refused reload"
+        gateway_restore_file
         gateway_stop
         return 1
     fi
-    cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
+    if systemctl reload billet-gateway.service; then
+        why="a reload of a file the gateway does not take succeeded"
+        gateway_restore_file
+        gateway_stop
+        return 1
+    fi
+    gateway_restore_file
+    journalctl --sync >/dev/null 2>&1 || true
+    if ! refused=$(journalctl -u billet-gateway.service --after-cursor="${cursor}" -o cat --no-pager); then
+        why="billet-gateway's log of its refused reload could not be read"
+        gateway_stop
+        return 1
+    fi
+    case "${refused}" in
+        *"billet gateway check:"*"not_a_key"*) ;;
+        *)
+            why="a refused reload failed, but not by the check's refusal of the field it lacks"
+            gateway_stop
+            return 1
+            ;;
+    esac
     if [ "$(systemctl show --property=MainPID --value billet-gateway.service)" != "${pid}" ] ||
         [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
         why="a refused reload did not leave billet-gateway serving in the same process"
@@ -569,6 +617,12 @@ gateway_sandbox() {
 
 gateway_stop() {
     systemctl stop billet-gateway.service billet-gateway.socket >/dev/null 2>&1 || true
+}
+
+# gateway_restore_file puts back the file the reload exercise kept, so the next
+# start of the gateway reads the one it was started on.
+gateway_restore_file() {
+    cp /tmp/billet-gateway.yaml.kept /etc/billet-gateway/gateway.yaml
 }
 
 if ! gateway_sandbox; then
