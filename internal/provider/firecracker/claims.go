@@ -1066,6 +1066,12 @@ func (p *Provider) claimedBy(jailID string) (resources, error) {
 
 // releaseOrphaned takes back what a microVM held after its jail is gone.
 func (p *Provider) releaseOrphaned(ctx context.Context, res resources, jailID string) error {
+	return p.releaseOrphanedHolding(ctx, res, jailID, false)
+}
+
+// releaseOrphanedHolding is releaseOrphaned, keeping the tap's claim where holdTap says, whatever
+// became of its device, for a caller that lets it go once the guest's rules are off (#1344).
+func (p *Provider) releaseOrphanedHolding(ctx context.Context, res resources, jailID string, holdTap bool) error {
 	if res.zero() {
 		return nil
 	}
@@ -1095,6 +1101,10 @@ func (p *Provider) releaseOrphaned(ctx context.Context, res resources, jailID st
 	// stopped between removing the jail and releasing what it held.
 	linkKeep, linkErr := p.removeWorkspaceLink(ctx, res.Tap, jailID)
 	keep = keepEither(keep, linkKeep)
+
+	if holdTap {
+		keep = keepEither(keep, resources{Tap: res.Tap})
+	}
 
 	return errors.Join(err, linkErr, p.releaseResourcesLocked(releasable(res, keep), jailID))
 }

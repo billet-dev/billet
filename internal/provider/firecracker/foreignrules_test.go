@@ -715,3 +715,49 @@ func TestARefusedRenameIsNeverReadAsMade(t *testing.T) {
 		t.Fatal("the stale tap of this jail's under the name, proved by its alias, was left by the unwind")
 	}
 }
+
+// A LIFECYCLE-ONLY CLEANUP KEEPS ITS TAP'S NAME UNTIL ITS GUEST'S RULES ARE OFF (#1344): a cleanup
+// whose root disk's discard fails has taken the tap's device off but not the rules, and a launch
+// drawing the name meanwhile would clear them at its attach, the guest's report with them. The
+// claim is let go of only once the rules are off.
+func TestALifecycleOnlyCleanupKeepsItsTapsNameUntilItsRulesAreOff(t *testing.T) {
+	t.Parallel()
+
+	k := &egressKernel{}
+	h, _ := egressHarness(t, k)
+	launchListed(t, h, nil)
+
+	if err := h.p.jailFor(theInstance).remove(); err != nil {
+		t.Fatalf("remove the jail as a crash after its removal leaves it: %v", err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.discardErr = errors.New("rbd: the cluster is unreachable")
+	h.disk.mu.Unlock()
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
+		t.Fatal("the Destroy succeeded although the root disk's discard failed")
+	}
+
+	if k.holds("delete chain bridge billet_egress job_" + theInstance) {
+		t.Fatal("the guest's rules came off before its root disk was discarded")
+	}
+
+	if _, err := os.Stat(filepath.Join(h.p.claimsDir("taps"), "bt-0")); err != nil {
+		t.Fatalf("the tap's name was let go of before its guest's rules came off: %v", err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.discardErr = nil
+	h.disk.mu.Unlock()
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+		t.Fatalf("the Destroy once the discard works: %v", err)
+	}
+
+	if !k.holds("delete chain bridge billet_egress job_" + theInstance) {
+		t.Fatal("the finished cleanup left its guest's rules")
+	}
+
+	noClaims(t, h)
+}
