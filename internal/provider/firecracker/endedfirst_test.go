@@ -135,6 +135,9 @@ func TestAFailedLaunchsLaterDestroyDoesNotCountIt(t *testing.T) {
 	}
 	h.disk.discardErr = errors.New("rbd: timed out")
 
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260): the cgroup path's own
+	// count is TestTheCgroupPathCountsAGuestThatEndedFirst's.
+	h.noCgroups = true
 	if _, err := h.p.Launch(t.Context(), aSpec()); err == nil {
 		t.Fatal("a launch whose VMM died on start answered")
 	}

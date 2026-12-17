@@ -2592,7 +2592,7 @@ func TestASweepOnANodeWithNoRangeDoesNothing(t *testing.T) {
 }
 
 // A DESTROY THAT FINDS NO JAIL LETS GO OF A NAMESPACE THIS PROCESS STILL HOLDS FOR IT, after
-// its veth: no jail is no VMM to keep it for.
+// its veth: no jail, its VMM's cgroup emptied, is no VMM to keep it for.
 func TestADestroyThatFindsNoJailLetsTheNamespaceGo(t *testing.T) {
 	t.Parallel()
 
