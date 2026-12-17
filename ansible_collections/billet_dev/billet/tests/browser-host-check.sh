@@ -18,10 +18,21 @@ if [ -z "$binary" ]; then
 	exit 1
 fi
 
+
 # as_root CMD...: CMD as root, through sudo where this account is not.
 as_root() {
 	if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi
 }
+
+# /opt AS A HOST HOLDS IT, root's and written by no one else, as the role requires of
+# every directory on the way to the image's billet. GitHub's runner image leaves it
+# 0777, which the role rightly refuses, so for this run alone it loses group and
+# other write, and gets its mode back at the end; where it is already right this
+# changes nothing.
+opt_mode=$(stat -c %a /opt)
+case "$opt_mode" in
+*[2367]? | *[2367]) as_root chmod go-w /opt ;;
+esac
 
 work=$(mktemp -d)
 # THE IMAGE BILLET'S INSTALLS GO UNDER A DIRECTORY OF ROOT'S, as the role holds
@@ -33,6 +44,7 @@ installs=$(as_root mktemp -d /opt/billet-browser-check.XXXXXX)
 cleanup() {
 	rm -rf "$work" 2>/dev/null || as_root rm -rf "$work"
 	as_root rm -rf "$installs"
+	[ "$(stat -c %a /opt)" = "$opt_mode" ] || as_root chmod "$opt_mode" /opt
 }
 trap cleanup EXIT INT TERM
 
