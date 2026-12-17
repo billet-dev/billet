@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"log/slog"
 	"math/big"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/browsergateway"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 func remoteTestKey(t *testing.T, usage x509.ExtKeyUsage) (tls.Certificate, [32]byte) {
@@ -43,9 +45,9 @@ func remoteTestKey(t *testing.T, usage x509.ExtKeyUsage) (tls.Certificate, [32]b
 }
 
 // remoteTestGateway is a gateway's remote control channel at addr, under cert, admitting node's key
-// as "node-a", until the answered stop.
+// as "node-a", until the answered stop, answering its registry, address and admission.
 func remoteTestGateway(t *testing.T, addr string, cert tls.Certificate, identity, node [32]byte) (
-	*browsergateway.Registry, string, func(),
+	*browsergateway.Registry, string, func(), *browsergateway.Admission,
 ) {
 	t.Helper()
 
@@ -56,8 +58,9 @@ func remoteTestGateway(t *testing.T, addr string, cert tls.Certificate, identity
 	}
 
 	reg := browsergateway.NewRegistry()
+	admission := browsergateway.NewAdmission(map[[32]byte]string{node: "node-a"}, nil)
 	s := &browsergateway.ControlServer{Registry: reg, Identity: identity, Log: slog.New(slog.DiscardHandler),
-		Admit: func(int) bool { return false }, Remote: browsergateway.NewAdmission(map[[32]byte]string{node: "node-a"}, nil)}
+		Admit: func(int) bool { return false }, Remote: admission}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -75,7 +78,7 @@ func remoteTestGateway(t *testing.T, addr string, cert tls.Certificate, identity
 
 	t.Cleanup(stop)
 
-	return reg, l.Addr().String(), stop
+	return reg, l.Addr().String(), stop, admission
 }
 
 // THE KEEPER REGISTERS AGAIN WHAT A RESTARTED GATEWAY ON ANOTHER HOST LOST (#2200): the provider
@@ -88,7 +91,7 @@ func TestTheKeeperRegistersAgainThroughARemoteGateway(t *testing.T) {
 	cert, identity := remoteTestKey(t, x509.ExtKeyUsageServerAuth)
 	key, node := remoteTestKey(t, x509.ExtKeyUsageClientAuth)
 
-	reg, addr, stop := remoteTestGateway(t, "127.0.0.1:0", cert, identity, node)
+	reg, addr, stop, _ := remoteTestGateway(t, "127.0.0.1:0", cert, identity, node)
 
 	gw := &browsergateway.RemoteControl{Address: addr, Pin: identity,
 		Key: func() (tls.Certificate, error) { return key, nil }}
@@ -107,7 +110,7 @@ func TestTheKeeperRegistersAgainThroughARemoteGateway(t *testing.T) {
 	// THE GATEWAY RESTARTS AT ITS ADDRESS, ITS KEY ITS OWN, HOLDING NOTHING.
 	stop()
 
-	reg, _, _ = remoteTestGateway(t, addr, cert, identity, node)
+	reg, _, _, _ = remoteTestGateway(t, addr, cert, identity, node)
 
 	if err := r.p.keepOnce(t.Context()); err != nil {
 		t.Fatal(err)
@@ -115,5 +118,48 @@ func TestTheKeeperRegistersAgainThroughARemoteGateway(t *testing.T) {
 
 	if got := reg.Registered("node:node-a"); !slices.Equal(got, []browsergateway.Digest{d}) {
 		t.Errorf("after the restart and a keep, the gateway holds %x, want the session again", got)
+	}
+
+	if td, err := r.p.Destroy(t.Context(), spec.Name); err != nil || td != provider.TeardownStopped {
+		t.Errorf("destroy: %v, %v", td, err)
+	}
+}
+
+// A NODE ITS GATEWAY NO LONGER ADMITS HOLDS ITS SESSIONS' TEARDOWN (#2200): it cannot have the
+// gateway forget them, so it proves nothing and ends nothing, its MicroVM left running and its
+// record kept; once the gateway admits it again, the same destroy settles.
+func TestARemovedNodeHoldsItsTeardownUntilItIsAdmittedAgain(t *testing.T) {
+	t.Parallel()
+
+	cert, identity := remoteTestKey(t, x509.ExtKeyUsageServerAuth)
+	key, node := remoteTestKey(t, x509.ExtKeyUsageClientAuth)
+
+	reg, addr, _, admission := remoteTestGateway(t, "127.0.0.1:0", cert, identity, node)
+
+	r := newRigGateway(t, &browsergateway.RemoteControl{Address: addr, Pin: identity,
+		Key: func() (tls.Certificate, error) { return key, nil }})
+	spec := browserSpec(t, "billet-ws-removed", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	admission.Replace(reg, nil, nil)
+
+	if td, err := r.p.Destroy(t.Context(), spec.Name); !errors.Is(err, browsergateway.ErrNotAdmitted) ||
+		td != provider.TeardownRequested {
+		t.Errorf("a destroy by a node its gateway no longer admits: %v, %v, want held on ErrNotAdmitted", td, err)
+	}
+
+	if slices.Contains(r.order, "terminate") {
+		t.Errorf("a MicroVM was ended before its gateway forgot its session: %v", r.order)
+	}
+
+	_ = mustRecord(t, r.p, spec.Name)
+
+	admission.Replace(reg, map[[32]byte]string{node: "node-a"}, nil)
+
+	if td, err := r.p.Destroy(t.Context(), spec.Name); err != nil || td != provider.TeardownStopped {
+		t.Errorf("a destroy once admitted again: %v, %v", td, err)
 	}
 }

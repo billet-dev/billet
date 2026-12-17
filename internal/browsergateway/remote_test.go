@@ -1,7 +1,6 @@
 package browsergateway
 
 import (
-	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -10,7 +9,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -18,7 +16,6 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,7 +60,11 @@ type remoteRig struct {
 	proved [][]netip.Addr
 }
 
-func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr) *remoteRig {
+// newRemoteRig is a remote rig admitting keys, with public its public addresses; read, if any, is
+// the hook its server runs between reading a request and judging its admission.
+func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr,
+	read func(*remoteRig) func(),
+) *remoteRig {
 	t.Helper()
 
 	cert, identity := testKey(t, x509.ExtKeyUsageServerAuth)
@@ -92,6 +93,10 @@ func newRemoteRig(t *testing.T, keys map[[32]byte]string, public []netip.Addr) *
 			return out
 		}}
 
+	if read != nil {
+		s.read = read(r)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 
@@ -119,7 +124,7 @@ func TestARemoteNodeIsHeldUnderItsName(t *testing.T) {
 	t.Parallel()
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
 	a := r.node(key)
 	ctx := t.Context()
 
@@ -150,7 +155,7 @@ func TestANodeRefusesAGatewayWhoseKeyItDoesNotPin(t *testing.T) {
 	t.Parallel()
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
 
 	a := r.node(key)
 	a.Pin[0] ^= 0xff
@@ -207,7 +212,7 @@ func TestAnUnlistedNodeIsToldItIsNotAdmitted(t *testing.T) {
 
 	_, listed := testKey(t, x509.ExtKeyUsageClientAuth)
 	other, _ := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{listed: "a"}, nil)
+	r := newRemoteRig(t, map[[32]byte]string{listed: "a"}, nil, nil)
 
 	d := Digest(sha256.Sum256([]byte("session")))
 	if err := r.node(other).Register(t.Context(), d, nil); !errors.Is(err, ErrNotAdmitted) {
@@ -233,7 +238,7 @@ func TestTwoRemoteNodesAreKeptApart(t *testing.T) {
 
 	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
 	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil)
+	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
 	a, b := r.node(ka), r.node(kb)
 	ctx := t.Context()
 
@@ -266,7 +271,7 @@ func TestAReloadRevokesANodeItNoLongerNames(t *testing.T) {
 
 	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
 	kb, db := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil)
+	r := newRemoteRig(t, map[[32]byte]string{da: "a", db: "b"}, nil, nil)
 	a, b := r.node(ka), r.node(kb)
 	ctx := t.Context()
 
@@ -306,53 +311,70 @@ func TestAReloadRevokesANodeItNoLongerNames(t *testing.T) {
 	}
 }
 
-// A REQUEST ADMITTED BEFORE A RELOAD IS ANSWERED BEFORE ITS SWEEP: a removed node whose registration
-// was admitted under the old file holds nothing once the reload returns.
-func TestAReloadWaitsForARequestAdmittedBeforeIt(t *testing.T) {
+// A REQUEST READ BEFORE A RELOAD IS JUDGED BY IT: a node the reload removed while its registration
+// was on its way is refused, and holds nothing once the reload has returned, whatever the gateway
+// thought of its key as the request arrived.
+func TestARequestReadBeforeAReloadIsJudgedByIt(t *testing.T) {
 	t.Parallel()
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil)
-
-	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{key},
-		InsecureSkipVerify: true, VerifyConnection: pinned(r.identity)}}
-
-	conn, err := dialer.DialContext(t.Context(), "tcp", r.addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-
-	// THE SERVER ADMITTED THE PEER and holds the admission while it waits for its request: until
-	// then a writer cannot take the lock.
-	for deadline := time.Now().Add(10 * time.Second); r.admission.mu.TryLock(); time.Sleep(time.Millisecond) {
-		r.admission.mu.Unlock()
-
-		if time.Now().After(deadline) {
-			t.Fatal("the gateway never held its admission while it waited for an admitted peer's request")
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, func(r *remoteRig) func() {
+		return func() {
+			if removed := r.admission.Replace(r.reg, nil, nil); !slices.Equal(removed, []string{"a"}) {
+				t.Errorf("the reload removed %v, want [a]", removed)
+			}
 		}
-	}
-
-	replaced := make(chan []string, 1)
-
-	go func() { replaced <- r.admission.Replace(r.reg, nil, nil) }()
+	})
 
 	d := Digest(sha256.Sum256([]byte("late")))
-	if _, err := conn.Write([]byte(`{"op":"register","digest":"` + hex.EncodeToString(d[:]) + `","open":true}` + "\n")); err != nil {
-		t.Fatal(err)
-	}
-
-	line, err := bufio.NewReader(conn).ReadString('\n')
-	if err != nil || strings.Contains(line, "error") {
-		t.Fatalf("the admitted request: %q, %v", line, err)
-	}
-
-	if removed := <-replaced; !slices.Equal(removed, []string{"a"}) {
-		t.Errorf("the reload removed %v, want [a]", removed)
+	if err := r.node(key).Register(t.Context(), d, nil); !errors.Is(err, ErrNotAdmitted) {
+		t.Errorf("a registration read before the reload that removed its node: %v, want ErrNotAdmitted", err)
 	}
 
 	if got := r.reg.Registered("node:a"); len(got) != 0 {
-		t.Errorf("a removed node holds %x registered by a request admitted before the reload", got)
+		t.Errorf("a removed node holds %x, registered by a request read before the reload", got)
+	}
+}
+
+// NO ONE ADDRESS TAKES EVERY SLOT: connections that never finish a handshake hold at most their
+// address's share, beyond which the next is closed unread, and their ending frees it.
+func TestNoOneAddressHoldsEverySlot(t *testing.T) {
+	t.Parallel()
+
+	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+
+	var idle []net.Conn
+
+	for range maxRemoteConnsFrom {
+		c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", r.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		idle = append(idle, c)
+	}
+
+	if _, err := r.node(key).Registered(t.Context()); err == nil {
+		t.Error("a connection past its address's share was answered")
+	}
+
+	for _, c := range idle {
+		_ = c.Close()
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		if _, err := r.node(key).Registered(t.Context()); err == nil {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the address's share was not freed once its idle connections ended")
+		}
+
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -363,7 +385,7 @@ func TestARemoteNodesRefusalsAreTheGatewaysOwnAddresses(t *testing.T) {
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
 	public := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
-	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, public)
+	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, public, nil)
 	a := r.node(key)
 
 	got, err := a.Refusals(t.Context())

@@ -16,8 +16,12 @@ import (
 // ready tells the service manager it serves, as cmd/billet hands it. A SIGHUP (`systemctl reload
 // billet-gateway`) reads its file again for the nodes its remote control channel admits (#2200).
 func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error) error {
+	if len(args) > 0 && args[0] == "check" {
+		return gatewayCheck(env, args[1:])
+	}
+
 	if len(args) == 0 || args[0] != "serve" {
-		return errors.New("usage: billet gateway serve --config gateway.yaml")
+		return errors.New("usage: billet gateway serve --config gateway.yaml, or billet gateway check --config gateway.yaml")
 	}
 
 	fs := cli.NewFlagSet("billet gateway serve", env.Stdout)
@@ -42,4 +46,29 @@ func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error
 
 	return app.ServeGateway(ctx, cfg, slog.Default(), app.GatewayRun{Ready: ready, Reloads: reloads,
 		Reread: func() (*config.GatewayConfig, error) { return config.LoadGateway(*path) }})
+}
+
+// gatewayCheck is `billet gateway check`: whether the gateway would take its file, as a reload reads
+// it (#2200), which the unit's reload runs before it signals the gateway, so a reload of a file it
+// would not take fails rather than leaving the nodes it admitted.
+func gatewayCheck(env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet gateway check", env.Stdout)
+	path := fs.String("config", "", "the gateway's own config file, never a billet.yaml")
+
+	if err := cli.Parse(fs, args); err != nil {
+		return err
+	}
+
+	if *path == "" {
+		return errors.New("billet gateway check: --config names the gateway's file")
+	}
+
+	cfg, err := config.LoadGateway(*path)
+	if err != nil {
+		return fmt.Errorf("billet gateway check: %w", err)
+	}
+
+	_, err = fmt.Fprintf(env.Stdout, "%s: the gateway takes it, admitting %d nodes from other hosts\n", *path, len(cfg.Nodes))
+
+	return err
 }

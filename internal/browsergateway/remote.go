@@ -134,16 +134,43 @@ func (c *RemoteControl) Refusals(ctx context.Context) ([]Refusal, error) {
 // Identity is the gateway's identity as it answers it, which must be the one this node pins: the
 // handshake proved the key, and an answer naming another is refused.
 func (c *RemoteControl) Identity(ctx context.Context) ([32]byte, error) {
-	id, err := identity(ctx, c.ask)
+	id, _, err := c.admitted(ctx)
+
+	return id, err
+}
+
+// Admitted is the name the gateway admits this node's key under, which its sessions are held under.
+func (c *RemoteControl) Admitted(ctx context.Context) (string, error) {
+	_, name, err := c.admitted(ctx)
+
+	return name, err
+}
+
+// admitted asks the gateway's identity, held to the pin, and the name it admits this node under.
+func (c *RemoteControl) admitted(ctx context.Context) ([32]byte, string, error) {
+	var id [32]byte
+
+	ans, err := c.ask(ctx, controlRequest{Op: opIdentity})
 	if err != nil {
-		return id, err
+		return id, "", err
 	}
+
+	d, ok := parseDigest(ans.Identity)
+	if !ok {
+		return id, "", fmt.Errorf("%w: an identity that is not one", ErrControl)
+	}
+
+	id = d
 
 	if subtle.ConstantTimeCompare(id[:], c.Pin[:]) != 1 {
-		return id, fmt.Errorf("%w: it answers an identity other than the key it presented", ErrNotTheGateway)
+		return id, "", fmt.Errorf("%w: it answers an identity other than the key it presented", ErrNotTheGateway)
 	}
 
-	return id, nil
+	if ans.Node == "" {
+		return id, "", fmt.Errorf("%w: it names no node it admits this one as", ErrControl)
+	}
+
+	return id, ans.Node, nil
 }
 
 // ErrNotAdmitted is a gateway's answer that this node's key is not one its file lists (#2200).
@@ -210,6 +237,15 @@ func (a *Admission) Replace(reg *Registry, keys map[[32]byte]string, public []ne
 // RemoteRegistrant is the registrant a remote node's sessions are held under.
 func RemoteRegistrant(name string) string { return "node:" + name }
 
+// unlistedWait bounds a peer's request when its key is not listed: it is answered not admitted, and
+// holds its slot no longer than this.
+const unlistedWait = time.Second
+
+// maxRemoteConnsFrom is how many of the remote connections one address may hold at once, so no one
+// host, a node removed but still let through or anything else its security group admits, takes
+// every slot.
+const maxRemoteConnsFrom = 8
+
 // ServeTLS serves the control channel to nodes on other hosts on l, a listener whose connections
 // are TLS under the gateway's key asking each peer for a certificate, until ctx ends: each peer is
 // the node Remote names its key for, and its registrant RemoteRegistrant of that name.
@@ -226,6 +262,11 @@ func (s *ControlServer) ServeTLS(ctx context.Context, l net.Listener) error {
 
 	slots := make(chan struct{}, maxRemoteConns)
 
+	var (
+		mu   sync.Mutex
+		from = map[netip.Addr]int{}
+	)
+
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -239,23 +280,64 @@ func (s *ControlServer) ServeTLS(ctx context.Context, l net.Listener) error {
 			continue
 		}
 
-		select {
-		case slots <- struct{}{}:
-		default:
+		peer := remoteAddr(conn)
+
+		mu.Lock()
+		crowded := from[peer] >= maxRemoteConnsFrom
+		if !crowded {
+			from[peer]++
+		}
+		mu.Unlock()
+
+		if crowded {
 			_ = conn.Close()
 
 			continue
 		}
 
+		select {
+		case slots <- struct{}{}:
+		default:
+			// BOUNDED, as the socket's peers are by their kernel's: one too many is closed unread.
+			_ = conn.Close()
+
+			mu.Lock()
+			from[peer]--
+			mu.Unlock()
+
+			continue
+		}
+
 		wg.Go(func() {
-			defer func() { <-slots }()
+			defer func() {
+				<-slots
+
+				mu.Lock()
+				from[peer]--
+				if from[peer] == 0 {
+					delete(from, peer)
+				}
+				mu.Unlock()
+			}()
+
 			s.handleTLS(ctx, conn)
 		})
 	}
 }
 
-// handleTLS is one remote connection: its handshake within handshakeWait, its peer named by its
-// key, then one request answered within controlWait, under the admission it was admitted by.
+// remoteAddr is conn's peer's address, or the zero address for one that is not TCP's.
+func remoteAddr(conn net.Conn) netip.Addr {
+	if a, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		return a.AddrPort().Addr().Unmap()
+	}
+
+	return netip.Addr{}
+}
+
+// handleTLS is one remote connection: its handshake within handshakeWait, its request read with no
+// lock held (within unlistedWait for a key not listed as it is read), then its admission decided and
+// its answer made under the admission's read lock, so a reload's sweep comes before or after them
+// both. A refusals proof and a probe, which change nothing, are made after the lock is let go.
 func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn) {
 	defer raw.Close()
 
@@ -269,12 +351,8 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn) {
 	}
 
 	if err := conn.HandshakeContext(ctx); err != nil {
-		s.Log.Info("the gateway's remote control channel refused a peer at its handshake")
+		s.Log.Debug("the gateway's remote control channel refused a peer at its handshake")
 
-		return
-	}
-
-	if err := conn.SetDeadline(time.Now().Add(controlWait)); err != nil {
 		return
 	}
 
@@ -283,23 +361,61 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn) {
 		return
 	}
 
-	s.Remote.mu.RLock()
-	defer s.Remote.mu.RUnlock()
+	key := KeyDigest(peers[0])
 
-	name, ok := s.Remote.keys[KeyDigest(peers[0])]
-	if !ok {
-		s.Log.Info("the gateway's remote control channel refused a peer it does not admit")
+	wait := controlWait
 
-		// ITS REQUEST READ FIRST, unanswered: a close with it unread resets the connection, and the
-		// peer would read the reset rather than the refusal.
-		if _, err := readControl[controlRequest](conn); err != nil {
-			return
-		}
+	_, listed := s.Remote.lookup(key)
+	if !listed {
+		wait = unlistedWait
+	}
 
-		writeControl(conn, controlAnswer{Error: controlRefusedPeer})
-
+	if err := conn.SetDeadline(time.Now().Add(wait)); err != nil {
 		return
 	}
 
-	s.serve(ctx, conn, RemoteRegistrant(name), s.Remote.public, true)
+	req, readErr := readControl[controlRequest](conn)
+
+	if s.read != nil {
+		s.read()
+	}
+
+	// ADMITTED AND ANSWERED UNDER ONE READ LOCK: what the request changes is the admission's as it
+	// stands, never one a reload has swept since.
+	s.Remote.mu.RLock()
+
+	name, admitted := s.Remote.keys[key]
+	public := s.Remote.public
+
+	var ans controlAnswer
+
+	if admitted && readErr == nil {
+		ans = s.answer(RemoteRegistrant(name), req)
+		if req.Op == opIdentity && ans.Error == "" {
+			ans.Node = name
+		}
+	}
+
+	s.Remote.mu.RUnlock()
+
+	switch {
+	case !admitted:
+		s.Log.Info("the gateway's remote control channel refused a peer it does not admit")
+		writeControl(conn, controlAnswer{Error: controlRefusedPeer})
+	case readErr != nil:
+		s.Log.Info("the gateway's control channel refused a request", "why", controlRefusedRequest)
+		writeControl(conn, controlAnswer{Error: controlRefusedRequest})
+	default:
+		s.respond(ctx, conn, req, ans, public, true)
+	}
+}
+
+// lookup is the node key is admitted under, read under the admission's lock.
+func (a *Admission) lookup(key [32]byte) (string, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	name, ok := a.keys[key]
+
+	return name, ok
 }

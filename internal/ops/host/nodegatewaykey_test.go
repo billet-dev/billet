@@ -79,7 +79,7 @@ func TestTheNodesGatewayKeyIsMadeOnceAndRotatedApart(t *testing.T) {
 	// A PROMOTION THE GATEWAY CANNOT ANSWER LEAVES THE KEY AS IT WAS.
 	env, _ := gatewayKeyEnv()
 	if err := nodeGatewayKey(t.Context(), env, []string{"rotate", "--promote"}, load); err == nil ||
-		!strings.Contains(err.Error(), "stays next") {
+		!strings.Contains(err.Error(), "stays next") || !strings.Contains(err.Error(), "could not tell") {
 		t.Errorf("a promotion no gateway admitted: %v", err)
 	}
 

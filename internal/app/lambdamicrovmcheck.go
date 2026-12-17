@@ -190,7 +190,12 @@ func proveGatewayRefusals(ctx context.Context, control *browsergateway.Control, 
 
 	// THE CONTROL, FROM OUTSIDE THE UNIT, of the same targets the gateway made.
 	here := map[string]string{}
-	for _, r := range browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(hostAddresses(), public), 2*time.Second) {
+	own, ownErr := hostAddresses()
+	if ownErr != nil {
+		publicErr = errors.Join(publicErr, fmt.Errorf("could not tell this host's own addresses: %w", ownErr))
+	}
+
+	for _, r := range browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(own, public), 2*time.Second) {
 		here[r.What] = r.Verdict
 	}
 

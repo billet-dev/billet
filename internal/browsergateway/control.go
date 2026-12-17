@@ -68,7 +68,9 @@ type controlRequest struct {
 
 // controlAnswer is the gateway's answer: an error's kind, or what was asked.
 type controlAnswer struct {
-	Error    string    `json:"error,omitempty"`
+	Error string `json:"error,omitempty"`
+	// Node is the name a remote peer is admitted under, answered to its identity request (#2200).
+	Node     string    `json:"node,omitempty"`
 	Digests  []string  `json:"digests,omitempty"`
 	Identity string    `json:"identity,omitempty"`
 	Refusals []Refusal `json:"refusals,omitempty"`
@@ -114,6 +116,10 @@ type ControlServer struct {
 	// Remote admits ServeTLS's peers (#2200): each node by its key, and this host's public addresses,
 	// which a remote node's refusals request is proved against, since it cannot name them.
 	Remote *Admission
+
+	// read, a test's alone, runs once a remote peer's request is read and before its admission is
+	// judged.
+	read func()
 }
 
 // Serve serves l until ctx ends.
@@ -170,9 +176,7 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 	s.serve(ctx, conn, "uid:"+strconv.Itoa(uid), nil, false)
 }
 
-// serve answers one request on conn, whose peer is already proved registrant: remote says it came
-// over the TLS channel from a node on another host (#2200), which names no public address of the
-// gateway's host, since it cannot know them, its refusals proved against public instead.
+// serve answers one request on conn, whose peer is already proved registrant.
 func (s *ControlServer) serve(ctx context.Context, conn net.Conn, registrant string, public []netip.Addr,
 	remote bool,
 ) {
@@ -184,9 +188,18 @@ func (s *ControlServer) serve(ctx context.Context, conn net.Conn, registrant str
 		return
 	}
 
+	s.respond(ctx, conn, req, s.answer(registrant, req), public, remote)
+}
+
+// respond finishes ans, what answer said of req, and writes it: a refusals proof and a probe, which
+// change nothing, made here within their own bounds. remote says req came over the TLS channel from
+// a node on another host (#2200), which names no public address of the gateway's host, since it
+// cannot know them, its refusals proved against public instead.
+func (s *ControlServer) respond(ctx context.Context, conn net.Conn, req controlRequest, ans controlAnswer,
+	public []netip.Addr, remote bool,
+) {
 	// A REFUSALS REQUEST WITHIN THE CONNECTION'S OWN BOUND, its dials made under ctx; a remote node's
 	// names no address, and is proved against the host's own, as its file names them.
-	ans := s.answer(registrant, req)
 	if remote && req.Op == opRefusals && req.Addresses != nil {
 		ans = controlAnswer{Error: controlRefusedRequest}
 	}

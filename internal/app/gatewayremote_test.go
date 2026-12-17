@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -58,10 +60,13 @@ func TestGatewayRemoteHelper(t *testing.T) {
 	}
 }
 
-// remoteGatewayProcess is a gateway child serving the file at path.
+// remoteGatewayProcess is a gateway child serving the file at path: its end is known only from done,
+// closed once its waiter has reaped it, with err its exit.
 type remoteGatewayProcess struct {
 	cmd  *exec.Cmd
-	done chan error
+	done chan struct{}
+	err  error
+	once sync.Once
 }
 
 func startRemoteGateway(t *testing.T, path string) *remoteGatewayProcess {
@@ -77,9 +82,12 @@ func startRemoteGateway(t *testing.T, path string) *remoteGatewayProcess {
 		t.Fatal(err)
 	}
 
-	p := &remoteGatewayProcess{cmd: cmd, done: make(chan error, 1)}
+	p := &remoteGatewayProcess{cmd: cmd, done: make(chan struct{})}
 
-	go func() { p.done <- cmd.Wait() }()
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
 
 	t.Cleanup(func() { p.stop(t) })
 
@@ -89,9 +97,8 @@ func startRemoteGateway(t *testing.T, path string) *remoteGatewayProcess {
 		}
 
 		select {
-		case err := <-p.done:
-			p.done <- err
-			t.Fatalf("the gateway ended before it was ready: %v", err)
+		case <-p.done:
+			t.Fatalf("the gateway ended before it was ready: %v", p.err)
 		default:
 		}
 
@@ -101,25 +108,60 @@ func startRemoteGateway(t *testing.T, path string) *remoteGatewayProcess {
 	}
 }
 
+// stop ends the gateway by its SIGTERM, once, and joins its waiter: an end before the SIGTERM, or
+// other than its own, is an error.
 func (p *remoteGatewayProcess) stop(t *testing.T) {
 	t.Helper()
 
-	if p.cmd.ProcessState != nil {
-		return
-	}
+	p.once.Do(func() {
+		select {
+		case <-p.done:
+			t.Errorf("the gateway ended before it was stopped: %v", p.err)
 
-	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Errorf("signal the gateway to end: %v", err)
-	}
-
-	select {
-	case err := <-p.done:
-		if err != nil {
-			t.Errorf("the gateway ended on its SIGTERM with %v", err)
+			return
+		default:
 		}
-	case <-time.After(30 * time.Second):
-		t.Errorf("the gateway did not end within 30 s of its SIGTERM (killed: %v)", p.cmd.Process.Kill())
+
+		if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Errorf("signal the gateway to end: %v", err)
+		}
+
+		select {
+		case <-p.done:
+			if p.err != nil {
+				t.Errorf("the gateway ended on its SIGTERM with %v", p.err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Errorf("the gateway did not end within 30 s of its SIGTERM (killed: %v)", p.cmd.Process.Kill())
+			<-p.done
+		}
+	})
+}
+
+// freePorts is n loopback ports free at once, each its own.
+func freePorts(t *testing.T, n int) []int {
+	t.Helper()
+
+	var (
+		ports []int
+		held  []net.Listener
+	)
+
+	for range n {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		held = append(held, l)
+		ports = append(ports, l.Addr().(*net.TCPAddr).Port) //nolint:errcheck // a TCP listener's address
 	}
+
+	for _, l := range held {
+		_ = l.Close()
+	}
+
+	return ports
 }
 
 // writeRemoteGateway writes the gateway's file at path, admitting nodes (each name to its keys).
@@ -185,7 +227,8 @@ func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
 
 	dir := gatewayDir(t)
 	path := filepath.Join(dir, "gateway.yaml")
-	ports := [2]int{freePort(t), freePort(t)}
+	free := freePorts(t, 2)
+	ports := [2]int{free[0], free[1]}
 	address := "127.0.0.1:" + strconv.Itoa(ports[1])
 
 	// THE GATEWAY'S IDENTITY, its key made before its first start as its own start would make it.
@@ -278,6 +321,15 @@ func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
 		t.Errorf("node a after b's revocation reads back %x, %v, want its own", got, err)
 	}
 
+	// B'S SESSION FORGOTTEN WITH IT: another node may now register it.
+	if err := ca.Register(ctx, db, nil); err != nil {
+		t.Errorf("node b's session after its revocation: %v, want forgotten and free", err)
+	}
+
+	if err := ca.Forget(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
 	// A ROTATION IS PROMOTED ONLY ONCE THE GATEWAY ADMITS THE NEXT KEY.
 	next, err := NodeGatewayKey(a, true)
 	if err != nil {
@@ -291,6 +343,35 @@ func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
 	if _, present, err := ownKey(nodeGatewayKeyIn(a.Node.StateDir), nodeGatewayKeyName, "t",
 		x509.ExtKeyUsageClientAuth, false); err != nil || present != ka {
 		t.Fatalf("a refused promotion changed the node's key to %x, %v", present, err)
+	}
+
+	// THE NEXT KEY LISTED UNDER ANOTHER NODE'S NAME IS NEVER PROMOTED.
+	writeRemoteGateway(t, path, dir, ports, map[string][][32]byte{"node-a": {ka}, "node-z": {next}})
+
+	if err := gw.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+
+	within(t, "a promotion refused under another node's name", func() bool {
+		_, err := PromoteNodeGatewayKey(ctx, a)
+
+		return err != nil && strings.Contains(err.Error(), `as "node-z", not as this node, "node-a"`)
+	})
+
+	// THE CURRENT KEY, KEPT APART, so its refusal after the rotation can be asked.
+	old := filepath.Join(t.TempDir(), "old")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(nodeGatewayKeyIn(a.Node.StateDir), nodeGatewayKeyName))
+	if err != nil || os.WriteFile(filepath.Join(old, nodeGatewayKeyName), raw, 0o600) != nil {
+		t.Fatalf("keep the current key: %v", err)
+	}
+
+	oldKey, _, err := ownKey(old, nodeGatewayKeyName, "t", x509.ExtKeyUsageClientAuth, false)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	writeRemoteGateway(t, path, dir, ports, map[string][][32]byte{"node-a": {ka, next}})
@@ -317,11 +398,18 @@ func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	within(t, "node a's sessions kept under its promoted key alone", func() bool {
-		got, err := ca.Registered(ctx)
+	stale := &browsergateway.RemoteControl{Address: address, Pin: identity,
+		Key: func() (tls.Certificate, error) { return oldKey, nil }}
 
-		return err == nil && slices.Equal(got, []browsergateway.Digest{da})
+	within(t, "node a's key before its rotation refused once the gateway lists the next alone", func() bool {
+		_, err := stale.Registered(ctx)
+
+		return errors.Is(err, browsergateway.ErrNotAdmitted)
 	})
+
+	if got, err := ca.Registered(ctx); err != nil || !slices.Equal(got, []browsergateway.Digest{da}) {
+		t.Errorf("node a under its promoted key alone reads back %x, %v, want its own", got, err)
+	}
 
 	// A RESTART: the same identity, nothing registered, the same nodes admitted.
 	gw.stop(t)
@@ -437,5 +525,42 @@ func TestLambdaGatewayIsTheOneTheNodeNames(t *testing.T) {
 		Account: me.Username})
 	if _, ok := gw.(*browsergateway.Control); err != nil || !ok {
 		t.Errorf("a control socket reached as %#v, %v", gw, err)
+	}
+}
+
+// A NODE'S GATEWAY KEYS CHANGE ONE AT A TIME: a key is not made while another command holds the
+// lock every change takes, and is made once it is let go.
+func TestANodesGatewayKeyWaitsForItsLock(t *testing.T) {
+	t.Parallel()
+
+	node := remoteNodeConfig(t, "", [32]byte{})
+
+	unlock, err := lockNodeGatewayKey(node.Node.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	made := make(chan error, 1)
+
+	go func() {
+		_, err := NodeGatewayKey(node, false)
+		made <- err
+	}()
+
+	select {
+	case err := <-made:
+		t.Fatalf("a key was made while another held the lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	unlock()
+
+	select {
+	case err := <-made:
+		if err != nil {
+			t.Errorf("the key once the lock was let go: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the key was not made within 10 s of the lock being let go")
 	}
 }

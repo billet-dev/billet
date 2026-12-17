@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
@@ -59,6 +60,28 @@ func remoteGateway(stateDir string, c *config.LambdaMicroVMGatewayControl) (*bro
 	return rc, nil
 }
 
+// lockNodeGatewayKey takes the lock every change to a node's gateway keys holds, so a key made, a
+// rotation begun and a promotion are each whole to the others, under its directory, which it makes.
+func lockNodeGatewayKey(stateDir string) (func(), error) {
+	dir := nodeGatewayKeyIn(stateDir)
+	if err := (durablefile.Installer{}).MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("%s: its directory: %w", nodeGatewayKeyWho, err)
+	}
+
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("%s: its lock: %w", nodeGatewayKeyWho, err)
+	}
+
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+
+		return nil, fmt.Errorf("%s: its lock: %w", nodeGatewayKeyWho, err)
+	}
+
+	return func() { _ = f.Close() }, nil
+}
+
 // NodeGatewayKey is the SHA-256 of the key this node presents to its gateway, made if it has none
 // (`billet node gateway-key`), and, if next is, of the next one while it is rotated, made if there
 // is none: the digests a gateway's file lists under nodes.
@@ -66,6 +89,12 @@ func NodeGatewayKey(cfg *config.Config, next bool) ([32]byte, error) {
 	if cfg == nil || cfg.Node == nil {
 		return [32]byte{}, errors.New("billet: no node to make a gateway key for")
 	}
+
+	unlock, err := lockNodeGatewayKey(cfg.Node.StateDir)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer unlock()
 
 	name := nodeGatewayKeyName
 	if next {
@@ -78,9 +107,11 @@ func NodeGatewayKey(cfg *config.Config, next bool) ([32]byte, error) {
 	return digest, err
 }
 
-// PromoteNodeGatewayKey makes the next key this node's own, once its gateway is proved to admit it:
-// its identity asked over the channel presenting the next key, so a promotion never leaves the node
-// presenting a key its gateway refuses. It answers the promoted key's digest.
+// PromoteNodeGatewayKey makes the next key this node's own, once its gateway is proved to admit it
+// under the name it admits the current key under: asked presenting each, so a promotion never leaves
+// the node presenting a key its gateway refuses, or one it holds another node's sessions under. A
+// gateway that cannot be asked proves nothing, and the next key stays next. It answers the promoted
+// key's digest.
 func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, error) {
 	var digest [32]byte
 
@@ -88,6 +119,12 @@ func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, e
 	if b == nil || b.Gateway.Control == nil {
 		return digest, errors.New("billet: node.lambda_microvm.gateway names no remote control to promote a key for")
 	}
+
+	unlock, err := lockNodeGatewayKey(cfg.Node.StateDir)
+	if err != nil {
+		return digest, err
+	}
+	defer unlock()
 
 	dir := nodeGatewayKeyIn(cfg.Node.StateDir)
 
@@ -97,6 +134,11 @@ func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, e
 	}
 
 	if err != nil {
+		return digest, fmt.Errorf("%w (remove %s to begin the rotation again)", err, filepath.Join(dir, nodeGatewayKeyNext))
+	}
+
+	current, err := nodeGatewayCert(cfg.Node.StateDir)
+	if err != nil {
 		return digest, err
 	}
 
@@ -105,11 +147,35 @@ func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, e
 		return digest, err
 	}
 
+	at := b.Gateway.Control.Address
+
+	rc.Key = func() (tls.Certificate, error) { return current, nil }
+
+	as, err := rc.Admitted(ctx)
+
+	switch {
+	case errors.Is(err, browsergateway.ErrNotAdmitted):
+		return digest, fmt.Errorf("billet: the gateway at %s no longer admits this node's current key, so the next "+
+			"key cannot be proved this node's; it stays next: list both keys under this node and reload: %w", at, err)
+	case err != nil:
+		return digest, fmt.Errorf("billet: could not tell whether the gateway at %s admits this node; the next key "+
+			"stays next: %w", at, err)
+	}
+
 	rc.Key = func() (tls.Certificate, error) { return next, nil }
 
-	if _, err := rc.Identity(ctx); err != nil {
-		return digest, fmt.Errorf("billet: the gateway at %s does not admit the next key %x, so it stays next: %w",
-			b.Gateway.Control.Address, digest, err)
+	nextAs, err := rc.Admitted(ctx)
+
+	switch {
+	case errors.Is(err, browsergateway.ErrNotAdmitted):
+		return digest, fmt.Errorf("billet: the gateway at %s does not admit the next key %x; it stays next: list it "+
+			"beside this node's key and reload: %w", at, digest, err)
+	case err != nil:
+		return digest, fmt.Errorf("billet: could not tell whether the gateway at %s admits the next key %x; it stays "+
+			"next: %w", at, digest, err)
+	case nextAs != as:
+		return digest, fmt.Errorf("billet: the gateway at %s admits the next key %x as %q, not as this node, %q; it "+
+			"stays next", at, digest, nextAs, as)
 	}
 
 	if err := os.Rename(filepath.Join(dir, nodeGatewayKeyNext), filepath.Join(dir, nodeGatewayKeyName)); err != nil {
@@ -117,7 +183,8 @@ func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, e
 	}
 
 	if err := (durablefile.Installer{}).SyncDirectory(dir); err != nil {
-		return digest, fmt.Errorf("billet: promote the next key: %w", err)
+		return digest, fmt.Errorf("billet: the next key is this node's own, but whether that lasts a power cut could "+
+			"not be told: %w", err)
 	}
 
 	return digest, nil

@@ -79,43 +79,52 @@ Where `server.browsers.egress_probe` is set, a session's node asks this gateway,
 
 ## Nodes on other hosts
 
-A node reaches a gateway on its own host through its socket. A gateway on a host of its own takes nodes on other hosts at `control_listen` instead (#2200): the same requests as its socket, over TLS 1.3, each side held to a key the other names, and no authority trusted.
+A node reaches a gateway on its own host through its socket. A gateway on a host of its own takes nodes on other hosts at `control_listen` instead (#2200): the same requests as its socket, over TLS 1.3, each side held to a key the other names, and no authority trusted. Set one up in this order:
 
-On each such node, make the key it presents and read its digest:
+1. On the gateway's host, add `control_listen` and `public_addresses` (this host's Elastic IP) to `gateway.yaml` and restart the gateway: a listener it was not started with waits for a restart, never a reload. `journalctl -u billet-gateway` names its identity, the SHA-256 of its key's public key, at every start.
 
-```bash
-sudo billet node gateway-key
-```
+   ```yaml
+   control_listen: 10.0.1.5:7443
+   public_addresses: [203.0.113.7]
+   ```
 
-The key is made once under `node.state_dir`, in `gateway-key/`, and printed again at every asking. List it in the gateway's file, with this host's Elastic IP:
+2. On the node, point `node.lambda_microvm.gateway` at it, in place of `control_socket` and `account`:
 
-```yaml
-control_listen: 10.0.1.5:7443
-nodes:
-  - name: browser-node-1
-    keys: [3f1c…]
-public_addresses: [203.0.113.7]
-```
+   ```yaml
+   node:
+     lambda_microvm:
+       gateway:
+         address: 10.0.1.5:3128
+         control:
+           address: 10.0.1.5:7443
+           identity: 9a4e…
+   ```
 
-Then `sudo systemctl reload billet-gateway`. Point the node at the gateway's address and identity, which `journalctl -u billet-gateway` names at every start, in place of `control_socket` and `account`:
+3. On the node, make the key it presents and read its digest. The key is made once under `node.state_dir`, in `gateway-key/`, root's alone, and printed again at every asking; nothing else makes it, so a node without it presents nothing.
 
-```yaml
-node:
-  lambda_microvm:
-    gateway:
-      address: 10.0.1.5:3128
-      control:
-        address: 10.0.1.5:7443
-        identity: 9a4e…
-```
+   ```bash
+   sudo billet node gateway-key --config /etc/billet/billet.yaml
+   ```
 
-A node's sessions are held under its name, and no node reads, forgets or takes over another's. The gateway's security group admits `control_listen`'s port from its nodes alone.
+4. On the gateway's host, list the node under a name of its own, and `sudo systemctl reload billet-gateway`:
 
-**A reload revokes.** `systemctl reload billet-gateway` reads the file again: a node no longer named has every session it registered forgotten and each connection they held closed, and its next request is refused as not admitted. A request admitted before the reload is answered before its sessions are forgotten, so nothing it registered survives. A file that cannot be read, or is not one, leaves the nodes admitted as they were, and the journal says so. Every other key in the file waits for a restart, and the journal names any that changed.
+   ```yaml
+   nodes:
+     - name: browser-node-1
+       keys: [3f1c…]
+   ```
 
-**Rotating a node's key.** `billet node gateway-key rotate` makes the next key and prints its digest. List it beside the current one (a node names at most two) and reload, then `billet node gateway-key rotate --promote`, which asks the gateway with the next key first and makes it the node's own only once the gateway admits it. List the next key alone and reload again.
+5. Start the node, and run `billet check` there.
 
-`billet check` on such a node proves the gateway at `control.address` presents the key the node pins and answers that identity, that it admits the node's key, and that it reaches none of its refusals from inside its own unit, its file's `public_addresses` among them: a gateway whose file names none fails the check. The check dials nothing itself, since this host's reach says nothing of the gateway's.
+A node's sessions are held under its name, and no node reads, forgets or takes over another's. The gateway's security group admits `control_listen`'s port from its nodes alone. No one address holds more than eight of the channel's connections at once.
+
+**A reload revokes.** `systemctl reload billet-gateway` checks the file (`billet gateway check`) and fails on one the gateway would not take, leaving the nodes admitted as they were; otherwise it signals the gateway, which reads the file again as the signal arrives and says so in its journal. A node no longer named has every session it registered forgotten and each connection they held closed, and its next request is refused as not admitted; a request read before the reload is judged by it. Every other key in the file waits for a restart, and the journal names any that changed.
+
+**Remove a node once its sessions have ended.** A node cannot have its gateway forget a session once the gateway no longer admits it, and it ends a session's MicroVM only after the gateway has forgotten it, so a node removed while sessions run holds their teardown: their MicroVMs keep running, reaching nothing, and their leases stay held, until the node is listed again and its next sweep ends them. Drain it first (`billet drain --node <name>`) and wait for its sessions to end. A node removed because it is no longer trusted is not listed again: end its sessions' MicroVMs in Lambda and settle what it held as for any node that is gone.
+
+**Rotating a node's key.** `billet node gateway-key rotate` makes the next key and prints its digest. List it beside the current one under the same node (a node names at most two) and reload, then `billet node gateway-key rotate --promote`, which asks the gateway presenting each key and makes the next one the node's own only once the gateway admits both under the same name; a gateway it cannot ask leaves the next key next. List the next key alone and reload again. A next key that cannot be read is named in the error: remove it to begin the rotation again.
+
+`billet check` on such a node proves the gateway at `control.address` presents the key the node pins and answers that identity, that it admits the node's key, and that it reaches none of its refusals from inside its own unit, its file's `public_addresses` among them: a gateway whose file names none fails the check, as does one that cannot read its own host's addresses. The check dials nothing itself, since this host's reach says nothing of the gateway's.
 
 ## Production
 

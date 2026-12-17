@@ -131,8 +131,15 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		return err
 	}
 
+	// ITS HOST'S ADDRESSES COUNTED, which its refusals dial: a unit that keeps it from reading them
+	// is said at once, as well as in every proof.
+	own, ownErr := hostAddresses()
+	if ownErr != nil {
+		log.Warn("the gateway cannot read its host's addresses, so it cannot prove it reaches none of them", "error", ownErr)
+	}
+
 	log.Info("the gateway serves", "listen", cfg.Listen, "control", cfg.ControlSocket, "control_listen", cfg.ControlListen,
-		"nodes", len(cfg.Nodes), "identity", fmt.Sprintf("%x", identity))
+		"nodes", len(cfg.Nodes), "host_addresses", len(own), "identity", fmt.Sprintf("%x", identity))
 
 	// READY ONLY ONCE EVERY LISTENER IS BOUND: a node's connection is queued from here, never refused.
 	if run.Ready != nil {
@@ -149,10 +156,8 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 	}
 
 	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log,
-		Remote: remote,
-		Refusals: func(ctx context.Context, public []netip.Addr) []browsergateway.Refusal {
-			return browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(hostAddresses(), public), 2*time.Second)
-		}}
+		Remote:   remote,
+		Refusals: gatewayRefusals}
 
 	// A SESSION'S EGRESS PROBE, PRESENTED FROM THIS UNIT (#1565) as a session's traffic leaves, only
 	// at the edge its file names: with none, a probe is answered that it names none.
@@ -626,12 +631,31 @@ func gatewayRefusalTargets(own, public []netip.Addr) browsergateway.RefusalTarge
 	return t
 }
 
+// gatewayRefusals is what the gateway proves it cannot reach, beside public: its host's own
+// addresses among it, and, where it could not read them, a refusal saying so, which is never held,
+// since none read is none proved.
+func gatewayRefusals(ctx context.Context, public []netip.Addr) []browsergateway.Refusal {
+	own, err := hostAddresses()
+
+	out := browsergateway.ProveRefusals(ctx, gatewayRefusalTargets(own, public), 2*time.Second)
+	if err != nil {
+		out = append(out, browsergateway.Refusal{What: gatewayOwnRefusal, Verdict: browsergateway.RefusalCouldNotTell})
+	}
+
+	return out
+}
+
+// gatewayOwnRefusal is the refusal of a host's own addresses it could not read.
+const gatewayOwnRefusal = "this host's own addresses, which it could not read"
+
 // hostAddresses is every unicast address on this host's own interfaces, loopback and link-local
-// aside, which the fixed targets and the unit's own denial cover; none read is none proved.
-func hostAddresses() []netip.Addr {
+// aside, which the fixed targets and the unit's own denial cover. Go reads them over a netlink
+// socket, which a unit's RestrictAddressFamilies must allow (AF_NETLINK; without it none is read,
+// measured 2026-12-17 on systemd 255), so an error is could-not-tell, never none.
+func hostAddresses() ([]netip.Addr, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("this host's addresses: %w", err)
 	}
 
 	var out []netip.Addr
@@ -655,5 +679,5 @@ func hostAddresses() []netip.Addr {
 		out = append(out, addr)
 	}
 
-	return out
+	return out, nil
 }
