@@ -40,7 +40,8 @@ func NewBrokerClient(cfg *config.Config) (*tokenbroker.Client, error) {
 
 	return tokenbroker.NewClient(tokenbroker.ClientOptions{
 		URL: broker.URL, Certificate: cert, Roots: roots,
-		Identity: func() (string, bool, error) { return state.PeekDeploymentID(dir) },
+		Identity:  func() (string, bool, error) { return state.PeekDeploymentID(dir) },
+		GitHubAPI: GitHubAPIBase,
 	}), nil
 }
 

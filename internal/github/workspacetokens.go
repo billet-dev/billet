@@ -194,8 +194,30 @@ type workspaceTokensState struct {
 	key            AppKey
 	// proof mints the token the proof reads with: `metadata: read` alone, cached
 	// while it has a minute left, and never handed to anyone.
-	proof appKeyTokens
-	now   func() time.Time
+	proof proofSource
+	// broker, set for an App whose key a token broker holds (ADR-025's amendment, #2149), mints
+	// its one-repository tokens; nil, the key above does.
+	broker SecondAppBroker
+	now    func() time.Time
+}
+
+// proofSource is where a second App's proofs read with: its read token, and every credential it
+// sent or was issued, which no answer of GitHub's may carry back.
+type proofSource interface {
+	InstallationToken(ctx context.Context) (Token, error)
+	forget(ctx context.Context, bearer string)
+	rememberJWT(jwt string)
+	sent() []string
+	carriesCredential(body []byte) bool
+}
+
+// SecondAppBroker is a token broker as a second App's tokens come from it (ADR-025's amendment,
+// #2149): its read token, and a repository's token for a purpose billet names. *tokenbroker.Client
+// is one.
+type SecondAppBroker interface {
+	Tokens(target Target, appID, installationID int64) TokenSource
+	RepositoryToken(ctx context.Context, target Target, appID, installationID int64, purpose TokenPurpose,
+		repositoryID int64) (RepositoryToken, error)
 }
 
 // newWorkspacesHTTPClient is the bounded client every workspaces request is made on.
@@ -224,6 +246,99 @@ func NewWorkspaceTokensAt(base string, target Target, appID, installationID int6
 			TokenScope{Permissions: map[string]string{"metadata": "read"}}),
 		now: time.Now,
 	}}
+}
+
+// NewWorkspaceTokensFromBroker is a target's second App whose key a token broker holds (ADR-025's
+// amendment, #2149): its proofs read through the broker's read token at base (empty is the real
+// GitHub), and its repository tokens are the broker's, for a purpose. It holds no key.
+func NewWorkspaceTokensFromBroker(base string, target Target, appID, installationID int64,
+	broker SecondAppBroker,
+) WorkspaceTokens {
+	if base == "" {
+		base = apiBase
+	}
+
+	return WorkspaceTokens{&workspaceTokensState{
+		client: newWorkspacesHTTPClient(), request: defaultPolicyBounds.request, base: base, target: target,
+		appID: appID, installationID: installationID,
+		proof:  &brokerProof{source: broker.Tokens(target, appID, installationID)},
+		broker: broker, now: time.Now,
+	}}
+}
+
+// brokerProof is a broker's read token as the proofs read with it, remembering what it was issued
+// so no answer of GitHub's carrying one back is read. A broker holds its own token: forgetting one
+// GitHub refused asks the broker again only once it is due, and there is never a JWT.
+type brokerProof struct {
+	source TokenSource
+
+	mu     sync.Mutex
+	issued []string
+}
+
+func (b *brokerProof) InstallationToken(ctx context.Context) (Token, error) {
+	tok, err := b.source.InstallationToken(ctx)
+	if err != nil {
+		return Token{}, err //nolint:wrapcheck // the source's own words, read by Undecided.
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if !slices.Contains(b.issued, tok.Bearer()) {
+		b.issued = append(b.issued, tok.Bearer())
+		if len(b.issued) > maxSentCredentials {
+			b.issued = b.issued[len(b.issued)-maxSentCredentials:]
+		}
+	}
+
+	return tok, nil
+}
+
+func (*brokerProof) forget(context.Context, string) {}
+
+func (*brokerProof) rememberJWT(string) {}
+
+func (b *brokerProof) sent() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return slices.Clone(b.issued)
+}
+
+func (b *brokerProof) carriesCredential(body []byte) bool { return carriesAny(body, b.sent()) }
+
+// mintFor mints repository's token for purpose: the broker's where one holds the key, held to the
+// repository the proof named, else on the key, held to GitHub's answer. Every mint goes through here.
+func (w WorkspaceTokens) mintFor(ctx context.Context, repositoryID int64, repository string, purpose TokenPurpose,
+) (RepositoryToken, error) {
+	if w.broker == nil {
+		asked, ok := purpose.Permissions()
+		if !ok {
+			return RepositoryToken{}, errUnknownPurpose(purpose)
+		}
+
+		return w.mint(ctx, repositoryID, repository, asked)
+	}
+
+	tok, err := w.broker.RepositoryToken(ctx, w.target, w.appID, w.installationID, purpose, repositoryID)
+	if err != nil {
+		return RepositoryToken{}, err //nolint:wrapcheck // the broker client's own words, read by Undecided.
+	}
+
+	// RENAMED SINCE THE PROOF, as a key's mint refuses: the grant is the one repository, and what
+	// named it names it otherwise now.
+	if !strings.EqualFold(tok.Repository, repository) {
+		if err := w.Revoke(context.WithoutCancel(ctx), tok); err != nil {
+			slog.Default().Error("could not revoke a broker's token for a repository renamed since its proof",
+				"repository", repository, "error", err)
+		}
+
+		return RepositoryToken{}, fmt.Errorf("%w: github: the repository %s reaches has been renamed since the "+
+			"proof", errNoAnswer, boundedText(repository))
+	}
+
+	return tok, nil
 }
 
 // ResolveRepository names a repository by GitHub's id, read by its owner/name
@@ -556,7 +671,7 @@ func (w WorkspaceTokens) Mint(ctx context.Context, req WorkspaceRequest) (Reposi
 		return RepositoryToken{}, err
 	}
 
-	return w.mint(ctx, proof.RepositoryID, proof.Repository, mintedPermissions)
+	return w.mintFor(ctx, proof.RepositoryID, proof.Repository, PurposeWorkspace)
 }
 
 // mint mints a token for the one repository by its id, named repository, carrying asked

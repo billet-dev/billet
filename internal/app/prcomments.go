@@ -43,6 +43,28 @@ func buildPullRequestComments(ctx context.Context, cfg *config.Config, log *slog
 		out.Edge = cfg.Server.Edge.Origin()
 	}
 
+	// A BROKER HOLDS THE KEYS (ADR-025's amendment, #2149): each comments App's tokens are the broker's.
+	if cfg.Server.TokenBroker != nil {
+		client, err := NewBrokerClient(cfg)
+		if err != nil {
+			log.Warn("the token broker's client could not be made, so no pull request is commented on", "error", err)
+
+			return out
+		}
+
+		for _, t := range cfg.GitHubTargets() {
+			if c, ok := cfg.CommentsAppOf(t.Name); ok {
+				out.ByTarget[t.Name] = server.CommentsTarget{
+					Commenter: pullRequestCommenter{github.NewCommentsAppFromBroker(GitHubAPIBase, GitHubTargetOf(t),
+						c.AppID, c.InstallationID, client)},
+					Writer: alloc.CommentWriter{Path: t.Path(), AppID: c.AppID},
+				}
+			}
+		}
+
+		return out
+	}
+
 	for _, t := range cfg.GitHubTargets() {
 		c, ok := cfg.CommentsAppOf(t.Name)
 		if !ok {

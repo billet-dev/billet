@@ -138,8 +138,12 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 
 	switch {
 	case cfg.Server != nil && cfg.Server.TokenBroker != nil:
-		return fmt.Errorf("%s has server.token_broker, and a broker mints no %s token yet, so a brokered "+
-			"deployment holds no %s (%s)", o.cfgPath, k.noun, k.noun, config.BrokerSecondAppsFollowUp)
+		// A KEY NEVER TRAVELS BETWEEN HOSTS (ADR-025's amendment): the App is created where the broker's
+		// keys live, registered there, and named here by its ids alone.
+		return fmt.Errorf("%s has server.token_broker, and a brokered deployment holds no key: create the %s where "+
+			"the broker's keys live, register it in the broker's file (kind: %s), and name it here by its app_id "+
+			"and installation_id alone (%s)", o.cfgPath, k.noun, strings.TrimSuffix(k.block, "_app"),
+			config.BrokerSecondAppsFollowUp)
 	case has:
 		return fmt.Errorf("%s already has a %s (%d); remove its %s block first to "+
 			"replace it", target.Where(), k.noun, existing.AppID, k.block)
@@ -178,8 +182,9 @@ func githubAppCreateSecond(ctx context.Context, env cli.Env, o workspacesCreate,
 	// read from, so it is the one published to. The key is written to the file first, as the runner
 	// App's is, so a publication that fails leaves it for `store-key`, and the block names no path.
 	if planned.Server != nil && planned.Server.TokenBroker != nil {
-		return fmt.Errorf("%s changed while it was read: it has server.token_broker, and a broker mints no %s "+
-			"token yet (%s)", plan.path, k.noun, config.BrokerSecondAppsFollowUp)
+		return fmt.Errorf("%s changed while it was read: it has server.token_broker, and a brokered deployment "+
+			"holds no %s key; create the App where the broker's keys live (%s)", plan.path, k.noun,
+			config.BrokerSecondAppsFollowUp)
 	}
 
 	stored := planned.Server != nil && planned.Server.IdentityBackendKind() == config.IdentitySSM

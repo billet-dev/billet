@@ -73,6 +73,12 @@ func (g *secondGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 		answerJSON(w, map[string]any{"id": id, "account": map[string]string{"login": "acme", "type": "Organization"},
 			"permissions": perms})
+	// THE CONTROL PLANE'S PROOF READS: the owner by id, and their permission on the repository.
+	case strings.HasPrefix(r.URL.Path, "/user/"):
+		answerJSON(w, map[string]any{"id": 5, "login": "ada", "type": "User"})
+	case strings.Contains(r.URL.Path, "/collaborators/") && strings.HasSuffix(r.URL.Path, "/permission"):
+		answerJSON(w, map[string]any{"permission": "write", "user": map[string]any{"id": 5,
+			"permissions": map[string]any{"push": true}}})
 	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
 		g.revoked.Add(1)
 		w.WriteHeader(http.StatusNoContent)
@@ -473,5 +479,47 @@ func TestABrokerRefusesAnOrganisationsSecondAppNamingNoRepository(t *testing.T) 
 			Installations: []config.BrokerInstallation{workspacesOn("acme")}}}}, slog.New(slog.DiscardHandler))
 	if err == nil || !strings.Contains(err.Error(), "names no repositories") {
 		t.Errorf("an organisation's second App naming nothing answered %v", err)
+	}
+}
+
+// A DEPLOYMENT THAT HOLDS NO KEY PROVES AN OWNER, TAKES A WORKSPACE'S TOKEN AND OPENS A COMMENT, ALL
+// THROUGH THE BROKER (ADR-025's amendment, #2149): the control plane's workspaces App and comments App,
+// built on a broker's client, against a real broker holding their keys, each token the purpose's
+// and for the repository proved.
+func TestAWorkspaceAndACommentRunThroughABrokerWithNoKeyOnTheHost(t *testing.T) {
+	t.Parallel()
+
+	repos := map[int64]string{101: "acme/app"}
+
+	ws := newSecondGitHub(t, config.BrokerKindWorkspaces, repos)
+	workspaces := secondBroker(t, ws, workspacesOn("acme", "acme/app"))
+
+	tokens := github.NewWorkspaceTokensFromBroker(ws.URL, github.OrganizationTarget("acme"), appID, 22, workspaces)
+
+	tok, err := tokens.Mint(t.Context(), github.WorkspaceRequest{Repository: "acme/app", RepositoryID: 101,
+		OrgID: 7, UserID: 5})
+	if err != nil {
+		t.Fatalf("Mint through the broker: %v", err)
+	}
+
+	want, _ := github.PurposeWorkspace.Permissions()
+	if tok.RepositoryID != 101 || !maps.Equal(tok.Permissions(), want) {
+		t.Errorf("the workspace's token is for %d with %v", tok.RepositoryID, tok.Permissions())
+	}
+
+	cs := newSecondGitHub(t, config.BrokerKindComments, repos)
+	comments := secondBroker(t, cs, config.BrokerInstallation{AppID: appID, InstallationID: 22, Target: "acme",
+		Kind: config.BrokerKindComments, Repositories: []string{"acme/app"}})
+
+	session, err := github.NewCommentsAppFromBroker(cs.URL, github.OrganizationTarget("acme"), appID, 22,
+		comments).Open(t.Context(), 101)
+	if err != nil {
+		t.Fatalf("a comment's session through the broker: %v", err)
+	}
+
+	session.Close(t.Context())
+
+	if got := cs.revoked.Load(); got != 1 {
+		t.Errorf("the comment's token was revoked %d times on close, want once", got)
 	}
 }

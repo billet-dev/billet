@@ -38,7 +38,7 @@ func (w WorkspaceTokens) MintBuildToken(ctx context.Context, repository string) 
 		return RepositoryToken{}, err
 	}
 
-	return w.mint(ctx, ref.ID, ref.FullName, buildPermissions)
+	return w.mintFor(ctx, ref.ID, ref.FullName, PurposeGoldenBuild)
 }
 
 // GoldenFile is a repository's golden declaration as read at a whole commit.
