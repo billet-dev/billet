@@ -147,6 +147,9 @@ func (p *Provider) onTheHierarchy(path string, mount uint64) error {
 // jailerSource is the source the jailer's pattern accepts on a cgroup mount's line.
 var jailerSource = regexp.MustCompile(`^[a-z2]*$`)
 
+// cgroupUnreadEvery bounds how often cgroupKnown says a cgroup could not be read.
+const cgroupUnreadEvery = 10 * time.Minute
+
 // stoppable is whether a microVM started now could be stopped: the hierarchy proved the
 // host's, this executable's directory on it where it is there, and a boot to record.
 func (p *Provider) stoppable() error {
@@ -672,6 +675,17 @@ func (p *Provider) cgroupKnown(j jail) cgroupState {
 
 	switch {
 	case err != nil:
+		// SAID, AT MOST EVERY TEN MINUTES (#1403): a host whose cgroups cannot be read lists every
+		// VMM as one that may run, which is right, and otherwise says nothing of why.
+		// A CLOCK STEPPED BACK since it was last said, which time.Unix carries no monotonic reading
+		// to see, is no reason to stay silent: said again.
+		last := p.cgroupUnreadSaid.Load()
+		if since := time.Since(time.Unix(0, last)); (since > cgroupUnreadEvery || since < 0) &&
+			p.cgroupUnreadSaid.CompareAndSwap(last, time.Now().UnixNano()) {
+			p.log.Warn("could not read a microVM's cgroup, so it is listed as one that may still run",
+				"jail", j.id, "error", err)
+		}
+
 		return cgroupPopulated
 	case state != cgroupAbsent:
 		return state
