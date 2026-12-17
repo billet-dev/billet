@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/browser"
+	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state/ledgertest"
 )
 
@@ -32,10 +33,20 @@ func TestStatusSaysWhatBrowserSessionsHold(t *testing.T) {
 
 	got := browserStatusLine(open, false)
 
-	for _, want := range []string{"4 open", "2 running", "1 starting", "1 releasing", "for 3 application(s)"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("the status %q does not say %q", got, want)
-		}
+	if !strings.Contains(got, "4 open (1 starting, 2 running, 1 releasing) for 3 application(s)") {
+		t.Errorf("the status %q does not count each state in the order a session passes them", got)
+	}
+
+	many := make([]browser.Session, 0, 12)
+	for range 10 {
+		many = append(many, browser.Session{ApplicationID: "a", State: browser.StateRunning})
+	}
+
+	many = append(many, browser.Session{ApplicationID: "a", State: browser.StateStarting},
+		browser.Session{ApplicationID: "a", State: browser.StateStarting})
+
+	if got := browserStatusLine(many, true); !strings.Contains(got, "(2 starting, 10 running)") {
+		t.Errorf("the status %q orders its states by their text, not their order", got)
 	}
 }
 
@@ -61,6 +72,31 @@ func TestStatusCommandSaysADeploymentWithNoGitHubRunsApplicationsAlone(t *testin
 	for _, want := range []string{"github    none: this control plane serves no GitHub", "browsers  none open"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status does not say %q:\n%s", want, out)
+		}
+	}
+}
+
+// THE LINE WHERE THE TIERS ARE SAYS WHAT A CONTROL PLANE SERVES: no GitHub, no job, or, for one that
+// runs jobs, nothing.
+func TestStatusSaysWhatAControlPlaneServes(t *testing.T) {
+	t.Parallel()
+
+	noJobs := false
+	withGitHub := &config.GitHubConfig{Org: "acme", AppID: 1, InstallationID: 2}
+
+	for name, tc := range map[string]struct {
+		cfg  *config.Config
+		want string
+	}{
+		"no GitHub": {&config.Config{Server: &config.ServerConfig{Jobs: &noJobs}},
+			"github    none: this control plane serves no GitHub"},
+		"GitHub, no job": {&config.Config{GitHub: withGitHub, Server: &config.ServerConfig{Jobs: &noJobs}},
+			"jobs      none: server.jobs is false"},
+		"GitHub and jobs": {&config.Config{GitHub: withGitHub, Server: &config.ServerConfig{}}, ""},
+	} {
+		got := servedLine(tc.cfg)
+		if (tc.want == "" && got != "") || !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s: the status said %q, want %q", name, got, tc.want)
 		}
 	}
 }

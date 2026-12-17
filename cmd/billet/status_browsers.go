@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/billet-dev/billet/internal/alloc"
@@ -12,16 +11,22 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 )
 
-// printBrowsers says what a control plane that runs browser sessions holds of them, and that one
-// that runs no job runs none and one that serves no GitHub serves none (ADR-065), where its tiers
-// would otherwise have been: nothing for a deployment that configures no browsers and holds none.
-func printBrowsers(ctx context.Context, env cli.Env, a *alloc.Allocator, cfg *config.Config) {
-	if cfg.ServesNoGitHub() {
-		fmt.Fprintln(env.Stdout, "github    none: this control plane serves no GitHub, and runs applications alone")
-	} else if !cfg.Server.RunsJobs() {
-		fmt.Fprintln(env.Stdout, "jobs      none: server.jobs is false, so this control plane runs no GitHub Actions job")
+// servedLine says, where a control plane's tiers are printed, that one that serves no GitHub
+// serves none, or one that runs no job runs none (ADR-065); nothing for one that runs jobs.
+func servedLine(cfg *config.Config) string {
+	switch {
+	case cfg.ServesNoGitHub():
+		return "github    none: this control plane serves no GitHub, and runs applications alone"
+	case !cfg.Server.RunsJobs():
+		return "jobs      none: server.jobs is false, so this control plane runs no GitHub Actions job"
+	default:
+		return ""
 	}
+}
 
+// printBrowsers says what a control plane holds of browser sessions: nothing for a deployment
+// that configures no browsers and holds none.
+func printBrowsers(ctx context.Context, env cli.Env, a *alloc.Allocator, cfg *config.Config) {
 	open, err := a.OpenBrowserSessions(ctx)
 	if err != nil {
 		// COULD-NOT-TELL, said as such, never as none open.
@@ -35,8 +40,12 @@ func printBrowsers(ctx context.Context, env cli.Env, a *alloc.Allocator, cfg *co
 	}
 }
 
-// browserStatusLine renders the open browser sessions by state and how many applications they
-// are of; none open is said only where browsers are configured, and nothing otherwise.
+// openStates are a session's states before its end, in the order a session passes them.
+var openStates = []browser.State{browser.StateStarting, browser.StateRunning, browser.StateReleasing}
+
+// browserStatusLine renders the open browser sessions by state, in the order a session passes them,
+// and how many applications they are of; none open is said only where browsers are configured,
+// and nothing otherwise.
 func browserStatusLine(open []browser.Session, configured bool) string {
 	if len(open) == 0 {
 		if !configured {
@@ -55,12 +64,19 @@ func browserStatusLine(open []browser.Session, configured bool) string {
 	}
 
 	states := make([]string, 0, len(byState))
+
+	for _, s := range openStates {
+		if n := byState[s]; n > 0 {
+			states = append(states, fmt.Sprintf("%d %s", n, s))
+			delete(byState, s)
+		}
+	}
+
+	// A STATE THE LEDGER HOLDS THAT THIS LIST DOES NOT is still counted, after the rest.
 	for s, n := range byState {
 		states = append(states, fmt.Sprintf("%d %s", n, s))
 	}
 
-	sort.Strings(states)
-
-	return fmt.Sprintf("browsers  %d open (%s) for %d application(s); each is released only on its VMM's "+
+	return fmt.Sprintf("browsers  %d open (%s) for %d application(s); each is released only on its compute's "+
 		"proof", len(open), strings.Join(states, ", "), len(apps))
 }
