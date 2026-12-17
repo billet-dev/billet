@@ -647,3 +647,19 @@
         fail_msg: >-
           The node backup's units must ask at every slot with --unless-newer-than, or once a night
           without it, and never the slots without the flag nor the flag without the slots.
+
+    # THE BROWSER GATEWAY'S UNITS ARE THE PACKAGE'S, BYTE FOR BYTE (#2238): the role
+    # renders them only because this fleet installs no package. Nothing in them is
+    # this host's; its own addresses are a drop-in beside them (gateway.yml).
+    - name: The browser gateway's units are the packaged ones
+      ansible.builtin.assert:
+        that:
+          - >-
+            (lookup('ansible.builtin.template', billet_role_templates + '/' + item + '.j2') | trim)
+            == (lookup('ansible.builtin.file', billet_repo_root + '/deploy/' + item) | trim)
+        fail_msg: >-
+          The role's {{ item }}.j2 is not deploy/{{ item }}: copy the packaged unit
+          into the role, since a host converged by the role runs the same gateway.
+      loop:
+        - billet-gateway.socket
+        - billet-gateway.service

@@ -88,6 +88,8 @@
         billet_ledger_volume_id: vol-0123456789abcdef0
         billet_ledger_device_path: /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0
         billet_candidate_server_state_dir: /var/lib/billet/server
+        # server.state_dir, as the role derives it where billet_state_mount_point is empty.
+        billet_ledger_mount_point: /var/lib/billet/server
 
     - name: The mount unit mounts by the volume identity and fails closed
       ansible.builtin.assert:
@@ -297,3 +299,52 @@
           PostgreSQL deployment whatever it named. If they diverge the server
           requires a mount that never appears, or worse, does not require the one
           that does.
+
+    # A VOLUME MOUNTED ABOVE BOTH ROLES' STATE (#2238): a browser-only host keeps
+    # the node's MicroVM run records on the ledger volume too, so the mount is at
+    # billet_state_mount_point, and each unit requires it, its RequiresMountsFor
+    # naming its own state directory beneath the mount's Where.
+    - name: Render the ledger mount and both units with the volume above the state
+      ansible.builtin.set_fact:
+        billet_above_mount: >-
+          {{ lookup('ansible.builtin.template', template_dir + '/billet-ledger.mount.j2') }}
+        billet_above_server: >-
+          {{ lookup('ansible.builtin.template', template_dir + '/billet-server.service.j2',
+             template_vars={'billet_systemd_notify_ready': true}) }}
+        billet_above_node: >-
+          {{ lookup('ansible.builtin.template', template_dir + '/billet-node.service.j2',
+             template_vars={'billet_systemd_notify_ready': true, 'billet_firecracker_enabled': false,
+                            'billet_node_state_on_volume': 'True'}) }}
+        billet_beside_node: >-
+          {{ lookup('ansible.builtin.template', template_dir + '/billet-node.service.j2',
+             template_vars={'billet_systemd_notify_ready': true, 'billet_firecracker_enabled': false,
+                            'billet_node_state_on_volume': 'False'}) }}
+      vars:
+        ansible_managed: rendered-for-test
+        billet_ledger_volume_id: vol-0123456789abcdef0
+        billet_ledger_device_path: /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0
+        billet_candidate_server_state_dir: /var/lib/billet-state/server
+        billet_candidate_node_state_dir: /var/lib/billet-state/node
+        billet_ledger_mount_point: /var/lib/billet-state
+        billet_ledger_mount_unit_name: var-lib-billet\x2dstate.mount
+        billet_effective_config:
+          server:
+            state_dir: /var/lib/billet-state/server
+          node:
+            state_dir: /var/lib/billet-state/node
+
+    - name: Both units require the mount above the state, each for its own directory
+      ansible.builtin.assert:
+        that:
+          - billet_above_mount | regex_findall('(?m)^Where=(.*)$') | map('trim') | list == ['/var/lib/billet-state']
+          - billet_above_server | regex_findall('(?m)^Requires=(.*)$') | map('trim') | list == ['var-lib-billet\\x2dstate.mount']
+          - billet_above_server | regex_findall('(?m)^RequiresMountsFor=(.*)$') | map('trim') | list == ['/var/lib/billet-state/server']
+          - billet_above_node | regex_findall('(?m)^Requires=(.*)$') | map('trim') | list == ['var-lib-billet\\x2dstate.mount']
+          - billet_above_node | regex_findall('(?m)^After=(.*)$') | map('trim') | list
+            == ['network-online.target', 'var-lib-billet\\x2dstate.mount']
+          - billet_above_node | regex_findall('(?m)^RequiresMountsFor=(.*)$') | map('trim') | list == ['/var/lib/billet-state/node']
+          - billet_beside_node | regex_findall('(?m)^(Requires|RequiresMountsFor)=') | length == 0
+        fail_msg: >-
+          With the ledger volume mounted above both roles' state, the mount must be
+          at the mount point and each unit must require it and its own state
+          directory; a node whose state is not on the volume requires neither.

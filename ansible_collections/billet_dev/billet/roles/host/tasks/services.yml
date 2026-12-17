@@ -1334,11 +1334,15 @@
 
 # THE TIMER, NOT THE SERVICE: the service is a oneshot the timer triggers, and
 # enabling a oneshot directly runs it at every boot and then never again.
+#
+# OFF WHERE THE DEPLOYMENT SAYS release.automatic: false (#2222), whatever the
+# inventory's switch says: its operator moves the release by its pin, and a
+# timer acting on a rollout would move it for them.
 - name: Enable the scheduled updaters
   ansible.builtin.systemd_service:
     name: "{{ item.timer }}"
-    enabled: "{{ billet_automatic_updates | bool }}"
-    state: "{{ 'started' if billet_automatic_updates | bool else 'stopped' }}"
+    enabled: "{{ billet_updates_enabled | bool }}"
+    state: "{{ 'started' if billet_updates_enabled | bool else 'stopped' }}"
   loop:
     - { timer: billet-upgrade.timer, wanted: "{{ billet_server_should_run }}" }
   loop_control:

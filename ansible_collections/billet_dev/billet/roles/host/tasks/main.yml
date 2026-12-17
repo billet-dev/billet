@@ -717,12 +717,12 @@
           # With a node, its provider must be KNOWN and match the flags. A missing,
           # empty or misspelled provider is refused HERE, before any task mutates the
           # host, rather than left to `billet check` after the fact.
-          - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) in ['firecracker', 'ec2', 'docker', 'tart']
+          - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) in ['firecracker', 'ec2', 'docker', 'tart', 'lambda-microvm']
           - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) != 'firecracker' or billet_firecracker_enabled
           - billet_effective_config.node is not defined or (billet_effective_config.node.provider | default('')) == 'firecracker' or not billet_firecracker_enabled
           - not billet_ceph_enabled or billet_firecracker_enabled
         fail_msg: >-
-          node.provider must be one of firecracker, ec2, docker or tart, and
+          node.provider must be one of firecracker, ec2, docker, tart or lambda-microvm, and
           billet_firecracker_enabled and billet_ceph_enabled must match it. A
           firecracker node needs the guest bridges this role installs; an ec2 or docker
           node must have none, because the guest network serves only the firecracker
@@ -735,6 +735,40 @@
 
           A host with NO node runs no compute backend and must provision none, so
           both flags must be false there.
+
+    # A LAMBDA-MICROVM NODE (ADR-057, #2238) IS REFUSED HERE, BEFORE ANY WRITE, for
+    # what it would otherwise fail on at its start: the lock directory (the unit's
+    # sandbox makes root's HOME read-only, so a node with none restart-looped on
+    # the development account's host, 2026-12-17), the gateway it registers its
+    # sessions with and the account it trusts that gateway's socket by, billet
+    # for its image, the gateway's own configuration and this host's addresses
+    # its unit denies. Its sessions reach the world only through that gateway.
+    - name: Refuse a lambda-microvm node missing what it starts with
+      ansible.builtin.assert:
+        that:
+          - not billet_firecracker_enabled
+          - not billet_ceph_enabled
+          - (billet_effective_config.node.lock_dir | default('')) | length > 0
+          - (billet_effective_config.node.lambda_microvm.gateway.control_socket | default('')) == '/run/billet-gateway/control.sock'
+          - (billet_effective_config.node.lambda_microvm.gateway.account | default('')) == 'billet-gateway'
+          - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is match('^/[^ ]*[^/ ]$')
+          - billet_gateway_config is mapping
+          - (billet_gateway_config.listen | default('')) | length > 0
+          - (billet_gateway_config.control_socket | default('')) == '/run/billet-gateway/control.sock'
+          - billet_gateway_host_addresses | length > 0
+          - billet_lambda_microvm_billet_src | length > 0 or billet_resolved_version | default('') | length > 0
+        fail_msg: >-
+          A lambda-microvm node needs: billet_firecracker_enabled and
+          billet_ceph_enabled false; node.lock_dir set; node.lambda_microvm.gateway
+          naming control_socket /run/billet-gateway/control.sock (the packaged
+          socket unit's path) and account billet-gateway (the account this role
+          makes); node.lambda_microvm.build.billet, the absolute path the image's
+          billet is installed at; billet_gateway_config with listen and the same
+          control_socket; billet_gateway_host_addresses naming this host's own
+          addresses; and billet_version (or a channel) or
+          billet_lambda_microvm_billet_src, the release its image's billet is
+          taken from.
+      when: billet_lambda_microvm_node | bool
 
     # THE REFUSAL IN THAT FILE ONLY EXISTS IF SOMETHING RUNS IT. network-disable.yml
     # was written to stop a live firecracker host being converted to ec2 or docker
@@ -888,8 +922,29 @@
         - billet_firecracker_enabled
         - not billet_retirement_node_ordinary | bool
 
+    # A LAMBDA-MICROVM NODE'S IMAGE'S BILLET AND ITS GATEWAY'S SOCKET (#2238),
+    # before services.yml starts the node; the gateway's service after it, once
+    # /usr/bin/billet is this converge's.
+    - name: Install billet for a lambda-microvm node's image
+      ansible.builtin.import_tasks: lambda-microvm-billet.yml
+      when:
+        - billet_lambda_microvm_node | bool
+        - not billet_retirement_node_ordinary | bool
+
+    - name: Configure the browser gateway
+      ansible.builtin.import_tasks: gateway.yml
+      when:
+        - billet_lambda_microvm_node | bool
+        - not billet_retirement_node_ordinary | bool
+
     - name: Configure billet services
       ansible.builtin.import_tasks: services.yml
+
+    - name: Start the browser gateway
+      ansible.builtin.import_tasks: gateway-start.yml
+      when:
+        - billet_lambda_microvm_node | bool
+        - not billet_retirement_node_ordinary | bool
 
     # AFTER THE SERVICES, so a restart runs the billet this converge installed;
     # and not on a retiring node's retained converge, whose writes are admitted

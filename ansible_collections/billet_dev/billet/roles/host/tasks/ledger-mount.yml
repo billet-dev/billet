@@ -29,6 +29,31 @@
       volume belongs on the control-plane host: it backs server.state_dir, so
       billet_enable_server must be true here.
 
+# A MOUNT POINT ABOVE THE STATE (#2238) holds both roles' state directories and
+# nothing the role writes before the mount: the upgrade root, the provenance
+# record and the health directory are under /var/lib/billet, so the volume is
+# never mounted there or above it, and each state directory is strictly beneath
+# it, so the proof below can name the volume for each.
+- name: Validate the ledger volume's mount point
+  ansible.builtin.assert:
+    that:
+      - billet_state_mount_point is match('^/[^ ]*[^/ ]$')
+      - billet_state_mount_point is not search('/\\.\\.?(/|$)|//')
+      - not ('/var/lib/billet/').startswith(billet_state_mount_point ~ '/')
+      - (billet_candidate_server_state_dir ~ '/').startswith(billet_state_mount_point ~ '/')
+      - billet_candidate_server_state_dir != billet_state_mount_point
+      - billet_effective_config.node is not defined or billet_node_state_on_volume | bool
+      - billet_effective_config.node is not defined or billet_candidate_node_state_dir != billet_state_mount_point
+    fail_msg: >-
+      billet_state_mount_point is {{ billet_state_mount_point }}: it must be an
+      absolute, clean path that is neither /var/lib/billet nor above it, with
+      server.state_dir ({{ billet_candidate_server_state_dir }}) and, on a host
+      with a node, node.state_dir ({{ billet_candidate_node_state_dir | default('') }})
+      each a directory strictly beneath it. The role writes this host's own
+      upgrade root and provenance under /var/lib/billet before the mount, so a
+      volume mounted there would hide them and carry another host's onto this one.
+  when: billet_state_mount_point | length > 0
+
 - name: Resolve the ledger volume's stable device path
   ansible.builtin.set_fact:
     billet_ledger_device_path: >-
@@ -67,7 +92,7 @@
 
 - name: Inspect what currently serves the server state directory
   ansible.builtin.command:
-    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_candidate_server_state_dir }}"]
+    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_ledger_mount_point }}"]
   register: billet_ledger_current_source
   # rc 1 is the documented "not a mountpoint"; anything else is a real failure
   # that must not be read as "not mounted" and fall into the adoption path.
@@ -90,7 +115,7 @@
     that:
       - billet_ledger_current_real.stdout | trim == billet_ledger_device_real.stdout | trim
     fail_msg: >-
-      {{ billet_candidate_server_state_dir }} is mounted from
+      {{ billet_ledger_mount_point }} is mounted from
       {{ billet_ledger_current_source.stdout | trim }}, which is not the
       configured ledger volume {{ billet_ledger_volume_id }}
       ({{ billet_ledger_device_path }}). Refusing to touch it: two candidate
@@ -119,7 +144,7 @@
           (billet_installed_server_unit_load_state.stdout | default('') | trim) == 'not-found'
         )
     fail_msg: >-
-      {{ billet_candidate_server_state_dir }} is not yet the ledger mount, and
+      {{ billet_ledger_mount_point }} is not yet the ledger mount, and
       this run is a binary upgrade with a billet-server unit already
       installed. Adopting the volume mid-transaction leaves that pre-upgrade
       unit without its mount fence if the transaction is interrupted. Run an
@@ -160,16 +185,20 @@
     fail_msg: >-
       billet-server.service is {{ billet_ledger_server_active.stdout | trim }}
       (main pid {{ billet_ledger_server_mainpid.stdout | trim }}) but
-      {{ billet_candidate_server_state_dir }} is not yet the ledger mount.
+      {{ billet_ledger_mount_point }} is not yet the ledger mount.
       Mounting under a live or still-terminating server would shadow whatever
       it writes. Stop billet-server and wait for it to exit, then re-run.
   when: billet_ledger_current_source.rc != 0
 
+# ABOVE THE STATE, the role has already made the state directories it will
+# make again on the volume (account.yml), so what would be shadowed is counted
+# as everything but a directory, at any depth: an empty directory hides nothing.
 - name: List root-disk content under the state directory
   ansible.builtin.find:
-    paths: "{{ billet_candidate_server_state_dir }}"
+    paths: "{{ billet_ledger_mount_point }}"
     hidden: true
     file_type: any
+    recurse: "{{ billet_state_mount_point | length > 0 }}"
   register: billet_ledger_rootdisk_content
   check_mode: false
   become: true
@@ -178,9 +207,12 @@
 - name: Refuse to shadow an existing ledger on the root disk
   ansible.builtin.assert:
     that:
-      - billet_ledger_rootdisk_content.matched == 0
+      - >-
+        (billet_ledger_rootdisk_content.matched == 0)
+        if billet_state_mount_point | length == 0 else
+        (billet_ledger_rootdisk_content.files | rejectattr('isdir') | list | length == 0)
     fail_msg: >-
-      {{ billet_candidate_server_state_dir }} already holds
+      {{ billet_ledger_mount_point }} already holds
       {{ billet_ledger_rootdisk_content.matched }} file(s) on the ROOT DISK and
       is not mounted from the ledger volume. Mounting over it would hide the
       existing ledger, deployment identity and CA while they keep existing
@@ -250,7 +282,7 @@
 
 - name: Prove the state directory is served by the expected volume
   ansible.builtin.command:
-    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_candidate_server_state_dir }}"]
+    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_ledger_mount_point }}"]
   register: billet_ledger_mounted_source
   changed_when: false
   check_mode: false
@@ -271,7 +303,7 @@
     that:
       - billet_ledger_mounted_real.stdout | trim == billet_ledger_device_real.stdout | trim
     fail_msg: >-
-      After mounting, {{ billet_candidate_server_state_dir }} is served by
+      After mounting, {{ billet_ledger_mount_point }} is served by
       {{ billet_ledger_mounted_source.stdout | trim }}, not the configured
       ledger volume {{ billet_ledger_volume_id }}. The host's device naming
       does not match; refusing to continue rather than run against the wrong
@@ -287,3 +319,76 @@
     mode: "0700"
   become: true
   when: not ansible_check_mode
+
+# ABOVE THE STATE, THE MOUNT POINT IS root's AND THE NODE'S STATE IS ON IT TOO,
+# made as billet_node_directories makes it (#2238).
+- name: Own the mount point above the state directories
+  ansible.builtin.file:
+    path: "{{ billet_ledger_mount_point }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Make the node's state directory on the mounted filesystem
+  ansible.builtin.file:
+    path: "{{ billet_candidate_node_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  become: true
+  when:
+    - billet_node_state_on_volume | bool
+    - not ansible_check_mode
+
+# EACH STATE DIRECTORY IS ON THE VOLUME, proved by the mount that serves it:
+# findmnt --target answers the mount a path is on, so a directory reached
+# through a link off the volume, or a mount on top of one, is refused.
+- name: Prove each state directory is on the expected volume
+  ansible.builtin.command:
+    argv: [findmnt, -no, SOURCE, --target, "{{ item }}"]
+  loop: >-
+    {{ [billet_candidate_server_state_dir]
+       + ([billet_candidate_node_state_dir] if billet_node_state_on_volume | bool else []) }}
+  register: billet_ledger_state_sources
+  changed_when: false
+  check_mode: false
+  become: true
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Resolve each state directory's device
+  ansible.builtin.command:
+    argv: [readlink, -f, "{{ item.stdout | trim }}"]
+  loop: "{{ billet_ledger_state_sources.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: billet_ledger_state_real
+  changed_when: false
+  check_mode: false
+  become: true
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Refuse a state directory that is not on the expected volume
+  ansible.builtin.assert:
+    that:
+      - item.stdout | trim == billet_ledger_device_real.stdout | trim
+    fail_msg: >-
+      {{ item.item.item }} is served by {{ item.item.stdout | trim }}, not the
+      configured ledger volume {{ billet_ledger_volume_id }} mounted at
+      {{ billet_ledger_mount_point }}. Something is mounted over it or it leads
+      off the volume; refusing to start billet on another disk.
+  loop: "{{ billet_ledger_state_real.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode

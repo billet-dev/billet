@@ -95,6 +95,43 @@ billet_ledger_volume_id: ""
 # (/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol...) does not exist.
 # Normally derived from billet_ledger_volume_id.
 billet_ledger_device: ""
+# Where the ledger volume is mounted, when it holds more than the server's state.
+#
+# EMPTY MEANS server.state_dir, as every host converged before this existed: the
+# volume IS the server's state directory. A browser-only host (#2238) keeps the
+# node's state on the same volume, since a lambda-microvm node records each
+# MicroVM's run there and settles it from that record after a restart, and that
+# record must survive the host. There the volume is mounted here, and
+# server.state_dir and node.state_dir are each a directory beneath it.
+#
+# NEVER /var/lib/billet OR ABOVE IT. The role writes the upgrade root, the
+# provenance record and the health directory under /var/lib/billet before the
+# mount, so a volume mounted there would hide this host's own and carry the old
+# host's onto a replacement.
+billet_state_mount_point: ""
+
+# The browser gateway's configuration (ADR-057), rendered as
+# /etc/billet-gateway/gateway.yaml, root:billet-gateway 0640.
+#
+# EMPTY MEANS NO GATEWAY on this host, and a lambda-microvm node requires one:
+# its sessions reach the world only through it. The keys are the gateway's own
+# (docs/deploying/browser-gateway.md): listen, state_dir, control_socket,
+# node_uid, resolvers, deny and edge_origin. The control socket is the packaged
+# socket unit's, so it must be /run/billet-gateway/control.sock.
+billet_gateway_config: {}
+# This host's own addresses, as CIDR prefixes (its private address, its Elastic
+# IP), which the gateway's unit denies by IP in a drop-in so a session can never
+# reach the node's or the control plane's listeners through it. Only this host
+# can name them, so they are named here; a lambda-microvm host must name at
+# least one, and `billet check` proves the drop-in is in force.
+billet_gateway_host_addresses: []
+
+# A lambda-microvm node's image carries billet for linux/amd64 at
+# node.lambda_microvm.build.billet. The role installs it from the release it
+# installs (billet_version or the channel), verified against that release's
+# checksums, or from this local file, copied as it is, for a host converged
+# from billet_binary_src, which names no release to fetch it from.
+billet_lambda_microvm_billet_src: ""
 billet_service_user: billet
 billet_service_group: billet
 billet_service_home: /var/lib/billet

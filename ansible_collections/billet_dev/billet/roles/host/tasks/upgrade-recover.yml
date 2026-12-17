@@ -95,7 +95,7 @@
 
 - name: Inspect what serves the state directory before recovery
   ansible.builtin.command:
-    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_candidate_server_state_dir }}"]
+    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_ledger_mount_point }}"]
   register: billet_ledger_recovery_mount
   failed_when: billet_ledger_recovery_mount.rc not in [0, 1]
   changed_when: false
@@ -123,7 +123,7 @@
       - billet_ledger_recovery_mount.rc == 0
       - billet_ledger_recovery_real.results[0].stdout | trim == billet_ledger_recovery_real.results[1].stdout | trim
     fail_msg: >-
-      Recovery would touch {{ billet_candidate_server_state_dir }}, but it is
+      Recovery would touch {{ billet_ledger_mount_point }}, but it is
       {{ 'not a mountpoint' if billet_ledger_recovery_mount.rc != 0
          else 'served by ' ~ (billet_ledger_recovery_mount.stdout | trim) }} —
       not the configured ledger volume {{ billet_ledger_volume_id }}. Restoring

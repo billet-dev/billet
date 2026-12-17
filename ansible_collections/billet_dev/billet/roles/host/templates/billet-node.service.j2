@@ -11,6 +11,17 @@ Requires=billet-network.service
 After=network-online.target
 {% endif %}
 Wants=network-online.target
+{% if (billet_node_state_on_volume | default(false) | string | lower) in ['true', 'yes', 'on', '1'] %}
+# THE NODE'S STATE IS ON THE LEDGER VOLUME (#2238): a lambda-microvm node records
+# each MicroVM's run there and settles it from that record, so a node started on
+# the root disk would forget every run it holds. Both directives, for the reason
+# the server's unit gives: Requires= on the exact mount unit fails the start when
+# that unit is absent, and RequiresMountsFor= orders it after every mount the path
+# needs.
+Requires={{ billet_ledger_mount_unit_name }}
+After={{ billet_ledger_mount_unit_name }}
+RequiresMountsFor={{ billet_candidate_node_state_dir }}
+{% endif %}
 
 {# A NODE PREPARED FOR `billet join` IS STARTED BY THE JOIN'S `billet local up`, which
    starts only a unit of the package's shape: notify, so a start means ready, and the

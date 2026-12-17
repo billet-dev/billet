@@ -1,0 +1,161 @@
+---
+# BILLET FOR A LAMBDA-MICROVM NODE'S IMAGE (ADR-057, #2238): a browser golden is
+# a Lambda MicroVM image built with billet for linux/amd64 inside it, taken from
+# node.lambda_microvm.build.billet, whatever this host's own architecture. The
+# role installs it from the release it installs, the archive verified against
+# that release's checksums.txt as binary.yml verifies its own, or from
+# billet_lambda_microvm_billet_src, copied as it is.
+#
+# THE RELEASE IT CAME FROM IS RECORDED BESIDE IT, so a converge whose pin has not
+# moved fetches nothing and changes nothing, and one whose pin moved replaces it.
+# Only a golden built afterwards carries the new copy: a running session's image
+# is the one it was built with.
+#
+# A ROLLOUT MOVES /usr/bin/billet AND NOT THIS COPY, so a deployment that updates
+# itself builds its next golden on the older billet until a converge moves the
+# pin; a browser deployment writes release.automatic: false and moves by its pin.
+
+# A LOCAL FILE IS NAMED BY ITS DIGEST, read where it is, so a changed file is
+# installed again and an unchanged one is not.
+- name: Read the digest of the image's billet's local file
+  ansible.builtin.stat:
+    path: "{{ billet_lambda_microvm_billet_src }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: billet_lmv_billet_src_stat
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  when: billet_lambda_microvm_billet_src | length > 0
+
+- name: Refuse an image's billet's local file that is not one
+  ansible.builtin.assert:
+    that:
+      - billet_lmv_billet_src_stat.stat.isreg | default(false)
+    fail_msg: >-
+      billet_lambda_microvm_billet_src is {{ billet_lambda_microvm_billet_src }},
+      which is not a regular file on the machine running this converge.
+  when: billet_lambda_microvm_billet_src | length > 0
+
+- name: Name the image's billet and the release it comes from
+  ansible.builtin.set_fact:
+    billet_lmv_billet_path: "{{ billet_effective_config.node.lambda_microvm.build.billet }}"
+    billet_lmv_billet_release: >-
+      {{ ('local:' ~ billet_lmv_billet_src_stat.stat.checksum)
+         if billet_lambda_microvm_billet_src | length > 0 else billet_resolved_version | default('') }}
+
+- name: Make the image's billet's directory
+  ansible.builtin.file:
+    path: "{{ billet_lmv_billet_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Read the release the image's billet came from
+  ansible.builtin.slurp:
+    src: "{{ billet_lmv_billet_path }}.release"
+  register: billet_lmv_billet_recorded
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Read whether the image's billet is installed
+  ansible.builtin.stat:
+    path: "{{ billet_lmv_billet_path }}"
+  register: billet_lmv_billet_stat
+  check_mode: false
+  become: true
+
+- name: Decide whether the image's billet is current
+  ansible.builtin.set_fact:
+    billet_lmv_billet_current: >-
+      {{ billet_lmv_billet_stat.stat.exists
+         and (billet_lmv_billet_recorded.content | default('') | b64decode | trim) == (billet_lmv_billet_release | trim) }}
+
+- name: Install the image's billet from a local file
+  ansible.builtin.copy:
+    src: "{{ billet_lambda_microvm_billet_src }}"
+    dest: "{{ billet_lmv_billet_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when:
+    - billet_lambda_microvm_billet_src | length > 0
+    - not billet_lmv_billet_current | bool
+
+- name: Fetch the image's billet from the release
+  when:
+    - billet_lambda_microvm_billet_src | length == 0
+    - not billet_lmv_billet_current | bool
+    - not ansible_check_mode
+  block:
+    - name: Make a private working directory for the image's billet
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: billet-lambda-microvm-
+        suffix: .d
+      register: billet_lmv_workdir
+      changed_when: false
+      become: true
+
+    # VERIFIED BEFORE IT IS UNPACKED, against the release's own checksums.txt,
+    # matched by the archive's name: a mismatch leaves nothing to unpack.
+    - name: Download the release's linux/amd64 archive
+      ansible.builtin.get_url:
+        url: >-
+          {{ billet_release_url_base }}/{{ billet_resolved_version }}/billet_{{
+             billet_resolved_version | regex_replace('^v', '') }}_linux_amd64.tar.gz
+        dest: "{{ billet_lmv_workdir.path }}/billet_linux_amd64.tar.gz"
+        checksum: "sha256:{{ billet_release_url_base }}/{{ billet_resolved_version }}/checksums.txt"
+        timeout: "{{ billet_fetch_timeout }}"
+        owner: root
+        group: root
+        mode: "0600"
+      register: billet_lmv_download
+      until: billet_lmv_download is succeeded
+      retries: "{{ billet_fetch_retries }}"
+      delay: "{{ billet_fetch_retry_delay }}"
+      changed_when: false
+      become: true
+
+    - name: Unpack only billet from the linux/amd64 archive
+      ansible.builtin.unarchive:
+        src: "{{ billet_lmv_workdir.path }}/billet_linux_amd64.tar.gz"
+        dest: "{{ billet_lmv_workdir.path }}"
+        remote_src: true
+        include: [billet]
+        owner: root
+        group: root
+      changed_when: false
+      become: true
+
+    - name: Install the image's billet from the release
+      ansible.builtin.copy:
+        src: "{{ billet_lmv_workdir.path }}/billet"
+        dest: "{{ billet_lmv_billet_path }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+  always:
+    - name: Remove the image's billet's working directory
+      ansible.builtin.file:
+        path: "{{ billet_lmv_workdir.path }}"
+        state: absent
+      changed_when: false
+      become: true
+      when: billet_lmv_workdir.path is defined
+
+# AFTER THE BINARY, so a converge interrupted between the two fetches it again.
+- name: Record the release the image's billet came from
+  ansible.builtin.copy:
+    content: "{{ billet_lmv_billet_release | trim }}\n"
+    dest: "{{ billet_lmv_billet_path }}.release"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true

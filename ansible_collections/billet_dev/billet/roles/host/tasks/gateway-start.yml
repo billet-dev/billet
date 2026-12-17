@@ -1,0 +1,50 @@
+---
+# THE BROWSER GATEWAY'S SERVICE, ONCE /usr/bin/billet IS THIS CONVERGE'S (#2238).
+#
+# RESTARTED ONLY BY ITS OWN RULES: when its configuration, its units or its
+# drop-in changed, or this converge installed another binary, which the package
+# also restarts it onto. Nothing else restarts it, since a restart ends every
+# session's connections through it (its node registers each again at its next
+# start: the unit's "nothing to drain").
+- name: Restart the browser gateway onto what this converge changed
+  ansible.builtin.systemd_service:
+    name: billet-gateway.service
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - >-
+      billet_gateway_config_file is changed
+      or billet_gateway_units is changed
+      or billet_gateway_dropin is changed
+      or billet_binary_upgrade | default(false) | bool
+  become: true
+
+- name: Start the browser gateway
+  ansible.builtin.systemd_service:
+    name: billet-gateway.service
+    state: started
+  when: not ansible_check_mode
+  become: true
+
+# READY IS ITS OWN WORD: the unit is Type=notify, ready once both listeners are
+# bound, so an active unit is a gateway serving; a refused configuration fails
+# its start and lands here as not active.
+- name: Read whether the browser gateway serves
+  ansible.builtin.command:
+    argv: [systemctl, is-active, billet-gateway.service]
+  register: billet_gateway_active
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Refuse a browser gateway that does not serve
+  ansible.builtin.assert:
+    that:
+      - billet_gateway_active.stdout | trim == 'active'
+    fail_msg: >-
+      billet-gateway.service is {{ billet_gateway_active.stdout | trim }} after
+      this converge started it, so the node's sessions have no way out. Read its
+      journal (journalctl -u billet-gateway.service) for what it refused in
+      /etc/billet-gateway/gateway.yaml.
+  when: not ansible_check_mode

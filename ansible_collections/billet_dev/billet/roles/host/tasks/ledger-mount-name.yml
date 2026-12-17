@@ -10,6 +10,6 @@
 - name: Compute the ledger mount unit name
   ansible.builtin.set_fact:
     billet_ledger_mount_unit_name: >-
-      {{ (billet_candidate_server_state_dir | trim('/')
+      {{ (billet_ledger_mount_point | trim('/')
           | replace('-', '\x2d') | replace('/', '-')) ~ '.mount' }}
 
