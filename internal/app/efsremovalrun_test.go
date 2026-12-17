@@ -1,0 +1,852 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/nodeapi"
+)
+
+// removalPlace is where runHomes' homes are.
+const removalPlace = "efs us-west-2 fs-0123456789abcdef0"
+
+// The access points removals in these tests are bound to.
+const (
+	targetA = "fsap-0123456789abcdef1"
+	targetB = "fsap-0123456789abcdef2"
+)
+
+// runHomes is the homes a run of an EFS removal asks: the target it finds, each target the file system
+// holds and its removal tag, and every send it was asked, each checked against the window its removal
+// recorded before it.
+type runHomes struct {
+	mu sync.Mutex
+
+	a      *alloc.Allocator
+	target string
+	// targetErr fails every search for the owner's target; asked counts them.
+	targetErr error
+	asked     int
+	held      map[string]bool
+	tags      map[string]string
+	// authorizeErr fails every tag; authorityErr every read of one; afterAuthorize is run once a tag
+	// is written, holding the lock.
+	authorizeErr   error
+	authorityErr   error
+	afterAuthorize func(h *runHomes)
+	// stillThere is how many more deletes EFS still describes a target after, untaken;
+	// goneButDescribed how many take it and still answer it described.
+	stillThere       int
+	goneButDescribed int
+	authorized       []string
+	readied          []string
+	deleted          []string
+	// outside is every send whose deadline was not before the window its removal recorded.
+	outside []string
+}
+
+// inWindow records what was sent with ctx if its deadline is not before the window the open removal
+// of owner 9/10 recorded.
+func (h *runHomes) inWindow(ctx context.Context, what string) {
+	if h.a == nil {
+		return
+	}
+
+	deadline, bounded := ctx.Deadline()
+
+	r, found, err := h.a.OpenHomeRemoval(context.Background(), 9, 10)
+	if err != nil || !found {
+		return
+	}
+
+	until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
+	if !bounded || err != nil || !deadline.Before(until) {
+		h.mu.Lock()
+		h.outside = append(h.outside, fmt.Sprintf("%s (deadline %v %t, window %q)", what, deadline, bounded,
+			r.AttemptedUntil))
+		h.mu.Unlock()
+	}
+}
+
+func (h *runHomes) RemovalTarget(context.Context, agentauth.Owner) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.asked++
+
+	return h.target, h.targetErr
+}
+
+func (*runHomes) Where() string      { return removalPlace }
+func (*runHomes) FileSystem() string { return "fs-0123456789abcdef0" }
+
+func (h *runHomes) RemovalAuthority(ctx context.Context, target, authority string,
+) (RemovalAuthority, string, error) {
+	h.inWindow(ctx, "a read of "+target)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.authorityErr != nil {
+		return authorityUnknown, "", h.authorityErr
+	}
+
+	tag, tagged := h.tags[target]
+
+	switch {
+	case !h.held[target]:
+		return authorityGone, "", nil
+	case !tagged:
+		return authorityMissing, "", nil
+	case authority != "" && tag == authority:
+		return authorityHeld, "", nil
+	default:
+		return authorityOther, tag, nil
+	}
+}
+
+func (h *runHomes) AuthorizeRemoval(ctx context.Context, target, authority string) error {
+	h.inWindow(ctx, "a tag of "+target)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.authorized = append(h.authorized, target+" "+authority)
+
+	switch {
+	case h.authorizeErr != nil:
+		return h.authorizeErr
+	case !h.held[target]:
+		return errors.New("AccessPointNotFound")
+	}
+
+	if h.tags == nil {
+		h.tags = map[string]string{}
+	}
+
+	h.tags[target] = authority
+
+	if h.afterAuthorize != nil {
+		h.afterAuthorize(h)
+	}
+
+	return nil
+}
+
+func (h *runHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, removal, target string,
+) (nodeapi.HomeDelivery, bool, error) {
+	h.inWindow(ctx, "a home of "+target)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.readied = append(h.readied, removal+" "+target)
+
+	if !h.held[target] {
+		return nodeapi.HomeDelivery{}, true, nil
+	}
+
+	return nodeapi.HomeDelivery{Backend: config.HomesEFS, Owner: nodeapi.HomeOwner{Org: owner.Org, User: owner.User},
+		EFS: &nodeapi.EFSHomeDelivery{
+			FileSystem: "fs-0123456789abcdef0", Region: "us-west-2", AccessPoint: target,
+			AccessPointARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + target,
+			MountTargets:   []string{"10.2.1.10"}, UID: 1000000000, AccessKeyID: "ASIAEXAMPLEEXAMPLE12",
+			SecretAccessKey: nodeapi.NewCredential("removal-secret-padding"),
+			SessionToken:    nodeapi.NewCredential("removal-token-padding"),
+			ExpiresAt:       time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
+		}}, false, nil
+}
+
+func (h *runHomes) DeleteHome(ctx context.Context, target string) (bool, error) {
+	h.inWindow(ctx, "a delete of "+target)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.deleted = append(h.deleted, target)
+
+	if h.stillThere > 0 {
+		h.stillThere--
+
+		return false, nil
+	}
+
+	delete(h.held, target)
+
+	if h.goneButDescribed > 0 {
+		h.goneButDescribed--
+
+		return false, nil
+	}
+
+	return true, nil
+}
+
+// emptyAnswer is one answer a runEmptier gives: a reply, or an error.
+type emptyAnswer struct {
+	reply HomeEmptyReply
+	err   error
+}
+
+// runEmptier is the control plane's emptying: each ask in order, answered by answers in order, then
+// by node-a's emptied; onAsk is run with each ask before it is answered.
+type runEmptier struct {
+	mu      sync.Mutex
+	answers []emptyAnswer
+	asks    []HomeEmptyAsk
+	onAsk   func(ask HomeEmptyAsk)
+}
+
+func (e *runEmptier) empty(ctx context.Context, ask HomeEmptyAsk) (HomeEmptyReply, error) {
+	e.mu.Lock()
+	e.asks = append(e.asks, ask)
+
+	answer := emptyAnswer{reply: HomeEmptyReply{Node: "node-a",
+		Answer: &nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone, Removed: 3}}}
+	if len(e.answers) > 0 {
+		answer, e.answers = e.answers[0], e.answers[1:]
+	}
+
+	onAsk := e.onAsk
+	e.mu.Unlock()
+
+	if onAsk != nil {
+		onAsk(ask)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return HomeEmptyReply{}, err
+	}
+
+	return answer.reply, answer.err
+}
+
+// runFixture is a removal of owner 9/10's home bound to targetA, run against runHomes and a runEmptier
+// over one clock, which the ledger reads too and every wait moves on.
+type runFixture struct {
+	a       *alloc.Allocator
+	clock   *tokenClock
+	homes   *runHomes
+	emptier *runEmptier
+
+	mu    sync.Mutex
+	slept []time.Duration
+}
+
+func newRunFixture(t *testing.T) *runFixture {
+	t.Helper()
+
+	// THE WALL CLOCK'S INSTANT TO BEGIN WITH, so a deadline taken from it is comparable with a window
+	// the run records on this one, which only moves on.
+	clock := &tokenClock{t: time.Now().UTC()}
+	_, a, _, _, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil,
+		[]alloc.Option{alloc.WithClock(clock.now)})
+
+	probedAt(t, a, "node-a", nodeapi.VersionHomeEmpty)
+
+	return &runFixture{a: a, clock: clock, emptier: &runEmptier{},
+		homes: &runHomes{a: a, target: targetA, held: map[string]bool{targetA: true, targetB: true}}}
+}
+
+func (f *runFixture) run() efsRemoval {
+	return efsRemoval{ledger: f.a, homes: f.homes, empty: f.emptier.empty, now: f.clock.now,
+		sleep: func(ctx context.Context, d time.Duration) error {
+			f.mu.Lock()
+			f.slept = append(f.slept, d)
+			f.mu.Unlock()
+
+			if d > 0 {
+				f.clock.advance(d)
+			}
+
+			return ctx.Err()
+		}}
+}
+
+func (f *runFixture) remove(t *testing.T) (alloc.HomeRemoval, error) {
+	t.Helper()
+
+	return f.run().remove(t.Context(), 9, 10, "operator ana")
+}
+
+// past moves the clock past every window a run may have recorded.
+func (f *runFixture) past() { f.clock.advance(removalStepFence + time.Second) }
+
+// probedAt registers node at wire, and records its probe of the homes' file system, reaching it.
+func probedAt(t *testing.T, a *alloc.Allocator, node string, wire int) {
+	t.Helper()
+
+	probedWith(t, a, node, wire, nodeapi.ProbeReached)
+}
+
+// probedWith registers node at wire, and records its probe of the homes' file system as outcome.
+func probedWith(t *testing.T, a *alloc.Allocator, node string, wire int, outcome string) {
+	t.Helper()
+
+	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: node, Provider: config.ProviderFirecracker, VCPU: 16, Memory: 64 * config.GiB,
+		WireMin: nodeapi.MinVersion, WireMax: wire, WireVersion: wire, RunsWorkspaces: true,
+		BuildsGoldens: true, GoldenStore: ctlStore, SuspendsWorkspaces: true, Incarnation: "inc-" + node,
+	}); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	if err := a.RecordEFSHomeProbe(t.Context(), alloc.EFSHomeProbe{Node: node, Incarnation: "inc-" + node,
+		FileSystem: "fs-0123456789abcdef0", Targets: []alloc.EFSHomeProbeTarget{{
+			Target: netip.MustParseAddr("10.2.1.10"), Outcome: outcome}}}); err != nil {
+		t.Fatalf("RecordEFSHomeProbe: %v", err)
+	}
+}
+
+// removalOf reads owner 9/user's removal id back.
+func removalOf(t *testing.T, a *alloc.Allocator, user int64, id string) alloc.HomeRemoval {
+	t.Helper()
+
+	got, found, err := a.HomeRemoval(t.Context(), id)
+	if err != nil || !found || got.User != user {
+		t.Fatalf("removal %s of owner 9/%d: %+v, %t, %v", id, user, got, found, err)
+	}
+
+	return got
+}
+
+// runAuthorityRe is a run's own authority on its removal's access point: the removal's id, then 128
+// random bits of the run's.
+var runAuthorityRe = regexp.MustCompile(`^[0-9a-f]{32}\.[0-9a-f]{32}$`)
+
+// AN EFS HOME'S REMOVAL IS ADMITTED ONLY WHERE A NODE CAN CARRY IT OUT, AND BOUND TO WHAT IT FINDS
+// (#1465): with no node at the emptying's wire that proved it reaches the file system nothing is
+// opened, since an open removal holds the owner's starts; nor when its target could not be found; and
+// an owner holding none has nothing to remove, done at once, nothing asked of a node.
+func TestAnEFSHomesRemovalIsAdmittedOnlyWhereItCanBeCarriedOut(t *testing.T) {
+	t.Parallel()
+
+	clock := &tokenClock{t: time.Now().UTC()}
+	_, a, _, _, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil,
+		[]alloc.Option{alloc.WithClock(clock.now)})
+	ctx := t.Context()
+	homes := &runHomes{a: a, target: targetA, held: map[string]bool{targetA: true}}
+	emptier := &runEmptier{}
+	run := efsRemoval{ledger: a, homes: homes, empty: emptier.empty, now: clock.now,
+		sleep: func(context.Context, time.Duration) error { return nil }}
+
+	probedAt(t, a, "older", nodeapi.VersionHomeEmpty-1)
+	probedWith(t, a, "unreaching", nodeapi.VersionHomeEmpty, nodeapi.ProbeUnreachable)
+
+	if r, err := run.remove(ctx, 9, 10, "operator ana"); !errors.Is(err, ErrHomeRemovalUnavailable) ||
+		!strings.Contains(err.Error(), fmt.Sprintf("wire %d", nodeapi.VersionHomeEmpty)) || r.ID != "" {
+		t.Fatalf("with no node at the emptying's wire that reached the file system: %+v, %v; want unavailable, "+
+			"nothing opened", r, err)
+	}
+
+	if _, open, err := a.OpenHomeRemoval(ctx, 9, 10); err != nil || open || homes.asked != 0 {
+		t.Fatalf("an unavailable removal opened %t (%v), its target asked %d times", open, err, homes.asked)
+	}
+
+	probedAt(t, a, "current", nodeapi.VersionHomeEmpty)
+
+	homes.targetErr = errors.New("the listing was cut short")
+
+	if r, err := run.remove(ctx, 9, 10, "operator ana"); err == nil || r.ID != "" {
+		t.Fatalf("a target not found: %+v, %v; want refused, nothing opened", r, err)
+	}
+
+	homes.targetErr, homes.target = nil, ""
+
+	none, err := run.remove(ctx, 9, 11, "operator ana")
+	if err != nil || none.Open || !strings.Contains(none.Detail, "nothing to remove") || len(emptier.asks) != 0 ||
+		len(homes.authorized) != 0 {
+		t.Fatalf("an owner holding no access point: %+v, %v, %d asks, tagged %v; want it done, nothing to remove, "+
+			"nothing sent", none, err, len(emptier.asks), homes.authorized)
+	}
+}
+
+// A RUN EMPTIES ITS OWN ACCESS POINT, THEN DELETES IT, EACH STEP INSIDE THE WINDOW IT RECORDED (#1465):
+// the access point tagged with the run's own authority; a node asked to empty the home through that
+// access point and no other, until its answer is emptied; only then the access point, and no other,
+// deleted, asked again while EFS still describes it, and the removal done once it is gone by id.
+// Every send's deadline falls before the window recorded for it, which an abandon waits out.
+func TestARunEmptiesItsOwnAccessPointThenDeletesItInsideEachWindow(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	f.homes.stillThere = 1
+	f.emptier.answers = []emptyAnswer{{reply: HomeEmptyReply{Node: "node-a",
+		Answer: &nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyPartial, Removed: 900}}}}
+
+	// EACH ASK SENT ONLY ONCE ITS WINDOW IS RECORDED PAST IT, and only while the tag is the run's.
+	var asked []string
+
+	f.emptier.onAsk = func(ask HomeEmptyAsk) {
+		r := removalOf(t, f.a, 10, ask.Removal)
+		until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
+
+		f.homes.mu.Lock()
+		tag := f.homes.tags[targetA]
+		f.homes.mu.Unlock()
+
+		asked = append(asked, fmt.Sprintf("%s %s %t %t", ask.Home.AccessPoint, ask.FileSystem,
+			err == nil && ask.NotAfter.Before(until), runAuthorityRe.MatchString(tag) &&
+				strings.HasPrefix(tag, ask.Removal+".")))
+	}
+
+	r, err := f.remove(t)
+	if err != nil || r.Open {
+		t.Fatalf("remove: %+v, %v; want it done", r, err)
+	}
+
+	want := targetA + " fs-0123456789abcdef0 true true"
+	if !slices.Equal(asked, []string{want, want}) {
+		t.Errorf("asked %v; want the home emptied twice through %s, each inside its window under the run's tag",
+			asked, targetA)
+	}
+
+	if !slices.Equal(f.homes.deleted, []string{targetA, targetA}) {
+		t.Errorf("deleted %v; want %s alone, asked again while it was still described", f.homes.deleted, targetA)
+	}
+
+	if len(f.homes.outside) != 0 {
+		t.Errorf("sent outside its window: %v", f.homes.outside)
+	}
+
+	if !strings.Contains(r.Detail, "deleted and proved gone by id") || r.Abandoned {
+		t.Errorf("the removal reads %+v; want it done on the access point's proof", r)
+	}
+
+	if len(f.homes.authorized) != 1 || !strings.HasPrefix(f.homes.authorized[0], targetA+" "+r.ID+".") {
+		t.Errorf("tagged %v; want %s tagged once with this run's authority", f.homes.authorized, targetA)
+	}
+}
+
+// A STEP IS SENT ONLY WHILE THE ACCESS POINT CARRIES THIS RUN'S TAG (#1465): an abandon that took it off,
+// another run's, or a read that could not tell, each before the home is emptied and before the access
+// point is deleted, stops the run with nothing more sent, the removal open, saying why.
+func TestAStepIsSentOnlyWhileTheAccessPointCarriesThisRunsTag(t *testing.T) {
+	t.Parallel()
+
+	takes := map[string]struct {
+		take func(h *runHomes)
+		says string
+	}{
+		"untagged":      {func(h *runHomes) { delete(h.tags, targetA) }, "an abandon took it off"},
+		"another run's": {func(h *runHomes) { h.tags[targetA] = strings.Repeat("c", 32) + ".x" }, "another authority"},
+		"could not be told": {func(h *runHomes) { h.authorityErr = errors.New("ThrottlingException") },
+			"could not be told"},
+	}
+
+	for name, take := range takes {
+		for _, before := range []string{"emptying", "deleting"} {
+			t.Run(name+" before "+before, func(t *testing.T) {
+				t.Parallel()
+
+				f := newRunFixture(t)
+
+				if before == "emptying" {
+					f.homes.afterAuthorize = take.take
+				} else {
+					f.emptier.onAsk = func(HomeEmptyAsk) {
+						f.homes.mu.Lock()
+						take.take(f.homes)
+						f.homes.mu.Unlock()
+					}
+				}
+
+				r, err := f.remove(t)
+				if err == nil || !strings.Contains(err.Error(), take.says) || !r.Open ||
+					!strings.Contains(r.Detail, take.says) {
+					t.Fatalf("remove: %+v, %v; want it open, saying %q", r, err, take.says)
+				}
+
+				wantAsks := map[string]int{"emptying": 0, "deleting": 1}[before]
+				if len(f.emptier.asks) != wantAsks || len(f.homes.deleted) != 0 {
+					t.Errorf("asked %d emptyings and deleted %v; want %d and nothing", len(f.emptier.asks),
+						f.homes.deleted, wantAsks)
+				}
+			})
+		}
+	}
+}
+
+// A TAG THAT COULD NOT BE TOLD WRITTEN STOPS THE RUN BEFORE ANYTHING IS SENT (#1465), the removal open,
+// saying so; run again once its window passed, it goes on.
+func TestATagThatCouldNotBeToldStopsTheRunBeforeAnythingIsSent(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	f.homes.authorizeErr = errors.New("ThrottlingException")
+
+	r, err := f.remove(t)
+	if err == nil || !r.Open || len(f.emptier.asks) != 0 || len(f.homes.readied) != 0 || len(f.homes.deleted) != 0 {
+		t.Fatalf("remove: %+v, %v, %d asks, readied %v, deleted %v; want it open, nothing sent", r, err,
+			len(f.emptier.asks), f.homes.readied, f.homes.deleted)
+	}
+
+	f.homes.authorizeErr = nil
+	f.past()
+
+	if r, err := f.remove(t); err != nil || r.Open {
+		t.Fatalf("run again: %+v, %v; want it done", r, err)
+	}
+}
+
+// ONLY AN EMPTIED ANSWER MOVES A REMOVAL ON (#1465): a home a node found an entry in it could not remove,
+// and an answer of an outcome billet does not define, each stop the run, nothing deleted, the removal
+// admitted still.
+func TestOnlyAnEmptiedAnswerMovesARemovalOn(t *testing.T) {
+	t.Parallel()
+
+	for name, outcome := range map[string]string{"stuck": nodeapi.HomeEmptyStuck, "undefined": "",
+		"another word": "removed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			f.emptier.answers = []emptyAnswer{{reply: HomeEmptyReply{Node: "node-a",
+				Answer: &nodeapi.HomeEmptiedAnswer{Outcome: outcome}}}}
+
+			r, err := f.remove(t)
+			if err == nil || !r.Open || r.Phase != alloc.HomeRemovalAdmitted || len(f.homes.deleted) != 0 {
+				t.Fatalf("remove: %+v, %v, deleted %v; want it open and admitted, nothing deleted", r, err,
+					f.homes.deleted)
+			}
+		})
+	}
+}
+
+// A NODE THAT CAN EMPTY A HOME IS REACHED HOWEVER MANY FAIL BEFORE IT (#1465): one that did not answer is
+// followed by the next after it, asked only once the last one's window has passed, so no two nodes
+// empty one home at once.
+func TestANodeThatCanEmptyAHomeIsReachedHoweverManyFailBeforeIt(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	f.emptier.answers = []emptyAnswer{
+		{reply: HomeEmptyReply{Node: "node-a", Unanswered: "node node-a did not answer its emptying"}},
+		{reply: HomeEmptyReply{Node: "node-b", Unanswered: "node node-b could not tell what became of the home"}},
+	}
+
+	var overlapped []string
+
+	var last time.Time
+
+	f.emptier.onAsk = func(ask HomeEmptyAsk) {
+		if now := f.clock.now(); !last.IsZero() && now.Before(last) {
+			overlapped = append(overlapped, fmt.Sprintf("asked at %s before %s", now, last))
+		}
+
+		last = ask.NotAfter
+	}
+
+	r, err := f.remove(t)
+	if err != nil || r.Open {
+		t.Fatalf("remove: %+v, %v; want it done", r, err)
+	}
+
+	var after []string
+	for _, ask := range f.emptier.asks {
+		after = append(after, ask.After)
+	}
+
+	if !slices.Equal(after, []string{"", "node-a", "node-b"}) {
+		t.Errorf("each ask came after %q; want the node last asked passed over", after)
+	}
+
+	if len(overlapped) != 0 {
+		t.Errorf("a node was asked inside the last one's window: %v", overlapped)
+	}
+}
+
+// A REMOVAL WHOSE ACCESS POINT IS GONE IS DONE ONLY WHERE ITS DELETE WAS CLAIMED (#1465): admitted, or
+// emptied with no delete of it ever claimed, whoever took the access point away the files may remain,
+// so the run says to abandon it, nothing sent; deleting, an earlier run's delete landed with its answer
+// lost, and the run records it done, nothing sent again.
+func TestARemovalWhoseAccessPointIsGoneIsDoneOnlyWhereItsDeleteWasClaimed(t *testing.T) {
+	t.Parallel()
+
+	for _, phase := range []string{alloc.HomeRemovalAdmitted, alloc.HomeRemovalEmptied, alloc.HomeRemovalDeleting} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			ctx := t.Context()
+
+			r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if phase != alloc.HomeRemovalAdmitted {
+				if err := f.a.MarkHomeRemovalEmptied(ctx, r.ID, targetA, "emptied"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if phase == alloc.HomeRemovalDeleting {
+				if err := f.a.ClaimHomeRemovalDeleting(ctx, r.ID, targetA, f.clock.now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			f.past()
+			delete(f.homes.held, targetA)
+
+			got, err := f.remove(t)
+			if len(f.emptier.asks) != 0 || len(f.homes.deleted) != 0 || len(f.homes.authorized) != 0 {
+				t.Errorf("asked %d emptyings, deleted %v, tagged %v; want nothing sent", len(f.emptier.asks),
+					f.homes.deleted, f.homes.authorized)
+			}
+
+			if phase == alloc.HomeRemovalDeleting {
+				if err != nil || got.Open || !strings.Contains(got.Detail, "whose delete this removal claimed") {
+					t.Fatalf("remove: %+v, %v; want it done on its claimed delete", got, err)
+				}
+
+				return
+			}
+
+			if err == nil || !got.Open || !strings.Contains(err.Error(), "abandon this removal") {
+				t.Fatalf("remove: %+v, %v; want it open, to be abandoned", got, err)
+			}
+		})
+	}
+}
+
+// A RUN PROVES THE HOME EMPTY ITSELF BEFORE IT DELETES (#1465): a removal the ledger says was emptied,
+// as one put back by a restore may, is emptied again through its access point before the delete, and
+// a home that answers it holds an entry is never deleted.
+func TestARunProvesTheHomeEmptyItselfBeforeItDeletes(t *testing.T) {
+	t.Parallel()
+
+	for _, stuck := range []bool{false, true} {
+		t.Run(map[bool]string{false: "emptied", true: "stuck"}[stuck], func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			ctx := t.Context()
+
+			r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := f.a.MarkHomeRemovalEmptied(ctx, r.ID, targetA, "emptied before"); err != nil {
+				t.Fatal(err)
+			}
+
+			if stuck {
+				f.emptier.answers = []emptyAnswer{{reply: HomeEmptyReply{Node: "node-a",
+					Answer: &nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyStuck, Removed: 1}}}}
+			}
+
+			var deletedAtAsk []int
+
+			f.emptier.onAsk = func(HomeEmptyAsk) {
+				f.homes.mu.Lock()
+				deletedAtAsk = append(deletedAtAsk, len(f.homes.deleted))
+				f.homes.mu.Unlock()
+			}
+
+			got, err := f.remove(t)
+
+			if !slices.Equal(deletedAtAsk, []int{0}) {
+				t.Errorf("deletes before each ask: %v; want the home asked once, before any delete", deletedAtAsk)
+			}
+
+			if stuck {
+				if err == nil || !got.Open || len(f.homes.deleted) != 0 {
+					t.Fatalf("remove: %+v, %v, deleted %v; want it open, nothing deleted", got, err, f.homes.deleted)
+				}
+
+				return
+			}
+
+			if err != nil || got.Open || !slices.Equal(f.homes.deleted, []string{targetA}) {
+				t.Fatalf("remove: %+v, %v, deleted %v; want it done, %s deleted", got, err, f.homes.deleted, targetA)
+			}
+		})
+	}
+}
+
+// A SECOND RUN WHILE ONE RUNS IS REFUSED, AND SAYS NOTHING OVER IT (#1465): its claim refused while the
+// first's window holds, it tags nothing and leaves the first's detail as it was.
+func TestASecondRunWhileOneRunsIsRefusedAndSaysNothingOverIt(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+
+	var (
+		second       error
+		before, then string
+	)
+
+	f.emptier.answers = []emptyAnswer{{reply: HomeEmptyReply{Node: "node-a",
+		Answer: &nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyPartial, Removed: 1}}}}
+	f.emptier.onAsk = func(ask HomeEmptyAsk) {
+		if second != nil || len(f.emptier.asks) != 2 {
+			return
+		}
+
+		before = removalOf(t, f.a, 10, ask.Removal).Detail
+		_, second = f.run().remove(t.Context(), 9, 10, "operator bo")
+		then = removalOf(t, f.a, 10, ask.Removal).Detail
+	}
+
+	r, err := f.remove(t)
+	if err != nil || r.Open {
+		t.Fatalf("the first run: %+v, %v; want it done", r, err)
+	}
+
+	if !errors.Is(second, alloc.ErrHomeRemovalRefused) || !strings.Contains(second.Error(), "another run") {
+		t.Errorf("a second run while the first ran: %v; want it refused", second)
+	}
+
+	if before == "" || then != before || len(f.homes.authorized) != 1 {
+		t.Errorf("the detail went from %q to %q, tagged %v; want the first run's left as it was, tagged once",
+			before, then, f.homes.authorized)
+	}
+}
+
+// revoker is the homes an abandon takes a removal's tag off through.
+type revoker struct {
+	place   string
+	err     error
+	revoked []string
+}
+
+func (r *revoker) Where() string { return r.place }
+
+func (r *revoker) RevokeRemoval(_ context.Context, target, removal string) error {
+	r.revoked = append(r.revoked, target+" "+removal)
+
+	return r.err
+}
+
+// AN EFS REMOVAL'S ABANDON WAITS OUT ITS RUN, THEN TAKES ITS TAG OFF (#1465): refused, nothing untagged,
+// while a step of a run may still run; refused, the row open, where its tag could not be taken off;
+// and otherwise untagged, then abandoned. One whose file system this control plane no longer reaches is
+// refused until its operator says its tag came off by hand.
+func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, targetA, f.clock.now().Add(removalStepFence)); err != nil {
+		t.Fatal(err)
+	}
+
+	homes := &revoker{place: removalPlace}
+
+	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now()); !errors.Is(err,
+		alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 0 {
+		t.Fatalf("an abandon while a run may run: %v after revoking %v; want it refused, nothing revoked", err,
+			homes.revoked)
+	}
+
+	f.past()
+	homes.err = errors.New("ThrottlingException")
+
+	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now()); err == nil ||
+		!removalOf(t, f.a, 10, r.ID).Open {
+		t.Fatalf("an abandon whose untag failed: %v; want it refused, the removal open", err)
+	}
+
+	homes.err, homes.revoked = nil, nil
+
+	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now()); err != nil {
+		t.Fatalf("an abandon once no run may run: %v", err)
+	}
+
+	if got := removalOf(t, f.a, 10, r.ID); got.Open || !got.Abandoned ||
+		!slices.Equal(homes.revoked, []string{targetA + " " + r.ID}) {
+		t.Errorf("the removal reads %+v after revoking %v; want it abandoned, %s untagged of it", got,
+			homes.revoked, targetA)
+	}
+
+	// ELSEWHERE: refused until its operator says the tag came off by hand.
+	other, err := f.a.BeginHomeRemoval(ctx, 9, 20, config.HomesEFS, "efs us-east-1 fs-0123456789abcdef9", targetB,
+		"operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	homes.revoked = nil
+
+	if err := abandonHomeRemoval(ctx, f.a, homes, other.ID, "operator ana", false, f.clock.now()); !errors.Is(err,
+		ErrRemovalTagLeft) || !strings.Contains(err.Error(), "untag-resource") || len(homes.revoked) != 0 {
+		t.Fatalf("an abandon of a removal elsewhere: %v after revoking %v; want it refused, saying how", err,
+			homes.revoked)
+	}
+
+	if err := abandonHomeRemoval(ctx, f.a, homes, other.ID, "operator ana", true, f.clock.now()); err != nil {
+		t.Fatalf("an abandon of a removal elsewhere, untagged by hand: %v", err)
+	}
+
+	if got := removalOf(t, f.a, 20, other.ID); got.Open || len(homes.revoked) != 0 {
+		t.Errorf("the removal elsewhere reads %+v after revoking %v; want it abandoned, nothing revoked here", got,
+			homes.revoked)
+	}
+
+	if err := abandonHomeRemoval(ctx, f.a, homes, strings.Repeat("f", 32), "operator ana", false,
+		f.clock.now()); err == nil {
+		t.Error("an abandon of a removal not recorded answered nil")
+	}
+}
+
+// NO CONTROL PLANE CARRIES OUT A REMOVAL (#1465): a removal open in the ledger, as one a restore put
+// back is, asks no node anything however many passes run; only its operator's command does.
+func TestNoControlPlanePassCarriesOutARemoval(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, wire, _, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil, nil)
+
+	wire.mu.Lock()
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionHomeEmpty}
+	wire.homes = []string{config.HomesEFS}
+	wire.mu.Unlock()
+
+	presents(t, a, wire, "inc-1")
+
+	if _, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, targetA,
+		"operator ana"); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 3 {
+		if err := ctl.Pass(t.Context()); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+	}
+
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+
+	for _, c := range wire.asked {
+		if c.Kind == nodeapi.CommandHomeEmpty {
+			t.Fatalf("a pass asked %s to empty a home", c.Kind)
+		}
+	}
+
+	if len(wire.emptyAsked) != 0 {
+		t.Errorf("a pass asked %d emptyings", len(wire.emptyAsked))
+	}
+}

@@ -15,7 +15,6 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
-	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
 // ErrHomeRemovalUnavailable is a deployment whose homes cannot be removed as things stand: a
@@ -57,26 +56,15 @@ type homeRemovalLedger interface {
 //
 // AN UNAVAILABLE REMOVAL OPENS NOTHING: a CephFS identity without the cap.
 //
-// AN EFS HOME'S REMOVAL IS ADMITTED HERE AND CARRIED OUT BY THE CONTROLLER (workspacectl's
-// removeHomes), since the home is reached only through its owner's own access point, from a
-// node in the file system's network: the removal is answered open, and done once the
-// controller proved it (WaitHomeRemoval).
+// AN EFS HOME'S REMOVAL IS CARRIED OUT HERE TOO, by this command and nothing else: the home is
+// reached only through its owner's own access point, from a node in the file system's network,
+// which this host's control plane asks for it (EmptyHomeThrough).
 func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
 ) (alloc.HomeRemoval, error) {
 	switch cfg.HomesBackend() {
 	case config.HomesCephFS:
 	case config.HomesEFS:
-		deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
-		if err != nil {
-			return alloc.HomeRemoval{}, err
-		}
-
-		homes, err := NewEFSHomes(*cfg.Server.Workspaces.Homes.EFS, deployment, a)
-		if err != nil {
-			return alloc.HomeRemoval{}, err
-		}
-
-		return removeEFSHome(ctx, a, homes, org, user, by)
+		return removeEFSHomeOf(ctx, cfg, a, org, user, by)
 	default:
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: server.workspaces.homes names no backend, so no home was made",
 			ErrHomeRemovalUnavailable)
@@ -162,76 +150,456 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 	return removal, nil
 }
 
-// homeRemovalPoll is how often WaitHomeRemoval reads a removal the controller carries out.
-const homeRemovalPoll = 5 * time.Second
+// RemovalAuthority is what a removal's access point says of a run's authority (#1465). The zero value,
+// authorityUnknown, refuses.
+type RemovalAuthority int
 
-// WaitHomeRemoval reads removal id of the owner org/user until the controller proved it done, an
-// operator abandoned it, or ctx ends, and answers it as last read: an EFS home's removal, which
-// the controller carries out (#1465). One still open at ctx's end is answered open, with what its
-// last step could not tell.
-func WaitHomeRemoval(ctx context.Context, a *alloc.Allocator, org, user int64, id string) (alloc.HomeRemoval, error) {
-	t := time.NewTicker(homeRemovalPoll)
-	defer t.Stop()
+const (
+	// authorityUnknown is an access point that could not be read: nothing is done.
+	authorityUnknown RemovalAuthority = iota
+	// authorityHeld is an access point tagged with the run's own authority.
+	authorityHeld
+	// authorityMissing is an access point carrying no removal's tag.
+	authorityMissing
+	// authorityOther is an access point tagged with anything else.
+	authorityOther
+	// authorityGone is an access point EFS answers is gone, by its id.
+	authorityGone
+)
 
-	for {
-		all, err := a.HomeRemovals(context.WithoutCancel(ctx), org, user, 100)
-		if err != nil {
-			return alloc.HomeRemoval{}, err
-		}
-
-		var now alloc.HomeRemoval
-
-		for i := range all {
-			if all[i].ID == id {
-				now = all[i]
-			}
-		}
-
-		if now.ID == "" {
-			return alloc.HomeRemoval{}, fmt.Errorf("removal %s is not recorded for owner %d/%d", id, org, user)
-		}
-
-		if !now.Open {
-			return now, nil
-		}
-
-		select {
-		case <-ctx.Done():
-			return now, nil
-		case <-t.C:
-		}
-	}
-}
-
-// efsRemovalLedger is what an EFS home's admission asks of the ledger: the allocator, or a test's.
+// efsRemovalLedger is what an EFS home's removal asks of the ledger: the allocator, or a test's.
 type efsRemovalLedger interface {
 	homeRemovalLedger
 	WorkspaceNodes(ctx context.Context) ([]alloc.WorkspaceNode, error)
 	EFSHomeProbes(ctx context.Context) ([]alloc.EFSHomeProbe, error)
-	AuthorizeHomeRemoval(ctx context.Context, id, target, authority string, until time.Time, reset bool) error
+	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
+	ClaimHomeRemovalRun(ctx context.Context, id, target string, until time.Time) error
+	AttemptHomeRemoval(ctx context.Context, id, phase, target string, until time.Time) error
+	MarkHomeRemovalEmptied(ctx context.Context, id, target, detail string) error
+	ClaimHomeRemovalDeleting(ctx context.Context, id, target string, until time.Time) error
 }
 
-// The bounds of an operator's tag of a removal's access point with its authority, and an abandon's
-// untag of it (#1465). removalTagBound is the absolute deadline of a tag's call and its read back,
-// retries included, and removalTagFence how long the removal's window is extended, from the same
-// instant, before it is sent, past that deadline: an abandon waits it out, so no tag in flight lands
-// after. removalUntagBound is the deadline of an abandon's untag and its read back, and
-// removalRevokeTurn the turn its reservation holds, past that deadline, which another abandon and a
-// new removal of the same owner wait out, so no untag in flight takes a later tag off.
-const (
-	removalTagBound   = 60 * time.Second
-	removalTagFence   = 2 * time.Minute
-	removalUntagBound = 45 * time.Second
-	removalRevokeTurn = time.Minute
-)
-
-// efsRemovalTargets is what an EFS home's admission asks of the homes: EFSHomes, or a test's.
-type efsRemovalTargets interface {
+// efsRemovalHomes is what an EFS home's removal asks of the homes: EFSHomes, or a test's.
+type efsRemovalHomes interface {
 	RemovalTarget(ctx context.Context, owner agentauth.Owner) (string, error)
 	Where() string
 	FileSystem() string
-	RemovalAuthority(ctx context.Context, target, removal string) (workspacectl.RemovalAuthority, string, error)
-	AuthorizeRemoval(ctx context.Context, target, removal string) error
+	RemovalAuthority(ctx context.Context, target, authority string) (RemovalAuthority, string, error)
+	AuthorizeRemoval(ctx context.Context, target, authority string) error
+	RemovalHome(ctx context.Context, owner agentauth.Owner, removal, target string) (nodeapi.HomeDelivery, bool,
+		error)
+	DeleteHome(ctx context.Context, target string) (bool, error)
+}
+
+// homeEmptier asks a node, through this host's control plane, to empty a home: EmptyHomeThrough, or a
+// test's.
+type homeEmptier func(ctx context.Context, ask HomeEmptyAsk) (HomeEmptyReply, error)
+
+// The bounds of a run of an EFS home's removal (#1465), each from the instant its step is claimed:
+// removalStepFence is how long the step is recorded to run, which another run and an abandon wait out;
+// removalStepBound the deadline of everything the step sends, well inside its fence; removalTagBound
+// the deadline of a tag's call and its read back; homeEmptyWindow what a node's emptying is given,
+// ended on the node by its NotAfter, well inside the step's bound; removalUntagBound the bound of an
+// abandon's untag and its read back; maxRemovalSteps how many steps one run takes before it says to
+// run it again; and removalGoneWait how long a delete EFS took is waited for between reads.
+const (
+	removalStepFence  = 2 * time.Minute
+	removalStepBound  = 105 * time.Second
+	removalTagBound   = 60 * time.Second
+	homeEmptyWindow   = 60 * time.Second
+	removalUntagBound = 45 * time.Second
+	maxRemovalSteps   = 30
+	removalGoneWait   = 5 * time.Second
+)
+
+// efsRemoval is what a run of an EFS home's removal works through: the ledger, the homes, the control
+// plane's emptying, the clock steps are recorded on and a wait.
+type efsRemoval struct {
+	ledger efsRemovalLedger
+	homes  efsRemovalHomes
+	empty  homeEmptier
+	now    func() time.Time
+	sleep  func(ctx context.Context, d time.Duration) error
+}
+
+// removeEFSHomeOf is RemoveHome for EFS homes, which its operator's command carries out itself (#1465).
+func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
+) (alloc.HomeRemoval, error) {
+	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	if err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
+	homes, err := NewEFSHomes(*cfg.Server.Workspaces.Homes.EFS, deployment, a)
+	if err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
+	empty := func(ctx context.Context, ask HomeEmptyAsk) (HomeEmptyReply, error) {
+		return EmptyHomeThrough(ctx, cfg, ask)
+	}
+
+	return efsRemoval{ledger: a, homes: homes, empty: empty, now: time.Now, sleep: sleepCtx}.remove(ctx, org,
+		user, by)
+}
+
+// remove admits the removal of owner org/user's EFS home, bound to the access point the file system
+// holds for them, or resumes the one open, and carries it out in this run (#1465). Nothing else carries
+// one out, so a removal a ledger restore put back does nothing until an operator runs this again.
+//
+// AN UNAVAILABLE REMOVAL OPENS NOTHING: one no node can carry out (none at the emptying's wire has
+// proved it reaches this file system) would hold the owner's starts for nothing, and one whose access
+// point could not be found or told apart is refused. An owner the ledger and the file system hold
+// nothing for has nothing to remove, and the removal is recorded done in the transaction that admits
+// it (alloc.BeginHomeRemoval), saying so. An open removal is resumed bound to its own access point,
+// whatever the file system holds now.
+//
+// A RUN THAT DOES NOT FINISH leaves the removal open, saying what it could not tell, and this command
+// run again goes on from where it was.
+func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (alloc.HomeRemoval, error) {
+	open, found, err := e.ledger.OpenHomeRemoval(ctx, org, user)
+	if err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
+	var target string
+
+	if found && open.Backend == config.HomesEFS && open.Place == e.homes.Where() {
+		target = open.Target
+	} else {
+		if err := efsRemovalAvailable(ctx, e.ledger, e.homes.FileSystem(), e.now()); err != nil {
+			return alloc.HomeRemoval{}, err
+		}
+
+		if target, err = e.homes.RemovalTarget(ctx, agentauth.Owner{Org: org, User: user}); err != nil {
+			return alloc.HomeRemoval{}, fmt.Errorf("the owner's access point could not be found: %w", err)
+		}
+	}
+
+	r, err := e.ledger.BeginHomeRemoval(ctx, org, user, config.HomesEFS, e.homes.Where(), target, by)
+	if err != nil || !r.Open {
+		return r, err
+	}
+
+	runErr := e.run(ctx, r)
+
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	// THE REMOVAL STAYS OPEN, saying what could not be told, and a start still waits; a run refused
+	// at its claim says nothing over the run that holds it.
+	if runErr != nil && !errors.Is(runErr, alloc.ErrHomeRemovalRefused) {
+		if noteErr := e.ledger.NoteHomeRemoval(record, r.ID, runErr.Error()); noteErr != nil {
+			runErr = errors.Join(runErr, noteErr)
+		}
+	}
+
+	// AS IT STANDS NOW, read again whatever the run did.
+	if got, found, err := e.ledger.HomeRemoval(record, r.ID); err == nil && found {
+		r = got
+	}
+
+	return r, runErr
+}
+
+// errTargetGone says a removal's access point is gone, by its id.
+var errTargetGone = errors.New("the removal's access point is gone")
+
+// run carries removal r forward until it is done, or a step could not tell, in one run of its
+// operator's command:
+//
+//   - the run claimed while no step of another may still run, and its access point read: one gone
+//     after the home was recorded emptied through it finishes the removal, one gone before it can no
+//     longer be emptied, and its operator abandons it;
+//   - the access point tagged with this run's own authority, billet:removal=<id>.<run>, read back;
+//   - before every step, the step claimed and recorded with the window it may run in, then the tag
+//     read again and required to be this run's, so another run or an abandon that took it stops this
+//     one before anything more is sent;
+//   - the home emptied by a node through the access point, its emptied answer this run's own, asked
+//     again of the next node where one did not answer, once its window has passed;
+//   - and only then the access point deleted, and proved gone by id.
+func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval) error {
+	if r.Target == "" {
+		return errors.New("this removal names no access point to remove")
+	}
+
+	run, err := newRemovalRun()
+	if err != nil {
+		return err
+	}
+
+	authority := r.ID + "." + run
+
+	// THE RUN'S WINDOW, AND THE TAG'S DEADLINE INSIDE IT, from before the instant it is recorded.
+	tagCtx, cancelTag := context.WithTimeout(ctx, removalTagBound)
+	defer cancelTag()
+
+	if err := e.ledger.ClaimHomeRemovalRun(ctx, r.ID, r.Target, e.now().Add(removalStepFence)); err != nil {
+		return err
+	}
+
+	switch auth, _, err := e.homes.RemovalAuthority(tagCtx, r.Target, ""); {
+	case err != nil:
+		return fmt.Errorf("access point %s could not be read, so nothing is done; run the command again: %w",
+			r.Target, err)
+	case auth == authorityGone:
+		return e.gone(ctx, r)
+	}
+
+	if err := e.homes.AuthorizeRemoval(tagCtx, r.Target, authority); err != nil {
+		return fmt.Errorf("whether access point %s carries this run's authority could not be told, so nothing more "+
+			"is done; run the command again: %w", r.Target, err)
+	}
+
+	cancelTag()
+
+	emptied := false
+	deleted := false
+	last := ""
+
+	var lastUntil time.Time
+
+	for step := 0; ; step++ {
+		if step >= maxRemovalSteps {
+			return fmt.Errorf("the removal did not finish in %d steps; run the command again to go on", step)
+		}
+
+		current, found, err := e.ledger.HomeRemoval(ctx, r.ID)
+
+		switch {
+		case err != nil:
+			return err
+		case !found || !current.Open:
+			return nil
+		}
+
+		if !emptied {
+			// A NODE ASKED BEFORE WHICH DID NOT ANSWER MAY RUN UNTIL ITS WINDOW ENDS: none other is
+			// asked to empty the same home before.
+			if err := e.sleep(ctx, lastUntil.Sub(e.now())); err != nil {
+				return err
+			}
+
+			done, node, until, err := e.emptyStep(ctx, current, authority, last)
+
+			switch {
+			case errors.Is(err, errTargetGone):
+				return e.gone(ctx, current)
+			case err != nil:
+				return err
+			case !done:
+				if node != "" {
+					last = node
+				}
+
+				lastUntil = until
+
+				continue
+			}
+
+			emptied = true
+
+			continue
+		}
+
+		sent, err := e.deleteStep(ctx, current, authority)
+		deleted = deleted || sent
+
+		switch {
+		case errors.Is(err, errTargetGone):
+			return e.finish(ctx, r, deleted)
+		case err != nil:
+			return err
+		}
+
+		// EFS STILL DESCRIBES IT, as it does for a few seconds after a delete it took: claimed and asked
+		// again.
+		if err := e.sleep(ctx, removalGoneWait); err != nil {
+			return err
+		}
+	}
+}
+
+// emptyStep has one node empty r's home through its target, for at most homeEmptyWindow, and answers
+// whether the home was read back empty, and otherwise the node asked and until when it may run, where
+// its answer was not one; a node's answer of more to remove is recorded and answered not done.
+func (e efsRemoval) emptyStep(ctx context.Context, r alloc.HomeRemoval, authority, last string,
+) (bool, string, time.Time, error) {
+	stepCtx, cancel := context.WithTimeout(ctx, removalStepBound)
+	defer cancel()
+
+	at := e.now()
+
+	if err := e.ledger.AttemptHomeRemoval(stepCtx, r.ID, r.Phase, r.Target, at.Add(removalStepFence)); err != nil {
+		return false, "", time.Time{}, fmt.Errorf("the removal moved while it was read, so nothing was sent: %w", err)
+	}
+
+	if err := e.holds(stepCtx, r.Target, authority); err != nil {
+		return false, "", time.Time{}, err
+	}
+
+	home, gone, err := e.homes.RemovalHome(stepCtx, agentauth.Owner{Org: r.Org, User: r.User}, r.ID, r.Target)
+
+	switch {
+	case err != nil:
+		return false, "", time.Time{}, fmt.Errorf("its access point %s could not be proved the owner's home: %w",
+			r.Target, err)
+	case gone:
+		return false, "", time.Time{}, errTargetGone
+	case home.EFS == nil:
+		return false, "", time.Time{}, fmt.Errorf("access point %s was answered with no EFS home", r.Target)
+	}
+
+	until := at.Add(homeEmptyWindow)
+
+	reply, err := e.empty(stepCtx, HomeEmptyAsk{Removal: r.ID, FileSystem: e.homes.FileSystem(), Home: *home.EFS,
+		NotAfter: until, After: last})
+
+	switch {
+	case err != nil:
+		return false, "", time.Time{}, fmt.Errorf("%w; run the command again once %s has passed", err,
+			until.UTC().Format(time.RFC3339))
+	case reply.Answer == nil:
+		// THE NEXT NODE IS ASKED, ONCE THIS ONE'S WINDOW HAS PASSED.
+		return false, reply.Node, until, e.note(ctx, r.ID, reply.Unanswered+"; the next node is asked")
+	}
+
+	answer := *reply.Answer
+
+	switch answer.Outcome {
+	case nodeapi.HomeEmptyDone:
+	case nodeapi.HomeEmptyPartial:
+		return false, "", time.Time{}, e.note(ctx, r.ID, fmt.Sprintf("node %s removed %d entries of the home and has "+
+			"more to remove; this run goes on", reply.Node, answer.Removed))
+	case nodeapi.HomeEmptyStuck:
+		return false, "", time.Time{}, fmt.Errorf("node %s removed %d entries of the home and found one it could not "+
+			"remove, or one on another file system; nothing is deleted while the home holds it", reply.Node,
+			answer.Removed)
+	default:
+		return false, "", time.Time{}, fmt.Errorf("node %s answered an emptying billet does not define", reply.Node)
+	}
+
+	detail := fmt.Sprintf("node %s read the home back empty through access point %s (%d entries removed in its "+
+		"last step); the access point is deleted next", reply.Node, r.Target, answer.Removed)
+
+	record, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelRecord()
+
+	// A RUN'S OWN PROOF, recorded where it moves the removal on and noted where it was emptied before.
+	if r.Phase == alloc.HomeRemovalAdmitted {
+		err = e.ledger.MarkHomeRemovalEmptied(record, r.ID, r.Target, detail)
+	} else {
+		err = e.ledger.NoteHomeRemoval(record, r.ID, detail)
+	}
+
+	return err == nil, "", time.Time{}, err
+}
+
+// deleteStep deletes r's target, claimed and its authority read first, and answers whether it sent the
+// delete, and errTargetGone once EFS answers the target gone by its id.
+func (e efsRemoval) deleteStep(ctx context.Context, r alloc.HomeRemoval, authority string) (bool, error) {
+	stepCtx, cancel := context.WithTimeout(ctx, removalStepBound)
+	defer cancel()
+
+	if err := e.ledger.ClaimHomeRemovalDeleting(stepCtx, r.ID, r.Target, e.now().Add(removalStepFence)); err != nil {
+		return false, fmt.Errorf("the removal moved while it was read, so nothing was deleted: %w", err)
+	}
+
+	if err := e.holds(stepCtx, r.Target, authority); err != nil {
+		return false, err
+	}
+
+	gone, err := e.homes.DeleteHome(stepCtx, r.Target)
+
+	switch {
+	case err != nil:
+		return true, fmt.Errorf("the home is emptied, and its access point %s is not yet proved gone: %w", r.Target,
+			err)
+	case gone:
+		return true, errTargetGone
+	}
+
+	return true, nil
+}
+
+// holds answers nil while target carries this run's authority, the one thing a step is sent on;
+// errTargetGone where EFS answers it gone by its id; and otherwise what stops the run.
+func (e efsRemoval) holds(ctx context.Context, target, authority string) error {
+	auth, other, err := e.homes.RemovalAuthority(ctx, target, authority)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("whether access point %s still carries this run's authority could not be told, so nothing "+
+			"more is done: %w", target, err)
+	case auth == authorityHeld:
+		return nil
+	case auth == authorityGone:
+		return errTargetGone
+	case auth == authorityOther && other != "":
+		return fmt.Errorf("access point %s carries another authority (%s): another run of this command, or an "+
+			"abandon, took it, so this run does nothing more", target, other)
+	default:
+		return fmt.Errorf("access point %s carries no removal's authority: an abandon took it off, so this run does "+
+			"nothing more", target)
+	}
+}
+
+// gone is a removal whose access point EFS answers gone by its id, which this run did not delete. Only
+// one whose delete it had claimed (deleting) is done: an earlier run's delete landed, its answer lost.
+// One admitted was never emptied, and one emptied never claimed a delete, so whoever took the access
+// point away, the files under it may remain, and its operator abandons it.
+func (e efsRemoval) gone(ctx context.Context, r alloc.HomeRemoval) error {
+	current, found, err := e.ledger.HomeRemoval(ctx, r.ID)
+
+	switch {
+	case err != nil:
+		return err
+	case !found || !current.Open:
+		return nil
+	case current.Phase != alloc.HomeRemovalDeleting:
+		return fmt.Errorf("its access point %s is gone, and this removal never deleted it, so whatever the file "+
+			"system keeps there cannot be reached or told from here; abandon this removal (billet workspaces homes "+
+			"abandon) and see to the home by hand", r.Target)
+	}
+
+	return e.finish(ctx, r, false)
+}
+
+// finish records r done, its access point proved gone by id, deleted by this run or by an earlier one.
+func (e efsRemoval) finish(ctx context.Context, r alloc.HomeRemoval, byThisRun bool) error {
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	detail := fmt.Sprintf("the home was read back empty through the owner's own access point %s, and the access "+
+		"point is deleted and proved gone by id; the home's empty directory is all that remains", r.Target)
+	if !byThisRun {
+		detail = fmt.Sprintf("the home was read back empty through the owner's own access point %s, and the access "+
+			"point, whose delete this removal claimed, is proved gone by id", r.Target)
+	}
+
+	if err := e.ledger.FinishHomeRemoval(record, r.ID, detail); err != nil {
+		return fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
+	}
+
+	return nil
+}
+
+// note records what a run said of removal id, which stays open.
+func (e efsRemoval) note(ctx context.Context, id, detail string) error {
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	return e.ledger.NoteHomeRemoval(record, id, detail)
+}
+
+// newRemovalRun is a run's own authority: 128 random bits, in hex.
+func newRemovalRun() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("make a run's authority: %w", err)
+	}
+
+	return hex.EncodeToString(b), nil
 }
 
 // efsRemovalRevoker is what an EFS removal's abandon takes its authority off its access point through:
@@ -244,17 +612,15 @@ type efsRemovalRevoker interface {
 // homeAbandonLedger is what an abandon reads and writes: the allocator, or a test's.
 type homeAbandonLedger interface {
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
-	ReserveHomeRemovalAbandon(ctx context.Context, id string, turn time.Duration) error
 	AbandonHomeRemoval(ctx context.Context, id, by string) error
 }
 
 // AbandonHomeRemoval is `billet workspaces homes abandon`: an operator gives up open removal id, asked
-// by by. An EFS removal is reserved for its abandonment first (#1465), after which no step of it is
-// claimed, and once its fence has run out its authority comes off its access point, read back, and
-// only then is it abandoned, refused again by the ledger on the same fence: the controller carries out
-// nothing its access point does not authorize, so a row restored from before this abandon does
-// nothing. Where this control plane no longer reaches the file system the removal was admitted at, its
-// operator takes the tag off by hand and says so (untaggedByHand); otherwise it is refused.
+// by by. An EFS removal's abandon waits out whatever step of a run may still run, then takes any tag
+// of its off its access point, read back, so a run still under way stops before its next step, and
+// only then abandons it, refused again by the ledger on the same window. Where this control plane no
+// longer reaches the file system the removal was admitted at, its operator takes the tag off by hand
+// and says so (untaggedByHand); otherwise it is refused.
 func AbandonHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocator, id, by string,
 	untaggedByHand bool,
 ) error {
@@ -283,7 +649,6 @@ var ErrRemovalTagLeft = errors.New("the removal's authority is on an access poin
 	"does not reach")
 
 // abandonHomeRemoval is AbandonHomeRemoval over a ledger and homes a test replaces; homes is nil where
-// abandonHomeRemoval is AbandonHomeRemoval over a ledger and homes a test replaces; homes is nil where
 // the deployment's homes are not EFS.
 func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemovalRevoker, id, by string,
 	untaggedByHand bool, now time.Time,
@@ -301,45 +666,21 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return a.AbandonHomeRemoval(ctx, id, by)
 	}
 
-	// RESERVED FIRST, AND THIS ABANDON'S TURN AT THE TAG TAKEN: from now nothing of it is claimed, and no
-	// other abandon, nor a new removal of the owner's, acts until the turn runs out.
-	if err := a.ReserveHomeRemovalAbandon(ctx, id, removalRevokeTurn); err != nil {
-		return err
-	}
-
-	// AS IT STANDS ONCE RESERVED, which nothing extends from here: the reservation's drain and the window
-	// each a step claimed before it set, the latter read strictly.
-	if r, _, err = a.HomeRemoval(ctx, id); err != nil {
-		return err
-	}
-
-	reservedAt, err := time.Parse(time.RFC3339Nano, r.RevokingAt)
-	if err != nil {
-		return fmt.Errorf("removal %s's reservation %q does not read: %w", id, r.RevokingAt, err)
-	}
-
-	waitUntil := reservedAt.Add(alloc.HomeRemovalDrain)
-
 	if r.AttemptedUntil != "" {
 		until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
-		if err != nil {
+
+		switch {
+		case err != nil:
 			return fmt.Errorf("removal %s's window %q does not read, so whether a step of it still runs cannot be "+
 				"told: %w", id, r.AttemptedUntil, err)
+		case until.After(now):
+			return fmt.Errorf("%w: a run of removal %s may still be running until %s; abandon it after",
+				alloc.ErrHomeRemovalRefused, id, r.AttemptedUntil)
 		}
-
-		if until.After(waitUntil) {
-			waitUntil = until
-		}
-	}
-
-	if waitUntil.After(now) {
-		return fmt.Errorf("%w: removal %s is reserved for its abandonment, and a step begun before may still run "+
-			"until %s; run this again after", alloc.ErrHomeRemovalRefused, id, waitUntil.UTC().Format(time.RFC3339))
 	}
 
 	switch {
 	case homes != nil && homes.Where() == r.Place:
-		// A WALL-CLOCK BOUND, short of this abandon's turn, which another abandon and a new removal wait out.
 		untagCtx, cancel := context.WithTimeout(ctx, removalUntagBound)
 		defer cancel()
 
@@ -355,92 +696,6 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 	}
 
 	return a.AbandonHomeRemoval(ctx, id, by)
-}
-
-// removeEFSHome admits the removal of owner org/user's EFS home, bound to the access point the
-// file system holds for them (#1465). AN UNAVAILABLE REMOVAL OPENS NOTHING: one no node can carry
-// out (none at the emptying's wire has proved it reaches this file system) would hold the owner's
-// starts for nothing, and one whose access point could not be found or told apart is refused. An
-// owner the ledger and the file system hold nothing for has nothing to remove, and the removal is
-// recorded done in the transaction that admits it (alloc.BeginHomeRemoval), saying so.
-func removeEFSHome(ctx context.Context, a efsRemovalLedger, homes efsRemovalTargets, org, user int64, by string,
-) (alloc.HomeRemoval, error) {
-	if err := efsRemovalAvailable(ctx, a, homes.FileSystem(), time.Now()); err != nil {
-		return alloc.HomeRemoval{}, err
-	}
-
-	target, err := homes.RemovalTarget(ctx, agentauth.Owner{Org: org, User: user})
-	if err != nil {
-		return alloc.HomeRemoval{}, fmt.Errorf("the owner's access point could not be found: %w", err)
-	}
-
-	r, err := a.BeginHomeRemoval(ctx, org, user, config.HomesEFS, homes.Where(), target, by)
-	if err != nil || !r.Open {
-		return r, err
-	}
-
-	return r, authorizeRemoval(ctx, a, homes, r, time.Now)
-}
-
-// authorizeRemoval tags r's access point with its authority (#1465): what the controller requires
-// before it acts, and an abandon takes off first, so a row whose authority ended carries none. A
-// resume tags again, running the command being the operator's intent, given again. A removal whose
-// access point carries its current authority keeps it and its phase; one whose authority lapsed (its
-// tag gone, or another), positively read so, is authorized afresh, a new authority from the admitted
-// phase, so no emptying proved under the lapsed one is ever acted on. One that could not be read, or
-// whose access point is gone, is left as it is.
-//
-// THE TAG'S DEADLINE AND ITS WINDOW FROM ONE INSTANT, taken once the access point was read: the window
-// is recorded, refused for a removal reserved for its abandonment, past the deadline, and the tag is
-// sent and retried only before it, so no tag lands after an abandon waited the window out.
-func authorizeRemoval(ctx context.Context, a efsRemovalLedger, homes efsRemovalTargets, r alloc.HomeRemoval,
-	now func() time.Time,
-) error {
-	auth, _, err := homes.RemovalAuthority(ctx, r.Target, r.AuthorityTag())
-
-	switch {
-	case err != nil:
-		return fmt.Errorf("removal %s is admitted, and whether its access point %s carries its authority could not "+
-			"be told, so nothing is changed; run the command again: %w", r.ID, r.Target, err)
-	case auth == workspacectl.AuthorityGone:
-		return fmt.Errorf("removal %s is admitted, and its access point %s is gone, so nothing is tagged; the "+
-			"controller finishes it or says what it cannot tell", r.ID, r.Target)
-	}
-
-	authority, reset := r.Authority, auth != workspacectl.AuthorityHeld
-	if reset {
-		if authority, err = newRemovalAuthority(); err != nil {
-			return err
-		}
-	}
-
-	at := now()
-	tagCtx, cancel := context.WithDeadline(ctx, at.Add(removalTagBound))
-	defer cancel()
-
-	if err := a.AuthorizeHomeRemoval(ctx, r.ID, r.Target, authority, at.Add(removalTagFence), reset); err != nil {
-		return fmt.Errorf("removal %s is not authorized on its access point, being abandoned or no longer open: %w",
-			r.ID, err)
-	}
-
-	r.Authority = authority
-
-	if err := homes.AuthorizeRemoval(tagCtx, r.Target, r.AuthorityTag()); err != nil {
-		return fmt.Errorf("removal %s is admitted, and whether its access point %s carries its authority could not "+
-			"be told, so it may or may not be carried out; run the command again: %w", r.ID, r.Target, err)
-	}
-
-	return nil
-}
-
-// newRemovalAuthority is a fresh authorization's value: 128 random bits, in hex.
-func newRemovalAuthority() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("make a removal's authority: %w", err)
-	}
-
-	return hex.EncodeToString(b), nil
 }
 
 // efsRemovalAvailable is nil once a node at the emptying's wire has proved it reaches fileSystem: its

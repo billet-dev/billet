@@ -233,19 +233,7 @@ type Controller struct {
 	// homeProbes is what this process asked each node's process of its EFS homes, and when
 	// it asks again (homeprobe.go).
 	homeProbes map[string]homeProbed
-	// homeRemovals is when this process asks each open home removal again after one it could
-	// not carry forward (homeremoval.go).
-	homeRemovals map[string]time.Time
-	// homeRemovalTried is the node each removal was last dispatched to without an answer, which
-	// is asked after the others (homeremoval.go).
-	homeRemovalTried map[string]string
-	// homeRemovalStepped is when this process last stepped each open home removal, so the least
-	// recently stepped goes next (homeremoval.go).
-	homeRemovalStepped map[string]time.Time
-	// homeRemovalDeleted is every open home removal whose access point this process asked EFS to delete,
-	// which alone makes that access point gone its delete's proof (homeremoval.go).
-	homeRemovalDeleted map[string]bool
-	homesNext          int
+	homesNext  int
 	// homeStartSpent is the wall-clock time this pass's starts have spent making homes, and
 	// startHomes the home made for each start not yet answered.
 	homeStartSpent time.Duration
@@ -356,24 +344,20 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		Requests: &Requests{alloc: a, cfg: cfg}, wire: wire, deployment: deployment, log: log, now: time.Now,
 		every: 5 * time.Second, sweepEvery: 10 * time.Minute,
 		findEvery: 30 * time.Second, absenceGrace: 2 * time.Minute,
-		tokens:             map[string]*computeTokens{},
-		builds:             map[string]*buildTokens{},
-		unfitCaptures:      map[string]time.Time{},
-		homesState:         map[string]*computeHome{},
-		homeProbes:         map[string]homeProbed{},
-		homeRemovals:       map[string]time.Time{},
-		homeRemovalTried:   map[string]string{},
-		homeRemovalStepped: map[string]time.Time{},
-		homeRemovalDeleted: map[string]bool{},
-		startHomes:         map[string]startHomeMade{},
-		heldResumes:        map[string]bool{},
-		heldDispatched:     map[string]heldStart{},
-		heldRefused:        map[string]heldStart{},
-		narrowedSaid:       map[string]bool{},
-		waitedResumes:      map[string]bool{},
-		startHomeRetry:     map[string]startRetry{},
-		homeRevokeRetry:    map[string]startRetry{},
-		cloneAsked:         map[string]time.Time{}, cloneUnanswered: map[string]int{},
+		tokens:          map[string]*computeTokens{},
+		builds:          map[string]*buildTokens{},
+		unfitCaptures:   map[string]time.Time{},
+		homesState:      map[string]*computeHome{},
+		homeProbes:      map[string]homeProbed{},
+		startHomes:      map[string]startHomeMade{},
+		heldResumes:     map[string]bool{},
+		heldDispatched:  map[string]heldStart{},
+		heldRefused:     map[string]heldStart{},
+		narrowedSaid:    map[string]bool{},
+		waitedResumes:   map[string]bool{},
+		startHomeRetry:  map[string]startRetry{},
+		homeRevokeRetry: map[string]startRetry{},
+		cloneAsked:      map[string]time.Time{}, cloneUnanswered: map[string]int{},
 	}
 
 	for _, opt := range opts {
@@ -1985,7 +1969,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 	errs := []error{
 		c.renewTokens(ctx), c.renewHomes(ctx), c.goldens(ctx), c.fingerprints(ctx), c.workspaces(ctx),
 		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.revokeHomes(ctx), c.clones(ctx), c.views(ctx),
-		c.idle(ctx), c.probeHomes(ctx), c.removeHomes(ctx), c.retrySuspends(ctx),
+		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx),
 	}
 
 	// THE SWEEP RUNS ON ITS OWN INTERVAL WHETHER OR NOT EVERY STORE ANSWERED, so a

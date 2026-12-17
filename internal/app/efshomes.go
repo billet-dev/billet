@@ -127,8 +127,6 @@ func (h *EFSHomes) Where() string { return config.EFSHomesPlace(h.cfg.Region, h.
 // FileSystem is the homes' file system's id.
 func (h *EFSHomes) FileSystem() string { return h.cfg.FileSystemID }
 
-var _ workspacectl.HomeRemover = (*EFSHomes)(nil)
-
 // RenewAfter is efshome.RenewAfter: half an hour credential's life.
 func (*EFSHomes) RenewAfter() time.Duration { return efshome.RenewAfter }
 
@@ -345,39 +343,39 @@ func (h *EFSHomes) DeleteHome(ctx context.Context, target string) (bool, error) 
 	return h.deleteHome(ctx, target)
 }
 
-// RemovalAuthority reads target's removal tag against authority, the value a removal's current
-// authorization carries (alloc.HomeRemoval.AuthorityTag, #1465): held where the tag is exactly that,
+// RemovalAuthority reads target's removal tag against authority, the value a run of a removal tagged
+// it with (#1465): held where the tag is exactly that,
 // missing where there is none, another's where it is anything else, and gone where EFS answers the
 // access point is gone by its id. An empty authority is held by no tag. Anything that could not be
 // read, a throttled describe or a tag list EFS did not answer whole among it, is an error, never a
 // missing tag.
 func (h *EFSHomes) RemovalAuthority(ctx context.Context, target, authority string,
-) (workspacectl.RemovalAuthority, string, error) {
+) (RemovalAuthority, string, error) {
 	ap, err := h.efs.DescribeAccessPoint(ctx, target)
 
 	switch {
 	case notFound(err):
-		return workspacectl.AuthorityGone, "", nil
+		return authorityGone, "", nil
 	case err != nil:
-		return workspacectl.AuthorityUnknown, "", fmt.Errorf("describe access point %s: %w", target, err)
+		return authorityUnknown, "", fmt.Errorf("describe access point %s: %w", target, err)
 	case ap.Tags == nil:
-		return workspacectl.AuthorityUnknown, "", fmt.Errorf("EFS described access point %s with no tag list", target)
+		return authorityUnknown, "", fmt.Errorf("EFS described access point %s with no tag list", target)
 	}
 
 	tag, tagged := ap.Tags[efshome.TagRemoval]
 
 	switch {
 	case !tagged:
-		return workspacectl.AuthorityMissing, "", nil
+		return authorityMissing, "", nil
 	case authority != "" && tag == authority:
-		return workspacectl.AuthorityHeld, "", nil
+		return authorityHeld, "", nil
 	default:
-		return workspacectl.AuthorityOther, tag, nil
+		return authorityOther, tag, nil
 	}
 }
 
-// AuthorizeRemoval tags target with authority, a removal's current authorization, for the controller
-// to carry it out (#1465), and reads the tag back: only an access point that carries exactly that
+// AuthorizeRemoval tags target with authority, a run of a removal's own, for that run to carry it out
+// (#1465), and reads the tag back: only an access point that carries exactly that
 // answers nil.
 func (h *EFSHomes) AuthorizeRemoval(ctx context.Context, target, authority string) error {
 	if authority == "" {
@@ -391,7 +389,7 @@ func (h *EFSHomes) AuthorizeRemoval(ctx context.Context, target, authority strin
 	switch auth, other, err := h.RemovalAuthority(ctx, target, authority); {
 	case err != nil:
 		return fmt.Errorf("read back access point %s's removal tag: %w", target, err)
-	case auth != workspacectl.AuthorityHeld:
+	case auth != authorityHeld:
 		return fmt.Errorf("access point %s does not read back tagged with %s (%q)", target, authority, other)
 	}
 

@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
@@ -54,8 +53,6 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	cfgPath := cli.AddConfigFlag(fs)
 	org, user := ownerFlags(fs)
 	by := fs.String("by", "", "the operator removing it, recorded with the removal (required)")
-	wait := fs.Bool("wait", false, "for an EFS home, wait until the controller proved it removed, or --timeout")
-	timeout := fs.Duration("timeout", 30*time.Minute, "with --wait, how long to wait")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -96,54 +93,22 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 			"an open one done: %w", *org, *user, removal.ID, err)
 	case err != nil && removal.ID != "":
 		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; starts of "+
-			"their workspaces wait while it is open. Run this again once the cluster answers, or abandon it: %w",
-			removal.ID, *org, *user, err)
+			"their workspaces wait while it is open. Run this again, which goes on from where it was, or abandon "+
+			"it: %w", removal.ID, *org, *user, err)
 	case err != nil:
 		return err
-	}
-
-	// AN EFS HOME IS REMOVED BY THE CONTROLLER, through the owner's own access point from a node:
-	// recorded here, and waited for only when asked.
-	if removal.Open && removal.Backend == config.HomesEFS {
-		if !*wait {
-			fmt.Fprintf(env.Stdout, "Removal %s of owner %d/%d's home is recorded; the controller empties it "+
-				"through their own access point from a node, then deletes the access point. `billet workspaces "+
-				"homes removals --org %d --user %d` says when it is done, and --wait waits for it.\n", removal.ID,
-				*org, *user, *org, *user)
-
-			return nil
-		}
-
-		waitCtx, cancel := context.WithTimeout(ctx, *timeout)
-		defer cancel()
-
-		if removal, err = app.WaitHomeRemoval(waitCtx, a, *org, *user, removal.ID); err != nil {
-			return err
-		}
-
-		switch {
-		case removal.Open:
-			return fmt.Errorf("removal %s of owner %d/%d's home is still open after %s, and nothing is reported "+
-				"removed; its last step: %s", removal.ID, *org, *user, *timeout, orNothingYet(removal.Detail))
-		case removal.Abandoned:
-			return fmt.Errorf("removal %s of owner %d/%d's home was abandoned while it was waited for: %s",
-				removal.ID, *org, *user, removal.Detail)
-		}
+	case removal.Abandoned:
+		return fmt.Errorf("removal %s of owner %d/%d's home was abandoned while it ran: %s", removal.ID, *org,
+			*user, removal.Detail)
+	case removal.Open:
+		return fmt.Errorf("removal %s of owner %d/%d's home is still open, and nothing is reported removed; run "+
+			"this again to go on: %s", removal.ID, *org, *user, removal.Detail)
 	}
 
 	fmt.Fprintf(env.Stdout, "Removed owner %d/%d's home (removal %s): %s.\n", *org, *user, removal.ID,
 		removal.Detail)
 
 	return nil
-}
-
-// orNothingYet is a removal's detail, or that its controller has said nothing of it yet.
-func orNothingYet(detail string) string {
-	if detail == "" {
-		return "the controller has not said anything of it yet"
-	}
-
-	return detail
 }
 
 // requireOperator refuses an operator's name that is missing, or one too long to be recorded

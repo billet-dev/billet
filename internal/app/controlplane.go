@@ -668,8 +668,14 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 	// THE OPERATOR SOCKET, ONCE THERE IS A PLANE TO ANSWER FROM. An index or none, since
 	// what it serves grows beyond the logs.
 	c.loops.Background("operator socket", func(ctx context.Context) {
-		serveOperator(ctx, cp.cfg, &operatorServer{jobs: cp.allocator, plane: nodes, log: slog.Default(),
-			book: book})
+		opServer := &operatorServer{jobs: cp.allocator, plane: nodes, log: slog.Default(), book: book}
+
+		// AN EFS HOME'S EMPTYING IS RELAYED ONLY WHERE THE HOMES ARE EFS (#1465).
+		if cp.cfg.HomesBackend() == config.HomesEFS {
+			opServer.homes = cp.allocator
+		}
+
+		serveOperator(ctx, cp.cfg, opServer)
 	})
 
 	// THE SSH GATEWAY, SHARING THE BOOK. A gateway that stops is said and costs users this

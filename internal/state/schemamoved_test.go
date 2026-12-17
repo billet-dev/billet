@@ -17,9 +17,6 @@ const newestMigration = 167
 
 // undoHomeRemovalTarget is what migration 167 added, taken back with its record.
 var undoHomeRemovalTarget = []string{
-	`ALTER TABLE home_removals DROP COLUMN revoke_until`,
-	`ALTER TABLE home_removals DROP COLUMN revoking_at`,
-	`ALTER TABLE home_removals DROP COLUMN authority`,
 	`ALTER TABLE home_removals DROP COLUMN attempted_until`,
 	`ALTER TABLE home_removals DROP COLUMN phase`,
 	`ALTER TABLE home_removals DROP COLUMN target`,
