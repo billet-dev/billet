@@ -162,6 +162,40 @@ func TestLocalBackupCapturesTheWholeDeployment(t *testing.T) {
 	}
 }
 
+// A BACKUP OF A DEPLOYMENT WITH NO GITHUB SAYS SO (ADR-065, #2199), driven through the command on
+// the configuration an operator writes: no github section, no target and no job; its archive opens
+// whole without an App key, at the schema that can say there is none.
+func TestLocalBackupOfADeploymentWithNoGitHubSaysSo(t *testing.T) {
+	f := newBackupFixture(t, true)
+
+	body := "server:\n  listen: 127.0.0.1:7717\n  state_dir: " + f.stateDir +
+		"\n  max_vcpu: 8\n  max_memory: 32GiB\n  jobs: false\n"
+	if err := os.WriteFile(f.configPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("write the config: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "backup")
+
+	if err := cmdLocalBackup(t.Context(), processEnv(), []string{"--config", f.configPath, "--out", dest}); err != nil {
+		t.Fatalf("billet local backup: %v", err)
+	}
+
+	a, err := deployarchive.Open(t.Context(), dest)
+	if err != nil {
+		t.Fatalf("the archive it wrote does not open: %v", err)
+	}
+
+	if !a.Manifest.NoGitHub || a.Manifest.Schema != 7 || !a.Manifest.GitHub.IsZero() ||
+		a.Manifest.DeploymentID != f.deployment {
+		t.Errorf("the manifest says no GitHub %v at schema %d with App %v for %s; want 7, none, %s",
+			a.Manifest.NoGitHub, a.Manifest.Schema, a.Manifest.GitHub, a.Manifest.DeploymentID, f.deployment)
+	}
+
+	if _, held := a.Entry(deployarchive.EntryAppKey); held {
+		t.Error("the archive of a deployment with no GitHub carries an App key")
+	}
+}
+
 // TestLocalBackupNeedsAControlPlane. The ledger, the identity and the authority
 // all live in server.state_dir; a node-only host has none of them.
 func TestLocalBackupNeedsAControlPlane(t *testing.T) {

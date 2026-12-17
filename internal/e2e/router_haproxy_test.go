@@ -129,10 +129,17 @@ func TestTheReferenceRouterRefusesASourcePastItsLimit(t *testing.T) {
 
 	var d net.Dialer
 
+	// dial connects to the router, nil for a connection it refused before the dial returned (a
+	// reset as it connects, which a client sees at its connect when the router's reset arrives
+	// before the kernel reports the socket writable); any other failure fails the test.
 	dial := func() net.Conn {
 		t.Helper()
 
 		conn, err := d.DialContext(t.Context(), "tcp", addr)
+		if errors.Is(err, syscall.ECONNRESET) {
+			return nil
+		}
+
 		if err != nil {
 			t.Fatalf("dial the router: %v", err)
 		}
@@ -164,13 +171,17 @@ func TestTheReferenceRouterRefusesASourcePastItsLimit(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 
 	for {
+		// A ROUND REFUSED AT ITS DIAL is the same as one refused at its first read: a probe still
+		// counted, so it is asked again (#2142).
 		held = []net.Conn{dial(), dial()}
-		if waiting(held[0]) && waiting(held[1]) {
+		if held[0] != nil && held[1] != nil && waiting(held[0]) && waiting(held[1]) {
 			break
 		}
 
 		for _, conn := range held {
-			_ = conn.Close()
+			if conn != nil {
+				_ = conn.Close()
+			}
 		}
 
 		if time.Now().After(deadline) {

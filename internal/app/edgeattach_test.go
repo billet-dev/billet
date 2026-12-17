@@ -16,6 +16,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
@@ -116,6 +117,86 @@ func theOwner(t *testing.T) *webauth.Grant {
 		SubjectID: "1001"}, webauth.NewScope([]string{"acme"}, nil), time.Now().Add(time.Hour))
 }
 
+// touchesOf is how many times the attach's workspace was marked in use, once every write the
+// bindings began has ended.
+func touchesOf(t *testing.T, bindings *edgePreviews) int {
+	t.Helper()
+
+	bindings.writes.Wait()
+
+	ledger, ok := bindings.a.(*previewLedgerFake)
+	if !ok {
+		t.Fatalf("the bindings read %T", bindings.a)
+	}
+
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+
+	return ledger.touched
+}
+
+// A TERMINAL'S INPUT IS ITS WORKSPACE'S USE (#2209): its person's writes mark the workspace in use,
+// every terminalTouchEvery at most, under a refused suspension's first retry (#2186), so a retry is
+// overtaken by someone typing; what the guest writes back, read from it, is not use.
+func TestATerminalsInputIsItsWorkspacesUse(t *testing.T) {
+	t.Parallel()
+
+	streams := &attachStreams{}
+	a, bindings := anAttach(attachProver{}, streams)
+
+	clock := newTestClock()
+	bindings.now = clock.now
+
+	att, refused := a.Open(t.Context(), theOwner(t), previewWS)
+	if refused != nil {
+		t.Fatalf("the owner's attach was refused: %+v", refused)
+	}
+	defer att.End()
+
+	if got := touchesOf(t, bindings); got != 1 {
+		t.Fatalf("an open terminal marked its workspace in use %d times, want once", got)
+	}
+
+	// The stream is closed first, so each read and write ends at once; what is asked is whether it
+	// marked the workspace before it did.
+	if err := att.Stream.Close(); err != nil {
+		t.Fatalf("close the terminal's stream: %v", err)
+	}
+
+	write := func() {
+		for range 3 {
+			_, _ = att.Stream.Write([]byte("ls\n")) //nolint:errcheck // the guest is gone; the mark is what is asked
+		}
+	}
+
+	// INPUT WITHIN ITS CADENCE OF THE OPEN MARKS NOTHING MORE, and the guest's output never does.
+	clock.advance(terminalTouchEvery - time.Second)
+	write()
+
+	if _, err := att.Stream.Read(make([]byte, 1)); err == nil {
+		t.Fatal("a read of a closed terminal answered")
+	}
+
+	if got := touchesOf(t, bindings); got != 1 {
+		t.Errorf("input within %v of the open, and output, marked its workspace in use; %d marks, want 1",
+			terminalTouchEvery, got)
+	}
+
+	// ITS PERSON'S INPUT AT ITS CADENCE, under a refused suspension's first retry, MARKS IT AGAIN, once
+	// however many frames.
+	clock.advance(time.Second)
+	write()
+
+	if got := touchesOf(t, bindings); got != 2 {
+		t.Errorf("input at its cadence marked its workspace in use %d times in all, want 2", got)
+	}
+
+	if terminalTouchEvery+terminalInputEvery >= 5*time.Second {
+		t.Errorf("a terminal marks its use within %v, not under a refused suspension's first retry",
+			terminalTouchEvery+terminalInputEvery)
+	}
+}
+
 // AN ATTACH OPENS THE WORKSPACE'S TERMINAL ON ITS COMPUTE'S NODE, BOUND TO THAT COMPUTE, only
 // once the owner is proved again; each refusal is billet's own word for why.
 func TestAnAttachIsOpenedOnlyForAProvedOwner(t *testing.T) {
@@ -180,7 +261,7 @@ func TestAnAttachIsOpenedOnlyForAProvedOwner(t *testing.T) {
 	for name, tc := range map[string]struct {
 		prover attachProver
 		status int
-		code   string
+		code   apiwire.ErrorCode
 	}{
 		"no workspaces App":     {attachProver{fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, workspacectl.ErrNoWriteProof)}, http.StatusNotImplemented, api.CodeNotOffered},
 		"GitHub refused":        {attachProver{proved(github.ErrNoWriteAccess)}, http.StatusForbidden, api.CodeForbidden},
@@ -229,7 +310,7 @@ func TestAnAttachsRefusedOpenSaysWhy(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err    error
 		status int
-		code   string
+		code   apiwire.ErrorCode
 	}{
 		"a guest serving no terminal": {nodeplane.ErrStreamNoListener, http.StatusNotImplemented, api.CodeNotOffered},
 		"a node older than the kind":  {nodeplane.ErrStreamUnknownKind, http.StatusNotImplemented, api.CodeNotOffered},

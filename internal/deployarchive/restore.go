@@ -2160,6 +2160,14 @@ func entryForTargetPath(a *Archive, t Target, path string) (string, bool) {
 		}
 	}
 
+	for _, s := range t.SecondApps {
+		if path == s.KeyPath && s.KeyPath != "" {
+			if _, archived := a.Entry(s.Entry()); archived {
+				return s.Entry(), true
+			}
+		}
+	}
+
 	if path == filepath.Join(t.StateDir, "deployment-id") {
 		return EntryIdentity, true
 	}

@@ -126,7 +126,7 @@ func (o *WorkspaceOps) GiveTask(ctx context.Context, g *webauth.Grant, id string
 		return GiveTaskResponse{}, asRefusal(err)
 	}
 
-	return GiveTaskResponse{Workspace: a.Workspace.ID, Request: request, PermissionMode: string(task.Mode),
+	return GiveTaskResponse{Workspace: a.Workspace.ID, Request: request, PermissionMode: apiwire.SettableMode(task.Mode),
 		Interrupt: task.Interrupt}, nil
 }
 

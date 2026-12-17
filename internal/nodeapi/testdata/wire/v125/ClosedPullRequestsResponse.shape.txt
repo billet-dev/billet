@@ -1,0 +1,4 @@
+ClosedPullRequestsResponse.numbers slice
+ClosedPullRequestsResponse.numbers[] int64
+ClosedPullRequestsResponse.as_of time
+ClosedPullRequestsResponse.whole bool

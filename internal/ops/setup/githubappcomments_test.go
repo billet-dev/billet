@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,7 +54,13 @@ func TestACommentsAppIsRecordedUnderItsTarget(t *testing.T) {
 				t.Fatalf("the edited config does not load: %v", err)
 			}
 
-			keyPath := filepath.Join(filepath.Dir(path), tc.keyFile)
+			// BESIDE THE CONFIG AS THE FILESYSTEM RESOLVES IT, where the create reads it.
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			keyPath := filepath.Join(dir, tc.keyFile)
 			if c, ok := cfg.CommentsAppOf(tc.target); !ok || *c != (config.CommentsAppConfig{AppID: 4242,
 				ClientID: "Iv1.ws", InstallationID: 8484, PrivateKeyPath: keyPath}) {
 				t.Errorf("target %s's comments App is %+v", tc.target, c)
@@ -145,7 +152,8 @@ func TestACommentsCreateRefusesBeforeTheAppExists(t *testing.T) {
 			"    private_key_path: /etc/billet/c.pem\n"), nil, "already has a comments App"},
 		{"the workspaces App's key path", withBlock("  workspaces_app:\n    app_id: 9\n    installation_id: 10\n" +
 			"    private_key_path: /etc/billet/ws.pem\n"), []string{"--key-path", "/etc/billet/ws.pem"},
-			"cannot take the comments App"},
+			// THE RENDER REFUSES ONE SPELLING, the host's file check another (/etc is a link on macOS).
+			"cannot take the comments App|are one file on this host"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -159,7 +167,9 @@ func TestACommentsCreateRefusesBeforeTheAppExists(t *testing.T) {
 			args = append(args, tc.args...)
 
 			err := runCreate(t, &out, args...)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !slices.ContainsFunc(strings.Split(tc.want, "|"), func(w string) bool {
+				return strings.Contains(err.Error(), w)
+			}) {
 				t.Fatalf("create = %v, want it to say %q\n%s", err, tc.want, out.String())
 			}
 			if flow.calls != 0 {

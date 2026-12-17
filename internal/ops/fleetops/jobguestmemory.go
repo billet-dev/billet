@@ -52,12 +52,13 @@ func cmdJobsGuestMemory(ctx context.Context, env cli.Env, args []string) error {
 // backfillGuestMemory derives and keeps the memory peak of every kept guest report without one, a page a
 // read and a short write, in lease id order. It resumes where any earlier run stopped, since a report with
 // a peak is never read again, and a report recorded meanwhile has its own from its node or is read by a
-// later run. A report whose bytes do not decode, or whose lease id the record cannot hold, is left without
-// one, which a reader judges itself.
+// later run. A row that holds no report (a guest that sent nothing the node kept, which the node records
+// as a row all the same, #2160), a report whose bytes do not decode, and one whose lease id the record
+// cannot hold are each left without one, which a reader judges itself, and counted apart.
 func backfillGuestMemory(ctx context.Context, store guestMemoryStore, out io.Writer) error {
 	var (
-		after              string
-		read, kept, unread int
+		after                     string
+		read, kept, empty, unread int
 	)
 
 	for {
@@ -77,6 +78,15 @@ func backfillGuestMemory(ctx context.Context, store guestMemoryStore, out io.Wri
 		rows := make([]alloc.LeaseGuestMemory, 0, len(page))
 		for i := range page {
 			p := &page[i]
+
+			// NOTHING TO DECODE IS NOT A REPORT THAT FAILED TO: the guest said nothing the node kept. A row
+			// the ledger could not read back is no such row, though its bytes are none too.
+			if len(p.Data) == 0 && !p.Unreadable {
+				empty++
+
+				continue
+			}
+
 			memory, ok := derivedGuestMemory(p)
 			if !ok || !alloc.GuestMemoryLeaseFits(p.LeaseID) {
 				unread++
@@ -96,6 +106,9 @@ func backfillGuestMemory(ctx context.Context, store guestMemoryStore, out io.Wri
 	}
 
 	fmt.Fprintf(out, "read %d guest reports without a memory peak; kept %d", read, kept)
+	if empty > 0 {
+		fmt.Fprintf(out, "; %d held no report (the guest sent nothing the node kept) and keep none", empty)
+	}
 	if unread > 0 {
 		fmt.Fprintf(out, "; %d could not be read (no bytes this build decodes, or a lease id the ledger's "+
 			"record cannot hold) and keep none", unread)

@@ -401,7 +401,7 @@ func baseRoutes() []Route {
 
 // Routes is every route of the API.
 func Routes() []Route {
-	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), contextRunRoutes(), keepAliveRoutes(),
+	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), contextRunRoutes(), reloginRoutes(), keepAliveRoutes(),
 		eventRoutes(), auditRoutes(), pushRoutes())
 }
 
@@ -684,6 +684,9 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/browser/contexts", on(a.contextRoute(a.findBrowserContext)))
 	handle("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
 	handle("GET /api/v1/browser/contexts/{id}/runs", on(a.contextRoute(a.listBrowserContextRuns)))
+	handle("GET /api/v1/browser/contexts/relogins", on(a.contextRoute(a.browserContextRelogins)))
+	handle("PATCH /api/v1/browser/contexts/{id}", on(a.contextRoute(a.updateBrowserContext)))
+	handle("DELETE /api/v1/browser/contexts/{id}/egress", on(a.contextRoute(a.clearBrowserContextEgress)))
 	handle("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
 	handle("GET /api/v1/events", on(a.listEvents))
 	handle("GET /api/v1/audit", on(a.listAudit))
@@ -692,7 +695,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 // SessionResponse is who a request is for and what they may see.
 type SessionResponse struct {
 	// Kind is how they were authenticated: github or oidc.
-	Kind string `json:"kind"`
+	Kind SessionKind `json:"kind"`
 	// Issuer is "github", or the issuer's identifier.
 	Issuer      string `json:"issuer"`
 	Subject     string `json:"subject"`
@@ -729,11 +732,21 @@ type ScopeResponse struct {
 	Unresolved []string `json:"unresolved" nullable:"false"`
 }
 
+// SessionKind is how a person was signed in (webauth's KindGitHub and KindOIDC, which a test holds these to):
+// a person's routes refuse an application, so the session is never one.
+type SessionKind string
+
+// How a person was signed in.
+const (
+	SessionGitHub SessionKind = "github"
+	SessionOIDC   SessionKind = "oidc"
+)
+
 func (a *API) session(w http.ResponseWriter, g *webauth.Grant) {
 	scope := g.Scope()
 	p := g.Principal
 
-	out := SessionResponse{Kind: string(p.Kind), Issuer: p.Issuer, Subject: p.Subject,
+	out := SessionResponse{Kind: SessionKind(p.Kind), Issuer: p.Issuer, Subject: p.Subject,
 		DisplayName: p.DisplayName, SessionID: p.SessionID, ExpiresAt: g.ExpiresAt.UTC().Format(time.RFC3339),
 		Scope: ScopeResponse{Owners: scope.Owners(), Repositories: scope.Repositories(),
 			Unresolved: scope.UnresolvedNames()}, Fleet: a.seesFleet(g)}

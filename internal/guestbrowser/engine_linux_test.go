@@ -1149,6 +1149,84 @@ func TestALostWatchIsAnsweredByOneWaitOnTheProcess(t *testing.T) {
 	}
 }
 
+// THE READER RELEASES A HELD FRAME ON ITS PAGE'S FIRST PAINT (#2191): a commit, the one frame after
+// it, and its main frame's firstPaint, as Chrome writes them, have the frame take input long before
+// the cap, as only a reader that keeps lifecycle events and tells the hub of the paint can.
+func TestTheReaderReleasesAHeldFrameOnItsPagesFirstPaint(t *testing.T) {
+	f := newFakeChrome(t)
+	caller := &fakeCaller{}
+
+	b := &browser{cdp: f.conn, hub: newHub(caller, quiet()), attached: map[string]string{},
+		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
+		order: map[string]uint64{}}
+	b.hub.addPage("S1", "T1", "https://a.example/", "")
+	b.watchCommits()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go b.hub.run(ctx)
+	go NewEngine(Config{}).events(ctx, b)
+
+	if v, _ := b.hub.join(false); v == nil {
+		t.Fatal("no viewer joined")
+	}
+
+	shown := func() bool {
+		b.hub.mu.Lock()
+		defer b.hub.mu.Unlock()
+
+		p, ok := b.hub.castingLocked()
+
+		return ok && p.shown
+	}
+
+	waitFor := func(what string, within time.Duration, cond func() bool) {
+		t.Helper()
+
+		for deadline := time.Now().Add(within); !cond(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+
+	waitFor("the page was never cast", 10*time.Second, func() bool {
+		b.hub.mu.Lock()
+		defer b.hub.mu.Unlock()
+
+		return b.hub.casting == "S1"
+	})
+
+	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","loaderId":"L1","url":"https://b.example/"},"type":"Navigation"}}`)
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"b25lIGZyYW1l","sessionId":1,"metadata":{}}}`)
+	waitFor("the frame after the commit was never acknowledged", 10*time.Second, func() bool {
+		return slices.Contains(caller.of("Page.screencastFrameAck"), "S1")
+	})
+
+	if shown() {
+		t.Fatal("the one frame after a commit took input before its page painted")
+	}
+
+	painted := time.Now()
+
+	f.write(t, `{"method":"Page.lifecycleEvent","sessionId":"S1","params":{"frameId":"F1","loaderId":"L1","name":"firstPaint","timestamp":1}}`)
+	waitFor("the held frame took no input after its page's first paint", firstFrameCap/2, shown)
+
+	if took := time.Since(painted); took < firstPaintMargin {
+		t.Errorf("the held frame took input %s after its page's first paint, within the margin %s", took,
+			firstPaintMargin)
+	}
+
+	// A DOCUMENT RESTORED FROM THE BACK-FORWARD CACHE, as Chrome says it, has painted: its one frame
+	// takes input after its margin with no first paint said.
+	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","loaderId":"L2","url":"https://a.example/"},"type":"BackForwardCacheRestore"}}`)
+	waitFor("the restore was not taken as a commit", 10*time.Second, func() bool { return !shown() })
+
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"cmVzdG9yZWQ=","sessionId":2,"metadata":{}}}`)
+	waitFor("a restored document's held frame waited for a first paint it never says", firstFrameCap/2, shown)
+}
+
 // A FRAME CHROME WROTE BEFORE A COMMIT IS STAMPED WITH THE LAST DOCUMENT AS IT IS READ:
 // the engine's own events loop, reaching it after the commit, hands the hub that stamp,
 // and the frame is acknowledged and never counted as showing the new document. A frame
@@ -1199,13 +1277,15 @@ func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 		return b.hub.casting == "S1"
 	})
 
-	before := b.hub.docOf("S1")
+	before := castDoc(b.hub)
 	frame := `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"cGl4ZWxz","sessionId":%d,"metadata":{}}}`
 
 	// BOTH ARE READ BEFORE ANYTHING HANDLES EITHER: no events loop runs yet.
 	f.write(t, fmt.Sprintf(frame, 1))
 	f.write(t, `{"method":"Page.frameNavigated","sessionId":"S1","params":{"frame":{"id":"F1","url":"https://b.example/"}}}`)
-	waitUntil("the commit was not taken as it was read", func() bool { return b.hub.docOf("S1") != before })
+	waitUntil("the commit was not taken as it was read", func() bool { return castDoc(b.hub) != before })
+
+	committed := castDoc(b.hub)
 
 	go NewEngine(Config{}).events(ctx, b)
 
@@ -1230,11 +1310,20 @@ func TestAFrameReadBeforeACommitNeverShowsTheNewDocument(t *testing.T) {
 		t.Fatal("a frame read before the commit was sent to a viewer")
 	}
 
-	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"ZnJlc2g=","sessionId":2,"metadata":{}}}`)
+	// TWO FRAMES AFTER THE COMMIT, AS THE READER STAMPS THEM (#2155): the first is held, and the
+	// second, read before the hold's bound, is stamped a document of its own, which the view shows.
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"aGVsZA==","sessionId":2,"metadata":{}}}`)
+	f.write(t, `{"method":"Page.screencastFrame","sessionId":"S1","params":{"data":"ZnJlc2g=","sessionId":3,"metadata":{}}}`)
 	waitUntil("a frame of the new document did not show it", shown)
 
-	if got, ok := frameOf(v); !ok || !bytes.Contains(got, []byte("fresh")) {
-		t.Errorf("the viewer was sent %q, want the new document's frame", got)
+	got, ok := frameOf(v)
+	if !ok || !bytes.Contains(got, []byte("fresh")) {
+		t.Fatalf("the viewer was sent %q, want the new document's second frame", got)
+	}
+
+	if meta, _ := parseFrame(t, got); meta.Doc == committed || meta.Doc != castDoc(b.hub) {
+		t.Errorf("the second frame after the commit names document %d, want one of its own past the commit's %d",
+			meta.Doc, committed)
 	}
 }
 
@@ -1668,6 +1757,7 @@ func TestAFreshContainersEngineHasNoForkToProve(t *testing.T) {
 	microvm, _, ran := testEngine(t)
 	microvm.freshBoot = true
 	microvm.cfg.Launches = "/sys/fs/cgroup/billet"
+	microvm.cfg.MicroVM = true
 
 	var said bytes.Buffer
 
@@ -1763,8 +1853,14 @@ func TestAFreshContainersEngineIsServedFresh(t *testing.T) {
 	}
 
 	microvm := freshAt(shortDir(t))
-	if err := refused(Config{Launches: "/sys/fs/cgroup/x"}, microvm); !errors.Is(err, ErrFreshMicroVM) {
+	if err := refused(Config{Launches: "/sys/fs/cgroup/x", MicroVM: true}, microvm); !errors.Is(err, ErrFreshMicroVM) {
 		t.Errorf("a MicroVM's engine: %v, want ErrFreshMicroVM", err)
+	}
+
+	// NOR ONE GIVEN LEAVES, which a fresh container's engine never adopts (#2156).
+	leaves := freshAt(shortDir(t))
+	if err := refused(Config{Launches: "/sys/fs/cgroup/x"}, leaves); !errors.Is(err, ErrFreshMicroVM) {
+		t.Errorf("an engine given leaves: %v, want ErrFreshMicroVM", err)
 	}
 
 	vm := freshAt(shortDir(t))
@@ -1954,12 +2050,38 @@ func TestAFreshContainersEngineRefusesADirectoryItCannotTrust(t *testing.T) {
 		}
 	}
 
-	// A DIRECTORY THAT COULD NOT BE READ is said as that, never as one the engine distrusts.
+	// A DIRECTORY THAT COULD NOT BE READ is said as that, never as one the engine distrusts: one its
+	// owner may not search, below which nothing can be looked up (#1139: a file above it is one the
+	// engine distrusts, and is said so).
 	if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := trustedFresh(filepath.Join(base, "file", "x"), owner); err == nil || errors.Is(err, ErrFreshSockets) {
+	if err := trustedFresh(filepath.Join(base, "file", "x"), owner); !errors.Is(err, ErrFreshSockets) {
+		t.Errorf("a directory under a file: %v, want ErrFreshSockets", err)
+	}
+
+	// AS ROOT NO DIRECTORY IS UNSEARCHABLE, so the unread case is its owner's alone.
+	if os.Getuid() == 0 {
+		return
+	}
+
+	shut := filepath.Join(base, "shut")
+	if err := os.Mkdir(shut, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(shut, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(shut, 0o700); err != nil {
+			t.Errorf("give the test back its directory %s: %v", shut, err)
+		}
+	})
+
+	if err := trustedFresh(filepath.Join(shut, "x"), owner); err == nil || errors.Is(err, ErrFreshSockets) {
 		t.Errorf("an unreadable directory: %v, want it said as unread", err)
 	}
 }
@@ -1996,8 +2118,61 @@ func TestAFreshContainersChromeReachesOutThroughItsGateway(t *testing.T) {
 		t.Errorf("a fork's engine starts Chrome with %v", got)
 	}
 
-	microvm := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412", Launches: "/sys/fs/cgroup/x", EgressPort: 9223})
+	microvm := newFreshEngine(Config{Proxy: "http://172.18.0.1:8412", Launches: "/sys/fs/cgroup/x", MicroVM: true,
+		EgressPort: 9223})
 	if got := proxied(microvm); len(got) != 1 || got[0] != "--proxy-server=http://127.0.0.1:9223" {
 		t.Errorf("a MicroVM's engine starts Chrome with %v, want its relay alone", got)
+	}
+}
+
+// A PROCESS REAPED BEFORE ITS OWN HANDLE'S WAIT IS ANSWERED REAPED, WITH NO STATUS, AND THE SAME
+// AGAIN (#1093): the wait on its handle finds it no longer a child (ECHILD), the kernel's word
+// that it exited and was reaped, so its launch is not held until the engine restarts; the answer
+// carries the wait's error, which no clean close is read from; and a reap asked again answers what
+// the one wait found, never exec's refusal of a second Wait, with what follows a reap done once.
+func TestAProcessReapedBeforeItsWaitIsAnsweredReapedOnce(t *testing.T) {
+	t.Parallel()
+
+	// A LEADER THAT EXITS AT ONCE, ITS GROUP KEPT BY A CHILD, so the group the reap signals is still
+	// this test's own: the reap's kill ends the child.
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sleep 60 & exit 0")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }) //nolint:errcheck // a group the reap ended already
+
+	// REAPED HERE, by its pid, outside its handle.
+	for {
+		var ws unix.WaitStatus
+
+		if _, err := unix.Wait4(cmd.Process.Pid, &ws, 0, nil); !errors.Is(err, unix.EINTR) {
+			if err != nil {
+				t.Fatalf("reap the process by its pid: %v", err)
+			}
+
+			break
+		}
+	}
+
+	exited := make(chan struct{})
+	close(exited)
+
+	var (
+		fb    fallbackWait
+		after atomic.Int32
+	)
+
+	for i := range 2 {
+		ok, err := reapProcess(cmd, exited, nil, &fb, func() { after.Add(1) })
+		if !ok || !errors.Is(err, syscall.ECHILD) {
+			t.Fatalf("reap %d of a process reaped elsewhere answered %t, %v; want reaped, with ECHILD", i, ok, err)
+		}
+	}
+
+	if n := after.Load(); n != 1 {
+		t.Errorf("what follows a reap was done %d times, want once", n)
 	}
 }

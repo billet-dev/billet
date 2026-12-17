@@ -526,6 +526,61 @@ func mustStore(t *testing.T, f *contextFixture) contextstore.Store {
 	return s
 }
 
+// A START NAMING A PACK ITS NODE HOLDS IS HELD TO WHAT A PUSH IS (#1187): Restorable answers
+// the pack a push would send, refuses whatever a push refuses (another store's version, another
+// context's, a deleted context's), and writes nothing to a node.
+func TestARestorableVersionIsHeldToWhatAPushIs(t *testing.T) {
+	t.Parallel()
+
+	pack := []byte("a signed-in profile")
+	f := newContextFixture(t, pack)
+	v, s := f.version(t, pack)
+
+	if _, err := f.profiles.Pull(t.Context(), "node-a", s, v); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+
+	v.State = browser.VersionReady
+
+	got, err := f.profiles.Restorable(t.Context(), s, v)
+	if err != nil || got != (nodeapi.BrowserProfile{Size: v.PlainSize, Digest: v.PlainDigest}) {
+		t.Fatalf("Restorable answered %+v, %v; want the version's pack", got, err)
+	}
+
+	elsewhere := v
+	elsewhere.Store = "directory:/somewhere/else"
+
+	if _, err := f.profiles.Restorable(t.Context(), s, elsewhere); !errors.Is(err, ErrAnotherStore) {
+		t.Errorf("a version of another store: %v, want ErrAnotherStore", err)
+	}
+
+	another := v
+	another.ContextID = strings.Repeat("e", 32)
+
+	if _, err := f.profiles.Restorable(t.Context(), s, another); err == nil || !strings.Contains(err.Error(), "not of session") {
+		t.Errorf("a version of another context: %v, want it refused", err)
+	}
+
+	saving := v
+	saving.State = browser.VersionSaving
+
+	if _, err := f.profiles.Restorable(t.Context(), s, saving); err == nil {
+		t.Error("a version still saving was restorable")
+	}
+
+	if err := f.a.DeleteBrowserContext(t.Context(), f.context.ID, "application"); err != nil {
+		t.Fatalf("DeleteBrowserContext: %v", err)
+	}
+
+	if _, err := f.profiles.Restorable(t.Context(), s, v); !errors.Is(err, alloc.ErrNoDataKey) {
+		t.Errorf("a deleted context's version: %v, want ErrNoDataKey", err)
+	}
+
+	if len(f.node.loaded) != 0 {
+		t.Errorf("Restorable wrote %d bytes to a node", len(f.node.loaded))
+	}
+}
+
 // A DELETED CONTEXT OPENS FROM NO COPY OF ITS OBJECTS: its data key is shredded with it, so
 // its object, copied aside before the deletion, opens under nothing this ledger holds; no
 // data key is made for it again; and a push of it fails before the node is written.

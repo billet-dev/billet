@@ -89,6 +89,28 @@ const (
 	None    = "none"
 )
 
+// The confidences a recommendation is made with, by its sample count; empty with none.
+const (
+	ConfidenceHigh   = "high"
+	ConfidenceMedium = "medium"
+	ConfidenceLow    = "low"
+)
+
+// Where the memory a recommendation rests on was read: the job's own VM, or its host; empty for neither.
+const (
+	MemoryGuest = "guest"
+	MemoryHost  = "host"
+)
+
+// Recommendations are every recommendation (#2111), which the API's words are held to.
+func Recommendations() []string { return []string{Smaller, Larger, Keep, None} }
+
+// Confidences are every confidence, the empty one of no recommendation included.
+func Confidences() []string { return []string{"", ConfidenceLow, ConfidenceMedium, ConfidenceHigh} }
+
+// MemorySources are every source of a recommendation's memory, the empty one of neither included.
+func MemorySources() []string { return []string{"", MemoryGuest, MemoryHost} }
+
 // Covers says what the figures are, in the report itself.
 //
 // THE MEMORY A RECOMMENDATION READS IS THE GUEST'S, measured on the reference
@@ -399,50 +421,74 @@ func rightsizeRunReported(f *alloc.JobFact) bool {
 	return u != nil && u.Measured(alloc.UsageCPU) && f.VCPU > 0 && f.Memory > 0 && ok && d > 0
 }
 
-// rightsizeRunOf is one reported run's figures from its detail: its host series over
-// the job's window, and the report from its own VM, read only once the series has
-// measured the run. A row the ledger cannot read back stops the report.
-// runCores is the cores a run used, read from its series between from and to, and whether the series
-// measures it: covering at least rightsizeCoverage of it, and its whole recorded intervals inside it
-// covering as much (#519), which hold none of what its edges share with the time around it. A series
-// is kept a point every few seconds, so a run a few intervals long, whose edges could be busy or idle
-// for all the series can tell, is not measured, never spread thin.
-func runCores(tl usage.Timeline, from, to time.Time) (float64, bool) {
-	w := tl.Window(from, to)
+// RunWindowOf is what a run's series says of the run from from to to, as a ledger row keeps it
+// (#2104): the one derivation the control plane's sweep, `billet jobs run-windows backfill` and a
+// read of the series itself share, so a row reads back to the judgement its series would have
+// made. A series this binary cannot place on the host's clock (an older node's, or one that does
+// not decode) is unreadable, which a reader counts as no series rather than failing the report
+// of every other job.
+func RunWindowOf(codec int, data []byte, from, to time.Time) alloc.JobRunWindow {
+	tl, err := usage.TimelineOf(codec, data)
+	if err != nil {
+		return alloc.JobRunWindow{}
+	}
+	rw := tl.RunWindowOf(from, to)
+
+	return alloc.JobRunWindow{Readable: true, Span: rw.Span, Covered: rw.Covered, Inner: rw.Inner,
+		InnerSpan: rw.InnerSpan, InnerCovered: rw.InnerCovered, InnerCPUMicros: rw.InnerCPUMicros}
+}
+
+// runCores is the cores a run used, read from what its series says of its window, and whether the
+// series measures it: covering at least rightsizeCoverage of it, and its whole recorded intervals
+// inside it covering as much (#519), which hold none of what its edges share with the time around
+// it. A series is kept a point every few seconds, so a run a few intervals long, whose edges could
+// be busy or idle for all the series can tell, is not measured, never spread thin.
+func runCores(w alloc.JobRunWindow) (float64, bool) {
 	if w.Span <= 0 || float64(w.Covered) < rightsizeCoverage*float64(w.Span) {
 		return 0, false
 	}
-
-	inner, _ := tl.SampleSpans(from, to)
-	if inner == nil || float64(inner.To.Sub(inner.From)) < rightsizeCoverage*float64(w.Span) {
+	if !w.Inner || float64(w.InnerSpan) < rightsizeCoverage*float64(w.Span) {
 		return 0, false
 	}
 
 	// THE INTERVALS THE HOST SAW INSIDE IT, not only their span: a gap inside counts against it.
-	in := tl.Window(inner.From, inner.To)
-	if in.Covered <= 0 || float64(in.Covered) < rightsizeCoverage*float64(w.Span) {
+	if w.InnerCovered <= 0 || float64(w.InnerCovered) < rightsizeCoverage*float64(w.Span) {
 		return 0, false
 	}
 
-	return float64(in.CPUMicros) / float64(in.Covered.Microseconds()), true
+	return float64(w.InnerCPUMicros) / float64(w.InnerCovered.Microseconds()), true
 }
 
-func rightsizeRunOf(f *alloc.JobFact, d *alloc.JobDetail) (rightsizeRun, int, error) {
+// runWindowOf is what a run's series says of its run: the ledger's row where one is kept for the
+// job's window, otherwise the series read and derived here by the same rule, and nil where no
+// series is kept. A row the ledger cannot read back stops the report.
+func runWindowOf(f *alloc.JobFact, d *alloc.JobDetail) (*alloc.JobRunWindow, error) {
+	kept, err := d.RunWindow()
+	if err != nil || kept != nil {
+		return kept, err
+	}
+
 	series, err := d.Series()
+	if err != nil || series == nil {
+		return nil, err
+	}
+	w := RunWindowOf(series.Codec, series.Data, f.StartedAt, f.ResultAt)
+
+	return &w, nil
+}
+
+// rightsizeRunOf is one reported run's figures from its detail: what its host series says of the
+// job's window, and the report from its own VM, read only once the series has measured the run.
+// A row the ledger cannot read back stops the report.
+func rightsizeRunOf(f *alloc.JobFact, d *alloc.JobDetail) (rightsizeRun, int, error) {
+	window, err := runWindowOf(f, d)
 	switch {
 	case err != nil:
 		return rightsizeRun{}, 0, err
-	case series == nil:
+	case window == nil || !window.Readable:
 		return rightsizeRun{}, runNoSeries, nil
 	}
-	// A SERIES THIS BINARY CANNOT PLACE ON THE HOST'S CLOCK IS NONE: an older node's,
-	// or one that does not decode, has no window to integrate, and the run is counted
-	// as not measured rather than failing the report of every other job.
-	tl, err := usage.TimelineOf(series.Codec, series.Data)
-	if err != nil {
-		return rightsizeRun{}, runNoSeries, nil //nolint:nilerr // A series that cannot be read is a run not measured, counted as such.
-	}
-	cores, measured := runCores(tl, f.StartedAt, f.ResultAt)
+	cores, measured := runCores(*window)
 	if !measured {
 		return rightsizeRun{}, runUncovered, nil
 	}
@@ -594,11 +640,11 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 
 	switch {
 	case job.Samples >= rightsizeHighSamples:
-		job.Confidence = "high"
+		job.Confidence = ConfidenceHigh
 	case job.Samples >= rightsizeMediumSamples:
-		job.Confidence = "medium"
+		job.Confidence = ConfidenceMedium
 	default:
-		job.Confidence = "low"
+		job.Confidence = ConfidenceLow
 	}
 
 	busy := *job.BusyP90
@@ -617,11 +663,11 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 		var why []string
 		if overMemory {
 			why = append(why, fmt.Sprintf("over the memory limit (%d OOM kills)", job.OOMKills))
-			job.MemorySource = "host"
+			job.MemorySource = MemoryHost
 		} else if nearMemory {
 			why = append(why, fmt.Sprintf("near the memory limit (the job's own VM reported using %.0f%% at p95)",
 				100**job.GuestP95))
-			job.MemorySource = "guest"
+			job.MemorySource = MemoryGuest
 		}
 		if cpuBound {
 			why = append(why, "CPU-bound"+cpuBoundWhy(job))
@@ -639,10 +685,10 @@ func recommend(job *Job, current *config.Tier, tiers []config.Tier) {
 		var from string
 		if hostSmall {
 			need, from = *job.HostPeakP95, fmt.Sprintf("the host's memory peak at p95 %.0f%%", 100**job.HostP95)
-			job.MemorySource = "host"
+			job.MemorySource = MemoryHost
 		} else {
 			need, from = *job.GuestNeedP95, fmt.Sprintf("memory the job's own VM reported at p95 %.0f%%", 100**job.GuestP95)
-			job.MemorySource = "guest"
+			job.MemorySource = MemoryGuest
 		}
 		job.Reason = fmt.Sprintf("idle (CPU busy at p90 %.0f%%, %s)", 100*busy, from)
 		job.Recommended = smallerTier(job, current, tiers, *job.DemandP90, need)

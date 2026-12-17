@@ -61,6 +61,9 @@ type fixedJob struct {
 	series  *float64
 	cover   float64
 	outside *float64
+	// seriesCodec is the codec the series is stored under, zero the node's own: another names a series no
+	// build decodes, whose bytes are still there.
+	seriesCodec int
 	// guest is the most of its memory the job's own VM says it used, written as a
 	// report the node kept whole unless guestPartial; nil writes none.
 	guest        *float64
@@ -162,8 +165,12 @@ func writeFixedJobs(t *testing.T, db *state.DB, jobs []fixedJob) {
 				return fmt.Errorf("job %s: %w", j.lease, err)
 			}
 			if j.series != nil {
+				codec := usage.SeriesCodecGaps
+				if j.seriesCodec != 0 {
+					codec = j.seriesCodec
+				}
 				if _, err := tx.ExecContext(t.Context(), `INSERT INTO job_series (lease_id, codec, series) VALUES (?, ?, ?)`,
-					j.lease, usage.SeriesCodecGaps, base64.StdEncoding.EncodeToString(
+					j.lease, codec, base64.StdEncoding.EncodeToString(
 						fixedSeries(t, started, j.ran, j.cover, *j.series, j.outside, j.vcpu))); err != nil {
 					return fmt.Errorf("series of %s: %w", j.lease, err)
 				}

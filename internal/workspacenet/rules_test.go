@@ -150,10 +150,9 @@ func TestTheHostRulesKeepEveryWorkspaceToItself(t *testing.T) {
 		`forward oifname "bw-*" ct state new counter drop`,
 		// NO GUEST NETWORK, THE STORAGE MARK'S INCLUDED: the range and the bridges, masked.
 		`forward iifname "bw-*" ip daddr { 10.77.0.0/18, 172.31.0.0/24, 172.30.0.0/24 } counter drop`,
-		// THE GUARD'S REFUSAL OF A BRIDGE GUEST'S INTERNAL RANGES, made for a workspace.
-		// BUT ITS STORAGE NETWORK, by the mark its own chain set (#513).
-		`forward iifname "bw-*" meta mark != 0xb1e80000 ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, ` +
-			`172.16.0.0/12, 192.168.0.0/16 } counter drop`,
+		// THE GUARD'S REFUSAL OF A BRIDGE GUEST'S INTERNAL RANGES, made for a workspace, by the set they
+		// are written in (#2094). BUT ITS STORAGE NETWORK, by the mark its own chain set (#513).
+		`forward iifname "bw-*" meta mark != 0xb1e80000 ip daddr @refused counter drop`,
 		`input iifname "bw-*" ct status dnat ct original proto-dst 53 accept`,
 		`input iifname "bw-*" meta mark 0xb1e80000 ip daddr != { 10.77.0.0/18, 172.31.0.0/24, 172.30.0.0/24 } accept`,
 		`input iifname "bw-*" counter drop`,
@@ -707,9 +706,18 @@ func TestTheHostRulesRefuseTheHostsNetworks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := `forward iifname "bw-*" meta mark != 0xb1e80000 ip daddr { 10.0.0.0/8, 45.12.7.128/26, ` +
-		`100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop`; !strings.Contains(s, want) {
+	if want := `add element inet billet_workspace refused { 10.0.0.0/8, 45.12.7.128/26, ` +
+		`100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 }`; !strings.Contains(s, want) {
 		t.Errorf("the host's rules do not refuse its networks as %q:\n%s", want, s)
+	}
+
+	// WRITTEN WHOLE, ahead of the rule that refuses it (#2094).
+	flush := strings.Index(s, "flush set inet billet_workspace refused")
+	element := strings.Index(s, "add element inet billet_workspace refused")
+	rule := strings.Index(s, "ip daddr @refused counter drop")
+
+	if flush < 0 || element < flush || rule < element {
+		t.Errorf("the refused set is not flushed, then filled, ahead of its rule:\n%s", s)
 	}
 
 	r.OnLink = []netip.Prefix{netip.MustParsePrefix("2001:db8::/32")}

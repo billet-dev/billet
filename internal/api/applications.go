@@ -8,13 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/application"
 	"github.com/billet-dev/billet/internal/webauth"
 )
 
 // CodeQuotaExceeded is a request an application's quota refused (#1025): the
 // refusal's quota member names which.
-const CodeQuotaExceeded = "quota_exceeded"
+const CodeQuotaExceeded = apiwire.CodeQuotaExceeded
 
 // Applications is where the API reads an application and its key: the ledger,
 // through the allocator, in a deployment.
@@ -132,14 +133,15 @@ type EmbedOriginsResponse struct {
 	EmbedOrigins []string `json:"embed_origins" nullable:"false"`
 }
 
-// ApplicationOwner is a GitHub account, or, in `billet dev browsers`' own ledger, a developer's local name.
+// ApplicationOwner is a GitHub account, a name the deployment's operator gave it (ADR-065), or, in
+// `billet dev browsers`' own ledger, a developer's local name.
 type ApplicationOwner struct {
 	Login string `json:"login"`
-	// ID is GitHub's id for a User or an Organization, and 1 in its own space for a Local owner,
-	// never GitHub's: read Type first.
+	// ID is GitHub's id for a User or an Organization, and an id in its own space for an Operator or
+	// a Local owner, never GitHub's: read Type first.
 	ID int64 `json:"id"`
-	// Type is User or Organization, or Local for an application `billet dev browsers` made, owned by
-	// a developer's local name.
+	// Type is User or Organization, Operator for an owner the deployment's operator named, or Local
+	// for an application `billet dev browsers` made, owned by a developer's local name.
 	Type string `json:"type"`
 }
 
@@ -202,7 +204,7 @@ func WriteQuotaRefusal(w http.ResponseWriter, e *application.Exceeded) {
 	}
 
 	WriteJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: ErrorBody{Code: CodeQuotaExceeded,
-		Message: e.Error(), Quota: e.Which}})
+		Message: e.Error(), Quota: apiwire.QuotaName(e.Which)}})
 }
 
 func (a *API) application(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {

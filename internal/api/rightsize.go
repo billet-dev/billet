@@ -29,6 +29,39 @@ const (
 	rightsizeOwnKept = 64
 )
 
+// RightsizeRecommendation is what a job's figures recommend (internal/rightsize's Recommendations, which a
+// test holds this set to).
+type RightsizeRecommendation string
+
+// The recommendations.
+const (
+	RecommendSmaller RightsizeRecommendation = "smaller"
+	RecommendLarger  RightsizeRecommendation = "larger"
+	RecommendKeep    RightsizeRecommendation = "keep"
+	RecommendNone    RightsizeRecommendation = "none"
+)
+
+// RightsizeConfidence is the confidence a recommendation is made with, by its sample count; empty with none.
+type RightsizeConfidence string
+
+// The confidences.
+const (
+	ConfidenceNone   RightsizeConfidence = ""
+	ConfidenceLow    RightsizeConfidence = "low"
+	ConfidenceMedium RightsizeConfidence = "medium"
+	ConfidenceHigh   RightsizeConfidence = "high"
+)
+
+// RightsizeMemorySource is where the memory a recommendation rests on was read; empty for neither.
+type RightsizeMemorySource string
+
+// The memory sources.
+const (
+	MemoryNeither RightsizeMemorySource = ""
+	MemoryGuest   RightsizeMemorySource = "guest"
+	MemoryHost    RightsizeMemorySource = "host"
+)
+
 // RightsizeJob is one job's figures on its current tier and what they recommend, as `billet jobs
 // rightsize` decides it (internal/rightsize). A figure with nothing behind it is null, never zero.
 type RightsizeJob struct {
@@ -67,13 +100,13 @@ type RightsizeJob struct {
 	// Recommendation is smaller, larger, keep or none, Reason why, Confidence low, medium or high
 	// by the samples, and RecommendedTier the tier to move to, empty when none is named (Reason
 	// says why) or none is asked for.
-	Recommendation  string `json:"recommendation"`
-	Reason          string `json:"reason"`
-	Confidence      string `json:"confidence"`
-	RecommendedTier string `json:"recommended_tier"`
+	Recommendation  RightsizeRecommendation `json:"recommendation"`
+	Reason          string                  `json:"reason"`
+	Confidence      RightsizeConfidence     `json:"confidence"`
+	RecommendedTier string                  `json:"recommended_tier"`
 	// MemorySource is guest when the memory a recommendation rests on is the VM's own, host when
 	// it is the host's, and empty for neither.
-	MemorySource string `json:"memory_source"`
+	MemorySource RightsizeMemorySource `json:"memory_source"`
 }
 
 // RightsizeReport is a tier recommended for each job the caller may see that started in a window.

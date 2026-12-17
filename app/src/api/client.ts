@@ -78,14 +78,17 @@ export class Refusal extends Error {
     this.code = code;
   }
 
-  // couldNotTell says nothing was decided: the control plane could not tell, or could not be
-  // reached, so trying again may answer.
+  // couldNotTell says nothing is known to have been decided: the control plane could not tell, could
+  // not be reached, or could not encode an answer it had (500 internal, after what was asked may have
+  // been done), so what is shown is read again and trying again may answer.
   get couldNotTell(): boolean {
-    return this.status === 0 || this.status === 503;
+    return this.status === 0 || this.status === 503 || (this.status === 500 && this.code === "internal");
   }
 }
 
-function isErrorBody(v: unknown): v is { error: ErrorBody } {
+// isErrorBody says v is an error body: its code a string, which an older control plane may spell outside the
+// closed set this build names, so it is read as a string and never narrowed.
+function isErrorBody(v: unknown): v is { error: { code: string; message: string } } {
   if (typeof v !== "object" || v === null || !("error" in v)) {
     return false;
   }
@@ -94,8 +97,8 @@ function isErrorBody(v: unknown): v is { error: ErrorBody } {
   return (
     typeof e === "object" &&
     e !== null &&
-    typeof (e as ErrorBody).code === "string" &&
-    typeof (e as ErrorBody).message === "string"
+    typeof (e as { code: unknown }).code === "string" &&
+    typeof (e as { message: unknown }).message === "string"
   );
 }
 

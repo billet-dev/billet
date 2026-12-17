@@ -127,6 +127,11 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 		waits[recent[i].Tier] = append(waits[recent[i].Tier], recent[i])
 	}
 
+	// WHERE THE TIERS ARE: a control plane that serves no GitHub or runs no job says so (ADR-065).
+	if line := servedLine(cfg); line != "" {
+		fmt.Fprintln(env.Stdout, line)
+	}
+
 	for _, target := range targets {
 		if len(targets) > 1 {
 			fmt.Fprintf(env.Stdout, "target    %s (%s)\n", target.Name, app.DescribeGitHubTarget(target))
@@ -158,6 +163,7 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 
 	printReportedInventory(ctx, env, a)
 	printWorkspaces(ctx, env, a)
+	printBrowsers(ctx, env, a, cfg)
 	printOwnAddresses(ctx, env, a, cfg)
 	printImagesWaited(ctx, env, a)
 	printUnplaceableGoldens(ctx, env, a)

@@ -41,6 +41,11 @@ func TestEdgePushIsOffUnlessAskedAndItsDefaultsAreTheBrowsers(t *testing.T) {
 			t.Errorf("a default: %v", err)
 		}
 	}
+
+	// THE HOST OPEN-SOURCE CHROMIUM SUBSCRIBES AT IS A DEFAULT, measured delivering on 2026-12-15 (ADR-063).
+	if !slices.Contains(DefaultPushServices, "jmt17.google.com") {
+		t.Error("the defaults do not name jmt17.google.com, where open-source Chromium subscribes")
+	}
 }
 
 // A PUSH SERVICE IS A HOST, OR ONE WILDCARD LABEL AND A DOMAIN, and a subject one a push service can reach.

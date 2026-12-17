@@ -297,6 +297,24 @@ const (
 	Unknown   = "unknown"
 )
 
+// BranchPushes are what GitHub may have said of a run's branch.
+func BranchPushes() []string { return []string{Pushed, NotPushed, Unknown} }
+
+// PRBys are who may have opened a run's pull request.
+func PRBys() []PRBy { return []PRBy{PRByBillet, PRByFound} }
+
+// Publishes are what a publish may have come to.
+func Publishes() []Publish {
+	return []Publish{PublishOpened, PublishFound, PublishRefused, PublishUnread}
+}
+
+// PublishDetails are why a publish may have refused.
+func PublishDetails() []string {
+	return []string{PublishBaseBranch, PublishBranchDiffers, PublishNoCommits, PublishRejected,
+		PublishRemoteRefused, PublishLayout, PublishAuth, PublishGoldenTooOld, PublishNodeTooOld,
+		PublishNoWriteAccess, PublishNotTheRuns, PublishCommitsUnlisted}
+}
+
 // TookPrompt says r's agent was ever seen recording that it did something: the guest's
 // record is the attempt that runs now, in a workspace made for this run alone, so any of it
 // is this run's.

@@ -225,6 +225,9 @@ func (e *sessionEngine) Probe(context.Context, string, guestbrowser.Probe) (gues
 	return guestbrowser.ProbeAnswer{Result: guestbrowser.ProbeUnknown, Reason: guestbrowser.ProbeNeither}, nil
 }
 
+// LaunchMode answers the sweep's (#2156), which the node logs and nothing decides from.
+func (e *sessionEngine) LaunchMode() guestbrowser.LaunchMode { return guestbrowser.LaunchesSwept }
+
 // Hosts answers that the launch records nothing: no test of the end-to-end suite opens a window
 // for recording (#1587), and a session that asked would be told so.
 func (e *sessionEngine) Hosts(context.Context, string) (guestbrowser.RecordedHosts, error) {
@@ -516,6 +519,47 @@ func TestABrowserSessionRunsAndIsChargedUntilItsVMMIsGone(t *testing.T) {
 	if got := usedVCPU(t, s); got != before {
 		t.Errorf("after the release the deployment charges %d vCPU, want %d", got, before)
 	}
+}
+
+// A PLANE THAT RUNS NO JOB SERVES A SESSION OVER THE WIRE (#2198): `server.jobs: false` and no tier,
+// its scheduler waiting rather than refusing to run with nothing to listen for, and a session
+// started on its node, running and released on its VMM's proof as any plane's.
+func TestAPlaneThatRunsNoJobServesABrowserSession(t *testing.T) {
+	host := simulated.NewHost()
+	engines := newSessionEngines(t)
+	host.ServeBrowsers(engines.serve)
+
+	noJobs := false
+	s := newStack(t, browserStackOpts(host, &gatedProvider{}, withTiers([]config.Tier{}),
+		withAlsoConfigure(func(c *config.Config) { c.Server.Jobs = &noJobs }))...)
+	stop := s.run(t)
+	defer stop()
+
+	// ITS SCHEDULER WAITS, never stopping on its own, which the stack's watchdog fails the test for.
+	if len(s.tiers) != 0 {
+		t.Fatalf("the plane holds %d tiers, want none", len(s.tiers))
+	}
+
+	buildBrowserGolden(t, s)
+	app := anApplication(t, s)
+
+	sess, err := s.scheduler.Browsers().Start(t.Context(), browserctl.StartRequest{ApplicationID: app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	sess = awaitSession(t, s, sess.ID, sessions.StateRunning)
+
+	if !listed(t, s.provider, provider.InstanceName(sess.ComputeID)) {
+		t.Fatalf("a running session's VMM is not on its host")
+	}
+
+	if err := s.scheduler.Browsers().Release(t.Context(), sess.ID, sessions.ReleaseExplicit,
+		"application "+app.ID); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	awaitSession(t, s, sess.ID, sessions.StateReleased)
 }
 
 // TIME ASKS, AND THE RELEASE IT ASKS ENDS THE SESSION ONLY ON ITS VMM'S PROOF: a session

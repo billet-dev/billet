@@ -92,17 +92,28 @@ type AlertConditions struct {
 	WaitedLongerThan  string `json:"waited_longer_than"`
 }
 
+// AlertNoticeState is what became of a notice (internal/alloc's AlertNoticeStates, which a test holds this
+// set to).
+type AlertNoticeState string
+
+// What became of a notice.
+const (
+	NoticePending   AlertNoticeState = "pending"
+	NoticeDelivered AlertNoticeState = "delivered"
+	NoticeFailed    AlertNoticeState = "failed"
+)
+
 // AlertNotice is what one rule told about one job on one condition, to every destination it
 // names: pending while one is still owed, failed where one was given up on, delivered once
 // every one was. At is when it was first owed and SettledAt when the last was settled, empty
 // while one is pending; both RFC 3339 in UTC.
 type AlertNotice struct {
-	Rule      string `json:"rule"`
-	Lease     string `json:"lease"`
-	Condition string `json:"condition"`
-	State     string `json:"state"`
-	At        string `json:"at"`
-	SettledAt string `json:"settled_at"`
+	Rule      string           `json:"rule"`
+	Lease     string           `json:"lease"`
+	Condition string           `json:"condition"`
+	State     AlertNoticeState `json:"state"`
+	At        string           `json:"at"`
+	SettledAt string           `json:"settled_at"`
 	// HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure),
 	// RFC 3339 in UTC, on a tier that opens a terminal in a browser (debug.ssh), so the person
 	// who triggered its run can open one in it meanwhile; empty for a VM not held, or held on a
@@ -212,7 +223,7 @@ func noticesFor(rows []AlertNoticeSource, admit func(alloc.JobRepository) bool) 
 			if len(order) == alertNoticesShown {
 				continue
 			}
-			n = &AlertNotice{Rule: r.Rule, Lease: r.Lease, Condition: r.Condition, State: r.State,
+			n = &AlertNotice{Rule: r.Rule, Lease: r.Lease, Condition: r.Condition, State: AlertNoticeState(r.State),
 				At: stampOf(r.CreatedAt), SettledAt: stampOf(r.SettledAt), HeldUntil: stampOf(r.HeldUntil)}
 			byKey[k] = n
 			order = append(order, k)
@@ -220,7 +231,7 @@ func noticesFor(rows []AlertNoticeSource, admit func(alloc.JobRepository) bool) 
 			continue
 		}
 
-		n.State = worseNotice(n.State, r.State)
+		n.State = AlertNoticeState(worseNotice(string(n.State), r.State))
 		// A HOLD ANY OF A NOTICE'S ROWS CARRIES IS ITS JOB'S: every row is the one lease's.
 		if held := stampOf(r.HeldUntil); held > n.HeldUntil {
 			n.HeldUntil = held

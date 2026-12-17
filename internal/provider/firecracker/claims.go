@@ -16,6 +16,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/guesthold"
+	"github.com/billet-dev/billet/internal/provider"
 )
 
 // A microVM needs things that are scarce on a host rather than derivable from its
@@ -44,6 +45,103 @@ import (
 // tell their jails apart afterwards.
 func (p *Provider) claimsDir(kind string) string {
 	return filepath.Join(p.cfg.ChrootBase, ".billet-"+kind)
+}
+
+// UIDClaimedIn says whether a live uid claim under chrootBase holds a uid in [minUID,
+// minUID+count): what a node registering a new jail-uid range asks of the range it held
+// before (#1336), since its microVMs may still run as that range's uids. A claim is live
+// while the jail it names is under one of the base's exec directories: one whose jail is
+// gone, left by a crash, holds nothing a microVM runs as, and is reaped only by a launch
+// walking its range, which the old range no longer is. No claims directory holds none; a
+// name that is neither a uid nor a claim's staging, or a claim it cannot judge, is
+// could-not-tell.
+func UIDClaimedIn(chrootBase string, minUID, count int) (bool, error) {
+	dir := filepath.Join(chrootBase, ".billet-uids")
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("firecracker: list the uid claims under %s: %w", dir, err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".staging-") {
+			continue
+		}
+
+		uid, err := strconv.Atoi(e.Name())
+		if err != nil || strconv.Itoa(uid) != e.Name() {
+			return false, fmt.Errorf("firecracker: %s under %s is not a uid's claim", e.Name(), dir)
+		}
+
+		if uid < minUID || uid >= minUID+count {
+			continue
+		}
+
+		live, err := claimedJailIsThere(chrootBase, filepath.Join(dir, e.Name()))
+		if err != nil || live {
+			return true, err
+		}
+	}
+
+	return false, nil
+}
+
+// claimedJailIsThere says whether the jail a claim names is under one of chrootBase's exec
+// directories, each a directory whose name holds "firecracker", as the jailer names them.
+func claimedJailIsThere(chrootBase, claim string) (bool, error) {
+	raw, err := os.ReadFile(claim)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("firecracker: read the claim %s: %w", claim, err)
+	}
+
+	jailID := strings.TrimSpace(string(raw))
+	if _, ours := provider.LeaseOf(jailID); !ours {
+		return false, fmt.Errorf("firecracker: the claim %s names no jail", claim)
+	}
+
+	// ONE NAME, NEVER A PATH: a claim's id is read from a file, and LeaseOf holds only its
+	// prefix, so it is looked up as a single name beneath the base, which os.Root refuses
+	// to leave.
+	if strings.ContainsAny(jailID, `/\`) || jailID == "." || jailID == ".." {
+		return false, fmt.Errorf("firecracker: the claim %s names no jail", claim)
+	}
+
+	base, err := os.OpenRoot(chrootBase)
+	if err != nil {
+		return false, fmt.Errorf("firecracker: open %s: %w", chrootBase, err)
+	}
+
+	defer base.Close()
+
+	execs, err := os.ReadDir(chrootBase)
+	if err != nil {
+		return false, fmt.Errorf("firecracker: list %s: %w", chrootBase, err)
+	}
+
+	for _, x := range execs {
+		if !x.IsDir() || !strings.Contains(x.Name(), "firecracker") {
+			continue
+		}
+
+		_, err := base.Lstat(x.Name() + "/" + jailID)
+		if err == nil {
+			return true, nil
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("firecracker: look for %s's jail: %w", claim, err)
+		}
+	}
+
+	return false, nil
 }
 
 // lockClaims serializes every reading-then-deleting of a claim on the host.
@@ -116,20 +214,104 @@ func (p *Provider) claimUID(j jail) (int, error) {
 		return 0, fmt.Errorf("firecracker: create the uid claims directory %s: %w", dir, err)
 	}
 
+	// NO UID THAT OWNS A NETWORK DEVICE ON THE HOST, whatever its name or its claim
+	// (#522): a VMM given it could open the device, and a tap a teardown could not delete
+	// stays on its bridge. Whose the device is, and whether its claim was kept, given back
+	// or removed by a person, decides nothing: the kernel says who owns it (a VMM runs
+	// with its uid as its gid, so a device's group counts too). Could-not-tell refuses the
+	// launch rather than hand one out.
+	owners, err := p.deviceOwners()
+	if err != nil {
+		return 0, fmt.Errorf("firecracker: could not tell which uids own a network device on this host, so no "+
+			"uid is handed out: %w", err)
+	}
+
+	var stray []strayUID
+
 	for uid := p.cfg.JailUIDMin; uid < p.cfg.JailUIDMin+p.cfg.JailUIDCount; uid++ {
-		taken, err := p.take(filepath.Join(dir, strconv.Itoa(uid)), j.id)
+		claim := filepath.Join(dir, strconv.Itoa(uid))
+
+		taken, err := p.take(claim, j.id)
 		if err != nil {
 			return 0, fmt.Errorf("firecracker: claim uid %d: %w", uid, err)
 		}
 
-		if taken {
+		if !taken {
+			continue
+		}
+
+		if len(owners[uid]) == 0 {
+			p.sayUIDsKept(stray)
+
 			return uid, nil
 		}
+
+		// A DEVICE A UID NO CLAIM HOLDS STILL OWNS: every running guest's own tap is owned by
+		// its uid, which take refused above, so only what nothing claims is said and counted.
+		// The claim just taken is given back; the uid stays out by the device.
+		if err := p.releaseClaim(claim, j.id); err != nil {
+			return 0, fmt.Errorf("firecracker: give back uid %d, which owns a network device: %w", uid, err)
+		}
+
+		stray = append(stray, strayUID{uid: uid, devices: owners[uid]})
+	}
+
+	p.sayUIDsKept(stray)
+
+	if len(stray) > 0 {
+		return 0, fmt.Errorf("firecracker: no uid in %d-%d is free: %d are claimed under %s and %d no claim "+
+			"there holds are a network device's owner or group (%s), so this host cannot start another; "+
+			"remove those devices once their alias shows they are nobody's, or widen "+
+			"node.firecracker.jail_uid_count", p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1,
+			p.cfg.JailUIDCount-len(stray), p.cfg.ChrootBase, len(stray), strays(stray))
 	}
 
 	return 0, fmt.Errorf("firecracker: every uid in %d-%d is claimed by a running microVM, so this "+
 		"host cannot start another; widen node.firecracker.jail_uid_count",
 		p.cfg.JailUIDMin, p.cfg.JailUIDMin+p.cfg.JailUIDCount-1)
+}
+
+// strayUID is a jail uid no claim holds that is a network device's owner or group, and
+// those devices.
+type strayUID struct {
+	uid     int
+	devices []string
+}
+
+// maxStraysSaid bounds the uids a log line or a refusal names; the rest are counted.
+const maxStraysSaid = 8
+
+// strays names the first maxStraysSaid uids with their devices, and counts the rest.
+func strays(all []strayUID) string {
+	said := make([]string, 0, min(len(all), maxStraysSaid))
+
+	for _, s := range all[:min(len(all), maxStraysSaid)] {
+		names := make([]string, 0, len(s.devices))
+		for _, d := range s.devices {
+			names = append(names, bounded(d))
+		}
+
+		said = append(said, fmt.Sprintf("%d: %s", s.uid, strings.Join(names, ", ")))
+	}
+
+	if len(all) > maxStraysSaid {
+		said = append(said, fmt.Sprintf("and %d more", len(all)-maxStraysSaid))
+	}
+
+	return strings.Join(said, "; ")
+}
+
+// sayUIDsKept says which uids no claim holds were passed over for being a network
+// device's owner or group (#522), which a person frees by removing the device once its
+// alias shows it is nobody's: a tap a teardown could not delete, one something else made,
+// or another deployment's under another chroot base on an overlapping range.
+func (p *Provider) sayUIDsKept(uids []strayUID) {
+	if len(uids) == 0 {
+		return
+	}
+
+	p.log.Warn("jail uids no claim holds are a network device's owner or group, so no microVM is given them "+
+		"until the device is gone", "uids", strays(uids))
 }
 
 // take claims one name for a jail, reporting whether it got it.
@@ -392,7 +574,8 @@ func (p *Provider) removeTap(ctx context.Context, res resources, jailID string) 
 //
 // ONLY THE NAME IS EVER KEPT, as before this rule: the uid goes back with the rest. A
 // kept name is not reaped while its device is there (reapClaim); the uid that owns a
-// stuck tap can be handed out again, which the alias, not the uid, now answers for.
+// stuck tap is handed to no launch while the device is there (claimUID, #522), and
+// which tap is whose is the alias's to answer, not the uid's.
 func (p *Provider) removeTapLocked(ctx context.Context, res resources, jailID string) (resources, error) {
 	if res.Tap == "" {
 		return resources{}, nil
@@ -479,13 +662,15 @@ func (p *Provider) ownsTap(tap string, owner int, jailID string) (bool, error) {
 // or a uid whose claim names this jail.
 //
 // ANY JAIL UID, WHOEVER HOLDS IT NOW. billet creates a tap only under a name it has
-// claimed, and a name has one claim, which this jail holds. So a tap under it owned
-// by a jail uid is this jail's own, or a leftover of an earlier holder of the name,
-// whose jail is gone (the reaper frees a name only then): no live microVM is using it.
-// The uid's current holder says nothing about the device. A teardown that kept a
-// stuck tap's name gave its uid back, so another launch holding that uid is the
-// ordinary case, and treating it as foreign stranded the tap (or, as could-not-tell,
-// blocked recovery until a lease that recovery itself had to reach let the uid go).
+// claimed, and a name has one claim, which this jail holds. So a tap under it owned by
+// a jail uid is this jail's own, or a leftover of an earlier holder of the name, whose
+// jail is gone (the reaper frees a name only then): no live microVM is using it. The
+// uid's current holder says nothing about the device. A teardown that kept a stuck
+// tap's name gave its uid back, and though no launch is now handed a uid that owns a
+// device (claimUID, #522), one that held it before the device was left (an earlier
+// billet's) still can, and treating it as foreign stranded the tap (or, as
+// could-not-tell, blocked recovery until a lease that recovery itself had to reach let
+// the uid go).
 //
 // THIS JAIL'S OWN CLAIM COUNTS OUTSIDE THE RANGE, so a range changed under a running
 // microVM does not strand the tap it made.
@@ -624,6 +809,10 @@ type resources struct {
 	// before the guest is started: only a build recorded with one is handed its token, and
 	// only for that repository.
 	Application *applicationRecord `json:"application,omitempty"`
+	// BrowserBuild is a browser golden's build (#1109), recorded before its guest is started:
+	// the digest of Chrome's directory its generation's completion said, which its guest is
+	// given and its capture compares the guest's word with; empty where it said none.
+	BrowserBuild *browserBuildRecord `json:"browser_build,omitempty"`
 	// BuildTokenHeld is a golden build's token held by its guest's receiver, recorded once
 	// the receiver answered held, so a poll asked again pushes none twice.
 	BuildTokenHeld bool `json:"build_token_held,omitempty"`
@@ -658,8 +847,18 @@ type captureRecord struct {
 	Snapshot string `json:"snapshot"`
 	Scope    string `json:"scope"`
 	Revision int    `json:"revision,omitempty"`
-	Disk     string `json:"disk,omitempty"`
-	Record   string `json:"record,omitempty"`
+	// Chrome is what a browser golden's builder said of Chrome's directory, as the capture
+	// judged it (provider.SnapshotEvidence.Chrome, #1109), so a capture asked again answers it.
+	Chrome string `json:"chrome,omitempty"`
+	Disk   string `json:"disk,omitempty"`
+	Record string `json:"record,omitempty"`
+}
+
+// browserBuildRecord is a browser golden's build (#1109): the generation its root was cloned from,
+// and the digest of Chrome's directory that generation's completion said, empty where it said none.
+type browserBuildRecord struct {
+	Generation string `json:"generation,omitempty"`
+	Chrome     string `json:"chrome,omitempty"`
 }
 
 // applicationRecord is the application a golden build's guest was started to bring up, by

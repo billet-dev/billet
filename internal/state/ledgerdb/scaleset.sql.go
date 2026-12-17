@@ -59,6 +59,47 @@ func (q *Queries) DeleteScaleSet(ctx context.Context, arg DeleteScaleSetParams) 
 	return err
 }
 
+const listAllScaleSets = `-- name: ListAllScaleSets :many
+SELECT org, runner_group, label, scale_set_id FROM scale_set ORDER BY org, runner_group, label
+`
+
+type ListAllScaleSetsRow struct {
+	Org         string
+	RunnerGroup string
+	Label       string
+	ScaleSetID  int64
+}
+
+// Every scale set billet recorded creating, whatever its target: what a control plane that serves
+// no GitHub (ADR-065) can no longer remove, and says it holds.
+func (q *Queries) ListAllScaleSets(ctx context.Context) ([]ListAllScaleSetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAllScaleSets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllScaleSetsRow
+	for rows.Next() {
+		var i ListAllScaleSetsRow
+		if err := rows.Scan(
+			&i.Org,
+			&i.RunnerGroup,
+			&i.Label,
+			&i.ScaleSetID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listScaleSets = `-- name: ListScaleSets :many
 SELECT org, runner_group, label, scale_set_id FROM scale_set
  WHERE LOWER(org) = LOWER(CAST($1 AS TEXT)) ORDER BY runner_group, label

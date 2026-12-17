@@ -35,6 +35,9 @@ const Path = "/browser/egress-probe"
 var (
 	ErrAnswer  = errors.New("egressprobe: the edge did not record the probe")
 	ErrRefused = fmt.Errorf("%w: it records nothing for it", ErrAnswer)
+	// ErrMismatch is one that answered 409: a strict context's session (#1565) seen from an address
+	// that is not its context's pin.
+	ErrMismatch = fmt.Errorf("%w: the address it saw is not its context's pin", ErrAnswer)
 )
 
 // Probe is where a session's probe is presented: the edge's probe URL and the session's probe.
@@ -160,6 +163,8 @@ func Present(ctx context.Context, p Probe,
 		return nil
 	case http.StatusNotFound:
 		return ErrRefused
+	case http.StatusConflict:
+		return ErrMismatch
 	default:
 		return fmt.Errorf("%w: it answered %d", ErrAnswer, resp.StatusCode)
 	}

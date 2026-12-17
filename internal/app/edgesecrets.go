@@ -8,6 +8,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
 	"github.com/billet-dev/billet/internal/workspacesecret"
@@ -88,7 +89,7 @@ func (e *edgeSecrets) ProveWriter(ctx context.Context, r api.SecretRepository, u
 
 // secretError is an action's error as the person is told it.
 func secretError(err error) error {
-	refuse := func(status int, code, words string) error {
+	refuse := func(status int, code apiwire.ErrorCode, words string) error {
 		return &api.Refusal{Status: status, Code: code, Message: words}
 	}
 

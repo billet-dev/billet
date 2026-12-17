@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -26,6 +27,11 @@ type BrowserSpec struct {
 	// guest exists, within EgressProbeWithin, and a probe that fails or is slow is logged and
 	// holds nothing. A backend that cannot measure ignores it, leaving the address unknown.
 	EgressProbe *EgressProbe
+	// StrictEgress is a strict context's session (#1565): a probe answered anything but recorded and
+	// matching its context's pin, or none to present, refuses the launch before its guest's egress
+	// opens (EgressRefusal), could-not-tell among them; but a launch whose caller ended it answers
+	// that, never a refusal.
+	StrictEgress bool
 }
 
 // EgressProbeWithin bounds a session's egress probe: it never holds a start longer.
@@ -37,6 +43,41 @@ const EgressProbeWithin = egressprobe.Within
 type EgressProbe struct {
 	URL   string
 	Probe *ProbeSecret
+}
+
+// The reasons a strict session's launch is refused for its egress (#1565), closed: its address was
+// seen and is not its context's pin, or it could not be measured at all.
+const (
+	EgressMismatch   = "egress_mismatch"
+	EgressUnmeasured = "egress_unmeasured"
+)
+
+// EgressRefusal is a strict session's launch refused for its egress, before its guest's egress
+// opened: nothing of it started.
+type EgressRefusal struct{ Reason string }
+
+func (e *EgressRefusal) Error() string {
+	if e.Reason == EgressMismatch {
+		return "provider: the strict session's measured address is not its context's pin"
+	}
+
+	return "provider: the strict session's address could not be measured"
+}
+
+// StrictRefusal is the refusal a strict probe's outcome err is, nil for one that passed: a
+// mismatch the edge answered, or anything else, could-not-tell, unmeasured; but parent's own end, a
+// launch its caller ended, answers that end.
+func StrictRefusal(parent context.Context, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case parent.Err() != nil:
+		return parent.Err()
+	case errors.Is(err, egressprobe.ErrMismatch):
+		return &EgressRefusal{Reason: EgressMismatch}
+	default:
+		return &EgressRefusal{Reason: EgressUnmeasured}
+	}
 }
 
 // ProbeSecret is a session's egress probe, the leaf's own redacting type (#1565): one type the
@@ -68,6 +109,15 @@ type BrowserHost interface {
 	// instance that is not session's, and ErrNoGuestListener a guest with nothing on the
 	// port. What it returns carries the guest's bytes, which nothing on the host reads.
 	DialBrowser(ctx context.Context, instance, session string, port int) (io.ReadWriteCloser, error)
+}
+
+// BrowserTeardown is a BrowserHost that holds a teardown to the session its restore recorded
+// (#1138), as its own launch's teardown is held.
+type BrowserTeardown interface {
+	// DestroyBrowser is Destroy of instance only while its record, read under the same hold of the
+	// lease's lock that stops it, says it is session's fork: an instance recorded as another's, or
+	// as no session's, is left as it is, and answered an error with TeardownRequested.
+	DestroyBrowser(ctx context.Context, instance, session string) (Teardown, error)
 }
 
 // CheckBrowser refuses a browser session's spec that is not one: one naming no session

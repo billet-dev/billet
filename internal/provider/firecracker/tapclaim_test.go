@@ -2,8 +2,10 @@ package firecracker
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -467,7 +469,8 @@ func TestAnOutOfRangeOwnerClaimedByAnotherLeaseIsLeft(t *testing.T) {
 }
 
 // A TAP OWNED BY A UID ANOTHER MICROVM HOLDS NOW IS STILL BILLET'S TO DELETE. The
-// teardown that kept its name gave the uid back and a launch took it; that launch's
+// teardown that kept its name gave the uid back and a launch took it (an earlier
+// billet's, since no launch is now handed a uid that owns a device, #522); that launch's
 // own tap is under its own name, so the one under this name is nobody's live device.
 // Treating it as foreign would strand it, and treating it as could-not-tell would
 // fail recovery until the other lease let the uid go.
@@ -494,5 +497,263 @@ func TestATapOwnedByAUIDAnotherLeaseHoldsIsStillDeleted(t *testing.T) {
 
 	if !claimExists(t, filepath.Join(h.p.claimsDir("uids"), "900006")) {
 		t.Error("Destroy released another lease's uid")
+	}
+}
+
+// A UID THAT OWNS A NETWORK DEVICE IS HANDED TO NO LAUNCH (#522): a VMM given it could
+// open the device. A tap a teardown could not delete keeps its name and, by the
+// kernel's word that it still owns that tap, its uid, through the next allocation; once
+// the device goes, both come back.
+func TestAStuckTapsUIDIsHandedToNoLaunchUntilItsDeviceGoes(t *testing.T) {
+	t.Parallel()
+
+	const ours = 900000 // the uid the first launch claims: the harness range starts here
+
+	h := newHarness(t)
+	h.launch(t)
+
+	h.mu.Lock()
+	h.refuse = func(bin string, args []string) error {
+		if bin == ipBinary && slices.Contains(args, "del") {
+			return errors.New("RTNETLINK answers: Device or resource busy")
+		}
+
+		return nil
+	}
+	h.mu.Unlock()
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
+		t.Fatal("Destroy succeeded although the tap would not go")
+	}
+
+	// THE TEARDOWN GAVE THE UID'S CLAIM BACK, so what keeps it out below is the device alone.
+	if claimExists(t, filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(ours))) {
+		t.Fatalf("the teardown kept uid %d's claim, so this tests nothing of the hand-out", ours)
+	}
+
+	h.mu.Lock()
+	h.refuse = nil
+	h.mu.Unlock()
+
+	// THE NEXT MICROVM'S JAIL THERE, so what holds its claim is a live jail's.
+	next := h.p.jailFor("billet-0123456789abcdef0123456789abcdee")
+	if err := os.MkdirAll(next.dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	uid, err := h.p.claimUID(next)
+	if err != nil {
+		t.Fatalf("the next launch's uid: %v", err)
+	}
+
+	if claimExists(t, filepath.Join(h.p.claimsDir("uids"), strconv.Itoa(ours))) {
+		t.Errorf("the claim taken on uid %d, which owns the stuck tap, was not given back", ours)
+	}
+
+	tap, err := h.p.claimTap(t.Context(), next)
+	if err != nil {
+		t.Fatalf("the next launch's tap: %v", err)
+	}
+
+	if uid == ours || tap == "bt-0" {
+		t.Errorf("the next launch was handed uid %d and tap %s while the stuck tap bt-0, owned by %d, is there",
+			uid, tap, ours)
+	}
+
+	// THE DEVICE GONE, by a person or a teardown: its uid is the next handed out.
+	h.mu.Lock()
+	delete(h.devices, "bt-0")
+	delete(h.aliases, "bt-0")
+	h.mu.Unlock()
+
+	if again, err := h.p.claimUID(h.p.jailFor("billet-0123456789abcdef0123456789abcded")); err != nil || again != ours {
+		t.Errorf("once its device was gone, uid %d was not handed out again: got %d (%v)", ours, again, err)
+	}
+}
+
+// A UID THAT OWNS A DEVICE NO CLAIM NAMES IS HANDED TO NO LAUNCH EITHER (#522): a tap
+// an earlier billet left, or one a person made, is the kernel's to say whose, whatever
+// billet holds of its name.
+func TestAUIDOwningADeviceNoClaimNamesIsHandedToNoLaunch(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	h.mu.Lock()
+	h.devices["leftover0"] = 900000
+	h.mu.Unlock()
+
+	if uid, err := h.p.claimUID(h.p.jailFor(theInstance)); err != nil || uid != 900001 {
+		t.Errorf("a launch beside a device uid 900000 owns was handed %d (%v), want 900001", uid, err)
+	}
+}
+
+// WHICH UIDS OWN A DEVICE NOT KNOWN IS NO UID HANDED OUT (#522): could-not-tell refuses
+// the launch.
+func TestAUIDIsHandedToNoLaunchWhileItsDevicesCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	h.mu.Lock()
+	h.deviceOwnersErr = errors.New("sysfs is busy")
+	h.mu.Unlock()
+
+	if uid, err := h.p.claimUID(h.p.jailFor(theInstance)); err == nil || !strings.Contains(err.Error(), "could not tell") {
+		t.Errorf("a launch whose host's devices could not be read was handed uid %d (%v), want refused", uid, err)
+	}
+}
+
+// THE HOST'S DEVICES' OWNERS, AS SYSFS LISTS THEM (#522): a tap's owner and group files, -1 for none,
+// neither file for a device of another kind; one billet cannot read is could-not-tell.
+func TestTheHostsDeviceOwnersAreReadFromSysfs(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	// bonding_masters is a file beside the devices where the bonding module is loaded.
+	if err := os.WriteFile(filepath.Join(root, "bonding_masters"), []byte("bond0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, owner := range map[string]string{"bt-3": "900003\n", "mine0": "1000\n", "tap-none": "-1\n", "eth0": ""} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if owner == "" {
+			continue
+		}
+
+		if err := os.WriteFile(filepath.Join(root, name, "owner"), []byte(owner), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(root, name, "group"), []byte("-1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A TAP WHOSE GROUP IS A JAIL'S is that jail uid's to open too: a VMM's gid is its uid.
+	if err := os.WriteFile(filepath.Join(root, "tap-none", "group"), []byte("900007\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// AND ONE WHOSE OWNER AND GROUP ARE THE SAME ID is named once.
+	if err := os.WriteFile(filepath.Join(root, "mine0", "group"), []byte("1000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	owners, err := sysDeviceOwnersIn(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[int][]string{900003: {"bt-3"}, 1000: {"mine0"}, 900007: {"tap-none"}}
+	if !reflect.DeepEqual(owners, want) {
+		t.Errorf("the host's device owners read as %v, want %v", owners, want)
+	}
+
+	// AN OWNER THAT IS NOT A NUMBER, and one that fails to read some other way (here a
+	// directory, EISDIR), are could-not-tell.
+	if err := os.WriteFile(filepath.Join(root, "bt-3", "owner"), []byte("not a uid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sysDeviceOwnersIn(root); err == nil {
+		t.Error("an owner billet cannot read was read as none")
+	}
+
+	if err := os.Remove(filepath.Join(root, "bt-3", "owner")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(filepath.Join(root, "bt-3", "owner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sysDeviceOwnersIn(root); err == nil || !strings.Contains(err.Error(), "read the owner") {
+		t.Errorf("an owner that could not be read was read as none (%v)", err)
+	}
+}
+
+// A LIVE MICROVM'S UID IS NOT SAID TO OWN A STRAY DEVICE (#522): every running guest's own
+// tap is owned by its uid, so only a uid no microVM holds is named in the log or counted in
+// the refusal, which tells a person to delete what owns it.
+func TestOnlyAUIDNoMicroVMHoldsIsSaidToOwnAStrayDevice(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.launch(t) // uid 900000, owning its own tap bt-0
+
+	var logged lockedBuffer
+	h.p.log = slog.New(slog.NewTextHandler(&logged, nil))
+
+	// A SECOND MICROVM, ITS JAIL THERE, holds the next uid.
+	second := h.p.jailFor("billet-0123456789abcdef0123456789abcdee")
+	if err := os.MkdirAll(second.dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if uid, err := h.p.claimUID(second); err != nil || uid != 900001 {
+		t.Fatalf("a launch beside a running microVM was handed %d (%v), want 900001", uid, err)
+	}
+
+	if strings.Contains(logged.String(), "own a network device") {
+		t.Errorf("a running microVM's uid was said to own a stray device: %s", logged.String())
+	}
+
+	// THE RANGE FULL: two held, one owning a device none holds.
+	h.mu.Lock()
+	h.devices["leftover0"] = 900002
+	h.mu.Unlock()
+
+	h.p.cfg.JailUIDCount = 3
+
+	_, err := h.p.claimUID(h.p.jailFor("billet-0123456789abcdef0123456789abcded"))
+	if err == nil || !strings.Contains(err.Error(), "2 are claimed") ||
+		!strings.Contains(err.Error(), `1 no claim there holds are a network device's owner or group (900002: "leftover0")`) {
+		t.Errorf("a full range's refusal = %v, want it to count uid 900002 alone, with its device", err)
+	}
+
+	if got := logged.String(); !strings.Contains(got, `uids="900002: \"leftover0\""`) {
+		t.Errorf("the log did not name uid 900002 and its device alone: %s", got)
+	}
+
+	if claimExists(t, filepath.Join(h.p.claimsDir("uids"), "900002")) {
+		t.Error("the claim taken on a uid owning a stray device was not given back")
+	}
+
+	// AND A RANGE FULL OF LIVE MICROVMS IS SAID SO, with nothing to delete.
+	h.mu.Lock()
+	delete(h.devices, "leftover0")
+	h.mu.Unlock()
+
+	h.p.cfg.JailUIDCount = 2
+
+	if _, err := h.p.claimUID(h.p.jailFor("billet-0123456789abcdef0123456789abcdec")); err == nil ||
+		!strings.Contains(err.Error(), "claimed by a running microVM") || strings.Contains(err.Error(), "delete") {
+		t.Errorf("a range full of running microVMs was refused as %v", err)
+	}
+}
+
+// A REFUSAL NAMES AT MOST maxStraysSaid UIDS (#522), each with its devices quoted, and
+// counts the rest, so a range full of stray devices does not fill every launch's error.
+func TestStraysAreNamedBoundedAndCounted(t *testing.T) {
+	t.Parallel()
+
+	all := make([]strayUID, 0, maxStraysSaid+2)
+	for i := range maxStraysSaid + 2 {
+		all = append(all, strayUID{uid: 900000 + i, devices: []string{"bt-" + strconv.Itoa(i), "x\ny"}})
+	}
+
+	got := strays(all)
+
+	if !strings.HasPrefix(got, `900000: "bt-0", "x\ny"; 900001: "bt-1"`) {
+		t.Errorf("strays began %q, want each uid with its devices quoted", got)
+	}
+
+	if strings.Contains(got, "900008") || !strings.HasSuffix(got, "; and 2 more") {
+		t.Errorf("strays = %q, want the first %d named and 2 counted", got, maxStraysSaid)
 	}
 }

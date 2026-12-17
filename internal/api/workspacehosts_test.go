@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/goldenspec"
 	"github.com/billet-dev/billet/internal/webauth"
@@ -101,7 +103,8 @@ func TestTheHostChoicesShowFiguresOnlyToTheFleet(t *testing.T) {
 
 	code, out, body := read(plain, hostsPath+"?repository=acme/api")
 	if code != http.StatusOK || len(out.Hosts) != 3 || out.Hosts[0].Name != "ubuntu-01" ||
-		out.Hosts[0].State != "room" || out.Hosts[1].State != "full" || out.Hosts[2].State != "no_golden" ||
+		out.Hosts[0].State != apiwire.HostRoom || out.Hosts[1].State != apiwire.HostFull ||
+		out.Hosts[2].State != apiwire.HostNoGolden ||
 		strings.Contains(string(body), "free_") || strings.Contains(string(body), "golden\":") {
 		t.Errorf("a person's choices: %d %s", code, body)
 	}
@@ -248,5 +251,29 @@ func TestTheHostChoicesAreDocumentedAsASessions(t *testing.T) {
 	got := doc.Paths[hostsPath]["get"].Security
 	if len(got) != 1 || len(got[0]) != 1 || got[0]["session"] == nil {
 		t.Errorf("GET %s offers %v; want the session scheme alone", hostsPath, got)
+	}
+}
+
+// THE DOCUMENT NAMES A HOST'S STATE AS EXACTLY THE THREE THE ROUTE ANSWERS (#1328): room, full and no_golden, the
+// judgement of each host a create naming it would make, and no fourth no host is ever answered in.
+func TestTheDocumentNamesTheHostStatesTheRouteAnswers(t *testing.T) {
+	t.Parallel()
+
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Enum []string `json:"enum"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(api.Schema, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := slices.Sorted(slices.Values(doc.Components.Schemas["apiwire.HostChoice"].Properties["state"].Enum))
+	want := []string{string(apiwire.HostFull), string(apiwire.HostNoGolden), string(apiwire.HostRoom)}
+	if !slices.Equal(got, want) {
+		t.Errorf("the document names a host's state as %v, want %v", got, want)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	billetapp "github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
@@ -303,6 +304,105 @@ func TestAnIDShapedNameAsksGitHubNothing(t *testing.T) {
 		"acme", "--config", cfg}, resolve)
 	if err == nil || !strings.Contains(err.Error(), "not 32 hexadecimal digits") || asked != 0 {
 		t.Errorf("an id-shaped name: %v, GitHub asked %d times", err, asked)
+	}
+}
+
+// AN OPERATOR REGISTERS AN APPLICATION AN OWNER IT NAMES OWNS, ASKING GITHUB NOTHING (ADR-065): the
+// owner is the operator's word, of type Operator, said by its name and never as a GitHub account; one
+// of --owner and --operator-owner, never both; and a name an operator owner may not have is refused
+// before anything is written.
+func TestAnOperatorNamesAnApplicationsOwnerAskingGitHubNothing(t *testing.T) {
+	cfg := writeJobsConfig(t, t.TempDir())
+
+	asked := 0
+	resolve := func(ctx context.Context, cfg *config.Config, login string) (github.Account, error) {
+		asked++
+
+		return acmeOwner(ctx, cfg, login)
+	}
+
+	run := func(args ...string) (string, error) {
+		env, out, _ := appsEnv("")
+		err := runApplications(t.Context(), env, append(args, "--config", cfg), resolve)
+
+		return out.String(), err
+	}
+
+	out, err := run("create", "--name", "backend", "--operator-owner", "platform", "--json")
+	if err != nil {
+		t.Fatalf("create with an operator owner: %v", err)
+	}
+
+	var created applicationJSON
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+
+	if created.OwnerLogin != "platform" || created.OwnerType != alloc.OperatorOwnerType || created.OwnerID != 1 {
+		t.Fatalf("registered %+v", created)
+	}
+
+	said, err := run("create", "--name", "worker", "--operator-owner", "platform")
+	if err != nil || !strings.Contains(said, `owned by operator owner "platform"`) || strings.Contains(said, "GitHub") {
+		t.Errorf("create said %q (%v); want the operator owner by name, never GitHub", said, err)
+	}
+
+	shown, err := run("show", "backend")
+	if err != nil || !strings.Contains(shown, `owner:  operator owner "platform"`) || strings.Contains(shown, "GitHub") {
+		t.Errorf("show printed (%v):\n%s", err, shown)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"create", "--name", "both", "--owner", "acme", "--operator-owner", "platform"}, "not both"},
+		{[]string{"create", "--name", "neither"}, "--operator-owner"},
+		{[]string{"create", "--name", "shouty", "--operator-owner", "Platform"}, "lower-case"},
+	} {
+		if _, err := run(tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v, want a refusal naming %q", tc.args, err, tc.want)
+		}
+	}
+
+	if asked != 0 {
+		t.Errorf("GitHub was asked %d times about an operator owner", asked)
+	}
+
+	if _, err := ledgerOf(t, cfg).ApplicationNamed(t.Context(), "shouty"); err == nil {
+		t.Error("a refused operator owner's application was written")
+	}
+}
+
+// A DEPLOYMENT THAT SERVES NO GITHUB REGISTERS ITS OPERATOR'S OWNERS AND NO GITHUB ACCOUNT (ADR-065):
+// its configuration, with no github section, no target and no job, loads for the command, which
+// registers an operator owner's application and refuses a GitHub owner, saying why.
+func TestADeploymentWithNoGitHubRegistersItsOperatorsOwners(t *testing.T) {
+	stateDir := t.TempDir()
+	seedLedger(t, stateDir)
+
+	cfg := filepath.Join(t.TempDir(), "billet.yaml")
+	if err := os.WriteFile(cfg, []byte("server:\n  listen: 127.0.0.1:7717\n  state_dir: "+stateDir+
+		"\n  max_vcpu: 8\n  max_memory: 32GiB\n  jobs: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _ := apps(t, cfg, "", "create", "--name", "backend", "--operator-owner", "platform")
+	if !strings.Contains(out, `owned by operator owner "platform"`) {
+		t.Errorf("create printed %q", out)
+	}
+
+	if got, err := ledgerOf(t, cfg).ApplicationNamed(t.Context(), "backend"); err != nil ||
+		got.Owner != (alloc.ApplicationOwner{ID: 1, Login: "platform", Type: alloc.OperatorOwnerType}) {
+		t.Errorf("the ledger holds its owner as %+v (%v), want operator owner platform", got.Owner, err)
+	}
+
+	env, _, _ := appsEnv("")
+	err := runApplications(t.Context(), env, []string{"create", "--name", "other", "--owner", "acme",
+		"--config", cfg}, billetapp.ResolveServedOwner)
+	if err == nil || !strings.Contains(err.Error(), "serves no GitHub") ||
+		!strings.Contains(err.Error(), "--operator-owner") {
+		t.Errorf("a GitHub owner on a deployment with no GitHub answered %v", err)
 	}
 }
 

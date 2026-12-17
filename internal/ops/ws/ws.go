@@ -166,7 +166,7 @@ func list(ctx context.Context, env cli.Env, args []string) error {
 
 		for i := range out.Workspaces {
 			ws := &out.Workspaces[i]
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.Owner, dash(ws.Role),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.Owner, dash(string(ws.Role)),
 				ws.State, dash(ws.CreatedAt))
 		}
 
@@ -177,7 +177,7 @@ func list(ctx context.Context, env cli.Env, args []string) error {
 
 	for i := range out.Workspaces {
 		ws := &out.Workspaces[i]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.State, dash(ws.Request),
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ws.ID, ws.Name, ws.Repository, ws.State, dash(string(ws.Request)),
 			dash(ws.CreatedAt))
 	}
 
@@ -295,7 +295,7 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 	var ws apiwire.WorkspaceResponse
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces",
 		apiwire.CreateWorkspaceRequest{Repository: *repository, Name: *name, Golden: *golden, Ref: *ref,
-			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: *mode,
+			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: apiwire.AskedMode(*mode),
 			Host: *host, Size: *size},
 		&ws); err != nil {
 		return err
@@ -429,7 +429,7 @@ func request(ctx context.Context, env cli.Env, fs *flag.FlagSet, args []string, 
 
 	// A REMOVAL REFUSED BEFORE ITS ANSWER WAS WRITTEN: the controller carried it out, and
 	// its checkout refused it, before the control plane read the workspace back.
-	if verb == "rm" && ws.Request == "" && ws.RemovalRefusal != "" && ws.State != string(workspace.StateDestroyed) {
+	if verb == "rm" && ws.Request == "" && ws.RemovalRefusal != "" && ws.State != apiwire.WorkspaceDestroyed {
 		return fmt.Errorf("workspace %s was not removed: %s", id, ws.RemovalRefusal)
 	}
 
@@ -587,7 +587,7 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Recovery != "" {
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
 	}
-	if ws.StartWaiting != "" && ws.State == string(workspace.StateCreating) {
+	if ws.StartWaiting != "" && ws.State == apiwire.WorkspaceCreating {
 		fmt.Fprintf(out, "  waiting:     since %s: %s\n", ws.StartWaitingSince, ws.StartWaiting)
 	} else if ws.StartWaiting != "" {
 		fmt.Fprintf(out, "  waiting:     its host has not taken its resume since %s, and is asked again: %s\n",
@@ -643,7 +643,7 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 			"suspensions were given up\n", ws.RecoveredAt)
 	}
 	switch {
-	case ws.GoldenBase && ws.RecoveredAt != "" && ws.Clone != string(workspace.ClonePending):
+	case ws.GoldenBase && ws.RecoveredAt != "" && ws.Clone != apiwire.ClonePending:
 		// A RECOVERY RUNS NO SETUP OVER THE CHECKOUT IT KEPT (#1688): the owner is told, never left
 		// guessing why its stack is not up. One whose first clone never ran clones and sets up as
 		// a create does.
@@ -666,7 +666,7 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if t := ws.WaitingTask; t != nil {
 		fmt.Fprintf(out, "  task:        %s, asked by %q (its own name) at %s, in %s: %q\n", t.State, t.AskedBy,
 			t.AskedAt, t.PermissionMode, t.Prompt)
-		if t.State == string(workspace.TaskWaiting) {
+		if t.State == apiwire.TaskWaiting {
 			fmt.Fprintf(out, "               billet ws agent task confirm %s %s  (or discard)\n", ws.ID, t.ID)
 		}
 	}
@@ -779,7 +779,8 @@ func describeNewerGolden(repository string, n apiwire.NewerGolden) string {
 
 // plainWord is an id, a commit or a time as written, or quoted when it holds anything else:
 // what the edge answered is printed to a terminal, and an escape never reaches it bare.
-func plainWord(s string) string {
+func plainWord[S ~string](word S) string {
+	s := string(word)
 	if s != "" && strings.Trim(s, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:.-+") == "" {
 		return s
 	}

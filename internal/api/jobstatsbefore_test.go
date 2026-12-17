@@ -145,7 +145,7 @@ func TestTheWindowBeforeSaysWhyItDoesNotCompare(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		jobs *fakeJobs
-		want string
+		want api.StatsBeforeState
 	}{
 		{"partial", &fakeJobs{partial: true, scopedPartial: true, earliest: now.Add(-3 * week)}, api.BeforePartial},
 		{"this window partial", &fakeJobs{scopedPartial: true, earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{

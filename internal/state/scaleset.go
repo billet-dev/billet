@@ -133,6 +133,31 @@ func (db *DB) ForgetKeptAssignments(ctx context.Context, target string, scaleSet
 	return ended, err
 }
 
+// AllScaleSets returns every scale set billet recorded creating, whatever its target, through View
+// as ScaleSets reads.
+func (db *DB) AllScaleSets(ctx context.Context) ([]ScaleSetRecord, error) {
+	var rows []ledgerdb.ListAllScaleSetsRow
+
+	if err := db.View(ctx, func(q Querier) error {
+		var err error
+
+		rows, err = ReadQueries(q).ListAllScaleSets(ctx)
+
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("state: list every scale set: %w", err)
+	}
+
+	out := make([]ScaleSetRecord, 0, len(rows))
+
+	for _, r := range rows {
+		out = append(out, ScaleSetRecord{Target: r.Org, RunnerGroup: r.RunnerGroup, Label: r.Label,
+			ID: int(r.ScaleSetID)})
+	}
+
+	return out, nil
+}
+
 // ScaleSets returns every scale set billet recorded creating for one target.
 //
 // Through View, on the read-only pool: a read routed through Tx would reserve

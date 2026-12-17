@@ -7,6 +7,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/guestagentstate"
+	"github.com/billet-dev/billet/internal/guestsetup"
 )
 
 // THE API'S WORDS FOR AN AGENT ARE ITS GUEST'S OWN (#1328): the reader hands a guest's word to the API as it
@@ -51,4 +52,47 @@ func TestTheAgentsWordsInTheAPIAreTheGuestsOwn(t *testing.T) {
 			t.Errorf("the API names %s as %v, which no guest's answer is read with", member, p.Enum)
 		}
 	}
+}
+
+// THE API'S WORDS FOR A SETUP ARE ITS GUEST'S OWN (#1328): the setup reader hands the guest's state and reason to
+// the API as it read them (guestsetup refuses a record saying another), so each member holds exactly the values
+// the guest's record is read with, both ways.
+func TestTheSetupsWordsInTheAPIAreTheGuestsOwn(t *testing.T) {
+	t.Parallel()
+
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Enum []string `json:"enum"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(api.Schema, &doc); err != nil {
+		t.Fatal(err)
+	}
+	setup, ok := doc.Components.Schemas["apiwire.SetupState"]
+	if !ok {
+		t.Fatal("the document has no setup state")
+	}
+
+	for member, guest := range map[string][]string{"state": setupWords(guestsetup.States()),
+		"reason": setupWords(guestsetup.Reasons())} {
+		named := slices.Sorted(slices.Values(setup.Properties[member].Enum))
+		if len(guest) == 0 || !slices.Equal(named, guest) {
+			t.Errorf("the API names a setup's %s as %v; the guest's record is read with %v", member, named, guest)
+		}
+	}
+}
+
+// setupWords is a guest's closed set as plain strings, sorted.
+func setupWords[T ~string](set []T) []string {
+	out := make([]string, 0, len(set))
+	for _, v := range set {
+		out = append(out, string(v))
+	}
+	slices.Sort(out)
+
+	return out
 }

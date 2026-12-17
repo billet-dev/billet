@@ -1,7 +1,6 @@
 package guest
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -11,8 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -217,46 +214,8 @@ func holdNoFile(n uint64) error {
 	return nil
 }
 
-// agentLimits are the session's limits on a guest whose memory meminfo says, every limit within
-// it: the engine's headroom, the forwarder's leaf and the agent's reserve held back, the launches
-// the rest, a multiple of the kernel's page; a guest whose launches would be worth less than their
-// floor starts no session.
+// agentLimits are a MicroVM session's limits on a guest whose memory meminfo says: the forwarder's
+// leaf and the agent's reserve held back beside the engine's headroom (guestLimits).
 func agentLimits(meminfo string) (guestcgroup.Limits, error) {
-	f, err := os.Open(meminfo)
-	if err != nil {
-		return guestcgroup.Limits{}, fmt.Errorf("billet guest microvm agent: the guest's memory: %w", err)
-	}
-
-	defer func() { _ = f.Close() }()
-
-	sc := bufio.NewScanner(f)
-
-	for sc.Scan() {
-		rest, ok := strings.CutPrefix(sc.Text(), "MemTotal:")
-		if !ok {
-			continue
-		}
-
-		fields := strings.Fields(rest)
-		if len(fields) != 2 || fields[1] != "kB" {
-			break
-		}
-
-		kb, err := strconv.ParseInt(fields[0], 10, 64)
-		if err != nil || kb <= 0 {
-			break
-		}
-
-		page := int64(os.Getpagesize())
-
-		launches := (kb*1024 - agentReserveBytes - forwarderMemoryBytes - agentEngineBytes) / page * page
-		if launches < agentLaunchesFloor {
-			return guestcgroup.Limits{}, fmt.Errorf("billet guest microvm agent: %d kB is too little memory for a session", kb)
-		}
-
-		return guestcgroup.Limits{Pids: agentLaunchPids, MemoryBytes: launches, EnginePids: agentEnginePids,
-			EngineMemoryBytes: agentEngineBytes}, nil
-	}
-
-	return guestcgroup.Limits{}, errors.New("billet guest microvm agent: the guest's memory reads as nothing it can bound")
+	return guestLimits(meminfo, agentReserveBytes+forwarderMemoryBytes)
 }

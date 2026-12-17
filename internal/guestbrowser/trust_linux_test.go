@@ -235,6 +235,7 @@ func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
 	// A MICROVM'S ENGINE, NOT PROVED IN ITS NAMESPACE, starts nothing: not even its policy is
 	// written, which a proved one writes before it finds its account cannot read it here.
 	e.cfg.Launches = t.TempDir()
+	e.cfg.MicroVM = true
 
 	if _, err := e.Start(t.Context(), id, false, nil, false, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("unproved, Start = %v, want ErrInternal", err)
@@ -360,7 +361,7 @@ func TestAMicroVMEngineOutsideItsNamespaceServesNothing(t *testing.T) {
 		t.Cleanup(func() { _ = l.Close() })
 	}
 
-	e := NewEngine(Config{User: "billet-no-such-account", State: t.TempDir(), Launches: t.TempDir(), DevToolsPort: 9222,
+	e := NewEngine(Config{User: "billet-no-such-account", State: t.TempDir(), MicroVM: true, Launches: t.TempDir(), DevToolsPort: 9222,
 		EgressPort: 9223, EgressSocket: "/run/billet/forwarder.sock"})
 
 	err := ServeOn(t.Context(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})
@@ -427,14 +428,14 @@ func TestMain(m *testing.M) {
 				ls[i] = l
 			}
 
-			e := NewEngine(Config{User: "daemon", State: os.TempDir(), Launches: os.TempDir(), DevToolsPort: 9222,
+			e := NewEngine(Config{User: "daemon", State: os.TempDir(), MicroVM: true, Launches: os.TempDir(), DevToolsPort: 9222,
 				EgressPort: 9223, EgressSocket: "/run/billet-test-none.sock"})
 			err := ServeOn(context.Background(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})
 			fmt.Println(e.namespaced, errors.Is(err, errNotEngineNetwork))
 			os.Exit(0)
 		}
 
-		e := NewEngine(Config{User: "daemon", State: os.TempDir(), Launches: os.TempDir()})
+		e := NewEngine(Config{User: "daemon", State: os.TempDir(), MicroVM: true, Launches: os.TempDir()})
 		err := e.proveNamespace()
 		netErr := e.proveNetwork()
 		fmt.Println(e.namespaced, e.stateOwner, errors.Is(err, errNotEngineNamespace), err == nil, e.browser.uid,
@@ -565,7 +566,7 @@ func TestAMicroVMEngineReadsNoPortFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e := NewEngine(Config{Launches: t.TempDir()})
+	e := NewEngine(Config{MicroVM: true, Launches: t.TempDir()})
 	b := &browser{profile: profile}
 
 	if err := e.readPortFile(t.Context(), b); !errors.Is(err, errNoPortFile) {
@@ -627,7 +628,7 @@ func TestAHelpersExitSaysAPacksRefusalOnlyForARestoreOrAPack(t *testing.T) {
 		}
 	}
 
-	e := NewEngine(Config{Launches: t.TempDir()})
+	e := NewEngine(Config{MicroVM: true, Launches: t.TempDir()})
 	if err := e.runHelper(t.Context(), testAccount, testAccount, HelperRestore, "launch-1", nil, nil); !errors.Is(packErr(err), ErrInternal) {
 		t.Errorf("a helper that cannot run: %v, want could-not-tell", err)
 	}
@@ -643,7 +644,7 @@ func TestASpooledPackIsHandedReadOnlyAndNamedNowhere(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e := NewEngine(Config{State: t.TempDir(), Launches: t.TempDir()})
+	e := NewEngine(Config{State: t.TempDir(), MicroVM: true, Launches: t.TempDir()})
 
 	f, err := e.spool(&browser{launch: launch}, strings.NewReader("a pack"))
 	if err != nil {

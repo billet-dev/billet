@@ -308,8 +308,8 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 
 			return
 		}
-		writeJSON(w, http.StatusOK, apiwire.WorkspaceResponse{ID: id, Name: "feature-one", State: state,
-			Storage: readStorage, Request: readRequest, RemovalRefusal: removalRefusal, Recovery: recovery,
+		writeJSON(w, http.StatusOK, apiwire.WorkspaceResponse{ID: id, Name: "feature-one", State: apiwire.WorkspaceState(state),
+			Storage: readStorage, Request: apiwire.WorkspaceRequest(readRequest), RemovalRefusal: removalRefusal, Recovery: recovery,
 			SuspendRefusal: suspendRefusal,
 			Agent:          agent, SuspendHolders: holders, SuspendEnded: ended})
 	})
@@ -2920,7 +2920,7 @@ func TestAWaitToRunEndsOnAnEndedStart(t *testing.T) {
 	start := time.Now()
 
 	e.createAnswer = &apiwire.WorkspaceResponse{ID: strings.Repeat("1", 32), Name: "feature-one", Repository: "acme/api",
-		State: string(workspace.StateCreating)}
+		State: apiwire.WorkspaceCreating}
 
 	err := Run(t.Context(), env, []string{"new", "--repository", "acme/api", "--name", "feature-one", "--wait",
 		"--timeout", "1m"})

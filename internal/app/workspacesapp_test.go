@@ -145,11 +145,14 @@ func TestAControlPlaneWithoutAWorkspacesAppCreatesNothing(t *testing.T) {
 // githubWorkspaces answers a workspaces App's reads: acme/web is repository 7777
 // owned by organisation 9919, octocat is user 583231 holding permission.
 type githubWorkspaces struct {
-	requests    atomic.Int32
-	proofMints  atomic.Int32
-	buildMints  atomic.Int32
-	revocations atomic.Int32
-	permission  atomic.Value
+	requests atomic.Int32
+	// installationReads is the requests made with one of the installation's tokens, every one on its
+	// bucket, never one signed with the App's JWT.
+	installationReads atomic.Int32
+	proofMints        atomic.Int32
+	buildMints        atomic.Int32
+	revocations       atomic.Int32
+	permission        atomic.Value
 	// read is every path the contents API was asked for.
 	mu   sync.Mutex
 	read []string
@@ -170,6 +173,9 @@ func gitBlob(data string) string {
 
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// githubReset is when the fake GitHub's installation bucket resets.
+var githubReset = time.Now().Add(40 * time.Minute).Truncate(time.Second)
 
 func githubForWorkspaces(t *testing.T, permission string) *githubWorkspaces {
 	t.Helper()
@@ -271,6 +277,16 @@ func githubForWorkspaces(t *testing.T, permission string) *githubWorkspaces {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.requests.Add(1)
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") {
+			// THE INSTALLATION'S BUCKET, stated on every answer to one of its tokens as GitHub does.
+			left := 5000 - int64(g.installationReads.Add(1))
+			h := w.Header()
+			h.Set("X-Ratelimit-Limit", "5000")
+			h.Set("X-Ratelimit-Remaining", strconv.FormatInt(left, 10))
+			h.Set("X-Ratelimit-Used", strconv.FormatInt(5000-left, 10))
+			h.Set("X-Ratelimit-Reset", strconv.FormatInt(githubReset.Unix(), 10))
+			h.Set("X-Ratelimit-Resource", "core")
+		}
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)

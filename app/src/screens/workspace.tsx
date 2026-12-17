@@ -164,14 +164,17 @@ export function WorkspaceView({
 
       {waiting ? (
         <>
-          <Heading>A task waiting for you</Heading>
+          <Heading>{waiting.state === "waiting" ? "A task waiting for you" : "A task an MCP client asked"}</Heading>
           <Body muted>
             {`Asked by an MCP client that calls itself "${waiting.asked_by}", ${when(waiting.asked_at)}, in ` +
-              `${waiting.permission_mode}. Nothing is asked of the agent until you confirm it here.`}
+              `${waiting.permission_mode}.` +
+              (waiting.state === "waiting" ? " Nothing is asked of the agent until you confirm it here." : "")}
           </Body>
           <Field label="Its words, as the client wrote them">{waiting.prompt}</Field>
           {waiting.state === "delivering" ? (
             <Body muted>Being given to the agent now.</Body>
+          ) : waiting.state !== "waiting" ? (
+            <Body muted>{`The control plane says it is ${waiting.state}.`}</Body>
           ) : (
             <>
               <Body muted>

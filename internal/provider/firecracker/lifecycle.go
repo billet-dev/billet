@@ -25,25 +25,131 @@ const (
 // lockLifecycle takes the host-wide lifecycle lock EXCLUSIVELY, for a pass that
 // judges every lease at once: List reconciles lifecycle records that have no jail,
 // and a launch between its reservation and its jail looks exactly like that, so
-// no per-lease operation may run during the pass. It also excludes every
-// deployment and every older billet sharing the host, which take it exclusively
-// for each launch and teardown.
+// no per-lease operation may run during the pass but one that makes, removes and
+// records nothing: a restore whose fork is proving itself, its jail there, which
+// gives its share up for the wait (leaseLock.withoutHost, #1051). It also excludes
+// every deployment and every older billet sharing the host, which take it
+// exclusively for each launch and teardown.
+//
+// THE WHOLE GATE IS HELD ACROSS ANOTHER PROCESS'S HOLD FOR A BURST AT MOST (#1051): the
+// flock is tried under the gate for up to a burst (gateBurstFor), which keeps this
+// process's new launches out for that long, and one another process still holds then
+// gives the gate back, admitting whatever queued during the burst, and queues again
+// behind it. A billet whose lease lock takes the host share before its stripe can hold
+// that share while it waits on the stripe of a restore here, and that restore, taking its
+// own share back, waits on this gate: held across the whole wait, nothing moved.
 func (p *Provider) lockLifecycle(ctx context.Context) (func(), error) {
-	if err := p.gate().Acquire(ctx, lifecycleGateSize); err != nil {
-		return nil, fmt.Errorf("firecracker: wait for the lifecycle lock: %w", err)
+	path := filepath.Join(p.cfg.ChrootBase, ".billet-lifecycle.lock")
+	said := false
+
+	for {
+		if err := p.gate().Acquire(ctx, lifecycleGateSize); err != nil {
+			return nil, fmt.Errorf("firecracker: wait for the lifecycle lock: %w", err)
+		}
+
+		lock, err := p.tryFlockFor(ctx, path, &said)
+		if err == nil {
+			return func() {
+				_ = lock.Close()
+				p.gate().Release(lifecycleGateSize)
+			}, nil
+		}
+
+		// EVERYTHING QUEUED IS SERVED BY THE RELEASE ITSELF, so the next Acquire queues behind
+		// it at once: no pause, which would only let in what had not queued.
+		p.gate().Release(lifecycleGateSize)
+
+		if !errors.Is(err, errLockHeld) {
+			return nil, err
+		}
+	}
+}
+
+// tryFlockFor tries the host's flock exclusively every lifecycleLockPoll for up to a
+// burst, answering errLockHeld if another holder kept it that long, and saying to
+// lifecycleWaits, once a List, that it found it held.
+func (p *Provider) tryFlockFor(ctx context.Context, path string, said *bool) (*os.File, error) {
+	burst := time.NewTimer(p.gateBurstFor())
+	defer burst.Stop()
+
+	poll := time.NewTicker(lifecycleLockPoll)
+	defer poll.Stop()
+
+	for {
+		lock, err := tryFlockUnder(p.cfg.ChrootBase, path, unix.LOCK_EX)
+		if err == nil {
+			// NOT TAKEN FOR A CALLER THAT GAVE UP, as flockUnderNoting does.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, errors.Join(fmt.Errorf("firecracker: wait for the lock %s: %w", path, ctxErr),
+					lock.Close())
+			}
+
+			return lock, nil
+		}
+
+		if !errors.Is(err, errLockHeld) {
+			return nil, err
+		}
+
+		if !*said && p.lifecycleWaits != nil {
+			p.lifecycleWaits(path, unix.LOCK_EX)
+		}
+
+		*said = true
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("firecracker: wait for the lock %s: %w", path, ctx.Err())
+		case <-burst.C:
+			return nil, errLockHeld
+		case <-poll.C:
+		}
+	}
+}
+
+// lifecycleGateBurst is how long a List holds the whole gate while another process
+// holds the host's flock before it gives the gate back: long enough that this process's
+// launches do not slip in between its 20 ms tries. At each burst's end every launch that
+// queued meanwhile is admitted, and List waits for those before its next burst; a
+// restore here waiting on the gate to take its share back waits a burst for each List
+// queued ahead of it.
+const lifecycleGateBurst = time.Second
+
+// gateBurstFor is the burst this provider's List holds the gate for: gateBurst where a
+// test set one, lifecycleGateBurst otherwise.
+func (p *Provider) gateBurstFor() time.Duration {
+	if p.gateBurst > 0 {
+		return p.gateBurst
 	}
 
-	lock, err := p.flockLifecycle(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-lifecycle.lock"), unix.LOCK_EX)
+	return lifecycleGateBurst
+}
+
+// errLockHeld is a flock another holder has.
+var errLockHeld = errors.New("the lock is held")
+
+// tryFlockUnder takes one flock on path, a file under base, in the mode how, without
+// waiting: errLockHeld when another holds it.
+func tryFlockUnder(base, path string, how int) (*os.File, error) {
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return nil, fmt.Errorf("firecracker: create the lock directory %s: %w", base, err)
+	}
+
+	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		p.gate().Release(lifecycleGateSize)
-
-		return nil, err
+		return nil, fmt.Errorf("firecracker: open the lock %s: %w", path, err)
 	}
 
-	return func() {
-		_ = lock.Close()
-		p.gate().Release(lifecycleGateSize)
-	}, nil
+	err = unix.Flock(int(lock.Fd()), how|unix.LOCK_NB)
+	if err == nil {
+		return lock, nil
+	}
+
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		return nil, errors.Join(errLockHeld, lock.Close())
+	}
+
+	return nil, errors.Join(fmt.Errorf("firecracker: take the lock %s: %w", path, err), lock.Close())
 }
 
 // lifecycleGateSize is the whole of the in-process gate, which List takes and
@@ -60,8 +166,20 @@ func (p *Provider) gate() *semaphore.Weighted {
 }
 
 // lockLease serializes the launch and teardown of one lease name while leases
-// with other names proceed at once: the host-wide lock SHARED, then the lease's
-// stripe exclusively, always in that order.
+// with other names proceed at once: the lease's stripe exclusively, then the
+// host-wide lock SHARED, always in that order.
+//
+// THE STRIPE FIRST (#1051), so an operation waiting for a lease holds none of the
+// host-wide gate: a restore gives its share up while its fork proves itself
+// (leaseLock.withoutHost) and takes it back with its stripe held, behind any List
+// queued meanwhile, and that List then waits only for holders that already hold
+// their stripes. With the host share first, one waiting on the restore's stripe
+// held a unit of the gate the List waited for, and the restore waited behind the
+// List. So NOTHING WAITS ON A LEASE'S STRIPE WHILE IT HOLDS A UNIT OF THE GATE (a
+// second lease's lock taken inside one already held would stop the same way), and
+// nothing holding the whole gate takes one. A checkout's stripe (lockCheckout), taken
+// inside a lease's lock, is another set of locks, which no holder of one waits on the
+// gate under.
 //
 // CONCURRENT ACROSS LEASES because a node that launched one microVM at a time
 // started one runner every 30 to 65 seconds whatever its free capacity (measured
@@ -73,41 +191,143 @@ func (p *Provider) gate() *semaphore.Weighted {
 // about to open hands two holders two inodes, and keeping one per lease grows
 // without bound. Two leases sharing a stripe merely wait for each other.
 func (p *Provider) lockLease(ctx context.Context, id string) (func(), error) {
-	if err := p.gate().Acquire(ctx, 1); err != nil {
-		return nil, fmt.Errorf("firecracker: wait for the lifecycle lock: %w", err)
-	}
-
-	host, err := p.flockLifecycle(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-lifecycle.lock"),
-		unix.LOCK_SH)
+	held, err := p.holdLease(ctx, id)
 	if err != nil {
-		p.gate().Release(1)
-
 		return nil, err
 	}
 
-	release := func(files ...*os.File) {
-		for _, f := range files {
-			_ = f.Close()
-		}
-		p.gate().Release(1)
+	return held.release, nil
+}
+
+// leaseLock is one lease's lock, held: its stripe, and the host-wide share it was
+// taken under, which only withoutHost gives up for a while.
+type leaseLock struct {
+	p      *Provider
+	stripe *os.File
+	// host is the host-wide flock held shared, with a unit of the in-process gate; nil
+	// while given up, and after a share that could not be taken back.
+	host *os.File
+}
+
+// holdLease is lockLease, answering the lock itself for a caller that gives its
+// host-wide share up while it waits on a guest.
+func (p *Provider) holdLease(ctx context.Context, id string) (*leaseLock, error) {
+	if err := os.MkdirAll(p.cfg.ChrootBase, 0o700); err != nil {
+		return nil, fmt.Errorf("firecracker: create the lock directory %s: %w", p.cfg.ChrootBase, err)
 	}
 
 	stripes := filepath.Join(p.cfg.ChrootBase, ".billet-lifecycle-leases")
 	if err := os.MkdirAll(stripes, 0o700); err != nil {
-		release(host)
-
 		return nil, fmt.Errorf("firecracker: create the lease lock directory: %w", err)
 	}
 
-	lease, err := p.flockLifecycle(ctx, stripePath(stripes, id), unix.LOCK_EX)
+	stripe, err := p.flockLifecycle(ctx, stripePath(stripes, id), unix.LOCK_EX)
 	if err != nil {
-		release(host)
-
 		return nil, err
 	}
 
-	return func() { release(lease, host) }, nil
+	held := &leaseLock{p: p, stripe: stripe}
+
+	if err := held.takeHost(ctx); err != nil {
+		return nil, errors.Join(err, stripe.Close())
+	}
+
+	return held, nil
 }
+
+// takeHost takes the host-wide share: a unit of the in-process gate, then the flock.
+func (l *leaseLock) takeHost(ctx context.Context) error {
+	if err := l.p.gate().Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("firecracker: wait for the lifecycle lock: %w", err)
+	}
+
+	host, err := l.p.flockLifecycle(ctx, filepath.Join(l.p.cfg.ChrootBase, ".billet-lifecycle.lock"),
+		unix.LOCK_SH)
+	if err != nil {
+		l.p.gate().Release(1)
+
+		return err
+	}
+
+	l.host = host
+
+	return nil
+}
+
+// giveHost gives the host-wide share up, if it is held.
+func (l *leaseLock) giveHost() {
+	if l.host == nil {
+		return
+	}
+
+	_ = l.host.Close()
+	l.host = nil
+	l.p.gate().Release(1)
+}
+
+// release lets the whole lock go: the host-wide share, then the stripe.
+func (l *leaseLock) release() {
+	l.giveHost()
+	_ = l.stripe.Close()
+}
+
+// withoutHost runs wait with the lease's stripe held and its host-wide share given up
+// (#1051), so a List is not held behind a guest that does not answer, and takes the
+// share back before it returns, whatever wait answered.
+//
+// ONLY A WAIT THAT MAKES, REMOVES AND RECORDS NOTHING: List takes the whole gate to
+// exclude the moments between a lease's reservation and its jail, and between its
+// jail's removal and its record's, and a lease inside wait is in neither. Its jail is
+// there, so List reports it as runState reads it, and reconciles nothing of it.
+//
+// TAKEN BACK ON A BOUND OF ITS OWN, never the caller's: what follows (a release, or an
+// unwind that removes the jail before its record) needs the share, and a caller that
+// gave up must not make the unwind run without it. A share that could not be taken
+// back is errHostShareLost, and its caller unwinds nothing; a later Destroy does.
+// A nil lock is one the caller does not hold, and wait runs as it is.
+func (l *leaseLock) withoutHost(ctx context.Context, wait func() error) error {
+	if l == nil {
+		return wait()
+	}
+
+	l.giveHost()
+
+	err := wait()
+
+	retake, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostShareRetake)
+	defer cancel()
+
+	asked := time.Now()
+	takeErr := l.takeHost(retake)
+
+	// SAID WHEN IT WAS SLOW, since a restore that waited here waited behind a List and the
+	// lifecycle operations in flight that List waited for.
+	if waited := time.Since(asked); waited > hostShareSlow {
+		l.p.log.Warn("waited to take a lease's host-wide lifecycle share back after its wait on a guest",
+			"waited", waited.Round(time.Millisecond), "error", takeErr)
+	}
+
+	if takeErr != nil {
+		return errors.Join(err, fmt.Errorf("%w: %w", errHostShareLost, takeErr))
+	}
+
+	return err
+}
+
+// hostShareRetake bounds the wait to take a lease's host-wide share back. A List holds
+// the whole gate while it reads the host's jails, asks each one's VMM whether it runs
+// and cleans up what interrupted launches left, and it is queued behind every lifecycle
+// operation in flight (a cold launch's clone, a Destroy's stop), and the retake behind
+// it, so the bound is the longest of those, not a List's.
+const hostShareRetake = 10 * time.Minute
+
+// hostShareSlow is how long a retake waits before it is said.
+const hostShareSlow = 5 * time.Second
+
+// errHostShareLost is a lease whose host-wide share, given up while it waited on its
+// guest, could not be taken back: nothing of it may be removed without the share, so
+// it is left for a later Destroy.
+var errHostShareLost = errors.New("the host-wide lifecycle share given up during a wait could not be taken back")
 
 // leaseLockStripes is how many lease locks a host keeps, and how many checkout locks.
 const leaseLockStripes = 256
@@ -120,13 +340,25 @@ func stripePath(stripes, key string) string {
 	return filepath.Join(stripes, strconv.Itoa(int(hash.Sum32()%leaseLockStripes))+".lock")
 }
 
-// flockLifecycle waits for one flock on path, in the mode how names.
+// flockLifecycle waits for one flock on path, in the mode how names, saying to
+// lifecycleWaits, when a test set it, that it found the lock held.
 func (p *Provider) flockLifecycle(ctx context.Context, path string, how int) (*os.File, error) {
-	return flockUnder(ctx, p.cfg.ChrootBase, path, how)
+	var waiting func()
+	if p.lifecycleWaits != nil {
+		waiting = func() { p.lifecycleWaits(path, how) }
+	}
+
+	return flockUnderNoting(ctx, p.cfg.ChrootBase, path, how, waiting)
 }
 
 // flockUnder waits for one flock on path, a file under base, in the mode how.
 func flockUnder(ctx context.Context, base, path string, how int) (*os.File, error) {
+	return flockUnderNoting(ctx, base, path, how, nil)
+}
+
+// flockUnderNoting is flockUnder, calling waiting, when given, once it first finds the
+// lock held.
+func flockUnderNoting(ctx context.Context, base, path string, how int, waiting func()) (*os.File, error) {
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return nil, fmt.Errorf("firecracker: create the lock directory %s: %w", base, err)
 	}
@@ -154,6 +386,11 @@ func flockUnder(ctx context.Context, base, path string, how int) (*os.File, erro
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
 			return nil, errors.Join(fmt.Errorf("firecracker: take the lock %s: %w", path, err),
 				lock.Close())
+		}
+
+		if waiting != nil {
+			waiting()
+			waiting = nil
 		}
 
 		select {
@@ -184,7 +421,8 @@ func (p *Provider) lifecycleExecFile(id string) string {
 }
 
 // reserveLifecycle publishes deployment authority before a launch creates anything
-// named after the lease. The caller holds lockLease through the whole launch.
+// named after the lease. The caller holds lockLease through the whole launch: its
+// stripe throughout, and its host-wide share but while a restore's fork proves itself.
 func (p *Provider) reserveLifecycle(ctx context.Context, id string) error {
 	if existing, found, err := p.findJail(id); err != nil {
 		return err

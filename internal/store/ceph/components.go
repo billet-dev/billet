@@ -25,7 +25,45 @@ const ComponentsKey = "billet.components"
 type GenerationComponents struct {
 	LeftOut   []string          `json:"left_out"`
 	Installed map[string]string `json:"installed"`
+
+	// Chrome is the digest of Chrome's directory the completion's guest reported (#1109),
+	// recorded under ChromeKey beside the record and never in it, empty where it reported
+	// none: an older billet reads the record strictly, and would refuse a field it lacks.
+	Chrome string `json:"-"`
+
+	// ChromeRefused is a completion whose guest said its digest of Chrome's directory was refused
+	// (#2168), recorded under ChromeRefusedKey for the same reason, and never beside a digest.
+	ChromeRefused bool `json:"-"`
 }
+
+// ChromeKey records, per generation, version 1 of the digest of Chrome's directory that its
+// completion's guest reported once it installed Chrome (#1109): what the guest said, never
+// billet's own proof of what the image holds.
+//
+// ABSENT MEANS NOTHING WAS REPORTED: a generation that installed no Chrome, or whose image's
+// billet predates the digest, or one imported before it was recorded.
+const ChromeKey = "billet.chrome_v1"
+
+// ChromeRefusedKey records, per generation, that its completion's guest said its digest of
+// Chrome's directory was refused (#2168), apart from a completion that said nothing of it: the
+// guest's word, which an operator may want to look at, since a browser golden built from the
+// generation reads Chrome unverified either way. Its one value is chromeRefusedWord.
+//
+// ABSENT MEANS NO REFUSAL WAS SAID: a digest was, or nothing was, or the generation was imported
+// before a refusal was recorded.
+const ChromeRefusedKey = "billet.chrome_v1_refused"
+
+// chromeRefusedWord is ChromeRefusedKey's one value.
+const chromeRefusedWord = "refused"
+
+// chromeDigestPattern is version 1 of a Chrome digest: a SHA-256 in lower-case hex.
+var chromeDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// IsChromeDigest reports whether s is version 1 of a digest of Chrome's directory.
+func IsChromeDigest(s string) bool { return chromeDigestPattern.MatchString(s) }
+
+// chromeComponent is the component a Chrome digest is recorded for (config.ComponentGoogleChrome).
+const chromeComponent = "google-chrome"
 
 var (
 	componentNamePattern    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -48,6 +86,23 @@ func (g *GenerationComponents) validate() error {
 		if slices.Contains(g.LeftOut[:i], name) {
 			return fmt.Errorf("ceph: component %s is left out twice", name)
 		}
+	}
+
+	if g.Chrome != "" && !IsChromeDigest(g.Chrome) {
+		return errors.New("ceph: a components record carries what is not a digest of Chrome's directory")
+	}
+
+	if _, installed := g.Installed[chromeComponent]; g.Chrome != "" && !installed {
+		return errors.New("ceph: a components record carries a digest of Chrome's directory and installed no Chrome")
+	}
+
+	if _, installed := g.Installed[chromeComponent]; g.ChromeRefused && !installed {
+		return errors.New("ceph: a components record carries a refused digest of Chrome's directory and " +
+			"installed no Chrome")
+	}
+
+	if g.ChromeRefused && g.Chrome != "" {
+		return errors.New("ceph: a components record carries both a digest of Chrome's directory and its refusal")
 	}
 
 	for name, version := range g.Installed {
@@ -275,6 +330,81 @@ func (c *Client) SetComponents(ctx context.Context, image, generation string,
 	}
 
 	return c.setGenerationMeta(ctx, ComponentsKey, image, generation, string(value))
+}
+
+// SetChrome records the digest of Chrome's directory a generation's completion reported.
+func (c *Client) SetChrome(ctx context.Context, image, generation, digest string) error {
+	if !IsChromeDigest(digest) {
+		return errors.New("ceph: refusing to record what is not a digest of Chrome's directory")
+	}
+
+	return c.setGenerationMeta(ctx, ChromeKey, image, generation, digest)
+}
+
+// SetChromeRefused records that a generation's completion said its digest of Chrome's directory
+// was refused (#2168).
+func (c *Client) SetChromeRefused(ctx context.Context, image, generation string) error {
+	return c.setGenerationMeta(ctx, ChromeRefusedKey, image, generation, chromeRefusedWord)
+}
+
+// ChromeRefused reports whether a generation's completion said its digest of Chrome's directory
+// was refused (#2168). A record that is not the one word is an error, never an absence.
+func (c *Client) ChromeRefused(ctx context.Context, image, generation string) (bool, error) {
+	if err := checkCloneName(image); err != nil {
+		return false, err
+	}
+
+	if _, ok := ParseGeneration(generation); !ok {
+		return false, fmt.Errorf("ceph: %q is not a generation billet published", generation)
+	}
+
+	out, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "image-meta", "get", image,
+		ChromeRefusedKey+"."+generation)
+	if err != nil {
+		if isNoSuchFile(err) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("ceph: could not read %s for %s@%s: %w", ChromeRefusedKey, image, generation, err)
+	}
+
+	if strings.TrimSuffix(string(out), "\n") != chromeRefusedWord {
+		return false, fmt.Errorf("ceph: the %s record of %s@%s is not one billet writes", ChromeRefusedKey,
+			image, generation)
+	}
+
+	return true, nil
+}
+
+// Chrome reports the digest of Chrome's directory a generation's completion reported. Found is
+// false for a generation that carries none; a record that is not one is an error, never an
+// absence.
+func (c *Client) Chrome(ctx context.Context, image, generation string) (string, bool, error) {
+	if err := checkCloneName(image); err != nil {
+		return "", false, err
+	}
+
+	if _, ok := ParseGeneration(generation); !ok {
+		return "", false, fmt.Errorf("ceph: %q is not a generation billet published", generation)
+	}
+
+	out, err := c.rbdCmd(ctx, false, "-p", c.cfg.ImagePool, "image-meta", "get", image,
+		ChromeKey+"."+generation)
+	if err != nil {
+		if isNoSuchFile(err) {
+			return "", false, nil
+		}
+
+		return "", false, fmt.Errorf("ceph: could not read %s for %s@%s: %w", ChromeKey, image, generation, err)
+	}
+
+	digest := strings.TrimSuffix(string(out), "\n")
+	if !IsChromeDigest(digest) {
+		return "", false, fmt.Errorf("ceph: the %s record of %s@%s is not a digest of Chrome's directory",
+			ChromeKey, image, generation)
+	}
+
+	return digest, true, nil
 }
 
 // Components reports what a generation left out and what was installed. Found is

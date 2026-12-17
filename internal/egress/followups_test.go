@@ -762,6 +762,109 @@ func TestAnOpenRoutedGuestGetsItsRulesBackAfterAFlush(t *testing.T) {
 	}
 }
 
+// AN OPEN ROUTED GUEST WHOSE RESTORE FAILS IS CLOSED, WHATEVER THE REASON (#2224): handed over with
+// its rules taken, it is restored from its record, and a restore that cannot reserve a mark would
+// otherwise leave it running with no rules at all, its refusal of the host's own and internal
+// ranges among them. It is lost and closed whole on its interface, failing closed.
+func TestAnOpenRoutedGuestWhoseRestoreFailsIsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	routed := Attachment{Key: guestKey, Interface: "bw-3", Network: "bw-3", Kind: Routed,
+		Gateway: netip.MustParsePrefix("127.0.0.1/8"), Upstream: netip.MustParseAddrPort("127.0.0.1:53")}
+	keepFile(t, h, routed, Observe())
+
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		h.slots[markBase|slot] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	lost := a != nil && a.lost
+	h.mu.Unlock()
+
+	if !lost {
+		t.Fatalf("an open routed guest whose restore failed is not lost: %+v\n%s", a,
+			strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	if closesWritten(f, routedTable, "bw-3") == 0 {
+		t.Fatalf("an open routed guest whose restore failed was not closed:\n%s", strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	// ITS RULES SAID UNRESTORED, its record having been read whole.
+	if state, ok := h.Routed(); !ok || state.Closed[guestKey] != ClosedUnrestored {
+		t.Fatalf("the guest was said closed %q, want %q", state.Closed[guestKey], ClosedUnrestored)
+	}
+
+	// AND SERVED AGAIN ONCE A MARK IS FREE.
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		delete(h.slots, markBase|slot)
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a = h.live[guestKey]
+	served := a != nil && !a.lost
+	h.mu.Unlock()
+
+	if !served {
+		t.Fatalf("the guest was not served again once a mark was free: %+v", a)
+	}
+}
+
+// AN OPEN ROUTED GUEST WHOSE INTERFACE ANOTHER GUEST HOLDS IS NOT BOOKED CLOSED (#2224): nothing of
+// its own is written there, the name and its traffic being that guest's, so saying it closed would
+// be a report of a close nothing made; it stays unrestored, asked again at the next recovery.
+func TestAnOpenRoutedGuestOnAnotherGuestsNameStaysUnrestored(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	const other = "billet-fedcba9876543210fedcba9876543210"
+
+	holder := Attachment{Key: other, Interface: "bw-3", Network: "bw-3", Kind: Routed,
+		Gateway: netip.MustParsePrefix("127.0.0.1/8"), Upstream: netip.MustParseAddrPort("127.0.0.1:53")}
+	if err := h.Attach(t.Context(), holder, Observe()); err != nil {
+		t.Fatal(err)
+	}
+
+	routed := holder
+	routed.Key = guestKey
+	keepFile(t, h, routed, Observe())
+
+	before := len(f.allScripts())
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true, other: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	_, unrestored := h.unrestored[guestKey]
+	h.mu.Unlock()
+
+	if a != nil {
+		t.Fatalf("a guest on another guest's name was booked: %+v", a)
+	}
+
+	if !unrestored {
+		t.Error("a guest on another guest's name was settled, so it would not be asked again")
+	}
+
+	if slices.ContainsFunc(f.allScripts()[before:], func(s string) bool { return strings.Contains(s, "job_"+guestKey) }) {
+		t.Fatalf("something of the guest was written on another guest's name: %q", f.allScripts()[before:])
+	}
+}
+
 // A PORTS ELEMENT TAKES ITS FORWARDING CHAIN WITH IT, listed or not (#1296): a flush that
 // stopped partway can leave it beside no deny chain, and the chain would be left with nothing
 // to find it by.
@@ -1347,6 +1450,58 @@ func pathOfLen(n int) string {
 	return s
 }
 
+// A STALE NAME HELD BECAUSE A DEVICE COULD NOT BE PROBED SAYS SO, AND ONE PROVED PRESENT OUTRANKS IT
+// (#1344): every other name the guest's rules and record hold is asked before a reason is given, so
+// the reason never depends on the order they are asked in.
+func TestAHeldNameSaysWhichProbeCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		tapPresent bool
+		says       string
+		notSays    string
+	}{
+		"another name present": {tapPresent: true, says: "whose guest may still run on", notSays: "could not be told"},
+		"no name proved":       {says: "whether bt-5 is there could not be told"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			probe := func(iface string) (bool, error) {
+				switch iface {
+				case guestTap:
+					if tc.tapPresent {
+						return true, nil
+					}
+
+					return false, errors.New("probe failed")
+				case "bt-5":
+					return false, errors.New("probe failed")
+				}
+
+				return false, nil
+			}
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+			f.guests = guestsMap("bt-2", "job_"+guestKey, "bt-5", "job_"+guestKey)
+
+			h := aHost(t, f, WithLinkProbe(probe))
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+
+			err := h.NameFree(t.Context(), "bt-2", BridgePort)
+			if !errors.Is(err, ErrNameHeld) {
+				t.Fatalf("NameFree on a stale name = %v, want it held", err)
+			}
+
+			if !strings.Contains(err.Error(), tc.says) || (tc.notSays != "" && strings.Contains(err.Error(), tc.notSays)) {
+				t.Fatalf("the refusal %q, want it to say %q and not %q", err, tc.says, tc.notSays)
+			}
+		})
+	}
+}
+
 // RULES WHOSE GUEST'S OWN DISPATCH A FLUSH TOOK KEEP THEIR STALE ONE WHILE THE GUEST'S DEVICE
 // IS THERE (#1296): its file, naming where it runs, is all that restores it, so an attach on
 // the stale name before the guest is adopted is refused, and takes neither rules nor file.
@@ -1395,8 +1550,15 @@ func TestRulesWhoseGuestLostItsDispatchKeepTheStaleOneUntilAdopted(t *testing.T)
 		t.Fatalf("the record's read = %v, want one that failed, so this proves nothing", err)
 	}
 
-	if err := h.NameFree(t.Context(), "bt-2", BridgePort); !errors.Is(err, ErrNameHeld) {
+	// AND SAYS WHY (#1344): the record could not be read, not that the guest runs on another name.
+	err := h.NameFree(t.Context(), "bt-2", BridgePort)
+	if !errors.Is(err, ErrNameHeld) {
 		t.Fatalf("the owner offered the stale name of a guest whose file could not be read: %v", err)
+	}
+
+	if !strings.Contains(err.Error(), "its record could not be read") ||
+		strings.Contains(err.Error(), "whose guest may still run on") {
+		t.Errorf("the refusal gives another reason than the record that could not be read: %v", err)
 	}
 }
 

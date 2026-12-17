@@ -156,6 +156,9 @@ type ControlPlane struct {
 	// previewObserver joins the edge's breaches of the preview contract to the metrics
 	// endpoint, either of which may start first; it counts nothing until one attaches.
 	previewObserver *previewCounter
+	// workspacesGuard is the served edge's guard of the workspaces installations' allowances (#2102), none
+	// until an edge listens; a scrape reads what it holds.
+	workspacesGuard *guardRef
 
 	// self is the address OpenControlPlane made this plane at, for the reason a
 	// Controller records its own: the proofs were earned against what is there,
@@ -301,9 +304,10 @@ func OpenControlPlane(
 	// AND EACH TARGET'S COMMENTS APP, where the deployment turned comments on (#519): a key that
 	// cannot be read is logged and stops nothing else.
 	serverOpts = append(serverOpts, server.WithAlerts(alerts),
-		server.WithPullRequestComments(BuildPullRequestComments(cfg, slog.Default())))
+		server.WithPullRequestComments(BuildPullRequestComments(ctx, cfg, slog.Default())))
 
 	cp := &ControlPlane{
+		workspacesGuard: &guardRef{},
 		listenerTimings: &server.ListenerTimings{},
 		wireRoutes:      &wireRoutes{},
 		previewObserver: &previewCounter{},
@@ -768,12 +772,16 @@ func (c *Controller) Schedule(
 		serverOpts = append(serverOpts, server.WithForegroundLaunches())
 	}
 
-	if opts.DryRun {
+	switch {
+	case opts.DryRun:
 		serverOpts = append(serverOpts, server.AdvertiseNothing())
 
 		fmt.Fprintf(cp.host.Out, "billet server (DRY RUN): %d tiers, advertising ZERO capacity.\n", len(cp.cfg.Tiers))
 		fmt.Fprintf(cp.host.Out, "Scale sets are created and polled; no job will be accepted.\n")
-	} else {
+	case !cp.cfg.Server.RunsJobs():
+		fmt.Fprintf(cp.host.Out, "billet server: no jobs (server.jobs is false), ceiling %d vCPU / %s\n",
+			cp.cfg.Server.MaxVCPU, cp.cfg.Server.MaxMemory)
+	default:
 		fmt.Fprintf(cp.host.Out, "billet server: %d tiers, ceiling %d vCPU / %s\n",
 			len(cp.cfg.Tiers), cp.cfg.Server.MaxVCPU, cp.cfg.Server.MaxMemory)
 	}
@@ -927,8 +935,9 @@ func (c *Controller) Schedule(
 			NewControllerCredentialSweep(cp.allocator, cp.db, awscreds.Default(), slog.Default())),
 	)
 
-	// A DEVELOPER'S PLANE RUNS NO JOB (#1031): with no tier it waits for its stop.
-	if cp.dev {
+	// A DEVELOPER'S PLANE RUNS NO JOB (#1031), and NOR DOES ONE CONFIGURED TO RUN NONE (#2198): with
+	// no tier it runs no listener, and all else a plane runs.
+	if cp.dev || !cp.cfg.Server.RunsJobs() {
 		serverOpts = append(serverOpts, server.WithoutJobs())
 	}
 

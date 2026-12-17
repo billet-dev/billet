@@ -30,10 +30,9 @@ import (
 // caller to hand back to the service account.
 
 // ErrSealingKeysNotHere is a deployment whose identity lives in a store: its keys
-// are kept as files under the file identity backend only so far, as a workspaces
-// App's key is (#991).
+// are kept as files under the file identity backend only so far (#2150).
 var ErrSealingKeysNotHere = errors.New("sealing keys are kept as files under the file identity " +
-	"backend only so far (" + config.WorkspacesAppKeyFollowUp + "), and this deployment keeps its identity in a store")
+	"backend only so far (#2150), and this deployment keeps its identity in a store")
 
 // ErrSealingKeyNotHeld is the ledger's current key not held here, or not as the
 // ledger recorded it: nothing is minted or rotated over it, and it is imported.

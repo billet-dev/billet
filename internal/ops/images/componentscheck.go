@@ -21,6 +21,10 @@ type componentsChecker interface {
 	ResolveGeneration(ctx context.Context, image, guestContract string) (string, error)
 	Generations(ctx context.Context, image string) ([]ceph.Generation, error)
 	GuestContract(ctx context.Context, image, generation string) (string, bool, error)
+	// Chrome is the digest of Chrome's directory a generation's completion said (#1109).
+	Chrome(ctx context.Context, image, generation string) (string, bool, error)
+	// ChromeRefused is whether that completion said its digest was refused (#2168).
+	ChromeRefused(ctx context.Context, image, generation string) (bool, error)
 	componentsReader
 }
 
@@ -63,6 +67,37 @@ func ReportImageComponents(ctx context.Context, env cli.Env, cfg *config.Config)
 			cfg.Release.AutomaticUpdates()) {
 			fmt.Fprintf(env.Stdout, "images   %s\n", line)
 		}
+	}
+}
+
+// chromeLine says what a generation's completion said of Chrome's directory (#1109), in words that
+// say whose word it is, and could-not-tell where its record could not be read.
+func chromeLine(ctx context.Context, store componentsChecker, who, image, generation string) string {
+	_, recorded, err := store.Chrome(ctx, image, generation)
+	if err != nil {
+		return fmt.Sprintf("%s: could not tell what its completion said of Chrome's directory: %v", who, err)
+	}
+
+	if recorded {
+		return fmt.Sprintf("%s, whose completion's guest said a digest of Chrome's directory, which a browser "+
+			"golden built from it compares at its hold (the guest's word, not billet's proof)", who)
+	}
+
+	refused, err := store.ChromeRefused(ctx, image, generation)
+
+	switch {
+	case err != nil:
+		return fmt.Sprintf("%s: could not tell what its completion said of Chrome's directory: %v", who, err)
+	case refused:
+		return fmt.Sprintf("%s, whose completion's guest said its digest of Chrome's directory was refused (a file "+
+			"of it open for writing, a filesystem without leases, a name that is no file, directory or link, a mount, "+
+			"a bound passed, or a read that failed, for example), so a browser golden built from it reads Chrome "+
+			"unverified; the guest's word, worth a look before `billet images pull` completes another", who)
+	default:
+		return fmt.Sprintf("%s, whose completion said no digest of Chrome's directory, so a browser golden built "+
+			"from it reads Chrome unverified: for example, its image's billet takes no digest, answered as one that takes none, or "+
+			"could not be run, or a billet that recorded none completed it (before #1109, or a refusal "+
+			"before #2168)", who)
 	}
 }
 
@@ -138,6 +173,12 @@ func componentLines(ctx context.Context, store componentsChecker, use tierImageU
 	var lines []string
 	if len(installed) > 0 {
 		lines = append(lines, fmt.Sprintf("%s, completed with %s", who, strings.Join(installed, ", ")))
+	}
+
+	// WHAT ITS COMPLETION SAID OF CHROME'S DIRECTORY (#1109), the completion guest's word, which a
+	// browser golden built from it compares at its hold.
+	if _, chrome := record.Installed[string(config.ComponentGoogleChrome)]; chrome {
+		lines = append(lines, chromeLine(ctx, store, who, image, generation))
 	}
 	if len(notAccepted) > 0 {
 		lines = append(lines, fmt.Sprintf("%s, whose image leaves out %s: this deployment has not "+

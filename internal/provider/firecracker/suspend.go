@@ -1013,6 +1013,12 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 		undo = append(undo, fmt.Errorf("remove the checkout's snapshot: %w", err))
 	}
 
+	// ONLY ONCE ITS STORAGE IS PROVED UNDONE: a crash here tests the boundary between that and its
+	// VMM's resume, never one with a snapshot left.
+	if len(undo) == 0 {
+		crashAt(crashUndoInvalidated)
+	}
+
 	// THE GUEST RUNS AGAIN BEFORE IT IS ASKED TO LET GO: a paused one answers nothing. Resumed only
 	// once it answers paused, as this jail's, and proved running after.
 	// LET GO OF ONCE ITS VMM RUNS, whatever its storage answered: a guest kept frozen for a store's
@@ -1022,8 +1028,13 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 		resumeErr = p.resumeProved(ctx, j, p.apiAs(j.socket(), res.UID))
 	}
 
-	if resumeErr != nil {
+	switch {
+	case resumeErr != nil:
 		undo = append(undo, resumeErr)
+	case !ended && len(undo) == 0:
+		// ITS STORAGE UNDONE AND ITS VMM PROVED RUNNING, before its guest is asked to let go; never
+		// one proved ended, or one whose storage was left.
+		crashAt(crashUndoResumed)
 	}
 
 	// A BARRIER NEVER ASKED IS NEVER LET GO OF (#1687): its guest holds none, and a service not

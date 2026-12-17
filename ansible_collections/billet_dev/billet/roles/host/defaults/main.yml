@@ -11,6 +11,20 @@ billet_github_private_key_src: "{{ lookup('env', 'BILLET_GITHUB_PRIVATE_KEY_PATH
 # is already there. Needed on the first converge only; the installed file is
 # enough afterwards.
 billet_github_target_key_srcs: {}
+# A target's SECOND APPS' private keys (#991): its workspaces App's and its
+# comments App's, each a mapping of the target's name (`default` for the github
+# block) to a local file holding the key `billet github-app create --workspaces`
+# or `--comments` wrote. Each is installed where that command names it,
+# /etc/billet/workspaces-app-private-key.pem or comments-app-private-key.pem for
+# the github block and -<name>.pem beside them for a further target, under the
+# rule every App key follows: the role manages exactly that path, refuses a key
+# for an App the config does not declare or names another path for, and never
+# replaces a key that is already there. A key that is not there is NOT refused:
+# billet refuses workspaces, or comments, alone until it is, and the runners must
+# not stop for it. Under server.identity.backend aws-ssm the identity store keeps
+# these keys, and a source passed here is refused.
+billet_workspaces_app_key_srcs: {}
+billet_comments_app_key_srcs: {}
 
 # The control plane's ENVIRONMENT, rendered to /etc/billet/server.env (0640
 # root:billet) and named by the server unit as an EnvironmentFile.

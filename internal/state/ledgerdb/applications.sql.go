@@ -446,6 +446,7 @@ SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key
    AND kind NOT IN ('key_used', 'session_started', 'session_ended', 'session_release_asked', 'context_created',
                     'context_read', 'context_written', 'context_deleted', 'live_view_minted', 'live_view_revoked',
                     'live_view_opened')
+   AND kind <> 'context_egress_changed'
  ORDER BY at DESC, id DESC
  LIMIT CAST($2 AS BIGINT)
 `
@@ -457,9 +458,10 @@ type ListApplicationEventsParams struct {
 
 // What was done to one application, newest first, bounded: never the audit's own records
 // of what was done with what billet runs for it, which the audit's export reads. THE KINDS
-// LEFT OUT ARE application.AuditEvents, in the very words of migration 125's partial index
-// application_events_shown_idx, which this read is served by (a test holds both to the Go
-// set): a busy key's minutes are never walked past to find them.
+// LEFT OUT ARE application.AuditEvents: those migration 125's partial index
+// application_events_shown_idx names, in its very words, which this read is served by, and each
+// kind added since by a term of its own (a test holds both to the Go set): a busy key's minutes
+// are never walked past to find them.
 func (q *Queries) ListApplicationEvents(ctx context.Context, arg ListApplicationEventsParams) ([]ApplicationEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listApplicationEvents, arg.ApplicationID, arg.MaxRows)
 	if err != nil {
@@ -937,6 +939,27 @@ func (q *Queries) ReadApplicationKeysByID(ctx context.Context, packed string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const readApplicationOwnerID = `-- name: ReadApplicationOwnerID :one
+SELECT CAST(COALESCE(MAX(CASE WHEN owner_login = $1 THEN owner_id END), MAX(owner_id) + 1, 1)
+            AS BIGINT) AS owner_id
+  FROM applications
+ WHERE owner_type = $2
+`
+
+type ReadApplicationOwnerIDParams struct {
+	OwnerLogin string
+	OwnerType  string
+}
+
+// The id an owner of a type that is billet's own space (an operator owner, ADR-065) holds: the one an
+// application ever owned by that login was given, or the next above every id of the type, from 1.
+func (q *Queries) ReadApplicationOwnerID(ctx context.Context, arg ReadApplicationOwnerIDParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, readApplicationOwnerID, arg.OwnerLogin, arg.OwnerType)
+	var owner_id int64
+	err := row.Scan(&owner_id)
+	return owner_id, err
 }
 
 const readBrowserSessionEmbedOrigins = `-- name: ReadBrowserSessionEmbedOrigins :many

@@ -13,6 +13,38 @@ Sessions run where the control plane has `server.browsers` ([configuration](../r
 
 A timeout only asks for the session's release: it ends when its VMM is proved gone, never on the clock.
 
+### A deployment that runs browser sessions alone
+
+A control plane that runs no GitHub Actions job says `server.jobs: false` and names no tier ([configuration](../reference/configuration.md)): it runs no scale-set listener and nothing of GitHub's, rather than refusing to run with nothing to listen for, but still reaps abandoned leases, keeps its retention, delivers owed alert notices and drives its rollouts, and `billet check` says `jobs     none`. Everything else of a control plane is as it is: its ledger, its edge and the applications' API, browser sessions and contexts, events and webhooks, and its nodes over the wire. It may keep its `github:` target, for applications owned by GitHub accounts its installation proves and an edge people sign in to ([#2198](https://github.com/billet-dev/billet/issues/2198)), or serve no GitHub at all ([ADR-065](../reference/decisions/adr-065-a-deployment-with-no-github.md)), below. A tier named beside `server.jobs: false` is refused, since a tier no listener runs would strand its scale set unseen.
+
+```yaml
+server:
+  jobs: false
+  browsers:
+    golden_images: [ubuntu-2404-x64@verified]
+```
+
+**A deployment with no GitHub at all** ([ADR-065](../reference/decisions/adr-065-a-deployment-with-no-github.md), [#2199](https://github.com/billet-dev/billet/issues/2199)) names `server.jobs: false` and no `github:` section and no `targets:`. It trusts nothing of any other deployment: its operators are whoever runs its host, its applications' owners are names those operators give, and its edge signs nobody in.
+
+```yaml
+server:
+  listen: 127.0.0.1:7717
+  state_dir: /var/lib/billet/server
+  max_vcpu: 64
+  max_memory: 256GiB
+  jobs: false
+  browsers:
+    golden_images: [ubuntu-2404-x64@verified]
+  edge:
+    listen: 0.0.0.0:8443
+    allow_remote: true
+    public_url: https://browsers.example.com
+    tls: {cert_file: /etc/billet/edge.crt, key_file: /etc/billet/edge.key}
+    applications: {}
+```
+
+Register an application with an owner you name, and make it a key: `billet applications create --name backend --operator-owner platform`, then `billet applications keys create backend --scopes browser:sessions,browser:live-view`. The edge serves the application routes, the live views and the anonymous viewer page; a person's sign-in answers that there is nothing to sign in with. `billet check` says the control plane serves no GitHub, `billet local up` starts it on its configuration's word (never under `BILLET_MAINTENANCE`), and `billet local backup` writes an archive that says it has no App key, which restores only beside a configuration with no GitHub either. The configuration refuses what is GitHub's: workspaces (a `server.workspaces` block holding its `network` alone is kept, for the sessions' egress rules), a token broker, pull-request comments, a model credential for agents, the SSH gateway, the edge's GitHub sign-in, its tokens and fleet view, any issuer, and previews or push on its edge. A scale set the ledger still records from when the deployment served GitHub is reported at every start: remove it with `billet teardown` from a configuration that serves its target.
+
 ## The nodes that run them
 
 A session runs only on a Firecracker node at wire 90 or newer, the first that refuses it what a workspace is refused ([#1469](https://github.com/billet-dev/billet/issues/1469)), that said it runs them; a session an older node started runs on there until it is released, refused only what the host's rules around every workspace refuse. A node works that out once, when it starts, and says the same at every registration until it restarts; it checks again before each launch, and refuses one it cannot start. It runs them when all of these hold:
@@ -36,7 +68,7 @@ A session's node need not be bare metal. A Firecracker node on an EC2 nested-vir
 
 ## Browser goldens
 
-A session is restored from a browser golden, built once from one of `golden_images` and captured at its hold, as a workspace's golden is ([Workspaces](workspaces.md#goldens)); it has no repository, and no workspace is restored from it.
+A session is restored from a browser golden, built once from one of `golden_images` and captured at its hold, as a workspace's golden is ([Workspaces](workspaces.md#goldens)); it has no repository, and no workspace is restored from it. On Firecracker a browser golden is built with at least 1.5 GiB of memory: a guest from an image since #2156 runs each launch in a cgroup of its own, bounded by the guest's memory less 512 MiB for the rest of the guest and 256 MiB for the engine, and its engine refuses to serve where that leaves a launch less than 256 MiB. Each session's node logs whether its engine ends its launches by their cgroups or by its older sweep of the browser account.
 
 ```bash
 billet workspaces goldens build --browser --image ubuntu-2404-x64@verified --vcpu 2 --memory 4GiB --by alice
@@ -81,5 +113,5 @@ A keep-alive's session is the control plane's: it is listed with `keep_alive` an
 ## When a session does not start
 
 - **`503` at its start:** read its message first. Either may leave the outcome unknown: a start tries each browser golden in turn, and a refusal for room on one can stand for a write whose outcome was not read on the next, so list the application's sessions before asking again, or a second may be started and charged. One that says the session could not be read or recorded just now is the ledger's. One that says nothing can take it now is placement: check that a node at a site `sites` names (when it names any), and that said it refuses its own public address (when `require_own_address` is set; `billet status` names each node's answer), runs Firecracker at wire 90 or newer and says it runs sessions (each item under [The nodes that run them](#the-nodes-that-run-them)), that a browser golden is published, and that a node has room for its shape.
-- **`failed` soon after `starting`:** read the session's `release_reason` first (`explicit`, `absolute_timeout`, `application_removed`, `failed_start` for a start not proved within `start_timeout`, `operator`, `context_deleted`, `context_unavailable`, `site_not_offered` or `keep_alive`, a keep-alive's session whose probe answered or could not; `idle_timeout` is only a running session's, which ends `released`): a session released before its start was proved ends `failed` too, whether or not a node was ever asked. One with no release reason ended when its compute did with no start recorded: the ledger's record of its compute says how (the node's proof that the start started nothing, `the node proved nothing started: …` and what it answered; its node answering twice that it had no such instance, before the start was recorded; or an operator's `force-gone` on a decommissioned host). When the guest's engine answers that it is too old, that it has no Chrome, or another answer it can never change, the node destroys the fork and then answers that nothing started once it finds the fork gone (a destroy that fails leaves the outcome open, and the compute charged): most often the golden's image does not carry a Chrome that runs, because the node that completed the image did not accept `google-chrome` then. An engine that never listens (an image that predates the engine, or a guest whose engine never started) is asked again until a timeout releases the session: `start_timeout` (`failed_start`), or a lifetime that ran out before it (`absolute_timeout`); when both have passed by the controller's next look, `failed_start` is the one recorded.
+- **`failed` soon after `starting`:** read the session's `release_reason` first (`explicit`, `absolute_timeout`, `application_removed`, `failed_start` for a start not proved within `start_timeout`, `operator`, `context_deleted`, `context_unavailable`, `site_not_offered`, `keep_alive`, a keep-alive's session whose probe answered or could not, or `egress_mismatch` and `egress_unmeasured`, a strict context's session refused at its start for its address, [strict contexts](applications.md#strict-contexts); `idle_timeout` is only a running session's, which ends `released`): a session released before its start was proved ends `failed` too, whether or not a node was ever asked. One with no release reason ended when its compute did with no start recorded: the ledger's record of its compute says how (the node's proof that the start started nothing, `the node proved nothing started: …` and what it answered; its node answering twice that it had no such instance, before the start was recorded; or an operator's `force-gone` on a decommissioned host). When the guest's engine answers that it is too old, that it has no Chrome, or another answer it can never change, the node destroys the fork and then answers that nothing started once it finds the fork gone (a destroy that fails leaves the outcome open, and the compute charged): most often the golden's image does not carry a Chrome that runs, because the node that completed the image did not accept `google-chrome` then. An engine that never listens (an image that predates the engine, or a guest whose engine never started) is asked again until a timeout releases the session: `start_timeout` (`failed_start`), or a lifetime that ran out before it (`absolute_timeout`); when both have passed by the controller's next look, `failed_start` is the one recorded.
 - **`releasing` that does not end:** the node has not proved the VMM gone, or a persisting session is still saving. The session stays charged until the proof, as a workspace would. For a host that is gone for good, decommission it, and then record that its compute is gone with `billet workspaces force-gone <compute> --by NAME` ([CLI](../reference/cli.md)): the decommission alone does not settle it.

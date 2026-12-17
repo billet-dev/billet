@@ -40,7 +40,8 @@ export function createRequestOf(fields: CreateFields): CreateRequest {
   }
   if (fields.prompt.trim() !== "") {
     req.prompt = fields.prompt;
-    req.permission_mode = fields.mode;
+    // THE API'S WORD for what a person chose, which it judges.
+    req.permission_mode = fields.mode as NonNullable<CreateRequest["permission_mode"]>;
   }
   if (fields.host !== "") {
     req.host = fields.host;

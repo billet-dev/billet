@@ -52,11 +52,11 @@ func TestARunIsMeasuredByTheWholeIntervalsInsideIt(t *testing.T) {
 	}
 	tl := usage.Timeline{First: at, Points: points}
 
-	if _, measured := runCores(tl, at.Add(4*time.Second), at.Add(11*time.Second)); measured {
+	if _, measured := coresOver(tl, at.Add(4*time.Second), at.Add(11*time.Second)); measured {
 		t.Error("a run of seven seconds, whole intervals covering five, was measured")
 	}
 
-	cores, measured := runCores(tl, at.Add(4500*time.Millisecond), at.Add(100*time.Second))
+	cores, measured := coresOver(tl, at.Add(4500*time.Millisecond), at.Add(100*time.Second))
 	if !measured || cores != 0 {
 		t.Errorf("a run idle inside its whole intervals: %v cores, measured %t; want 0, measured", cores, measured)
 	}
@@ -83,9 +83,17 @@ func TestAGapInsideARunCountsAgainstIt(t *testing.T) {
 	}
 	tl := usage.Timeline{First: at, Points: points}
 
-	if _, measured := runCores(tl, at.Add(time.Second), at.Add(201*time.Second)); measured {
+	if _, measured := coresOver(tl, at.Add(time.Second), at.Add(201*time.Second)); measured {
 		t.Error("a run whose whole intervals the host saw 175 s of 200 was measured")
 	}
+}
+
+// coresOver is runCores over what tl says of the window from from to to, as a row of it reads back.
+func coresOver(tl usage.Timeline, from, to time.Time) (float64, bool) {
+	rw := tl.RunWindowOf(from, to)
+
+	return runCores(alloc.JobRunWindow{Readable: true, Span: rw.Span, Covered: rw.Covered, Inner: rw.Inner,
+		InnerSpan: rw.InnerSpan, InnerCovered: rw.InnerCovered, InnerCPUMicros: rw.InnerCPUMicros})
 }
 
 // noDetails is a window with no run's detail.

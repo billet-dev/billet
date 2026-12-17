@@ -33,7 +33,7 @@ describe("the account's notifications", () => {
       { onRemove },
     );
 
-    expect(screen.getByText("Chrome or Android")).toBeTruthy();
+    expect(screen.getByText("Chrome, Chromium or Android")).toBeTruthy();
     expect(screen.getByText(/, from this session$/)).toBeTruthy();
     expect(screen.getByText("A browser")).toBeTruthy();
 

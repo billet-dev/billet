@@ -112,7 +112,7 @@ describe("a workspace's page offers its terminal", () => {
   );
 
   it("to its owner and a collaborator while it runs, and to nobody else", async () => {
-    for (const role of ["owner", "collaborator"]) {
+    for (const role of ["owner", "collaborator"] as const) {
       await render(page(aWorkspace({ role })));
       expect(screen.getByText("the terminal")).toBeTruthy();
     }

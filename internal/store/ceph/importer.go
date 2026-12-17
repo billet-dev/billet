@@ -376,7 +376,7 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 		return "", fmt.Errorf("ceph: could not publish %s@%s: %w", image, generation, err)
 	}
 
-	attemptedMetadata := append(make([]string, 0, 6), recorded...)
+	attemptedMetadata := append(make([]string, 0, 7), recorded...)
 
 	// RECORDED PER GENERATION, because a tier boots a generation rather than the
 	// head. A single head-level key describes the LAST import, which is not what
@@ -449,6 +449,39 @@ func (c *Client) importSnapshot( //nolint:nonamedreturns // the deferred unmap r
 
 			return "", fmt.Errorf("ceph: %s could not be published because its components could "+
 				"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
+		}
+
+		// WHAT ITS COMPLETION SAID OF CHROME, withdrawn without it like the rest: a generation
+		// that installed Chrome and does not say what its completion reported of it reads as one
+		// whose completion reported nothing (#1109).
+		if components.Chrome != "" {
+			attemptedMetadata = append(attemptedMetadata, ChromeKey)
+			if setErr := c.SetChrome(ctx, image, generation, components.Chrome); setErr != nil {
+				if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
+					return "", fmt.Errorf("ceph: %s@%s was published, its Chrome digest could not be "+
+						"recorded (%w), and it could not be withdrawn (%w)",
+						image, generation, setErr, rmErr)
+				}
+
+				return "", fmt.Errorf("ceph: %s could not be published because its Chrome digest could "+
+					"not be recorded; the snapshot has been withdrawn: %w", image, setErr)
+			}
+		}
+
+		// AND A REFUSAL OF IT (#2168), withdrawn without it the same way: a generation whose
+		// digest was refused and does not say so reads as one whose completion said nothing.
+		if components.ChromeRefused {
+			attemptedMetadata = append(attemptedMetadata, ChromeRefusedKey)
+			if setErr := c.SetChromeRefused(ctx, image, generation); setErr != nil {
+				if rmErr := c.withdrawGeneration(ctx, image, generation, attemptedMetadata); rmErr != nil {
+					return "", fmt.Errorf("ceph: %s@%s was published, its Chrome digest's refusal could "+
+						"not be recorded (%w), and it could not be withdrawn (%w)",
+						image, generation, setErr, rmErr)
+				}
+
+				return "", fmt.Errorf("ceph: %s could not be published because its Chrome digest's "+
+					"refusal could not be recorded; the snapshot has been withdrawn: %w", image, setErr)
+			}
 		}
 	}
 

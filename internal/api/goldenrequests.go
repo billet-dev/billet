@@ -102,7 +102,7 @@ func (o *WorkspaceOps) RequestGolden(ctx context.Context, g *webauth.Grant, req 
 	// ANOTHER PERSON'S OPEN REQUEST IS ANSWERED AS A SHOW SAYS IT: its id, state and when it was
 	// asked, never who asked, their words, or how it was decided.
 	if pending && r.RequestedByID != owner.ID {
-		answer = GoldenRequest{ID: r.ID, Repository: r.Scope, State: string(r.State), RequestedAt: r.RequestedAt}
+		answer = GoldenRequest{ID: r.ID, Repository: r.Scope, State: apiwire.GoldenRequestState(r.State), RequestedAt: r.RequestedAt}
 	}
 
 	return GoldenRequestResponse{GoldenRequest: answer, Pending: pending}, nil
@@ -203,7 +203,7 @@ func (o *WorkspaceOps) repositoryRequestOf(ctx context.Context, ws workspace.Wor
 // goldenRequestOf is a request as its requester reads it.
 func goldenRequestOf(r *workspace.GoldenRequest) GoldenRequest {
 	return GoldenRequest{ID: r.ID, Repository: r.Scope, RequestedBy: r.RequestedBy, Note: r.Note,
-		State: string(r.State), RequestedAt: r.RequestedAt, Golden: r.GoldenID, DecidedAt: r.DecidedAt,
+		State: apiwire.GoldenRequestState(r.State), RequestedAt: r.RequestedAt, Golden: r.GoldenID, DecidedAt: r.DecidedAt,
 		Detail: r.Detail}
 }
 

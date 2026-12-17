@@ -14,7 +14,7 @@ func TestATierWidePredictionIsNotShownToARepositorysReader(t *testing.T) {
 
 	read := func(level alloc.RuntimeLevel) map[string]any {
 		t.Helper()
-		r := Record{Prediction: &PredictionJSON{MedianSeconds: 60, P90Seconds: 90, Samples: 3, Level: string(level)}}
+		r := Record{Prediction: &PredictionJSON{MedianSeconds: 60, P90Seconds: 90, Samples: 3, Level: PredictionLevel(level)}}
 		raw, err := r.ForRepositoryReader()
 		if err != nil {
 			t.Fatal(err)

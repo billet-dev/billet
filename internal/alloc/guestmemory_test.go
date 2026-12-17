@@ -262,8 +262,8 @@ func TestAReportThatIsNotBase64IsReadAsNoBytes(t *testing.T) {
 	}
 	for _, p := range page {
 		bad := p.LeaseID == leaseNamed(2)
-		if bad != (p.Data == nil) {
-			t.Errorf("lease %s read %q", p.LeaseID, p.Data)
+		if bad != (p.Data == nil) || bad != p.Unreadable {
+			t.Errorf("lease %s read %q, unreadable %v", p.LeaseID, p.Data, p.Unreadable)
 		}
 	}
 }

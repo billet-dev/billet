@@ -191,7 +191,9 @@ func cmdServer(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []strin
 	if cfg.Server == nil {
 		return fmt.Errorf("%s has no server section", *cfgPath)
 	}
-	if len(cfg.GitHubTargets()) == 0 {
+	// A CONTROL PLANE THAT SERVES NO GITHUB (ADR-065) is one its configuration says it is, which
+	// validation has held to running no job.
+	if len(cfg.GitHubTargets()) == 0 && !cfg.ServesNoGitHub() {
 		return fmt.Errorf("%s has no github section and no targets; run `billet github-app create` first", *cfgPath)
 	}
 
@@ -228,6 +230,8 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeThinPool(ctx, env, args[1:])
 		case "lvm-devices":
 			return host.NodeLVMDevices(ctx, env, args[1:])
+		case "jail-uids":
+			return host.NodeJailUIDs(ctx, env, args[1:])
 		case "backup":
 			return host.NodeBackup(ctx, env, args[1:])
 		case "restore":

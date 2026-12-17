@@ -154,6 +154,7 @@ type ReadOps interface {
 	ListRolloutNodes(ctx context.Context, rolloutID string) ([]ledgerdb.ListRolloutNodesRow, error)
 	ListRunningLeasesWithReplacedHolder(ctx context.Context, arg ledgerdb.ListRunningLeasesWithReplacedHolderParams) ([]ledgerdb.ListRunningLeasesWithReplacedHolderRow, error)
 	ListScaleSets(ctx context.Context, org string) ([]ledgerdb.ListScaleSetsRow, error)
+	ListAllScaleSets(ctx context.Context) ([]ledgerdb.ListAllScaleSetsRow, error)
 	ListServiceableRunnerLeaseIDs(ctx context.Context, tier string) ([]string, error)
 	ListTierReleases(ctx context.Context) ([]ledgerdb.TierRelease, error)
 	LiveCertsFor(ctx context.Context, arg ledgerdb.LiveCertsForParams) ([]ledgerdb.IssuedCert, error)
@@ -267,6 +268,8 @@ type ReadOps interface {
 	ReadPushNotified(ctx context.Context, workspaceID string) (ledgerdb.PushNotified, error)
 	ListJobGuestReportMemoryPage(ctx context.Context,
 		arg ledgerdb.ListJobGuestReportMemoryPageParams) ([]ledgerdb.ListJobGuestReportMemoryPageRow, error)
+	ListJobRunWindowPage(ctx context.Context,
+		arg ledgerdb.ListJobRunWindowPageParams) ([]ledgerdb.ListJobRunWindowPageRow, error)
 	ReadJobTestResults(ctx context.Context, leaseID string) (ledgerdb.JobTestResult, error)
 	ReadLeaseHold(ctx context.Context, leaseID string) (ledgerdb.LeaseHold, error)
 	ListHoldingLeaseHolds(ctx context.Context) ([]ledgerdb.LeaseHold, error)
@@ -420,6 +423,11 @@ type ReadOps interface {
 	ReadBrowserSessionEgress(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionEgress, error)
 	ListBrowserContextRuns(ctx context.Context, arg ledgerdb.ListBrowserContextRunsParams) ([]ledgerdb.ListBrowserContextRunsRow, error)
 	ListNodesAtEgress(ctx context.Context, address string) ([]string, error)
+	ReadBrowserSessionEgressByProbe(ctx context.Context,
+		arg ledgerdb.ReadBrowserSessionEgressByProbeParams) ([]ledgerdb.BrowserSessionEgress, error)
+	ListStrictBrowserContexts(ctx context.Context, applicationID string) ([]ledgerdb.ListStrictBrowserContextsRow, error)
+	ListApplicationKeepAliveAnswers(ctx context.Context,
+		arg ledgerdb.ListApplicationKeepAliveAnswersParams) ([]ledgerdb.ListApplicationKeepAliveAnswersRow, error)
 	AwaitingBrowserSessionEgress(ctx context.Context, arg ledgerdb.AwaitingBrowserSessionEgressParams) ([]string, error)
 	ListBrowserSessionHosts(ctx context.Context, sessionID string) ([]ledgerdb.BrowserSessionHost, error)
 	ListBrowserSessionHostRecordsOf(ctx context.Context,
@@ -464,6 +472,7 @@ type ReadOps interface {
 	ReadStandingApplicationNamed(ctx context.Context, name string) (ledgerdb.Application, error)
 	ListApplications(ctx context.Context, arg ledgerdb.ListApplicationsParams) ([]ledgerdb.Application, error)
 	CountApplicationsOwnedAs(ctx context.Context, ownerType string) (int64, error)
+	ReadApplicationOwnerID(ctx context.Context, arg ledgerdb.ReadApplicationOwnerIDParams) (int64, error)
 	// The embed origins of a browser session's standing application (migration 116, #1026).
 	ReadBrowserSessionEmbedOrigins(ctx context.Context, sessionID string) ([]string, error)
 	CountStandingApplicationKeys(ctx context.Context, arg ledgerdb.CountStandingApplicationKeysParams) (int64, error)
@@ -551,6 +560,7 @@ type ReadOps interface {
 	ReadNewestBrowserContextVersion(ctx context.Context, contextID string) (ledgerdb.BrowserContextVersion, error)
 	ListBrowserContextBlobsToRemove(ctx context.Context,
 		arg ledgerdb.ListBrowserContextBlobsToRemoveParams) ([]ledgerdb.ListBrowserContextBlobsToRemoveRow, error)
+	CountBrowserContextBlobsFailing(ctx context.Context, store string) (int64, error)
 	// Browser context keep-alive (migration 124, #1032).
 	ReadBrowserKeepAlive(ctx context.Context, contextID string) (ledgerdb.BrowserKeepaliveSchedule, error)
 	ListDueBrowserKeepAlives(ctx context.Context,
@@ -753,6 +763,7 @@ type WriteOps interface {
 	DeleteOtherOwnersPushSubscription(ctx context.Context,
 		arg ledgerdb.DeleteOtherOwnersPushSubscriptionParams) (int64, error)
 	RecordJobGuestMemories(ctx context.Context, arg ledgerdb.RecordJobGuestMemoriesParams) (int64, error)
+	RecordJobRunWindows(ctx context.Context, arg ledgerdb.RecordJobRunWindowsParams) (int64, error)
 	RecordJobTestResults(ctx context.Context, arg ledgerdb.RecordJobTestResultsParams) (int64, error)
 	DeleteJobTestResults(ctx context.Context, packed string) (int64, error)
 	RecordJobEgress(ctx context.Context, arg ledgerdb.RecordJobEgressParams) (int64, error)
@@ -763,6 +774,7 @@ type WriteOps interface {
 	MarkJobDetailRetired(ctx context.Context, arg ledgerdb.MarkJobDetailRetiredParams) (int64, error)
 	MarkJobSeriesRetired(ctx context.Context, arg ledgerdb.MarkJobSeriesRetiredParams) (int64, error)
 	DeleteRetiredJobSeries(ctx context.Context, stamp string) (int64, error)
+	DeleteRetiredJobRunWindows(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinations(ctx context.Context, stamp string) (int64, error)
 	DeleteRetiredJobDestinationOpenings(ctx context.Context, stamp string) (int64, error)
 	ForgetRetiredJobDestinationTotals(ctx context.Context, stamp string) error
@@ -846,6 +858,7 @@ type WriteOps interface {
 	MarkWorkspaceIdleWarned(ctx context.Context, arg ledgerdb.MarkWorkspaceIdleWarnedParams) (int64, error)
 	RecordGoldenEvidence(ctx context.Context, arg ledgerdb.RecordGoldenEvidenceParams) (int64, error)
 	RecordGoldenRevision(ctx context.Context, arg ledgerdb.RecordGoldenRevisionParams) (int64, error)
+	RecordGoldenChrome(ctx context.Context, arg ledgerdb.RecordGoldenChromeParams) (int64, error)
 	EnsureGoldenRebuild(ctx context.Context, arg ledgerdb.EnsureGoldenRebuildParams) error
 	RecordGoldenRebuildPoll(ctx context.Context, arg ledgerdb.RecordGoldenRebuildPollParams) (int64, error)
 	QueueGoldenRebuild(ctx context.Context, arg ledgerdb.QueueGoldenRebuildParams) (int64, error)
@@ -914,6 +927,8 @@ type WriteOps interface {
 	RecordBrowserSessionEgress(ctx context.Context, arg ledgerdb.RecordBrowserSessionEgressParams) (int64, error)
 	ForgetBrowserSessionEgressBefore(ctx context.Context, arg ledgerdb.ForgetBrowserSessionEgressBeforeParams) (int64, error)
 	RecordNodeEgress(ctx context.Context, arg ledgerdb.RecordNodeEgressParams) error
+	SetBrowserContextStrict(ctx context.Context, arg ledgerdb.SetBrowserContextStrictParams) (int64, error)
+	PinBrowserContextEgress(ctx context.Context, arg ledgerdb.PinBrowserContextEgressParams) (int64, error)
 	MarkBrowserSessionHostsAsked(ctx context.Context, arg ledgerdb.MarkBrowserSessionHostsAskedParams) (int64, error)
 	SettleBrowserSessionHostRecord(ctx context.Context, arg ledgerdb.SettleBrowserSessionHostRecordParams) (int64, error)
 	InsertBrowserSessionHost(ctx context.Context, arg ledgerdb.InsertBrowserSessionHostParams) error
@@ -1035,6 +1050,7 @@ type WriteOps interface {
 	SupersedeBrowserContextVersion(ctx context.Context, arg ledgerdb.SupersedeBrowserContextVersionParams) (int64,
 		error)
 	MarkBrowserContextBlobGone(ctx context.Context, arg ledgerdb.MarkBrowserContextBlobGoneParams) (int64, error)
+	MarkBrowserContextBlobAttemptFailed(ctx context.Context, arg ledgerdb.MarkBrowserContextBlobAttemptFailedParams) (int64, error)
 	RemoveGoneBrowserContextVersions(ctx context.Context) (int64, error)
 	InsertBrowserLiveView(ctx context.Context, arg ledgerdb.InsertBrowserLiveViewParams) error
 	DeleteRevokedBrowserLiveViewsOfSession(ctx context.Context,

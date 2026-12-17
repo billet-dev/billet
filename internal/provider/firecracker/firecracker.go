@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -222,9 +223,21 @@ type Provider struct {
 	// launch or teardown takes one unit and List takes all of them. Its waiters are
 	// served in order, so a waiting List stops new launches, which flock alone does
 	// not, and a stream of overlapping launches cannot keep List, and the inventory
-	// behind it, out. Built on first use; see gate.
+	// behind it, out. While another process holds the flock, List gives the gate back
+	// after each lifecycleGateBurst (lockLifecycle), admitting what queued meanwhile, so
+	// then it stops this process's launches only a burst at a time. Built on first use;
+	// see gate.
 	lifecycleOnce sync.Once
 	lifecycleGate *semaphore.Weighted
+	// gateBurst, set only by a test, replaces lifecycleGateBurst (gateBurstFor).
+	gateBurst time.Duration
+	// claimStagedHook, set only by a test, runs between a claim's staging and its publication,
+	// and an error from it stands for the process dying there: nothing is undone (#1086).
+	claimStagedHook func(id string) error
+	// lifecycleWaits, set only by a test before the call it observes, is told each
+	// lifecycle or lease lock found held, by its path and mode: once per wait, and once
+	// per List however many times it tries.
+	lifecycleWaits func(path string, how int)
 
 	// claimsGate stands in front of the claims flock inside this process, one holder at
 	// a time, waited for within the caller's context; see lockClaims. Built on first
@@ -277,6 +290,10 @@ type Provider struct {
 	// tapOwner reports the uid that owns a tap, and whether the device exists. A
 	// seam because it reads /sys, and because what a teardown deletes depends on it.
 	tapOwner func(tap string) (int, bool, error)
+	// deviceOwners is every id that is a network device's owner or group on the host, and
+	// the devices it is, whatever their names
+	// (#522): a VMM given one could open the device. A seam because it reads /sys.
+	deviceOwners func() (map[int][]string, error)
 	// tapAlias reports a tap's alias, empty for none, and whether the device exists: what
 	// proves a tap this deployment's (#1298). A seam for the same reasons.
 	tapAlias func(tap string) (string, bool, error)
@@ -323,6 +340,9 @@ type Provider struct {
 	// holdDialer reaches a guest's hold for a test; nil is the guest's own vsock
 	// (dialHold).
 	holdDialer func(ctx context.Context, instance string) (io.ReadWriteCloser, error)
+	// vsockConnect connects a browser session's dial to its VMM's vsock socket for a test, which
+	// asks what holds what at the connect; nil is a plain dial of the socket's path.
+	vsockConnect func(ctx context.Context, path string) (net.Conn, error)
 	// secretsDialer reaches a guest's secrets' receiver for a test; nil is the guest's
 	// own vsock (dialReceiver).
 	secretsDialer func(ctx context.Context, instance string) (io.ReadWriteCloser, error)
@@ -476,6 +496,13 @@ type Provider struct {
 	hostScriptApplied string
 	// hostScriptByMain says whether hostScriptApplied was written for guests routed by main.
 	hostScriptByMain bool
+	// onLinkProved is the host's networks the last proved write refused, this process's or recorded by
+	// an earlier one, once onLinkProvedKnown, under hostRulesMu: what rules kept while those networks
+	// cannot be read must cover (#2094).
+	onLinkProved      []netip.Prefix
+	onLinkProvedKnown bool
+	// onLinkRecorded says onLinkProved is what the record under the chroot base holds.
+	onLinkRecorded bool
 
 	// bridgeExitMu holds ensureBridgeExit to one at a time (GHSA-7m25); bridgeExitSaid is the last
 	// thing keepBridgeExit said of it under the same lock, once bridgeExitSaidOnce, so it is said once
@@ -580,6 +607,15 @@ func withPidOwner(f func(pid int, jailID string) (bool, error)) Option {
 	return func(p *Provider) {
 		if f != nil {
 			p.pidOwner = f
+		}
+	}
+}
+
+// withDeviceOwners replaces the kernel's answer to which uids own a network device.
+func withDeviceOwners(f func() (map[int][]string, error)) Option {
+	return func(p *Provider) {
+		if f != nil {
+			p.deviceOwners = f
 		}
 	}
 }
@@ -716,6 +752,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		syncDir:        syncDirectory,
 		pidOwner:       pidIsVMM,
 		tapOwner:       sysTapOwner,
+		deviceOwners:   sysDeviceOwners,
 		tapAlias:       sysTapAlias,
 		cpuinfoPath:    "/proc/cpuinfo",
 		hostKernel:     unameKernel,
@@ -1137,13 +1174,13 @@ func (p *Provider) start(
 	// are what decide how many it can start a minute.
 	started := time.Now()
 
-	unlockLease, err := p.lockLease(ctx, spec.Name)
+	held, err := p.holdLease(ctx, spec.Name)
 	if err != nil {
 		lockRefused = true
 
 		return nil, err
 	}
-	defer unlockLease()
+	defer held.release()
 
 	// JUDGED BEFORE THE LOCK IS LET GO (deferred after it, so run first): nothing of this
 	// lease's can be made between the look and the answer.
@@ -1170,13 +1207,13 @@ func (p *Provider) start(
 	// would say "not found", the caller would conclude nothing started and free the
 	// lease, and the clone would hold pool space with no way left to attribute it.
 	// A jail with a durable owner marker exists first, so every later clone can be
-	// attributed. A crash before that marker becomes durable leaves an ambiguous
-	// directory that inventory and teardown refuse rather than adopting.
+	// attributed. The jail appears under the lease's name only with its marker, by a
+	// rename (#1086): a crash before it leaves a staging directory that List removes.
 	//
 	// ErrJailExists MUST NOT UNWIND. Refusing a jail that already exists is a refusal
 	// to touch a previous microVM's state, so tearing it down would destroy exactly
-	// what the error says was left alone. claim cleans up only a directory whose
-	// successful Mkdir proved this call created it.
+	// what the error says was left alone. claim cleans up only its own staging
+	// directory, and a jail only once its own rename proved this call published it.
 	//
 	// NOR IS ONE CLAIMED BESIDE A CGROUP ALREADY AT ITS PATH (#1392): its stop would read
 	// that cgroup as its own VMM's, and it is another jail's of the same id (another chroot
@@ -1436,6 +1473,23 @@ func (p *Provider) start(
 			p.unwind(ctx, j, spec, res, err))
 	}
 
+	// A BROWSER GOLDEN'S BUILD, RECORDED BEFORE ITS GUEST STARTS (#1109): the digest of Chrome's
+	// directory the completion of the generation its root was cloned from said, read only once the
+	// clone has settled which generation that is (an alias resolves at the clone, and may take the
+	// next), and that generation with it, which its capture holds the guest's word to. A record that
+	// could not be read refuses the build, never builds it unverified.
+	if spec.Workload == provider.WorkloadGoldenBuild && spec.GoldenBrowser {
+		rec, err := p.browserBuildOf(ctx, spec)
+		if err == nil {
+			res.BrowserBuild = &rec
+			err = p.writeResources(j, res)
+		}
+
+		if err != nil {
+			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
+		}
+	}
+
 	// THE FILESYSTEM, NOT ONLY ITS DEVICE. RBD resize makes blocks addressable by
 	// the kernel; ext4 keeps the size recorded in its superblock until resize2fs
 	// changes it. Doing that here, while the clone is mapped and unmounted, makes
@@ -1467,8 +1521,19 @@ func (p *Provider) start(
 	// something started" and asks Find — so this is not the safety net, it is the
 	// ordinary case being tidy. What it must never do is replace the reason the
 	// launch failed with the reason a cleanup failed.
-	inst, err := p.launch(ctx, j, spec, device, kernel, res, snapshot, want, resume)
+	inst, err := p.launch(ctx, j, spec, device, kernel, res, snapshot, want, resume, held)
 	if err != nil {
+		// NOTHING UNWOUND WITHOUT THE HOST-WIDE SHARE (#1051): a List would read a record whose
+		// jail the unwind had removed as an interrupted launch and clean it up beside the unwind.
+		// The jail stays, its fork never released, for a later Destroy.
+		if errors.Is(err, errHostShareLost) {
+			p.log.Error("left a restored fork, never released, running in its jail: its lease's host-wide share "+
+				"could not be taken back, and nothing of it is removed without that; a Destroy of it ends it",
+				"runner", spec.Name, "error", err)
+
+			return nil, err
+		}
+
 		unwound := p.unwind(ctx, j, spec, res, err)
 
 		// ONLY IF THE GUEST IS PROVED GONE: a guest the unwind could not stop keeps
@@ -1493,7 +1558,7 @@ func (p *Provider) start(
 // launch does the work Launch unwinds on failure.
 func (p *Provider) launch(
 	ctx context.Context, j jail, spec provider.Spec, device, kernel string, res resources, snapshot string,
-	want provider.SnapshotEvidence, resume *resumeSource,
+	want provider.SnapshotEvidence, resume *resumeSource, held *leaseLock,
 ) (*Instance, error) {
 	// EVERY CACHE SLOT ON A GOLDEN AND ON EVERY FORK OF ONE: a golden build declares
 	// them all as empty placeholders, since a fork's cache attaches through slots the
@@ -1575,7 +1640,10 @@ func (p *Provider) launch(
 
 		netns = w.ns.Path()
 
-		start := p.startAndRestore
+		start := func(ctx context.Context, j jail, spec provider.Spec, res resources, netns string,
+		) (*Instance, error) {
+			return p.startAndRestore(ctx, j, spec, res, netns, held)
+		}
 		if resume != nil {
 			start = func(ctx context.Context, j jail, spec provider.Spec, res resources, netns string,
 			) (*Instance, error) {
@@ -1614,7 +1682,7 @@ func (p *Provider) launch(
 	}
 
 	if snapshot != "" {
-		return p.startAndRestore(ctx, j, spec, res, netns)
+		return p.startAndRestore(ctx, j, spec, res, netns, held)
 	}
 
 	if err := p.startVMM(ctx, j, res, netns); err != nil {
@@ -1626,7 +1694,7 @@ func (p *Provider) launch(
 		return nil, err
 	}
 
-	if err := p.configure(ctx, api, spec, res.Tap); err != nil {
+	if err := p.configure(ctx, api, spec, res.Tap, res.BrowserBuild); err != nil {
 		return nil, err
 	}
 
@@ -1685,6 +1753,11 @@ func (p *Provider) growRootFilesystem(ctx context.Context, name, device string) 
 // the Firecracker preflight before this provider is allowed to launch work.
 const resize2fsBinary = "resize2fs"
 
+// MinBrowserMemory is the least memory a browser golden's guest is built with (#2156): its engine
+// holds back 512 MiB for the rest of the guest and 256 MiB for itself, and its launches need 256 MiB
+// at least, within what the guest's kernel leaves of it.
+const MinBrowserMemory = 1536 * config.MiB
+
 // checkSpec refuses a spec that would produce a microVM which cannot run the job.
 func checkSpec(spec provider.Spec) error {
 	if spec.Name == "" {
@@ -1722,6 +1795,19 @@ func checkSpec(spec provider.Spec) error {
 			spec.Workload)
 	}
 
+	if spec.GoldenBrowser && spec.Workload != provider.WorkloadGoldenBuild {
+		return fmt.Errorf("firecracker: %s says it builds a browser golden but asks to run a %s", spec.Name,
+			spec.Workload)
+	}
+
+	// A BROWSER GOLDEN'S GUEST HOLDS ITS LAUNCHES' LIMITS (#2156): its engine bounds them within
+	// the guest's memory, the rest of the guest's and the engine's own held back, and refuses to
+	// serve where they would be less than a launch's floor, which a guest below this would be.
+	if spec.GoldenBrowser && spec.Memory < MinBrowserMemory {
+		return fmt.Errorf("firecracker: %s builds a browser golden of %s, less than the %s a browser guest needs",
+			spec.Name, spec.Memory, MinBrowserMemory)
+	}
+
 	switch spec.Workload {
 	case provider.WorkloadJob:
 		if err := checkJob(spec); err != nil {
@@ -1752,7 +1838,13 @@ func checkSpec(spec provider.Spec) error {
 	// VMM, and fails on the PUT that fills the metadata. It unwinds correctly — but a
 	// tier configured that way pays for a full launch on every job to reach the same
 	// refusal, and the refusal names an HTTP request rather than the tier.
-	payload, err := metadata(spec)
+	// A BROWSER GOLDEN'S BUILD IS BOUNDED WITH THE DIGEST IT MAY BE GIVEN.
+	var bound *browserBuildRecord
+	if spec.GoldenBrowser {
+		bound = &browserBuildRecord{Chrome: strings.Repeat("0", 64)}
+	}
+
+	payload, err := metadata(spec, bound)
 	if err != nil {
 		return err
 	}
@@ -1923,6 +2015,31 @@ func checkWorkspaceWorkload(spec provider.Spec) error {
 	return nil
 }
 
+// browserBuildOf is what a browser golden's build records of its generation (#1109): the digest
+// of Chrome's directory its completion said, none where it said none or the image is no
+// generation billet published, and an error where the record could not be read.
+func (p *Provider) browserBuildOf(ctx context.Context, spec provider.Spec) (browserBuildRecord, error) {
+	goldens, err := p.goldens()
+	if err != nil {
+		return browserBuildRecord{}, err
+	}
+
+	digest, recorded, err := goldens.GenerationChrome(ctx, spec.Image)
+	if err != nil {
+		return browserBuildRecord{}, fmt.Errorf("firecracker: %s is a browser golden's build, and what its "+
+			"generation's completion said of Chrome's directory could not be read: %w", spec.Name, err)
+	}
+
+	if !recorded {
+		p.log.Info("a browser golden's generation records no digest of Chrome's directory, so its build "+
+			"compares none and its golden reads unverified", "builder", spec.Name, "image", spec.Image)
+
+		return browserBuildRecord{Generation: spec.Image}, nil
+	}
+
+	return browserBuildRecord{Generation: spec.Image, Chrome: digest}, nil
+}
+
 // checkGoldenBuild refuses a golden build that would carry anything per-lease into
 // the golden.
 //
@@ -1962,6 +2079,9 @@ func checkGoldenBuild(spec provider.Spec) error {
 		return refuse("a terminal")
 	case spec.Egress != nil && spec.Application == nil:
 		return refuse("a network policy")
+	case spec.GoldenBrowser && spec.Application != nil:
+		return fmt.Errorf("firecracker: %s is a golden build of a browser golden and an application's, and a "+
+			"build is one or the other", spec.Name)
 	case spec.Application != nil && spec.Application.BuildTimeout < time.Second:
 		return fmt.Errorf("firecracker: %s is an application's golden build naming no build.timeout", spec.Name)
 	case spec.Application != nil && !spec.Egress.Listed():
@@ -2016,7 +2136,7 @@ func (p *Provider) jailOf(name string) (jail, error) {
 // of handing firecracker a config file, since a config file starts the machine as
 // it is read.
 func (p *Provider) configure(
-	ctx context.Context, api *vmmAPI, spec provider.Spec, tap string,
+	ctx context.Context, api *vmmAPI, spec provider.Spec, tap string, browser *browserBuildRecord,
 ) error {
 	memMiB := int64(spec.Memory) / int64(config.MiB)
 	if memMiB <= 0 {
@@ -2029,7 +2149,7 @@ func (p *Provider) configure(
 		return err
 	}
 
-	md, err := metadata(spec)
+	md, err := metadata(spec, browser)
 	if err != nil {
 		return err
 	}
@@ -2162,7 +2282,7 @@ func (p *Provider) configure(
 // while staying inside what the service can actually hand over. `metadataLeaves` in
 // the tests walks this tree and fails on any leaf that is not a string, so a field
 // added later cannot reintroduce it.
-func metadata(spec provider.Spec) (map[string]any, error) {
+func metadata(spec provider.Spec, browser *browserBuildRecord) (map[string]any, error) {
 	// A GOLDEN BUILD IS TOLD ONLY TO HOLD (ADR-017): its agent holds for capture before
 	// it reads anything per-lease, and every fork of the golden reads its own document
 	// once it is released. An optional key, so not a contract change: an agent that
@@ -2187,6 +2307,17 @@ func metadata(spec provider.Spec) (map[string]any, error) {
 			// ITS BUILD.TIMEOUT, in whole seconds rounded up, which bounds the build and its wait
 			// for its token before the guest has read the declaration that says it.
 			billet["golden-build-timeout"] = strconv.FormatInt(int64((a.BuildTimeout+time.Second-1)/time.Second), 10)
+		}
+
+		// A BROWSER GOLDEN'S BUILD IS TOLD IT IS ONE, and the digest of Chrome's directory its
+		// generation's completion said where it said one (#1109): its guest compares it at its
+		// hold, and holds unverified where it is given none.
+		if spec.GoldenBrowser {
+			billet["golden-browser"] = "1"
+
+			if browser != nil && browser.Chrome != "" {
+				billet["golden-chrome"] = browser.Chrome
+			}
 		}
 
 		return map[string]any{
@@ -2525,6 +2656,7 @@ const mmdsAddress = "169.254.169.254"
 // startAndRestore starts a restore's VMM, in netns when it is a workspace's, and loads
 // the snapshot placed in its jail into it.
 func (p *Provider) startAndRestore(ctx context.Context, j jail, spec provider.Spec, res resources, netns string,
+	held *leaseLock,
 ) (*Instance, error) {
 	if err := p.startVMM(ctx, j, res, netns); err != nil {
 		return nil, err
@@ -2535,7 +2667,7 @@ func (p *Provider) startAndRestore(ctx context.Context, j jail, spec provider.Sp
 		return nil, err
 	}
 
-	inst, err := p.restoreInto(ctx, api, j, spec, res)
+	inst, err := p.restoreInto(ctx, api, j, spec, res, held)
 	if err != nil {
 		return nil, err
 	}
@@ -2563,14 +2695,26 @@ func (p *Provider) startAndRestore(ctx context.Context, j jail, spec provider.Sp
 
 	// A WORKSPACE'S FORK REACHES BEYOND ITS NAMESPACE ONLY NOW, proved and released
 	// (#1070): its rules were put in force held, before the VMM. SO DOES A RUNNER'S (#939).
+	//
+	// ON A CONTEXT OF ITS OWN, bounded, as the release was (#1057): a caller that gave up
+	// meanwhile would otherwise fail this, and so unwind a fork that may be running its job.
 	if recorded.Workspace != nil {
-		if err := p.openWorkspaceNetwork(ctx, j.id); err != nil {
+		opening, cancelOpening := context.WithTimeout(context.WithoutCancel(ctx), releasedStepBound)
+		err := p.openWorkspaceNetwork(opening, j.id)
+
+		cancelOpening()
+
+		if err != nil {
 			return nil, released(err)
 		}
 	}
 
 	return inst, nil
 }
+
+// releasedStepBound bounds each step a restore takes once its fork may run, on a context of
+// its own.
+const releasedStepBound = 30 * time.Second
 
 // startVMM runs the jailer, which chroots, drops privileges and execs the VMM, in the
 // network namespace netns names when it names one.
@@ -3671,6 +3815,10 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			return nil, fmt.Errorf("firecracker: list the microVMs under %s: %w",
 				filepath.Join(p.cfg.ChrootBase, dir), err)
 		}
+
+		// WHAT A CLAIM CUT SHORT LEFT, REMOVED UNDER THE WHOLE GATE (#1086): it names no lease,
+		// and no claim is in flight while List holds the gate.
+		p.sweepClaimStaging(filepath.Join(p.cfg.ChrootBase, dir), entries)
 
 		for _, entry := range entries {
 			if !entry.IsDir() {

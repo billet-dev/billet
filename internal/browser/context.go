@@ -103,6 +103,12 @@ type Context struct {
 	// none of its sessions.
 	AllowedHosts           []string
 	AllowedHostsUnreadable bool
+	// Strict says its sessions leave only from EgressPin (#1565): one seen from another address, or
+	// not measured, is refused before its guest's egress opens. EgressPin is empty until a strict
+	// context's first measured session pins it, and EgressPinnedAt is when.
+	Strict         bool
+	EgressPin      string
+	EgressPinnedAt time.Time
 }
 
 // Stands reports whether the context is not deleted.

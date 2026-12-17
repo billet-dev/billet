@@ -201,7 +201,16 @@ func drain(v *viewer) drained {
 func show(t *testing.T, ctx context.Context, h *hub, session string) {
 	t.Helper()
 
-	h.onFrame(ctx, session, frameParams(t, []byte("drawn"), 99), h.docOf(session))
+	h.onFrame(ctx, session, frameParams(t, []byte("drawn"), 99), h.frameDocOf(session))
+
+	// THE FIRST FRAME AFTER A COMMIT IS HELD (#2155): a second shows the page.
+	h.mu.Lock()
+	held := slices.ContainsFunc(h.pages, func(p livePage) bool { return p.session == session && p.hold == holdSecond })
+	h.mu.Unlock()
+
+	if held {
+		h.onFrame(ctx, session, frameParams(t, []byte("drawn"), 98), h.frameDocOf(session))
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -209,6 +218,18 @@ func show(t *testing.T, ctx context.Context, h *hub, session string) {
 	if p, ok := h.castingLocked(); !ok || p.session != session || !p.shown {
 		t.Fatalf("a frame of %s was not shown: the cast is %q", session, h.casting)
 	}
+}
+
+// castDoc is the document of the page being cast now, or noDoc.
+func castDoc(h *hub) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if p, ok := h.castingLocked(); ok {
+		return p.doc
+	}
+
+	return noDoc
 }
 
 // frameOf is the frame waiting for v, if one is.
@@ -385,9 +406,9 @@ func TestAFrameReachesEveryViewerAsItsLatest(t *testing.T) {
 		b, _ := h.join(true)
 		synctest.Wait()
 
-		h.onFrame(ctx, "S2", frameParams(t, []byte("first"), 1), h.docOf("S2"))
-		h.onFrame(ctx, "S2", frameParams(t, []byte("second"), 2), h.docOf("S2"))
-		h.onFrame(ctx, "S1", frameParams(t, []byte("not watched"), 3), h.docOf("S1"))
+		h.onFrame(ctx, "S2", frameParams(t, []byte("first"), 1), h.frameDocOf("S2"))
+		h.onFrame(ctx, "S2", frameParams(t, []byte("second"), 2), h.frameDocOf("S2"))
+		h.onFrame(ctx, "S1", frameParams(t, []byte("not watched"), 3), h.frameDocOf("S1"))
 		synctest.Wait()
 
 		for name, v := range map[string]*viewer{"the view": a, "the input": b} {
@@ -638,7 +659,7 @@ func TestTheWatchedPagesFocusIsToldToViewers(t *testing.T) {
 		synctest.Wait()
 		drain(v)
 
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 
 		time.Sleep(focusEvery)
 		synctest.Wait()
@@ -807,7 +828,7 @@ func TestAViewerJoiningLateIsShownTheLatestFrame(t *testing.T) {
 		first, _ := h.join(false)
 		synctest.Wait()
 
-		h.onFrame(ctx, "S1", frameParams(t, []byte("still"), 1), h.docOf("S1"))
+		h.onFrame(ctx, "S1", frameParams(t, []byte("still"), 1), h.frameDocOf("S1"))
 		synctest.Wait()
 
 		if _, ok := frameOf(first); !ok {
@@ -825,8 +846,8 @@ func TestAViewerJoiningLateIsShownTheLatestFrame(t *testing.T) {
 			t.Errorf("the late viewer was shown %q of %+v", img, meta)
 		}
 
-		h.onFrame(ctx, "S1", frameParams(t, []byte("still"), 2), h.docOf("S1"))
-		h.navigated("S1")
+		h.onFrame(ctx, "S1", frameParams(t, []byte("still"), 2), h.frameDocOf("S1"))
+		h.navigated("S1", "F1", "L1", false)
 
 		if _, ok := frameOf(first); ok {
 			t.Error("a frame of the last document was left waiting for a viewer")
@@ -863,15 +884,15 @@ func TestInputForADocumentThePageLeftIsDropped(t *testing.T) {
 		h.dispatch(ctx, holder, inputTarget{"T1", 1}, "Input.insertText", text("same-document"))
 
 		// A COMMIT OF A PAGE THE HUB DOES NOT HAVE CHANGES NOTHING OF ITS OWN.
-		h.navigated("S9")
+		h.navigated("S9", "F9", "L1", false)
 		h.dispatch(ctx, holder, inputTarget{"T1", 1}, "Input.insertText", text("after-another-session"))
 
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 		h.dispatch(ctx, holder, inputTarget{"T1", 1}, "Input.insertText", text("for-the-last-document"))
 		h.dispatch(ctx, holder, inputTarget{"T1", 2}, "Input.insertText", text("before-a-frame"))
 
 		show(t, ctx, h, "S1")
-		h.dispatch(ctx, holder, inputTarget{"T1", 2}, "Input.insertText", text("b"))
+		h.dispatch(ctx, holder, inputTarget{"T1", castDoc(h)}, "Input.insertText", text("b"))
 
 		if got := f.texts(); !slices.Equal(got, []string{"a", "same-document", "after-another-session", "b"}) {
 			t.Errorf("the page was typed %q, want nothing for the last document or before a frame", got)
@@ -1192,7 +1213,7 @@ func TestAFocusReadAcrossACommitIsNotTold(t *testing.T) {
 		drain(v)
 
 		<-f.started
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 		drain(v)
 
 		f.mu.Lock()
@@ -1370,7 +1391,7 @@ func TestAPageGoneLeavesNoFrameWaiting(t *testing.T) {
 		v, _ := h.join(false)
 		synctest.Wait()
 
-		h.onFrame(ctx, "S1", frameParams(t, []byte("gone"), 1), h.docOf("S1"))
+		h.onFrame(ctx, "S1", frameParams(t, []byte("gone"), 1), h.frameDocOf("S1"))
 		h.removePage("S1", "")
 
 		if _, ok := frameOf(v); ok {
@@ -1404,7 +1425,7 @@ func TestInputHeldForThePipeAcrossACommitIsNotWritten(t *testing.T) {
 		}()
 
 		<-f.started
-		h.navigated("S1")
+		h.navigated("S1", "F1", "L1", false)
 		close(gate)
 		<-dispatched
 
@@ -1439,7 +1460,7 @@ func TestNothingFollowsTheEndedFrame(t *testing.T) {
 			}
 
 			synctest.Wait()
-			h.onFrame(ctx, "S1", frameParams(t, []byte("still"), 1), h.docOf("S1"))
+			h.onFrame(ctx, "S1", frameParams(t, []byte("still"), 1), h.frameDocOf("S1"))
 			h.updatePage("T1", "https://a.example/", "a title")
 			h.close()
 
