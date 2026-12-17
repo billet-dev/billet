@@ -2811,6 +2811,34 @@ const vmmLog = "fc.log"
 // startup leaves its socket file behind — so this polls the API itself rather than
 // stat-ing a path. What it is waiting out is the millisecond or two between the
 // jailer returning and the VMM binding its socket.
+// errNotInCgroup is a VMM that answers its API while its jail's cgroup holds no process, or
+// none billet could find: one billet could stop only by its pid file, which a guest that has run
+// can forge (#1392), so no guest is started in it.
+var errNotInCgroup = errors.New("its VMM answers and its cgroup holds no process")
+
+// proveInCgroup proves j's VMM, answering its API, runs in j's cgroup, and publishes the record
+// that it did in this boot (markCgroup): from then on a cgroup found gone in this boot is
+// could-not-tell, never a reason to read the pid file. A jail without the record therefore never
+// ran a guest, which is what keeps the pid-file fallback safe for it (#2260). A cgroup that cannot
+// be read, holds no process, is not proved this jail's, or whose record cannot be made durable
+// refuses the launch.
+func (p *Provider) proveInCgroup(j jail) error {
+	state, err := p.cgroupStateFn(j)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("firecracker: whether %s's VMM runs in its cgroup could not be told: %w", j.id, err)
+	case state != cgroupPopulated:
+		return fmt.Errorf("firecracker: %s: %w, so it could be stopped only by its pid file", j.id, errNotInCgroup)
+	}
+
+	if err := p.markCgroup(j); err != nil {
+		return fmt.Errorf("firecracker: record that %s's VMM runs in its cgroup: %w", j.id, err)
+	}
+
+	return nil
+}
+
 func (p *Provider) awaitAPI(ctx context.Context, j jail, res resources) (*vmmAPI, error) {
 	// CHECKED FOR WHOSE VMM ANSWERS FROM THE FIRST CALL, like every client of a VMM
 	// (newVMMAPIAs), so the client this returns is one the launch can keep using.
@@ -2834,6 +2862,12 @@ func (p *Provider) awaitAPI(ctx context.Context, j jail, res resources) (*vmmAPI
 			if info.ID != j.id {
 				return nil, fmt.Errorf("firecracker: the vmm at %s calls itself %s rather than "+
 					"%s", j.socket(), bounded(info.ID), j.id)
+			}
+
+			// IN ITS CGROUP, AND RECORDED SO, BEFORE ANY GUEST RUNS (#2260): every launch and restore
+			// asks this before it configures, starts or loads a guest.
+			if err := p.proveInCgroup(j); err != nil {
+				return nil, err
 			}
 
 			return api, nil

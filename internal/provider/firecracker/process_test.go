@@ -110,8 +110,6 @@ func TestDestroySignalsTheVMMItself(t *testing.T) {
 	requireProc(t)
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 
 	var pid int
 
@@ -132,6 +130,8 @@ func TestDestroySignalsTheVMMItself(t *testing.T) {
 	if _, err := h.p.Launch(t.Context(), aSpec()); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	if pid == 0 {
 		t.Fatal("no stand-in vmm was started")
@@ -158,9 +158,9 @@ func TestAPidFileThatIsNotAPidStopsTeardown(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 
@@ -206,9 +206,9 @@ func TestASocketWithNoPidFileIsNotReadAsStopped(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 
@@ -240,9 +240,9 @@ func TestAnUnexaminableSocketWithNoPidFileIsNotReadAsStopped(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
-	h.noCgroups = true
 	h.launch(t)
+	// AS AN OLDER BILLET LEFT IT, the pid-file fallback's one case (#2260).
+	h.asAnOlderBilletsJail(t, theInstance)
 
 	j := h.p.jailFor(theInstance)
 
