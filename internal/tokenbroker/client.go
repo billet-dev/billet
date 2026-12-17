@@ -41,6 +41,8 @@ type Client struct {
 	// identity is this host's deployment, read when a token arrives, so an identity a
 	// first start mints later is still compared. Not found is not a mismatch.
 	identity func() (string, bool, error)
+	// githubAPI is where a refused repository token is revoked.
+	githubAPI string
 }
 
 // ClientOptions builds a Client.
@@ -51,6 +53,9 @@ type ClientOptions struct {
 	// Roots verifies the broker, nil meaning the system's.
 	Roots    *x509.CertPool
 	Identity func() (string, bool, error)
+	// GitHubAPI is the REST base a repository token reaches, empty being the real GitHub: where a
+	// token the broker answered and this host refused is revoked.
+	GitHubAPI string
 }
 
 // NewClient builds the connection. Nothing is dialled until a token is asked for.
@@ -73,7 +78,8 @@ func NewClient(opts ClientOptions) *Client {
 				},
 			},
 		},
-		identity: opts.Identity,
+		identity:  opts.Identity,
+		githubAPI: opts.GitHubAPI,
 	}
 }
 
@@ -270,7 +276,8 @@ func (b brokerTokens) LogValue() slog.Value { return slog.StringValue(b.String()
 
 // RepositoryToken asks the broker for a second App's token for one repository and one purpose
 // (ADR-025's amendment, #2149), and holds its answer to exactly what was asked: that repository,
-// the purpose's permissions and this deployment. The broker's definite refusal of the repository is
+// the purpose's permissions and this deployment, revoking a token that is anything else. The
+// broker's word that this deployment's own registration does not reach the repository is
 // github.ErrNotCovered, its refusal of the registration github.ErrTokenRefused, the App's absence
 // github.ErrNotInstalled, and anything else could-not-tell (github.ErrTokenUnavailable).
 func (c *Client) RepositoryToken(ctx context.Context, target github.Target, appID, installationID int64,
@@ -321,25 +328,37 @@ func (c *Client) RepositoryToken(ctx context.Context, target github.Target, appI
 	}
 
 	expiresAt, err := time.Parse(time.RFC3339, out.ExpiresAt)
+	if out.Token == "" || err != nil || out.Repository == "" {
+		return github.RepositoryToken{}, fmt.Errorf("%w: the broker's answer was incomplete", github.ErrTokenUnavailable)
+	}
+
+	tok := github.NewPurposeToken(out.Token, expiresAt, out.Permissions, out.RepositoryID, out.Repository)
+
+	// WHAT WAS ASKED AND NOTHING ELSE: another repository, or another grant, is no answer to this
+	// question, whoever is wrong, and the token it is is ended rather than left alive for its hour.
+	refused := func(err error) error {
+		if revoked := github.RevokeRepositoryToken(context.WithoutCancel(ctx), c.githubAPI, tok); revoked != nil {
+			slog.Default().Error("could not revoke a repository token the broker answered and this host refused",
+				"repository", out.Repository, "error", revoked)
+		}
+
+		return err
+	}
 
 	switch {
-	case out.Token == "" || err != nil || out.Repository == "":
-		return github.RepositoryToken{}, fmt.Errorf("%w: the broker's answer was incomplete", github.ErrTokenUnavailable)
-	// WHAT WAS ASKED AND NOTHING ELSE: another repository, or another grant, is no answer to this
-	// question, whoever is wrong.
 	case out.RepositoryID != repositoryID || !maps.Equal(out.Permissions, asked):
-		return github.RepositoryToken{}, fmt.Errorf("%w: the broker answered a token for another repository or "+
-			"another grant than was asked", github.ErrTokenUnavailable)
+		return github.RepositoryToken{}, refused(fmt.Errorf("%w: the broker answered a token for another "+
+			"repository or another grant than was asked", github.ErrTokenUnavailable))
 	case time.Until(expiresAt) <= tokenLastUsable:
-		return github.RepositoryToken{}, fmt.Errorf("%w: the broker's token expires at %s", github.ErrTokenUnavailable,
-			out.ExpiresAt)
+		return github.RepositoryToken{}, refused(fmt.Errorf("%w: the broker's token expires at %s",
+			github.ErrTokenUnavailable, out.ExpiresAt))
 	}
 
 	if err := c.isOurs(out.Deployment); err != nil {
-		return github.RepositoryToken{}, err
+		return github.RepositoryToken{}, refused(err)
 	}
 
-	return github.NewPurposeToken(out.Token, expiresAt, out.Permissions, out.RepositoryID, out.Repository), nil
+	return tok, nil
 }
 
 // repositoryRefusal reads a status the broker answered a repository token with.
@@ -352,8 +371,10 @@ func repositoryRefusal(status int, body []byte, target github.Target, repository
 	switch {
 	case status == http.StatusNotFound && out.Code == codeNotInstalled:
 		return fmt.Errorf("%w: %s: %s", github.ErrNotInstalled, target, out.Message)
-	case status == http.StatusForbidden && out.Code == codeNotRegistered:
-		return fmt.Errorf("%w: the broker does not mint repository %d's token for this registration: %s",
+	// ONLY THE CALLER'S OWN REGISTRATION'S WORD IS "NOT COVERED", which a deployment records as GitHub's
+	// definite answer: a registration the broker does not hold is a refusal of the registration.
+	case status == http.StatusForbidden && out.Code == codeNotReached:
+		return fmt.Errorf("%w: this deployment's registration at the broker does not reach repository %d: %s",
 			github.ErrNotCovered, repositoryID, out.Message)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return fmt.Errorf("%w: the broker answered %d %s: %s", github.ErrTokenRefused, status, out.Code, out.Message)

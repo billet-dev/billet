@@ -243,6 +243,9 @@ func TestASecondAppsRegistrationNamesWhatItsTokensReach(t *testing.T) {
 			"kind: deploy}\n", "is not runner, workspaces or comments"},
 		"another deployment's repository": {"      - {app_id: 11, installation_id: 47, target: other, " +
 			"kind: workspaces, repositories: [other/api]}\n", "already registered to deployment"},
+		"a repository of another deployment's whole organisation": {"      - {app_id: 11, installation_id: 49, " +
+			"target: other, kind: workspaces, repositories: [other/billing]}\n" +
+			"      - {app_id: 11, installation_id: 50, target: other}\n", "whole organization"},
 	} {
 		if _, err := ParseBroker("broker.yaml", []byte(second(tc.entry))); err == nil ||
 			!strings.Contains(err.Error(), tc.want) {

@@ -6,30 +6,34 @@ import (
 )
 
 // A PURPOSE IS A CLOSED SET OF BILLET'S OWN GRANTS (ADR-025's amendment, #2149): each known one carries
-// exactly the permissions its mint asks for and belongs to one App, a copy a caller cannot widen,
-// and a word billet does not know carries none.
+// exactly the permissions the amendment's table says, which are its mint's, and belongs to one App, a
+// copy a caller cannot widen; a word billet does not know carries none.
 func TestAPurposeCarriesBilletsOwnGrant(t *testing.T) {
-	for purpose, tc := range map[TokenPurpose]struct {
-		want map[string]string
-		kind string
-	}{
-		PurposeWorkspace:   {mintedPermissions, KindWorkspaces},
-		PurposeGoldenBuild: {buildPermissions, KindWorkspaces},
-		PurposeBranchRead:  {branchReadToken, KindWorkspaces},
-		PurposePullRequest: {pullRequestToken, KindWorkspaces},
-		PurposeComment:     {commentToken, KindComments},
-	} {
-		// A COPY TAKEN FIRST: tc.want is the mint's own map, which a widened copy would widen too.
-		want := maps.Clone(tc.want)
+	t.Parallel()
 
+	for purpose, tc := range map[TokenPurpose]struct {
+		table map[string]string
+		mint  map[string]string
+		kind  string
+	}{
+		PurposeWorkspace: {map[string]string{"contents": "write", "pull_requests": "write"}, mintedPermissions,
+			KindWorkspaces},
+		PurposeGoldenBuild: {map[string]string{"contents": "read"}, buildPermissions, KindWorkspaces},
+		PurposeBranchRead: {map[string]string{"contents": "read", "pull_requests": "read"}, branchReadToken,
+			KindWorkspaces},
+		PurposePullRequest: {map[string]string{"pull_requests": "write", "contents": "read"}, pullRequestToken,
+			KindWorkspaces},
+		PurposeComment: {map[string]string{"pull_requests": "write"}, commentToken, KindComments},
+	} {
 		got, ok := purpose.Permissions()
-		if !ok || !maps.Equal(got, want) || purpose.Kind() != tc.kind {
-			t.Errorf("%s carries %v of %q, want %v of %q", purpose, got, purpose.Kind(), want, tc.kind)
+		if !ok || !maps.Equal(got, tc.table) || !maps.Equal(tc.mint, tc.table) || purpose.Kind() != tc.kind {
+			t.Errorf("%s carries %v of %q (its mint %v), want %v of %q", purpose, got, purpose.Kind(), tc.mint,
+				tc.table, tc.kind)
 		}
 
 		got["administration"] = "write"
 
-		if again, _ := purpose.Permissions(); !maps.Equal(again, want) || !maps.Equal(tc.want, want) {
+		if again, _ := purpose.Permissions(); !maps.Equal(again, tc.table) {
 			t.Errorf("%s's grant was widened through the copy it handed out: %v", purpose, again)
 		}
 	}
