@@ -200,18 +200,35 @@ func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
 	return nil
 }
 
-// homeRemovals is `billet workspaces homes removals`: an owner's removals, newest first.
+// homeRemovals is `billet workspaces homes removals`: an owner's removals, newest first; every open
+// removal, an owner's own requests among them, with --open; or the trail of every move, an owner's or
+// everyone's, with --history (#1465).
 func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet workspaces homes removals", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	org, user := ownerFlags(fs)
+	open := fs.Bool("open", false, "every removal not yet proved done, of every owner, oldest first, an owner's own "+
+		"requests among them")
+	history := fs.Bool("history", false, "the trail of every move of removals (requested, carried out, "+
+		"abandoned), newest first: an owner's with --org and --user, else everyone's")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
-	if err := requireOwner(*org, *user); err != nil {
-		return err
+	switch {
+	case *open && *history:
+		return errors.New("--open and --history are two listings; ask for one")
+	case *open && (*org != 0 || *user != 0):
+		return errors.New("--open lists every owner's; an owner's own removals are listed without it")
+	case *history && (*org != 0 || *user != 0):
+		if err := requireOwner(*org, *user); err != nil {
+			return err
+		}
+	case !*open && !*history:
+		if err := requireOwner(*org, *user); err != nil {
+			return err
+		}
 	}
 
 	a, closeDB, err := app.OpenReport(ctx, *cfgPath)
@@ -219,6 +236,13 @@ func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 	defer closeDB()
+
+	switch {
+	case *history:
+		return homeRemovalHistory(ctx, env, a, *org, *user)
+	case *open:
+		return openHomeRemovals(ctx, env, a)
+	}
 
 	removals, err := a.HomeRemovals(ctx, *org, *user, listLimit)
 	if err != nil {
@@ -232,18 +256,73 @@ func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	for i := range removals {
-		r := &removals[i]
-		state := "removed " + r.FinishedAt
+		printHomeRemoval(env, &removals[i])
+	}
 
-		switch {
-		case r.Open:
-			state = "OPEN (not proved done; starts wait)"
-		case r.Abandoned:
-			state = "ABANDONED " + r.FinishedAt + " (nothing proved)"
+	return nil
+}
+
+// printHomeRemoval writes one removal.
+func printHomeRemoval(env cli.Env, r *alloc.HomeRemoval) {
+	state := "removed " + r.FinishedAt
+
+	switch {
+	case r.Open:
+		state = "OPEN (not proved done; starts wait)"
+	case r.Abandoned:
+		state = "ABANDONED " + r.FinishedAt + " (nothing proved)"
+	}
+
+	fmt.Fprintf(env.Stdout, "%s  owner %d/%d  %s at %s  asked %s by %s  %s\n  %s\n", r.ID, r.Org, r.User, r.Backend,
+		r.Place, r.RequestedAt, r.RequestedBy, state, dash(r.Detail))
+}
+
+// openHomeRemovals is `homes removals --open`.
+func openHomeRemovals(ctx context.Context, env cli.Env, a *alloc.Allocator) error {
+	removals, err := a.OpenHomeRemovals(ctx, listLimit)
+	if err != nil {
+		return err
+	}
+
+	if len(removals) == 0 {
+		fmt.Fprintln(env.Stdout, "No removal of a home is open.")
+
+		return nil
+	}
+
+	for i := range removals {
+		printHomeRemoval(env, &removals[i])
+	}
+
+	fmt.Fprintln(env.Stdout, "Carry one out with `billet workspaces homes remove --org ID --user ID --by NAME`, or "+
+		"decline it with `billet workspaces homes abandon <removal> --by NAME`.")
+
+	return nil
+}
+
+// homeRemovalHistory is `homes removals --history`.
+func homeRemovalHistory(ctx context.Context, env cli.Env, a *alloc.Allocator, org, user int64) error {
+	events, err := a.HomeRemovalEvents(ctx, org, user, listLimit)
+	if err != nil {
+		return err
+	}
+
+	if len(events) == 0 {
+		fmt.Fprintln(env.Stdout, "No move of a home's removal is recorded.")
+
+		return nil
+	}
+
+	for i := range events {
+		e := &events[i]
+
+		actor := "operator " + e.Actor.Name
+		if e.Actor.Owner {
+			actor = fmt.Sprintf("the owner (GitHub user %d)", e.Actor.ID)
 		}
 
-		fmt.Fprintf(env.Stdout, "%s  %s at %s  asked %s by %s  %s\n  %s\n", r.ID, r.Backend, r.Place, r.RequestedAt,
-			r.RequestedBy, state, dash(r.Detail))
+		fmt.Fprintf(env.Stdout, "%s  %-11s  owner %d/%d  removal %s  by %s\n  %s\n", e.At, e.Kind, e.Org, e.User,
+			e.RemovalID, actor, dash(e.Detail))
 	}
 
 	return nil

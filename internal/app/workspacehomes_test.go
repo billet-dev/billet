@@ -347,7 +347,7 @@ func TestAStartWaitsWhileItsOwnersHomeIsBeingRemoved(t *testing.T) {
 			n, homes.made-made)
 	}
 
-	if err := a.FinishHomeRemoval(t.Context(), removal.ID, "removed"); err != nil {
+	if err := a.FinishHomeRemoval(t.Context(), removal.ID, "operator ana", "removed"); err != nil {
 		t.Fatalf("FinishHomeRemoval: %v", err)
 	}
 

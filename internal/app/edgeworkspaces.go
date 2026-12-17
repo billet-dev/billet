@@ -27,6 +27,9 @@ import (
 // every refusal worded here in billet's words, never GitHub's.
 type edgeWorkspaces struct {
 	a *alloc.Allocator
+	// homeTarget finds where an owner's home is to be removed from, for their own request to remove it
+	// (#1465); nil where the deployment keeps no homes.
+	homeTarget homeTargetOf
 	// push is web push's service (#519), nil where it is off, whose notifier serveEdge runs once the
 	// agent reader it reads through exists.
 	push *pushService
@@ -121,7 +124,7 @@ func newEdgeWorkspaces(cfg *config.Config, a *alloc.Allocator, steering []worksp
 		return nil, err
 	}
 
-	return &edgeWorkspaces{a: a, req: req, now: time.Now}, nil
+	return &edgeWorkspaces{a: a, req: req, now: time.Now, homeTarget: ownerHomeTarget(cfg, a)}, nil
 }
 
 var _ api.Workspaces = (*edgeWorkspaces)(nil)

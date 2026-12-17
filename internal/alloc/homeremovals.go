@@ -125,6 +125,187 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	return until, nil
 }
 
+// HomeRemovalActor is who moved a removal, as its trail records it (migration 168): its owner, by GitHub's
+// user id, or an operator, by the name they gave.
+type HomeRemovalActor struct {
+	// Owner is true for the home's own owner, through the API.
+	Owner bool
+	// ID is the owner's GitHub user id, 0 for an operator.
+	ID int64
+	// Name is the operator's name, "" for an owner.
+	Name string
+}
+
+// OperatorActor is an operator named by.
+func OperatorActor(by string) HomeRemovalActor { return HomeRemovalActor{Name: by} }
+
+// OwnerActor is a home's owner, by their GitHub user id.
+func OwnerActor(user int64) HomeRemovalActor { return HomeRemovalActor{Owner: true, ID: user} }
+
+// String is how a removal's row names who asked for it.
+func (a HomeRemovalActor) String() string {
+	if a.Owner {
+		return fmt.Sprintf("owner github:%d", a.ID)
+	}
+
+	return a.Name
+}
+
+// check refuses an actor the trail could not name.
+func (a HomeRemovalActor) check() error {
+	switch {
+	case a.Owner && (a.ID <= 0 || a.Name != ""):
+		return fmt.Errorf("%w: an owner is named by their GitHub user id alone", ErrHomeRemovalRefused)
+	case !a.Owner && (a.ID != 0 || strings.TrimSpace(a.Name) == ""):
+		return fmt.Errorf("%w: it names no one who asked", ErrHomeRemovalRefused)
+	case len(a.String()) > MaxHomeRemovalAsker:
+		return fmt.Errorf("%w: who asked is longer than %d bytes", ErrHomeRemovalRefused, MaxHomeRemovalAsker)
+	}
+
+	return nil
+}
+
+// The moves a removal's trail records (migration 168).
+const (
+	// HomeRemovalRequested is a removal admitted.
+	HomeRemovalRequested = "requested"
+	// HomeRemovalCarriedOut is a removal recorded done.
+	HomeRemovalCarriedOut = "carried_out"
+	// HomeRemovalAbandonedEvent is a removal an operator gave up.
+	HomeRemovalAbandonedEvent = "abandoned"
+)
+
+// HomeRemovalEvent is one move in a removal's trail.
+type HomeRemovalEvent struct {
+	ID        string
+	At        string
+	RemovalID string
+	Org       int64
+	User      int64
+	Kind      string
+	Actor     HomeRemovalActor
+	Detail    string
+}
+
+// recordRemovalEventTx writes one move of removal r in its trail, in the transaction of the move.
+func recordRemovalEventTx(ctx context.Context, q state.WriteOps, r *ledgerdb.HomeRemoval, at, kind string,
+	actor HomeRemovalActor, detail string,
+) error {
+	id, err := newHomeRemovalID()
+	if err != nil {
+		return err
+	}
+
+	actorKind := "operator"
+	if actor.Owner {
+		actorKind = "owner"
+	}
+
+	if err := q.InsertHomeRemovalEvent(ctx, ledgerdb.InsertHomeRemovalEventParams{ID: id, At: at, RemovalID: r.ID,
+		OrgID: r.OrgID, UserID: r.UserID, Kind: kind, ActorKind: actorKind, ActorID: actor.ID, Actor: actor.Name,
+		Detail: boundRemovalDetail(detail)}); err != nil {
+		return fmt.Errorf("alloc: record removal %s's %s in its trail: %w", r.ID, kind, err)
+	}
+
+	return nil
+}
+
+// recordFinishedTx writes the carried_out move of removal id, read in the transaction that finished it.
+func recordFinishedTx(ctx context.Context, q state.WriteOps, id string, actor HomeRemovalActor, at, detail string,
+) error {
+	r, err := q.ReadHomeRemoval(ctx, id)
+	if err != nil {
+		return fmt.Errorf("alloc: read home removal %s: %w", id, err)
+	}
+
+	return recordRemovalEventTx(ctx, q, &r, at, HomeRemovalCarriedOut, actor, detail)
+}
+
+// HomeRemovalEvents is the trail of owner org/user's removals, or every owner's where org and user are 0,
+// newest first, at most limit.
+func (a *Allocator) HomeRemovalEvents(ctx context.Context, org, user int64, limit int) ([]HomeRemovalEvent, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+
+	var out []HomeRemovalEvent
+
+	err := a.db.View(ctx, func(tx querier) error {
+		q := state.ReadQueries(tx)
+
+		var (
+			rows []ledgerdb.HomeRemovalEvent
+			err  error
+		)
+
+		if org == 0 && user == 0 {
+			rows, err = q.ListHomeRemovalEvents(ctx, int64(limit))
+		} else {
+			rows, err = q.ListHomeRemovalEventsOfOwner(ctx, ledgerdb.ListHomeRemovalEventsOfOwnerParams{OrgID: org,
+				UserID: user, RowLimit: int64(limit)})
+		}
+
+		if err != nil {
+			return fmt.Errorf("alloc: list home removals' trail: %w", err)
+		}
+
+		for i := range rows {
+			r := &rows[i]
+			out = append(out, HomeRemovalEvent{ID: r.ID, At: r.At, RemovalID: r.RemovalID, Org: r.OrgID,
+				User: r.UserID, Kind: r.Kind, Actor: HomeRemovalActor{Owner: r.ActorKind == "owner", ID: r.ActorID,
+					Name: r.Actor}, Detail: r.Detail})
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// HomeGiven is whether billet gave owner org/user a home: a workspace of theirs in that organisation, in
+// any state, or an EFS uid given them. An owner's request to remove their home is taken only for one.
+func (a *Allocator) HomeGiven(ctx context.Context, org, user int64) (bool, error) {
+	var n int64
+
+	err := a.db.View(ctx, func(tx querier) error {
+		var err error
+
+		n, err = state.ReadQueries(tx).CountHomeEvidenceOfOwner(ctx, ledgerdb.CountHomeEvidenceOfOwnerParams{
+			OrgID: org, UserID: user})
+		if err != nil {
+			return fmt.Errorf("alloc: read owner %d/%d's home: %w", org, user, err)
+		}
+
+		return nil
+	})
+
+	return n > 0, err
+}
+
+// OpenHomeRemovals is every removal not yet proved done, oldest first, at most limit.
+func (a *Allocator) OpenHomeRemovals(ctx context.Context, limit int) ([]HomeRemoval, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+
+	var out []HomeRemoval
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).ListOpenHomeRemovals(ctx, int64(limit))
+		if err != nil {
+			return fmt.Errorf("alloc: list the open home removals: %w", err)
+		}
+
+		for i := range rows {
+			out = append(out, homeRemovalOf(&rows[i]))
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
 // knownRemovalPhase is whether phase is one an open removal moves through.
 func knownRemovalPhase(phase string) bool {
 	return phase == HomeRemovalAdmitted || phase == HomeRemovalEmptied || phase == HomeRemovalDeleting
@@ -196,6 +377,20 @@ func (a *Allocator) HomeRemoval(ctx context.Context, id string) (HomeRemoval, bo
 // resumed removal keeps the target it was admitted with.
 func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string,
 ) (HomeRemoval, error) {
+	return a.BeginHomeRemovalAs(ctx, org, user, backend, place, target, OperatorActor(by))
+}
+
+// BeginHomeRemovalAs is BeginHomeRemoval asked by actor, an operator or the home's own owner, the move
+// recorded in the removal's trail in the transaction that admits it (migration 168).
+func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, backend, place, target string,
+	actor HomeRemovalActor,
+) (HomeRemoval, error) {
+	if err := actor.check(); err != nil {
+		return HomeRemoval{}, err
+	}
+
+	by := actor.String()
+
 	switch {
 	case backend == config.HomesCephFS && target != "":
 		return HomeRemoval{}, fmt.Errorf("%w: a CephFS home's removal names no access point", ErrHomeRemovalRefused)
@@ -207,11 +402,6 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 			ErrHomeRemovalRefused)
 	case backend != config.HomesCephFS && backend != config.HomesEFS:
 		return HomeRemoval{}, fmt.Errorf("%w: %q is not a homes backend", ErrHomeRemovalRefused, backend)
-	case strings.TrimSpace(by) == "":
-		return HomeRemoval{}, fmt.Errorf("%w: it names no one who asked", ErrHomeRemovalRefused)
-	case len(by) > MaxHomeRemovalAsker:
-		return HomeRemoval{}, fmt.Errorf("%w: who asked is longer than %d bytes", ErrHomeRemovalRefused,
-			MaxHomeRemovalAsker)
 	case strings.TrimSpace(place) == "" || len(place) > 512:
 		return HomeRemoval{}, fmt.Errorf("%w: it names no place the home is reached at", ErrHomeRemovalRefused)
 	}
@@ -296,6 +486,12 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 		out = HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
 			RequestedAt: now, Open: true, Target: target, Phase: HomeRemovalAdmitted}
 
+		admitted := ledgerdb.HomeRemoval{ID: id, OrgID: org, UserID: user}
+		if err := recordRemovalEventTx(ctx, q, &admitted, now, HomeRemovalRequested, actor,
+			fmt.Sprintf("%s home at %s, bound to %q", backend, place, target)); err != nil {
+			return err
+		}
+
 		// AN EFS REMOVAL OF NOTHING is done in the transaction that admits it, so no removal bound to
 		// nothing is ever left open.
 		if backend == config.HomesEFS && target == "" {
@@ -303,6 +499,11 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 				FinishedAt: now})
 			if err != nil || n != 1 {
 				return fmt.Errorf("alloc: record owner %d/%d's home removal done: %w", org, user, err)
+			}
+
+			if err := recordRemovalEventTx(ctx, q, &admitted, now, HomeRemovalCarriedOut, actor,
+				nothingToRemove); err != nil {
+				return err
 			}
 
 			out.Open, out.Detail, out.FinishedAt = false, nothingToRemove, now
@@ -340,10 +541,17 @@ func noEFSHomeRecorded(ctx context.Context, q state.ReadOps, org, user int64) er
 
 // FinishHomeRemoval records removal id proved done, in billet's own words, detail. A
 // removal already finished is left as it is and answered with an error.
-func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, detail string) error {
+func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, by, detail string) error {
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
-		return q.FinishHomeRemoval(ctx, ledgerdb.FinishHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
-			FinishedAt: ts(a.now())})
+		now := ts(a.now())
+
+		n, err := q.FinishHomeRemoval(ctx, ledgerdb.FinishHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
+			FinishedAt: now})
+		if err != nil || n != 1 {
+			return n, err
+		}
+
+		return n, recordFinishedTx(ctx, q, id, OperatorActor(by), now, detail)
 	})
 }
 
@@ -407,7 +615,7 @@ func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark 
 		case err != nil:
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
 		case n == 1:
-			return nil
+			return recordRemovalEventTx(ctx, q, &r, now, HomeRemovalAbandonedEvent, OperatorActor(by), detail)
 		case mark != nil:
 			return fmt.Errorf("%w: the abandon no longer holds removal %s (its claim passed, or the ledger was "+
 				"put back to before it), so it is not abandoned; abandon it again", ErrHomeRemovalRefused, id)
@@ -550,14 +758,21 @@ func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail st
 
 // FinishHomeRemovalOfRun records open removal id proved done by run, only while run holds it, its record
 // one this ledger wrote, at deleting, through target.
-func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
+func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		if _, _, err := removalWindow(ctx, q, id); err != nil {
 			return 0, err
 		}
 
-		return q.FinishHomeRemovalOfRun(ctx, ledgerdb.FinishHomeRemovalOfRunParams{ID: id, Run: run,
-			Target: target, Detail: boundRemovalDetail(detail), FinishedAt: ts(a.now())})
+		now := ts(a.now())
+
+		n, err := q.FinishHomeRemovalOfRun(ctx, ledgerdb.FinishHomeRemovalOfRunParams{ID: id, Run: run,
+			Target: target, Detail: boundRemovalDetail(detail), FinishedAt: now})
+		if err != nil || n != 1 {
+			return n, err
+		}
+
+		return n, recordFinishedTx(ctx, q, id, OperatorActor(by), now, detail)
 	})
 }
 

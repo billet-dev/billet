@@ -395,6 +395,19 @@ type HomeRemoval struct {
 	Run            string
 }
 
+type HomeRemovalEvent struct {
+	ID        string
+	At        string
+	RemovalID string
+	OrgID     int64
+	UserID    int64
+	Kind      string
+	ActorKind string
+	ActorID   int64
+	Actor     string
+	Detail    string
+}
+
 type IssuedCert struct {
 	Serial   string
 	Node     string

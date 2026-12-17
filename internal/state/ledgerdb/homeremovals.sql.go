@@ -163,6 +163,26 @@ func (q *Queries) ClaimHomeRemovalRun(ctx context.Context, arg ClaimHomeRemovalR
 	return result.RowsAffected()
 }
 
+const countHomeEvidenceOfOwner = `-- name: CountHomeEvidenceOfOwner :one
+SELECT CAST((SELECT COUNT(*) FROM workspaces w WHERE w.organisation_id = $1 AND w.owner_id = $2)
+          + (SELECT COUNT(*) FROM efs_home_owners e WHERE e.org_id = $1 AND e.user_id = $2)
+       AS BIGINT)
+`
+
+type CountHomeEvidenceOfOwnerParams struct {
+	OrgID  int64
+	UserID int64
+}
+
+// What says billet gave an owner a home in one organisation: their workspaces there, in any state, and an
+// EFS uid given them, together.
+func (q *Queries) CountHomeEvidenceOfOwner(ctx context.Context, arg CountHomeEvidenceOfOwnerParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countHomeEvidenceOfOwner, arg.OrgID, arg.UserID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countLiveWorkspacesOfHome = `-- name: CountLiveWorkspacesOfHome :one
 
 SELECT CAST(COUNT(*) AS BIGINT)
@@ -289,6 +309,132 @@ func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalPa
 	return err
 }
 
+const insertHomeRemovalEvent = `-- name: InsertHomeRemovalEvent :exec
+INSERT INTO home_removal_events (id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+`
+
+type InsertHomeRemovalEventParams struct {
+	ID        string
+	At        string
+	RemovalID string
+	OrgID     int64
+	UserID    int64
+	Kind      string
+	ActorKind string
+	ActorID   int64
+	Actor     string
+	Detail    string
+}
+
+// Records one move of a removal in its trail (migration 168), in the transaction of the move.
+func (q *Queries) InsertHomeRemovalEvent(ctx context.Context, arg InsertHomeRemovalEventParams) error {
+	_, err := q.db.ExecContext(ctx, insertHomeRemovalEvent,
+		arg.ID,
+		arg.At,
+		arg.RemovalID,
+		arg.OrgID,
+		arg.UserID,
+		arg.Kind,
+		arg.ActorKind,
+		arg.ActorID,
+		arg.Actor,
+		arg.Detail,
+	)
+	return err
+}
+
+const listHomeRemovalEvents = `-- name: ListHomeRemovalEvents :many
+SELECT id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+  FROM home_removal_events
+ ORDER BY at DESC, id DESC
+ LIMIT CAST($1 AS BIGINT)
+`
+
+// The trail of every owner's removals, newest first, at most row_limit.
+func (q *Queries) ListHomeRemovalEvents(ctx context.Context, rowLimit int64) ([]HomeRemovalEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listHomeRemovalEvents, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeRemovalEvent
+	for rows.Next() {
+		var i HomeRemovalEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.RemovalID,
+			&i.OrgID,
+			&i.UserID,
+			&i.Kind,
+			&i.ActorKind,
+			&i.ActorID,
+			&i.Actor,
+			&i.Detail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHomeRemovalEventsOfOwner = `-- name: ListHomeRemovalEventsOfOwner :many
+SELECT id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+  FROM home_removal_events
+ WHERE org_id = $1 AND user_id = $2
+ ORDER BY at DESC, id DESC
+ LIMIT CAST($3 AS BIGINT)
+`
+
+type ListHomeRemovalEventsOfOwnerParams struct {
+	OrgID    int64
+	UserID   int64
+	RowLimit int64
+}
+
+// The trail of one owner's removals, newest first, at most row_limit.
+func (q *Queries) ListHomeRemovalEventsOfOwner(ctx context.Context, arg ListHomeRemovalEventsOfOwnerParams) ([]HomeRemovalEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listHomeRemovalEventsOfOwner, arg.OrgID, arg.UserID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeRemovalEvent
+	for rows.Next() {
+		var i HomeRemovalEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.RemovalID,
+			&i.OrgID,
+			&i.UserID,
+			&i.Kind,
+			&i.ActorKind,
+			&i.ActorID,
+			&i.Actor,
+			&i.Detail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHomeRemovalsOfOwner = `-- name: ListHomeRemovalsOfOwner :many
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
        attempted_until, run
@@ -307,6 +453,55 @@ type ListHomeRemovalsOfOwnerParams struct {
 // An owner's removals, newest first.
 func (q *Queries) ListHomeRemovalsOfOwner(ctx context.Context, arg ListHomeRemovalsOfOwnerParams) ([]HomeRemoval, error) {
 	rows, err := q.db.QueryContext(ctx, listHomeRemovalsOfOwner, arg.OrgID, arg.UserID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeRemoval
+	for rows.Next() {
+		var i HomeRemoval
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.UserID,
+			&i.Backend,
+			&i.Place,
+			&i.RequestedBy,
+			&i.RequestedAt,
+			&i.State,
+			&i.Detail,
+			&i.FinishedAt,
+			&i.Target,
+			&i.Phase,
+			&i.AttemptedUntil,
+			&i.Run,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenHomeRemovals = `-- name: ListOpenHomeRemovals :many
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until, run
+  FROM home_removals
+ WHERE state = 'removing'
+ ORDER BY requested_at, id
+ LIMIT CAST($1 AS BIGINT)
+`
+
+// Every removal not yet proved done, oldest first, at most row_limit: what an operator reads to see the
+// removals owners asked for and ones left open.
+func (q *Queries) ListOpenHomeRemovals(ctx context.Context, rowLimit int64) ([]HomeRemoval, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenHomeRemovals, rowLimit)
 	if err != nil {
 		return nil, err
 	}

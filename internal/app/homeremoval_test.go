@@ -40,7 +40,7 @@ func (f *removalLedgerFake) OpenHomeRemoval(context.Context, int64, int64) (allo
 	return alloc.HomeRemoval{}, false, nil
 }
 
-func (f *removalLedgerFake) FinishHomeRemoval(_ context.Context, id, detail string) error {
+func (f *removalLedgerFake) FinishHomeRemoval(_ context.Context, id, _, detail string) error {
 	f.calls = append(f.calls, "finish "+id+" "+detail)
 
 	return nil

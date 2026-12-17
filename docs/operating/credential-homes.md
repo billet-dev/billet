@@ -132,6 +132,10 @@ Pause or delete the person's schedules first: a schedule that still passes its o
 
 A removal left open names its last step's words in `removals`.
 
+**An owner may ask for their own home's removal** (#1465): `POST /api/v1/homes/{org}/removal`, the organisation by its GitHub id, with a body confirming it (`{"confirm": "<org id>"}`), signed in as themselves. It is taken only for a home billet gave them in that organisation (a workspace of theirs there, or an EFS uid), refused while they have a workspace not destroyed, and admitted as an operator's removal is: bound to their own access point, recorded in the removal's trail by their GitHub user id, and holding their workspace starts in that organisation. It is answered 202 and does nothing more: nothing the control plane runs carries a removal out. `billet workspaces homes removals --open` lists it beside every other open removal, an operator carries it out with `billet workspaces homes remove --org ID --user ID --by NAME`, which resumes it as it stands, or declines it with `billet workspaces homes abandon`, and `GET /api/v1/homes/{org}/removal` tells the owner where it stands. An owner cannot withdraw it; they ask an operator to.
+
+**Every move of a removal is kept in a trail of its own** (migration 168), for good: each request, by its owner by GitHub user id or by an operator by name, each removal carried out, by the operator whose command did it, and each abandoned, each written in the transaction of the move. `billet workspaces homes removals --history` reads it, an owner's with `--org` and `--user`, else everyone's.
+
 ## Persisted tool directories
 
 A home keeps the agents' own configuration (`claude/`, and `codex/`'s login), and anything else a tool caches lives on the workspace's own disk and ends with it. `server.workspaces.homes.persist` names more directories for the home to keep ([#1339](https://github.com/billet-dev/billet/issues/1339)), so a tool's sign-in made in one workspace is there in its owner's next, on any node, as it is across terminals on a developer's own machine:

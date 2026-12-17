@@ -301,6 +301,18 @@ func baseRoutes() []Route {
 				{Name: "writers", Description: "true revokes the share with everyone who may write its repository"}},
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
 				http.StatusNotImplemented}},
+		{Method: http.MethodPost, Pattern: "/api/v1/homes/{org}/removal", OperationID: "requestHomeRemoval",
+			Summary: "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded " +
+				"and held for an operator, who carries it out or declines it, while the caller's workspace starts " +
+				"there wait. The body confirms the organisation's id; an open removal is answered as it is",
+			Response: HomeRemovalResponse{}, Request: HomeRemovalRequestBody{}, PathParameter: "org",
+			Status: http.StatusAccepted,
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
+				http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/homes/{org}/removal", OperationID: "getHomeRemoval",
+			Summary:  "The caller's own removal of their home in one organisation: the one open, else the newest",
+			Response: HomeRemovalResponse{}, PathParameter: "org",
+			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented}},
 		{Method: http.MethodPost, Pattern: "/api/v1/golden-requests", OperationID: "requestGolden",
 			Summary: "Ask for the first golden of a repository the caller may write that has none of its own; an " +
 				"operator approves it by building it, or builds it as it is asked where server.workspaces.goldens " +
@@ -651,6 +663,8 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/push/subscriptions", person(on(a.listPushDevices)))
 	handle("POST /api/v1/push/subscriptions", person(on(a.subscribePush)))
 	handle("DELETE /api/v1/push/subscriptions/{id}", person(on(a.removePush)))
+	handle("POST /api/v1/homes/{org}/removal", person(on(a.requestHomeRemoval)))
+	handle("GET /api/v1/homes/{org}/removal", person(on(a.getHomeRemoval)))
 	handle("POST /api/v1/golden-requests", person(on(a.requestGolden)))
 	handle("GET /api/v1/golden-requests", person(on(a.listGoldenRequests)))
 	handle("GET /api/v1/golden-requests/{id}", person(on(a.getGoldenRequest)))

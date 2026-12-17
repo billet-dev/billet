@@ -41,7 +41,7 @@ type homeRemovalLedger interface {
 	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
 		error)
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
-	FinishHomeRemoval(ctx context.Context, id, detail string) error
+	FinishHomeRemoval(ctx context.Context, id, by, detail string) error
 	NoteHomeRemoval(ctx context.Context, id, detail string) error
 }
 
@@ -142,7 +142,7 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 
 	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
 		"was revoked before"
-	if err := a.FinishHomeRemoval(ctx, removal.ID, done); err != nil {
+	if err := a.FinishHomeRemoval(ctx, removal.ID, by, done); err != nil {
 		return removal, fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 	}
 
@@ -179,7 +179,7 @@ type efsRemovalLedger interface {
 	MarkHomeRemovalEmptied(ctx context.Context, id, target, run, detail string) error
 	ClaimHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error
 	NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
-	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error
+	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error
 }
 
 // efsRemovalHomes is what an EFS home's removal asks of the homes: EFSHomes, or a test's.
@@ -332,7 +332,7 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 		return r, err
 	}
 
-	claimed, runErr := e.run(ctx, r, run)
+	claimed, runErr := e.run(ctx, r, run, by)
 
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -384,6 +384,8 @@ type efsRun struct {
 
 	id        string
 	authority string
+	// by is the operator whose command runs it, whom the removal's trail names for what it carries out.
+	by string
 }
 
 // run carries removal r forward as run until it is done, or a step could not tell, and answers whether
@@ -400,14 +402,14 @@ type efsRun struct {
 //     the next node where one did not answer, once its window has passed;
 //   - and only then the access point deleted, on a description that carries this run's tag, and proved
 //     gone by id.
-func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval, run string) (bool, error) {
+func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval, run, by string) (bool, error) {
 	// A RECORD THIS LEDGER NEVER WROTE, an open removal bound to no access point among them, is said so
 	// before anything is claimed or sent.
 	if _, err := r.Window(); err != nil {
 		return false, err
 	}
 
-	x := efsRun{efsRemoval: e, id: run, authority: r.ID + "." + run}
+	x := efsRun{efsRemoval: e, id: run, authority: r.ID + "." + run, by: by}
 
 	// THE RUN'S WINDOW, AND THE TAG'S DEADLINE INSIDE IT, from before the instant it is recorded.
 	tagCtx, cancelTag := context.WithTimeout(ctx, removalTagBound)
@@ -705,7 +707,7 @@ func (x efsRun) finish(ctx context.Context, r alloc.HomeRemoval, byThisRun bool)
 			"point, whose delete this removal claimed, is proved gone by id", r.Target)
 	}
 
-	if err := x.ledger.FinishHomeRemovalOfRun(record, r.ID, r.Target, x.id, detail); err != nil {
+	if err := x.ledger.FinishHomeRemovalOfRun(record, r.ID, r.Target, x.id, x.by, detail); err != nil {
 		return fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/alloc"
+	"github.com/billet-dev/billet/internal/api"
+	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/state"
@@ -1140,8 +1143,8 @@ type unreadAfterFinish struct {
 	finished bool
 }
 
-func (l *unreadAfterFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
-	err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail)
+func (l *unreadAfterFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
+	err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, by, detail)
 	l.finished = err == nil
 
 	return err
@@ -1206,8 +1209,8 @@ func TestARemovalOpenElsewhereIsNeverReplaced(t *testing.T) {
 // lostFinish is a ledger whose every finish is recorded and its answer lost.
 type lostFinish struct{ *alloc.Allocator }
 
-func (l lostFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
-	if err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail); err != nil {
+func (l lostFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
+	if err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, by, detail); err != nil {
 		return err
 	}
 
@@ -1328,7 +1331,7 @@ type rolledBackFinish struct {
 	db *state.DB
 }
 
-func (l rolledBackFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
+func (l rolledBackFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
 	if err := l.db.Tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`, id)
 
@@ -1337,7 +1340,7 @@ func (l rolledBackFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target
 		return err
 	}
 
-	return l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail)
+	return l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, by, detail)
 }
 
 // A FINISH REFUSED ON A RECORD PUT BACK BEFORE ITS DELETE'S CLAIM IS SAID UNREACHABLE (#1465), never told
@@ -1418,4 +1421,87 @@ func TestAnAbandonNamesItsOperatorBeforeItTakesAnything(t *testing.T) {
 		t.Fatalf("an abandon naming no one: %v after revoking %v (waited %t); want it refused before anything",
 			err, homes.revoked, waited)
 	}
+}
+
+// AN OWNER'S REQUEST TO REMOVE THEIR HOME RECORDS THEIR INTENT AND NOTHING MORE (#1465): taken only for a
+// home billet gave them in that organisation, refused while they have a workspace not destroyed, recorded
+// open and in the removal's trail by their GitHub user id, with nothing tagged, asked of a node or
+// deleted; asked again, the same removal. An operator's command then carries it out, and the trail says
+// who asked and who carried it out.
+func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	var targeted int
+
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
+		homeTarget: func(context.Context, agentauth.Owner) (string, string, string, error) {
+			targeted++
+
+			return config.HomesEFS, removalPlace, targetA, nil
+		}}
+	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
+
+	// NO HOME GIVEN THERE: one that does not exist, nothing recorded.
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusNotFound) || targeted != 0 {
+		t.Fatalf("a request with no home given: %v (targeted %d); want 404, nothing asked", err, targeted)
+	}
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := edge.RequestHomeRemoval(ctx, owner, 9)
+	if err != nil || got.State != apiwire.HomeRemovalOpen || !got.AskedByOwner {
+		t.Fatalf("the owner's request: %+v, %v; want it open, asked by them", got, err)
+	}
+
+	again, err := edge.RequestHomeRemoval(ctx, owner, 9)
+	if err != nil || again.ID != got.ID || targeted != 1 {
+		t.Fatalf("asked again: %+v, %v (targeted %d); want the same removal, its target not found again", again,
+			err, targeted)
+	}
+
+	// NOTHING IS CARRIED OUT BY THE REQUEST.
+	if len(f.homes.authorized) != 0 || len(f.homes.readied) != 0 || len(f.emptier.asks) != 0 ||
+		len(f.homes.deleted) != 0 {
+		t.Fatalf("the request tagged %v, readied %v, asked %d, deleted %v; want nothing", f.homes.authorized,
+			f.homes.readied, len(f.emptier.asks), f.homes.deleted)
+	}
+
+	if r := removalOf(t, f.a, 10, got.ID); !r.Open || r.Run != "" || r.AttemptedUntil != "" ||
+		r.Target != targetA {
+		t.Fatalf("the owner's removal reads %+v; want it open, bound to %s, never claimed", r, targetA)
+	}
+
+	// THE OPERATOR CARRIES IT OUT, later.
+	f.clock.advance(time.Minute)
+
+	done, err := f.remove(t)
+	if err != nil || done.ID != got.ID || done.Open {
+		t.Fatalf("the operator's command: %+v, %v; want the owner's removal done", done, err)
+	}
+
+	events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10)
+	if err != nil || len(events) != 2 || events[1].Kind != alloc.HomeRemovalRequested || !events[1].Actor.Owner ||
+		events[1].Actor.ID != 10 || events[0].Kind != alloc.HomeRemovalCarriedOut || events[0].Actor.Owner ||
+		events[0].Actor.Name != "operator ana" {
+		t.Fatalf("the trail reads %+v, %v; want requested by the owner, then carried out by the operator", events,
+			err)
+	}
+
+	read, found, err := edge.HomeRemovalOf(ctx, owner, 9)
+	if err != nil || !found || read.State != apiwire.HomeRemovalRemoved {
+		t.Fatalf("the owner reads %+v (%t, %v); want it removed", read, found, err)
+	}
+}
+
+// isRefusal is whether err is a refusal of status.
+func isRefusal(err error, status int) bool {
+	r, ok := errors.AsType[*api.Refusal](err)
+
+	return ok && r.Status == status
 }

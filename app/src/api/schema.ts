@@ -335,6 +335,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/homes/{org}/removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own removal of their home in one organisation: the one open, else the newest */
+        get: operations["getHomeRemoval"];
+        put?: never;
+        /** Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while the caller's workspace starts there wait. The body confirms the organisation's id; an open removal is answered as it is */
+        post: operations["requestHomeRemoval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs": {
         parameters: {
             query?: never;
@@ -2512,6 +2530,32 @@ export interface components {
             name: string;
             /** Format: int64 */
             vcpu: number;
+        };
+        /** @description HomeRemoval is the caller's own removal of their home in one organisation, as they read it. */
+        "apiwire.HomeRemoval": {
+            /** @description AskedByOwner says the person asked for it themselves; otherwise an operator did. */
+            asked_by_owner: boolean;
+            finished_at?: string;
+            id: string;
+            /** @description Message is billet's own words for where it stands and what follows. */
+            message: string;
+            /**
+             * Format: int64
+             * @description Organisation is the organisation's GitHub id, the home's.
+             */
+            organisation: number;
+            requested_at: string;
+            /** @enum {string} */
+            state: "open" | "removed" | "abandoned";
+        };
+        /** @description HomeRemovalRequestBody asks that the caller's own home in one organisation be removed (#1465). */
+        "apiwire.HomeRemovalRequestBody": {
+            /** @description Confirm is the organisation's id, as the path names it, so a request replayed or made by mistake opens nothing. */
+            confirm: string;
+        };
+        /** @description HomeRemovalResponse is the caller's removal of their home in one organisation; Removal is absent where there is none. */
+        "apiwire.HomeRemovalResponse": {
+            removal?: components["schemas"]["apiwire.HomeRemoval"] | null;
         };
         /** @description HostChoice is one host a create may name. */
         "apiwire.HostChoice": {
@@ -5976,6 +6020,189 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["apiwire.GoldenRequest"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getHomeRemoval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's own removal of their home in one organisation: the one open, else the newest */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.HomeRemovalResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the answer could not be encoded (code internal); what was asked may have been done */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    requestHomeRemoval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["apiwire.HomeRemovalRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while the caller's workspace starts there wait. The body confirms the organisation's id; an open removal is answered as it is */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.HomeRemovalResponse"];
                 };
             };
             /** @description the request is not one this route understands */
