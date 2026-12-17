@@ -41,12 +41,11 @@ func TestEveryRealEgressTestRunsInASandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := strings.Index(string(src), "func "+beside+"(")
-	if start < 0 {
+	_, body, found := strings.Cut(string(src), "func "+beside+"(")
+	if !found {
 		t.Fatalf("%s is not in realexclusion_node_linux_test.go", beside)
 	}
 
-	body := string(src[start:])
 	probe, prepare := strings.Index(body, "h.owner.probe = true"), strings.Index(body, "h.Prepare(")
 
 	if probe < 0 || prepare < 0 || probe > prepare || strings.Count(body, "NewHost(") != 1 {

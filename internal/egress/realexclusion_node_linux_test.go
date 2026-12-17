@@ -63,7 +63,7 @@ func TestRealEgressExclusionRefusesBesideTheNode(t *testing.T) {
 
 	// ITS OWN STATE DIRECTORY UNDER /tmp, whatever TMPDIR names: never under the node's state or
 	// the exclusion's directory, where making and removing it would be a change.
-	stateDir, err := os.MkdirTemp("/tmp", "billet-egress-1300-")
+	stateDir, err := os.MkdirTemp("/tmp", "billet-egress-1300-") //nolint:usetesting // t.TempDir follows TMPDIR
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,8 +90,8 @@ func TestRealEgressExclusionRefusesBesideTheNode(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			st, _ := info.Sys().(*syscall.Stat_t)
-			if st == nil {
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok {
 				t.Fatalf("%s's stat carries no inode", name)
 			}
 
