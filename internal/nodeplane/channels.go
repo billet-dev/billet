@@ -755,7 +755,7 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 func workspaceStream(kind nodeapi.StreamKind) bool {
 	return kind == nodeapi.StreamWorkspaceTerminal || kind == nodeapi.StreamWorkspacePort ||
 		kind == nodeapi.StreamWorkspaceCheckout || kind == nodeapi.StreamWorkspaceAgent ||
-		kind == nodeapi.StreamWorkspaceSetup || agentStartStream(kind) ||
+		kind == nodeapi.StreamWorkspaceSetup || kind == nodeapi.StreamWorkspaceStack || agentStartStream(kind) ||
 		kind == nodeapi.StreamWorkspaceAgentTask ||
 		kind == nodeapi.StreamWorkspacePublish || nodeapi.BrowserStream(kind) || kind == nodeapi.StreamBrowserProfile
 }
@@ -783,7 +783,8 @@ func minOpenWire(open nodeapi.StreamOpen) int {
 // minStreamWire is the oldest wire a stream of kind is opened on: a workspace's checkout
 // only on one that reads it (VersionWorkspaceCheckout, #1039), its agent's state only on one
 // that asks it (VersionAgentState, #1324), its setup's outcome only on one that asks it
-// (VersionWorkspaceSetup, #1588), its owner's start of its agent only on one that asks it
+// (VersionWorkspaceSetup, #1588), its stack's state only on one that asks it
+// (VersionWorkspaceStack, #518), its owner's start of its agent only on one that asks it
 // (VersionAgentStart, #1462), its owner's task only on one that takes it (VersionAgentTask,
 // #1623), a run's publish only on one that asks it (VersionPublish,
 // #1321), a browser context's profile
@@ -798,6 +799,8 @@ func minStreamWire(kind nodeapi.StreamKind) int {
 		return nodeapi.VersionAgentState
 	case kind == nodeapi.StreamWorkspaceSetup:
 		return nodeapi.VersionWorkspaceSetup
+	case kind == nodeapi.StreamWorkspaceStack:
+		return nodeapi.VersionWorkspaceStack
 	case agentStartStream(kind):
 		return nodeapi.VersionAgentStart
 	case kind == nodeapi.StreamWorkspaceAgentTask:
