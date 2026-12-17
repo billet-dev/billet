@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 // socketPlane is the scripted wire as the operator socket's plane: its workspace commands the wire's,
@@ -44,11 +46,13 @@ const socketRun = "0123456789abcdef0123456789abcdef"
 // and secondNode, each at the emptying's wire attaching EFS homes, and each whose current process's
 // probe reached the file system as reached says; and owner 9/10's removal through targetA, claimed for
 // socketRun for a step's window.
-func homesSocket(t *testing.T, reached ...string) (*operatorServer, *scriptedWire, *tokenClock, alloc.HomeRemoval) {
+func homesSocket(t *testing.T, reached ...string) (*operatorServer, *scriptedWire, *tokenClock, alloc.HomeRemoval,
+	*state.DB,
+) {
 	t.Helper()
 
 	clock := &tokenClock{t: time.Now().UTC()}
-	_, a, wire, _, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	_, a, wire, db, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil,
 		[]alloc.Option{alloc.WithClock(clock.now)})
 
@@ -90,7 +94,7 @@ func homesSocket(t *testing.T, reached ...string) (*operatorServer, *scriptedWir
 
 	return &operatorServer{jobs: unanswering{}, plane: socketPlane{wire}, log: discard,
 		book: newAttachSessions(unanswering{}, discard), clock: clock.now,
-		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0"}}, wire, clock, r
+		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0"}}, wire, clock, r, db
 }
 
 // emptyingAsk is removal r's emptying through targetA for socketRun, ending a window from now.
@@ -160,7 +164,7 @@ func postAsk(t *testing.T, server *operatorServer, ask HomeEmptyAsk) (int, HomeE
 func TestTheOperatorSocketRelaysAnEmptyingOnlyForItsOwnPeers(t *testing.T) {
 	t.Parallel()
 
-	server, wire, clock, r := homesSocket(t, ctlNode)
+	server, wire, clock, r, _ := homesSocket(t, ctlNode)
 	cfg := socketConfig(t)
 
 	ln, err := listenOperator(t.Context(), cfg)
@@ -230,7 +234,7 @@ func TestTheOperatorSocketRelaysAnEmptyingOnlyForItsOwnPeers(t *testing.T) {
 func TestAnEmptyingIsRelayedOnlyForTheRunThatHoldsItsRemoval(t *testing.T) {
 	t.Parallel()
 
-	server, wire, clock, r := homesSocket(t, ctlNode)
+	server, wire, clock, r, _ := homesSocket(t, ctlNode)
 	now := clock.now()
 
 	refused := map[string]func(a *HomeEmptyAsk){
@@ -297,7 +301,7 @@ func TestAnEmptyingGoesOnlyToANodeThatReachedTheFileSystemAfterTheLastAsked(t *t
 	t.Parallel()
 
 	// NONE REACHED: one answered, its every target unreachable.
-	server, wire, clock, r := homesSocket(t)
+	server, wire, clock, r, _ := homesSocket(t)
 
 	ledger, ok := server.homes.ledger.(*alloc.Allocator)
 	if !ok {
@@ -317,7 +321,7 @@ func TestAnEmptyingGoesOnlyToANodeThatReachedTheFileSystemAfterTheLastAsked(t *t
 	}
 
 	// ANOTHER PROCESS THAN THE ONE THAT ANSWERED.
-	server, wire, clock, r = homesSocket(t, ctlNode)
+	server, wire, clock, r, _ = homesSocket(t, ctlNode)
 
 	wire.mu.Lock()
 	wire.incarnation = "inc-2"
@@ -329,7 +333,7 @@ func TestAnEmptyingGoesOnlyToANodeThatReachedTheFileSystemAfterTheLastAsked(t *t
 			emptyingsSent(wire))
 	}
 
-	server, wire, clock, r = homesSocket(t, ctlNode, secondNode)
+	server, wire, clock, r, _ = homesSocket(t, ctlNode, secondNode)
 
 	notEFS := *server
 	notEFS.homes = nil
@@ -421,7 +425,7 @@ func (contradictoryPlane) WorkspaceCommand(context.Context, string, nodeapi.Comm
 func TestAContradictoryResultIsNeverNothingTaken(t *testing.T) {
 	t.Parallel()
 
-	server, wire, clock, r := homesSocket(t, ctlNode)
+	server, wire, clock, r, _ := homesSocket(t, ctlNode)
 	server.plane = contradictoryPlane{socketPlane{wire}}
 
 	if code, reply := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusOK ||
@@ -475,6 +479,34 @@ func TestAReplyTheClientCannotReadIsNeverAnAnswer(t *testing.T) {
 
 		if err == nil || errors.Is(err, ErrNothingAsked) || errors.Is(err, ErrNoController) || reply.Answer != nil {
 			t.Errorf("a reply of %s: %+v, %v; want could-not-tell", name, reply, err)
+		}
+	}
+}
+
+// AN EMPTYING OF A REMOVAL WHOSE RECORD THIS LEDGER NEVER WROTE IS NEVER RELAYED (#1465): a window that is
+// not one of its own timestamps, though it sorts ahead of now, or a phase none of the three, is refused
+// with no node asked.
+func TestAnEmptyingOfADamagedRemovalIsNeverRelayed(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]string{
+		"a window in another zone":  `UPDATE home_removals SET attempted_until = '2999-01-01T00:00:00.000000000+01:00' WHERE id = $1`,
+		"a phase none of the three": `UPDATE home_removals SET phase = 'wiped' WHERE id = $1`,
+	} {
+		server, wire, clock, r, db := homesSocket(t, ctlNode)
+
+		if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), set, r.ID)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if code, _ := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusConflict ||
+			len(emptyingsSent(wire)) != 0 {
+			t.Errorf("an emptying of a removal with %s: %d, sent %v; want 409, nothing sent", name, code,
+				emptyingsSent(wire))
 		}
 	}
 }

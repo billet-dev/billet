@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
@@ -278,6 +280,7 @@ func (e *runEmptier) empty(ctx context.Context, ask HomeEmptyAsk) (HomeEmptyRepl
 // over one clock, which the ledger reads too and every wait moves on.
 type runFixture struct {
 	a       *alloc.Allocator
+	db      *state.DB
 	clock   *tokenClock
 	homes   *runHomes
 	emptier *runEmptier
@@ -292,13 +295,13 @@ func newRunFixture(t *testing.T) *runFixture {
 	// THE WALL CLOCK'S INSTANT TO BEGIN WITH, so a deadline taken from it is comparable with a window
 	// the run records on this one, which only moves on.
 	clock := &tokenClock{t: time.Now().UTC()}
-	_, a, _, _, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	_, a, _, db, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil,
 		[]alloc.Option{alloc.WithClock(clock.now)})
 
 	probedAt(t, a, "node-a", nodeapi.VersionHomeEmpty)
 
-	return &runFixture{a: a, clock: clock, emptier: &runEmptier{},
+	return &runFixture{a: a, db: db, clock: clock, emptier: &runEmptier{},
 		homes: &runHomes{a: a, now: clock.now, target: targetA, held: map[string]bool{targetA: true, targetB: true}}}
 }
 
@@ -1203,5 +1206,48 @@ func TestAFirstReadThatCouldNotTellTagsNothing(t *testing.T) {
 		len(f.homes.deleted) != 0 {
 		t.Errorf("read %d times, tagged %v, readied %v, %d asks, deleted %v; want the one read and nothing sent",
 			f.homes.reads, f.homes.authorized, f.homes.readied, len(f.emptier.asks), f.homes.deleted)
+	}
+}
+
+// AN ABANDON ACTS NOT AT ALL ON A RECORD THIS LEDGER NEVER WROTE (#1465): a removal emptied that no run
+// holds, a run with no window, a window in another zone that has passed by its time, or an open EFS
+// removal bound to no access point, each refused as damaged, its tag never taken off and nothing waited.
+func TestAnAbandonActsNotAtAllOnADamagedRecord(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]string{
+		"emptied, no run":    `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`,
+		"a run, no window":   `UPDATE home_removals SET run = 'x' WHERE id = $1`,
+		"bound to nothing":   `UPDATE home_removals SET target = '' WHERE id = $1`,
+		"a passed zone time": `UPDATE home_removals SET run = 'x', attempted_until = '2000-01-01T00:00:00.000000000+01:00' WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			r := f.staged(t, alloc.HomeRemovalAdmitted)
+
+			if err := f.db.Tx(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), set, r.ID)
+
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			homes := &revoker{place: removalPlace}
+			waited := false
+
+			err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, "operator ana", false, f.clock.now(),
+				func(context.Context, time.Duration) error { waited = true; return nil })
+			if !errors.Is(err, alloc.ErrHomeRemovalDamaged) || len(homes.revoked) != 0 || waited {
+				t.Fatalf("an abandon of a removal %s: %v after revoking %v (waited %t); want it refused as damaged, "+
+					"nothing taken off", name, err, homes.revoked, waited)
+			}
+
+			if got := removalOf(t, f.a, 10, r.ID); !got.Open {
+				t.Errorf("the damaged removal reads %+v; want it open", got)
+			}
+		})
 	}
 }

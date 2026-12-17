@@ -779,21 +779,19 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return fmt.Errorf("%w: home removal %s is not recorded", alloc.ErrHomeRemovalRefused, id)
 	case !r.Open:
 		return fmt.Errorf("%w: home removal %s is not open", alloc.ErrHomeRemovalRefused, id)
-	case r.Backend != config.HomesEFS || r.Target == "":
-		return a.AbandonHomeRemoval(ctx, id, by)
 	}
 
-	if r.AttemptedUntil != "" {
-		until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
+	// A RECORD THIS LEDGER NEVER WROTE IS ACTED ON NOT AT ALL, nothing taken off EFS for it.
+	until, err := r.Window()
 
-		switch {
-		case err != nil:
-			return fmt.Errorf("removal %s's window %q does not read, so whether a step of it still runs cannot be "+
-				"told: %w", id, r.AttemptedUntil, err)
-		case until.After(now):
-			return fmt.Errorf("%w: a run of removal %s may still be running until %s; abandon it after",
-				alloc.ErrHomeRemovalRefused, id, r.AttemptedUntil)
-		}
+	switch {
+	case err != nil:
+		return err
+	case r.Backend != config.HomesEFS:
+		return a.AbandonHomeRemoval(ctx, id, by)
+	case until.After(now):
+		return fmt.Errorf("%w: a run of removal %s may still be running until %s; abandon it after",
+			alloc.ErrHomeRemovalRefused, id, r.AttemptedUntil)
 	}
 
 	reaches := homes != nil && homes.Where() == r.Place
@@ -842,7 +840,13 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return fmt.Errorf("removal %s could not be read again, so it is not abandoned: %w", id, err)
 	case !found || !again.Open:
 		return fmt.Errorf("%w: home removal %s is no longer open", alloc.ErrHomeRemovalRefused, id)
-	case again.Run != r.Run || again.AttemptedUntil != r.AttemptedUntil:
+	}
+
+	if _, err := again.Window(); err != nil {
+		return err
+	}
+
+	if again.Run != r.Run || again.AttemptedUntil != r.AttemptedUntil {
 		return fmt.Errorf("%w: a run of removal %s claimed it while the abandon waited; abandon it again once that "+
 			"run has ended", alloc.ErrHomeRemovalRefused, id)
 	}

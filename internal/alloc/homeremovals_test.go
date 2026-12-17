@@ -623,7 +623,10 @@ func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
 		"a phase none of the three": `UPDATE home_removals SET phase = '' WHERE id = $1`,
 		"a window without a run": `UPDATE home_removals SET attempted_until = '2026-12-01T09:00:00.000000000Z' ` +
 			`WHERE id = $1`,
-		"a run without a window": `UPDATE home_removals SET run = 'x' WHERE id = $1`,
+		"a run without a window":   `UPDATE home_removals SET run = 'x' WHERE id = $1`,
+		"emptied, no run held it":  `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`,
+		"deleting, no run held it": `UPDATE home_removals SET phase = 'deleting' WHERE id = $1`,
+		"open, bound to nothing":   `UPDATE home_removals SET target = '' WHERE id = $1`,
 	} {
 		id := damaged(false, set)
 
@@ -644,17 +647,22 @@ func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
 		"its window blanked": `UPDATE home_removals SET attempted_until = '' WHERE id = $1`,
 		"emptied, garbled": `UPDATE home_removals SET phase = 'emptied', attempted_until = '9999-garbage' ` +
 			`WHERE id = $1`,
+		// AHEAD OF NOW AS TEXT AND AS TIME, so only the record's own check refuses it.
+		"its window in another spelling": `UPDATE home_removals SET attempted_until = ` +
+			`'2026-12-02T09:30:00.000000000+00:00' WHERE id = $1`,
+		"emptied, its window in another spelling": `UPDATE home_removals SET phase = 'emptied', attempted_until = ` +
+			`'2026-12-02T09:30:00.000000000+00:00' WHERE id = $1`,
 	} {
 		id := damaged(true, set)
 
 		if err := a.AttemptHomeRemoval(ctx, id, HomeRemovalAdmitted, target, "run-a",
-			at.Add(time.Minute)); !errors.Is(err, ErrHomeRemovalRefused) {
-			t.Errorf("a step of a removal %s answered %v; want it refused", name, err)
+			at.Add(time.Minute)); !errors.Is(err, ErrHomeRemovalDamaged) {
+			t.Errorf("a step of a removal %s answered %v; want it refused as damaged", name, err)
 		}
 
 		if err := a.ClaimHomeRemovalDeleting(ctx, id, target, "run-a", at.Add(time.Minute)); !errors.Is(err,
-			ErrHomeRemovalRefused) {
-			t.Errorf("a delete's claim of a removal %s answered %v; want it refused", name, err)
+			ErrHomeRemovalDamaged) {
+			t.Errorf("a delete's claim of a removal %s answered %v; want it refused as damaged", name, err)
 		}
 	}
 }

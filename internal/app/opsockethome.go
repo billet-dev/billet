@@ -214,11 +214,12 @@ func (s *operatorServer) admitEmptying(ctx context.Context, ask HomeEmptyAsk) er
 		return fmt.Errorf("removal %s is held by another run", ask.Removal)
 	}
 
-	until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
+	// THE WINDOW AS THE LEDGER WRITES IT, its record held to the same rule every decision of it is.
+	until, err := r.Window()
 
 	switch {
 	case err != nil:
-		return fmt.Errorf("removal %s's window %q does not read", ask.Removal, r.AttemptedUntil)
+		return err
 	case !until.After(now) || !ask.NotAfter.Add(homeEmptyAnswer).Before(until):
 		// THE WHOLE DISPATCH, ITS ANSWER WAITED FOR, INSIDE THE RUN'S WINDOW.
 		return fmt.Errorf("removal %s's window ends at %s, which the emptying and its answer do not end inside",

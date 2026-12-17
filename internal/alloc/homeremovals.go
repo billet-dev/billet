@@ -78,24 +78,45 @@ func removalWindow(ctx context.Context, q state.WriteOps, id string) (ledgerdb.H
 		return r, time.Time{}, fmt.Errorf("%w: home removal %s is not recorded", ErrHomeRemovalRefused, id)
 	case err != nil:
 		return r, time.Time{}, fmt.Errorf("alloc: read home removal %s: %w", id, err)
-	case !knownRemovalPhase(r.Phase):
-		return r, time.Time{}, fmt.Errorf("%w: %w: removal %s's phase %q", ErrHomeRemovalRefused,
-			ErrHomeRemovalDamaged, id, r.Phase)
-	case (r.Run == "") != (r.AttemptedUntil == ""):
-		return r, time.Time{}, fmt.Errorf("%w: %w: removal %s's run %q and window %q", ErrHomeRemovalRefused,
-			ErrHomeRemovalDamaged, id, r.Run, r.AttemptedUntil)
-	case r.AttemptedUntil == "":
-		return r, time.Time{}, nil
 	}
 
-	// ONE OF ITS OWN TIMESTAMPS, BYTE FOR BYTE, since the queries compare them as text.
+	until, err := homeRemovalOf(&r).Window()
+
+	return r, until, err
+}
+
+// Window is the instant the last step of a run of r may still run, the zero time for none, held to what
+// this ledger writes (#1465): ErrHomeRemovalDamaged for a phase none of the three, a run without a
+// window or a window without a run, a removal past admitted that no run ever held, an open EFS removal
+// bound to no access point, or a window that is not one of the ledger's own timestamps byte for byte,
+// since the queries compare windows as text. Every decision a removal's window or phase feeds is taken
+// only on one this answers nil for.
+func (r HomeRemoval) Window() (time.Time, error) {
+	damaged := func(what string) (time.Time, error) {
+		return time.Time{}, fmt.Errorf("%w: %w: removal %s's %s", ErrHomeRemovalRefused, ErrHomeRemovalDamaged,
+			r.ID, what)
+	}
+
+	switch {
+	case !knownRemovalPhase(r.Phase):
+		return damaged(fmt.Sprintf("phase %q", r.Phase))
+	case (r.Run == "") != (r.AttemptedUntil == ""):
+		return damaged(fmt.Sprintf("run %q and window %q", r.Run, r.AttemptedUntil))
+	case r.Phase != HomeRemovalAdmitted && r.Run == "":
+		// ONLY A RUN MOVES A REMOVAL ON, so one past admitted names the run that moved it.
+		return damaged(fmt.Sprintf("phase %s, which no run moved it to", r.Phase))
+	case r.Open && r.Backend == config.HomesEFS && r.Target == "":
+		return damaged("access point, which an open EFS removal is bound to and this one names none of")
+	case r.AttemptedUntil == "":
+		return time.Time{}, nil
+	}
+
 	until, err := time.Parse(timestampFormat, r.AttemptedUntil)
 	if err != nil || ts(until) != r.AttemptedUntil {
-		return r, time.Time{}, fmt.Errorf("%w: %w: removal %s's window %q", ErrHomeRemovalRefused,
-			ErrHomeRemovalDamaged, id, r.AttemptedUntil)
+		return damaged(fmt.Sprintf("window %q", r.AttemptedUntil))
 	}
 
-	return r, until, nil
+	return until, nil
 }
 
 // knownRemovalPhase is whether phase is one an open removal moves through.
