@@ -227,3 +227,4 @@ f9356c587e98 #519 added the app family, so the families are eleven and the sente
 d4a61eafa8f6 The runner-release workflow pushes a branch and opens an issue instead of a pull request (the repository keeps GitHub Actions from creating them, 2026-12-15); runner-deadline.md says it now.
 ceb91216299a A guest image build installs the runner its billet source pins, not whatever GitHub published (build-guest-image.sh reads the checkout's pinned.txt); runner-deadline.md says it now.
 774b8ebe0437 The host role's variables now name the second Apps' key sources (#991 part 4); host-role.md restates the list with billet_workspaces_app_key_srcs and billet_comments_app_key_srcs beside the further targets'.
+28cc8cd8ab13 The host role's update timers now follow billet.yaml's release.automatic as well as billet_automatic_updates (billet_updates_enabled, #2222, #2238), so a converge never re-arms what local up holds off; local-commands.md says it now.

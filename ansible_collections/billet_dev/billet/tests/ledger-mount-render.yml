@@ -323,26 +323,26 @@
         ansible_managed: rendered-for-test
         billet_ledger_volume_id: vol-0123456789abcdef0
         billet_ledger_device_path: /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0
-        billet_candidate_server_state_dir: /var/lib/billet-state/server
-        billet_candidate_node_state_dir: /var/lib/billet-state/node
-        billet_ledger_mount_point: /var/lib/billet-state
-        billet_ledger_mount_unit_name: var-lib-billet\x2dstate.mount
+        billet_candidate_server_state_dir: /var/lib/billet/state/server
+        billet_candidate_node_state_dir: /var/lib/billet/state/node
+        billet_ledger_mount_point: /var/lib/billet/state
+        billet_ledger_mount_unit_name: var-lib-billet-state.mount
         billet_effective_config:
           server:
-            state_dir: /var/lib/billet-state/server
+            state_dir: /var/lib/billet/state/server
           node:
-            state_dir: /var/lib/billet-state/node
+            state_dir: /var/lib/billet/state/node
 
     - name: Both units require the mount above the state, each for its own directory
       ansible.builtin.assert:
         that:
-          - billet_above_mount | regex_findall('(?m)^Where=(.*)$') | map('trim') | list == ['/var/lib/billet-state']
-          - billet_above_server | regex_findall('(?m)^Requires=(.*)$') | map('trim') | list == ['var-lib-billet\\x2dstate.mount']
-          - billet_above_server | regex_findall('(?m)^RequiresMountsFor=(.*)$') | map('trim') | list == ['/var/lib/billet-state/server']
-          - billet_above_node | regex_findall('(?m)^Requires=(.*)$') | map('trim') | list == ['var-lib-billet\\x2dstate.mount']
+          - billet_above_mount | regex_findall('(?m)^Where=(.*)$') | map('trim') | list == ['/var/lib/billet/state']
+          - billet_above_server | regex_findall('(?m)^Requires=(.*)$') | map('trim') | list == ['var-lib-billet-state.mount']
+          - billet_above_server | regex_findall('(?m)^RequiresMountsFor=(.*)$') | map('trim') | list == ['/var/lib/billet/state/server']
+          - billet_above_node | regex_findall('(?m)^Requires=(.*)$') | map('trim') | list == ['var-lib-billet-state.mount']
           - billet_above_node | regex_findall('(?m)^After=(.*)$') | map('trim') | list
-            == ['network-online.target', 'var-lib-billet\\x2dstate.mount']
-          - billet_above_node | regex_findall('(?m)^RequiresMountsFor=(.*)$') | map('trim') | list == ['/var/lib/billet-state/node']
+            == ['network-online.target', 'var-lib-billet-state.mount']
+          - billet_above_node | regex_findall('(?m)^RequiresMountsFor=(.*)$') | map('trim') | list == ['/var/lib/billet/state/node']
           - billet_beside_node | regex_findall('(?m)^(Requires|RequiresMountsFor)=') | length == 0
         fail_msg: >-
           With the ledger volume mounted above both roles' state, the mount must be

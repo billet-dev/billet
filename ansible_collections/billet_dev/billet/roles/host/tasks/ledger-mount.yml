@@ -31,22 +31,25 @@
 
 # A MOUNT POINT ABOVE THE STATE (#2238) holds both roles' state directories and
 # nothing the role writes before the mount: the upgrade root, the provenance
-# record and the health directory are under /var/lib/billet, so the volume is
-# never mounted there or above it, and each state directory is strictly beneath
-# it, so the proof below can name the volume for each.
+# record and the health directory are directly under /var/lib/billet, so the
+# volume is mounted on a directory of its own beside them, and each state
+# directory is strictly beneath it, so the proof below can name the volume for
+# each.
 - name: Validate the ledger volume's mount point
   ansible.builtin.assert:
     that:
-      - billet_state_mount_point is match('^/[^ ]*[^/ ]$')
+      - billet_state_mount_point is match('^/var/lib/billet/[^ ]*[^/ ]$')
       - billet_state_mount_point is not search('/\\.\\.?(/|$)|//')
-      - not ('/var/lib/billet/').startswith(billet_state_mount_point ~ '/')
+      - (billet_state_mount_point | regex_search('^/var/lib/billet/[^/]+'))
+        not in ['/var/lib/billet/upgrades', '/var/lib/billet/health', '/var/lib/billet/installed.json']
       - (billet_candidate_server_state_dir ~ '/').startswith(billet_state_mount_point ~ '/')
       - billet_candidate_server_state_dir != billet_state_mount_point
       - billet_effective_config.node is not defined or billet_node_state_on_volume | bool
       - billet_effective_config.node is not defined or billet_candidate_node_state_dir != billet_state_mount_point
     fail_msg: >-
-      billet_state_mount_point is {{ billet_state_mount_point }}: it must be an
-      absolute, clean path that is neither /var/lib/billet nor above it, with
+      billet_state_mount_point is {{ billet_state_mount_point }}: it must be a
+      clean directory of its own under /var/lib/billet, never upgrades, health
+      or installed.json nor anything in them, with
       server.state_dir ({{ billet_candidate_server_state_dir }}) and, on a host
       with a node, node.state_dir ({{ billet_candidate_node_state_dir | default('') }})
       each a directory strictly beneath it. The role writes this host's own

@@ -104,10 +104,12 @@ billet_ledger_device: ""
 # record must survive the host. There the volume is mounted here, and
 # server.state_dir and node.state_dir are each a directory beneath it.
 #
-# NEVER /var/lib/billet OR ABOVE IT. The role writes the upgrade root, the
-# provenance record and the health directory under /var/lib/billet before the
-# mount, so a volume mounted there would hide this host's own and carry the old
-# host's onto a replacement.
+# A DIRECTORY OF ITS OWN UNDER /var/lib/billet, such as /var/lib/billet/state,
+# since the role keeps every state directory under /var/lib/billet. NEVER
+# /var/lib/billet ITSELF, upgrades or health: the role writes the upgrade root,
+# the provenance record and the health directory there before the mount, so a
+# volume mounted over them would hide this host's own and carry the old host's
+# onto a replacement.
 billet_state_mount_point: ""
 
 # The browser gateway's configuration (ADR-057), rendered as

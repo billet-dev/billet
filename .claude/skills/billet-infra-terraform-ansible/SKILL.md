@@ -43,6 +43,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Every node stop the role performs is proved by the node's ending, and every node start is admitted.**
 - **An operation that drains a node cordons it on its controller first, and lifts only the cordon it took (#1673).**
 - **The role's variables that must be supplied, never guessed.**
+- **A browser-only host's lambda-microvm node, gateway and state volume are the role's, and its update timers follow billet.yaml's `release.automatic` (#2238, #2222).**
 - **The role gives a node's root pool only a drive billet calls blank, by its by-id path, and never takes a pool away under its volumes (#707).**
 - **The role runs the site's registry mirrors on every Firecracker host, and names them in the node's configuration (#543).**
 - **The host role migrates a node's endpoint through billet's own commands, and infers nothing from the configurations.**

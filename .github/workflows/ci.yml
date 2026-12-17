@@ -1390,6 +1390,13 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh ledger-mount-render
 
+      # A browser-only host (#2238): the whole role in check mode with a lambda-microvm
+      # node, its refusals and the state volume's mount point judged by the role's own
+      # tasks, and the image billet's install run for real from a file and a release.
+      - name: Converge a browser-only host
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh browser-host-check
+
       # The limits a hosting provider polices (ADR-030), rendered off and on from the
       # role's firewall template and checked by nft.
       - name: Render the guests' egress limits

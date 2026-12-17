@@ -1,0 +1,123 @@
+#!/bin/sh
+# A browser-only host (#2238): browser-host-check.yml, then the image billet's
+# install run for real three times into a directory of this run's, each run's
+# recap read: the first installs, the second changes nothing, and a third from
+# another file replaces it.
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+collections_root=${here%/ansible_collections/*}
+export ANSIBLE_COLLECTIONS_PATH="$collections_root:$HOME/.ansible/collections:/usr/share/ansible/collections"
+
+binary=""
+for candidate in /usr/bin/true /bin/true; do
+	if [ -f "$candidate" ]; then binary=$candidate; break; fi
+done
+if [ -z "$binary" ]; then
+	echo "browser-host-check: no no-op binary for the role" >&2
+	exit 1
+fi
+
+work=$(mktemp -d)
+# THE INSTALL RUNS AS ROOT (become), so what it wrote is root's: the cleanup asks
+# sudo for what this account cannot remove, so no root file is left in /tmp.
+cleanup() {
+	rm -rf "$work" 2>/dev/null || sudo -n rm -rf "$work"
+}
+trap cleanup EXIT INT TERM
+
+for play in converge check; do
+	mode=""
+	[ "$play" = converge ] && mode=--check
+	ansible-playbook $mode -i localhost, --connection=local \
+		-e "billet_browser_check_binary_src=$binary" \
+		"$here/browser-host-$play.yml" >"$work/$play.log" 2>&1 ||
+		{ cat "$work/$play.log"; exit 1; }
+	cat "$work/$play.log"
+done
+
+# THE RECAP'S changed= COUNT, from the recap row alone, its status kept apart.
+changed() {
+	sed -n '/^PLAY RECAP/,$p' "$1" | sed -n 's/^localhost *: .*changed=\([0-9][0-9]*\).*failed=0 .*/\1/p'
+}
+
+# install SOURCE NAME [DIR]: SOURCE is a local file, or release:VERSION for the
+# release served from $work/releases; the run's log is NAME's, its status in
+# $work/NAME.status.
+install() {
+	case "$1" in
+	release:*) source="-e billet_browser_billet_version=${1#release:} -e billet_browser_billet_release_base=file://$work/releases" ;;
+	*) source="-e billet_browser_billet_src=$1" ;;
+	esac
+	status=0
+	# shellcheck disable=SC2086 # $source is two words of our own.
+	ansible-playbook -i localhost, --connection=local $source -e "billet_browser_billet_dir=${3:-$work/install}" \
+		"$here/browser-host-billet.yml" >"$work/$2.log" 2>&1 || status=$?
+	echo "$status" >"$work/$2.status"
+}
+
+# must NAME: the run must have succeeded.
+must() {
+	if [ "$(cat "$work/$1.status")" -ne 0 ]; then
+		cat "$work/$1.log"
+		echo "browser-host-check: the image billet's install ($1) failed" >&2
+		exit 1
+	fi
+}
+
+cp "$binary" "$work/first"
+printf 'another billet\n' >"$work/second"
+
+install "$work/first" first
+must first
+install "$work/first" again
+must again
+install "$work/second" replaced
+must replaced
+
+first=$(changed "$work/first.log")
+again=$(changed "$work/again.log")
+replaced=$(changed "$work/replaced.log")
+installed=$work/install/linux-amd64/billet
+want=$(sha256sum "$work/second" | cut -d' ' -f1)
+
+fail=0
+[ -n "$first" ] && [ "$first" -gt 0 ] || { echo "browser-host-check: the first install changed '$first'" >&2; fail=1; }
+[ "$again" = 0 ] || { echo "browser-host-check: the same file again changed '$again', want 0" >&2; fail=1; }
+[ -n "$replaced" ] && [ "$replaced" -gt 0 ] || { echo "browser-host-check: another file changed '$replaced'" >&2; fail=1; }
+[ "$(sha256sum "$installed" | cut -d' ' -f1)" = "$want" ] || { echo "browser-host-check: the installed billet is not the second file" >&2; fail=1; }
+[ "$(cat "$installed.release")" = "local:$want" ] || { echo "browser-host-check: the record says '$(cat "$installed.release")'" >&2; fail=1; }
+[ "$(stat -c %a "$installed")" = 755 ] || { echo "browser-host-check: the installed billet is mode $(stat -c %a "$installed")" >&2; fail=1; }
+if [ "$fail" -ne 0 ]; then
+	cat "$work/first.log" "$work/again.log" "$work/replaced.log"
+	exit 1
+fi
+echo "browser-host-check: installed ($first changed), unchanged (0), replaced ($replaced changed)"
+
+# FROM A RELEASE: a directory standing for the release base, holding v0.0.1's
+# linux/amd64 archive and its checksums. Installed, then with the archive gone
+# converged again (a pin that has not moved fetches nothing), then moved to a
+# release the base does not hold (a moved pin fetches, and fails here).
+mkdir -p "$work/releases/v0.0.1" "$work/archive"
+printf 'billet v0.0.1 for linux/amd64\n' >"$work/archive/billet"
+tar -czf "$work/releases/v0.0.1/billet_0.0.1_linux_amd64.tar.gz" -C "$work/archive" billet
+(cd "$work/releases/v0.0.1" && sha256sum billet_0.0.1_linux_amd64.tar.gz >checksums.txt)
+
+install release:v0.0.1 release "$work/from-release"
+must release
+rm "$work/releases/v0.0.1/billet_0.0.1_linux_amd64.tar.gz"
+install release:v0.0.1 unmoved "$work/from-release"
+must unmoved
+install release:v0.0.2 moved "$work/from-release"
+
+released=$work/from-release/linux-amd64/billet
+[ "$(cat "$released")" = 'billet v0.0.1 for linux/amd64' ] || { echo "browser-host-check: the release's billet is not installed" >&2; fail=1; }
+[ "$(cat "$released.release")" = v0.0.1 ] || { echo "browser-host-check: the release record says '$(cat "$released.release")'" >&2; fail=1; }
+[ "$(changed "$work/unmoved.log")" = 0 ] || { echo "browser-host-check: an unmoved pin changed something" >&2; fail=1; }
+[ "$(cat "$work/moved.status")" -ne 0 ] || { echo "browser-host-check: a moved pin fetched nothing" >&2; fail=1; }
+[ "$(cat "$released.release")" = v0.0.1 ] || { echo "browser-host-check: a failed fetch changed the record" >&2; fail=1; }
+if [ "$fail" -ne 0 ]; then
+	cat "$work/release.log" "$work/unmoved.log" "$work/moved.log"
+	exit 1
+fi
+echo "browser-host-check: a release installed, an unmoved pin fetched nothing, a moved pin fetched"

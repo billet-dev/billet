@@ -1,0 +1,54 @@
+---
+# One case of browser-host-check.yml's mount point: a mount point with a server
+# and a node state directory (beneath it by default), judged by the role's own
+# validation.
+- name: Put the case where the validation reads it
+  ansible.builtin.set_fact:
+    billet_state_mount_point: "{{ billet_browser_check_mount_case.mount }}"
+    billet_candidate_server_state_dir: >-
+      {{ billet_browser_check_mount_case.server | default(billet_browser_check_mount_case.mount.rstrip('/') ~ '/server') }}
+    billet_candidate_node_state_dir: >-
+      {{ billet_browser_check_mount_case.node | default(billet_browser_check_mount_case.mount.rstrip('/') ~ '/node') }}
+    billet_ledger_volume_id: vol-0123456789abcdef0
+    billet_effective_config: {node: {}}
+    billet_browser_check_refused: false
+
+# THE ROLE'S OWN EXPRESSION for whether the node's state is on the volume, from
+# its variables, since the validation reads it.
+- name: Decide whether the node's state is on the volume as the role does
+  ansible.builtin.set_fact:
+    billet_node_state_on_volume: >-
+      {{ billet_ledger_volume_id | length > 0
+         and billet_state_mount_point | length > 0
+         and billet_effective_config.node is defined
+         and (billet_candidate_node_state_dir ~ '/').startswith(billet_state_mount_point.rstrip('/') ~ '/') }}
+
+- name: The case's decision is the role's expression
+  vars:
+    # THE ROLE'S TEXT, never templated here, whitespace folded.
+    billet_browser_check_role_text: !unsafe "{{ billet_ledger_volume_id | length > 0 and billet_state_mount_point | length > 0 and billet_effective_config.node is defined and (billet_candidate_node_state_dir ~ '/').startswith(billet_state_mount_point.rstrip('/') ~ '/') }}"
+    billet_browser_check_role_vars: !unsafe "{{ playbook_dir }}/../roles/host/vars/main.yml"
+  ansible.builtin.assert:
+    that:
+      - >-
+        (lookup('ansible.builtin.file', playbook_dir + '/../roles/host/vars/main.yml', template=false)
+         | from_yaml).billet_node_state_on_volume | regex_replace('\\s+', ' ') | trim
+        == billet_browser_check_role_text
+
+- name: Ask the validation
+  block:
+    - name: Run the role's validation
+      ansible.builtin.include_tasks: "{{ billet_browser_check_mount_dir.path }}/mount.yml"
+  rescue:
+    - name: Note that the validation refused
+      ansible.builtin.set_fact:
+        billet_browser_check_refused: true
+
+- name: The validation answers the case as it must
+  ansible.builtin.assert:
+    that:
+      - billet_browser_check_refused == billet_browser_check_mount_case.refused
+    fail_msg: >-
+      {{ billet_browser_check_mount_case }}: the validation
+      {{ 'refused' if billet_browser_check_refused else 'admitted' }} it, and must
+      {{ 'refuse' if billet_browser_check_mount_case.refused else 'admit' }} it.

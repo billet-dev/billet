@@ -86,6 +86,55 @@ node:
 
 `billet check` on the node's host then proves what a session and a golden need, each on a `microvm` line: the `linux/amd64` billet, the gateway's answer on its control socket and its own refusals (the metadata service, loopback, this host's addresses, billet's state, each proved unreached from inside its unit, and counted by whether the unit is what holds it), the connector by the provider's own proof, and the image builder assumed, nothing created. It fails while any of them is not, since such a node serves no session.
 
+## Converging the host with Ansible
+
+The collection's `host` role converges the module's host and moves it when its pin moves ([#2238](https://github.com/billet-dev/billet/issues/2238)): it installs the pinned billet and the same release's `linux/amd64` billet for the image, renders the gateway, mounts the state volume under both roles' state, and keeps the update timers off, since the module writes `release.automatic: false`. `terraform/modules/converge-aws-ssm` reaches it over SSM with no inbound port: give the module's host the tag `sh.billet.converge` with that module's `name` as its value, through this module's `tags` input, since the converge role may start a session only on an instance carrying it.
+
+| Inventory variable | What it is |
+|---|---|
+| `ansible_aws_ssm_instance_id` | the module's `host_instance_id` output |
+| `billet_version` | the module's `billet_version` input, so the image's billet and the host's are one release |
+| `billet_config` | the module's `billet_config` output, merged with this host's own parts (below) |
+| `billet_ledger_volume_id` | the module's `state_volume_id` output |
+| `billet_state_mount_point` | `/var/lib/billet/state`: the volume is mounted there, and `server.state_dir` and `node.state_dir` are directories beneath it, so the node's record of each MicroVM run survives the host as the ledger does |
+| `billet_gateway_config` | `gateway.yaml` as a mapping: `listen` the module's `gateway_address`, `state_dir: /var/lib/billet-gateway`, `control_socket: /run/billet-gateway/control.sock`, `node_uid: 0`, `resolvers`, and `deny` naming the deployment's own public addresses (the module's `egress_address`) |
+| `billet_gateway_host_addresses` | this host's own addresses as prefixes (its private address and its Elastic IP), which the role denies the gateway by IP in a drop-in |
+
+This host's own parts of `billet_config`, which the module cannot know:
+
+```yaml
+server:
+  listen: 127.0.0.1:7717
+  state_dir: /var/lib/billet/state/server
+  max_vcpu: 16
+  max_memory: 32GiB
+  jobs: false
+  browsers:
+    golden_images: [browsers]
+node:
+  name: browsers-1
+  server_addr: 127.0.0.1:7717
+  state_dir: /var/lib/billet/state/node
+  lock_dir: /run/billet/locks
+  max_vcpu: 16
+  max_memory: 32GiB
+  lambda_microvm:
+    gateway:
+      address: <gateway_address>
+      control_socket: /run/billet-gateway/control.sock
+      account: billet-gateway
+    build:
+      billet: /opt/billet/linux-amd64/billet
+images:
+  accept: [google-chrome]
+```
+
+The role refuses a `lambda-microvm` node before it changes anything when `node.lock_dir` is missing (the node's unit makes root's home read-only, and a node with none never starts), when the gateway's control socket or account is not the packaged one, when `build.billet` is not an absolute path, when `billet_gateway_config` names no `listen`, when no host address is named, or when there is no release to take the image's billet from. The inventory holds no secret: the sealing key's KMS ARN and an application's keys are the operator's, given to `billet sealing key init` and `billet applications` after the first converge.
+
+A converge whose pin has not moved changes nothing. One that moves it fetches the new release's `linux/amd64` billet, verified against its checksums, which only a golden built afterwards carries, and replaces billet on the host through the role's upgrade transaction, which drains the node. It restarts the gateway onto the new binary, which ends every session's connections through it; the node registers each session again at the gateway's next start. What a drain does to a running browser session has not been measured: treat a pin change as one that may cut running sessions, and move it when none is wanted.
+
+`billet check` on this host runs as root, since the gateway admits only `node_uid` on its control socket.
+
 ## 5. A golden, then a session
 
 Build the browser golden as on any node: `billet workspaces goldens build --browser --image IMAGE --vcpu N --memory SIZE`, with an image `server.browsers.golden_images` names. On this backend `--image` is the golden's name in the ledger and selects nothing, and `--vcpu` and `--memory` count against the node's `max_vcpu` and `max_memory` without sizing a MicroVM: the node builds its image from its own `build` block, every session's MicroVM at a 1 GB baseline. It creates the image as the image builder, records the build before it asks anything, and publishes the golden once the image is built. Sessions then start from it as on any node.

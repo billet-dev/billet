@@ -1,0 +1,35 @@
+---
+# One case of browser-host-check.yml's refusal: the inventory with exactly the
+# case's change, judged by the role's own refusal.
+- name: Take the case's inventory
+  ansible.builtin.set_fact:
+    billet_browser_check_inputs: "{{ billet_browser_check_good | combine(billet_browser_check_case.change, recursive=true) }}"
+
+- name: Put the case's inventory where the refusal reads it
+  ansible.builtin.set_fact:
+    billet_firecracker_enabled: "{{ billet_browser_check_inputs.billet_firecracker_enabled }}"
+    billet_ceph_enabled: "{{ billet_browser_check_inputs.billet_ceph_enabled }}"
+    billet_effective_config: "{{ billet_browser_check_inputs.billet_effective_config }}"
+    billet_gateway_config: "{{ billet_browser_check_inputs.billet_gateway_config }}"
+    billet_gateway_host_addresses: "{{ billet_browser_check_inputs.billet_gateway_host_addresses }}"
+    billet_lambda_microvm_billet_src: "{{ billet_browser_check_inputs.billet_lambda_microvm_billet_src }}"
+    billet_resolved_version: "{{ billet_browser_check_inputs.billet_resolved_version }}"
+    billet_browser_check_refused: false
+
+- name: Ask the refusal
+  block:
+    - name: Run the role's refusal
+      ansible.builtin.include_tasks: "{{ billet_browser_check_dir.path }}/refusal.yml"
+  rescue:
+    - name: Note that the refusal refused
+      ansible.builtin.set_fact:
+        billet_browser_check_refused: true
+
+- name: The refusal answers the case as it must
+  ansible.builtin.assert:
+    that:
+      - billet_browser_check_refused == billet_browser_check_case.refused
+    fail_msg: >-
+      {{ billet_browser_check_case.name }}: the refusal
+      {{ 'refused' if billet_browser_check_refused else 'admitted' }} it, and must
+      {{ 'refuse' if billet_browser_check_case.refused else 'admit' }} it.

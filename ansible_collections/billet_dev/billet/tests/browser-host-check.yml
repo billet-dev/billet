@@ -1,0 +1,207 @@
+---
+# A BROWSER-ONLY HOST (#2238): the host terraform/modules/browser-deployment makes
+# runs a jobs-less control plane with no GitHub, a lambda-microvm node and the
+# browser gateway. Before #2238 the role refused the node before installing
+# anything. browser-host-check.sh runs browser-host-converge.yml (the whole role
+# in check mode), this, then browser-host-billet.yml. This holds:
+#
+# 1. The gateway's files and the updater's switch, rendered and evaluated as the
+#    role renders and evaluates them.
+# 2. The role's own refusal (extracted from main.yml, never restated), judged
+#    against the inventory with exactly one thing a lambda-microvm node starts
+#    with taken away, for each of them, and against the whole inventory.
+#
+# NOT HERE: the gateway's units started under real systemd, which would make an
+# account and enable units on the machine running this; unit-parity holds the
+# role's units to the packaged ones, and scripts/unit-sandboxes.sh starts the
+# packaged gateway for real.
+- name: Render the gateway's files and decide the updater as the role does
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_role: "{{ playbook_dir }}/../roles/host"
+  tasks:
+    - name: Render the gateway's host-address drop-in
+      ansible.builtin.set_fact:
+        billet_browser_check_dropin: >-
+          {{ lookup('ansible.builtin.template', billet_browser_check_role + '/templates/billet-gateway-host-addresses.conf.j2',
+             template_vars={'ansible_managed': 'rendered-for-test', 'billet_gateway_host_addresses': ['10.42.0.10/32', '203.0.113.7/32']}) }}
+
+    - name: The drop-in denies exactly the host's addresses, in the service's section
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_dropin | regex_findall('(?m)^\[(\w+)\]$') == ['Service']
+          - billet_browser_check_dropin | regex_findall('(?m)^IPAddressDeny=(.*)$') == ['10.42.0.10/32 203.0.113.7/32']
+
+    - name: Load the role's variables
+      ansible.builtin.include_vars:
+        file: "{{ billet_browser_check_role }}/vars/main.yml"
+
+    # THE UPDATER IS OFF WHERE THE DEPLOYMENT SAYS automatic: false (#2222), and
+    # otherwise follows the inventory's switch as it always has. BEFORE the
+    # refusal's play, whose facts would outrank these task variables.
+    - name: Decide the updater for each inventory and configuration
+      ansible.builtin.set_fact:
+        billet_browser_check_updates: "{{ billet_browser_check_updates | default([]) + [billet_updates_enabled | bool] }}"
+      vars:
+        billet_automatic_updates: "{{ item.switch }}"
+        billet_effective_config: "{{ item.config }}"
+      loop:
+        - {switch: true, config: {}}
+        - {switch: true, config: {release: {}}}
+        - {switch: true, config: {release: {automatic: true}}}
+        - {switch: true, config: {release: {automatic: false}}}
+        - {switch: false, config: {}}
+        - {switch: false, config: {release: {automatic: true}}}
+
+    - name: The updater is on only where both say so
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_updates == [true, true, true, false, false, false]
+        fail_msg: "The updater was decided {{ billet_browser_check_updates }}."
+
+    # AND THE TIMER IS ENABLED BY THAT DECISION, read from the task that enables it.
+    - name: The upgrade timer is enabled by the updater's decision
+      vars:
+        billet_browser_check_services: >-
+          {{ lookup('ansible.builtin.file', billet_browser_check_role + '/tasks/services.yml') | from_yaml }}
+        billet_browser_check_timer: >-
+          {{ billet_browser_check_services | selectattr('name', 'equalto', 'Enable the scheduled updaters') | first }}
+        # THE TASK'S TEXT, never templated here.
+        billet_browser_check_enabled: !unsafe "{{ billet_updates_enabled | bool }}"
+        billet_browser_check_state: !unsafe "{{ 'started' if billet_updates_enabled | bool else 'stopped' }}"
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_timer['ansible.builtin.systemd_service'].enabled == billet_browser_check_enabled
+          - billet_browser_check_timer['ansible.builtin.systemd_service'].state == billet_browser_check_state
+
+- name: Refuse a lambda-microvm node missing what it starts with
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_main: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/main.yml') | from_yaml }}
+    billet_browser_check_good:
+      billet_firecracker_enabled: false
+      billet_ceph_enabled: false
+      billet_effective_config:
+        node:
+          provider: lambda-microvm
+          lock_dir: /run/billet/locks
+          lambda_microvm:
+            gateway: {control_socket: /run/billet-gateway/control.sock, account: billet-gateway}
+            build: {billet: /opt/billet/linux-amd64/billet}
+      billet_gateway_config: {listen: 10.42.0.10:3128, control_socket: /run/billet-gateway/control.sock}
+      billet_gateway_host_addresses: [10.42.0.10/32]
+      billet_lambda_microvm_billet_src: ""
+      billet_resolved_version: v0.80.0
+  tasks:
+    - name: Take the role's refusal as it is written
+      ansible.builtin.set_fact:
+        billet_browser_check_refusal: >-
+          {{ billet_browser_check_main[-1].block
+             | selectattr('name', 'equalto', 'Refuse a lambda-microvm node missing what it starts with') | first }}
+
+    - name: The refusal is guarded by the node's provider alone
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_refusal.when == 'billet_lambda_microvm_node | bool'
+
+    - name: Make a directory for the refusal's task file
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: billet-browser-check-
+      register: billet_browser_check_dir
+
+    - name: Write the refusal, unguarded, as a task file of its own
+      ansible.builtin.copy:
+        content: "{{ [billet_browser_check_refusal | dict2items | rejectattr('key', 'equalto', 'when') | items2dict] | to_nice_yaml }}"
+        dest: "{{ billet_browser_check_dir.path }}/refusal.yml"
+        mode: "0600"
+
+    - name: Judge each case by the refusal
+      ansible.builtin.include_tasks: browser-host-refusal-case.yml
+      loop:
+        - {name: the whole inventory, change: {}, refused: false}
+        - {name: billet_firecracker_enabled, change: {billet_firecracker_enabled: true}, refused: true}
+        - {name: billet_ceph_enabled, change: {billet_ceph_enabled: true}, refused: true}
+        - {name: node.lock_dir, change: {billet_effective_config: {node: {lock_dir: ''}}}, refused: true}
+        - name: the gateway's control socket
+          change: {billet_effective_config: {node: {lambda_microvm: {gateway: {control_socket: /var/run/billet-gateway/control.sock}}}}}
+          refused: true
+        - name: the gateway's account
+          change: {billet_effective_config: {node: {lambda_microvm: {gateway: {account: billet}}}}}
+          refused: true
+        - name: build.billet
+          change: {billet_effective_config: {node: {lambda_microvm: {build: {billet: relative/billet}}}}}
+          refused: true
+        - {name: the gateway's listen, change: {billet_gateway_config: {listen: ''}}, refused: true}
+        - {name: the gateway configuration's socket, change: {billet_gateway_config: {control_socket: /tmp/control.sock}}, refused: true}
+        - {name: the host's addresses, change: {billet_gateway_host_addresses: []}, refused: true}
+        - {name: a release, change: {billet_resolved_version: ''}, refused: true}
+        - {name: a local image billet, change: {billet_resolved_version: '', billet_lambda_microvm_billet_src: /usr/bin/true}, refused: false}
+      loop_control:
+        loop_var: billet_browser_check_case
+        label: "{{ billet_browser_check_case.name }}"
+
+    - name: Remove the refusal's task file
+      ansible.builtin.file:
+        path: "{{ billet_browser_check_dir.path }}"
+        state: absent
+
+- name: Hold the ledger volume's mount point to a directory of its own under /var/lib/billet
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_mount_tasks: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/ledger-mount.yml') | from_yaml }}
+  tasks:
+    - name: Take the role's mount-point validation as it is written
+      ansible.builtin.set_fact:
+        billet_browser_check_mount_rule: >-
+          {{ billet_browser_check_mount_tasks | selectattr('name', 'equalto', "Validate the ledger volume's mount point") | first }}
+
+    - name: The validation runs exactly when a mount point is named
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_mount_rule.when == 'billet_state_mount_point | length > 0'
+
+    - name: Make a directory for the validation's task file
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: billet-browser-check-
+      register: billet_browser_check_mount_dir
+
+    - name: Write the validation, unguarded, as a task file of its own
+      ansible.builtin.copy:
+        content: "{{ [billet_browser_check_mount_rule | dict2items | rejectattr('key', 'equalto', 'when') | items2dict] | to_nice_yaml }}"
+        dest: "{{ billet_browser_check_mount_dir.path }}/mount.yml"
+        mode: "0600"
+
+    - name: Judge each mount point by the validation
+      ansible.builtin.include_tasks: browser-host-mount-case.yml
+      loop:
+        - {mount: /var/lib/billet/state, refused: false}
+        - {mount: /var/lib/billet/state/volume, server: /var/lib/billet/state/volume/server, node: /var/lib/billet/state/volume/node, refused: false}
+        - {mount: /var/lib/billet, refused: true}
+        - {mount: /var/lib, refused: true}
+        - {mount: /srv/billet-state, server: /srv/billet-state/server, node: /srv/billet-state/node, refused: true}
+        - {mount: /var/lib/billet/upgrades, server: /var/lib/billet/upgrades/server, node: /var/lib/billet/upgrades/node, refused: true}
+        - {mount: /var/lib/billet/health, server: /var/lib/billet/health/server, node: /var/lib/billet/health/node, refused: true}
+        - {mount: /var/lib/billet/state/, refused: true}
+        - {mount: /var/lib/billet/state/../state, refused: true}
+        - {mount: /var/lib/billet/state, server: /var/lib/billet/server, refused: true}
+        - {mount: /var/lib/billet/state, node: /var/lib/billet/node, refused: true}
+        - {mount: /var/lib/billet/state, server: /var/lib/billet/state, refused: true}
+        - {mount: /var/lib/billet/state, node: /var/lib/billet/state, refused: true}
+      loop_control:
+        loop_var: billet_browser_check_mount_case
+        label: "{{ billet_browser_check_mount_case.mount }}"
+
+    - name: Remove the validation's task file
+      ansible.builtin.file:
+        path: "{{ billet_browser_check_mount_dir.path }}"
+        state: absent
