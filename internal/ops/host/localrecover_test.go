@@ -159,6 +159,123 @@ func TestARecoveryReplacesThisDeploymentsLedgerAndKeepsTheOldOne(t *testing.T) {
 	}
 }
 
+// removalTarget is the access point every EFS removal of these tests is bound to.
+const removalTarget = "fsap-0123456789abcdef1"
+
+// recordOpenRemovals records an open home removal in every phase on each backend through a, each
+// its own owner's in organisation 7, and answers the owners' user ids (#1465).
+func recordOpenRemovals(t *testing.T, a *alloc.Allocator) []int64 {
+	t.Helper()
+
+	ctx := t.Context()
+	place := "efs us-west-2 fs-0123456789abcdef0"
+
+	begin := func(user int64, backend, target string) string {
+		r, err := a.BeginHomeRemoval(ctx, 7, user, backend, place, target, "operator ana")
+		if err != nil || !r.Open {
+			t.Fatalf("BeginHomeRemoval(%d, %s): %+v, %v", user, backend, r, err)
+		}
+
+		return r.ID
+	}
+
+	begin(1, config.HomesEFS, removalTarget)
+
+	if err := a.MarkHomeRemovalEmptied(ctx, begin(2, config.HomesEFS, removalTarget), removalTarget,
+		"emptied"); err != nil {
+		t.Fatalf("MarkHomeRemovalEmptied: %v", err)
+	}
+
+	deleting := begin(3, config.HomesEFS, removalTarget)
+	if err := a.MarkHomeRemovalEmptied(ctx, deleting, removalTarget, "emptied"); err != nil {
+		t.Fatalf("MarkHomeRemovalEmptied: %v", err)
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, deleting, removalTarget, time.Now()); err != nil {
+		t.Fatalf("ClaimHomeRemovalDeleting: %v", err)
+	}
+
+	begin(4, config.HomesCephFS, "")
+
+	return []int64{1, 2, 3, 4}
+}
+
+// removalsHeldIn reports, for each owner, whether their one removal reads held by a ledger restore.
+func removalsHeldIn(t *testing.T, a *alloc.Allocator, owners []int64) map[int64]bool {
+	t.Helper()
+
+	out := map[int64]bool{}
+
+	for _, user := range owners {
+		rs, err := a.HomeRemovals(t.Context(), 7, user, 2)
+		if err != nil || len(rs) != 1 {
+			t.Fatalf("HomeRemovals(%d): %+v, %v", user, rs, err)
+		}
+
+		out[user] = !rs[0].Open && rs[0].Abandoned && strings.HasPrefix(rs[0].Detail, "held by a ledger restore")
+	}
+
+	return out
+}
+
+// sqliteAllocator is an allocator over f's SQLite ledger, as an operator command opens it.
+func sqliteAllocator(t *testing.T, f backupFixture) (*alloc.Allocator, func()) {
+	t.Helper()
+
+	db, err := state.OpenAdmin(t.Context(), f.stateDir)
+	if err != nil {
+		t.Fatalf("OpenAdmin: %v", err)
+	}
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		_ = db.Close()
+
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	return a, func() { _ = db.Close() }
+}
+
+// A RECOVERY HOLDS EVERY HOME REMOVAL ITS LEDGER CARRIES OPEN (#1465), in every phase and on each
+// backend, on the handle it seals with and before its fence lifts, and says how many.
+func TestARecoveryHoldsEveryRemovalItsLedgerCarriesOpen(t *testing.T) {
+	stubLifecycleLock(t)
+
+	f := newBackupFixture(t, true)
+
+	a, done := sqliteAllocator(t, f)
+	owners := recordOpenRemovals(t, a)
+
+	done()
+
+	archive := backupInto(t, f)
+
+	var out bytes.Buffer
+
+	env := processEnv()
+	env.Stdout = &out
+
+	if err := cmdLocalRecover(t.Context(), env, []string{
+		"--config", f.configPath, "--from", archive, "--old-controller-fenced",
+	}); err != nil {
+		t.Fatalf("billet local recover: %v\n%s", err, out.String())
+	}
+
+	a, done = sqliteAllocator(t, f)
+	defer done()
+
+	for user, held := range removalsHeldIn(t, a, owners) {
+		if !held {
+			t.Errorf("owner %d's removal was not held by the recovery", user)
+		}
+	}
+
+	if !strings.Contains(out.String(), "held     4 home removals") {
+		t.Errorf("the recovery did not say what it held:\n%s", out.String())
+	}
+}
+
 // A recovery REFUSES a host that is not already this deployment.
 //
 // It is the mirror image of restore's refusal, and both halves matter: restore

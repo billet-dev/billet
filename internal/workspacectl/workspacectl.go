@@ -239,9 +239,7 @@ type Controller struct {
 	// homeRemovalTried is the node each removal was last dispatched to without an answer, which
 	// is asked after the others (homeremoval.go).
 	homeRemovalTried map[string]string
-	// restoredFrom says when the backup the ledger was last put back from was taken (homeremoval.go).
-	restoredFrom func() (time.Time, bool, error)
-	homesNext    int
+	homesNext        int
 	// homeStartSpent is the wall-clock time this pass's starts have spent making homes, and
 	// startHomes the home made for each start not yet answered.
 	homeStartSpent time.Duration

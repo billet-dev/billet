@@ -537,6 +537,17 @@ func controllerLogging(
 ) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
 	t.Helper()
 
+	return controllerWithAllocator(t, cfg, log, nil, opts...)
+}
+
+// controllerWithAllocator is controllerLogging whose allocator takes allocOpts, a test's clock among
+// them, so the ledger's times and the controller's are one.
+func controllerWithAllocator(
+	t *testing.T, cfg *config.WorkspacesConfig, log *slog.Logger, allocOpts []alloc.Option,
+	opts ...workspacectl.Option,
+) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
+	t.Helper()
+
 	dir := ledgertest.Dir(t)
 
 	db, err := state.Open(t.Context(), dir)
@@ -546,7 +557,7 @@ func controllerLogging(
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil)
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 64 * config.GiB}, nil, allocOpts...)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}

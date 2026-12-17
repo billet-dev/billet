@@ -106,7 +106,7 @@ func reaches(t *testing.T, a *alloc.Allocator, node, incarnation string) {
 
 // removingController is a homes controller over removingHomes holding targetA and targetB, its node
 // at the emptying's wire.
-func removingController(t *testing.T, opts ...workspacectl.Option) (*workspacectl.Controller, *scriptedWire,
+func removingController(t *testing.T) (*workspacectl.Controller, *scriptedWire,
 	*removingHomes, *tokenClock, *alloc.Allocator,
 ) {
 	t.Helper()
@@ -115,9 +115,12 @@ func removingController(t *testing.T, opts ...workspacectl.Option) (*workspacect
 	homes := &removingHomes{fakeHomes: &fakeHomes{renew: 30 * time.Minute, clock: clock},
 		held: map[string]bool{targetA: true, targetB: true}}
 
-	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
-		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
-		append([]workspacectl.Option{workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes)}, opts...)...)
+	// ONE CLOCK for the controller and the ledger, so a fence the controller writes is one the
+	// allocator's abandonment is held to.
+	ctl, a, wire, _, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil,
+		[]alloc.Option{alloc.WithClock(clock.now)},
+		workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
 
 	wire.mu.Lock()
 	wire.wires = map[string]int{ctlNode: nodeapi.VersionHomeEmpty}
@@ -252,7 +255,7 @@ func TestAnEmptiedRemovalOnlyDeletesItsTarget(t *testing.T) {
 
 	passes(t, ctl, 2)
 
-	// ITS DELETE CLAIMED, it is never abandoned from here.
+	// ITS DELETE CLAIMED, it is not abandoned while the delete may still run.
 	if got := removalOf(t, a, 10, r.ID); !got.Open || got.Phase != alloc.HomeRemovalDeleting ||
 		!strings.Contains(got.Detail, "still describes") {
 		t.Fatalf("a delete EFS still describes reads %+v; want open, deleting, said", got)
@@ -403,92 +406,5 @@ func TestAHomeNotYetEmptyIsNeverDeleted(t *testing.T) {
 
 	if got := removalOf(t, a, 11, elsewhere.ID); !got.Open || !strings.Contains(got.Detail, "abandon it") {
 		t.Fatalf("a removal admitted elsewhere reads %+v; want open, saying to abandon it", got)
-	}
-}
-
-// A REMOVAL A RESTORED LEDGER CARRIES IS HELD, NEVER CARRIED OUT (#1465): one admitted before the backup
-// the ledger was put back from is abandoned, saying so, with no node asked; one admitted after is
-// carried out; and where whether the ledger was restored cannot be told, no admitted removal is
-// emptied, while one already emptied still has its access point deleted.
-func TestARemovalARestoredLedgerCarriesIsHeld(t *testing.T) {
-	t.Parallel()
-
-	var (
-		mu       sync.Mutex
-		takenAt  time.Time
-		restored bool
-		unread   error
-	)
-
-	read := func() (time.Time, bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		return takenAt, restored, unread
-	}
-
-	ctl, wire, homes, _, a := removingController(t, workspacectl.WithRestoredFrom(read))
-
-	before, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	mu.Lock()
-	takenAt, restored = time.Now().Add(time.Hour), true
-	mu.Unlock()
-
-	passes(t, ctl, 1)
-
-	if got := removalOf(t, a, 10, before.ID); got.Open || !got.Abandoned ||
-		!strings.Contains(got.Detail, "held by a ledger restore") || wire.count(nodeapi.CommandHomeEmpty) != 0 {
-		t.Fatalf("a removal admitted before the backup reads %+v after %d asks; want it held, no node asked", got,
-			wire.count(nodeapi.CommandHomeEmpty))
-	}
-
-	// ADMITTED AFTER THE BACKUP: carried out.
-	mu.Lock()
-	takenAt = time.Now().Add(-time.Hour)
-	mu.Unlock()
-
-	after, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// A RECORD THAT DOES NOT READ: nothing admitted is emptied.
-	mu.Lock()
-	unread = errors.New("restored-from is not one time")
-	mu.Unlock()
-
-	passes(t, ctl, 1)
-
-	if got := removalOf(t, a, 10, after.ID); !got.Open || got.Phase != alloc.HomeRemovalAdmitted ||
-		wire.count(nodeapi.CommandHomeEmpty) != 0 {
-		t.Fatalf("with no telling whether the ledger was restored: %+v after %d asks; want nothing emptied", got,
-			wire.count(nodeapi.CommandHomeEmpty))
-	}
-
-	mu.Lock()
-	unread = nil
-	mu.Unlock()
-
-	passes(t, ctl, 1)
-
-	if got := removalOf(t, a, 10, after.ID); got.Phase != alloc.HomeRemovalEmptied ||
-		wire.count(nodeapi.CommandHomeEmpty) != 1 {
-		t.Fatalf("a removal admitted after the backup reads %+v after %d asks; want it emptied", got,
-			wire.count(nodeapi.CommandHomeEmpty))
-	}
-
-	// EMPTIED, ITS DELETE GOES ON whatever could not be told of the restore.
-	mu.Lock()
-	unread = errors.New("restored-from is not one time")
-	mu.Unlock()
-
-	passes(t, ctl, 1)
-
-	if got := removalOf(t, a, 10, after.ID); got.Open || len(homes.deleted) != 1 {
-		t.Fatalf("an emptied removal reads %+v after deletes %v; want it done", got, homes.deleted)
 	}
 }

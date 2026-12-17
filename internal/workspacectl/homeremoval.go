@@ -68,14 +68,6 @@ const (
 	homeRemovalHeld = 10 * time.Minute
 )
 
-// WithRestoredFrom gives the controller what says when the backup its ledger was last put back from
-// was taken (state.RestoredFrom, #1465): an admitted removal recorded before then is held, never
-// carried out, since the ledger the restore rolled back may have ended it; one the controller
-// cannot tell of carries out no admitted removal at all.
-func WithRestoredFrom(read func() (time.Time, bool, error)) Option {
-	return func(c *Controller) { c.restoredFrom = read }
-}
-
 // removeHomes carries the least recently attempted open EFS removal forward by one step.
 func (c *Controller) removeHomes(ctx context.Context) error {
 	if c.homes == nil || c.homes.Backend() != config.HomesEFS {
@@ -93,23 +85,6 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 	}
 
 	now := c.now()
-
-	// WHETHER THE LEDGER WAS PUT BACK FROM A BACKUP, and when that was taken: what could not be told
-	// carries out no admitted removal.
-	var (
-		restoredAt time.Time
-		restored   bool
-		restoreErr error
-	)
-
-	if c.restoredFrom != nil {
-		restoredAt, restored, restoreErr = c.restoredFrom()
-	}
-
-	if restoreErr != nil {
-		c.log.Warn("whether this ledger was restored from a backup could not be told, so no admitted home removal "+
-			"is carried out until it can", "error", restoreErr)
-	}
 
 	// WHAT THIS PROCESS WAITS ON FOR A REMOVAL NO LONGER OPEN IS FORGOTTEN.
 	listed := map[string]bool{}
@@ -133,23 +108,6 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 		r := &open[i]
 		if next, waiting := c.homeRemovals[r.ID]; waiting && now.Before(next) {
 			continue
-		}
-
-		if r.Phase == alloc.HomeRemovalAdmitted {
-			admitted, err := time.Parse(time.RFC3339Nano, r.RequestedAt)
-
-			switch {
-			case restoreErr != nil:
-				continue
-			case err != nil:
-				c.log.Warn("a home removal's admission time does not read, so it is not carried out",
-					"removal", r.ID)
-
-				continue
-			case restored && !admitted.After(restoredAt):
-				// RECORDED BEFORE THE BACKUP THE LEDGER WAS PUT BACK FROM: held, never carried out.
-				return c.holdRestored(ctx, r, restoredAt)
-			}
 		}
 
 		stepCtx, cancel := context.WithTimeout(ctx, homeRemovalStep)
@@ -176,27 +134,6 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 		// ONE REMOVAL A PASS: each holds the pass for its step's bound at most.
 		return nil
 	}
-
-	return nil
-}
-
-// holdRestored abandons r, a removal admitted before the backup the ledger was put back from.
-func (c *Controller) holdRestored(ctx context.Context, r *alloc.HomeRemoval, restoredAt time.Time) error {
-	detail := fmt.Sprintf("held by a ledger restore: this ledger was put back from a backup taken at %s, after "+
-		"this removal was admitted, so it may have been ended since; run `billet workspaces homes remove` again "+
-		"if it is still wanted", restoredAt.UTC().Format(time.RFC3339))
-
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeProbeRecordBudget)
-	defer cancel()
-
-	if err := c.alloc.HoldRestoredHomeRemoval(record, r.ID, detail); err != nil {
-		c.homeRemovals[r.ID] = c.now().Add(homeRemovalRetry)
-
-		return fmt.Errorf("home removal %s, admitted before the backup this ledger was restored from, could not "+
-			"be held: %w", r.ID, err)
-	}
-
-	c.log.Warn("held a home removal a restored ledger carried", "removal", r.ID, "backup_taken_at", restoredAt)
 
 	return nil
 }
@@ -271,11 +208,10 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 // by id.
 func (c *Controller) deleteTarget(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval,
 ) (time.Duration, error) {
-	if r.Phase == alloc.HomeRemovalEmptied {
-		if err := c.alloc.ClaimHomeRemovalDeleting(ctx, r.ID, r.Target); err != nil {
-			return homeRemovalRetry, fmt.Errorf("the removal moved while it was read, so nothing was deleted: %w",
-				err)
-		}
+	// CLAIMED BEFORE EVERY DELETE, by a compare that also extends the window an abandonment waits out
+	// past this step's bound: a removal abandoned since it was read is sent no delete.
+	if err := c.alloc.ClaimHomeRemovalDeleting(ctx, r.ID, r.Target, c.now().Add(homeEmptyFence)); err != nil {
+		return homeRemovalRetry, fmt.Errorf("the removal moved while it was read, so nothing was deleted: %w", err)
 	}
 
 	gone, err := remover.DeleteHome(ctx, r.Target)

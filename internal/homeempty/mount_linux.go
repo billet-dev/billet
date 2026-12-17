@@ -44,15 +44,15 @@ func EmptyNFS(walk, hard context.Context, dir string, port int, uid int64) (Resu
 		done <- answer{res, err}
 	}()
 
-	select {
-	case a := <-done:
-		return a.res, a.err
-	case <-hard.Done():
-		late := <-done
+	// JOINED, THEN JUDGED: an answer that arrives as the window ends is never taken for one within it.
+	a := <-done
 
-		return Result{}, errors.Join(fmt.Errorf("homeempty: the emptying did not end within its window: %w",
-			hard.Err()), late.err)
+	if err := hard.Err(); err != nil {
+		return Result{}, errors.Join(fmt.Errorf("homeempty: the emptying did not end within its window: %w", err),
+			a.err)
 	}
+
+	return a.res, a.err
 }
 
 // emptyInNamespace is EmptyNFS on its locked thread.

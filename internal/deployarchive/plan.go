@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/billet-dev/billet/internal/lifeops"
 	"github.com/billet-dev/billet/internal/state"
@@ -95,6 +96,9 @@ type PostgresLedger interface {
 	Restore(ctx context.Context, dump string, dumpVersion int, into state.RestoreInto) error
 	// Admission reads its admission row behind any fence.
 	Admission(ctx context.Context) (state.Admission, error)
+	// HoldRemovals abandons every open home removal of the ledger a restore put back, and answers
+	// how many, once a read finds none open (state.HoldRestoredPostgresHomeRemovals, #1465).
+	HoldRemovals(ctx context.Context, now time.Time) (int64, error)
 }
 
 // TargetPath is where one further target's App key lands, and which App the

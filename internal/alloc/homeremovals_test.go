@@ -320,26 +320,60 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("the emptied removal reads %+v, %v", got, err)
 	}
 
-	// EMPTIED, IT IS NEVER ABANDONED: only its access point's delete remains.
+	// EMPTIED, IT IS ABANDONED ONLY ONCE NOTHING OF IT MAY STILL RUN: here the dispatch that emptied it.
 	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) ||
-		!strings.Contains(err.Error(), "is emptied") {
-		t.Fatalf("an abandonment of an emptied removal answered %v; want it refused", err)
+		!strings.Contains(err.Error(), "may still be emptying") {
+		t.Fatalf("an abandonment of an emptied removal whose dispatch may run answered %v; want it refused", err)
 	}
 
-	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, "fsap-00000000000000000"); err == nil {
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, "fsap-00000000000000000", time.Now().Add(2*time.Hour)); err == nil {
 		t.Fatal("a delete was claimed through another access point than the removal's")
 	}
 
-	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target); err != nil {
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, time.Now().Add(2*time.Hour)); err != nil {
 		t.Fatalf("ClaimHomeRemovalDeleting: %v", err)
 	}
 
-	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target); err == nil {
-		t.Fatal("a delete was claimed twice")
+	// CLAIMED AGAIN BEFORE EVERY DELETE, and an earlier window never moves the fence back.
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatalf("a second claim of a delete: %v", err)
 	}
 
-	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); err == nil {
-		t.Fatal("a removal whose delete is claimed was abandoned")
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), "may still be being deleted") {
+		t.Fatalf("an abandonment while a delete may run answered %v; want it refused, naming the delete", err)
+	}
+
+	// ITS FENCE PASSED, A REMOVAL IS ABANDONED IN ANY PHASE, and one abandoned is claimed for no delete,
+	// so the controller sends none.
+	for user, phase := range map[int64]string{5: HomeRemovalEmptied, 6: HomeRemovalDeleting} {
+		late, err := a.BeginHomeRemoval(ctx, 91, user, config.HomesEFS, efsPlace, target, "operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := a.AttemptHomeRemoval(ctx, late.ID, HomeRemovalAdmitted, target,
+			time.Now().Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := a.MarkHomeRemovalEmptied(ctx, late.ID, target, "emptied"); err != nil {
+			t.Fatal(err)
+		}
+
+		if phase == HomeRemovalDeleting {
+			if err := a.ClaimHomeRemovalDeleting(ctx, late.ID, target, time.Now().Add(-time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := a.AbandonHomeRemoval(ctx, late.ID, "operator ana"); err != nil {
+			t.Fatalf("an abandonment of a removal %s whose fence passed: %v", phase, err)
+		}
+
+		if err := a.ClaimHomeRemovalDeleting(ctx, late.ID, target, time.Now().Add(time.Hour)); err == nil {
+			t.Fatalf("a delete was claimed for a removal abandoned %s", phase)
+		}
 	}
 
 	// A FENCE ONLY EXTENDS, and one passed lets an admitted removal be abandoned.
@@ -391,6 +425,29 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 
 	if _, open, err := a.OpenHomeRemoval(ctx, 91, 5); err != nil || open {
 		t.Fatalf("a removal of nothing was left open: %t, %v", open, err)
+	}
+
+	// NOTHING TO REMOVE IS PROVED AGAIN WHERE IT IS RECORDED: an owner the ledger gave a uid, or an
+	// access point, since the admission looked is refused, nothing opened.
+	if _, err := a.EFSHomeUID(ctx, 91, 7, EFSUIDRequest{Range: config.UIDRange{First: 5000, Last: 6000}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RecordEFSHomeAccessPoint(ctx, "fs-0123456789abcdef0", 91, 8, EFSHomeAccessPoint{
+		ID: target, ARN: "arn:aws:elasticfilesystem:us-west-2:000000000000:access-point/" + target,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for user, why := range map[int64]string{7: "uid", 8: "access point recorded"} {
+		if r, err := a.BeginHomeRemoval(ctx, 91, user, config.HomesEFS, efsPlace, "", "operator"); !errors.Is(err,
+			ErrHomeRemovalRefused) || !strings.Contains(err.Error(), why) {
+			t.Errorf("a removal of nothing for an owner with a %s: %+v, %v; want it refused", why, r, err)
+		}
+
+		if all, err := a.HomeRemovals(ctx, 91, user, 10); err != nil || len(all) != 0 {
+			t.Errorf("a refused removal of nothing for an owner with a %s recorded %+v, %v", why, all, err)
+		}
 	}
 
 	// A TARGET IS AN EFS REMOVAL'S, by an access point's id.

@@ -182,6 +182,15 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 			return nil
 		}
 
+		// NOTHING TO REMOVE IS PROVED AGAIN WHERE IT IS RECORDED: an owner the ledger gave a uid or an
+		// access point since the admission looked has a home, which this removal, bound to none, would
+		// say was removed.
+		if backend == config.HomesEFS && target == "" {
+			if err := noEFSHomeRecorded(ctx, state.ReadQueries(tx), org, user); err != nil {
+				return err
+			}
+		}
+
 		now := ts(a.now())
 		if err := q.InsertHomeRemoval(ctx, ledgerdb.InsertHomeRemovalParams{ID: id, OrgID: org, UserID: user,
 			Backend: backend, Place: place, RequestedBy: by, RequestedAt: now, Target: target}); err != nil {
@@ -207,6 +216,30 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 	})
 
 	return out, err
+}
+
+// noEFSHomeRecorded refuses an owner the ledger gave an EFS uid or recorded an access point for.
+func noEFSHomeRecorded(ctx context.Context, q state.ReadOps, org, user int64) error {
+	switch _, err := q.ReadEFSHomeOwner(ctx, ledgerdb.ReadEFSHomeOwnerParams{OrgID: org, UserID: user}); {
+	case err == nil:
+		return fmt.Errorf("%w: owner %d/%d was given an EFS home's uid, so a removal finding no access point "+
+			"to bind to is not one of nothing; run it again", ErrHomeRemovalRefused, org, user)
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("alloc: read owner %d/%d's EFS uid: %w", org, user, err)
+	}
+
+	points, err := q.CountEFSHomeAccessPointsOfOwner(ctx, ledgerdb.CountEFSHomeAccessPointsOfOwnerParams{
+		OrgID: org, UserID: user})
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("alloc: count owner %d/%d's EFS access points: %w", org, user, err)
+	case points > 0:
+		return fmt.Errorf("%w: owner %d/%d has an EFS access point recorded, so a removal finding none to bind "+
+			"to is not one of nothing; run it again", ErrHomeRemovalRefused, org, user)
+	}
+
+	return nil
 }
 
 // FinishHomeRemoval records removal id proved done, in billet's own words, detail. A
@@ -255,9 +288,9 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 		for i := range all {
 			switch {
 			case all[i].ID != id:
-			case all[i].Phase != HomeRemovalAdmitted:
-				return fmt.Errorf("%w: removal %s's home is emptied, and only its access point's delete remains, "+
-					"which the controller carries out", ErrHomeRemovalRefused, id)
+			case all[i].Phase == HomeRemovalDeleting:
+				return fmt.Errorf("%w: removal %s's access point %s may still be being deleted until %s; "+
+					"abandon it after", ErrHomeRemovalRefused, id, all[i].Target, all[i].AttemptedUntil)
 			default:
 				return fmt.Errorf("%w: removal %s was dispatched to a node that may still be emptying the home "+
 					"until %s; abandon it after", ErrHomeRemovalRefused, id, all[i].AttemptedUntil)
@@ -265,17 +298,6 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 		}
 
 		return fmt.Errorf("alloc: home removal %s is not open", id)
-	})
-}
-
-// HoldRestoredHomeRemoval abandons open removal id, admitted and never emptied, in detail's words:
-// one a ledger restored from a backup taken after it was admitted carries (#1465), which may have
-// been ended since in the ledger the restore rolled back, so its operator asks for it again if it
-// is still wanted. Refused as an abandonment is, while a dispatch of it may still run.
-func (a *Allocator) HoldRestoredHomeRemoval(ctx context.Context, id, detail string) error {
-	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
-		return q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
-			FinishedAt: ts(a.now())})
 	})
 }
 
@@ -291,9 +313,10 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target st
 
 // ClaimHomeRemovalDeleting records that emptied removal id's target, and no other, is about to be
 // deleted (migration 167): from then on it is never abandoned. Refused when it moved meanwhile.
-func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target string) error {
+func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target string, until time.Time) error {
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
-		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target})
+		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target,
+			AttemptedUntil: ts(until)})
 	})
 }
 

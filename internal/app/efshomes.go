@@ -310,10 +310,11 @@ func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 
 	uid := ap.PosixUser.UID
 
-	// THE OWNER'S UID, AS THE LEDGER GIVES IT: a ledger restored from before it was given adopts the
-	// one their surviving access point forces (uid's own rule), so a home removed never frees a uid
-	// another owner could be given over files it still owns. The one it forces, or nothing is sent.
-	given, err := h.uid(ctx, owner)
+	if err := h.prove(efshome.HomeSpec(h.cfg.FileSystemID, owner, uid), ap, owner); err != nil {
+		return nodeapi.HomeDelivery{}, false, err
+	}
+
+	given, err := h.removalUID(ctx, owner, target, uid)
 	if err != nil {
 		return nodeapi.HomeDelivery{}, false, err
 	}
@@ -321,10 +322,6 @@ func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 	if given != uid {
 		return nodeapi.HomeDelivery{}, false, fmt.Errorf("app: access point %s forces uid %d, and owner %s was "+
 			"given %d", target, uid, owner, given)
-	}
-
-	if err := h.prove(efshome.HomeSpec(h.cfg.FileSystemID, owner, uid), ap, owner); err != nil {
-		return nodeapi.HomeDelivery{}, false, err
 	}
 
 	session, err := efshome.SessionName(owner, removal)
@@ -776,6 +773,55 @@ func (h *EFSHomes) uid(ctx context.Context, owner agentauth.Owner) (int64, error
 	}
 
 	return uid, nil
+}
+
+// removalUID is the owner's uid for the removal of their home through target, which forces uid and
+// is proved theirs: the ledger's, or, where a ledger restored from before it was given has none, uid
+// itself, adopted exactly, so a home removed never frees a uid another owner could be given over
+// files it still owns. A removal never gives a fresh uid: where uid cannot be adopted, because the
+// listing does not show target as the owner's one home or another owner holds or forces uid, it is
+// refused and nothing is sent.
+func (h *EFSHomes) removalUID(ctx context.Context, owner agentauth.Owner, target string, uid int64) (int64, error) {
+	given, known, err := h.ledger.ReadEFSHomeUID(ctx, owner.Org, owner.User)
+	if err != nil || known {
+		return given, err
+	}
+
+	aps, err := h.listJudged(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("app: list %s's access points before adopting owner %s's uid: %w", h.cfg.FileSystemID,
+			owner, err)
+	}
+
+	req := alloc.EFSUIDRequest{Range: h.cfg.EffectiveUIDs(), Prefer: uid}
+	listed := false
+
+	for _, ap := range aps {
+		if efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner) && ap.ID != target {
+			return 0, fmt.Errorf("%w: %s holds access point %s under owner %s's token beside %s, and a home is one",
+				workspacectl.ErrHomeRefused, h.cfg.FileSystemID, ap.ID, owner, target)
+		}
+
+		if ap.ID == target {
+			listed = true
+		}
+
+		if ap.PosixUser != nil {
+			req.InUse = append(req.InUse, ap.PosixUser.UID)
+		}
+	}
+
+	if !listed {
+		return 0, fmt.Errorf("app: %s's listing does not show access point %s, so owner %s's uid is not adopted from "+
+			"it", h.cfg.FileSystemID, target, owner)
+	}
+
+	given, err = h.ledger.EFSHomeUID(ctx, owner.Org, owner.User, req)
+	if errors.Is(err, alloc.ErrEFSHomeUIDConflict) {
+		return 0, fmt.Errorf("%w: %w", workspacectl.ErrHomeRefused, err)
+	}
+
+	return given, err
 }
 
 // listJudged is the file system's access points, listed now and held to the same judgement

@@ -31,6 +31,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/billet-dev/billet/internal/state"
@@ -92,6 +93,12 @@ func (c *Client) Peek(ctx context.Context) (state.PostgresLedger, error) {
 // (state.PeekPostgresAdmission).
 func (c *Client) Admission(ctx context.Context) (state.Admission, error) {
 	return state.PeekPostgresAdmission(ctx, c.dsn)
+}
+
+// HoldRemovals abandons every open home removal of a ledger a restore put back
+// (state.HoldRestoredPostgresHomeRemovals, #1465).
+func (c *Client) HoldRemovals(ctx context.Context, now time.Time) (int64, error) {
+	return state.HoldRestoredPostgresHomeRemovals(ctx, c.dsn, now)
 }
 
 // Barrier proves no billet write transaction is in flight on the ledger, from

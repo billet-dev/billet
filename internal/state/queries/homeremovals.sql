@@ -35,11 +35,12 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing';
 
 -- name: AbandonHomeRemoval :execrows
--- Records an open removal an operator gave up, saying who and why. Only an open row nothing has yet
--- emptied moves, and only once no dispatch of it may still be running (migration 167).
+-- Records an open removal an operator gave up, saying who and why, in any phase, and only once
+-- nothing of it may still be running: no node's emptying and no delete of its access point
+-- (migration 167). Only an open row moves.
 UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND attempted_until <= @finished_at;
+ WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
 
 -- name: NoteHomeRemoval :execrows
 -- Records what an open removal's last attempt could not tell, leaving it open.
@@ -81,8 +82,22 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND target = @target;
 
 -- name: ClaimHomeRemovalDeleting :execrows
--- Records that an emptied removal's target is about to be deleted: from then on it is never
--- abandoned. Only an open, emptied row bound to that target moves.
+-- Records that an emptied removal's target is about to be deleted, and that the delete may run until
+-- until, which an abandonment waits out; asked again before every delete, so one abandoned since is
+-- never sent another. Only an open row emptied or already deleting, bound to that target, moves.
 UPDATE home_removals
-   SET phase = 'deleting'
- WHERE id = @id AND state = 'removing' AND phase = 'emptied' AND target = @target;
+   SET phase = 'deleting',
+       attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
+ WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target;
+
+-- name: HoldRestoredHomeRemovals :execrows
+-- Abandons every open removal of a ledger a restore put back, in every phase (#1465): the one write a
+-- restore makes to the ledger it restores, since each may have been ended since in the ledger it
+-- replaced. Only the columns migration 153 made, so a restored ledger of any schema since takes it.
+UPDATE home_removals
+   SET state = 'abandoned', detail = @detail, finished_at = @finished_at
+ WHERE state = 'removing';
+
+-- name: CountOpenHomeRemovals :one
+-- How many removals are open, on any backend: what a restore's hold reads back as none.
+SELECT CAST(COUNT(*) AS BIGINT) FROM home_removals WHERE state = 'removing';

@@ -24,6 +24,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The plan is re-derived inside the exclusion and only that one is acted on.**
 - **Publication goes file by file, hashes through a descriptor, and the identity check precedes the close.**
 - **A failed restore leaves the ledger fenced with a journal.**
+- **A restore never writes the ledger it put back, except to hold the destructive requests it carries (#1465).**
 - **A restore runs as root and hands back what it wrote.**
 - **The ledger and the keys that open what it seals never travel in one archive (#1024).**
 

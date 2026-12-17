@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 // probeLedger is the ledger the check reads: a node that runs workspaces, at the probe's
@@ -22,12 +20,6 @@ import (
 type probeLedger struct {
 	// probesErr fails the read of the probes, as a row that does not read back does.
 	probesErr error
-	// removals are the open home removals.
-	removals []alloc.HomeRemoval
-}
-
-func (l probeLedger) OpenHomeRemovals(context.Context, string, int) ([]alloc.HomeRemoval, error) {
-	return l.removals, nil
 }
 
 func (probeLedger) WorkspaceNodes(context.Context) ([]alloc.WorkspaceNode, error) {
@@ -172,52 +164,5 @@ func TestTheCheckJudgesEachNodesTunnelByItsLastAnswer(t *testing.T) {
 		if (notReached != nil) != wantNotReached || (unchecked != nil) == wantNotReached {
 			t.Errorf("%s: answered not reached %v and unchecked %v", name, notReached, unchecked)
 		}
-	}
-}
-
-// THE REMOVALS A RESTORED LEDGER CARRIES ARE NAMED, NEVER REFUSED (#1465): each admitted before the
-// backup the ledger was put back from, which the controller holds; none for a ledger never restored;
-// and a record that does not read is said, since the controller then carries none out.
-func TestTheRemovalsARestoredLedgerCarriesAreNamed(t *testing.T) {
-	t.Parallel()
-
-	taken := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
-	ledger := probeLedger{removals: []alloc.HomeRemoval{
-		{ID: "before", Phase: alloc.HomeRemovalAdmitted, RequestedAt: taken.Add(-time.Hour).Format(time.RFC3339Nano)},
-		{ID: "after", Phase: alloc.HomeRemovalAdmitted, RequestedAt: taken.Add(time.Hour).Format(time.RFC3339Nano)},
-		{ID: "emptied", Phase: alloc.HomeRemovalEmptied, RequestedAt: taken.Add(-time.Hour).Format(time.RFC3339Nano)},
-	}}
-
-	say := func(stateDir string) string {
-		var out bytes.Buffer
-
-		reportRestoredRemovals(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, stateDir, ledger)
-
-		return out.String()
-	}
-
-	never := t.TempDir()
-	if got := say(never); got != "" {
-		t.Errorf("a ledger never restored said %q, want nothing", got)
-	}
-
-	restored := t.TempDir()
-	if err := state.WriteRestoredFrom(restored, taken); err != nil {
-		t.Fatal(err)
-	}
-
-	got := say(restored)
-	if !strings.Contains(got, "1 open home removal(s)") || !strings.Contains(got, ": before.") ||
-		strings.Contains(got, "after") || strings.Contains(got, "emptied") {
-		t.Errorf("a restored ledger said %q, want the one admitted before the backup named alone", got)
-	}
-
-	unread := t.TempDir()
-	if err := os.WriteFile(state.RestoredFromPath(unread), []byte("yesterday\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := say(unread); !strings.Contains(got, "could not be told") {
-		t.Errorf("a record that does not read said %q, want could-not-tell", got)
 	}
 }

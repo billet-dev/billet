@@ -57,7 +57,7 @@ Guaranteed, each by a check that refuses rather than proceeds:
 - A key the ledger names is never answered by minting another; a key file not the one the ledger fingerprinted is never reported held, archived, imported, retired or sealed under; could-not-tell is never read as absent.
 - No archive billet writes holds both a ledger and its keys, and the two destinations billet is given or knows of (a backup's, and a restore's fetch when it brings keys) are never one inside the other, nor inside the identity directory, however an existing directory is spelt; and a restore installs only keys the restored ledger names.
 - No byte of a key, a key file or a value is rendered, by any formatting path the toolchain has.
-- A restore changes nothing of the ledger it put back.
+- A restore changes nothing of the ledger it put back but its open home removals, which it holds (#1465), and so nothing a key seals.
 - A shredded data key is found by no lookup begun after the shred commits, and is in no archive whose copy of the ledger begins after it.
 - A key in KMS is used only through the three operations its grant names, and once KMS refuses it no data key is unwrapped under it again, in any process.
 

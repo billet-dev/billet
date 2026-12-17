@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/agentauth"
+	"github.com/billet-dev/billet/internal/efshome"
 	"github.com/billet-dev/billet/internal/workspace"
 )
 
@@ -109,6 +110,52 @@ func TestARemovalsHomeIsItsTargetAlone(t *testing.T) {
 
 	if efs.created != created {
 		t.Errorf("a removal made %d access points", efs.created-created)
+	}
+}
+
+// A REMOVAL NEVER GIVES A FRESH UID (#1465): over a ledger restored from before the owner was given
+// one, it adopts exactly the uid its target forces, once the listing shows the target as the owner's
+// one home; a listing that does not show it is refused, and no uid is given.
+func TestARemovalAdoptsItsTargetsUIDExactlyOrNone(t *testing.T) {
+	t.Parallel()
+
+	h, efs, _, _ := testEFSHomes(t)
+	ctx := t.Context()
+	owner := agentauth.Owner{Org: 7, User: 8}
+	removal := strings.Repeat("d", 32)
+
+	given, err := h.Home(ctx, ownedWorkspace(7, 8), workspace.Compute{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restored, _, _, _ := testEFSHomes(t)
+	restored.efs = efs
+
+	efs.mu.Lock()
+	efs.unlisted = func(ap efshome.AccessPoint) bool { return ap.ID == given.EFS.AccessPoint }
+	efs.mu.Unlock()
+
+	if _, _, err := restored.RemovalHome(ctx, owner, removal, given.EFS.AccessPoint); err == nil {
+		t.Fatal("a removal whose target the listing does not show was given a home")
+	}
+
+	if uid, known, err := restored.ledger.ReadEFSHomeUID(ctx, 7, 8); err != nil || known {
+		t.Fatalf("a refused removal gave the owner uid %d (%t, %v)", uid, known, err)
+	}
+
+	efs.mu.Lock()
+	efs.unlisted = nil
+	efs.mu.Unlock()
+
+	home, gone, err := restored.RemovalHome(ctx, owner, removal, given.EFS.AccessPoint)
+	if err != nil || gone || home.EFS == nil || home.EFS.UID != given.EFS.UID {
+		t.Fatalf("RemovalHome = %+v, %t, %v; want the target at uid %d", home, gone, err, given.EFS.UID)
+	}
+
+	if uid, known, err := restored.ledger.ReadEFSHomeUID(ctx, 7, 8); err != nil || !known || uid != given.EFS.UID {
+		t.Fatalf("the restored ledger gives the owner uid %d (%t, %v), want the target's %d adopted", uid, known,
+			err, given.EFS.UID)
 	}
 }
 

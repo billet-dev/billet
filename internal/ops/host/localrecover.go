@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/ops/fleetops"
@@ -479,44 +478,20 @@ func sealRecoveredDeployment(ctx context.Context, env cli.Env, cfg *config.Confi
 		return recoveredButOpen(env, err)
 	}
 
-	sayHeldRemovals(ctx, env, cfg, db)
+	// THE ONE WRITE BESIDE THE SEAL (#1465): every home removal the recovered ledger carries open is
+	// held, since each may have been ended since in the ledger this recovery replaced, behind the
+	// fence, before Finish lifts it, and read back as none open; a hold that failed leaves it up.
+	held, err := db.HoldRestoredHomeRemovals(ctx, time.Now())
+	if err != nil {
+		return recoveredButOpen(env, err)
+	}
+
+	if held > 0 {
+		fmt.Fprintf(env.Stdout, "held     %d home removals the recovered ledger carried open; run `billet "+
+			"workspaces homes remove` again for each still wanted\n", held)
+	}
 
 	return nil
-}
-
-// sayHeldRemovals names, reported and never refused, the home removals the recovered ledger carries
-// open (#1465): each was admitted before the backup it was put back from, and may have been ended
-// since in the ledger the recovery replaced. The controller holds an EFS one rather than carry it
-// out; a CephFS one goes on only when an operator runs its command again.
-func sayHeldRemovals(ctx context.Context, env cli.Env, cfg *config.Config, db *state.DB) {
-	a, err := app.NewAllocator(cfg, db)
-	if err != nil {
-		fmt.Fprintf(env.Stdout, "warn     the recovered ledger's open home removals could not be read: %v\n", err)
-
-		return
-	}
-
-	for _, backend := range []string{config.HomesEFS, config.HomesCephFS} {
-		open, err := a.OpenHomeRemovals(ctx, backend, 1000)
-		if err != nil {
-			fmt.Fprintf(env.Stdout, "warn     the recovered ledger's open %s home removals could not be read: %v\n",
-				backend, err)
-
-			continue
-		}
-
-		var ids []string
-		for i := range open {
-			ids = append(ids, open[i].ID)
-		}
-
-		if len(ids) > 0 {
-			fmt.Fprintf(env.Stdout, "warn     the recovered ledger carries %d open %s home removal(s), admitted "+
-				"before its backup and perhaps ended since: %s. The controller holds each it has not emptied; run "+
-				"`billet workspaces homes remove` again for each still wanted\n", len(ids), backend,
-				strings.Join(ids, ", "))
-		}
-	}
 }
 
 // recoveredButOpen is the half-and-half answer, said in those words.

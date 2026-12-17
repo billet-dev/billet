@@ -12,7 +12,7 @@ import (
 const abandonHomeRemoval = `-- name: AbandonHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'abandoned', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing' AND phase = 'admitted' AND attempted_until <= $2
+ WHERE id = $3 AND state = 'removing' AND attempted_until <= $2
 `
 
 type AbandonHomeRemovalParams struct {
@@ -21,8 +21,9 @@ type AbandonHomeRemovalParams struct {
 	ID         string
 }
 
-// Records an open removal an operator gave up, saying who and why. Only an open row nothing has yet
-// emptied moves, and only once no dispatch of it may still be running (migration 167).
+// Records an open removal an operator gave up, saying who and why, in any phase, and only once
+// nothing of it may still be running: no node's emptying and no delete of its access point
+// (migration 167). Only an open row moves.
 func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, abandonHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
 	if err != nil {
@@ -61,19 +62,22 @@ func (q *Queries) AttemptHomeRemoval(ctx context.Context, arg AttemptHomeRemoval
 
 const claimHomeRemovalDeleting = `-- name: ClaimHomeRemovalDeleting :execrows
 UPDATE home_removals
-   SET phase = 'deleting'
- WHERE id = $1 AND state = 'removing' AND phase = 'emptied' AND target = $2
+   SET phase = 'deleting',
+       attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
+ WHERE id = $2 AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = $3
 `
 
 type ClaimHomeRemovalDeletingParams struct {
-	ID     string
-	Target string
+	AttemptedUntil string
+	ID             string
+	Target         string
 }
 
-// Records that an emptied removal's target is about to be deleted: from then on it is never
-// abandoned. Only an open, emptied row bound to that target moves.
+// Records that an emptied removal's target is about to be deleted, and that the delete may run until
+// until, which an abandonment waits out; asked again before every delete, so one abandoned since is
+// never sent another. Only an open row emptied or already deleting, bound to that target, moves.
 func (q *Queries) ClaimHomeRemovalDeleting(ctx context.Context, arg ClaimHomeRemovalDeletingParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, claimHomeRemovalDeleting, arg.ID, arg.Target)
+	result, err := q.db.ExecContext(ctx, claimHomeRemovalDeleting, arg.AttemptedUntil, arg.ID, arg.Target)
 	if err != nil {
 		return 0, err
 	}
@@ -99,6 +103,18 @@ type CountLiveWorkspacesOfHomeParams struct {
 // each still holds, or may again hold, the home.
 func (q *Queries) CountLiveWorkspacesOfHome(ctx context.Context, arg CountLiveWorkspacesOfHomeParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countLiveWorkspacesOfHome, arg.OrgID, arg.UserID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countOpenHomeRemovals = `-- name: CountOpenHomeRemovals :one
+SELECT CAST(COUNT(*) AS BIGINT) FROM home_removals WHERE state = 'removing'
+`
+
+// How many removals are open, on any backend: what a restore's hold reads back as none.
+func (q *Queries) CountOpenHomeRemovals(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenHomeRemovals)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -138,6 +154,28 @@ type FinishHomeRemovalParams struct {
 // Records an open removal proved done. Only an open row moves.
 func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const holdRestoredHomeRemovals = `-- name: HoldRestoredHomeRemovals :execrows
+UPDATE home_removals
+   SET state = 'abandoned', detail = $1, finished_at = $2
+ WHERE state = 'removing'
+`
+
+type HoldRestoredHomeRemovalsParams struct {
+	Detail     string
+	FinishedAt string
+}
+
+// Abandons every open removal of a ledger a restore put back, in every phase (#1465): the one write a
+// restore makes to the ledger it restores, since each may have been ended since in the ledger it
+// replaced. Only the columns migration 153 made, so a restored ledger of any schema since takes it.
+func (q *Queries) HoldRestoredHomeRemovals(ctx context.Context, arg HoldRestoredHomeRemovalsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, holdRestoredHomeRemovals, arg.Detail, arg.FinishedAt)
 	if err != nil {
 		return 0, err
 	}
