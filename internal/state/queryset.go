@@ -407,6 +407,8 @@ type ReadOps interface {
 	ReadEFSHomeUIDOwner(ctx context.Context, uid int64) (ledgerdb.ReadEFSHomeUIDOwnerRow, error)
 	ReadEFSHomeAccessPoint(ctx context.Context,
 		arg ledgerdb.ReadEFSHomeAccessPointParams) (ledgerdb.ReadEFSHomeAccessPointRow, error)
+	CountEFSHomeAccessPointsOfOwner(ctx context.Context, arg ledgerdb.CountEFSHomeAccessPointsOfOwnerParams) (int64,
+		error)
 	// Workspace compute homes (migration 112, #1157, #1214).
 	ListComputeHomes(ctx context.Context, computeID string) ([]ledgerdb.WorkspaceComputeHome, error)
 	ListOwedClosedComputeHomes(ctx context.Context) ([]ledgerdb.WorkspaceComputeHome, error)
@@ -415,6 +417,7 @@ type ReadOps interface {
 	CountLiveWorkspacesOfHome(ctx context.Context, arg ledgerdb.CountLiveWorkspacesOfHomeParams) (int64, error)
 	CountOwedComputeHomesOfOwner(ctx context.Context, arg ledgerdb.CountOwedComputeHomesOfOwnerParams) (int64, error)
 	ReadOpenHomeRemoval(ctx context.Context, arg ledgerdb.ReadOpenHomeRemovalParams) (ledgerdb.HomeRemoval, error)
+	ReadHomeRemoval(ctx context.Context, id string) (ledgerdb.HomeRemoval, error)
 	ListHomeRemovalsOfOwner(ctx context.Context,
 		arg ledgerdb.ListHomeRemovalsOfOwnerParams) ([]ledgerdb.HomeRemoval, error)
 	// Browser sessions' recorded hosts (migration 154, #1587).
@@ -434,7 +437,7 @@ type ReadOps interface {
 		arg ledgerdb.ListBrowserSessionHostRecordsOfParams) ([]ledgerdb.BrowserSessionHostRecord, error)
 	ListRecordingSessionsOf(ctx context.Context, applicationID string) ([]string, error)
 	// EFS home probes (migration 110, #1184).
-	ListEFSHomeProbes(ctx context.Context) ([]ledgerdb.ListEFSHomeProbesRow, error)
+	ListEFSHomeProbes(ctx context.Context) ([]ledgerdb.EfsHomeProbe, error)
 	// Sealing (migration 90).
 	CountDataKeysUnder(ctx context.Context, keyID string) (int64, error)
 	CountDataKeysByKey(ctx context.Context) ([]ledgerdb.CountDataKeysByKeyRow, error)
@@ -919,6 +922,13 @@ type WriteOps interface {
 	FinishHomeRemoval(ctx context.Context, arg ledgerdb.FinishHomeRemovalParams) (int64, error)
 	AbandonHomeRemoval(ctx context.Context, arg ledgerdb.AbandonHomeRemovalParams) (int64, error)
 	NoteHomeRemoval(ctx context.Context, arg ledgerdb.NoteHomeRemovalParams) (int64, error)
+	AttemptHomeRemoval(ctx context.Context, arg ledgerdb.AttemptHomeRemovalParams) (int64, error)
+	MarkHomeRemovalEmptied(ctx context.Context, arg ledgerdb.MarkHomeRemovalEmptiedParams) (int64, error)
+	ClaimHomeRemovalDeleting(ctx context.Context, arg ledgerdb.ClaimHomeRemovalDeletingParams) (int64, error)
+	ClaimHomeRemovalRun(ctx context.Context, arg ledgerdb.ClaimHomeRemovalRunParams) (int64, error)
+	AbandonHomeRemovalHeld(ctx context.Context, arg ledgerdb.AbandonHomeRemovalHeldParams) (int64, error)
+	NoteHomeRemovalOfRun(ctx context.Context, arg ledgerdb.NoteHomeRemovalOfRunParams) (int64, error)
+	FinishHomeRemovalOfRun(ctx context.Context, arg ledgerdb.FinishHomeRemovalOfRunParams) (int64, error)
 	// Browser sessions' recorded hosts (migration 154, #1587).
 	SetApplicationHostRecording(ctx context.Context, arg ledgerdb.SetApplicationHostRecordingParams) error
 	ClearApplicationHostRecording(ctx context.Context, applicationID string) (int64, error)

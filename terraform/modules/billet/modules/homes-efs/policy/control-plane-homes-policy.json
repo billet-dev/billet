@@ -33,6 +33,43 @@
       }
     },
     {
+      "Sid": "BilletHomesRemovalTag",
+      "Effect": "Allow",
+      "Action": [
+        "elasticfilesystem:TagResource",
+        "elasticfilesystem:UntagResource"
+      ],
+      "Resource": [
+        "arn:TFPARTITION:elasticfilesystem:TFREGION:TFACCOUNT:access-point/*"
+      ],
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "billet:removal"
+          ]
+        },
+        "Null": {
+          "aws:ResourceTag/billet:home": "false",
+          "aws:TagKeys": "false"
+        }
+      }
+    },
+    {
+      "Sid": "BilletHomesRemove",
+      "Effect": "Allow",
+      "Action": [
+        "elasticfilesystem:DeleteAccessPoint"
+      ],
+      "Resource": [
+        "arn:TFPARTITION:elasticfilesystem:TFREGION:TFACCOUNT:access-point/*"
+      ],
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/billet:home": "false"
+        }
+      }
+    },
+    {
       "Sid": "BilletHomesMint",
       "Effect": "Allow",
       "Action": [

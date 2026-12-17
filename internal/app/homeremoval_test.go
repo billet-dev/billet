@@ -21,7 +21,7 @@ type removalLedgerFake struct {
 	open string
 }
 
-func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, by string,
+func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, _, by string,
 ) (alloc.HomeRemoval, error) {
 	f.calls = append(f.calls, "begin "+backend+" "+place+" "+by)
 	if f.beginErr != nil {
@@ -154,17 +154,9 @@ func TestAHomeIsRecordedRemovedOnlyOnTheClustersProof(t *testing.T) {
 	}
 }
 
-// AN EFS HOME, AND A DEPLOYMENT WITH NO HOMES, ARE REFUSED BEFORE ANYTHING IS OPENED.
-func TestAHomeRemovalIsRefusedWhereItIsNotBuilt(t *testing.T) {
+// A DEPLOYMENT WITH NO HOMES IS REFUSED BEFORE ANYTHING IS OPENED.
+func TestAHomeRemovalIsRefusedWhereThereAreNoHomes(t *testing.T) {
 	t.Parallel()
-
-	efs := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
-		Homes: &config.HomesConfig{Backend: config.HomesEFS}}}}
-
-	if _, err := RemoveHome(t.Context(), efs, nil, 9, 10, "operator"); !errors.Is(err, ErrHomeRemovalUnavailable) ||
-		!strings.Contains(err.Error(), "EFS") {
-		t.Fatalf("an EFS home's removal answered %v; want it unavailable, saying EFS", err)
-	}
 
 	if _, err := RemoveHome(t.Context(), &config.Config{Server: &config.ServerConfig{}}, nil, 9, 10,
 		"operator"); !errors.Is(err, ErrHomeRemovalUnavailable) {

@@ -54,10 +54,6 @@ func fakeFleetSource(t *testing.T) (string, string) {
 	return src, log
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 func readSteps(t *testing.T, log string) []string {
 	t.Helper()
 

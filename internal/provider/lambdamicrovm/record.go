@@ -25,8 +25,10 @@ import (
 // read as this one.
 const recordSchema = 1
 
-// maxRecord bounds what a record's read takes: a record is a few hundred bytes.
-const maxRecord = 16 << 10
+// maxRecord bounds a record, at its write and at its read: a few hundred bytes, and its session's
+// list of hosts besides, at most 64 names of 253 bytes (about 16 KiB of JSON), so a record whose list
+// is the largest an application may name is one billet writes and reads back.
+const maxRecord = 64 << 10
 
 // A run record is what the node knows of one MicroVM it asked for, written before the run is
 // sent and removed only once the MicroVM is proved TERMINATED and its session forgotten at the
@@ -178,6 +180,11 @@ func (rs records) put(r *record) error {
 		return fmt.Errorf("lambdamicrovm: encode %s's run record: %w", r.Name, err)
 	}
 
+	// NEVER ONE ITS READ REFUSES: a run launched on a record it cannot read back could not be settled.
+	if len(body) > maxRecord {
+		return fmt.Errorf("lambdamicrovm: %s's run record is %d bytes, past its bound of %d", r.Name, len(body), maxRecord)
+	}
+
 	if _, err := (durablefile.Installer{}).Install(rs.dir, r.Name+".json", 0o600, func(w io.Writer) error {
 		_, err := w.Write(body)
 
@@ -219,8 +226,14 @@ func (rs records) get(name string) (*record, bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 
+	// ONE DOCUMENT AND NOTHING AFTER IT: More() reports an array's or an object's next element, and
+	// passes a stray closing delimiter after the record.
 	var r record
-	if err := dec.Decode(&r); err != nil || dec.More() {
+	if err := dec.Decode(&r); err != nil {
+		return nil, false, fmt.Errorf("lambdamicrovm: %s's run record is not one billet wrote", name)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, false, fmt.Errorf("lambdamicrovm: %s's run record is not one billet wrote", name)
 	}
 

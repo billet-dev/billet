@@ -63,7 +63,8 @@ func TestAHomeRemovalCommandNamesItsOwnerAndSaysWhatBecameOfIt(t *testing.T) {
 		t.Fatalf("OpenOperator: %v", err)
 	}
 
-	r, err := a.BeginHomeRemoval(t.Context(), 9, 7, config.HomesCephFS, "cephfs fsid homes/billet", "operator ana")
+	r, err := a.BeginHomeRemoval(t.Context(), 9, 7, config.HomesCephFS, "cephfs fsid homes/billet", "",
+		"operator ana")
 
 	closeDB()
 

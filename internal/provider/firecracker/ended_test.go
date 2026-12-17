@@ -98,6 +98,8 @@ func TestListReportsEndedOnlyForAnExitedVMM(t *testing.T) {
 				return tc.owns, tc.ownsErr
 			}))
 
+			// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+			h.noCgroups = true
 			_, vmm := h.launch(t)
 			j := h.p.jailFor(theInstance)
 

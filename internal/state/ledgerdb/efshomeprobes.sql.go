@@ -10,31 +10,25 @@ import (
 )
 
 const listEFSHomeProbes = `-- name: ListEFSHomeProbes :many
-SELECT p.node, p.file_system_id, p.outcomes, p.probed_at
+SELECT p.node, p.incarnation, p.file_system_id, p.outcomes, p.probed_at
   FROM efs_home_probes p JOIN nodes n ON n.name = p.node AND n.incarnation = p.incarnation
  ORDER BY p.node
 `
 
-type ListEFSHomeProbesRow struct {
-	Node         string
-	FileSystemID string
-	Outcomes     string
-	ProbedAt     string
-}
-
 // Every node's last answer, by node, of the process it presents now: an answer of an
 // earlier process says nothing about the node now.
-func (q *Queries) ListEFSHomeProbes(ctx context.Context) ([]ListEFSHomeProbesRow, error) {
+func (q *Queries) ListEFSHomeProbes(ctx context.Context) ([]EfsHomeProbe, error) {
 	rows, err := q.db.QueryContext(ctx, listEFSHomeProbes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListEFSHomeProbesRow
+	var items []EfsHomeProbe
 	for rows.Next() {
-		var i ListEFSHomeProbesRow
+		var i EfsHomeProbe
 		if err := rows.Scan(
 			&i.Node,
+			&i.Incarnation,
 			&i.FileSystemID,
 			&i.Outcomes,
 			&i.ProbedAt,

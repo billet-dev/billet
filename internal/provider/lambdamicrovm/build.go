@@ -166,6 +166,11 @@ func (bs builds) put(b *build) error {
 		return fmt.Errorf("lambdamicrovm: encode %s's build record: %w", b.Name, err)
 	}
 
+	// NEVER ONE ITS READ REFUSES, as a run record: a build whose record cannot be read back is never ended.
+	if len(body) > maxRecord {
+		return fmt.Errorf("lambdamicrovm: %s's build record is %d bytes, past its bound of %d", b.Name, len(body), maxRecord)
+	}
+
 	if _, err := (durablefile.Installer{}).Install(bs.dir, b.Name+".json", 0o600, func(w io.Writer) error {
 		_, err := w.Write(body)
 
@@ -202,8 +207,13 @@ func (bs builds) get(name string) (*build, bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 
+	// ONE DOCUMENT AND NOTHING AFTER IT, as a run record is: More() passes a stray closing delimiter.
 	var b build
-	if err := dec.Decode(&b); err != nil || dec.More() || b.check() != nil || b.Name != name {
+	if err := dec.Decode(&b); err != nil || b.check() != nil || b.Name != name {
+		return nil, false, fmt.Errorf("lambdamicrovm: %s's build record is not one billet wrote", name)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, false, fmt.Errorf("lambdamicrovm: %s's build record is not one billet wrote", name)
 	}
 

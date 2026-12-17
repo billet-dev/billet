@@ -328,7 +328,7 @@ func TestAStartWaitsWhileItsOwnersHomeIsBeingRemoved(t *testing.T) {
 	ctl, wire, homes, clock, a := homesController(t, 30*time.Minute)
 
 	removal, err := a.BeginHomeRemoval(t.Context(), provedOctocat.Organisation, provedOctocat.User, config.HomesEFS,
-		"efs fs-0123", "operator")
+		"efs fs-0123", "fsap-0123456789abcdef0", "operator")
 	if err != nil {
 		t.Fatalf("BeginHomeRemoval: %v", err)
 	}

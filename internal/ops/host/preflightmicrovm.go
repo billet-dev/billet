@@ -13,7 +13,7 @@ import (
 
 // checkLambdaMicroVM is `billet check`'s word on a lambda-microvm node (ADR-057): its golden's
 // billet, its gateway, its egress connector by the provider's own proof, and its image builder,
-// each said, a failure of any failing the check, since a node of them serves no session. A
+// each said, a failure of any failing the check, since a node's sessions need each proved. A
 // maintenance probe (an upgrade's, or its rollback's validation) asks AWS nothing and fails on
 // nothing of them, saying each: a gateway already down would otherwise roll back every upgrade,
 // the one that would mend it among them.
@@ -36,16 +36,35 @@ func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, ma
 	}
 
 	say("billet", proof.Billet, b.Build.Billet+" is linux/amd64, the billet every golden's image runs")
-	say("gateway", proof.Gateway, fmt.Sprintf("answers on %s as %s, identity %s", b.Gateway.ControlSocket,
-		b.Gateway.Account, hex.EncodeToString(proof.Identity[:])))
-	held := fmt.Sprintf("%d held from inside the gateway's unit (the instance metadata service, loopback, this "+
-		"host's own and public addresses, billet's state): %d by the unit, this host reaching them, and %d that "+
-		"nothing on this host reaches", len(proof.Refusals), proof.ByUnit, proof.Unreached)
-	if proof.PublicUnread {
-		held += "; this host's public address not read during maintenance"
+	var held string
+
+	skipped := false
+
+	if c := b.Gateway.Control; c != nil && proof.RemoteUnasked {
+		fmt.Fprintf(env.Stdout, "microvm  gateway: at %s on another host, not asked during maintenance\n", c.Address)
+		fmt.Fprintf(env.Stdout, "microvm  refusals: not proved, their gateway not asked during maintenance\n")
+
+		skipped = true
+	} else if c != nil {
+		say("gateway", proof.Gateway, fmt.Sprintf("answers at %s with the key this node pins, identity %s, and "+
+			"admits this node's key", c.Address, hex.EncodeToString(proof.Identity[:])))
+		held = fmt.Sprintf("%d held from inside the gateway's unit on its own host (the instance metadata service, "+
+			"loopback, its host's own addresses and the public addresses its file names, billet's state)",
+			len(proof.Refusals))
+	} else {
+		say("gateway", proof.Gateway, fmt.Sprintf("answers on %s as %s, identity %s", b.Gateway.ControlSocket,
+			b.Gateway.Account, hex.EncodeToString(proof.Identity[:])))
+		held = fmt.Sprintf("%d held from inside the gateway's unit (the instance metadata service, loopback, this "+
+			"host's own and public addresses, billet's state): %d by the unit, this host reaching them, and %d that "+
+			"nothing on this host reaches", len(proof.Refusals), proof.ByUnit, proof.Unreached)
+		if proof.PublicUnread {
+			held += "; this host's public address not read during maintenance"
+		}
 	}
 
-	say("refusals", proof.RefusalsErr, held)
+	if !skipped {
+		say("refusals", proof.RefusalsErr, held)
+	}
 
 	if !proof.Asked {
 		fmt.Fprintf(env.Stdout, "microvm  (the connector's and the image builder's AWS checks skipped during maintenance)\n")
@@ -67,10 +86,10 @@ func lambdaMicroVMVerdict(env cli.Env, proof app.LambdaMicroVMProof, maintenance
 	case err == nil:
 		return nil
 	case maintenanceProbe:
-		fmt.Fprintf(env.Stdout, "microvm  (said, not failed, during maintenance: this node would serve no browser session)\n")
+		fmt.Fprintf(env.Stdout, "microvm  (said, not failed, during maintenance: not every part this node's browser sessions need is proved)\n")
 
 		return nil
 	default:
-		return fmt.Errorf("node.lambda_microvm: this node would serve no browser session: %w", err)
+		return fmt.Errorf("node.lambda_microvm: not every part this node's browser sessions need is proved: %w", err)
 	}
 }

@@ -38,3 +38,16 @@ deny: []
 # own probe may reach though deny names it, never a session. Left out, it
 # presents none, and its sessions' egress addresses are unknown.
 # edge_origin: https://billet.example.com
+
+# Nodes on other hosts (#2200), each over TLS 1.3 under this gateway's key and
+# admitted by its own, whose SHA-256 `billet node gateway-key` prints on the node:
+# an IP literal of this host and a port, never listen's. `systemctl reload
+# billet-gateway` reads nodes and public_addresses again, and a node no longer
+# named has its sessions forgotten. public_addresses are this host's own (its
+# Elastic IP), which a node on another host cannot read, so the gateway proves
+# itself unable to reach them for it.
+# control_listen: 10.0.1.5:7443
+# nodes:
+#   - name: browser-node-1
+#     keys: [<sha256 of its key, from billet node gateway-key>]
+# public_addresses: [203.0.113.7]

@@ -31,6 +31,15 @@ UMask=0077
 
 ExecStart=/usr/bin/billet gateway serve --config /etc/billet-gateway/gateway.yaml
 
+# A RELOAD READS ITS FILE AGAIN for the nodes on other hosts it admits (#2200),
+# forgetting every session of a node it no longer names and refusing that
+# node's next request; anything else in the file waits for a restart. The file
+# is checked first, so a reload of one the gateway would not take fails rather
+# than leaving the nodes it admitted while saying it reloaded. The signal is
+# taken up as it arrives: the journal says when.
+ExecReload=/usr/bin/billet gateway check --config /etc/billet-gateway/gateway.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+
 # ITS KEY, made at its first start and never replaced: every session's grant
 # pins it. A real directory, its own, 0700: the gateway refuses a link.
 StateDirectory=billet-gateway
@@ -66,7 +75,11 @@ BindReadOnlyPaths=/dev/null:/etc/hosts
 # drop-in adds them (docs/deploying/browser-gateway.md), denying only what the
 # gateway dials, since a session's packets come from the VPC's other addresses.
 IPAddressDeny=localhost link-local multicast fd00:ec2::254 fd00:ec2::253 fd00:ec2::123
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# AF_NETLINK, which Go reads the host's addresses over, so its refusals dial
+# each of them: without it none is read (measured 2026-12-17, systemd 255), and
+# the gateway could not prove it reaches none of its host's addresses. With no
+# capability it changes nothing through one.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 NoNewPrivileges=true
 CapabilityBoundingSet=
