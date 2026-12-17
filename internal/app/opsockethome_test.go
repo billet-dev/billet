@@ -510,3 +510,85 @@ func TestAnEmptyingOfADamagedRemovalIsNeverRelayed(t *testing.T) {
 		}
 	}
 }
+
+// A RUN EMPTIES A HOME THROUGH THE REAL SOCKET (#1465): the command's run, its asks built as it builds
+// them, sent by EmptyHomeThrough to a control plane serving the operator socket over the same ledger and
+// clock, is admitted by the relay, reaches the node with the credential the homes minted, and ends in
+// the access point deleted and the removal done.
+func TestARunEmptiesAHomeThroughTheRealSocket(t *testing.T) {
+	t.Parallel()
+
+	clock := &tokenClock{t: time.Now().UTC()}
+	_, a, wire, _, _ := controllerWithAllocator(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}, nil,
+		[]alloc.Option{alloc.WithClock(clock.now)})
+
+	// ITS NODE THE ONE THE WIRE ANSWERS FOR, at the emptying's wire, its current process's probe reached.
+	probedAt(t, a, ctlNode, nodeapi.VersionHomeEmpty)
+
+	wire.mu.Lock()
+	wire.incarnation = "inc-" + ctlNode
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionHomeEmpty}
+	wire.homes = []string{config.HomesEFS}
+	wire.mu.Unlock()
+
+	cfg := socketConfig(t)
+	discard := slog.New(slog.DiscardHandler)
+	server := &operatorServer{jobs: unanswering{}, plane: socketPlane{wire}, log: discard,
+		book: newAttachSessions(unanswering{}, discard), clock: clock.now,
+		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0"}}
+
+	ln, err := listenOperator(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln.log = discard
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		serveOperatorOn(ctx, cfg, ln, server)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	homes := &runHomes{a: a, now: clock.now, target: targetA, held: map[string]bool{targetA: true}}
+	run := efsRemoval{ledger: a, homes: homes, now: clock.now,
+		empty: func(ctx context.Context, ask HomeEmptyAsk) (HomeEmptyReply, error) {
+			return EmptyHomeThrough(ctx, cfg, ask)
+		},
+		sleep: func(ctx context.Context, d time.Duration) error {
+			if d > 0 {
+				clock.advance(d)
+			}
+
+			return ctx.Err()
+		}}
+
+	got, err := run.remove(t.Context(), 9, 10, "operator ana")
+	if err != nil || got.Open || got.Abandoned {
+		t.Fatalf("remove through the socket: %+v, %v; want it done", got, err)
+	}
+
+	wire.mu.Lock()
+	asked := wire.emptyAsked
+	wire.mu.Unlock()
+
+	if len(asked) != 1 || asked[0].EFS == nil || asked[0].EFS.AccessPoint != targetA ||
+		asked[0].EFS.SecretAccessKey.Reveal() != "removal-secret-padding" ||
+		asked[0].EFS.SessionToken.Reveal() != "removal-token-padding" {
+		t.Errorf("the node was asked %+v; want the home through %s with the credential the homes minted", asked,
+			targetA)
+	}
+
+	if len(homes.deleted) != 1 || homes.deleted[0] != targetA || len(homes.outside) != 0 {
+		t.Errorf("deleted %v, sent outside a window %v; want %s deleted once, every send inside its window",
+			homes.deleted, homes.outside, targetA)
+	}
+}
