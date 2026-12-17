@@ -168,42 +168,6 @@
       check_mode: false
       become: true
 
-    # FOUND BY WHAT IT IS, NOT BY THE NAME THIS INVENTORY DERIVES (#2238): a host
-    # whose volume is mounted above its state has its unit at another name, and an
-    # inventory that dropped billet_state_mount_point would look for the one under
-    # server.state_dir and find nothing.
-    - name: Find every ledger mount unit installed
-      when: not billet_retirement_node_ordinary | bool
-      ansible.builtin.find:
-        paths: /etc/systemd/system
-        patterns: "*.mount"
-        contains: "^Description=billet control-plane ledger "
-        file_type: file
-      register: billet_ledger_mount_units_installed
-      check_mode: false
-      become: true
-
-    - name: Refuse to drop or move a previously configured ledger volume
-      when: not billet_retirement_node_ordinary | bool
-      ansible.builtin.assert:
-        that:
-          - billet_ledger_volume_id | length > 0 or billet_ledger_mount_units_installed.matched == 0
-          - >-
-            billet_ledger_volume_id | length == 0
-            or billet_ledger_mount_units_installed.files | map(attribute='path') | map('basename')
-               | reject('equalto', billet_ledger_mount_unit_name) | list | length == 0
-          - billet_state_mount_point | length == 0 or billet_ledger_volume_id | length > 0
-        fail_msg: >-
-          This host has a ledger mount unit installed
-          ({{ billet_ledger_mount_units_installed.files | map(attribute='path') | map('basename') | join(', ') }})
-          and this converge would mount {{ billet_ledger_mount_unit_name if billet_ledger_volume_id | length > 0 else 'none' }},
-          or names billet_state_mount_point without billet_ledger_volume_id.
-          Refusing to render billet's units without the mount they were fenced on,
-          or on another one: a failed mount would then start billet on the root
-          disk. Keep billet_ledger_volume_id and billet_state_mount_point as they
-          were converged, or migrate the state off the volume and remove the unit
-          deliberately first.
-
     - name: Refuse to drop a previously configured ledger volume
       when: not billet_retirement_node_ordinary | bool
       ansible.builtin.assert:
@@ -782,6 +746,8 @@
     - name: Read the image billet's local file before any write
       ansible.builtin.stat:
         path: "{{ billet_lambda_microvm_billet_src }}"
+        get_checksum: true
+        checksum_algorithm: sha256
       register: billet_lmv_src_admitted
       delegate_to: localhost
       become: false
@@ -813,7 +779,11 @@
           - billet_gateway_host_addresses | length > 0
           - billet_gateway_host_addresses | select('match', '^[0-9A-Fa-f:.]+/[0-9]+$') | list | length == billet_gateway_host_addresses | length
           - billet_lambda_microvm_billet_src | length > 0 or billet_resolved_version | default('') | length > 0
-          - billet_lambda_microvm_billet_src | length == 0 or (billet_lmv_src_admitted.stat.isreg | default(false))
+          - >-
+            billet_lambda_microvm_billet_src | length == 0
+            or ((billet_lmv_src_admitted.stat.isreg | default(false))
+                and (billet_lmv_src_admitted.stat.readable | default(false))
+                and (billet_lmv_src_admitted.stat.checksum | default('') | length == 64))
         fail_msg: >-
           A lambda-microvm node needs: billet_firecracker_enabled and
           billet_ceph_enabled false; node.lock_dir /run/billet/locks, the one the

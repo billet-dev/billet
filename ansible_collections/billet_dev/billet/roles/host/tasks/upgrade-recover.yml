@@ -95,7 +95,7 @@
 
 - name: Inspect what serves the state directory before recovery
   ansible.builtin.command:
-    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_ledger_mount_point }}"]
+    argv: [findmnt, -no, SOURCE, --mountpoint, "{{ billet_candidate_server_state_dir }}"]
   register: billet_ledger_recovery_mount
   failed_when: billet_ledger_recovery_mount.rc not in [0, 1]
   changed_when: false
@@ -123,65 +123,13 @@
       - billet_ledger_recovery_mount.rc == 0
       - billet_ledger_recovery_real.results[0].stdout | trim == billet_ledger_recovery_real.results[1].stdout | trim
     fail_msg: >-
-      Recovery would touch {{ billet_ledger_mount_point }}, but it is
+      Recovery would touch {{ billet_candidate_server_state_dir }}, but it is
       {{ 'not a mountpoint' if billet_ledger_recovery_mount.rc != 0
          else 'served by ' ~ (billet_ledger_recovery_mount.stdout | trim) }} —
       not the configured ledger volume {{ billet_ledger_volume_id }}. Restoring
       the ledger there would fork it off the volume. Mount the volume
       (systemctl start {{ billet_ledger_mount_unit_name }}) and re-run.
   when: billet_ledger_volume_id | length > 0
-
-# ABOVE THE STATE (#2238), each state directory recovery would touch is proved on
-# the volume too, by the mount that serves it: a filesystem mounted over one of
-# them passes the parent's proof and would be what the snapshot is restored into.
-- name: Inspect what serves each state directory before recovery
-  ansible.builtin.command:
-    argv: [findmnt, -no, SOURCE, --target, "{{ item }}"]
-  loop: >-
-    {{ [billet_candidate_server_state_dir]
-       + ([billet_candidate_node_state_dir] if billet_node_state_on_volume | bool else []) }}
-  register: billet_ledger_recovery_state_mounts
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  become: true
-  when:
-    - billet_ledger_volume_id | length > 0
-    - billet_state_mount_point | length > 0
-
-- name: Resolve each state directory's device before recovery
-  ansible.builtin.command:
-    argv: [readlink, -f, "{{ item.stdout | trim }}"]
-  loop: "{{ billet_ledger_recovery_state_mounts.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item }}"
-  register: billet_ledger_recovery_state_real
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  become: true
-  when:
-    - billet_ledger_volume_id | length > 0
-    - billet_state_mount_point | length > 0
-    - item.rc == 0
-
-- name: Refuse recovery onto a state directory off the ledger volume
-  ansible.builtin.assert:
-    that:
-      - item.item.rc | default(1) == 0
-      - item.rc | default(1) == 0
-      - item.stdout | default('') | trim == billet_ledger_recovery_real.results[1].stdout | trim
-    fail_msg: >-
-      Recovery would restore into {{ item.item.item }}, which is not served by the
-      ledger volume {{ billet_ledger_volume_id }} mounted at
-      {{ billet_ledger_mount_point }} (or could not be told). Restoring there would
-      put the ledger on another filesystem. Unmount what is over it and re-run.
-  loop: "{{ billet_ledger_recovery_state_real.results | default([]) }}"
-  loop_control:
-    label: "{{ item.item.item | default('') }}"
-  when:
-    - billet_ledger_volume_id | length > 0
-    - billet_state_mount_point | length > 0
 
 - name: Inspect whether the durable host transaction already committed
   ansible.builtin.stat:

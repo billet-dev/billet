@@ -159,18 +159,6 @@ billet_node_directories: >-
      + ([] if billet_retirement_node_ordinary | default(false) | bool else
         [{'path': '/var/lib/billet/upgrades', 'owner': 'root', 'group': 'root', 'mode': '0700'}]) }}
 
-# WHERE THE LEDGER VOLUME IS MOUNTED (#2238): server.state_dir, as on every host
-# converged before billet_state_mount_point existed, or the directory both state
-# directories are beneath.
-billet_ledger_mount_point: >-
-  {{ billet_state_mount_point if billet_state_mount_point | length > 0 else billet_candidate_server_state_dir }}
-# WHETHER THE NODE'S STATE IS ON THE LEDGER VOLUME, and so whether its unit
-# requires the mount: only where the volume is mounted above both roles' state.
-billet_node_state_on_volume: >-
-  {{ billet_ledger_volume_id | length > 0
-     and billet_state_mount_point | length > 0
-     and billet_effective_config.node is defined
-     and (billet_candidate_node_state_dir ~ '/').startswith(billet_state_mount_point.rstrip('/') ~ '/') }}
 # WHETHER BILLET UPDATES ITSELF ON THIS HOST: the inventory's switch, and the
 # deployment's own word (#2222). billet.yaml's release.automatic, unless written
 # false, is the control plane starting a rollout itself; a timer that acts on

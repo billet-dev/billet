@@ -56,6 +56,18 @@ install() {
 	echo "$status" >"$work/$2.status"
 }
 
+# download_block NAME: the run's log from the download task's heading to the next task's.
+download_block() {
+	awk '/^TASK \[billet_dev\.billet\.host : Download the release.s linux\/amd64 archive\]/ { on = 1; print; next }
+		on && /^TASK \[/ { exit }
+		on { print }' "$work/$1.log"
+}
+
+# download_failure NAME: the run failed, and at the download, as the task that failed.
+download_failure() {
+	[ "$(cat "$work/$1.status")" -ne 0 ] && download_block "$1" | grep -q '^fatal: \[localhost\]: FAILED!'
+}
+
 # must NAME: the run must have succeeded.
 must() {
 	if [ "$(cat "$work/$1.status")" -ne 0 ]; then
@@ -144,11 +156,10 @@ $first_sum" ] || { echo "browser-host-check: the release record says '$(cat "$re
 [ "$(changed "$work/unmoved.log")" = 0 ] || { echo "browser-host-check: an unmoved pin changed something" >&2; fail=1; }
 # A MOVED PIN FAILS ON ITS DOWNLOAD, AND LEAVES WHAT WAS THERE.
 [ "$(cat "$work/moved.status")" -ne 0 ] || { echo "browser-host-check: a moved pin fetched nothing" >&2; fail=1; }
-grep -q "TASK \[billet_dev.billet.host : Download the release's linux/amd64 archive\]" "$work/moved.log" &&
-	sed -n "/Download the release's linux\/amd64 archive/,\$p" "$work/moved.log" | grep -q 'FAILED!' ||
-	{ echo "browser-host-check: a moved pin failed somewhere but its download" >&2; fail=1; }
+download_failure moved || { echo "browser-host-check: a moved pin failed somewhere but its download" >&2; fail=1; }
 [ "$(cat "$work/tampered.status")" -ne 0 ] || { echo "browser-host-check: a tampered archive was installed" >&2; fail=1; }
-grep -qi 'checksum' "$work/tampered.log" || { echo "browser-host-check: a tampered archive failed for another reason" >&2; fail=1; }
+download_failure tampered && download_block tampered | grep -q 'did not match' ||
+	{ echo "browser-host-check: a tampered archive failed for another reason than its checksum" >&2; fail=1; }
 [ "$(cat "$released")" = 'billet v0.0.1 for linux/amd64' ] || { echo "browser-host-check: a failed fetch changed the billet" >&2; fail=1; }
 [ "$(cat "$released.release")" = "v0.0.1
 $first_sum" ] || { echo "browser-host-check: a failed fetch changed the record" >&2; fail=1; }

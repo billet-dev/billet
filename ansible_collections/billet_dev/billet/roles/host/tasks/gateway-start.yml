@@ -1,26 +1,66 @@
 ---
 # THE BROWSER GATEWAY'S SERVICE, ONCE /usr/bin/billet IS THIS CONVERGE'S (#2238).
 #
-# RESTARTED ONLY BY ITS OWN RULES: when gateway.yml recorded that its
-# configuration, its units or its drop-in changed (in this converge or one that
-# was interrupted before it got here), or this converge installed another
-# binary, which the package also restarts it onto. Nothing else restarts it,
-# since a restart ends every session's connections through it (its node
-# registers each again at its next start: the unit's "nothing to drain").
-- name: Read what the browser gateway is owed
-  ansible.builtin.slurp:
-    src: /etc/billet-gateway/restart-pending
-  register: billet_gateway_pending
+# RESTARTED ONLY BY ITS OWN RULES, AS THE HOST SHOWS THEM, never as this run
+# remembers them: the service when its configuration, its unit or its drop-in is
+# newer than its start, or its process no longer runs /usr/bin/billet (a binary
+# this or an interrupted converge replaced, which the package also restarts it
+# onto); the socket when its unit is newer than its start, since its listener is
+# made again only by a restart of the socket. So a converge interrupted after it
+# wrote something is finished by the next, which reads the same. Nothing else
+# restarts it, since a restart ends every session's connections through it (its
+# node registers each again at its next start: the unit's "nothing to drain").
+- name: Read when the browser gateway and its socket started, and its process
+  ansible.builtin.command:
+    argv: [systemctl, show, billet-gateway.service, billet-gateway.socket, --timestamp=unix,
+           --property=ActiveEnterTimestamp, --property=MainPID]
+  register: billet_gateway_shown
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Read what the browser gateway's process runs
+  ansible.builtin.command:
+    argv: [readlink, "/proc/{{ billet_gateway_shown.stdout_lines | select('match', '^MainPID=') | first | regex_replace('^MainPID=', '') }}/exe"]
+  register: billet_gateway_exe
+  changed_when: false
   failed_when: false
   check_mode: false
   become: true
 
-- name: Decide the browser gateway's restart
+- name: Read when the browser gateway's files last changed
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - /etc/billet-gateway/gateway.yaml
+    - /etc/systemd/system/billet-gateway.service
+    - /etc/systemd/system/billet-gateway.service.d/10-billet-host-addresses.conf
+    - /etc/systemd/system/billet-gateway.socket
+  register: billet_gateway_files
+  check_mode: false
+  become: true
+
+# systemctl show answers the service's properties, then the socket's, in the order
+# asked, so the first ActiveEnterTimestamp is the service's and the second the
+# socket's (measured under systemd 255, 2026-12-17). A unit never started answers
+# an empty one, which needs a start and no restart. Read by lines, never by a
+# split on an escape, which a folded scalar's template keeps as two characters.
+- name: Decide the browser gateway's restart from what the host shows
+  vars:
+    billet_gateway_stamps: >-
+      {{ billet_gateway_shown.stdout_lines | select('match', '^ActiveEnterTimestamp=')
+         | map('regex_replace', '^ActiveEnterTimestamp=@?', '') | list }}
+    billet_gateway_service_started: "{{ (billet_gateway_stamps[0] | default('', true) or '0') | float }}"
+    billet_gateway_socket_started: "{{ (billet_gateway_stamps[1] | default('', true) or '0') | float }}"
+    billet_gateway_mtimes: "{{ billet_gateway_files.results | map(attribute='stat') | map(attribute='mtime', default=0) | list }}"
   ansible.builtin.set_fact:
-    billet_gateway_owes_socket: "{{ 'socket' in (billet_gateway_pending.content | default('') | b64decode) }}"
+    billet_gateway_owes_socket: >-
+      {{ billet_gateway_socket_started | float > 0 and billet_gateway_mtimes[3] | float > billet_gateway_socket_started | float }}
     billet_gateway_owes_restart: >-
-      {{ (billet_gateway_pending.content | default('') | length > 0)
-         or billet_binary_upgrade | default(false) | bool }}
+      {{ billet_gateway_service_started | float > 0
+         and ((billet_gateway_mtimes[:3] | max | float) > billet_gateway_service_started | float
+              or (billet_gateway_exe.rc == 0 and billet_gateway_exe.stdout | trim != '/usr/bin/billet')) }}
 
 # A CHANGED SOCKET UNIT'S LISTENER IS MADE AGAIN ONLY BY RESTARTING THE SOCKET,
 # and the service requires it, so the service is stopped first and started after.
@@ -42,7 +82,7 @@
     - billet_gateway_owes_socket | bool
   become: true
 
-- name: Restart the browser gateway onto what it is owed
+- name: Restart the browser gateway onto what changed
   ansible.builtin.systemd_service:
     name: billet-gateway.service
     state: restarted
@@ -61,7 +101,7 @@
 
 # READY IS ITS OWN WORD: the unit is Type=notify, ready once both listeners are
 # bound, so an active unit is a gateway serving; a refused configuration fails
-# its start and lands here as not active.
+# its start and lands here as not active, and the next converge restarts it again.
 - name: Read whether the browser gateway serves
   ansible.builtin.command:
     argv: [systemctl, is-active, billet-gateway.service]
@@ -79,13 +119,5 @@
       billet-gateway.service is {{ billet_gateway_active.stdout | trim }} after
       this converge started it, so the node's sessions have no way out. Read its
       journal (journalctl -u billet-gateway.service) for what it refused in
-      /etc/billet-gateway/gateway.yaml; the restart it is owed stays recorded.
+      /etc/billet-gateway/gateway.yaml.
   when: not ansible_check_mode
-
-# ONLY ONCE IT SERVES WHAT IT WAS OWED.
-- name: Forget what the browser gateway was owed
-  ansible.builtin.file:
-    path: /etc/billet-gateway/restart-pending
-    state: absent
-  when: not ansible_check_mode
-  become: true

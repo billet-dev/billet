@@ -109,6 +109,7 @@
       billet_lambda_microvm_billet_src: ""
       billet_lmv_src_admitted: {stat: {isreg: false}}
       billet_resolved_version: v0.80.0
+    billet_browser_check_digest: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   tasks:
     - name: Take the role's refusal as it is written
       ansible.builtin.set_fact:
@@ -176,8 +177,17 @@
             - {name: a host address with no prefix, change: {billet_gateway_host_addresses: [10.42.0.10]}, refused: true}
             - {name: a release, change: {billet_resolved_version: ''}, refused: true}
             - name: a local image billet
-              change: {billet_resolved_version: '', billet_lambda_microvm_billet_src: /usr/bin/true, billet_lmv_src_admitted: {stat: {isreg: true}}}
+              change:
+                billet_resolved_version: ''
+                billet_lambda_microvm_billet_src: /usr/bin/true
+                billet_lmv_src_admitted: {stat: {isreg: true, readable: true, checksum: "{{ billet_browser_check_digest }}"}}
               refused: false
+            - name: a local image billet this account cannot read
+              change:
+                billet_resolved_version: ''
+                billet_lambda_microvm_billet_src: /usr/bin/true
+                billet_lmv_src_admitted: {stat: {isreg: true, readable: false}}
+              refused: true
             - name: a local image billet that is not a file
               change: {billet_resolved_version: '', billet_lambda_microvm_billet_src: /nonexistent/billet, billet_lmv_src_admitted: {stat: {isreg: false}}}
               refused: true
@@ -191,65 +201,126 @@
             state: absent
           when: billet_browser_check_dir.path is defined
 
-- name: Hold the ledger volume's mount point to a directory of its own under /var/lib/billet
+# THE GATEWAY'S RESTART IS DECIDED FROM WHAT THE HOST SHOWS (#2238), never from
+# what a run remembers, so an interrupted converge is finished by the next: the
+# role's own decision (extracted from gateway-start.yml), judged against what
+# systemctl show, readlink and stat would answer.
+- name: Decide the gateway's restart as the role does
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
-    billet_browser_check_mount_tasks: >-
-      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/ledger-mount.yml') | from_yaml }}
-
+    billet_browser_check_start_tasks: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/gateway-start.yml') | from_yaml }}
   tasks:
-    - name: Load the role's variables, its expression for the node's state among them
-      ansible.builtin.include_vars:
-        file: "{{ playbook_dir }}/../roles/host/vars/main.yml"
-
-    - name: Take the role's mount-point validation as it is written
-      ansible.builtin.set_fact:
-        billet_browser_check_mount_rule: >-
-          {{ billet_browser_check_mount_tasks | selectattr('name', 'equalto', "Validate the ledger volume's mount point") | first }}
-
-    - name: The validation runs exactly when a mount point is named
-      ansible.builtin.assert:
-        that:
-          - billet_browser_check_mount_rule.when == 'billet_state_mount_point | length > 0'
-
-    - name: Judge the validation, its task file removed whatever the cases find
+    - name: Judge the decision, its task file removed whatever the cases find
       block:
-        - name: Make a directory for the validation's task file
+        - name: Make a directory for the decision's task file
           ansible.builtin.tempfile:
             state: directory
             prefix: billet-browser-check-
-          register: billet_browser_check_mount_dir
+          register: billet_browser_check_decide_dir
 
-        - name: Write the validation, unguarded, as a task file of its own
+        - name: Write the decision as a task file of its own
           ansible.builtin.copy:
-            content: "{{ [billet_browser_check_mount_rule | dict2items | rejectattr('key', 'equalto', 'when') | items2dict] | to_nice_yaml }}"
-            dest: "{{ billet_browser_check_mount_dir.path }}/mount.yml"
+            content: >-
+              {{ billet_browser_check_start_tasks
+                 | selectattr('name', 'equalto', "Decide the browser gateway's restart from what the host shows")
+                 | list | to_nice_yaml }}
+            dest: "{{ billet_browser_check_decide_dir.path }}/decide.yml"
             mode: "0600"
 
-        - name: Judge each mount point by the validation
-          ansible.builtin.include_tasks: browser-host-mount-case.yml
+        - name: Judge each host by the decision
+          ansible.builtin.include_tasks: browser-host-restart-case.yml
           loop:
-            - {mount: /var/lib/billet/state, refused: false}
-            - {mount: /var/lib/billet/state/volume, server: /var/lib/billet/state/volume/server, node: /var/lib/billet/state/volume/node, refused: false}
-            - {mount: /var/lib/billet, refused: true}
-            - {mount: /var/lib, refused: true}
-            - {mount: /srv/billet-state, server: /srv/billet-state/server, node: /srv/billet-state/node, refused: true}
-            - {mount: /var/lib/billet/upgrades, server: /var/lib/billet/upgrades/server, node: /var/lib/billet/upgrades/node, refused: true}
-            - {mount: /var/lib/billet/health, server: /var/lib/billet/health/server, node: /var/lib/billet/health/node, refused: true}
-            - {mount: /var/lib/billet/state/, refused: true}
-            - {mount: /var/lib/billet/state/../state, refused: true}
-            - {mount: /var/lib/billet/state, server: /var/lib/billet/server, refused: true}
-            - {mount: /var/lib/billet/state, node: /var/lib/billet/node, refused: true}
-            - {mount: /var/lib/billet/state, server: /var/lib/billet/state, refused: true}
-            - {mount: /var/lib/billet/state, node: /var/lib/billet/state, refused: true}
+            - {name: never started, service: '', socket: '', exe: {rc: 1, stdout: ''}, mtimes: [5, 5, 5, 5], restart: false, socket_restart: false}
+            - {name: nothing newer, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 50], restart: false, socket_restart: false}
+            - {name: a newer configuration, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [150, 50, 50, 50], restart: true, socket_restart: false}
+            - {name: a newer service unit, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 150, 50, 50], restart: true, socket_restart: false}
+            - {name: a newer drop-in, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 150, 50], restart: true, socket_restart: false}
+            - {name: a replaced binary, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet (deleted)}, mtimes: [50, 50, 50, 50], restart: true, socket_restart: false}
+            - {name: a newer socket unit, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 95], restart: false, socket_restart: true}
+            - {name: an unreadable process, service: '100', socket: '90', exe: {rc: 1, stdout: ''}, mtimes: [50, 50, 50, 50], restart: false, socket_restart: false}
           loop_control:
-            loop_var: billet_browser_check_mount_case
-            label: "{{ billet_browser_check_mount_case.mount }}"
+            loop_var: billet_browser_check_restart_case
+            label: "{{ billet_browser_check_restart_case.name }}"
       always:
-        - name: Remove the validation's task file
+        - name: Remove the decision's task file
           ansible.builtin.file:
-            path: "{{ billet_browser_check_mount_dir.path }}"
+            path: "{{ billet_browser_check_decide_dir.path }}"
             state: absent
-          when: billet_browser_check_mount_dir.path is defined
+          when: billet_browser_check_decide_dir.path is defined
+
+# THE TRANSACTION WAITS FOR EVERY BILLET PROCESS BUT THE GATEWAY'S OWN (#2238):
+# each wait's own condition (extracted from services.yml's transaction and from
+# the rollback), judged against what pgrep and systemctl would answer. Only the
+# pid the gateway's unit names is left, never an account's, and the wait still
+# asks pgrep -x billet.
+- name: Judge the transaction's waits as the role writes them
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_role: "{{ playbook_dir }}/../roles/host"
+    billet_browser_check_waits:
+      - name: the upgrade's
+        task: >-
+          {{ (lookup('ansible.builtin.file', billet_browser_check_role + '/tasks/services.yml') | from_yaml
+              | selectattr('name', 'equalto', 'Upgrade billet as one recoverable host transaction') | first).block
+             | selectattr('name', 'equalto', 'Wait for operator commands started before the fence to finish') | first }}
+        processes: billet_processes_before_ledger_backup
+        gateway: billet_gateway_pid_before_ledger_backup
+      - name: the rollback's
+        task: >-
+          {{ lookup('ansible.builtin.file', billet_browser_check_role + '/tasks/upgrade-rollback.yml') | from_yaml
+             | selectattr('name', 'equalto', 'Wait for every billet process started before executable removal to finish') | first }}
+        processes: billet_processes_before_recovery
+        gateway: billet_gateway_pid_before_recovery
+  tasks:
+    - name: Each wait still asks pgrep for every process named billet
+      ansible.builtin.assert:
+        that:
+          - item.task['ansible.builtin.command'].argv == ['pgrep', '-x', 'billet']
+          - item.task.register == item.processes
+      loop: "{{ billet_browser_check_waits }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Judge each wait, its task file removed whatever the cases find
+      block:
+        - name: Make a directory for the waits' task files
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: billet-browser-check-
+          register: billet_browser_check_wait_dir
+
+        - name: Write each wait's condition as an assertion of its own
+          ansible.builtin.copy:
+            content: >-
+              {{ [{'name': 'Ask the wait', 'ansible.builtin.assert': {'that': [item.task.until]}}] | to_nice_yaml }}
+            dest: "{{ billet_browser_check_wait_dir.path }}/{{ item.processes }}.yml"
+            mode: "0600"
+          loop: "{{ billet_browser_check_waits }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Judge each wait against each host
+          ansible.builtin.include_tasks: browser-host-wait-case.yml
+          loop: "{{ billet_browser_check_waits | product(billet_browser_check_wait_cases) | list }}"
+          loop_control:
+            loop_var: billet_browser_check_wait_case
+            label: "{{ billet_browser_check_wait_case[0].name }} {{ billet_browser_check_wait_case[1].name }}"
+          vars:
+            billet_browser_check_wait_cases:
+              - {name: no billet process, rc: 1, pids: [], gateway: '1234', done: true}
+              - {name: the gateway alone, rc: 0, pids: ['1234'], gateway: '1234', done: true}
+              - {name: the gateway and another, rc: 0, pids: ['1234', '99'], gateway: '1234', done: false}
+              - {name: another and no gateway, rc: 0, pids: ['99'], gateway: '0', done: false}
+              - {name: another and no systemd answer, rc: 0, pids: ['99'], gateway: '', done: false}
+              - {name: another beside the gateway's, rc: 0, pids: ['99'], gateway: '1234', done: false}
+      always:
+        - name: Remove the waits' task files
+          ansible.builtin.file:
+            path: "{{ billet_browser_check_wait_dir.path }}"
+            state: absent
+          when: billet_browser_check_wait_dir.path is defined
