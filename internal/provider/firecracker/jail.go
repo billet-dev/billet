@@ -732,6 +732,16 @@ func (p *Provider) findJail(name string) (jail, bool, error) {
 		j := jail{base: p.cfg.ChrootBase, execName: dir, id: name}
 
 		if _, err := os.Stat(j.dir()); err == nil {
+			// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): gone, and its lease's lifecycle cleanup finishes.
+			gone, err := j.removeIfRemainder()
+			if err != nil {
+				return jail{}, false, fmt.Errorf("firecracker: look for a microVM at %s: %w", j.dir(), err)
+			}
+
+			if gone {
+				continue
+			}
+
 			return j, true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			// NOT "NOT FOUND". A directory billet could not stat is not evidence
@@ -743,6 +753,28 @@ func (p *Provider) findJail(name string) (jail, bool, error) {
 	}
 
 	return jail{}, false, nil
+}
+
+// removeIfRemainder removes j's directory where it holds no owner marker and nothing else, and answers
+// whether it is gone (#1383). That is the one state a removal stopped between its owner marker and its
+// directory leaves: a jail is published with its marker already in it (claim), and its removal unlinks
+// the marker second to last, so without this every later List refused the whole host over it. A jail
+// with anything in it, a marker that cannot be read, or a link at its path is left as it was. rmdir
+// takes only an empty directory, never a link or a file, and a claim cannot be published into one,
+// since its rename refuses a name that is there.
+func (j jail) removeIfRemainder() (bool, error) {
+	if _, err := os.Lstat(j.ownerFile()); !errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	switch err := unix.Rmdir(j.dir()); {
+	case err == nil, errors.Is(err, unix.ENOENT):
+		return true, nil
+	case errors.Is(err, unix.ENOTEMPTY), errors.Is(err, unix.EEXIST), errors.Is(err, unix.ENOTDIR):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 // removeSocketBeneath removes j's VMM socket through its chroot as a root of its own (os.Root),

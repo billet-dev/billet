@@ -1405,3 +1405,87 @@ func claimStaging(t *testing.T, j jail, synced []string) string {
 
 	return ""
 }
+
+// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): a jail's removal unlinks its owner marker second to
+// last and its directory last, so a crash between the two left a directory that named no owner, and
+// every List refused the whole host over it. The empty remainder is removed and its lease's lifecycle
+// cleanup finishes, by a List or a Destroy; a directory that names no owner and holds anything else
+// still stops the List.
+func TestARemovalsEmptyRemainderIsNoJail(t *testing.T) {
+	t.Parallel()
+
+	remainder := func(t *testing.T) (*harness, jail) {
+		t.Helper()
+
+		h := newHarness(t)
+		h.launch(t)
+
+		j := h.p.jailFor(theInstance)
+		if err := j.remove(); err != nil {
+			t.Fatalf("remove the jail: %v", err)
+		}
+
+		// THE CRASH BETWEEN THE OWNER MARKER AND THE DIRECTORY.
+		if err := os.Mkdir(j.dir(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		return h, j
+	}
+
+	finished := func(t *testing.T, h *harness, j jail) {
+		t.Helper()
+
+		if _, err := os.Lstat(j.dir()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the remainder is still there: %v", err)
+		}
+
+		if _, err := os.Lstat(h.p.lifecycleFile(theInstance)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the lease's lifecycle cleanup did not finish: %v", err)
+		}
+
+		noClaims(t, h)
+	}
+
+	t.Run("a List", func(t *testing.T) {
+		t.Parallel()
+
+		h, j := remainder(t)
+
+		if _, err := h.p.List(t.Context()); err != nil {
+			t.Fatalf("List over a removal's empty remainder: %v", err)
+		}
+
+		finished(t, h, j)
+	})
+
+	t.Run("a Destroy", func(t *testing.T) {
+		t.Parallel()
+
+		h, j := remainder(t)
+
+		if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+			t.Fatalf("Destroy over a removal's empty remainder: %v", err)
+		}
+
+		finished(t, h, j)
+	})
+
+	t.Run("anything else in it", func(t *testing.T) {
+		t.Parallel()
+
+		h, j := remainder(t)
+
+		if err := os.WriteFile(filepath.Join(j.dir(), "stray"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := h.p.List(t.Context()); err == nil {
+			t.Fatal("List passed over a directory that names no owner and holds something")
+		}
+
+		if _, err := os.Lstat(filepath.Join(j.dir(), "stray")); err != nil {
+			t.Fatalf("what was in it was removed: %v", err)
+		}
+	})
+}

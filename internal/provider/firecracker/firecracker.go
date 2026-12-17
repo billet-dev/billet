@@ -3842,6 +3842,14 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 
 			owner, err := ownerOf(j)
 			if err != nil {
+				// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383), and its lease's lifecycle cleanup
+				// finishes below; anything else that names no owner still stops the list.
+				if gone, rmErr := j.removeIfRemainder(); rmErr == nil && gone {
+					delete(jails, name)
+
+					continue
+				}
+
 				return nil, fmt.Errorf("firecracker: read which deployment owns %s: %w",
 					j.dir(), err)
 			}
