@@ -3163,3 +3163,31 @@ func TestRulesKeptForLaterAreBookedUnderTheNamesNoOtherHolds(t *testing.T) {
 		t.Fatalf("the books once the kept rules are taken off = %v, want only %s, still %s's", books, guestTap, other)
 	}
 }
+
+// A BOOKING NO GUEST IS BEHIND REFUSES NO RESTORE (#1344): a rescan that replaced an entry can leave
+// a name booked to a key neither live nor found, which nothing would ever take off the books; read
+// as held, it refused every restore and close of a running guest on that name, which then ran with
+// no rules. A key that is there still holds it.
+func TestABookingNoGuestIsBehindRefusesNoRestore(t *testing.T) {
+	t.Parallel()
+
+	h := aHost(t, newFakeNft())
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	h.byIface[guestTap] = "billet-gone"
+	h.mu.Unlock()
+
+	if err := h.heldByAnother(guestKey, guestTap); err != nil {
+		t.Fatalf("a restore on a name booked to a key no guest is behind = %v, want it allowed", err)
+	}
+
+	h.mu.Lock()
+	h.foundOnStart["billet-gone"] = &attached{Attachment: Attachment{Key: "billet-gone", Interface: "bt-9",
+		Kind: BridgePort}}
+	h.mu.Unlock()
+
+	if err := h.heldByAnother(guestKey, guestTap); err == nil {
+		t.Fatal("a restore on a name booked to a found guest was allowed")
+	}
+}

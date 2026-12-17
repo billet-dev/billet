@@ -1611,11 +1611,11 @@ func TestAnUnparsableRecordDoesNotHoldAStaleName(t *testing.T) {
 	}
 }
 
-// A REMOVAL TAKES NO REFUSAL OF A NAME ANOTHER BRIDGE GUEST HOLDS (#1344): the bridge_ports and
+// A REMOVAL TAKES NO REFUSAL OF A NAME ANOTHER GUEST HOLDS (#1344): the bridge_ports and
 // closed_ports sets are keyed by the name alone, and a flush that stopped partway can take that
 // guest's dispatch and leave its refusals, so rules kept for later on that name, removed again,
-// would take its IP-layer and peer refusals with them. A booking no guest is behind holds nothing,
-// and a routed guest's removal never takes those sets, so either leaves them to this removal.
+// would take its IP-layer and peer refusals with them; whatever the guest's kind, and whether or
+// not its entry still lists the name. A booking whose key is neither live nor found holds nothing.
 func TestARemovalTakesNoRefusalOfANameAnotherGuestHolds(t *testing.T) {
 	t.Parallel()
 
@@ -1630,7 +1630,10 @@ func TestARemovalTakesNoRefusalOfANameAnotherGuestHolds(t *testing.T) {
 		},
 		"a booking no guest is behind": {},
 		"a routed guest holds it": {
-			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: Routed}},
+			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: Routed}}, kept: true,
+		},
+		"a found guest whose entry no longer lists it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: "bt-9", Kind: BridgePort}}, kept: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

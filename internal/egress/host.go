@@ -1267,24 +1267,21 @@ func (h *Host) bookFoundLocked(a *attached) {
 }
 
 // heldByOtherLocked is the guest other than key the books give iface, when that guest is live or
-// found and holds iface itself; nil otherwise, a booking no such guest is behind (a rescan that
-// lost a name can leave one) counting as none. The caller holds mu.
+// found; nil otherwise. A booking whose key is in neither (a rescan that replaced an entry can leave
+// one, #1344) holds nothing: no guest's rules stand behind it, and nothing would ever take it off
+// the books. A key that is there holds the name whether or not its entry still lists it, since a
+// partial flush can leave its refusals there without its dispatch. The caller holds mu.
 func (h *Host) heldByOtherLocked(iface, key string) *attached {
 	holder, held := h.byIface[iface]
 	if !held || holder == key {
 		return nil
 	}
 
-	other := h.live[holder]
-	if other == nil {
-		other = h.foundOnStart[holder]
+	if other := h.live[holder]; other != nil {
+		return other
 	}
 
-	if other == nil || !slices.Contains(other.interfaces(), iface) {
-		return nil
-	}
-
-	return other
+	return h.foundOnStart[holder]
 }
 
 // listMap is a verdict map's elements, none if it is not there.
@@ -2248,9 +2245,7 @@ func (h *Host) lose(ctx context.Context, a *attached, l loss) {
 	// A NAME ANOTHER GUEST HOLDS IS THAT GUEST'S: an element for it under this key would take its
 	// dispatch, and the kernel refuses one that names another chain anyway.
 	targets = slices.DeleteFunc(targets, func(t closeTarget) bool {
-		holder, held := h.byIface[t.iface]
-
-		return held && holder != a.Key
+		return h.heldByOtherLocked(t.iface, a.Key) != nil
 	})
 
 	for _, t := range targets {
@@ -4138,15 +4133,15 @@ func (h *Host) dispatchOf(ctx context.Context, a *attached) (dispatch, error) {
 			return d, err
 		}
 
-		// NOR ONE ANOTHER BRIDGE GUEST HOLDS ON THE BOOKS (#1344): a flush that stopped partway can
-		// take that guest's dispatch and leave its refusals, which are its own until its removal.
-		// Only a bridge guest's removal takes them, so one a routed guest holds still goes here.
+		// NOR ONE ANOTHER GUEST HOLDS ON THE BOOKS (#1344): a flush that stopped partway can take that
+		// guest's dispatch and leave its refusals, which are its own until its removal or a sweep
+		// that serves it again; any guest's, since a routed one's drop can be on a bridge port.
 		candidates := slices.Concat(a.interfaces(), d.guests, d.ports)
 		others := map[string]bool{}
 
 		h.mu.Lock()
 		for _, iface := range candidates {
-			if other := h.heldByOtherLocked(iface, a.Key); other != nil && other.Kind == BridgePort {
+			if h.heldByOtherLocked(iface, a.Key) != nil {
 				others[iface] = true
 			}
 		}
@@ -4776,8 +4771,8 @@ func (h *Host) heldByAnother(key, iface string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if holder, held := h.byIface[iface]; held && holder != key {
-		return fmt.Errorf("egress: %s is %s's, and is not %s's to serve on", iface, holder, key)
+	if other := h.heldByOtherLocked(iface, key); other != nil {
+		return fmt.Errorf("egress: %s is %s's, and is not %s's to serve on", iface, other.Key, key)
 	}
 
 	return nil
