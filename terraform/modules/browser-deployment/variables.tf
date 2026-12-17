@@ -7,7 +7,7 @@ variable "name" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,30}[a-z0-9]$", var.name)) && !strcontains(var.name, "tfartifactbucket") && !strcontains(var.name, "tfcontextsbucket")
+    condition     = can(regex("^[a-z][a-z0-9-]{1,30}[a-z0-9]$", var.name)) && !strcontains(var.name, "tfartifactbucket") && !strcontains(var.name, "tfcontextsbucket") && !strcontains(var.name, "tfbackupsbucket")
     error_message = "name is 3 to 32 lower-case letters, digits and hyphens, starting with a letter, and spells none of the grants' bucket placeholders."
   }
 }
@@ -101,7 +101,7 @@ variable "resolvers" {
 }
 
 variable "state_gib" {
-  description = "The host's state volume, billet's state and ledger: encrypted, kept when the host is replaced, and attached as /dev/sdf, which a Nitro host names /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<the volume id without its dash>. Formatting it (only while it holds no filesystem) and mounting it as billet's state directory is the host's converge's, not Terraform's."
+  description = "The host's state volume, the control plane's state and ledger: encrypted, kept when the host is replaced, and attached as /dev/sdf, which a Nitro host names /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<the volume id without its dash>. Formatting it (only while it holds no filesystem) and mounting it at server.state_dir (/var/lib/billet/server) is the host's converge's, not Terraform's; node.state_dir (/var/lib/billet/node) stays on the root disk."
   type        = number
   default     = 20
 }
@@ -138,6 +138,40 @@ variable "contexts_noncurrent_days" {
   description = "How long a browser context's superseded object is kept before its expiry, which billet check's retention check reads."
   type        = number
   default     = 30
+}
+
+variable "backup_noncurrent_days" {
+  description = "How long an object version the backups bucket superseded is kept before its expiry. Only a replaced version expires: each archive is written under a key of its own and stays current, since billet deletes nothing."
+  type        = number
+  default     = 30
+  validation {
+    condition     = var.backup_noncurrent_days >= 1 && floor(var.backup_noncurrent_days) == var.backup_noncurrent_days
+    error_message = "backup_noncurrent_days is a whole number of days, one or more."
+  }
+}
+
+variable "node_name" {
+  description = "The node's name, which converge_inventory's billet_config gives it."
+  type        = string
+  default     = "browsers-1"
+}
+
+variable "max_vcpu" {
+  description = "The node's and the control plane's vCPU budget in converge_inventory's billet_config: the node's share of the account's MicroVM quota."
+  type        = number
+  default     = 16
+}
+
+variable "max_memory" {
+  description = "The node's and the control plane's memory budget in converge_inventory's billet_config, as billet writes a size (32GiB)."
+  type        = string
+  default     = "32GiB"
+}
+
+variable "image_components_accepted" {
+  description = "The licensed image components this deployment accepts (images.accept in converge_inventory's billet_config), such as google-chrome, whose image a browser golden installs. Empty accepts none: accepting a component's licence is the operator's decision."
+  type        = list(string)
+  default     = []
 }
 
 variable "sealing_key_deletion_days" {
