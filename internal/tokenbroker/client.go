@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -346,7 +345,7 @@ func (c *Client) RepositoryToken(ctx context.Context, target github.Target, appI
 	}
 
 	switch {
-	case out.RepositoryID != repositoryID || !maps.Equal(out.Permissions, asked):
+	case out.RepositoryID != repositoryID || !github.HoldsExactly(out.Permissions, asked):
 		return github.RepositoryToken{}, refused(fmt.Errorf("%w: the broker answered a token for another "+
 			"repository or another grant than was asked", github.ErrTokenUnavailable))
 	case time.Until(expiresAt) <= tokenLastUsable:

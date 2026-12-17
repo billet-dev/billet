@@ -125,7 +125,7 @@ func (g *secondGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 
 		answer := map[string]any{"token": "ghs_second" + strconv.Itoa(n),
-			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": asked.Permissions}
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": withMetadata(asked.Permissions)}
 
 		if len(asked.RepositoryIDs) == 1 {
 			id := asked.RepositoryIDs[0]
@@ -230,7 +230,7 @@ func TestABrokerMintsASecondAppsTokenForItsRepositoryAndPurpose(t *testing.T) {
 
 	want, _ := github.PurposeWorkspace.Permissions()
 
-	if tok.RepositoryID != 101 || tok.Repository != "acme/app" || !maps.Equal(tok.Permissions(), want) ||
+	if tok.RepositoryID != 101 || tok.Repository != "acme/app" || !maps.Equal(tok.Permissions(), withMetadata(want)) ||
 		tok.Bearer() == "" {
 		t.Fatalf("the token is for %d %s with %v", tok.RepositoryID, tok.Repository, tok.Permissions())
 	}
@@ -391,7 +391,7 @@ func TestABrokerMintsACommentsAppsTokenAndNoWorkspaces(t *testing.T) {
 
 	tok, err := client.RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22,
 		github.PurposeComment, 101)
-	if err != nil || !maps.Equal(tok.Permissions(), want) {
+	if err != nil || !maps.Equal(tok.Permissions(), withMetadata(want)) {
 		t.Fatalf("a comment's token answered %v with %v", err, tok.Permissions())
 	}
 
@@ -503,7 +503,7 @@ func TestAWorkspaceAndACommentRunThroughABrokerWithNoKeyOnTheHost(t *testing.T) 
 	}
 
 	want, _ := github.PurposeWorkspace.Permissions()
-	if tok.RepositoryID != 101 || !maps.Equal(tok.Permissions(), want) {
+	if tok.RepositoryID != 101 || !maps.Equal(tok.Permissions(), withMetadata(want)) {
 		t.Errorf("the workspace's token is for %d with %v", tok.RepositoryID, tok.Permissions())
 	}
 
@@ -522,4 +522,17 @@ func TestAWorkspaceAndACommentRunThroughABrokerWithNoKeyOnTheHost(t *testing.T) 
 	if got := cs.revoked.Load(); got != 1 {
 		t.Errorf("the comment's token was revoked %d times on close, want once", got)
 	}
+}
+
+// withMetadata is a grant as GitHub states it: what was asked, and metadata: read (measured
+// 2026-12-14).
+func withMetadata(asked map[string]string) map[string]string {
+	out := maps.Clone(asked)
+	if out == nil {
+		out = map[string]string{}
+	}
+
+	out["metadata"] = "read"
+
+	return out
 }

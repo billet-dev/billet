@@ -3,8 +3,11 @@ package github
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,10 +21,16 @@ type fakeSecondBroker struct {
 	asked    []TokenPurpose
 	repoIDs  []int64
 	refusing error
+	sources  atomic.Int32
 }
 
 func (b *fakeSecondBroker) Tokens(Target, int64, int64) TokenSource {
-	return staticTokens(NewToken(b.read, time.Now().Add(time.Hour), map[string]string{"metadata": "read"}))
+	read := b.read
+	if n := b.sources.Add(1); n > 1 {
+		read += strconv.Itoa(int(n))
+	}
+
+	return staticTokens(NewToken(read, time.Now().Add(time.Hour), map[string]string{"metadata": "read"}))
 }
 
 func (b *fakeSecondBroker) RepositoryToken(_ context.Context, _ Target, _, _ int64, purpose TokenPurpose,
@@ -37,6 +46,7 @@ func (b *fakeSecondBroker) RepositoryToken(_ context.Context, _ Target, _, _ int
 	}
 
 	perms, _ := purpose.Permissions()
+	perms["metadata"] = "read"
 
 	return NewPurposeToken(mintedTok+"_from_broker", time.Now().Add(time.Hour), perms, repositoryID, b.answers), nil
 }
@@ -110,10 +120,61 @@ func TestABrokersTokenForARenamedRepositoryIsRefusedAndRevoked(t *testing.T) {
 		t.Errorf("the renamed repository's token was revoked %d times, want once", got)
 	}
 
+	// A REVOCATION GITHUB DID NOT CONFIRM is handed back, so its caller asks again until it expires.
+	failing := newWorkspacesFake(t)
+	failing.issued = map[string]bool{"ghs_broker_read": true}
+	failing.revokeStatus = http.StatusBadGateway
+	failingSrv := failing.server(t)
+
+	_, err := NewWorkspaceTokensFromBroker(failingSrv.URL, OrganizationTarget("acme"), 7, 42,
+		&fakeSecondBroker{read: "ghs_broker_read", answers: "acme/renamed"}).Mint(t.Context(), adaOnWidgets)
+	if left, ok := errors.AsType[*UnrevokedTokens](err); !ok || len(left.Tokens) != 1 ||
+		left.Tokens[0].Bearer() != mintedTok+"_from_broker" || !Undecided(err) {
+		t.Errorf("a renamed repository's token GitHub did not confirm revoked answered %v", err)
+	}
+
 	refusing := NewWorkspaceTokensFromBroker(srv.URL, OrganizationTarget("acme"), 7, 42,
 		&fakeSecondBroker{read: "ghs_broker_read", refusing: ErrNotCovered})
 
 	if _, err := refusing.Mint(t.Context(), adaOnWidgets); !errors.Is(err, ErrNotCovered) {
 		t.Errorf("the broker's refusal answered %v, want it unchanged", err)
+	}
+}
+
+// A READ TOKEN GITHUB REFUSES IS ASKED OF THE BROKER AGAIN, as a key's is minted again: the proof's
+// second read carries the broker's new token, and a refusal within a minute of that asks nothing more.
+func TestABrokersReadTokenGitHubRefusedIsReplaced(t *testing.T) {
+	t.Parallel()
+
+	f := newWorkspacesFake(t)
+	f.issued = map[string]bool{"ghs_broker_read": true, "ghs_broker_read2": true}
+	f.refusedProof = "ghs_broker_read"
+	srv := f.server(t)
+
+	broker := &fakeSecondBroker{read: "ghs_broker_read", answers: "acme/widgets"}
+	w := NewWorkspaceTokensFromBroker(srv.URL, OrganizationTarget("acme"), 7, 42, broker)
+
+	if _, err := w.ProveWriteAccess(t.Context(), adaOnWidgets); err != nil {
+		t.Fatalf("a proof whose first read token GitHub refused: %v", err)
+	}
+
+	f.mu.Lock()
+	read := slices.Clone(f.readBearers)
+	f.mu.Unlock()
+
+	if len(read) < 2 || read[0] != "ghs_broker_read" || read[1] != "ghs_broker_read2" {
+		t.Errorf("the reads carried %v, want the refused token and then the broker's next", read)
+	}
+
+	f.mu.Lock()
+	f.refusedProof = "ghs_broker_read2"
+	f.mu.Unlock()
+
+	if _, err := w.ProveWriteAccess(t.Context(), adaOnWidgets); err == nil {
+		t.Error("a proof whose read token GitHub refused again within the minute succeeded")
+	}
+
+	if n := broker.sources.Load(); n != 2 {
+		t.Errorf("the broker was asked for a read token source %d times, want twice within the minute", n)
 	}
 }

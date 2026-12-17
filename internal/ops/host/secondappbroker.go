@@ -47,8 +47,9 @@ func checkSecondAppThroughBroker(ctx context.Context, env cli.Env, cfg *config.C
 		return fmt.Errorf("target %s's %s App through the token broker: %w", target.Name, label, err)
 	}
 
-	fmt.Fprintf(env.Stdout, "%s  verified through the token broker: it proved installation %d holds exactly a %s "+
-		"App's permissions, and minted its read token\n", label, installationID, label)
+	fmt.Fprintf(env.Stdout, "%s  verified through the token broker: it minted installation %d's read token "+
+		"under the App's registration there, whose kind the broker checks at every repository token\n", label,
+		installationID)
 
 	return nil
 }
