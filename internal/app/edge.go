@@ -212,6 +212,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		workspaces.agentStart, workspaces.agentTask = starter.start, starter.task
 		// AND WHAT BECAME OF ITS REPOSITORY'S SETUP, for one from the base golden (#1588).
 		workspaces.setup = newSetupReader(a, plane).read
+		// AND WHAT BECAME OF ITS APPLICATION'S STACK, for one from an application's golden (#518).
+		workspaces.stack = newStackReader(a, plane).read
 
 		// AND ITS OWNER'S DEVICES TOLD WHEN ITS AGENT FINISHES OR WAITS (#519), through the same reader,
 		// started below once the edge is bound, so nothing is sent by an edge a person cannot reach to sign
