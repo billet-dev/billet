@@ -95,10 +95,27 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--by is given more than once; give it once")
 	case removalGiven > 1:
 		return errors.New("--removal is given more than once; give it once")
+	case flagOccurrences(args, "org") > 1 || flagOccurrences(args, "user") > 1:
+		// THE OWNER WHOSE HOME GOES IS NAMED ONCE: a second id would replace the first.
+		return errors.New("--org and --user are each given once; give the owner's ids once")
 	}
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
+	}
+
+	// AN OWNER'S FLAG ON THE LINE IS ONE THE PARSE SET, never another flag's value.
+	parsed := 0
+
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "org" || f.Name == "user" {
+			parsed++
+		}
+	})
+
+	if flagOccurrences(args, "org")+flagOccurrences(args, "user") != parsed {
+		return errors.New("--org or --user on the command line was taken as another flag's value: give every " +
+			"flag its value")
 	}
 
 	if err := requireOwner(*org, *user); err != nil {
@@ -305,7 +322,8 @@ func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 
 		fs.Visit(func(v *flag.Flag) { set = set || v.Name == f })
 
-		if given := flagOccurrences(args, f); given > 1 || (given == 1) != set {
+		// ONCE AND SET: given twice, or never set though given, the line did not say what the parse made of it.
+		if (flagOccurrences(args, f) == 1) != set {
 			return fmt.Errorf("--%s is given once, standing on its own: it was taken as another flag's value, or "+
 				"given twice", f)
 		}

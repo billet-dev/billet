@@ -198,10 +198,12 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 		}
 	}
 
-	// A LISTING SWALLOWED BY ANOTHER FLAG, and another left in its place: refused.
+	// A LISTING SWALLOWED BY ANOTHER FLAG, and another left in its place, or one given twice: refused.
 	for _, line := range [][]string{
 		{"removals", "--config", "--open", "--config", cfgPath, "--history"},
 		{"removals", "--config", "--history", "--config", cfgPath, "--open"},
+		{"removals", "--config", cfgPath, "--history", "--history=false", "--open"},
+		{"removals", "--config", cfgPath, "--open", "--open"},
 	} {
 		if _, err := runHomes(t, line...); err == nil || !strings.Contains(err.Error(), "is given once, standing on "+
 			"its own") {
@@ -209,11 +211,32 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 		}
 	}
 
-	// AN OWNER'S ID IS WRITTEN AS ONE: never a base guessed, a sign or a padding read as another id.
+	// AN OWNER'S ID IS WRITTEN AS ONE: never a base guessed, a sign or a padding read as another id, on the
+	// listing and on the removal alike.
 	for _, id := range []string{"010", "0x9", "+9", "-9", "9.0", " 9"} {
-		if _, err := runHomes(t, "removals", "--config", cfgPath, "--org", id, "--user", "7"); err == nil ||
-			!strings.Contains(err.Error(), "is no GitHub id") {
-			t.Errorf("--org %q answered %v; want it refused as no GitHub id", id, err)
+		for _, line := range [][]string{
+			{"removals", "--config", cfgPath, "--org", id, "--user", "7"},
+			{"remove", "--config", cfgPath, "--org", id, "--user", "7", "--by", "ana"},
+			{"remove", "--config", cfgPath, "--org", "9", "--user", id, "--by", "ana"},
+		} {
+			if _, err := runHomes(t, line...); err == nil || !strings.Contains(err.Error(), "is no GitHub id") {
+				t.Errorf("homes %v answered %v; want it refused as no GitHub id", line, err)
+			}
+		}
+	}
+
+	// THE OWNER WHOSE HOME GOES IS NAMED ONCE, by flags the parse set: a second id, or one swallowed, refused.
+	for _, tc := range []struct {
+		line []string
+		says string
+	}{
+		{[]string{"--org", "9", "--user", "7", "--user", "8"}, "each given once"},
+		{[]string{"--org", "9", "--org", "10", "--user", "7"}, "each given once"},
+		{[]string{"--org", "9", "--config", "--user=7", "--config", cfgPath}, "taken as another flag's value"},
+	} {
+		args := append(append([]string{"remove", "--config", cfgPath}, tc.line...), "--by", "ana")
+		if _, err := runHomes(t, args...); err == nil || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("remove %v answered %v; want it refused, saying %q", tc.line, err, tc.says)
 		}
 	}
 
@@ -296,7 +319,8 @@ func TestTheRemovalListingsSayWhatTheLedgerHolds(t *testing.T) {
 	}
 
 	out, err = runHomes(t, "removals", "--config", cfgPath, "--history", "--org", "9", "--user", "8")
-	if err != nil || !strings.Contains(out, done.ID) || strings.Contains(out, open.ID) {
-		t.Fatalf("owner 9/8's history listed %q, %v; want theirs alone", out, err)
+	if err != nil || strings.Contains(out, open.ID) || !strings.Contains(out, moves[0]) ||
+		strings.Index(out, moves[1]) <= strings.Index(out, moves[0]) {
+		t.Fatalf("owner 9/8's history listed %q, %v; want their two moves, newest first, theirs alone", out, err)
 	}
 }
