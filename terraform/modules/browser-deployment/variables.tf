@@ -101,7 +101,7 @@ variable "resolvers" {
 }
 
 variable "state_gib" {
-  description = "The host's state volume, billet's state and ledger: encrypted, kept when the host is replaced, and attached as /dev/sdf, which a Nitro host names /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<the volume id without its dash>. Formatting it (only while it holds no filesystem) and mounting it as billet's state directory is the host's converge's, not Terraform's."
+  description = "The host's state volume, billet's state and ledger: encrypted, kept when the host is replaced, and attached as /dev/sdf, which a Nitro host names /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<the volume id without its dash>. Formatting it (only while it holds no filesystem) and mounting it as billet's state directory is the host's converge's, not Terraform's."
   type        = number
   default     = 20
 }
