@@ -40,9 +40,38 @@ type removingHomes struct {
 	deleteErr  error
 	readied    []string
 	deleted    []string
+	// authority is what each target's removal tag says, held by default; authorityErr fails every
+	// read of it; authorityReads counts them.
+	authority      map[string]authorityAnswer
+	authorityErr   error
+	authorityReads int
+}
+
+// authorityAnswer is what a target's removal tag says: its authority, and another removal's id.
+type authorityAnswer struct {
+	auth  workspacectl.RemovalAuthority
+	other string
 }
 
 var _ workspacectl.HomeRemover = (*removingHomes)(nil)
+
+func (r *removingHomes) RemovalAuthority(_ context.Context, target, _ string,
+) (workspacectl.RemovalAuthority, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.authorityReads++
+
+	if r.authorityErr != nil {
+		return workspacectl.AuthorityUnknown, "", r.authorityErr
+	}
+
+	if a, set := r.authority[target]; set {
+		return a.auth, a.other, nil
+	}
+
+	return workspacectl.AuthorityHeld, "", nil
+}
 
 func (r *removingHomes) RemovalHome(_ context.Context, owner agentauth.Owner, removal, target string,
 ) (nodeapi.HomeDelivery, bool, error) {

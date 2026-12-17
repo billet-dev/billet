@@ -50,9 +50,6 @@ type fakeLedger struct {
 	restoreErr error
 	peekErr    error
 	barrierErr error
-	// holdErr fails a hold; held counts the holds asked.
-	holdErr error
-	held    int
 }
 
 // takenDumpVersion is the pg_dump major the fake's own dumps are taken with,
@@ -145,16 +142,6 @@ func (f *fakeLedger) Admission(context.Context) (state.Admission, error) {
 	defer f.mu.Unlock()
 
 	return f.admission, nil
-}
-
-func (f *fakeLedger) HoldRemovals(context.Context, time.Time) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.calls = append(f.calls, "hold")
-	f.held++
-
-	return 0, f.holdErr
 }
 
 func (f *fakeLedger) callsSnapshot() []string {
@@ -614,14 +601,8 @@ func TestARestoreOfADumpRestoresAVerifiedCopyAndReadsItBack(t *testing.T) {
 		t.Errorf("the barrier did not precede the restore: %v", calls)
 	}
 
-	// READ BACK, THEN ITS REMOVALS HELD (#1465), proved first to be the database it restored into,
-	// and the hold the last thing asked before the fence came down.
-	if n := len(calls); n < 3 || calls[n-1] != "hold" || calls[n-2] != "peek" || calls[n-3] != "peek" {
-		t.Errorf("the restore was not read back and then held: calls end %v", calls)
-	}
-
-	if ledger.held != 1 {
-		t.Errorf("the restored ledger's removals were held %d times, want once", ledger.held)
+	if last := calls[len(calls)-1]; last != "peek" {
+		t.Errorf("the restore was not read back: calls end %v", calls)
 	}
 
 	if !slices.ContainsFunc(res.Installed, func(a Action) bool { return a.Entry == EntryLedgerDump }) {

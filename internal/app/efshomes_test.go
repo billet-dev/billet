@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +64,47 @@ type fakeEFS struct {
 	deletes  int
 	// deleteFails refuses every delete.
 	deleteFails bool
+	// tagFails refuses every tag and untag; tagWrites counts the tags and untags asked.
+	tagFails  bool
+	tagWrites int
+}
+
+// TagAccessPoint sets one tag on access point id, as TagResource does.
+func (f *fakeEFS) TagAccessPoint(_ context.Context, id, key, value string) error {
+	return f.retag(id, func(tags map[string]string) { tags[key] = value })
+}
+
+// UntagAccessPoint takes one tag off access point id, as UntagResource does.
+func (f *fakeEFS) UntagAccessPoint(_ context.Context, id, key string) error {
+	return f.retag(id, func(tags map[string]string) { delete(tags, key) })
+}
+
+// retag changes access point id's tags by change.
+func (f *fakeEFS) retag(id string, change func(map[string]string)) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.tagWrites++
+
+	if f.tagFails {
+		return &awsefs.APIError{Status: 400, Code: "ThrottlingException"}
+	}
+
+	ap, ok := f.points[id]
+	if !ok {
+		return &awsefs.APIError{Status: 404, Code: "AccessPointNotFound"}
+	}
+
+	tags := maps.Clone(ap.Tags)
+	if tags == nil {
+		tags = map[string]string{}
+	}
+
+	change(tags)
+	ap.Tags = tags
+	f.points[id] = ap
+
+	return nil
 }
 
 // DeleteAccessPoint takes the delete, the access point still described for f.lag describes after.

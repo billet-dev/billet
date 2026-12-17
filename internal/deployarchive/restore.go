@@ -226,9 +226,6 @@ type Result struct {
 	// fenced, with its journal in place, because the caller has something left to
 	// do behind that fence. Only a recovery reaches it; call Finish afterwards.
 	Unfinished bool
-	// HeldRemovals is how many open home removals a restore abandoned in the ledger it put back
-	// (#1465): each may have been ended since, in the ledger it replaced.
-	HeldRemovals int64
 }
 
 // Execute publishes an archive into a target state directory.
@@ -489,20 +486,19 @@ func executeLocked(ctx context.Context, req RestoreRequest) (Result, error) {
 		return res, nil
 	}
 
-	// PUBLISHED, THEN FINISHED AS A RECOVERY IS, holding the destructive requests the ledger put back
-	// carries before its fence lifts (#1465). The hold changes the ledger, so it no longer reads as the
-	// archive's to a re-plan; recording the publication first is what lets a re-run finish it
-	// (FinishRestore) rather than refuse its own work, and finishLocked marks the journal finished
-	// before the fence comes down and removes it last, so a crash on any side of the hold leaves a
-	// state the next run recognises.
-	if err := j.setPhase(stateDir, phasePublished); err != nil {
+	// THE JOURNAL GOES BEFORE THE FENCE. Between the two the directory is
+	// complete and still closed, which is the harmless order; the other way
+	// round leaves a moment where a control plane could start on a directory
+	// billet still considers unfinished.
+	if err := j.remove(stateDir); err != nil {
 		return res, err
 	}
 
-	held, err := finishLocked(ctx, req.Plan)
-	res.HeldRemovals = held
+	if err := state.ClearMaintenanceFence(stateDir, reason); err != nil {
+		return res, err
+	}
 
-	return res, err
+	return res, nil
 }
 
 // Finish takes a directory Execute deliberately left closed and opens it.
@@ -527,32 +523,7 @@ func Finish(ctx context.Context, plan Plan) error {
 		return err
 	}
 
-	_, err = finishLocked(ctx, plan)
-
-	return errors.Join(err, lock.Release())
-}
-
-// FinishRestore finishes a restore whose publication its journal records, interrupted before its
-// fence came down: it holds the ledger's destructive requests (#1465), unless a finish already
-// marked it finished, and lifts the fence. It answers how many removals it held.
-//
-// A RE-RUN OF THE RESTORE CANNOT DO THIS BY PLANNING AGAIN: once the hold has written the ledger it
-// no longer reads as the archive's, and a re-plan refuses it as a commissioned deployment's.
-func FinishRestore(ctx context.Context, plan Plan) (int64, error) {
-	if plan.Intent != RestoreFresh {
-		return 0, errors.New("deployarchive: FinishRestore finishes a restore, never a recovery")
-	}
-
-	stateDir := plan.Target.StateDir
-
-	lock, err := state.LockStateDir(stateDir)
-	if err != nil {
-		return 0, err
-	}
-
-	held, err := finishLocked(ctx, plan)
-
-	return held, errors.Join(err, lock.Release())
+	return errors.Join(finishLocked(ctx, plan), lock.Release())
 }
 
 // requireSealed refuses to lift a fence over a ledger that would take work.
@@ -618,14 +589,14 @@ func requireSealed(ctx context.Context, plan Plan) error {
 	return nil
 }
 
-func finishLocked(ctx context.Context, plan Plan) (int64, error) {
+func finishLocked(ctx context.Context, plan Plan) error {
 	stateDir := plan.Target.StateDir
 
 	// THE BARRIER AGAIN, because the caller opened the ledger between Execute and
 	// this: a transaction of its own could still be settling, and the journal
 	// must not be removed while anything is mid-write behind the fence.
 	if err := state.WriterBarrier(ctx, stateDir); err != nil {
-		return 0, err
+		return err
 	}
 
 	// AND THE JOURNAL MUST BE THIS OPERATION'S OWN. This is an exported entry
@@ -650,22 +621,22 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 		// ClearMaintenanceFence compares the reason, so it can only lift one this
 		// intent raised.
 	case err != nil:
-		return 0, fmt.Errorf("deployarchive: read %s: %w", JournalPath(stateDir), err)
+		return fmt.Errorf("deployarchive: read %s: %w", JournalPath(stateDir), err)
 	default:
 		found = true
 
 		if err := json.Unmarshal(raw, &j); err != nil {
-			return 0, fmt.Errorf(
+			return fmt.Errorf(
 				"deployarchive: %s does not parse (%w), and billet will not open a directory it "+
 					"cannot tell is finished", JournalPath(stateDir), err)
 		}
 
 		if err := j.understood(stateDir); err != nil {
-			return 0, err
+			return err
 		}
 
 		if plan.Archive == nil || j.ManifestSHA != plan.Archive.manifestDigest() {
-			return 0, fmt.Errorf(
+			return fmt.Errorf(
 				"deployarchive: %s records a restore from %s, which is not the archive this "+
 					"operation published; billet will not remove it or lift the fence over it",
 				JournalPath(stateDir), j.ArchiveDir)
@@ -677,7 +648,7 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 		// of. The fence check below says the same thing from the other side and
 		// can be absent; this one cannot.
 		if j.Intent != plan.Intent.String() {
-			return 0, fmt.Errorf(
+			return fmt.Errorf(
 				"deployarchive: %s was written by a %s and this is finishing a %s; billet will "+
 					"not remove another operation's journal or lift its fence",
 				JournalPath(stateDir), j.Intent, plan.Intent)
@@ -688,7 +659,7 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 		// files are missing from it — an exported entry point that took the fence
 		// down over that would hand a control plane a deployment with holes in it.
 		if j.phase() == phasePublishing {
-			return 0, fmt.Errorf(
+			return fmt.Errorf(
 				"deployarchive: %s records a publication that had not finished, so billet will "+
 					"not lift the fence over %s. Run the operation again to finish it, or "+
 					"--abandon to undo it", JournalPath(stateDir), stateDir)
@@ -701,9 +672,9 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 		// only record of what to undo is gone.
 		switch found, fenced, err := state.MaintenanceFenceReason(stateDir); {
 		case err != nil:
-			return 0, err
+			return err
 		case fenced && found != fenceReasonFor(plan.Intent):
-			return 0, fmt.Errorf(
+			return fmt.Errorf(
 				"deployarchive: %s is fenced for %q, and this is finishing %q; billet will not "+
 					"remove a journal or lift a fence belonging to another operation",
 				stateDir, found, fenceReasonFor(plan.Intent))
@@ -718,7 +689,7 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 	// merely documented "seal first" would open exactly the window the fence
 	// exists to close, and no test of the caller can show that it did not.
 	if found && j.Abandoning {
-		return 0, errAbandoning(plan.Intent)
+		return errAbandoning(plan.Intent)
 	}
 
 	if plan.Intent == ReplaceLedger {
@@ -727,39 +698,27 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 		// proof about the ledger this fence protects.
 		if found && plan.Archive != nil && plan.Archive.Manifest.Ledger.IsDump() {
 			if plan.Target.Postgres == nil {
-				return 0, errors.New("deployarchive: a PostgreSQL recovery's fence cannot be lifted " +
+				return errors.New("deployarchive: a PostgreSQL recovery's fence cannot be lifted " +
 					"without the database it restored into")
 			}
 
 			led, err := plan.Target.Postgres.Peek(ctx)
 			if err != nil {
-				return 0, fmt.Errorf("deployarchive: read the restored ledger before lifting its fence: %w", err)
+				return fmt.Errorf("deployarchive: read the restored ledger before lifting its fence: %w", err)
 			}
 
 			if err := checkRestoredLedger(plan.Archive, j.LedgerDatabase, led); err != nil {
-				return 0, err
+				return err
 			}
 
 			if err := requirePublishedCopy(plan.Archive, stateDir, j.SupersededDigests,
 				j.SupersedePublished); err != nil {
-				return 0, err
+				return err
 			}
 		}
 
 		if err := requireSealed(ctx, plan); err != nil {
-			return 0, err
-		}
-	}
-
-	// A RESTORE HOLDS THE DESTRUCTIVE REQUESTS ITS LEDGER CARRIES before its fence lifts (#1465), once,
-	// while its journal reads published: a finish that marked it finished held it already, and one
-	// whose journal is gone finished the step after.
-	var held int64
-
-	if found && plan.Intent == RestoreFresh && j.phase() == phasePublished {
-		var err error
-		if held, err = holdRestored(ctx, plan, &j); err != nil {
-			return 0, err
+			return err
 		}
 	}
 
@@ -772,12 +731,12 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 	// undoing a recovery that is complete.
 	if found {
 		if err := j.setPhase(stateDir, phaseFinished); err != nil {
-			return 0, err
+			return err
 		}
 	}
 
 	if err := state.ClearMaintenanceFence(stateDir, fenceReasonFor(plan.Intent)); err != nil {
-		return 0, err
+		return err
 	}
 
 	// THE UNLINK IS THE LAST THING THAT CAN FAIL, AND ITS DIRECTORY SYNC IS NOT
@@ -788,7 +747,7 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 	// a SECOND supersede against a destination the first one is holding, which is
 	// a dead end reached by following billet's own instruction.
 	if err := os.Remove(JournalPath(stateDir)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return 0, fmt.Errorf("deployarchive: remove %s: %w", JournalPath(stateDir), err)
+		return fmt.Errorf("deployarchive: remove %s: %w", JournalPath(stateDir), err)
 	}
 
 	//nolint:errcheck // see above: after a durable fence clear and a successful
@@ -796,7 +755,7 @@ func finishLocked(ctx context.Context, plan Plan) (int64, error) {
 	// failure is what created the dead end.
 	syncDir(stateDir)
 
-	return held, nil
+	return nil
 }
 
 // understood refuses a journal this build cannot act on.
@@ -940,10 +899,6 @@ var onPublish func(a Action) error
 // installed everything and is still unfinished, so the resume's plan has nothing
 // to install and must clear both marks anyway.
 var onPublished func() error
-
-// onHold fires as a restore's hold begins, once its journal records the publication (#1465). Nil
-// in production: a test stops a restore there to prove the fence stays up and a re-run finishes it.
-var onHold func() error
 
 // publish installs each item in an order the executor owns.
 func publish(ctx context.Context, res *Result, req RestoreRequest, j *journal) error {
@@ -2361,65 +2316,4 @@ func (j *journal) setPhase(stateDir, phase string) error {
 	j.Phase = phase
 
 	return j.save(stateDir)
-}
-
-// holdRestored abandons every open home removal of the ledger a restore put back (#1465), the one
-// write a restore makes to it, and answers how many. A SQLite archive's ledger is always the archive's
-// own; a dump's only once this run's restore of it committed, never a database's own ledger it kept.
-// The hold is read back as none open, or the restore fails with its fence still up.
-func holdRestored(ctx context.Context, plan Plan, j *journal) (int64, error) {
-	a := plan.Archive
-	if a == nil {
-		return 0, errors.New("deployarchive: a restore names no archive, so the ledger it put back cannot be held")
-	}
-
-	if onHold != nil {
-		if err := onHold(); err != nil {
-			return 0, err
-		}
-	}
-
-	now := time.Now()
-
-	if a.Manifest.Ledger.IsDump() {
-		if !j.LedgerRestored {
-			return 0, nil
-		}
-
-		if plan.Target.Postgres == nil {
-			return 0, errors.New("deployarchive: a PostgreSQL restore's removals cannot be held without the " +
-				"database it restored into")
-		}
-
-		// THE DATABASE THE LEDGER WAS RESTORED INTO, proved first: a hold written wherever the
-		// connection points by now holds nothing of the ledger this fence protects.
-		led, err := plan.Target.Postgres.Peek(ctx)
-		if err != nil {
-			return 0, fmt.Errorf("deployarchive: read the restored ledger before holding its removals: %w", err)
-		}
-
-		if err := checkRestoredLedger(a, j.LedgerDatabase, led); err != nil {
-			return 0, err
-		}
-
-		held, err := plan.Target.Postgres.HoldRemovals(ctx, now)
-		if err != nil {
-			return 0, fmt.Errorf("deployarchive: hold the open home removals of the restored ledger, whose "+
-				"fence stays up: %w", err)
-		}
-
-		return held, nil
-	}
-
-	if _, found := a.Manifest.Record(EntryLedger); !found {
-		return 0, nil
-	}
-
-	held, err := state.HoldRestoredHomeRemovals(ctx, state.LedgerPath(plan.Target.StateDir), now)
-	if err != nil {
-		return 0, fmt.Errorf("deployarchive: hold the open home removals of the restored ledger, whose fence "+
-			"stays up: %w", err)
-	}
-
-	return held, nil
 }

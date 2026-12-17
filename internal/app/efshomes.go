@@ -29,6 +29,8 @@ type efsAPI interface {
 		tags map[string]string) (efshome.AccessPoint, error)
 	DescribeAccessPoint(ctx context.Context, id string) (efshome.AccessPoint, error)
 	DeleteAccessPoint(ctx context.Context, id string) error
+	TagAccessPoint(ctx context.Context, id, key, value string) error
+	UntagAccessPoint(ctx context.Context, id, key string) error
 	AccessPoints(ctx context.Context, fileSystem string) ([]efshome.AccessPoint, error)
 	MountTargets(ctx context.Context, fileSystem string) ([]awsefs.MountTarget, error)
 	DescribeFileSystem(ctx context.Context, id string) (awsefs.FileSystem, error)
@@ -340,6 +342,84 @@ func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 // absence there proves nothing. One delete and one describe a call: a delete EFS took and could
 // not yet prove is answered not gone, and asked again by the next pass.
 func (h *EFSHomes) DeleteHome(ctx context.Context, target string) (bool, error) {
+	return h.deleteHome(ctx, target)
+}
+
+// RemovalAuthority reads target's removal tag against removal (#1465): held where it names removal,
+// missing where there is none, another's where it names another removal, and gone where EFS answers
+// the access point is gone by its id. Anything that could not be read, a throttled describe among it,
+// is an error, never a missing tag.
+func (h *EFSHomes) RemovalAuthority(ctx context.Context, target, removal string,
+) (workspacectl.RemovalAuthority, string, error) {
+	ap, err := h.efs.DescribeAccessPoint(ctx, target)
+
+	switch {
+	case notFound(err):
+		return workspacectl.AuthorityGone, "", nil
+	case err != nil:
+		return workspacectl.AuthorityUnknown, "", fmt.Errorf("describe access point %s: %w", target, err)
+	}
+
+	tag, tagged := ap.Tags[efshome.TagRemoval]
+
+	switch {
+	case !tagged:
+		return workspacectl.AuthorityMissing, "", nil
+	case tag == removal:
+		return workspacectl.AuthorityHeld, "", nil
+	default:
+		return workspacectl.AuthorityOther, tag, nil
+	}
+}
+
+// AuthorizeRemoval tags target with removal's id, its operator's authority for the controller to carry
+// it out (#1465), and reads the tag back: only an access point that names removal answers nil.
+func (h *EFSHomes) AuthorizeRemoval(ctx context.Context, target, removal string) error {
+	if err := h.efs.TagAccessPoint(ctx, target, efshome.TagRemoval, removal); err != nil {
+		return fmt.Errorf("tag access point %s with removal %s: %w", target, removal, err)
+	}
+
+	switch auth, other, err := h.RemovalAuthority(ctx, target, removal); {
+	case err != nil:
+		return fmt.Errorf("read back access point %s's removal tag: %w", target, err)
+	case auth != workspacectl.AuthorityHeld:
+		return fmt.Errorf("access point %s does not read back tagged with removal %s (%q)", target, removal, other)
+	}
+
+	return nil
+}
+
+// RevokeRemoval takes removal's authority off target (#1465), the first step of its abandon, and
+// answers nil once the access point carries none of removal's: untagged, gone, or carrying another
+// removal's tag, which is left as it is. Anything that could not be read is an error.
+func (h *EFSHomes) RevokeRemoval(ctx context.Context, target, removal string) error {
+	auth, _, err := h.RemovalAuthority(ctx, target, removal)
+
+	switch {
+	case err != nil:
+		return err
+	case auth != workspacectl.AuthorityHeld:
+		return nil
+	}
+
+	switch err := h.efs.UntagAccessPoint(ctx, target, efshome.TagRemoval); {
+	case err == nil, notFound(err):
+	default:
+		return fmt.Errorf("take removal %s's tag off access point %s: %w", removal, target, err)
+	}
+
+	switch auth, _, err := h.RemovalAuthority(ctx, target, removal); {
+	case err != nil:
+		return fmt.Errorf("read back access point %s's removal tag: %w", target, err)
+	case auth == workspacectl.AuthorityHeld:
+		return fmt.Errorf("access point %s still reads tagged with removal %s", target, removal)
+	}
+
+	return nil
+}
+
+// deleteHome is DeleteHome.
+func (h *EFSHomes) deleteHome(ctx context.Context, target string) (bool, error) {
 	switch _, err := h.efs.DescribeAccessPoint(ctx, target); {
 	case notFound(err):
 		return true, nil

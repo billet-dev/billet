@@ -189,18 +189,6 @@ func runLocalRestore(ctx context.Context, env cli.Env, o restoreOptions) error {
 		return runRestoreAbandon(ctx, env, archive, target)
 	}
 
-	// A RESTORE WHOSE JOURNAL RECORDS ITS PUBLICATION IS FINISHED, NEVER PLANNED AGAIN (#1465): once
-	// its hold has written the ledger it put back, the ledger no longer reads as the archive's, and a
-	// plan would refuse the restore's own work as a commissioned deployment's.
-	prog, err := deployarchive.InProgress(target.StateDir)
-	if err != nil {
-		return err
-	}
-
-	if prog.IsFor(archive) && prog.IsFrom(deployarchive.RestoreFresh) && prog.Published() {
-		return finishPublishedRestore(ctx, env, o, cfg, archive, target)
-	}
-
 	// THE PLANNER IS PURE AND RUNS FIRST, WHATEVER HAPPENS NEXT. --dry-run and a
 	// real restore take the same path to the same decisions, so there is one
 	// implementation of the validation rather than two that can disagree about
@@ -305,83 +293,6 @@ func runLocalRestore(ctx context.Context, env cli.Env, o restoreOptions) error {
 	if rerr := acc.Release(); rerr != nil {
 		err = errors.Join(err, rerr)
 	}
-
-	printRestoreResult(env, res)
-
-	if err != nil {
-		return partialRestore(env, target, err)
-	}
-
-	repairRestoredOwnership(env, plan)
-
-	printRestored(env, archive, target, res)
-
-	return nil
-}
-
-// finishPublishedRestore finishes a restore interrupted after its publication, under the exclusion
-// a restore takes: it holds what the ledger carries and lifts the fence (deployarchive.FinishRestore).
-// A key archive it is given is imported as a completed restore's is.
-func finishPublishedRestore(ctx context.Context, env cli.Env, o restoreOptions, cfg *config.Config,
-	archive *deployarchive.Archive, target deployarchive.Target,
-) error {
-	if !o.fenced {
-		return errFleetNotFenced(archive, target)
-	}
-
-	if o.dryRun {
-		fmt.Fprintf(env.Stdout, "\nA restore of this backup into %s was interrupted once every file was in place; "+
-			"running this again without --dry-run finishes it.\n", target.StateDir)
-
-		return nil
-	}
-
-	var keyArchive sealing.Archive
-
-	if o.sealingKeys != "" {
-		var err error
-
-		if err = app.SealingKeysHere(cfg); err != nil {
-			return fmt.Errorf("--sealing-keys: %w", err)
-		}
-
-		if keyArchive, err = sealing.ReadArchive(o.sealingKeys, archive.Manifest.DeploymentID); err != nil {
-			return fmt.Errorf("--sealing-keys %s: %w", o.sealingKeys, err)
-		}
-	}
-
-	lock, err := lifecycleLock()
-	if err != nil {
-		return err
-	}
-
-	defer func() {
-		if err := lock.Release(); err != nil {
-			fmt.Fprintf(env.Stdout, "warn     could not release the lifecycle lock: %v\n", err)
-		}
-	}()
-
-	fmt.Fprintf(env.Stdout, "\nresume   a restore of this backup was interrupted once every file was in place; "+
-		"finishing it\n")
-
-	acc, err := hostauthority.Open(ctx, target.StateDir,
-		hostauthority.Intent{Create: true, Wait: hostauthority.Wait, LifecycleHeld: true})
-	if err != nil {
-		return err
-	}
-
-	plan := deployarchive.Plan{Archive: archive, Target: target, Intent: deployarchive.RestoreFresh}
-
-	held, err := deployarchive.FinishRestore(ctx, plan)
-	if err == nil {
-		restoredSealingKeys(ctx, env, cfg, acc, archive.Manifest.DeploymentID, keyArchive, o.sealingKeys != "")
-	}
-
-	if rerr := acc.Release(); rerr != nil {
-		err = errors.Join(err, rerr)
-	}
-
-	res := deployarchive.Result{Resumed: true, HeldRemovals: held}
 
 	printRestoreResult(env, res)
 
@@ -953,11 +864,6 @@ func printRestoreResult(env cli.Env, res deployarchive.Result) {
 
 	for _, a := range res.Installed {
 		fmt.Fprintf(env.Stdout, "install  %s -> %s\n", a.What, a.Path)
-	}
-
-	if res.HeldRemovals > 0 {
-		fmt.Fprintf(env.Stdout, "held     %d home removals the restored ledger carried open: each may have been "+
-			"ended since; run `billet workspaces homes remove` again for each still wanted\n", res.HeldRemovals)
 	}
 
 	// NEVER SWALLOWED. Publication links a staged file into place and then drops

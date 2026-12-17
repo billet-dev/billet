@@ -40,6 +40,9 @@ type HomeRemover interface {
 	Where() string
 	// FileSystem is the homes' file system, which a node's probe proves it reaches.
 	FileSystem() string
+	// RemovalAuthority reads target's removal tag (efshome.TagRemoval) against removal, the row's id,
+	// and answers what it says, and the id it carries for AuthorityOther; an error is could-not-tell.
+	RemovalAuthority(ctx context.Context, target, removal string) (RemovalAuthority, string, error)
 }
 
 // homeEmptyProbeStale is how old a node's probe of the file system may be for it to be asked to
@@ -66,6 +69,25 @@ const (
 	// homeRemovalHeld is the wait after a dispatch that could not tell or found the home stuck:
 	// long past its fence, so an operator has a window to abandon it.
 	homeRemovalHeld = 10 * time.Minute
+)
+
+// RemovalAuthority is what a removal's access point says of its authority (#1465): its operator's
+// command tags the access point with the removal's id, and its abandon takes the tag off first, so a
+// row whose authority ended (abandoned, or a ledger restored from before that) finds none.
+// AuthorityUnknown, the zero value, refuses.
+type RemovalAuthority int
+
+const (
+	// AuthorityUnknown is an access point that could not be read: nothing is done.
+	AuthorityUnknown RemovalAuthority = iota
+	// AuthorityHeld is an access point tagged with this removal's id.
+	AuthorityHeld
+	// AuthorityMissing is an access point carrying no removal's tag.
+	AuthorityMissing
+	// AuthorityOther is an access point tagged with another removal's id.
+	AuthorityOther
+	// AuthorityGone is an access point EFS answers is gone, by its id.
+	AuthorityGone
 )
 
 // removeHomes carries the least recently attempted open EFS removal forward by one step.
@@ -151,6 +173,27 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 	if r.Target == "" {
 		return homeRemovalRetry, errors.New("this removal names no access point to remove; running " +
 			"`billet workspaces homes remove` again finishes it")
+	}
+
+	// ITS AUTHORITY IS ON ITS ACCESS POINT (#1465), read before every dispatch and every delete: the
+	// operator's command tags it with this removal's id and its abandon takes the tag off first, so a
+	// row whose authority ended since (abandoned, or a ledger put back from before that) does nothing,
+	// and neither does one whose access point could not be read.
+	switch auth, other, err := remover.RemovalAuthority(ctx, r.Target, r.ID); {
+	case err != nil:
+		return homeRemovalHeld, fmt.Errorf("whether access point %s still carries this removal's authority could "+
+			"not be told, so nothing is done: %w", r.Target, err)
+	case auth == AuthorityHeld, auth == AuthorityGone:
+	case auth == AuthorityMissing:
+		return homeRemovalHeld, fmt.Errorf("access point %s carries no removal's authority: an abandon took it off, "+
+			"or this ledger was put back from before that, so nothing is done; run `billet workspaces homes "+
+			"remove` again to authorize it, or abandon it", r.Target)
+	case auth == AuthorityOther:
+		return homeRemovalHeld, fmt.Errorf("access point %s carries removal %s's authority, not this one's, so "+
+			"nothing is done; abandon this one", r.Target, other)
+	default:
+		return homeRemovalHeld, fmt.Errorf("access point %s's removal authority could not be read, so nothing is "+
+			"done", r.Target)
 	}
 
 	owner := agentauth.Owner{Org: r.Org, User: r.User}

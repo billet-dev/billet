@@ -193,27 +193,6 @@ func (f pgFixture) knows(t *testing.T, leaseID string) bool {
 	}
 }
 
-// openRemovals records an open home removal in every phase on each backend in the database's
-// ledger (recordOpenRemovals).
-func (f pgFixture) openRemovals(t *testing.T) []int64 {
-	t.Helper()
-
-	a, done := f.pgAllocator(t)
-	defer done()
-
-	return recordOpenRemovals(t, a)
-}
-
-// removalsHeld reads the database's ledger (removalsHeldIn).
-func (f pgFixture) removalsHeld(t *testing.T, owners []int64) map[int64]bool {
-	t.Helper()
-
-	a, done := f.pgAllocator(t)
-	defer done()
-
-	return removalsHeldIn(t, a, owners)
-}
-
 // keptCopies lists the files a PostgreSQL recovery keeps in the identity
 // directory.
 func keptCopies(t *testing.T, dir, suffix string) []string {
@@ -285,38 +264,6 @@ func TestAPostgresRecoveryReplacesTheLedgerAndKeepsADumpOfIt(t *testing.T) {
 	}
 }
 
-// A POSTGRESQL RECOVERY HOLDS EVERY HOME REMOVAL ITS LEDGER CARRIES OPEN (#1465), in every phase and
-// on each backend, in the database before its fence lifts, and says how many: each may have been
-// ended since in the ledger it replaced.
-func TestAPostgresRecoveryHoldsEveryRemovalItsLedgerCarriesOpen(t *testing.T) {
-	stubLifecycleLock(t)
-
-	f := newPostgresFixture(t)
-	owners := f.openRemovals(t)
-	archive := backupInto(t, f.backupFixture)
-
-	var out bytes.Buffer
-
-	env := processEnv()
-	env.Stdout = &out
-
-	if err := cmdLocalRecover(t.Context(), env, []string{
-		"--config", f.configPath, "--from", archive, "--old-controller-fenced", "--accept-failing-jobs",
-	}); err != nil {
-		t.Fatalf("billet local recover: %v\n%s", err, out.String())
-	}
-
-	for user, held := range f.removalsHeld(t, owners) {
-		if !held {
-			t.Errorf("owner %d's removal was not held by the recovery", user)
-		}
-	}
-
-	if !strings.Contains(out.String(), "held     4 home removals") {
-		t.Errorf("the recovery did not say what it held:\n%s", out.String())
-	}
-}
-
 // AN ABANDONED POSTGRESQL RECOVERY PUTS THE LEDGER BACK from the dump it kept,
 // staged the way stopAfterTheLedger stages it for SQLite: the App key is
 // published after the ledger, so a directory billet cannot write stops the run
@@ -369,7 +316,6 @@ func TestAPostgresRestoreOntoAFreshHostKeepsTheDatabasesOwnLedger(t *testing.T) 
 	stubLifecycleLock(t)
 
 	f := newPostgresFixture(t)
-	owners := f.openRemovals(t)
 	archive := backupInto(t, f.backupFixture)
 	later := f.laterWork(t)
 
@@ -389,14 +335,6 @@ func TestAPostgresRestoreOntoAFreshHostKeepsTheDatabasesOwnLedger(t *testing.T) 
 
 	if !f.knows(t, later) {
 		t.Error("the restore replaced the database's newer ledger with the archive's")
-	}
-
-	// THE DATABASE'S OWN LEDGER IS KEPT WHOLE, its removals with it: a restore holds only what it put
-	// back (#1465).
-	for user, held := range f.removalsHeld(t, owners) {
-		if held {
-			t.Errorf("owner %d's removal in the ledger the restore kept was held", user)
-		}
 	}
 
 	id, found, err := state.PeekDeploymentID(fresh)

@@ -29,8 +29,24 @@ func TestAControlPlanesHomesGrantIsItsFileSystemAndItsClientRole(t *testing.T) {
 		byID[st.Sid] = st
 	}
 
-	if len(p.Statement) != 4 {
-		t.Fatalf("the policy is %d statements, want the homes' four alone: %+v", len(p.Statement), p.Statement)
+	if len(p.Statement) != 5 {
+		t.Fatalf("the policy is %d statements, want the homes' five alone: %+v", len(p.Statement), p.Statement)
+	}
+
+	// A HOME'S REMOVAL TAG ALONE (#1465): tag and untag of billet:removal, no other key, on a home.
+	removalTag := byID["BilletHomesRemovalTag"]
+
+	removalTagCond, err := json.Marshal(removalTag.Condition)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(removalTag.Action, []string{"elasticfilesystem:TagResource", "elasticfilesystem:UntagResource"}) ||
+		!slices.Equal(removalTag.Resource, []string{"arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/*"}) ||
+		string(removalTagCond) != `{"ForAllValues:StringEquals":{"aws:TagKeys":["billet:removal"]},`+
+			`"Null":{"aws:ResourceTag/billet:home":"false","aws:TagKeys":"false"}}` {
+		t.Errorf("the removal tag statement is %+v (%s), want billet:removal alone on a home's access point",
+			removalTag, removalTagCond)
 	}
 
 	// A DELETE ONLY OF A HOME, an access point billet tagged as one as it made it, and nothing else.
@@ -66,7 +82,8 @@ func TestAControlPlanesHomesGrantIsItsFileSystemAndItsClientRole(t *testing.T) {
 
 	// A TAG ONLY IN THE CREATE THAT MAKES THE ACCESS POINT: never a tag write of its own,
 	// which could rewrite another deployment's ownership tags.
-	if slices.Contains(ap.Action, "elasticfilesystem:TagResource") {
+	if slices.Contains(ap.Action, "elasticfilesystem:TagResource") || slices.Contains(ap.Action,
+		"elasticfilesystem:UntagResource") {
 		t.Errorf("the access points' statement tags unconditionally: %v", ap.Action)
 	}
 

@@ -108,18 +108,6 @@ func (q *Queries) CountLiveWorkspacesOfHome(ctx context.Context, arg CountLiveWo
 	return column_1, err
 }
 
-const countOpenHomeRemovals = `-- name: CountOpenHomeRemovals :one
-SELECT CAST(COUNT(*) AS BIGINT) FROM home_removals WHERE state = 'removing'
-`
-
-// How many removals are open, on any backend: what a restore's hold reads back as none.
-func (q *Queries) CountOpenHomeRemovals(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOpenHomeRemovals)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countOwedComputeHomesOfOwner = `-- name: CountOwedComputeHomesOfOwner :one
 SELECT CAST(COUNT(*) AS BIGINT)
   FROM workspace_compute_homes
@@ -154,28 +142,6 @@ type FinishHomeRemovalParams struct {
 // Records an open removal proved done. Only an open row moves.
 func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const holdRestoredHomeRemovals = `-- name: HoldRestoredHomeRemovals :execrows
-UPDATE home_removals
-   SET state = 'abandoned', detail = $1, finished_at = $2
- WHERE state = 'removing'
-`
-
-type HoldRestoredHomeRemovalsParams struct {
-	Detail     string
-	FinishedAt string
-}
-
-// Abandons every open removal of a ledger a restore put back, in every phase (#1465): the one write a
-// restore makes to the ledger it restores, since each may have been ended since in the ledger it
-// replaced. Only the columns migration 153 made, so a restored ledger of any schema since takes it.
-func (q *Queries) HoldRestoredHomeRemovals(ctx context.Context, arg HoldRestoredHomeRemovalsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, holdRestoredHomeRemovals, arg.Detail, arg.FinishedAt)
 	if err != nil {
 		return 0, err
 	}

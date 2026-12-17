@@ -56,6 +56,10 @@ const (
 	TagName       = "Name"
 	TagDeployment = "billet:deployment"
 	TagHome       = "billet:home"
+	// TagRemoval is the one tag a control plane writes on its own after a create (#1465): the id of the
+	// home removal its operator authorized on this access point, which the controller carries out only
+	// while it is there, and the removal's abandon takes off first.
+	TagRemoval = "billet:removal"
 )
 
 // ClientToken is the idempotency token an owner's access point is created with: the

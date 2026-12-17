@@ -478,19 +478,6 @@ func sealRecoveredDeployment(ctx context.Context, env cli.Env, cfg *config.Confi
 		return recoveredButOpen(env, err)
 	}
 
-	// THE ONE WRITE BESIDE THE SEAL (#1465): every home removal the recovered ledger carries open is
-	// held, since each may have been ended since in the ledger this recovery replaced, behind the
-	// fence, before Finish lifts it, and read back as none open; a hold that failed leaves it up.
-	held, err := db.HoldRestoredHomeRemovals(ctx, time.Now())
-	if err != nil {
-		return recoveredButOpen(env, err)
-	}
-
-	if held > 0 {
-		fmt.Fprintf(env.Stdout, "held     %d home removals the recovered ledger carried open; run `billet "+
-			"workspaces homes remove` again for each still wanted\n", held)
-	}
-
 	return nil
 }
 

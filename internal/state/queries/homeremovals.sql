@@ -89,15 +89,3 @@ UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
  WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target;
-
--- name: HoldRestoredHomeRemovals :execrows
--- Abandons every open removal of a ledger a restore put back, in every phase (#1465): the one write a
--- restore makes to the ledger it restores, since each may have been ended since in the ledger it
--- replaced. Only the columns migration 153 made, so a restored ledger of any schema since takes it.
-UPDATE home_removals
-   SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE state = 'removing';
-
--- name: CountOpenHomeRemovals :one
--- How many removals are open, on any backend: what a restore's hold reads back as none.
-SELECT CAST(COUNT(*) AS BIGINT) FROM home_removals WHERE state = 'removing';

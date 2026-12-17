@@ -13,11 +13,20 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 )
 
-// admitTargets is the homes an EFS removal's admission asks: the target it finds, or its failure.
+// admitTargets is the homes an EFS removal's admission asks: the target it finds, or its failure; and
+// the authority it tags that target with, each asked recorded, or its failure.
 type admitTargets struct {
-	target string
-	err    error
-	asked  int
+	target       string
+	err          error
+	asked        int
+	authorized   []string
+	authorizeErr error
+}
+
+func (f *admitTargets) AuthorizeRemoval(_ context.Context, target, removal string) error {
+	f.authorized = append(f.authorized, target+" "+removal)
+
+	return f.authorizeErr
 }
 
 func (f *admitTargets) RemovalTarget(context.Context, agentauth.Owner) (string, error) {

@@ -101,7 +101,7 @@ func TestTheHomesPoliciesNeverDeleteAndTheFileSystemsNeverAllows(t *testing.T) {
 					Sid       string
 					Effect    string
 					Action    any
-					Condition map[string]map[string]string
+					Condition map[string]map[string]any
 				}
 			}
 

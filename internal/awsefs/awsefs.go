@@ -55,13 +55,14 @@ const (
 )
 
 // IAMActions is every EFS action this client calls. TagResource is authorized on a
-// create that tags (read 2026-12-02, the same page).
+// create that tags (read 2026-12-02, the same page), and with UntagResource on a home's
+// one removal tag (#1465).
 func IAMActions() []string {
 	return []string{
 		"elasticfilesystem:CreateAccessPoint", "elasticfilesystem:DescribeAccessPoints",
 		"elasticfilesystem:DescribeFileSystemPolicy", "elasticfilesystem:DescribeFileSystems",
 		"elasticfilesystem:DescribeMountTargets", "elasticfilesystem:TagResource",
-		"elasticfilesystem:DeleteAccessPoint",
+		"elasticfilesystem:DeleteAccessPoint", "elasticfilesystem:UntagResource",
 	}
 }
 
@@ -465,6 +466,30 @@ func (c *Client) DeleteAccessPoint(ctx context.Context, id string) error {
 	}
 
 	return c.call(ctx, http.MethodDelete, "/access-points/"+id, nil, nil, nil)
+}
+
+// TagAccessPoint sets tag key to value on access point id (TagResource, #1465). An access point gone
+// answers ErrAccessPointNotFound.
+func (c *Client) TagAccessPoint(ctx context.Context, id, key, value string) error {
+	if !homeAccessPointRe.MatchString(id) {
+		return errors.New("awsefs: an access point to tag is named by its id")
+	}
+
+	body := struct {
+		Tags []tag `json:"Tags"`
+	}{Tags: []tag{{Key: key, Value: value}}}
+
+	return c.call(ctx, http.MethodPost, "/resource-tags/"+id, nil, body, nil)
+}
+
+// UntagAccessPoint takes tag key off access point id (UntagResource, #1465). An access point gone
+// answers ErrAccessPointNotFound.
+func (c *Client) UntagAccessPoint(ctx context.Context, id, key string) error {
+	if !homeAccessPointRe.MatchString(id) {
+		return errors.New("awsefs: an access point to untag is named by its id")
+	}
+
+	return c.call(ctx, http.MethodDelete, "/resource-tags/"+id, url.Values{"tagKeys": {key}}, nil, nil)
 }
 
 // AccessPoints lists every access point on a file system.

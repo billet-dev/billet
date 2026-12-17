@@ -35,13 +35,17 @@ func homesStatements(partition string, h Homes) ([]Statement, error) {
 		return nil, fmt.Errorf("homes client role: %w", err)
 	}
 
-	// TAGGING ONLY AS PART OF A CREATE: billet tags an access point in the call that makes
-	// it, and a standalone tag write could rewrite the deployment and owner tags another
-	// deployment's controller judges its access points by.
+	// TAGGING AS PART OF A CREATE, AND ONE KEY BESIDE IT: billet tags an access point in the call
+	// that makes it, and a standalone tag write that could reach another key could rewrite the
+	// deployment and owner tags another deployment's controller judges its access points by. The
+	// one standalone write is a home's removal tag (#1465), held to that key alone.
 	var calls []string
 
 	for _, a := range awsefs.IAMActions() {
-		if a != "elasticfilesystem:TagResource" && a != "elasticfilesystem:DeleteAccessPoint" {
+		switch a {
+		case "elasticfilesystem:TagResource", "elasticfilesystem:UntagResource",
+			"elasticfilesystem:DeleteAccessPoint":
+		default:
 			calls = append(calls, a)
 		}
 	}
@@ -58,8 +62,24 @@ func homesStatements(partition string, h Homes) ([]Statement, error) {
 				"StringEquals": map[string]any{"elasticfilesystem:CreateAction": "CreateAccessPoint"},
 			},
 		},
-		// AN OWNER'S HOME ALONE: an access point billet tagged as a home when it made it, which a
-		// standalone tag write (refused above) could not add.
+		// A HOME'S REMOVAL TAG ALONE, AND ONLY ON A HOME (#1465): billet:removal, the removal its operator
+		// authorized there, written and taken off with no other key, so no standalone write reaches the
+		// deployment's or the owner's tag (measured 2026-12-16: another key, two keys at once, an access
+		// point that is no home, and an untag of billet:home were each AccessDenied).
+		{
+			Sid: "BilletHomesRemovalTag", Effect: "Allow",
+			Action:   []string{"elasticfilesystem:TagResource", "elasticfilesystem:UntagResource"},
+			Resource: []string{accessPoints},
+			Condition: map[string]any{
+				"Null": map[string]any{
+					"aws:ResourceTag/" + efshome.TagHome: "false",
+					"aws:TagKeys":                        "false",
+				},
+				"ForAllValues:StringEquals": map[string]any{"aws:TagKeys": []string{efshome.TagRemoval}},
+			},
+		},
+		// AN OWNER'S HOME ALONE: an access point billet tagged as a home when it made it, which no
+		// standalone tag write (held to billet:removal above) could add.
 		{
 			Sid: "BilletHomesRemove", Effect: "Allow", Action: []string{"elasticfilesystem:DeleteAccessPoint"},
 			Resource: []string{accessPoints},

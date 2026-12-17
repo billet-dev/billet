@@ -216,7 +216,7 @@ run "the_client_role_trusts_the_control_plane_alone_and_mounts_through_an_access
   }
 }
 
-run "the_control_plane_makes_access_points_mints_and_deletes_only_a_homes_access_point" {
+run "the_control_plane_makes_access_points_mints_tags_a_removal_and_deletes_only_a_homes_access_point" {
   command = plan
 
   module {
@@ -251,6 +251,19 @@ run "the_control_plane_makes_access_points_mints_and_deletes_only_a_homes_access
       if s.Sid == "BilletHomesRemove" && jsonencode(s.Action) == jsonencode(["elasticfilesystem:DeleteAccessPoint"]) && try(s.Condition.Null["aws:ResourceTag/billet:home"], "") == "false"
     ]) == 1 && !strcontains(aws_iam_policy.control_plane.policy, "TF")
     error_message = "the control plane's homes grant must delete only a home's access point, tagged billet:home, and every sentinel must be substituted"
+  }
+
+  # ONE STANDALONE TAG WRITE, A HOME'S REMOVAL TAG ALONE (#1465): billet:removal, and no other key, on an
+  # access point billet tagged as a home; every other tag write is a create's.
+  assert {
+    condition = length([
+      for s in jsondecode(aws_iam_policy.control_plane.policy).Statement : s
+      if strcontains(jsonencode(s.Action), "UntagResource")
+      ]) == 1 && length([
+      for s in jsondecode(aws_iam_policy.control_plane.policy).Statement : s
+      if s.Sid == "BilletHomesRemovalTag" && jsonencode(s.Action) == jsonencode(["elasticfilesystem:TagResource", "elasticfilesystem:UntagResource"]) && try(s.Condition.Null["aws:ResourceTag/billet:home"], "") == "false" && try(s.Condition.Null["aws:TagKeys"], "") == "false" && jsonencode(try(s.Condition["ForAllValues:StringEquals"]["aws:TagKeys"], [])) == jsonencode(["billet:removal"])
+    ]) == 1
+    error_message = "the control plane's homes grant must write, outside a create, only billet:removal, alone, on a home's access point"
   }
 }
 

@@ -178,14 +178,25 @@ func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	a, _, closeDB, err := app.OpenOperator(ctx, *cfgPath)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+
+	a, _, closeDB, err := app.OpenOperatorWith(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer closeDB()
 
-	if err := a.AbandonHomeRemoval(ctx, id, operatorName(*by)); err != nil {
-		return err
+	// AN EFS REMOVAL'S AUTHORITY COMES OFF ITS ACCESS POINT FIRST (#1465), and one whose file system this
+	// control plane no longer reaches is abandoned with its tag left there, which is said.
+	if err := app.AbandonHomeRemoval(ctx, cfg, a, id, operatorName(*by)); err != nil {
+		if !errors.Is(err, app.ErrRemovalTagLeft) {
+			return err
+		}
+
+		fmt.Fprintf(env.Stdout, "warn     %v\n", err)
 	}
 
 	fmt.Fprintf(env.Stdout, "Abandoned removal %s. Nothing was proved removed: the home may remain where it was "+
