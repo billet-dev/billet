@@ -664,7 +664,7 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 		switch {
 		case holds[d]:
 			again = append(again, d)
-		case time.Since(at) > releasedFor:
+		case p.cfg.Now().Sub(at) > releasedFor:
 			delete(p.released, d)
 		}
 	}
@@ -676,6 +676,9 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 
 			continue
 		}
+
+		// FORGOTTEN ONCE THIS PASS: a releasing record naming it asks nothing more.
+		delete(holds, d)
 
 		p.cfg.Log.Info("had the gateway forget a released session it held again")
 	}

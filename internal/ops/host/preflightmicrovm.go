@@ -77,10 +77,10 @@ func lambdaMicroVMVerdict(env cli.Env, proof app.LambdaMicroVMProof, maintenance
 	case err == nil:
 		return nil
 	case maintenanceProbe:
-		fmt.Fprintf(env.Stdout, "microvm  (said, not failed, during maintenance: this node would serve no browser session)\n")
+		fmt.Fprintf(env.Stdout, "microvm  (said, not failed, during maintenance: not every part this node's browser sessions need is proved)\n")
 
 		return nil
 	default:
-		return fmt.Errorf("node.lambda_microvm: this node would serve no browser session: %w", err)
+		return fmt.Errorf("node.lambda_microvm: not every part this node's browser sessions need is proved: %w", err)
 	}
 }

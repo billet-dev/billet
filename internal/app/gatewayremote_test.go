@@ -286,6 +286,11 @@ func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// B'S OWN BEFORE THE RELOAD: read back as its alone, and refused to another node.
+	if got, err := cb.Registered(ctx); err != nil || !slices.Equal(got, []browsergateway.Digest{db}) {
+		t.Errorf("node b reads back %x, %v, want its own alone", got, err)
+	}
+
 	if got, err := ca.Registered(ctx); err != nil || !slices.Equal(got, []browsergateway.Digest{da}) {
 		t.Errorf("node a reads back %x, %v, want its own alone", got, err)
 	}

@@ -196,9 +196,14 @@ func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, e
 		return digest, err
 	}
 
-	// A NEXT KEY THAT IS THE CURRENT ONE rotates nothing, though the gateway admits it.
-	if _, now, err := ownKey(dir, nodeGatewayKeyName, nodeGatewayKeyWho, x509.ExtKeyUsageClientAuth, false); err == nil &&
-		now == digest {
+	// A NEXT KEY THAT IS THE CURRENT ONE rotates nothing, though the gateway admits it: the current
+	// key's digest from its one read, never a second that could fail and let it through.
+	leaf, err := x509.ParseCertificate(current.Certificate[0])
+	if err != nil {
+		return digest, fmt.Errorf("billet: this node's key: %w", err)
+	}
+
+	if browsergateway.KeyDigest(leaf) == digest {
 		return digest, fmt.Errorf("billet: the next key %x is this node's key already; remove %s and rotate again",
 			digest, filepath.Join(dir, nodeGatewayKeyNext))
 	}

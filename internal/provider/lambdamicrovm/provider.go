@@ -552,7 +552,7 @@ func (p *Provider) settle(ctx context.Context, r *record) error {
 				p.released = map[browsergateway.Digest]time.Time{}
 			}
 
-			p.released[d] = time.Now()
+			p.released[d] = p.cfg.Now()
 			p.mu.Unlock()
 		}
 

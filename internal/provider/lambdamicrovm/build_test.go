@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -1481,5 +1482,32 @@ func TestANodeBuildingWithNoBuilderRoleIsRefused(t *testing.T) {
 
 	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "builder role") {
 		t.Errorf("New: %v, want a node building with no builder role refused", err)
+	}
+}
+
+// A BUILD RECORD IS ONE DOCUMENT AND NOTHING AFTER IT, as a run record is: one followed by a stray
+// closing delimiter is refused, never read as the build.
+func TestABuildRecordIsOneDocument(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	path := br.p.bs.path(testBuilder)
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, append(body, ']'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := br.p.bs.get(testBuilder); err == nil {
+		t.Error("a build record with a stray closing delimiter after it was read")
 	}
 }

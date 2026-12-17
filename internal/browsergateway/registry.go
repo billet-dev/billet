@@ -57,6 +57,17 @@ type Digest [sha256.Size]byte
 type Registry struct {
 	mu       sync.Mutex
 	sessions map[Digest]*session
+	// closing is each session a forget is ending, by its digest, until its connections are closed:
+	// a second forget of it, the keeper's beside a destroy's, waits for the first rather than
+	// answering at once that nothing is held, so no forget answers before the session's are closed.
+	closing map[Digest]*closingSession
+}
+
+// closingSession is a session being forgotten: whose it was, and done, closed once its connections
+// are.
+type closingSession struct {
+	registrant string
+	done       chan struct{}
 }
 
 type session struct {
@@ -169,7 +180,13 @@ func (r *Registry) Forget(registrant string, d Digest) {
 	r.mu.Lock()
 
 	if s := r.sessions[d]; s == nil || s.registrant != registrant {
+		c := r.closing[d]
 		r.mu.Unlock()
+
+		// A FORGET OF THIS SESSION UNDER WAY, by this registrant: answered once it has closed.
+		if c != nil && c.registrant == registrant {
+			<-c.done
+		}
 
 		return
 	}
@@ -187,6 +204,13 @@ func (r *Registry) Forget(registrant string, d Digest) {
 	}
 
 	delete(r.sessions, d)
+
+	if r.closing == nil {
+		r.closing = map[Digest]*closingSession{}
+	}
+
+	c := &closingSession{registrant: registrant, done: make(chan struct{})}
+	r.closing[d] = c
 	r.mu.Unlock()
 
 	for conn, cancel := range ends {
@@ -194,6 +218,14 @@ func (r *Registry) Forget(registrant string, d Digest) {
 
 		_ = conn.Close()
 	}
+
+	r.mu.Lock()
+	if r.closing[d] == c {
+		delete(r.closing, d)
+	}
+	r.mu.Unlock()
+
+	close(c.done)
 }
 
 // claim admits conn as a connection of the session cred names, ended by cancel when the session is

@@ -969,6 +969,77 @@ func TestANodesSilentConnectionsCountAgainstItsShare(t *testing.T) {
 	}
 }
 
+// A NODE PAST ITS SHARE IS ANSWERED BUSY, a silent one too, and one a reload removed since its peek is
+// answered not admitted: the busy answer is written within a bound of its own, and only to a node
+// still admitted.
+func TestABusyNodeIsAnsweredBusyOrNotAdmitted(t *testing.T) {
+	t.Parallel()
+
+	ka, da := testKey(t, x509.ExtKeyUsageClientAuth)
+
+	var (
+		mu     sync.Mutex
+		remove bool
+	)
+
+	r := newRemoteRig(t, map[[32]byte]string{da: "a"}, nil, &rigHooks{read: func(r *remoteRig) func() {
+		return func() {
+			mu.Lock()
+			defer mu.Unlock()
+
+			if remove {
+				r.admission.Replace(r.reg, nil, nil)
+			}
+		}
+	}})
+
+	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ka},
+		InsecureSkipVerify: true, VerifyConnection: pinned(r.identity)}}
+
+	held := func() int {
+		r.server.openMu.Lock()
+		defer r.server.openMu.Unlock()
+
+		return r.server.openBy["a"]
+	}
+
+	for i := range maxRemoteConnsPerNode {
+		c, err := dialer.DialContext(t.Context(), "tcp", r.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = c.Close() })
+
+		waitFor(t, "a silent connection counted against its node", func() bool { return held() == i+1 })
+	}
+
+	// SILENT PAST ITS READ'S SECOND, still answered busy.
+	c, err := dialer.DialContext(t.Context(), "tcp", r.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer c.Close()
+
+	if err := c.SetDeadline(time.Now().Add(controlWait)); err != nil {
+		t.Fatal(err)
+	}
+
+	if ans, err := readControlWithin[controlAnswer](c, maxAnswer); err != nil || ans.Error != controlRefusedBusy {
+		t.Errorf("a silent node past its share was answered %+v, %v, want busy", ans, err)
+	}
+
+	// REMOVED SINCE ITS PEEK: not admitted, never busy.
+	mu.Lock()
+	remove = true
+	mu.Unlock()
+
+	if _, err := r.node(ka).Registered(t.Context()); !errors.Is(err, ErrNotAdmitted) {
+		t.Errorf("a node past its share that a reload removed since its peek: %v, want ErrNotAdmitted", err)
+	}
+}
+
 // A GATEWAY THAT IS NOT THE ONE PINNED IS DIALLED ONCE: a refusal of its key is never asked again.
 func TestAWrongGatewayIsDialledOnce(t *testing.T) {
 	t.Parallel()
@@ -1074,35 +1145,77 @@ func TestAFailedKeyGivesItsTurnBack(t *testing.T) {
 	}
 }
 
-// A DIAL ITS GATEWAY CLOSED UNREAD IS ASKED AGAIN: a node whose address's share is full for a moment
-// is answered once it frees, never refused for having asked during it.
+// firstClosed is a listener whose first connection is closed unread, as a gateway whose address's
+// share is full for the moment closes one, counting what it accepts.
+type firstClosed struct {
+	net.Listener
+
+	mu       sync.Mutex
+	accepted int
+}
+
+func (l *firstClosed) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+
+		l.mu.Lock()
+		l.accepted++
+		first := l.accepted == 1
+		l.mu.Unlock()
+
+		if !first {
+			return c, nil
+		}
+
+		_ = c.Close()
+	}
+}
+
+// A DIAL ITS GATEWAY CLOSED UNREAD IS ASKED AGAIN: a node turned away before its handshake asks once
+// more and is answered.
 func TestADialClosedUnreadIsAskedAgain(t *testing.T) {
 	t.Parallel()
 
 	key, digest := testKey(t, x509.ExtKeyUsageClientAuth)
-	r := newRemoteRig(t, map[[32]byte]string{digest: "a"}, nil, nil)
+	cert, identity := testKey(t, x509.ExtKeyUsageServerAuth)
 
-	var idle []net.Conn
-
-	for range maxRemoteConnsFrom {
-		c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", r.addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		idle = append(idle, c)
+	raw, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// THE SHARE FREED WHILE THE NODE ASKS, well inside its redials and the handshakes' own bound.
-	freed := time.AfterFunc(150*time.Millisecond, func() {
-		for _, c := range idle {
-			_ = c.Close()
-		}
-	})
-	defer freed.Stop()
+	counted := &firstClosed{Listener: raw}
+	l := tls.NewListener(counted, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13,
+		ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true})
 
-	if _, err := r.node(key).Registered(t.Context()); err != nil {
-		t.Errorf("a node asking while its address's share was full for a moment: %v, want answered", err)
+	s := &ControlServer{Registry: NewRegistry(), Identity: identity, Log: slog.New(slog.DiscardHandler),
+		Admit: func(int) bool { return false }, Remote: NewAdmission(map[[32]byte]string{digest: "a"}, nil)}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() { done <- s.ServeTLS(ctx, l) }()
+
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	node := &RemoteControl{Address: raw.Addr().String(), Pin: identity,
+		Key: func() (tls.Certificate, error) { return key, nil }}
+
+	if _, err := node.Registered(t.Context()); err != nil {
+		t.Errorf("a node whose first dial was closed unread: %v, want answered", err)
+	}
+
+	counted.mu.Lock()
+	defer counted.mu.Unlock()
+
+	if counted.accepted != 2 {
+		t.Errorf("the gateway accepted %d dials, want the one closed unread and the one asked again", counted.accepted)
 	}
 }
 
@@ -1268,5 +1381,74 @@ func TestAPeerIsCountedByItsOwnAddress(t *testing.T) {
 
 	if a, b := at("[::ffff:10.0.0.1]:1"), at("10.0.0.1:2"); a != b {
 		t.Errorf("an IPv4-mapped address counted apart from its IPv4 address: %v, %v", a, b)
+	}
+}
+
+// closeHeld is a connection whose Close says it began and waits to be let go.
+type closeHeld struct {
+	net.Conn
+	began, release chan struct{}
+}
+
+func (c *closeHeld) Close() error {
+	close(c.began)
+	<-c.release
+
+	return c.Conn.Close()
+}
+
+// A FORGET JOINS ONE UNDER WAY: a second forget of a session whose first is still closing its
+// connections answers only once they are closed, never at once that nothing is held.
+func TestAForgetJoinsOneUnderWay(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	d := Digest(sha256.Sum256([]byte("closing")))
+
+	if err := reg.Register("node:a", d, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	a, b := net.Pipe()
+	defer b.Close()
+
+	held := &closeHeld{Conn: a, began: make(chan struct{}), release: make(chan struct{})}
+
+	if _, release, err := reg.claimDigest(d, held, func() {}); err != nil {
+		t.Fatal(err)
+	} else {
+		defer release()
+	}
+
+	first := make(chan struct{})
+
+	go func() {
+		defer close(first)
+		reg.Forget("node:a", d)
+	}()
+
+	<-held.began
+
+	second := make(chan struct{})
+
+	go func() {
+		defer close(second)
+		reg.Forget("node:a", d)
+	}()
+
+	select {
+	case <-second:
+		t.Error("a second forget answered while the first was still closing the session's connections")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	close(held.release)
+
+	for _, done := range []chan struct{}{first, second} {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a forget did not answer within 10 s of the connections closing")
+		}
 	}
 }

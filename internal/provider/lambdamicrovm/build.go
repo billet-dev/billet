@@ -202,8 +202,13 @@ func (bs builds) get(name string) (*build, bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 
+	// ONE DOCUMENT AND NOTHING AFTER IT, as a run record is: More() passes a stray closing delimiter.
 	var b build
-	if err := dec.Decode(&b); err != nil || dec.More() || b.check() != nil || b.Name != name {
+	if err := dec.Decode(&b); err != nil || b.check() != nil || b.Name != name {
+		return nil, false, fmt.Errorf("lambdamicrovm: %s's build record is not one billet wrote", name)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, false, fmt.Errorf("lambdamicrovm: %s's build record is not one billet wrote", name)
 	}
 

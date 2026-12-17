@@ -9,11 +9,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"os"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,10 +240,21 @@ func TestANodeThatLostItsRecordsForgetsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Cleanup(func() { r.p.dropConns(spec.Name) })
+
 	d := mustDigest(t, mustRecord(t, r.p, spec.Name))
 
 	if err := os.RemoveAll(r.p.rs.dir); err != nil {
 		t.Fatal(err)
+	}
+
+	// THE DIRECTORY GONE, then made anew by a new provider over it.
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(r.p.rs.dir); !os.IsNotExist(err) {
+		t.Fatalf("the records directory is back before the new provider: %v", err)
 	}
 
 	again, err := New(r.p.cfg)
@@ -248,10 +262,8 @@ func TestANodeThatLostItsRecordsForgetsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, p := range []*Provider{r.p, again} {
-		if err := p.keepOnce(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+	if err := again.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 
 	r.g.mu.Lock()
@@ -285,16 +297,20 @@ func TestARegistrationLandingDuringADestroyIsForgottenDuringIt(t *testing.T) {
 
 	release := func() { released.Do(func() { close(r.l.release) }) }
 
+	// ONE RESULT, AND THE CHANNEL CLOSED AFTER IT, so every reader past the first sees it ended.
 	done := make(chan error, 1)
 
 	go func() {
 		_, err := r.p.Destroy(t.Context(), spec.Name)
 		done <- err
+		close(done)
 	}()
 
 	t.Cleanup(func() {
 		release()
-		<-done
+
+		for range done {
+		}
 	})
 
 	select {
@@ -332,8 +348,6 @@ func TestARegistrationLandingDuringADestroyIsForgottenDuringIt(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-
-	done <- nil
 
 	if _, found, err := r.p.rs.get(spec.Name); err != nil || found {
 		t.Errorf("after the destroy its record: %v, %v, want gone", found, err)
@@ -408,5 +422,115 @@ func TestAReleasingRecordIsEvidenceAcrossARestart(t *testing.T) {
 
 	if held {
 		t.Error("a releasing record's registration was kept by a node that restarted mid-release")
+	}
+}
+
+// A RELEASED SESSION'S WINDOW OUTLASTS A PASS THAT SAW NOTHING, AND ENDS: a keeper pass that finds the
+// gateway not holding a released session keeps its evidence, so a cancelled launch's registration
+// landing after that pass is still forgotten; past releasedFor, by the provider's own clock, the
+// evidence goes.
+func TestAReleasedSessionsWindowOutlastsAPassAndEnds(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	var now atomic.Int64
+
+	now.Store(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC).UnixNano())
+	r.p.cfg.Now = func() time.Time { return time.Unix(0, now.Load()) }
+
+	spec := browserSpec(t, "billet-ws-window", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	d := mustDigest(t, mustRecord(t, r.p, spec.Name))
+
+	if td, err := r.p.Destroy(t.Context(), spec.Name); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("destroy: %v, %v", td, err)
+	}
+
+	released := func() bool {
+		r.p.mu.Lock()
+		defer r.p.mu.Unlock()
+
+		_, ok := r.p.released[d]
+
+		return ok
+	}
+
+	// A PASS THAT SAW NOTHING HELD keeps the evidence.
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if !released() {
+		t.Fatal("a pass that found the released session not held dropped its evidence")
+	}
+
+	r.g.mu.Lock()
+	r.g.held[d] = nil
+	r.g.mu.Unlock()
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	_, held := r.g.held[d]
+	r.g.mu.Unlock()
+
+	if held {
+		t.Error("a registration landing after a pass that saw nothing was kept")
+	}
+
+	// PAST ITS WINDOW, the evidence goes.
+	now.Add(int64(releasedFor + time.Minute))
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if released() {
+		t.Error("a released session's evidence outlived its window")
+	}
+}
+
+// A RUN RECORD WITH THE LARGEST LIST OF HOSTS IS ONE BILLET WRITES AND READS BACK, releasing among it:
+// its bound holds every list an application may name.
+func TestARunRecordWithTheLargestListIsReadBack(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-large", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { r.p.dropConns(spec.Name) })
+
+	rec := mustRecord(t, r.p, spec.Name)
+
+	label := strings.Repeat("a", 61)
+	for i := range 64 {
+		// FOUR LABELS AND A SUFFIX, 253 BYTES, each name its own.
+		rec.Hosts = append(rec.Hosts, fmt.Sprintf("%s.%s.%s.%s.x%02d", label, label, label, strings.Repeat("b", 63), i))
+	}
+
+	if len(rec.Hosts[0]) != 253 {
+		t.Fatalf("a host of %d bytes, want 253", len(rec.Hosts[0]))
+	}
+
+	rec.Registered, rec.Releasing = true, true
+
+	if err := r.p.rs.put(rec); err != nil {
+		t.Fatalf("put the largest record: %v", err)
+	}
+
+	got, found, err := r.p.rs.get(spec.Name)
+	if err != nil || !found || len(got.Hosts) != 64 {
+		t.Errorf("the largest record read back: %v, %v, %d hosts", found, err, len(got.Hosts))
 	}
 }
