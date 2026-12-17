@@ -63,6 +63,8 @@ func refuseRegisteredVolume(dir, lease string) error {
 		return errors.New("the node has no state directory, so whether its root pool holds the lease cannot be told")
 	}
 
+	// NO VOLUMES LOCK: the caller holds the node state directory's lock, which every writer of the
+	// registry holds too, and the registry is replaced by a rename, so no read sees half of one.
 	reg, err := thinpool.OpenRegistry(dir)
 	if err != nil {
 		return fmt.Errorf("whether the node's root pool holds %s could not be told: %w", lease, err)
