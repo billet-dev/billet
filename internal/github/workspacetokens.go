@@ -261,33 +261,25 @@ func NewWorkspaceTokensFromBroker(base string, target Target, appID, installatio
 	return WorkspaceTokens{&workspaceTokensState{
 		client: newWorkspacesHTTPClient(), request: defaultPolicyBounds.request, base: base, target: target,
 		appID: appID, installationID: installationID,
-		proof: &brokerProof{source: broker.Tokens(target, appID, installationID), now: time.Now,
-			renew: func() TokenSource { return broker.Tokens(target, appID, installationID) }},
+		proof:  &brokerProof{source: broker.Tokens(target, appID, installationID)},
 		broker: broker, now: time.Now,
 	}}
 }
 
 // brokerProof is a broker's read token as the proofs read with it, remembering what it was issued
-// so no answer of GitHub's carrying one back is read. There is never a JWT.
+// so no answer of GitHub's carrying one back is read. There is never a JWT, and nothing to forget:
+// the broker caches the token it hands out until shortly before it expires, and the broker wire
+// carries no word that GitHub refused one, so a token GitHub refuses stays could-not-tell until
+// the broker mints the next (#2230, as the runner App's read path has it).
 type brokerProof struct {
-	renew func() TokenSource
-	now   func() time.Time
+	source TokenSource
 
-	mu      sync.Mutex
-	source  TokenSource
-	renewed time.Time
-	issued  []string
+	mu     sync.Mutex
+	issued []string
 }
 
-// brokerProofRenewal bounds how often a token GitHub refused sends the broker a new question.
-const brokerProofRenewal = time.Minute
-
 func (b *brokerProof) InstallationToken(ctx context.Context) (Token, error) {
-	b.mu.Lock()
-	source := b.source
-	b.mu.Unlock()
-
-	tok, err := source.InstallationToken(ctx)
+	tok, err := b.source.InstallationToken(ctx)
 	if err != nil {
 		return Token{}, err //nolint:wrapcheck // the source's own words, read by Undecided.
 	}
@@ -305,18 +297,7 @@ func (b *brokerProof) InstallationToken(ctx context.Context) (Token, error) {
 	return tok, nil
 }
 
-// forget drops a read token GitHub refused, as a key's does: the source that cached it is replaced,
-// so the next proof asks the broker for another, at most once every brokerProofRenewal.
-func (b *brokerProof) forget(_ context.Context, bearer string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if !slices.Contains(b.issued, bearer) || b.now().Sub(b.renewed) < brokerProofRenewal {
-		return
-	}
-
-	b.source, b.renewed = b.renew(), b.now()
-}
+func (*brokerProof) forget(context.Context, string) {}
 
 func (*brokerProof) rememberJWT(string) {}
 
@@ -1338,13 +1319,13 @@ func foldKey(name string) string {
 	return b.String()
 }
 
-// exactlyAsked reports whether a minted token's permissions are what was asked,
-// with or without `metadata: read`.
 // HoldsExactly reports whether a token's stated grant is what was asked and nothing more, but the
 // metadata: read GitHub adds to every installation token (measured 2026-12-14,
 // docs/reference/records/pull-request-comments.md).
 func HoldsExactly(got, asked map[string]string) bool { return exactlyAsked(got, asked) }
 
+// exactlyAsked reports whether a minted token's permissions are what was asked,
+// with or without `metadata: read`.
 func exactlyAsked(got, asked map[string]string) bool {
 	for name, level := range asked {
 		if got[name] != level {
