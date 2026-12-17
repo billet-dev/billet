@@ -212,10 +212,17 @@ func TestAWorkspacesAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 		"    url: https://broker.internal:8443\n    client_key_path: /etc/billet/broker-client.key\n"),
 		"server:\n", ws+"    private_key_path: /etc/billet/ws.pem\nserver:\n", 1)
 
+	// BESIDE A BROKER (ADR-025's amendment, #2149) THE APP IS ITS IDS ALONE: a key path names a key the
+	// broker holds, and is refused by name; without one it loads.
 	_, err = loadServer(t, broker)
-	if err == nil || !strings.Contains(err.Error(), "server.token_broker is set: a broker mints no workspace token") ||
+	if err == nil || !strings.Contains(err.Error(), "workspaces_app.private_key_path is written and "+
+		"server.token_broker is set: the broker holds this App's key") ||
 		!strings.Contains(err.Error(), BrokerSecondAppsFollowUp) {
-		t.Errorf("a workspaces App beside a broker was not refused by name: %v", err)
+		t.Errorf("a workspaces App's key path beside a broker was not refused by name: %v", err)
+	}
+
+	if _, err := loadServer(t, strings.Replace(broker, "    private_key_path: /etc/billet/ws.pem\n", "", 1)); err != nil {
+		t.Errorf("a workspaces App beside a broker, its key the broker's, does not load: %v", err)
 	}
 
 	// AND WITHOUT THE BLOCK, BOTH LOAD, so the refusal is the block's.

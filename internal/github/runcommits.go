@@ -238,7 +238,7 @@ func (w WorkspaceTokens) readToken(ctx context.Context, repository string, repos
 		return RepositoryToken{}, nil, err
 	}
 
-	tok, err := w.mint(ctx, repositoryID, repository, branchReadToken)
+	tok, err := w.mintFor(ctx, repositoryID, repository, PurposeBranchRead)
 	if err != nil {
 		return RepositoryToken{}, nil, err
 	}

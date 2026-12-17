@@ -59,6 +59,10 @@ func unitWord(word string) bool {
 	return false
 }
 
+// IsUnitName reports whether word is a unit's name a refusal may carry (unitWord): what a
+// golden build's hold may name of what its barrier refused, as a fork's refusal does.
+func IsUnitName(word string) bool { return unitWord(word) }
+
 // RefusalCheck is where a fork's barrier refused it, as its guest said: a step of StepNames, a check
 // of RefusalChecks, and a unit's name, or none. The guest's word, which decides nothing.
 type RefusalCheck struct {

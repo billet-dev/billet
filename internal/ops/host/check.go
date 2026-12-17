@@ -353,6 +353,11 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 
 			report.github = worseGitHubVerdict(report.github, verdict)
 
+			// AND ITS SECOND APPS, through the same broker (#2149).
+			second := checkSecondApps(ctx, optionalKeys, env, cfg, target, skipNetworkProbes)
+			workspacesFailure = errors.Join(workspacesFailure, second.workspaces)
+			commentsFailure = errors.Join(commentsFailure, second.comments)
+
 			continue
 		}
 
@@ -398,18 +403,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// when every credential it holds is.
 		report.github = worseGitHubVerdict(report.github, verdict)
 
-		// THE TARGET'S WORKSPACES APP, if it has one: a verdict fails the check as
-		// the runner App's does, and could-not-tell and a missing key are said.
-		// KEPT APART, so a runner-group check further down that reports only the first
-		// GitHub failure still reports its own.
-		if err := checkWorkspacesApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes); err != nil {
-			workspacesFailure = errors.Join(workspacesFailure, err)
-		}
-
-		// AND ITS COMMENTS APP, held to the same three answers (#519).
-		if err := checkCommentsApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes); err != nil {
-			commentsFailure = errors.Join(commentsFailure, err)
-		}
+		second := checkSecondApps(ctx, optionalKeys, env, cfg, target, skipNetworkProbes)
+		workspacesFailure = errors.Join(workspacesFailure, second.workspaces)
+		commentsFailure = errors.Join(commentsFailure, second.comments)
 	}
 
 	// ONE FILE, ONE KEY, through any link (#2015): two App key paths that are one file on this host fail the
@@ -1627,5 +1623,22 @@ func printNodeMemory(env cli.Env, cfg *config.Config, c config.Contribution) {
 
 	for _, w := range c.Warnings {
 		fmt.Fprintf(env.Stdout, "         warning: %s\n", w)
+	}
+}
+
+// secondAppFailures is what a target's workspaces App and comments App failed with, each kept
+// apart, so a runner-group check further down that reports only the first GitHub failure still
+// reports its own (#519).
+type secondAppFailures struct{ workspaces, comments error }
+
+// checkSecondApps checks target's workspaces App and its comments App, if it has them: a
+// verdict fails the check as the runner App's does, and could-not-tell and a missing key are
+// said.
+func checkSecondApps(ctx context.Context, optionalKeys *keyReadBudget, env cli.Env, cfg *config.Config,
+	target config.GitHubTarget, skipNetworkProbes bool,
+) secondAppFailures {
+	return secondAppFailures{
+		workspaces: checkWorkspacesApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes),
+		comments:   checkCommentsApp(ctx, optionalKeys, env, cfg, target, skipNetworkProbes),
 	}
 }

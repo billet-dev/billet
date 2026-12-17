@@ -30,6 +30,12 @@ func checkWorkspacesApp(ctx context.Context, keys *keyReadBudget, env cli.Env, c
 		return nil
 	}
 
+	// A BROKER HOLDS ITS KEY (ADR-025's amendment, #2149): the broker proves the installation and mints.
+	if cfg.Server != nil && cfg.Server.TokenBroker != nil {
+		return checkSecondAppThroughBroker(ctx, env, cfg, target, "workspaces", w.AppID, w.InstallationID,
+			skipNetwork)
+	}
+
 	where := app.WorkspacesKeyLocation(cfg, target)
 
 	fmt.Fprintf(env.Stdout, "workspaces app %d, installation %d, key %s\n", w.AppID, w.InstallationID, where)

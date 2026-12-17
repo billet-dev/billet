@@ -1333,6 +1333,79 @@ func TestAnAdoptedGuestRunsOnTheNameItsFileRecords(t *testing.T) {
 	}
 }
 
+// AN ADOPTED GUEST'S OTHER NAMES A FLUSH TOOK ARE NOT WITHHELD UNTIL IT ENDS (#1344): its rules are
+// put back on the name its file records alone, so a name no map dispatches to it on any more leaves
+// its other names and the books, and can be drawn again; one a stale element still dispatches to it
+// on, in the routed table or the bridge's ports, stays, and so does every one while a map cannot be
+// read.
+func TestAnAdoptedGuestsNamesAFlushTookAreGivenBack(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		leave func(f *fakeNft)
+		kept  bool
+	}{
+		"both tables flushed": {leave: func(*fakeNft) {}},
+		"a stale element left in the routed table": {
+			leave: func(f *fakeNft) { f.routedGuests = guestsMap("bt-2", "job_"+guestKey) }, kept: true,
+		},
+		"a stale port left on the bridge": {
+			leave: func(f *fakeNft) { f.ports = guestsMap("bt-2", "fwd_"+guestKey) }, kept: true,
+		},
+		"a map that cannot be read": {leave: func(f *fakeNft) { f.failRoutedGuests = true }, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+			f.guests = guestsMap("bt-2", "job_"+guestKey)
+
+			h := aHost(t, f)
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			if a := h.live[guestKey]; a == nil || !slices.Contains(a.also, "bt-2") {
+				t.Fatalf("the adopted guest = %+v, want bt-2 among its names", a)
+			}
+
+			// THE FLUSH: nothing of the guest's is left, but perhaps something stale elsewhere.
+			f.mu.Lock()
+			f.tableListing = func(string) string { return `{"nftables":[]}` }
+			f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+			tc.leave(f)
+			before := len(f.scripts)
+			f.mu.Unlock()
+
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			f.mu.Lock()
+			reinstalled := slices.ContainsFunc(f.scripts[before:], func(s string) bool {
+				return strings.Contains(s, "add chain bridge billet_egress job_"+guestKey)
+			})
+			f.mu.Unlock()
+
+			h.mu.Lock()
+			a := h.live[guestKey]
+			primary := h.byIface[guestTap]
+			kept := a != nil && slices.Contains(a.also, "bt-2")
+			booked := h.byIface["bt-2"] == guestKey
+			h.mu.Unlock()
+
+			if a == nil || a.lost || primary != guestKey || !reinstalled {
+				t.Fatalf("after the flush the guest is %+v, %s booked to %q, its rules put back %v; want it served on "+
+					"its own name again", a, guestTap, primary, reinstalled)
+			}
+
+			if kept != tc.kept || booked != tc.kept {
+				t.Fatalf("after the flush, bt-2 among its names %v and booked to it %v; want both %v", kept, booked,
+					tc.kept)
+			}
+		})
+	}
+}
+
 // RULES WHOSE POLICY THIS PROCESS NEVER HELD TAKE A LIST'S OBJECTS WITH THEM, REPORT OR NOT
 // (#1296): a guest whose file could not be read and whose deny chain is gone may have had a
 // list, and keeping a report of it says nothing of which.
@@ -1608,5 +1681,70 @@ func TestAnUnparsableRecordDoesNotHoldAStaleName(t *testing.T) {
 
 	if err := h.NameFree(t.Context(), "bt-2", BridgePort); err != nil {
 		t.Fatalf("an unparsable record held the stale name: %v", err)
+	}
+}
+
+// A REMOVAL TAKES NO REFUSAL OF A NAME ANOTHER GUEST HOLDS (#1344): the bridge_ports and
+// closed_ports sets are keyed by the name alone, and a flush that stopped partway can take that
+// guest's dispatch and leave its refusals, so rules kept for later on that name, removed again,
+// would take its IP-layer and peer refusals with them; whatever the guest's kind, and whether or
+// not its entry still lists the name. A booking whose key is neither live nor found holds nothing.
+func TestARemovalTakesNoRefusalOfANameAnotherGuestHolds(t *testing.T) {
+	t.Parallel()
+
+	const other = "billet-fedcba9876543210"
+
+	for name, tc := range map[string]struct {
+		holder *attached
+		kept   bool
+	}{
+		"another bridge guest holds it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: BridgePort}}, kept: true,
+		},
+		"a booking no guest is behind": {},
+		"a routed guest holds it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: Routed}}, kept: true,
+		},
+		"a found guest whose entry no longer lists it": {
+			holder: &attached{Attachment: Attachment{Key: other, Interface: "bt-9", Kind: BridgePort}}, kept: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := preparedHost(t, f)
+
+			if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+				t.Fatal(err)
+			}
+
+			// THE NAME IS ANOTHER'S ON THE BOOKS, ITS DISPATCH FLUSHED AND THE REFUSALS LEFT.
+			h.mu.Lock()
+			h.byIface[guestTap] = other
+			if tc.holder != nil {
+				h.foundOnStart[other] = tc.holder
+			}
+			h.mu.Unlock()
+
+			f.mu.Lock()
+			f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+			f.bridgePorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+			f.closedPorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+			f.mu.Unlock()
+
+			h.Detach(t.Context(), guestKey)
+
+			script := scriptWith(t, f, "delete chain bridge billet_egress job_"+guestKey)
+
+			for _, refusal := range []string{
+				`delete element inet billet_egress_routed bridge_ports { "` + guestTap + `" }`,
+				`delete element bridge billet_egress closed_ports { "` + guestTap + `" }`,
+			} {
+				if took := strings.Contains(script, refusal); took == tc.kept {
+					t.Errorf("the removal took %q: %v, want %v:\n%s", refusal, took, !tc.kept, script)
+				}
+			}
+		})
 	}
 }

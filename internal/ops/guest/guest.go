@@ -384,6 +384,12 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 			}
 
 			return nil
+		}, func() []byte {
+			if barrier == nil {
+				return nil
+			}
+
+			return barrierOutput(barrier.UnfitWhy())
 		})
 	}
 

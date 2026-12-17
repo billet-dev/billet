@@ -1,0 +1,138 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BilletMicroVMList",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:ListMicrovms",
+        "lambda:ListMicrovmImages"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMImageRead",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetMicrovmImage",
+        "lambda:GetMicrovmImageVersion"
+      ],
+      "Resource": [
+        "arn:aws:lambda:us-west-2:000000000000:microvm-image:billet-*"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMRun",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:RunMicrovm",
+        "lambda:GetMicrovm",
+        "lambda:TerminateMicrovm",
+        "lambda:CreateMicrovmAuthToken"
+      ],
+      "Resource": [
+        "arn:aws:lambda:us-west-2:000000000000:microvm-image:billet-*"
+      ],
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/sh.billet.owner": "false"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMPassConnectors",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:PassNetworkConnector"
+      ],
+      "Resource": [
+        "arn:aws:lambda:us-west-2:aws:network-connector:aws-network-connector:HTTP_INGRESS",
+        "arn:aws:lambda:us-west-2:000000000000:network-connector:TFCONNECTOR",
+        "arn:aws:lambda:us-west-2:000000000000:network-connector:TFCONNECTOR:*"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMConnectorRead",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetNetworkConnector"
+      ],
+      "Resource": [
+        "arn:aws:lambda:us-west-2:000000000000:network-connector:TFCONNECTOR",
+        "arn:aws:lambda:us-west-2:000000000000:network-connector:TFCONNECTOR:*"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMNetworkRead",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMDenyInternetEgress",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:PassNetworkConnector"
+      ],
+      "Resource": [
+        "arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS",
+        "arn:aws:lambda:*:aws:network-connector:aws-network-connector:INTERNET_EGRESS:*"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMDenySuspend",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:SuspendMicrovm",
+        "lambda:ResumeMicrovm"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMAssumeImageBuilder",
+      "Effect": "Allow",
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::000000000000:role/TFIMAGEBUILDER"
+      ]
+    },
+    {
+      "Sid": "BilletMicroVMImageDelete",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:DeleteMicrovmImage"
+      ],
+      "Resource": [
+        "arn:aws:lambda:us-west-2:000000000000:microvm-image:billet-*"
+      ],
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/sh.billet.owner": "false"
+        }
+      }
+    },
+    {
+      "Sid": "BilletMicroVMArtifacts",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::tfartifactbucket/billet-microvm-images/*/billet-*"
+      ]
+    }
+  ]
+}
