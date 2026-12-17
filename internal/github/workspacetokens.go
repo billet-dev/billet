@@ -194,8 +194,33 @@ type workspaceTokensState struct {
 	key            AppKey
 	// proof mints the token the proof reads with: `metadata: read` alone, cached
 	// while it has a minute left, and never handed to anyone.
-	proof appKeyTokens
-	now   func() time.Time
+	proof proofSource
+	// broker, set for an App whose key a token broker holds (ADR-025's amendment, #2149), mints
+	// its one-repository tokens; nil, the key above does.
+	broker SecondAppBroker
+	now    func() time.Time
+}
+
+// proofSource is where a second App's proofs read with: its read token, and every credential it
+// sent or was issued, which no answer of GitHub's may carry back.
+type proofSource interface {
+	InstallationToken(ctx context.Context) (Token, error)
+	forget(ctx context.Context, bearer string)
+	rememberJWT(jwt string)
+	sent() []string
+	carriesCredential(body []byte) bool
+}
+
+// SecondAppBroker is a token broker as a second App's tokens come from it (ADR-025's amendment,
+// #2149): its read token, and a repository's token for a purpose billet names. *tokenbroker.Client
+// is one.
+type SecondAppBroker interface {
+	Tokens(target Target, appID, installationID int64) TokenSource
+	RepositoryToken(ctx context.Context, target Target, appID, installationID int64, purpose TokenPurpose,
+		repositoryID int64) (RepositoryToken, error)
+	// ReadToken is an installation's read token asked once, with the kind of App its registration
+	// names, empty from a broker too old to say: what `billet check` reads.
+	ReadToken(ctx context.Context, target Target, appID, installationID int64) (Token, string, error)
 }
 
 // newWorkspacesHTTPClient is the bounded client every workspaces request is made on.
@@ -224,6 +249,107 @@ func NewWorkspaceTokensAt(base string, target Target, appID, installationID int6
 			TokenScope{Permissions: map[string]string{"metadata": "read"}}),
 		now: time.Now,
 	}}
+}
+
+// NewWorkspaceTokensFromBroker is a target's second App whose key a token broker holds (ADR-025's
+// amendment, #2149): its proofs read through the broker's read token at base (empty is the real
+// GitHub), and its repository tokens are the broker's, for a purpose. It holds no key.
+func NewWorkspaceTokensFromBroker(base string, target Target, appID, installationID int64,
+	broker SecondAppBroker,
+) WorkspaceTokens {
+	if base == "" {
+		base = apiBase
+	}
+
+	return WorkspaceTokens{&workspaceTokensState{
+		client: newWorkspacesHTTPClient(), request: defaultPolicyBounds.request, base: base, target: target,
+		appID: appID, installationID: installationID,
+		proof:  &brokerProof{source: broker.Tokens(target, appID, installationID)},
+		broker: broker, now: time.Now,
+	}}
+}
+
+// brokerProof is a broker's read token as the proofs read with it, remembering what it was issued
+// so no answer of GitHub's carrying one back is read. There is never a JWT, and nothing to forget:
+// the broker caches the token it hands out until shortly before it expires, and the broker wire
+// carries no word that GitHub refused one, so a token GitHub refuses stays could-not-tell until
+// the broker mints the next (#2230, as the runner App's read path has it).
+type brokerProof struct {
+	source TokenSource
+
+	mu     sync.Mutex
+	issued []string
+}
+
+func (b *brokerProof) InstallationToken(ctx context.Context) (Token, error) {
+	tok, err := b.source.InstallationToken(ctx)
+	if err != nil {
+		return Token{}, err //nolint:wrapcheck // the source's own words, read by Undecided.
+	}
+
+	if err := CheckSecondAppReadToken(tok); err != nil {
+		return Token{}, err
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if !slices.Contains(b.issued, tok.Bearer()) {
+		b.issued = append(b.issued, tok.Bearer())
+		if len(b.issued) > maxSentCredentials {
+			b.issued = b.issued[len(b.issued)-maxSentCredentials:]
+		}
+	}
+
+	return tok, nil
+}
+
+func (*brokerProof) forget(context.Context, string) {}
+
+func (*brokerProof) rememberJWT(string) {}
+
+func (b *brokerProof) sent() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return slices.Clone(b.issued)
+}
+
+func (b *brokerProof) carriesCredential(body []byte) bool { return carriesAny(body, b.sent()) }
+
+// mintFor mints repository's token for purpose: the broker's where one holds the key, held to the
+// repository the proof named, else on the key, held to GitHub's answer. Every mint goes through here.
+func (w WorkspaceTokens) mintFor(ctx context.Context, repositoryID int64, repository string, purpose TokenPurpose,
+) (RepositoryToken, error) {
+	if w.broker == nil {
+		asked, ok := purpose.Permissions()
+		if !ok {
+			return RepositoryToken{}, errUnknownPurpose(purpose)
+		}
+
+		return w.mint(ctx, repositoryID, repository, asked)
+	}
+
+	tok, err := w.broker.RepositoryToken(ctx, w.target, w.appID, w.installationID, purpose, repositoryID)
+	if err != nil {
+		return RepositoryToken{}, err //nolint:wrapcheck // the broker client's own words, read by Undecided.
+	}
+
+	// RENAMED SINCE THE PROOF, as a key's mint refuses: the grant is the one repository, and what
+	// named it names it otherwise now.
+	if !strings.EqualFold(tok.Repository, repository) {
+		renamed := fmt.Errorf("%w: github: the repository %s reaches has been renamed since the proof",
+			errNoAnswer, boundedText(repository))
+
+		if err := w.Revoke(context.WithoutCancel(ctx), tok); err != nil {
+			return RepositoryToken{}, fmt.Errorf("%w; its token was not confirmed revoked: %w", renamed,
+				&UnrevokedTokens{Tokens: []RepositoryToken{UnbelievedToken(tok, w.now())}})
+		}
+
+		return RepositoryToken{}, renamed
+	}
+
+	return tok, nil
 }
 
 // ResolveRepository names a repository by GitHub's id, read by its owner/name
@@ -556,7 +682,7 @@ func (w WorkspaceTokens) Mint(ctx context.Context, req WorkspaceRequest) (Reposi
 		return RepositoryToken{}, err
 	}
 
-	return w.mint(ctx, proof.RepositoryID, proof.Repository, mintedPermissions)
+	return w.mintFor(ctx, proof.RepositoryID, proof.Repository, PurposeWorkspace)
 }
 
 // mint mints a token for the one repository by its id, named repository, carrying asked
@@ -1199,6 +1325,31 @@ func foldKey(name string) string {
 
 	return b.String()
 }
+
+// UnbelievedToken is tok, from an answer that was refused, with the latest expiry GitHub could have
+// given it as of now, so a caller asking again for its revocation does not stop early on an expiry
+// the refused answer stated.
+func UnbelievedToken(tok RepositoryToken, now time.Time) RepositoryToken {
+	tok.token = NewToken(tok.Bearer(), now.Add(repositoryTokenLife+repositoryTokenSkew), tok.Permissions())
+
+	return tok
+}
+
+// CheckSecondAppReadToken refuses a second App's read token from a broker that holds anything but
+// metadata: read, which is all a proof reads with: a token another registration's grant widened is
+// no answer to this App's question, so it is could-not-tell, never a proof (ADR-025's amendment).
+func CheckSecondAppReadToken(tok Token) error {
+	if !HoldsExactly(tok.Permissions(), map[string]string{"metadata": "read"}) {
+		return fmt.Errorf("%w: the broker's read token holds another grant than metadata: read", ErrTokenUnavailable)
+	}
+
+	return nil
+}
+
+// HoldsExactly reports whether a token's stated grant is what was asked and nothing more, but the
+// metadata: read GitHub adds to every installation token (measured 2026-12-14,
+// docs/reference/records/pull-request-comments.md).
+func HoldsExactly(got, asked map[string]string) bool { return exactlyAsked(got, asked) }
 
 // exactlyAsked reports whether a minted token's permissions are what was asked,
 // with or without `metadata: read`.

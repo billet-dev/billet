@@ -73,6 +73,16 @@ func NewCommentsAppAt(base string, target Target, appID, installationID int64, k
 		pending: &pendingRevocations{}, settle: settleBound}
 }
 
+// NewCommentsAppFromBroker is a target's comments App whose key a token broker holds (ADR-025's
+// amendment, #2149): its reads go through the broker's read token at base (empty is the real
+// GitHub), and a comment's token is the broker's.
+func NewCommentsAppFromBroker(base string, target Target, appID, installationID int64,
+	broker SecondAppBroker,
+) CommentsApp {
+	return CommentsApp{tokens: NewWorkspaceTokensFromBroker(base, target, appID, installationID, broker),
+		appID: appID, pending: &pendingRevocations{}, settle: settleBound}
+}
+
 // Settle asks again every revocation GitHub did not confirm, within settleBound and ctx: a token
 // expired is dropped before anything is asked, one confirmed is dropped, and every other one, asked
 // or not, is kept for the next Settle. It never holds a stop longer than its bound.
@@ -151,7 +161,7 @@ func (c CommentsApp) Open(ctx context.Context, repositoryID int64) (*CommentSess
 		return nil, err
 	}
 
-	tok, err := c.tokens.mint(ctx, repositoryID, repo.FullName, commentToken)
+	tok, err := c.tokens.mintFor(ctx, repositoryID, repo.FullName, PurposeComment)
 	if err != nil {
 		// A REFUSED MINT'S TOKENS ARE OWED THEIR REVOCATION TOO, whatever grant they carry.
 		if unrevoked, ok := errors.AsType[*UnrevokedTokens](err); ok {

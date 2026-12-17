@@ -655,7 +655,8 @@ github:
   # --workspaces --config <this file>` creates it and writes this block. Under
   # server.identity.backend: aws-ssm its key is the store's
   # github-workspaces-app-key and no private_key_path is written; a file key is not
-  # in backups yet (#991), and a token broker refuses the block (#2149).
+  # in backups yet (#991). Under server.token_broker the broker holds the key and
+  # mints its tokens, and the block names app_id and installation_id alone (#2149).
   # workspaces_app:
   #   app_id: 0
   #   installation_id: 0

@@ -93,8 +93,8 @@ func resolveSecondKey(ctx context.Context, cfg *config.Config, params func(*conf
 	which secondApp, target, path string,
 ) (github.AppKey, error) {
 	if cfg.Server != nil && cfg.Server.TokenBroker != nil {
-		return nil, fmt.Errorf("target %s's %s key is not on a brokered deployment: a broker mints no %s token "+
-			"yet (%s)", target, which.noun, which.noun, config.BrokerSecondAppsFollowUp)
+		return nil, fmt.Errorf("target %s's %s key is not on a brokered deployment: the broker holds it, and "+
+			"mints its tokens (ADR-025's amendment, %s)", target, which.noun, config.BrokerSecondAppsFollowUp)
 	}
 
 	if cfg.Server == nil || cfg.Server.IdentityBackendKind() != config.IdentitySSM {
