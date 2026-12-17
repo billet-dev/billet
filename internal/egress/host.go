@@ -2767,8 +2767,9 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	// A NEW SLICE, never one a reader outside the lifecycle lock may hold (heldBeside).
+	// NEW SLICES, never ones a reader outside the lifecycle lock may hold (heldBeside).
 	kept := slices.DeleteFunc(slices.Clone(a.also), func(iface string) bool { return !still[iface] })
+	dropped := func(iface string) bool { return iface != a.Interface && !slices.Contains(kept, iface) }
 
 	for _, iface := range a.also {
 		if !still[iface] && h.byIface[iface] == a.Key {
@@ -2777,6 +2778,7 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 	}
 
 	a.also = kept
+	a.closeOn = slices.DeleteFunc(slices.Clone(a.closeOn), func(t closeTarget) bool { return dropped(t.iface) })
 }
 
 // Serves says whether this process serves the guest of key under exactly want (Policy.Same): a
