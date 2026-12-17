@@ -249,6 +249,11 @@ func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator
 		user, by)
 }
 
+// ErrRemovalElsewhere is an owner's removal open on another backend or file system than this control
+// plane's homes: its operator abandons it before another is begun, and running the command again does
+// nothing else.
+var ErrRemovalElsewhere = errors.New("app: the owner's open removal was begun elsewhere")
+
 // ErrRemovalUnread is a run of a removal after which what became of it could not be read: it may be
 // done, abandoned or open, and its operator reads it (`billet workspaces homes removals`) before running
 // the command again.
@@ -281,10 +286,25 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 	switch {
 	case found && (open.Backend != config.HomesEFS || open.Place != e.homes.Where()):
 		// ONLY THE REMOVAL READ IS EVER CARRIED ON: one begun elsewhere is its operator's to abandon, and
-		// none is begun here in its place.
-		return open, fmt.Errorf("%w: removal %s of this owner's %s home at %s is open, and this control plane's "+
-			"homes are EFS at %s; abandon it to begin another", alloc.ErrHomeRemovalRefused, open.ID, open.Backend,
-			open.Place, e.homes.Where())
+		// none is begun here in its place. Said as it stands now, never as it was read.
+		refused := fmt.Errorf("%w: %w: removal %s of this owner's %s home at %s, and this control plane's homes "+
+			"are EFS at %s", alloc.ErrHomeRemovalRefused, ErrRemovalElsewhere, open.ID, open.Backend, open.Place,
+			e.homes.Where())
+
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+
+		current, recorded, readErr := e.ledger.HomeRemoval(record, open.ID)
+
+		switch {
+		case readErr != nil:
+			return open, errors.Join(refused, fmt.Errorf("%w: removal %s: %w", ErrRemovalUnread, open.ID, readErr))
+		case !recorded:
+			return open, errors.Join(refused, fmt.Errorf("%w: removal %s is not recorded", ErrRemovalUnread,
+				open.ID))
+		}
+
+		return current, refused
 	case !found:
 		if err := efsRemovalAvailable(ctx, e.ledger, e.homes.FileSystem(), e.now()); err != nil {
 			return alloc.HomeRemoval{}, err
@@ -334,6 +354,9 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 		return r, errors.Join(runErr, fmt.Errorf("%w: removal %s: %w", ErrRemovalUnread, r.ID, err))
 	case !found:
 		return r, errors.Join(runErr, fmt.Errorf("%w: removal %s is not recorded", ErrRemovalUnread, r.ID))
+	case errors.Is(runErr, ErrHomeGoneUnrecorded) && !got.Open && !got.Abandoned:
+		// A FINISH WHOSE ANSWER WAS LOST, read back recorded done, is done.
+		return got, nil
 	}
 
 	return got, runErr
@@ -533,7 +556,7 @@ func (x efsRun) emptyStep(ctx context.Context, r alloc.HomeRemoval, last string)
 	switch {
 	case err != nil:
 		return emptyOutcome{}, fmt.Errorf("%w; run the command again once %s has passed", err,
-			until.UTC().Format(time.RFC3339))
+			at.Add(removalStepFence).UTC().Format(time.RFC3339))
 	case reply.NotTaken:
 		return emptyOutcome{kind: emptyNotTaken, node: reply.Node}, x.note(ctx, r.ID,
 			fmt.Sprintf("node %s took nothing; the next node is asked", reply.Node))

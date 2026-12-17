@@ -403,6 +403,9 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// PAST THE SHORTER WINDOW, INSIDE THE LONGER: only a fence that kept the longer refuses.
+	advance(2 * time.Minute)
+
 	if err := abandon(other.ID); !errors.Is(err, ErrHomeRemovalRefused) {
 		t.Fatalf("a later dispatch's earlier fence moved the fence back: abandonment answered %v", err)
 	}

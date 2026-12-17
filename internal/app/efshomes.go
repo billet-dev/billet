@@ -258,7 +258,10 @@ func (h *EFSHomes) RemovalTarget(ctx context.Context, owner agentauth.Owner) (st
 		case notFound(err):
 		case err != nil:
 			return "", fmt.Errorf("app: describe owner %s's access point %s: %w", owner, recorded.ID, err)
-		case efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner):
+		case !efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner):
+		case ap.LifeCycleState == "deleted" || ap.LifeCycleState == "deleting":
+			dying = append(dying, ap.ID)
+		default:
 			theirs[ap.ID] = true
 		}
 	}

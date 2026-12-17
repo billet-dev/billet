@@ -81,7 +81,7 @@ func (h *runHomes) inWindow(ctx context.Context, what string) {
 
 	until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
 	if !bounded || err != nil || !deadline.Before(until) || until.Before(h.now().Add(removalStepFence-
-		removalGoneWait)) {
+		time.Second)) {
 		h.mu.Lock()
 		h.outside = append(h.outside, fmt.Sprintf("%s (deadline %v %t, window %q at %s)", what, deadline, bounded,
 			r.AttemptedUntil, h.now()))
@@ -1126,9 +1126,10 @@ func TestARemovalOpenElsewhereIsNeverReplaced(t *testing.T) {
 	run.ledger = &readThenAbandoned{Allocator: f.a}
 
 	got, err := run.remove(t.Context(), 9, 10, "operator ana")
-	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "abandon it") ||
-		got.ID != r.ID {
-		t.Fatalf("remove: %+v, %v; want the removal open elsewhere, refused", got, err)
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || !errors.Is(err, ErrRemovalElsewhere) || got.ID != r.ID ||
+		got.Open || !got.Abandoned {
+		t.Fatalf("remove: %+v, %v; want the removal begun elsewhere refused, said as it stands now, abandoned", got,
+			err)
 	}
 
 	if _, open, err := f.a.OpenHomeRemoval(t.Context(), 9, 10); err != nil || open {
@@ -1138,5 +1139,30 @@ func TestARemovalOpenElsewhereIsNeverReplaced(t *testing.T) {
 	if f.homes.asked != 0 || len(f.homes.authorized) != 0 || len(f.emptier.asks) != 0 {
 		t.Errorf("its target asked %d times, tagged %v, %d emptyings; want nothing", f.homes.asked,
 			f.homes.authorized, len(f.emptier.asks))
+	}
+}
+
+// lostFinish is a ledger whose every finish is recorded and its answer lost.
+type lostFinish struct{ *alloc.Allocator }
+
+func (l lostFinish) FinishHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
+	if err := l.Allocator.FinishHomeRemovalOfRun(ctx, id, run, detail); err != nil {
+		return err
+	}
+
+	return errors.New("the ledger's answer was lost")
+}
+
+// A FINISH WHOSE ANSWER WAS LOST, READ BACK DONE, IS DONE (#1465): never said unrecorded to the operator.
+func TestAFinishWhoseAnswerWasLostIsDone(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	run := f.run()
+	run.ledger = lostFinish{Allocator: f.a}
+
+	got, err := run.remove(t.Context(), 9, 10, "operator ana")
+	if err != nil || got.Open || got.Abandoned {
+		t.Fatalf("remove: %+v, %v; want it done", got, err)
 	}
 }

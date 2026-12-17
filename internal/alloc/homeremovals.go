@@ -468,11 +468,9 @@ func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail st
 
 // FinishHomeRemovalOfRun records open removal id proved done by run, only while run holds it.
 func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
-	now := ts(a.now())
-
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.FinishHomeRemovalOfRun(ctx, ledgerdb.FinishHomeRemovalOfRunParams{ID: id, Run: run,
-			Detail: boundRemovalDetail(detail), FinishedAt: now})
+			Detail: boundRemovalDetail(detail), FinishedAt: ts(a.now())})
 	})
 }
 

@@ -258,5 +258,11 @@ func TestAnAccessPointBeingDeletedIsNeverNothingToRemove(t *testing.T) {
 			t.Errorf("an access point of theirs %s: target %q, %v; want it refused, never nothing", state, target,
 				err)
 		}
+
+		// THE LEDGER'S OWN RECORD OF IT, judged as the listing is.
+		if target, err := h.RemovalTarget(ctx, agentauth.Owner{Org: 7, User: 8}); err == nil || target != "" {
+			t.Errorf("an access point of theirs %s the ledger records: target %q, %v; want it refused", state,
+				target, err)
+		}
 	}
 }

@@ -425,7 +425,56 @@ func TestAContradictoryResultIsNeverNothingTaken(t *testing.T) {
 	server.plane = contradictoryPlane{socketPlane{wire}}
 
 	if code, reply := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusOK ||
-		reply.NotTaken || reply.Unanswered == "" {
-		t.Errorf("a contradictory result: %d %+v; want it unanswered, never nothing taken", code, reply)
+		reply.NotTaken || reply.Unanswered == "" || reply.Answer != nil {
+		t.Errorf("a contradictory result: %d %+v; want it unanswered, no answer, never nothing taken", code, reply)
+	}
+}
+
+// A REPLY THE CLIENT CANNOT READ AS EXACTLY ONE THING IS NEVER AN ANSWER (#1465): through the socket, a
+// reply saying two things, an emptied answer of a negative count, one with something after it, and one
+// of a status no refusal has, are each could-not-tell, never an answer and never nothing asked.
+func TestAReplyTheClientCannotReadIsNeverAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"two things":       {http.StatusOK, `{"node":"n","answer":{"outcome":"emptied","removed":1},"not_taken":true}`},
+		"a negative count": {http.StatusOK, `{"node":"n","answer":{"outcome":"emptied","removed":-1}}`},
+		"something after":  {http.StatusOK, `{"node":"n","not_taken":true}{}`},
+		"another status":   {http.StatusInternalServerError, `{"node":"n","not_taken":true}`},
+	} {
+		cfg := socketConfig(t)
+
+		ln, err := listenOperator(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(answer.status)
+			if _, err := io.WriteString(w, answer.body); err != nil {
+				t.Errorf("write the reply: %v", err)
+			}
+		}), ReadHeaderTimeout: 10 * time.Second}
+
+		served := make(chan error, 1)
+
+		go func() { served <- srv.Serve(ln) }()
+
+		reply, err := EmptyHomeThrough(t.Context(), cfg, HomeEmptyAsk{Removal: "r", Run: "x"})
+
+		if closeErr := srv.Close(); closeErr != nil {
+			t.Errorf("close the server: %v", closeErr)
+		}
+
+		if serveErr := <-served; !errors.Is(serveErr, http.ErrServerClosed) {
+			t.Errorf("serve: %v", serveErr)
+		}
+
+		if err == nil || errors.Is(err, ErrNothingAsked) || errors.Is(err, ErrNoController) || reply.Answer != nil {
+			t.Errorf("a reply of %s: %+v, %v; want could-not-tell", name, reply, err)
+		}
 	}
 }
