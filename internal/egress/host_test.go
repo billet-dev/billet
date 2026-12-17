@@ -3125,13 +3125,18 @@ func TestRulesKeptForLaterAreBookedUnderTheNamesNoOtherHolds(t *testing.T) {
 	h := aHost(t, newFakeNft())
 	h.Prepare(t.Context())
 
-	const other, alsoName = "billet-other", "bw-3"
+	const other, alsoName, danglingName = "billet-other", "bw-3", "bw-4"
 
+	// ANOTHER GUEST FOUND ON THE PRIMARY NAME, AND A BOOKING NO GUEST IS BEHIND on another, which a
+	// rescan that lost a name can leave and which holds nothing.
 	h.mu.Lock()
+	h.foundOnStart[other] = &attached{Attachment: Attachment{Key: other, Interface: guestTap, Kind: BridgePort},
+		removalOnly: true}
 	h.byIface[guestTap] = other
+	h.byIface[danglingName] = "billet-gone"
 	h.mu.Unlock()
 
-	kept := &attached{Attachment: aGuest(), also: []string{alsoName}}
+	kept := &attached{Attachment: aGuest(), also: []string{alsoName, danglingName}}
 	h.keepForLater(kept)
 
 	h.mu.Lock()
@@ -3139,9 +3144,9 @@ func TestRulesKeptForLaterAreBookedUnderTheNamesNoOtherHolds(t *testing.T) {
 	found := h.foundOnStart[guestKey]
 	h.mu.Unlock()
 
-	if books[guestTap] != other || books[alsoName] != guestKey {
-		t.Fatalf("the books after keeping rules for later = %v, want %s still %s's and %s %s's", books, guestTap,
-			other, alsoName, guestKey)
+	if books[guestTap] != other || books[alsoName] != guestKey || books[danglingName] != guestKey {
+		t.Fatalf("the books after keeping rules for later = %v, want %s still %s's and %s and %s %s's", books,
+			guestTap, other, alsoName, danglingName, guestKey)
 	}
 
 	if found != kept || !kept.removalOnly {

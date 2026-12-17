@@ -1260,10 +1260,31 @@ func (h *Host) bookFoundLocked(a *attached) {
 	h.foundOnStart[a.Key] = a
 
 	for _, iface := range a.interfaces() {
-		if holder, held := h.byIface[iface]; !held || holder == a.Key {
+		if h.heldByOtherLocked(iface, a.Key) == nil {
 			h.byIface[iface] = a.Key
 		}
 	}
+}
+
+// heldByOtherLocked is the guest other than key the books give iface, when that guest is live or
+// found and holds iface itself; nil otherwise, a booking no such guest is behind (a rescan that
+// lost a name can leave one) counting as none. The caller holds mu.
+func (h *Host) heldByOtherLocked(iface, key string) *attached {
+	holder, held := h.byIface[iface]
+	if !held || holder == key {
+		return nil
+	}
+
+	other := h.live[holder]
+	if other == nil {
+		other = h.foundOnStart[holder]
+	}
+
+	if other == nil || !slices.Contains(other.interfaces(), iface) {
+		return nil
+	}
+
+	return other
 }
 
 // listMap is a verdict map's elements, none if it is not there.
@@ -4117,21 +4138,25 @@ func (h *Host) dispatchOf(ctx context.Context, a *attached) (dispatch, error) {
 			return d, err
 		}
 
-		// NOR ONE THE BOOKS GIVE ANOTHER GUEST (#1344): a flush that stopped partway can take that
-		// guest's dispatch and leave its refusals, which are its own until its removal.
+		// NOR ONE ANOTHER BRIDGE GUEST HOLDS ON THE BOOKS (#1344): a flush that stopped partway can
+		// take that guest's dispatch and leave its refusals, which are its own until its removal.
+		// Only a bridge guest's removal takes them, so one a routed guest holds still goes here.
+		candidates := slices.Concat(a.interfaces(), d.guests, d.ports)
+		others := map[string]bool{}
+
 		h.mu.Lock()
-		books := maps.Clone(h.byIface)
+		for _, iface := range candidates {
+			if other := h.heldByOtherLocked(iface, a.Key); other != nil && other.Kind == BridgePort {
+				others[iface] = true
+			}
+		}
 		h.mu.Unlock()
 
-		for _, iface := range slices.Concat(a.interfaces(), d.guests, d.ports) {
+		for _, iface := range candidates {
 			job, inGuests := guests[iface]
 			fwd, inPorts := ports[iface]
 
-			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) {
-				continue
-			}
-
-			if holder, booked := books[iface]; booked && holder != a.Key {
+			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) || others[iface] {
 				continue
 			}
 
