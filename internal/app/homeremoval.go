@@ -747,7 +747,11 @@ type homeAbandonLedger interface {
 // abandonHold is how long an EFS removal's abandon claims it for: its untag, a step's whole window, its
 // untag again and its own ledger writes, each bounded, with slack, so its final write lands while it
 // still holds the removal.
-const abandonHold = removalUntagBound + removalStepFence + removalUntagBound + 30*time.Second
+const abandonHold = removalUntagBound + removalStepFence + removalUntagBound + 30*time.Second + abandonSlack
+
+// abandonSlack is how much of an abandon's hold its untags and reads never reach, past which only its own
+// final write, held by the ledger to the claim, runs.
+const abandonSlack = 15 * time.Second
 
 // AbandonHomeRemoval is `billet workspaces homes abandon`: an operator gives up open removal id, asked
 // by by. An EFS removal's abandon waits out whatever step of a run may still run, by the removal's
@@ -777,7 +781,7 @@ func AbandonHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Alloca
 		homes = h
 	}
 
-	return abandonHomeRemoval(ctx, a, homes, id, by, untaggedByHand, time.Now(), sleepCtx)
+	return abandonHomeRemoval(ctx, a, homes, id, by, untaggedByHand, time.Now, sleepCtx)
 }
 
 // ErrRemovalTagLeft is an EFS removal's abandon refused while this control plane reaches no access
@@ -788,7 +792,7 @@ var ErrRemovalTagLeft = errors.New("the removal's authority is on an access poin
 // abandonHomeRemoval is AbandonHomeRemoval over a ledger, homes and a wait a test replaces; homes is
 // nil where the deployment's homes are not EFS.
 func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemovalRevoker, id, by string,
-	untaggedByHand bool, now time.Time, sleep func(context.Context, time.Duration) error,
+	untaggedByHand bool, now func() time.Time, sleep func(context.Context, time.Duration) error,
 ) error {
 	r, found, err := a.HomeRemoval(ctx, id)
 
@@ -809,24 +813,32 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return err
 	case r.Backend != config.HomesEFS:
 		return a.AbandonHomeRemoval(ctx, id, by)
-	case until.After(now):
+	case until.After(now()):
 		return fmt.Errorf("%w: a run of removal %s may still be running until %s; abandon it after",
 			alloc.ErrHomeRemovalRefused, id, r.AttemptedUntil)
 	}
 
 	reaches := homes != nil && homes.Where() == r.Place
 
+	// THE HOLD, a context made before the claim and ending before it passes: every untag and read of the
+	// abandon runs inside it, so none is sent once the claim it holds the removal by has passed.
+	holdCtx, cancelHold := context.WithTimeout(ctx, abandonHold-abandonSlack)
+	defer cancelHold()
+
+	holdUntil := now().Add(abandonHold)
+
 	revoke := func() error {
 		if !reaches {
 			return nil
 		}
 
-		untagCtx, cancel := context.WithTimeout(ctx, removalUntagBound)
+		untagCtx, cancel := context.WithTimeout(holdCtx, removalUntagBound)
 		defer cancel()
 
 		if err := homes.RevokeRemoval(untagCtx, r.Target, r.ID); err != nil {
 			return fmt.Errorf("removal %s's authority could not be taken off access point %s, so it is not "+
-				"abandoned: %w", id, r.Target, err)
+				"abandoned, and this abandon holds it until its claim passes (%s); run the abandon again after: %w",
+				id, r.Target, holdUntil.UTC().Format(time.RFC3339), err)
 		}
 
 		return nil
@@ -851,11 +863,11 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 
 	held := "abandon." + suffix
 
-	if err := a.ClaimHomeRemovalRun(ctx, id, r.Target, held, now.Add(abandonHold)); err != nil {
+	if err := a.ClaimHomeRemovalRun(holdCtx, id, r.Target, held, holdUntil); err != nil {
 		return err
 	}
 
-	claimed, found, err := a.HomeRemoval(ctx, id)
+	claimed, found, err := a.HomeRemoval(holdCtx, id)
 
 	switch {
 	case err != nil:
@@ -874,12 +886,13 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 	// A STEP'S WHOLE WINDOW ON THIS CLOCK, whatever the ledger says: a restored row's window says nothing
 	// of a step sent since the backup it came from.
 	if err := sleep(ctx, removalStepFence); err != nil {
-		return fmt.Errorf("removal %s's authority is off its access point, and it was not abandoned: %w", id, err)
+		return fmt.Errorf("removal %s's authority is off its access point, and it was not abandoned; this abandon "+
+			"holds it until %s, and the abandon run again after takes it: %w", id, mark.AttemptedUntil, err)
 	}
 
 	// A TAG A RESTORED LEDGER FORGOT, sent before the abandon began, has landed by now: taken off again,
 	// only while the abandon still holds the removal.
-	again, found, err := a.HomeRemoval(ctx, id)
+	again, found, err := a.HomeRemoval(holdCtx, id)
 
 	switch {
 	case err != nil:
@@ -890,6 +903,12 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return fmt.Errorf("%w: the abandon no longer holds removal %s (the ledger was put back to before its "+
 			"claim), so nothing more is taken off and it is not abandoned; abandon it again",
 			alloc.ErrHomeRemovalRefused, id)
+	}
+
+	// ITS CLAIM NOT YET PASSED, by this clock, or nothing more is taken off.
+	if !holdUntil.After(now()) {
+		return fmt.Errorf("%w: this abandon's claim of removal %s passed while it waited, so nothing more is taken off "+
+			"and it is not abandoned; abandon it again", alloc.ErrHomeRemovalRefused, id)
 	}
 
 	if err := revoke(); err != nil {

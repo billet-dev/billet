@@ -245,6 +245,10 @@ func TestAnEmptyingIsRelayedOnlyForTheRunThatHoldsItsRemoval(t *testing.T) {
 			a.Home.AccessPoint = targetB
 			a.Home.AccessPointARN = strings.Replace(a.Home.AccessPointARN, targetA, targetB, 1)
 		},
+		"of a home in another region": func(a *HomeEmptyAsk) {
+			a.Home.Region = "us-east-1"
+			a.Home.AccessPointARN = strings.Replace(a.Home.AccessPointARN, "us-west-2", "us-east-1", 1)
+		},
 		"naming another file system": func(a *HomeEmptyAsk) { a.FileSystem = "fs-0123456789abcdef9" },
 		"of a home on another":       func(a *HomeEmptyAsk) { a.Home.FileSystem = "fs-0123456789abcdef9" },
 		"ended":                      func(a *HomeEmptyAsk) { a.NotAfter = now.Add(-time.Second) },

@@ -846,7 +846,7 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 		return ctx.Err()
 	}
 
-	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now(), wait); !errors.Is(err,
+	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now, wait); !errors.Is(err,
 		alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 0 {
 		t.Fatalf("an abandon while a run may run: %v after revoking %v; want it refused, nothing revoked", err,
 			homes.revoked)
@@ -855,7 +855,7 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 	f.past()
 	homes.err = errors.New("ThrottlingException")
 
-	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now(), wait); err == nil ||
+	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now, wait); err == nil ||
 		!removalOf(t, f.a, 10, r.ID).Open {
 		t.Fatalf("an abandon whose untag failed: %v; want it refused, the removal open", err)
 	}
@@ -885,7 +885,7 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 		}
 	}
 
-	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now(), wait); !errors.Is(err,
+	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now, wait); !errors.Is(err,
 		alloc.ErrHomeRemovalRefused) || !removalOf(t, f.a, 10, r.ID).Open {
 		t.Fatalf("an abandon whose claim a restore took away: %v; want it refused, the removal open", err)
 	}
@@ -900,7 +900,7 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 	waited, homes.revoked = nil, nil
 	f.past()
 
-	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now(), wait); err != nil {
+	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now, wait); err != nil {
 		t.Fatalf("an abandon once no run may run: %v", err)
 	}
 
@@ -914,6 +914,8 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 			"it before and after the wait", got, homes.revoked, revokedAtWait, targetA)
 	}
 
+	onWait = nil
+
 	// ELSEWHERE: refused until its operator says the tag came off by hand.
 	other, err := f.a.BeginHomeRemoval(ctx, 9, 20, config.HomesEFS, "efs us-east-1 fs-0123456789abcdef9", targetB,
 		"operator ana")
@@ -923,17 +925,15 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 
 	homes.revoked = nil
 
-	if err := abandonHomeRemoval(ctx, f.a, homes, other.ID, "operator ana", false, f.clock.now(), wait); !errors.Is(err,
+	if err := abandonHomeRemoval(ctx, f.a, homes, other.ID, "operator ana", false, f.clock.now, wait); !errors.Is(err,
 		ErrRemovalTagLeft) || !strings.Contains(err.Error(), "untag-resource") || len(homes.revoked) != 0 {
 		t.Fatalf("an abandon of a removal elsewhere: %v after revoking %v; want it refused, saying how", err,
 			homes.revoked)
 	}
 
-	if err := abandonHomeRemoval(ctx, f.a, homes, other.ID, "operator ana", true, f.clock.now(), wait); err != nil {
+	if err := abandonHomeRemoval(ctx, f.a, homes, other.ID, "operator ana", true, f.clock.now, wait); err != nil {
 		t.Fatalf("an abandon of a removal elsewhere, untagged by hand: %v", err)
 	}
-
-	onWait = nil
 
 	if got := removalOf(t, f.a, 20, other.ID); got.Open || len(homes.revoked) != 0 {
 		t.Errorf("the removal elsewhere reads %+v after revoking %v; want it abandoned, nothing revoked here", got,
@@ -941,7 +941,7 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 	}
 
 	if err := abandonHomeRemoval(ctx, f.a, homes, strings.Repeat("f", 32), "operator ana", false,
-		f.clock.now(), wait); err == nil {
+		f.clock.now, wait); err == nil {
 		t.Error("an abandon of a removal not recorded answered nil")
 	}
 }
@@ -1272,7 +1272,7 @@ func TestAnAbandonActsNotAtAllOnADamagedRecord(t *testing.T) {
 			homes := &revoker{place: removalPlace}
 			waited := false
 
-			err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, "operator ana", false, f.clock.now(),
+			err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, "operator ana", false, f.clock.now,
 				func(context.Context, time.Duration) error { waited = true; return nil })
 			if !errors.Is(err, alloc.ErrHomeRemovalDamaged) || len(homes.revoked) != 0 || waited {
 				t.Fatalf("an abandon of a removal %s: %v after revoking %v (waited %t); want it refused as damaged, "+
@@ -1346,5 +1346,26 @@ func TestAFinishRefusedOnARolledBackRecordIsSaidUnreachable(t *testing.T) {
 	got, err := run.remove(t.Context(), 9, 10, "operator ana")
 	if !errors.Is(err, ErrHomeUnreachable) || !got.Open || got.Phase != alloc.HomeRemovalEmptied {
 		t.Fatalf("remove: %+v, %v; want it open, emptied, said unreachable", got, err)
+	}
+}
+
+// AN ABANDON WHOSE CLAIM PASSES WHILE IT WAITS TAKES NOTHING MORE OFF (#1465): paused past its hold, its
+// second untag is never sent, it is refused, and the removal stays open.
+func TestAnAbandonWhoseClaimPassedTakesNothingMoreOff(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	r := f.staged(t, alloc.HomeRemovalAdmitted)
+	homes := &revoker{place: removalPlace}
+
+	err := abandonHomeRemoval(t.Context(), f.a, homes, r.ID, "operator ana", false, f.clock.now,
+		func(ctx context.Context, d time.Duration) error {
+			f.clock.advance(abandonHold + time.Second)
+
+			return ctx.Err()
+		})
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(homes.revoked) != 1 || !removalOf(t, f.a, 10, r.ID).Open {
+		t.Fatalf("an abandon paused past its hold: %v after revoking %v; want it refused, one untag, the removal "+
+			"open", err, homes.revoked)
 	}
 }

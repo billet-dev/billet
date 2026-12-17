@@ -562,6 +562,23 @@ func TestAnAbandonIsTakenOnlyWhileItHoldsTheRemoval(t *testing.T) {
 		t.Fatalf("a run while the abandon holds the removal answered %v; want it refused", err)
 	}
 
+	// ANOTHER RUN UNDER THE CLAIM'S OWN WINDOW abandons nothing: the run is the claim's as much as its window.
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: "other",
+		AttemptedUntil: held.AttemptedUntil}); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon under another run's name answered %v; want it refused", err)
+	}
+
+	// ITS RUN UNDER ANOTHER WINDOW, or no mark at all, abandons nothing.
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: held.Run,
+		AttemptedUntil: ts(at.Add(3 * time.Minute))}); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon under its run with another window answered %v; want it refused", err)
+	}
+
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{}); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon with no mark answered %v; want it refused", err)
+	}
+
 	// ANOTHER CLAIM'S MARK, as a ledger put back to before the abandon's claim would hold, abandons nothing.
 	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: "run-a",
 		AttemptedUntil: ts(at.Add(-time.Minute))}); !errors.Is(err, ErrHomeRemovalRefused) {

@@ -128,7 +128,7 @@ func (s *operatorServer) emptyHome(w http.ResponseWriter, r *http.Request) {
 
 	// AN ANSWER WAITED FOR NO LONGER THAN THE EMPTYING'S WINDOW AND THE NODE'S REACH, inside the step's
 	// window the run recorded.
-	ctx, cancel := context.WithDeadline(r.Context(), ask.NotAfter.Add(homeEmptyAnswer))
+	ctx, cancel := context.WithTimeout(r.Context(), ask.NotAfter.Add(homeEmptyAnswer).Sub(s.now()))
 	defer cancel()
 
 	target, err := s.emptyingNode(ctx, ask.FileSystem, ask.After, s.now())
@@ -195,7 +195,8 @@ func (s *operatorServer) admitEmptying(ctx context.Context, ask HomeEmptyAsk) er
 	switch {
 	case ask.Removal == "" || ask.Run == "":
 		return errors.New("an emptying names its removal and its run")
-	case ask.FileSystem != s.homes.fileSystem || ask.Home.FileSystem != s.homes.fileSystem:
+	case ask.FileSystem != s.homes.fileSystem || ask.Home.FileSystem != s.homes.fileSystem ||
+		config.EFSHomesPlace(ask.Home.Region, ask.Home.FileSystem) != s.homes.place:
 		return fmt.Errorf("an emptying names file system %q and a home on %q, and this control plane's homes are "+
 			"on %s", ask.FileSystem, ask.Home.FileSystem, s.homes.fileSystem)
 	case !ask.NotAfter.After(now) || ask.NotAfter.After(now.Add(homeEmptyWindow+homeEmptySkew)):

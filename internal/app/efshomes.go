@@ -418,6 +418,10 @@ func (h *EFSHomes) AuthorizeRemoval(ctx context.Context, target, authority strin
 // ledger restored from before its latest authorization still takes that one off. Anything that could
 // not be read is an error.
 func (h *EFSHomes) RevokeRemoval(ctx context.Context, target, removal string) error {
+	if removal == "" {
+		return errors.New("a revocation names the removal whose tag it takes off")
+	}
+
 	carries := func() (bool, error) {
 		ap, err := h.efs.DescribeAccessPoint(ctx, target)
 
