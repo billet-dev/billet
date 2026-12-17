@@ -444,6 +444,8 @@ type Provider struct {
 	mountIDFn         func(path string) (uint64, error)
 	bootIDPath        string
 	kernelRelease     func() (string, error)
+	// checkKVM is whether this machine can run a hardware-accelerated guest; a test answers it.
+	checkKVM func() error
 	// cgroupUnreadSaid is when cgroupKnown last said a cgroup could not be read, in unix nanoseconds.
 	cgroupUnreadSaid atomic.Int64
 
@@ -798,6 +800,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.mountIDFn = mountIDOf
 	p.bootIDPath = "/proc/sys/kernel/random/boot_id"
 	p.kernelRelease = kernelRelease
+	p.checkKVM = checkKVM
 	p.cpuSysfs = cpuSysfs
 	p.createNS = func() (netNamespace, error) {
 		ns, err := workspacenet.Create()

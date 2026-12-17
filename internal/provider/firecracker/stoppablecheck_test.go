@@ -2,9 +2,6 @@ package firecracker
 
 import (
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -34,37 +31,23 @@ func TestAHostWhereNoMicroVMCouldBeStoppedFailsTheCheck(t *testing.T) {
 	}
 }
 
-// THE CHECK ASKS IT, read from its source, since CheckHost needs /dev/kvm before it gets there and most
-// machines running the suite have none.
-func TestTheHostCheckAsksWhetherAMicroVMCouldBeStopped(t *testing.T) {
+// THE CHECK REFUSES IT, run whole: a host whose kernel offers no cgroup.kill fails CheckHost with why,
+// and one every launch passes does not fail it there, the machine's own KVM answered by a test.
+func TestTheHostCheckRefusesAHostWhereNoMicroVMCouldBeStopped(t *testing.T) {
 	t.Parallel()
 
-	parsed, err := parser.ParseFile(token.NewFileSet(), "preflight.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
+	h := newHarness(t)
+	h.p.checkKVM = func() error { return nil }
+	h.p.lookPath = func(bin string) (string, error) { return "/usr/sbin/" + bin, nil }
+
+	if _, err := h.p.CheckHost(t.Context(), false); err != nil {
+		t.Fatalf("CheckHost on a host every launch passes = %v", err)
 	}
 
-	asked := false
+	h.p.kernelRelease = func() (string, error) { return "5.10.0-1234-generic", nil }
 
-	for _, d := range parsed.Decls {
-		f, ok := d.(*ast.FuncDecl)
-		if !ok || f.Name.Name != "CheckHost" || f.Body == nil {
-			continue
-		}
-
-		ast.Inspect(f.Body, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "checkStoppable" {
-					asked = true
-				}
-			}
-
-			return true
-		})
-	}
-
-	if !asked {
-		t.Fatal("CheckHost does not ask checkStoppable")
+	if _, err := h.p.CheckHost(t.Context(), false); err == nil || !strings.Contains(err.Error(), "cgroup.kill") {
+		t.Fatalf("CheckHost on kernel 5.10 = %v, want it refused for cgroup.kill", err)
 	}
 }
 

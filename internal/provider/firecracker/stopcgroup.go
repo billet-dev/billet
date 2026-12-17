@@ -677,7 +677,10 @@ func (p *Provider) cgroupKnown(j jail) cgroupState {
 	case err != nil:
 		// SAID, AT MOST EVERY TEN MINUTES (#1403): a host whose cgroups cannot be read lists every
 		// VMM as one that may run, which is right, and otherwise says nothing of why.
-		if last := p.cgroupUnreadSaid.Load(); time.Since(time.Unix(0, last)) > cgroupUnreadEvery &&
+		// A CLOCK STEPPED BACK since it was last said, which time.Unix carries no monotonic reading
+		// to see, is no reason to stay silent: said again.
+		last := p.cgroupUnreadSaid.Load()
+		if since := time.Since(time.Unix(0, last)); (since > cgroupUnreadEvery || since < 0) &&
 			p.cgroupUnreadSaid.CompareAndSwap(last, time.Now().UnixNano()) {
 			p.log.Warn("could not read a microVM's cgroup, so it is listed as one that may still run",
 				"jail", j.id, "error", err)

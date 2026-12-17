@@ -59,7 +59,7 @@ func (p *Provider) CheckHost(ctx context.Context, needsRootResize bool) (HostRep
 	// KVM FIRST, because it is the one that cannot be worked around and the one an
 	// operator is most likely to be missing — a VM without nested virtualisation
 	// enabled, or a kernel module that was never loaded.
-	if err := checkKVM(); err != nil {
+	if err := p.checkKVM(); err != nil {
 		return report, err
 	}
 
