@@ -66,6 +66,5 @@ func TestAStackIsSaidInBilletsWords(t *testing.T) {
 				t.Errorf("%+v was said\n%s\nwant it to say %q", tc.state, got, want)
 			}
 		}
-
 	}
 }
