@@ -3992,7 +3992,18 @@ func (p *Provider) runState(ctx context.Context, j jail) (bool, bool, error) {
 			"billet cannot say whether %s is running", j.id, bounded(info.ID), j.id)
 	}
 
-	return info.State == stateRunning, false, nil
+	// ONLY THE STATES THE API DOCUMENTS (#1403), as notExecuting holds them: an answer it does not
+	// (none, or one a later version adds) is neither running nor stopped, and a recovery destroys
+	// what is not running.
+	switch info.State {
+	case stateRunning:
+		return true, false, nil
+	case statePaused, stateNotStarted:
+		return false, false, nil
+	}
+
+	return false, false, fmt.Errorf("firecracker: %s answers the state %s, which is not one billet knows, so "+
+		"whether it is running cannot be told", j.id, bounded(info.State))
 }
 
 // execRunner runs the jailer or ip, and returns standard output.

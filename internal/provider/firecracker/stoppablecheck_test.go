@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"cmp"
 	"errors"
 	"log/slog"
 	"os"
@@ -117,5 +118,41 @@ func TestAUIDACleanupStillOwesIsNotReaped(t *testing.T) {
 
 	if !h.p.reapClaim(claim) {
 		t.Fatal("a uid was not reaped once its holder's lifecycle record had gone")
+	}
+}
+
+// A VMM STATE BILLET DOES NOT KNOW IS NEITHER RUNNING NOR STOPPED (#1403): the listing read every answer
+// but Running as stopped, and a recovery destroys what is not running, so a state a later Firecracker adds
+// would have its jobs destroyed. Running is running, Paused and Not started are what they were, and any
+// other answer is could-not-tell.
+func TestAVMMStateBilletDoesNotKnowIsNeitherRunningNorStopped(t *testing.T) {
+	t.Parallel()
+
+	for state, want := range map[string]struct{ running, known bool }{
+		stateRunning:    {running: true, known: true},
+		statePaused:     {known: true},
+		stateNotStarted: {known: true},
+		"Hibernating":   {},
+		"":              {},
+	} {
+		t.Run(cmp.Or(state, "no state"), func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			_, vmm := h.launch(t)
+
+			vmm.mu.Lock()
+			vmm.state = state
+			vmm.mu.Unlock()
+
+			running, ended, err := h.p.runState(t.Context(), h.p.jailFor(theInstance))
+
+			switch {
+			case want.known && (err != nil || running != want.running || ended):
+				t.Fatalf("runState of %q = %v, %v, %v; want running %v", state, running, ended, err, want.running)
+			case !want.known && (err == nil || !strings.Contains(err.Error(), "not one billet knows")):
+				t.Fatalf("runState of %q = %v, %v, %v; want could-not-tell", state, running, ended, err)
+			}
+		})
 	}
 }

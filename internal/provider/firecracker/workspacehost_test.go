@@ -1280,18 +1280,24 @@ func TestAForkFoundNotExecutingIsJudgedAgainUnderTheLock(t *testing.T) {
 
 			_, err = h.p.LaunchWorkspace(t.Context(), aCheckoutSpec(t), "gold-1", want)
 
-			_, found, ferr := h.p.Find(t.Context(), theInstance)
-			if ferr != nil {
-				t.Fatalf("Find: %v", ferr)
-			}
-
+			// A STATE THE API DOES NOT DOCUMENT IS COULD-NOT-TELL TO FIND TOO (#1403), which has no
+			// running or stopped to answer it with: the fork is left, its jail still there.
 			if tc.unknown {
-				if err == nil || !strings.Contains(err.Error(), "not one billet knows to be stopped") || !found {
-					t.Fatalf("a fork answering %q = %v, found %t, want it left with could-not-tell", tc.state,
-						err, found)
+				_, _, ferr := h.p.Find(t.Context(), theInstance)
+				_, statErr := os.Stat(h.p.jailFor(theInstance).dir())
+
+				if err == nil || !strings.Contains(err.Error(), "not one billet knows") || statErr != nil ||
+					ferr == nil || !strings.Contains(ferr.Error(), "not one billet knows") {
+					t.Fatalf("a fork answering %q = %v, its jail %v, Find %v; want it left, with could-not-tell",
+						tc.state, err, statErr, ferr)
 				}
 
 				return
+			}
+
+			_, found, ferr := h.p.Find(t.Context(), theInstance)
+			if ferr != nil {
+				t.Fatalf("Find: %v", ferr)
 			}
 
 			if !tc.resumed {
