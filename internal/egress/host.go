@@ -2714,10 +2714,69 @@ func (h *Host) reinstallWith(ctx context.Context, a *attached, b binding, gone b
 		return
 	}
 
+	h.forgetFlushedNames(ctx, a)
+
 	a.admitMu.Lock()
 	defer a.admitMu.Unlock()
 
 	a.admitted = map[netip.Addr]struct{}{}
+}
+
+// forgetFlushedNames drops from a's other names, and from the books where they are a's, each one no
+// map in either table dispatches to a's chains any more (#1344): a flush takes their elements and a
+// reinstall puts back only a's own interface's, so they would stay withheld until a ended. A name a
+// stale element in the other table still holds stays, and a map that cannot be read drops nothing.
+func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
+	h.mu.Lock()
+	also := slices.Clone(a.also)
+	h.mu.Unlock()
+
+	if len(also) == 0 {
+		return
+	}
+
+	still := map[string]bool{}
+
+	for _, kind := range []Kind{BridgePort, Routed} {
+		family, table, _ := strings.Cut(kind.table(), " ")
+
+		names := []string{"guests"}
+		if kind == BridgePort {
+			names = append(names, "ports")
+		}
+
+		for _, m := range names {
+			elements, err := h.listMap(ctx, family, table, m)
+			if err != nil {
+				return
+			}
+
+			for _, e := range elements {
+				var iface string
+				if err := json.Unmarshal(e.key, &iface); err != nil {
+					return
+				}
+
+				if e.target == "job_"+a.Key || e.target == "fwd_"+a.Key {
+					still[iface] = true
+				}
+			}
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	// A NEW SLICE, never one a reader outside the lifecycle lock may hold (heldBeside).
+	kept := slices.DeleteFunc(slices.Clone(a.also), func(iface string) bool { return !still[iface] })
+
+	for _, iface := range a.also {
+		if !still[iface] && h.byIface[iface] == a.Key {
+			delete(h.byIface, iface)
+		}
+	}
+
+	a.also = kept
 }
 
 // Serves says whether this process serves the guest of key under exactly want (Policy.Same): a

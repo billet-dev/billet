@@ -1333,6 +1333,55 @@ func TestAnAdoptedGuestRunsOnTheNameItsFileRecords(t *testing.T) {
 	}
 }
 
+// AN ADOPTED GUEST'S OTHER NAMES A FLUSH TOOK ARE NOT WITHHELD UNTIL IT ENDS (#1344): its rules are
+// put back on the name its file records alone, so a name no map dispatches to it on any more leaves
+// its other names and the books, and can be drawn again; one a stale element in the other table
+// still dispatches to it on stays.
+func TestAnAdoptedGuestsNamesAFlushTookAreGivenBack(t *testing.T) {
+	t.Parallel()
+
+	for name, staleInRouted := range map[string]bool{"both tables flushed": false, "a stale element left": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+			f.guests = guestsMap("bt-2", "job_"+guestKey)
+
+			h := aHost(t, f)
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			if a := h.live[guestKey]; a == nil || !slices.Contains(a.also, "bt-2") {
+				t.Fatalf("the adopted guest = %+v, want bt-2 among its names", a)
+			}
+
+			// THE FLUSH: nothing of the guest's is left, but perhaps one stale element elsewhere.
+			f.mu.Lock()
+			f.tableListing = func(string) string { return `{"nftables":[]}` }
+			f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+			if staleInRouted {
+				f.routedGuests = guestsMap("bt-2", "job_"+guestKey)
+			}
+			f.mu.Unlock()
+
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			h.mu.Lock()
+			a := h.live[guestKey]
+			kept := a != nil && slices.Contains(a.also, "bt-2")
+			booked := h.byIface["bt-2"] == guestKey
+			h.mu.Unlock()
+
+			if kept != staleInRouted || booked != staleInRouted {
+				t.Fatalf("after the flush, bt-2 among its names %v and booked to it %v; want both %v", kept, booked,
+					staleInRouted)
+			}
+		})
+	}
+}
+
 // RULES WHOSE POLICY THIS PROCESS NEVER HELD TAKE A LIST'S OBJECTS WITH THEM, REPORT OR NOT
 // (#1296): a guest whose file could not be read and whose deny chain is gone may have had a
 // list, and keeping a report of it says nothing of which.
