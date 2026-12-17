@@ -797,13 +797,21 @@ func removeOnMount(dir *os.File, mount regularfile.Mount, name string,
 		return fmt.Errorf("%s: %w", child.Name(), errAcrossMount)
 	}
 
-	names, err := child.Readdirnames(-1)
-	if err != nil {
-		return err
-	}
+	// A BATCH AT A TIME, as RemoveAll reads: the chroot is the VMM account's to fill.
+	for {
+		names, err := child.Readdirnames(1024)
 
-	for _, n := range names {
-		if err := removeOnMount(child, mount, n, mountOf); err != nil {
+		for _, n := range names {
+			if err := removeOnMount(child, mount, n, mountOf); err != nil {
+				return err
+			}
+		}
+
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
 			return err
 		}
 	}

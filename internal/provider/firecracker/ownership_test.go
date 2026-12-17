@@ -1673,3 +1673,68 @@ func TestAJailsRemovalUsesTheRemovalThatNeverCrossesAMount(t *testing.T) {
 			"entries beside it removed on its mount alone, and never by RemoveAll", onMount, removeAll)
 	}
 }
+
+// A REMAINDER HIDES NO JAIL OF ITS LEASE IN ANOTHER EXEC DIRECTORY (#1383): a List still reports the
+// live one and runs no lifecycle cleanup of its lease, and a Destroy, once the remainder is gone, finds
+// the live one and destroys it, rather than finish a teardown of a jail that is still there.
+func TestARemainderHidesNoJailOfItsLeaseElsewhere(t *testing.T) {
+	t.Parallel()
+
+	setup := func(t *testing.T) (*harness, jail, string) {
+		t.Helper()
+
+		h := newHarness(t)
+		h.launch(t)
+
+		live := h.p.jailFor(theInstance)
+
+		// AN EXEC DIRECTORY SORTED FIRST, holding only a removal's remainder of the same lease.
+		remainder := filepath.Join(h.p.cfg.ChrootBase, "aa-firecracker", theInstance)
+		if err := os.MkdirAll(remainder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		return h, live, remainder
+	}
+
+	t.Run("a List", func(t *testing.T) {
+		t.Parallel()
+
+		h, _, remainder := setup(t)
+
+		instances, err := h.p.List(t.Context())
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+
+		if !slices.ContainsFunc(instances, func(i *Instance) bool { return i.ID == theInstance }) {
+			t.Fatalf("List = %v, want the live jail reported", instances)
+		}
+
+		if _, err := os.Lstat(h.p.lifecycleFile(theInstance)); err != nil {
+			t.Fatalf("a live jail's lease had its lifecycle cleanup run: %v", err)
+		}
+
+		if _, err := os.Lstat(remainder); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the remainder is still there: %v", err)
+		}
+	})
+
+	t.Run("a Destroy", func(t *testing.T) {
+		t.Parallel()
+
+		h, live, remainder := setup(t)
+
+		if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+			t.Fatalf("Destroy: %v", err)
+		}
+
+		if _, err := os.Lstat(live.dir()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the live jail behind the remainder was not destroyed: %v", err)
+		}
+
+		if _, err := os.Lstat(remainder); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the remainder is still there: %v", err)
+		}
+	})
+}

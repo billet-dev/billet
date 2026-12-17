@@ -2939,15 +2939,22 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 		return err
 	}
 
-	// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): gone, under the lease's lock, and the lifecycle
-	// cleanup below finishes what that removal began.
-	if found {
+	// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): gone, under the lease's lock, and the lease looked
+	// for again, so a jail of it in another exec directory is found; with none, the lifecycle cleanup
+	// below finishes what that removal began.
+	for found {
 		gone, err := j.removeIfRemainder()
 		if err != nil {
-			return fmt.Errorf("firecracker: look for a microVM at %s: %w", j.dir(), err)
+			return fmt.Errorf("firecracker: remove what a removal left of %s: %w", j.dir(), err)
 		}
 
-		found = !gone
+		if !gone {
+			break
+		}
+
+		if j, found, err = p.findJail(id); err != nil {
+			return err
+		}
 	}
 
 	authorized, err := p.authorizeLifecycle(id, j, found)
@@ -3814,6 +3821,10 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 	var instances []*Instance
 	jails := make(map[string]struct{})
 
+	// A REMOVAL'S EMPTY REMAINDER (#1383), removed, and the names a jail of any exec directory still
+	// holds: a remainder hides no jail of its lease in another.
+	remainders, held := map[string]bool{}, map[string]bool{}
+
 	// EVERY DIRECTORY A JAILER HAS BUILT IN, not just this binary's — see execDirs.
 	// A version bump behind the stable symlink the reference host uses would
 	// otherwise make every guest started before it vanish from the inventory, and a
@@ -3854,16 +3865,20 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			owner, err := ownerOf(j)
 			if err != nil {
 				// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383), and its lease's lifecycle cleanup
-				// finishes below; anything else that names no owner still stops the list.
-				if gone, rmErr := j.removeIfRemainder(); rmErr == nil && gone {
-					delete(jails, name)
+				// finishes below unless another exec directory holds a jail of it; anything else that
+				// names no owner still stops the list, with why the remainder could not go.
+				gone, rmErr := j.removeIfRemainder()
+				if rmErr == nil && gone {
+					remainders[name] = true
 
 					continue
 				}
 
-				return nil, fmt.Errorf("firecracker: read which deployment owns %s: %w",
-					j.dir(), err)
+				return nil, errors.Join(fmt.Errorf("firecracker: read which deployment owns %s: %w",
+					j.dir(), err), rmErr)
 			}
+
+			held[name] = true
 
 			if owner != p.owner {
 				continue
@@ -3878,6 +3893,12 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
 
 			instances = append(instances, inst)
+		}
+	}
+
+	for name := range remainders {
+		if !held[name] {
+			delete(jails, name)
 		}
 	}
 
