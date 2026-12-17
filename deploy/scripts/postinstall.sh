@@ -385,10 +385,11 @@ update_timers() {
 }
 
 # disable_timers disables and stops both update timers, a timer systemd says is not
-# installed quietly left alone, but never one it could not read, one whose unit names an
-# `[Install] Also=` (`systemctl disable` follows it, and would take another unit's
-# enablement along without a word), or one whose stop would carry to another unit (a
-# service PartOf it, bound to it, or named by its PropagatesStopTo).
+# installed quietly left alone, but never one it could not read whole, one whose unit
+# names an `[Install] Also=` (`systemctl disable` follows it, and would take another
+# unit's enablement along without a word), or one whose stop would reach another unit
+# (one PartOf it, bound to it, requiring it, named by its PropagatesStopTo or OnSuccess,
+# or a SuccessAction other than none).
 disable_timers() {
     if [ ! -d /run/systemd/system ]; then
         echo "billet: systemd is not running (this looks like an image build or a chroot), so" >&2
@@ -401,31 +402,41 @@ disable_timers() {
     fi
 
     for timer in billet-upgrade.timer billet-images-refresh.timer; do
-        if ! state=$(systemctl show --property=LoadState --property=ConsistsOf --property=BoundBy \
-            --property=PropagatesStopTo -- "${timer}" 2>/dev/null); then
+        if ! state=$(systemctl show --property=LoadState --property=ActiveState --property=UnitFileState \
+            --property=ConsistsOf --property=BoundBy --property=RequiredBy --property=PropagatesStopTo \
+            --property=OnSuccess --property=SuccessAction -- "${timer}" 2>/dev/null); then
             echo "billet: ${timer} could not be read, so it was left as it is, though ${CONF}" >&2
-            echo "        says release.automatic is false; run \`systemctl disable --now ${timer}\`." >&2
+            echo "        says release.automatic is false; reinstall the package once it reads." >&2
             continue
         fi
 
+        # ABSENT ONLY ON systemd's WHOLE WORD FOR IT: not-found, inactive, no unit file.
         case "${state}" in
             *LoadState=not-found*)
-                continue
+                if printf '%s\n' "${state}" | grep -qx 'ActiveState=inactive' &&
+                    printf '%s\n' "${state}" | grep -qx 'UnitFileState='; then
+                    continue
+                fi
                 ;;
         esac
 
-        printf '%s\n' "${state}" | grep -Eq '^(ConsistsOf|BoundBy|PropagatesStopTo)=.+'
-        carried=$?
+        # EVERY PROPERTY SAID, EACH AS IT MUST BE, or it is not disabled.
+        whole=yes
+        for line in LoadState=loaded ConsistsOf= BoundBy= RequiredBy= PropagatesStopTo= OnSuccess= SuccessAction=none; do
+            printf '%s\n' "${state}" | grep -qx "${line}" || whole=no
+        done
+
         unit=$(systemctl cat "${timer}" 2>/dev/null)
         read_status=$?
         printf '%s\n' "${unit}" | grep -Eq '^[[:space:]]*Also[[:space:]]*='
         also=$?
 
-        if [ "${carried}" -ne 1 ] || [ "${read_status}" -ne 0 ] || [ "${also}" -ne 1 ]; then
-            echo "billet: ${timer} names an [Install] Also=, a stop that would carry to another" >&2
-            echo "        unit, or could not be read, so it was not disabled: disabling it could take" >&2
-            echo "        another unit with it. ${CONF} says release.automatic is false; see" >&2
-            echo "        \`systemctl cat ${timer}\` and run \`systemctl disable --now ${timer}\`." >&2
+        if [ "${whole}" != yes ] || [ "${read_status}" -ne 0 ] || [ "${also}" -ne 1 ]; then
+            echo "billet: ${timer} names an [Install] Also=, a stop that would reach another unit," >&2
+            echo "        or could not be read whole, so it was not disabled: disabling it could take" >&2
+            echo "        another unit with it. ${CONF} says release.automatic is false; resolve what" >&2
+            echo "        \`systemctl cat ${timer}\` and \`systemctl show ${timer}\` name, then reinstall" >&2
+            echo "        the package or run \`billet local up\`." >&2
             continue
         fi
 

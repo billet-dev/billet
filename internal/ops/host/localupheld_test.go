@@ -248,12 +248,13 @@ func TestCheckHoldsAPinnedHostsUpgradeTimerOff(t *testing.T) {
 		{"enabled", "active", nil, " is enabled, though release.automatic is false: its runs do nothing"},
 		{"disabled", "active", nil, " is disabled but still active"},
 		{"", "inactive", nil, " is not installed here, so it schedules nothing"},
+		{"", "active", nil, "could not tell how"},
 		{"linked", "inactive", nil, "could not tell how"},
 		{"", "", errors.New("no systemd"), "could not tell how"},
 	} {
 		timerState = func(context.Context, string) (string, string, string, error) {
 			load := "loaded"
-			if c.unitFile == "" && c.active == "inactive" {
+			if c.unitFile == "" {
 				load = "not-found"
 			}
 

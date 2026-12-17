@@ -124,16 +124,18 @@ func TestUpDoesNotAdviseRestoringAHeldTimer(t *testing.T) {
 	}
 }
 
-// A TIMER THAT IS NOT INSTALLED SCHEDULES NOTHING, and is said so (#2222).
-func TestUpSaysAnAbsentHeldTimerSchedulesNothing(t *testing.T) {
+// A TIMER SYSTEMD NAMES NO UNIT-FILE STATE FOR IS LEFT AND SAID (#2222): an empty state is not
+// proof of absence, so up neither acts on it nor says it schedules nothing.
+func TestUpLeavesAHeldTimerWithNoUnitFileState(t *testing.T) {
 	f := &fakeConverger{enabled: map[string]string{deploy.ImagesRefreshTimerName: ""}}
 
 	var out bytes.Buffer
 
 	holdTimer(t.Context(), cli.Env{Stdout: &out}, f, deploy.ImagesRefreshTimerName)
 
-	if len(f.trace) != 0 || !strings.Contains(out.String(), "not installed here and schedules nothing") {
-		t.Errorf("an absent timer was acted on or said wrongly: %v %q", f.trace, out.String())
+	if len(f.trace) != 0 || !strings.Contains(out.String(), `systemd says ""`) ||
+		strings.Contains(out.String(), "schedules nothing") {
+		t.Errorf("a timer with no unit-file state was acted on or said wrongly: %v %q", f.trace, out.String())
 	}
 }
 
@@ -188,7 +190,11 @@ func TestUpArmsTheBackupWhenTheConfigurationBreaksUnderTheLock(t *testing.T) {
 	}
 
 	out := capture(t, func() {
-		_ = runLocalUp(t.Context(), processEnv(), upOptions{configPath: cfg, servicePath: cfg})
+		// WHAT UP ANSWERS IS NOT THIS TEST'S: a configuration broken under the lock may fail a later
+		// step; what it did with the timers before that is.
+		if err := runLocalUp(t.Context(), processEnv(), upOptions{configPath: cfg, servicePath: cfg}); err != nil {
+			t.Logf("up answered %v", err)
+		}
 	})
 
 	trace := strings.Join(f.trace, " → ")

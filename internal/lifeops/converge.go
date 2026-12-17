@@ -1654,37 +1654,39 @@ func (c *Converger) StartTimer(ctx context.Context, unit string) error {
 
 // StopTimer stops a timer unit and proves it disarmed: inactive or failed, so its next elapse
 // is scheduled nowhere. A timer has no process to wait for, as StartTimer says, and a service it
-// started is not stopped with it. A stop that would carry to another unit (one PartOf it, bound to
-// it, or named by its PropagatesStopTo, which an operator's override can add) is refused before
-// anything is stopped, as is one whose dependents could not be read.
+// started is not stopped with it. A stop that would reach another unit (one PartOf it, bound to it,
+// requiring it, named by its PropagatesStopTo or OnSuccess, or a SuccessAction other than none, any
+// of which an operator's override can add) is refused before anything is stopped, as is one whose
+// dependents could not be read whole.
 func (c *Converger) StopTimer(ctx context.Context, unit string) error {
 	ctx, cancel := c.inspector.bounded(ctx)
 	defer cancel()
 
 	deps, err := c.inspector.exec(ctx, []string{"show", "--property=ConsistsOf", "--property=BoundBy",
-		"--property=PropagatesStopTo", "--", unit})
+		"--property=RequiredBy", "--property=PropagatesStopTo", "--property=OnSuccess",
+		"--property=SuccessAction", "--", unit})
 	if err != nil {
 		return fmt.Errorf("read what stopping %s would stop: %w", unit, err)
 	}
 
-	seen := map[string]bool{}
+	said := map[string]string{}
 
 	for line := range strings.SplitSeq(string(deps), "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-
-		seen[key] = true
-
-		if strings.TrimSpace(value) != "" {
-			return fmt.Errorf("%s was not stopped: its stop would carry to %s (%s)", unit, strings.TrimSpace(value), key)
+		if key, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			said[key] = strings.TrimSpace(value)
 		}
 	}
 
-	for _, key := range []string{"ConsistsOf", "BoundBy", "PropagatesStopTo"} {
-		if !seen[key] {
+	for _, key := range timerStopReach {
+		value, ok := said[key]
+
+		switch {
+		case !ok:
 			return fmt.Errorf("%s was not stopped: systemd did not say its %s", unit, key)
+		case key == "SuccessAction" && value != "none":
+			return fmt.Errorf("%s was not stopped: its stop would run SuccessAction=%s", unit, value)
+		case key != "SuccessAction" && value != "":
+			return fmt.Errorf("%s was not stopped: its stop would reach %s (%s)", unit, value, key)
 		}
 	}
 
@@ -1703,6 +1705,9 @@ func (c *Converger) StopTimer(ctx context.Context, unit string) error {
 
 	return nil
 }
+
+// timerStopReach is every property through which a timer's stop could reach beyond it.
+var timerStopReach = []string{"ConsistsOf", "BoundBy", "RequiredBy", "PropagatesStopTo", "OnSuccess", "SuccessAction"}
 
 // Restarted is what RestartIfRunning did to a unit.
 type Restarted struct {

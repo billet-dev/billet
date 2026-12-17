@@ -489,8 +489,8 @@ func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
 		return
 	}
 
-	switch {
-	case enablement.Enabled == lifeops.Yes:
+	switch enablement.Enabled {
+	case lifeops.Yes:
 		// A DISABLE CAN REMOVE LINKS AND STILL FAIL, so what it did is read whatever it answered.
 		before := neighbourEnablement(ctx, c, timer)
 		disableErr := c.Disable(ctx, timer)
@@ -503,12 +503,7 @@ func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
 
 			return
 		}
-	case enablement.Enabled == lifeops.No:
-	case enablement.How == "":
-		fmt.Fprintf(env.Stdout, "timer    %s: systemd names no unit file for it, so it is not installed here and "+
-			"schedules nothing\n", timer)
-
-		return
+	case lifeops.No:
 	default:
 		fmt.Fprintf(env.Stdout, "timer    %s: systemd says %q, a state billet has no rule for, so it was left as it "+
 			"is, though release.automatic is false\n", timer, enablement.How)
@@ -517,8 +512,8 @@ func holdTimer(ctx context.Context, env cli.Env, c converger, timer string) {
 	}
 
 	if err := c.StopTimer(ctx, timer); err != nil {
-		fmt.Fprintf(env.Stdout, "timer    %s: disabled but not stopped (%v); run: systemctl stop %s\n",
-			timer, err, timer)
+		fmt.Fprintf(env.Stdout, "timer    %s: disabled but not stopped (%v); resolve what its stop would reach, "+
+			"then run billet local up again\n", timer, err)
 
 		return
 	}

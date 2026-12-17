@@ -1297,7 +1297,7 @@ func reportHeldTimer(ctx context.Context, env cli.Env, label, timer, consequence
 	switch {
 	case err != nil:
 		fmt.Fprintf(env.Stdout, "%-8s could not tell how %s stands: %v\n", label, timer, err)
-	case load == "not-found":
+	case load == "not-found" && unitFile == "" && active == "inactive":
 		fmt.Fprintf(env.Stdout, "%-8s %s is not installed here, so it schedules nothing\n", label, timer)
 	case unitFile == "disabled" && (active == "inactive" || active == "failed"):
 		fmt.Fprintf(env.Stdout, "%-8s %s is off, as release.automatic: false asks; %s\n", label, timer, consequence)

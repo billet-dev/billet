@@ -335,15 +335,29 @@ for a in "$@"; do last=$a; done
 if [ "$1" = show ]; then
     [ "${last}" != "${UNREADABLE_TIMER:-}" ] || exit 1
     if [ "${last}" = "${ABSENT_TIMER:-}" ]; then
-        printf 'LoadState=not-found\nConsistsOf=\nBoundBy=\nPropagatesStopTo=\n'
+        all='LoadState=not-found ActiveState=inactive UnitFileState= ConsistsOf= BoundBy= RequiredBy= PropagatesStopTo= OnSuccess= SuccessAction=none'
     elif [ "${last}" = "${CARRIED_TIMER:-}" ]; then
-        printf 'LoadState=loaded\nConsistsOf=billet-server.service\nBoundBy=\nPropagatesStopTo=\n'
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy=billet-server.service PropagatesStopTo= OnSuccess= SuccessAction=none'
+    elif [ "${last}" = "${INCOMPLETE_TIMER:-}" ]; then
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy='
     else
-        printf 'LoadState=loaded\nConsistsOf=\nBoundBy=\nPropagatesStopTo=\n'
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= PropagatesStopTo= OnSuccess= SuccessAction=none'
     fi
+    # ONLY WHAT WAS ASKED, as systemctl show --property answers.
+    for a in "$@"; do
+        case "${a}" in
+            --property=*)
+                want=${a#--property=}
+                for kv in ${all}; do
+                    [ "${kv%%=*}" != "${want}" ] || printf '%s\n' "${kv}"
+                done
+                ;;
+        esac
+    done
     exit 0
 fi
 if [ "$1" = cat ]; then
+    [ "$2" != "${UNCATTABLE_TIMER:-}" ] || exit 1
     printf '[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n'
     [ "$2" != "${ALSO_TIMER:-}" ] || printf 'Also=billet-backup.timer\n'
     exit 0
@@ -390,7 +404,7 @@ grep -F 'names an [Install] Also=' /also.err
 
 # NOTHING ACTED ON BUT WHAT WAS READ: a timer whose stop would carry to a service, or one systemd
 # could not be asked about, is not disabled; one it says is not installed is left quietly.
-for var in CARRIED_TIMER UNREADABLE_TIMER ABSENT_TIMER; do
+for var in CARRIED_TIMER UNREADABLE_TIMER ABSENT_TIMER INCOMPLETE_TIMER UNCATTABLE_TIMER; do
     answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
     env "${var}=billet-upgrade.timer" PATH="/shim:${PATH}" sh /postinstall.sh 2>/held.err
     if grep -qx 'systemctl disable --now billet-upgrade.timer' /calls; then
