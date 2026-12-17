@@ -272,6 +272,67 @@ func TestAFlushedTableIsNotTakenWhileTheLastOwnersGuestRuns(t *testing.T) {
 	}
 }
 
+// A NODE WAITING FOR THE TABLES DRAWS NO NAME THE LAST OWNER HOLDS A RECORD OF (#1344): a device
+// of its own on such a name reads to its takeover as that owner's guest still running, so under
+// steady load, drawing the lowest free name, it would refuse itself for as long as it was busy.
+// It passes over that name alone while it does not own the tables, and draws it again once it
+// does.
+func TestANodeWaitingForTheTablesPassesOverTheLastOwnersNames(t *testing.T) {
+	t.Parallel()
+
+	lock := filepath.Join(t.TempDir(), "egress.lock")
+	f := newFakeNft()
+
+	first := aHost(t, f, WithExclusionFile(lock))
+	first.Prepare(t.Context())
+
+	if err := first.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	first.Close()
+	waitReleased(t, lock)
+
+	// THE FLUSH: the maps no longer name the guest, so only the last owner's record does.
+	f.mu.Lock()
+	f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+	f.jobs = f.guests
+	f.mu.Unlock()
+
+	var running atomic.Bool
+
+	running.Store(true)
+
+	other := aHost(t, f, WithExclusionFile(lock),
+		WithLinkProbe(func(iface string) (bool, error) { return iface == guestTap && running.Load(), nil }))
+	other.Prepare(t.Context())
+
+	if err := other.Ready(); !errors.Is(err, ErrTablesInUse) {
+		t.Fatalf("another node's readiness, the last owner's guest running = %v, want the tables in use", err)
+	}
+
+	err := other.NameFree(t.Context(), guestTap, BridgePort)
+	if !errors.Is(err, ErrNameHeld) || !strings.Contains(err.Error(), first.stateDir) {
+		t.Fatalf("NameFree(%s) on a node waiting for the tables = %v, want it held, naming %s", guestTap, err,
+			first.stateDir)
+	}
+
+	if err := other.NameFree(t.Context(), "bt-8", BridgePort); err != nil {
+		t.Fatalf("NameFree(bt-8), which no record names = %v, want it free", err)
+	}
+
+	running.Store(false)
+	other.Reconcile(t.Context(), map[string]bool{})
+
+	if err := other.Ready(); err != nil {
+		t.Fatalf("another node is not ready once the last owner's guest has ended: %v", err)
+	}
+
+	if err := other.NameFree(t.Context(), guestTap, BridgePort); err != nil {
+		t.Fatalf("NameFree(%s) once the node owns the tables = %v, want it free", guestTap, err)
+	}
+}
+
 // A NODE'S FIRST START WITH THE EXCLUSION OWNS ITS OWN TABLES (#1197): an upgrade from a
 // release that took none finds no record, so it asks whether the tables carry a guest of
 // another node's; its own running guests each have their file for as long as their rules
