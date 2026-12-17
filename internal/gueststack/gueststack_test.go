@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -80,10 +81,23 @@ func TestARecordOutsideItsGrammarIsRefused(t *testing.T) {
 		"a start's end said of none begun": func(r *Record) { r.State = StateNotStarted },
 		"a start's end said under way":     func(r *Record) { r.State = StateStarting },
 		"stopped and left running": func(r *Record) {
+			r.State, r.Start.Result, r.Start.Exit = StateTimedOut, "", ""
 			r.Start.Stopped, r.Start.Running = true, true
 		},
 		"stopped and not proved stopped": func(r *Record) {
+			r.State, r.Start.Result, r.Start.Exit = StateTimedOut, "", ""
 			r.Start.Stopped, r.Start.StopUnproved = true, true
+		},
+		"running and not proved stopped": func(r *Record) {
+			r.State, r.Start.Result, r.Start.Exit = StateTimedOut, "", ""
+			r.Start.Running, r.Start.StopUnproved = true, true
+		},
+		"a start's end said of a healthy stack": func(r *Record) { r.State = StateHealthy },
+		"stopped at a bound a failed stack did not reach": func(r *Record) {
+			r.Start.Stopped = true
+		},
+		"running and how it ended": func(r *Record) {
+			r.State, r.Start.Running = StateTimedOut, true
 		},
 		"more lines than a record holds": func(r *Record) {
 			r.Start.Output = make([]string, MaxStartLines+1)
@@ -153,5 +167,32 @@ func TestARecordThatIsNoFileIsNotRead(t *testing.T) {
 
 	if _, err := ReadStatus(link); err == nil || errors.Is(err, ErrNoRecord) {
 		t.Errorf("a link read as %v, want could-not-tell", err)
+	}
+}
+
+// EACH START A TIMED OUT STACK'S WRITER SAYS IS ONE ITS READER TAKES (#518): stopped at its bound with
+// how it ended, not proved stopped, or left running, each alone.
+func TestEachTimedOutStartIsRead(t *testing.T) {
+	t.Parallel()
+
+	for name, start := range map[string]StartOutcome{
+		"stopped":         {Stopped: true, Result: "signal", Exit: "signal 15", Output: []string{"a"}},
+		"not proved":      {StopUnproved: true, Output: []string{"a"}},
+		"left running":    {Running: true, Output: []string{"a"}},
+		"ended by itself": {Result: "exit-code", Exit: "status 1"},
+	} {
+		rec := Record{State: StateTimedOut, Seconds: 600, Start: &start}
+
+		line, err := rec.Encode()
+		if err != nil {
+			t.Errorf("%s: Encode = %v", name, err)
+
+			continue
+		}
+
+		if got, err := ReadAnswer(bytes.NewReader(line)); err != nil || got.Start == nil ||
+			!reflect.DeepEqual(*got.Start, start) {
+			t.Errorf("%s: read back as %+v, %v", name, got.Start, err)
+		}
 	}
 }

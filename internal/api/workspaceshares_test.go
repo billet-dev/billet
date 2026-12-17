@@ -1085,7 +1085,7 @@ func (m movingStack) StackState(_ context.Context, ws workspace.Workspace) *api.
 		m.mu.Unlock()
 	}
 
-	return &api.StackState{Read: "read", State: "healthy",
+	return &api.StackState{Read: "read", State: "failed",
 		Start: &apiwire.StackStart{Result: "exit-code", Output: []string{"TOKEN=s3cr3t-sentinel"}}}
 }
 
@@ -1097,7 +1097,7 @@ func TestAShowShowsTheStackOfTheComputeItRunsOn(t *testing.T) {
 	a := workspacesAPI(t, movingStack{fakeWorkspaces: sharedBackend(workspace.RoleViewer)})
 
 	code, got, body := getAs(t, a, hubot(t), wsID(1))
-	if code != http.StatusOK || got.Stack == nil || got.Stack.State != "healthy" ||
+	if code != http.StatusOK || got.Stack == nil || got.Stack.State != "failed" ||
 		got.Stack.ReportedBy != apiwire.AgentReportedByGuest {
 		t.Errorf("a show of a workspace whose guest said its stack: %d %s, want its stack, the guest's", code, body)
 	}

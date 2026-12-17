@@ -42,7 +42,9 @@ func TestAStackIsSaidInBilletsWords(t *testing.T) {
 			[]string{"not started"}},
 		{apiwire.StackState{Read: apiwire.StackUnknown, Why: apiwire.AgentWhyNodeTooOld},
 			[]string{"unknown: its node's billet does not ask a stack's state; an operator upgrades the node"}},
-		{apiwire.StackState{Read: apiwire.StackRead, State: "failed", Began: "now\x1b[2J",
+		{apiwire.StackState{Read: apiwire.StackRead, State: "starting", Began: "now\x1b[2J"},
+			[]string{`starting since "now\x1b[2J" (the guest's clock)`}},
+		{apiwire.StackState{Read: apiwire.StackRead, State: "failed",
 			Services: map[string]string{"a\x1bb": "starting\u202e"}, Undeclared: []string{"x\ny"},
 			Start: &apiwire.StackStart{Result: "exit\x07", Exit: "status 1\r"}},
 			[]string{`services not healthy: "a\x1bb" "starting\u202e"`, `containers no service declares: "x\ny"`,
@@ -50,7 +52,14 @@ func TestAStackIsSaidInBilletsWords(t *testing.T) {
 		{apiwire.StackState{Read: apiwire.StackRead, State: "exploded\x1b[2J"},
 			[]string{`said "exploded\x1b[2J"`}},
 	} {
-		got := strings.Join(describeStack(tc.state), "\n")
+		lines := describeStack(tc.state)
+		got := strings.Join(lines, "\n")
+
+		for _, line := range lines {
+			if strings.ContainsAny(line, "\x1b\x07\r\n\u202e") {
+				t.Errorf("%+v was said with a raw control in %q", tc.state, line)
+			}
+		}
 
 		for _, want := range tc.want {
 			if !strings.Contains(got, want) {
@@ -58,8 +67,5 @@ func TestAStackIsSaidInBilletsWords(t *testing.T) {
 			}
 		}
 
-		if strings.ContainsAny(got, "\x1b\x07\r\u202e") || strings.Contains(strings.ReplaceAll(got, "\n", ""), "x\ny") {
-			t.Errorf("%+v was said with a raw control byte:\n%q", tc.state, got)
-		}
 	}
 }
