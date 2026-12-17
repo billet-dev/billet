@@ -4,6 +4,7 @@ package egress
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -124,7 +125,8 @@ func TestRealEgressExclusionRefusesBesideTheNode(t *testing.T) {
 
 	h.Prepare(t.Context())
 
-	if err := h.Ready(); err == nil || err.Error() != confirmed {
+	if err := h.Ready(); err == nil || err.Error() != confirmed || !errors.Is(err, ErrNotReady) ||
+		!errors.Is(err, ErrExclusionHeld) {
 		t.Fatalf("the second host's readiness = %v, want %q", err, confirmed)
 	}
 
@@ -134,7 +136,8 @@ func TestRealEgressExclusionRefusesBesideTheNode(t *testing.T) {
 	// nothing.
 	h.Reconcile(t.Context(), nil)
 
-	if err := h.Ready(); err == nil || err.Error() != confirmed {
+	if err := h.Ready(); err == nil || err.Error() != confirmed || !errors.Is(err, ErrNotReady) ||
+		!errors.Is(err, ErrExclusionHeld) {
 		t.Fatalf("after its recovery, the second host's readiness = %v, want %q", err, confirmed)
 	}
 

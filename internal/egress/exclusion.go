@@ -497,20 +497,28 @@ func lockDirSafe(dir string, info os.FileInfo) error {
 }
 
 // openLockAt opens the lock file in dir without following a link at its name, and only a
-// regular file: for writing, made if missing, where create says; read-only and only as it is
-// otherwise, which flock locks the same.
+// regular file: for writing, made if missing, where create says; otherwise only its identity,
+// as it is, which answers Stat and nothing else.
 func openLockAt(dir *os.File, name string, create bool) (*os.File, error) {
-	flags := os.O_RDONLY | syscall.O_NOFOLLOW
+	var f *os.File
+
 	if create {
-		flags = os.O_RDWR | os.O_CREATE | syscall.O_NOFOLLOW
-	}
+		fd, err := openatCloexec(dir, name, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("egress: open %s: %w", filepath.Join(dir.Name(), name), err)
+		}
 
-	fd, err := openatCloexec(dir, name, flags, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("egress: open %s: %w", filepath.Join(dir.Name(), name), err)
-	}
+		f = os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
+	} else {
+		// ONLY ITS IDENTITY: on Linux an O_PATH descriptor, which opens nothing whatever the
+		// entry is and which flock refuses, so a probe cannot take the lock through it.
+		id, err := regularfile.OpenIdentityAt(dir, name)
+		if err != nil {
+			return nil, fmt.Errorf("egress: open %s: %w", filepath.Join(dir.Name(), name), err)
+		}
 
-	f := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
+		f = id
+	}
 
 	info, err := f.Stat()
 	if err != nil {

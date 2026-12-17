@@ -3225,6 +3225,9 @@ func TestAProbesTakeChangesNothing(t *testing.T) {
 				if err := other.Close(); err != nil {
 					t.Fatal(err)
 				}
+
+				// A CHILD FORKED MEANWHILE HOLDS THE DESCRIPTOR UNTIL ITS EXEC.
+				waitReleased(t, lock)
 			}
 
 			h.Reconcile(t.Context(), nil)
