@@ -73,6 +73,14 @@ func (p *Provider) workspaceVolumes() (WorkspaceVolumes, error) {
 	return volumes, nil
 }
 
+var _ provider.WorkspaceVolumeSizer = (*Provider)(nil)
+
+// WorkspaceVolumeBytes is the size a checkout this node creates is created at, its
+// node.firecracker.workspace_volume (#516): every claim of a checkout here asks for it.
+func (p *Provider) WorkspaceVolumeBytes() int64 {
+	return int64(p.cfg.WorkspaceVolume)
+}
+
 // WorkspaceReady is nil when this node can start a workspace now: a range for its
 // veths, an egress host that can apply its list, the routes and the host's rules
 // around every workspace proved in force, a root disk that restores goldens and one

@@ -815,5 +815,12 @@ func negotiatedWorkspaces(capability *nodeapi.WorkspaceCapability, negotiated in
 		})
 	}
 
+	// A CHECKOUT'S SIZE ONLY AT THE WIRE THAT SAYS IT (VersionWorkspaceVolumeBytes, #516), and
+	// only from a node that runs workspaces: below it, or negative, it says none, which the
+	// ledger records as a size it cannot tell.
+	if negotiated < nodeapi.VersionWorkspaceVolumeBytes || !out.Runs || out.VolumeBytes < 0 {
+		out.VolumeBytes = 0
+	}
+
 	return out
 }

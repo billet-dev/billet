@@ -9,11 +9,11 @@ INSERT INTO workspaces
    (id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
     epoch, current_compute, forked_from, fork_view, branch, created_by, created_at, updated_at,
     owner_id, organisation_id, repository_id, network, ref, clone_state, conversation,
-    conversation_resumed, resume_home)
+    conversation_resumed, resume_home, volume_bytes)
 VALUES (@id, @owner, @organisation, @repository, @name, @golden_id, @volume, @volume_holder,
         @state, 0, @current_compute, @forked_from, @fork_view, @branch, @created_by,
         @created_at, @updated_at, @owner_id, @organisation_id, @repository_id, @network, @ref,
-        @clone_state, @conversation, @conversation_resumed, @resume_home);
+        @clone_state, @conversation, @conversation_resumed, @resume_home, @volume_bytes);
 
 -- name: ReadWorkspace :one
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
@@ -23,7 +23,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -36,7 +37,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -53,7 +55,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -70,7 +73,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -210,7 +214,8 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
-       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute
+       start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
+       volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -489,8 +494,15 @@ SELECT name, provider, site, total_vcpu, total_memory, wire_version, architectur
 UPDATE nodes
    SET runs_workspaces = @runs_workspaces, builds_goldens = @builds_goldens,
        golden_store = @golden_store, suspends_workspaces = @suspends_workspaces,
-       forks_workspaces = @forks_workspaces, own_address = @own_address
+       forks_workspaces = @forks_workspaces, own_address = @own_address,
+       workspace_volume_bytes = @workspace_volume_bytes
  WHERE name = @name;
+
+-- name: ReadNodeWorkspaceVolumeBytes :one
+-- The size a node's newest registration says it creates a workspace's checkout at (#516), 0
+-- where it did not say: what a VMM placed on it is charged for the checkout it creates, read in
+-- the transaction that places it.
+SELECT workspace_volume_bytes FROM nodes WHERE name = @name;
 
 -- name: DeleteNodeFingerprintsFor :exec
 -- Every host's fingerprint recorded under one key: a removed golden's own (#1781), which nothing

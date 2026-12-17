@@ -2427,6 +2427,11 @@ type NodeRegistration struct {
 	// node, and unknown for any other or one below that wire.
 	GuestImages      []string
 	GuestImagesKnown bool
+	// WorkspaceVolumeBytes is the size the node said it creates a workspace's checkout at
+	// (nodeapi.VersionWorkspaceVolumeBytes, #516), recorded only for a node that runs
+	// workspaces; 0 is none said, which a workspace placed there is charged as a size the
+	// ledger cannot tell.
+	WorkspaceVolumeBytes int64
 }
 
 // What a registration said about refusing its node's own public address (#1437), as the
@@ -2444,6 +2449,14 @@ const (
 // NOT ONLY ONE THAT RUNS WORKSPACES: the plane registers a node that attaches no home of the
 // deployment's backend as running none, and it still runs sessions, which the requirement
 // places only on a host that said yes (#1511).
+func recordedVolumeBytes(reg NodeRegistration) int64 {
+	if !reg.RunsWorkspaces || reg.WorkspaceVolumeBytes < 0 {
+		return 0
+	}
+
+	return reg.WorkspaceVolumeBytes
+}
+
 func recordedOwnAddress(reg NodeRegistration) string {
 	runsDriven := reg.RunsWorkspaces || reg.RunsBrowsers || reg.BuildsGoldens
 	if !runsDriven || reg.WireVersion < OwnAddressWireVersion {
@@ -3160,10 +3173,11 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		// is held to it at once, and every one says it again.
 		if err := q.RecordNodeWorkspaceCapability(ctx, ledgerdb.RecordNodeWorkspaceCapabilityParams{
 			Name: name, RunsWorkspaces: boolInt(reg.RunsWorkspaces), BuildsGoldens: boolInt(reg.BuildsGoldens),
-			GoldenStore:        store,
-			SuspendsWorkspaces: boolInt(suspends),
-			ForksWorkspaces:    boolInt(forksWorkspaces(reg)),
-			OwnAddress:         recordedOwnAddress(reg),
+			GoldenStore:          store,
+			SuspendsWorkspaces:   boolInt(suspends),
+			ForksWorkspaces:      boolInt(forksWorkspaces(reg)),
+			OwnAddress:           recordedOwnAddress(reg),
+			WorkspaceVolumeBytes: recordedVolumeBytes(reg),
 		}); err != nil {
 			return fmt.Errorf("alloc: record what node %s does with workspaces: %w", name, err)
 		}

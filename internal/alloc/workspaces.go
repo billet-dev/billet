@@ -410,6 +410,14 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
+		// ITS CHECKOUT IS CHARGED AT THE SIZE THE NODE THAT CREATES IT SAID (#516): this VMM
+		// claims a checkout of its own there, a create's and a fork's alike, which is never
+		// resized. 0 is a node that did not say, a charge the ledger cannot tell.
+		volumeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
+		}
+
 		wsID, err := newLeaseID()
 		if err != nil {
 			return err
@@ -435,7 +443,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			ForkedFrom: req.ForkedFrom, ForkView: req.View, Branch: req.Branch,
 			CreatedBy: req.CreatedBy, CreatedAt: now, UpdatedAt: now, Ref: req.Ref,
 			Conversation: req.Conversation, ConversationResumed: req.ConversationResumed,
-			ResumeHome: req.ResumeHome,
+			ResumeHome: req.ResumeHome, VolumeBytes: volumeBytes,
 		}
 
 		// A CREATE'S CHECKOUT IS CLONED; A FORK'S IS ITS SOURCE'S COPY (#1150).
@@ -451,7 +459,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			OwnerID: ws.OwnerID, OrganisationID: ws.OrganisationID, RepositoryID: ws.RepositoryID,
 			Network: ws.Network, Ref: ws.Ref, CloneState: string(ws.Clone),
 			Conversation: ws.Conversation, ConversationResumed: boolInt(ws.ConversationResumed),
-			ResumeHome: ws.ResumeHome,
+			ResumeHome: ws.ResumeHome, VolumeBytes: ws.VolumeBytes,
 		}); err != nil {
 			return fmt.Errorf("alloc: record workspace %s: %w", ws.Name, err)
 		}
@@ -3296,6 +3304,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		StartWaitingSince:  r.StartWaitingSince,
 		EgressClosed:       r.EgressClosed, EgressClosedSince: r.EgressClosedSince,
 		EgressClosedCompute: r.EgressClosedCompute,
+		VolumeBytes:         r.VolumeBytes,
 	}
 }
 

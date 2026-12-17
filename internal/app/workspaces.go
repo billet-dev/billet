@@ -153,6 +153,12 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 		}
 	}
 
+	// THE SIZE A CHECKOUT IT CREATES IS CHARGED AT (#516), said only by a node that runs
+	// workspaces: one that does not creates none.
+	if sizer, ok := p.(provider.WorkspaceVolumeSizer); ok && c.Runs {
+		c.VolumeBytes = sizer.WorkspaceVolumeBytes()
+	}
+
 	// SUSPENDING IS THE INTERFACE, AND NOTHING ELSE SAYS IT (#1070): a provider that
 	// suspends answers whether a resumed fork was released too, which that interface
 	// carries, so no backend says it suspends without it.

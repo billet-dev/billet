@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 130
+	Version = 131
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1649,6 +1649,18 @@ const (
 	// it refuses the kind as unknown; its answer is sent only to a plane that asked it.
 	// MinVersion does not move.
 	VersionHomeEmpty = 130
+
+	// VersionWorkspaceVolumeBytes is the version from which a registration says the size its
+	// node creates a workspace's checkout at (WorkspaceCapability.VolumeBytes, #516), which the
+	// plane records on the node and charges a workspace whose checkout a VMM placed there
+	// creates: a create's or a fork's first.
+	//
+	// REPORTED, NEVER REFUSED: below it the plane records the size unknown, and a workspace
+	// placed there is charged a size the ledger cannot tell, which is never read as none. A node
+	// that runs workspaces sends the field before any version is negotiated, which an older
+	// plane's strict decoder refuses, so such a node is upgraded after its plane; one that runs
+	// none omits it. MinVersion does not move.
+	VersionWorkspaceVolumeBytes = 131
 )
 
 // RunnerGolden is the golden a launch's runner is restored from (#939): the ledger's id for it,

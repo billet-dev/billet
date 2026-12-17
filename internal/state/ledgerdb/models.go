@@ -672,6 +672,7 @@ type Workspace struct {
 	EgressClosed        string
 	EgressClosedSince   string
 	EgressClosedCompute string
+	VolumeBytes         int64
 }
 
 type WorkspaceCompute struct {

@@ -167,6 +167,12 @@ type WorkspaceCapability struct {
 	// its probe silent past an hour, or its record unreadable: #1509). Absent, it learns
 	// none.
 	OwnAddress string `json:"own_address,omitempty"`
+	// VolumeBytes is the size its node creates a workspace's checkout at, its
+	// node.firecracker.workspace_volume, from VersionWorkspaceVolumeBytes (#516): the
+	// ceiling a checkout it creates is charged at, since the store allocates only what is
+	// written and the checkout is never resized. Absent or 0, it says no size, which the
+	// plane records as one it cannot tell.
+	VolumeBytes int64 `json:"volume_bytes,omitempty"`
 }
 
 // What a capability's OwnAddress says (#1437), spelled as the ledger records them
