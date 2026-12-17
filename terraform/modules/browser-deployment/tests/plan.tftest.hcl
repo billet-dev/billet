@@ -115,6 +115,34 @@ override_resource {
   values          = { id = "subnet-0connector1" }
 }
 
+# THE BACKUPS' KEY, THE HOST, ITS ADDRESS AND ITS VOLUME BY VALUES OF THEIR OWN, so the backups'
+# grant and the converge's inventory can be told from the sealing key's and from unknowns.
+override_resource {
+  target          = aws_kms_key.backups
+  override_during = plan
+  values = {
+    arn = "arn:aws:kms:eu-west-1:123456789012:key/99999999-8888-7777-6666-555555555555"
+  }
+}
+
+override_resource {
+  target          = aws_instance.host
+  override_during = plan
+  values          = { id = "i-0host" }
+}
+
+override_resource {
+  target          = aws_eip.host
+  override_during = plan
+  values          = { public_ip = "198.51.100.7" }
+}
+
+override_resource {
+  target          = aws_ebs_volume.state
+  override_during = plan
+  values          = { id = "vol-0state" }
+}
+
 variables {
   name           = "browsers-test"
   billet_version = "v0.79.0"
@@ -505,5 +533,126 @@ run "ec2_descriptions_are_in_ec2s_set" {
       [for r in aws_vpc_security_group_ingress_rule.host_edge : r.description],
     ) : can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$*\\[\\]-]*$", d))])
     error_message = "a security group's or a rule's description holds a character EC2 refuses"
+  }
+}
+
+# THE BACKUPS (#2237): billet-backup.timer's archives leave the host for a bucket of the module's own,
+# versioned with its superseded objects expired, private, TLS alone, under a key of its own, which
+# the control plane may put to and read from under backups/ and never delete from.
+run "backups_are_kept_off_the_host_and_never_deleted_by_it" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket_versioning.backups.versioning_configuration[0].status == "Enabled"
+    error_message = "the backups bucket is not versioned, so an archive overwritten would be gone"
+  }
+
+  assert {
+    condition     = aws_s3_bucket_lifecycle_configuration.backups.rule[0].noncurrent_version_expiration[0].noncurrent_days == 30
+    error_message = "a superseded archive is not expired after backup_noncurrent_days"
+  }
+
+  assert {
+    condition = (
+      one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default[0].sse_algorithm == "aws:kms" &&
+      one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default[0].kms_master_key_id == "arn:aws:kms:eu-west-1:123456789012:key/99999999-8888-7777-6666-555555555555"
+    )
+    error_message = "the backups bucket is not encrypted under its own key"
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.backups.block_public_acls && aws_s3_bucket_public_access_block.backups.block_public_policy &&
+      aws_s3_bucket_public_access_block.backups.ignore_public_acls && aws_s3_bucket_public_access_block.backups.restrict_public_buckets &&
+      strcontains(aws_s3_bucket_policy.backups.policy, "aws:SecureTransport")
+    )
+    error_message = "the backups bucket is not private, or takes plain HTTP"
+  }
+
+  assert {
+    condition = (
+      strcontains(aws_iam_role_policy.host_controller.policy, "arn:aws:s3:::browsers-test-backups-123456789012/backups/*") &&
+      strcontains(aws_iam_role_policy.host_controller.policy, "arn:aws:kms:eu-west-1:123456789012:key/99999999-8888-7777-6666-555555555555") &&
+      !strcontains(aws_iam_role_policy.host_controller.policy, "s3:DeleteObject")
+    )
+    error_message = "the control plane's grant is not this deployment's backups bucket and key, or deletes"
+  }
+
+  assert {
+    condition = (
+      yamldecode(output.billet_config).backup.s3.bucket == "browsers-test-backups-123456789012" &&
+      yamldecode(output.billet_config).backup.s3.region == "eu-west-1" &&
+      yamldecode(output.billet_config).backup.s3.prefix == "backups" &&
+      yamldecode(output.billet_config).backup.s3.kms_key_id == "arn:aws:kms:eu-west-1:123456789012:key/99999999-8888-7777-6666-555555555555"
+    )
+    error_message = "billet_config does not send the archives to the backups bucket under its key"
+  }
+}
+
+# THE CONVERGE'S INVENTORY (#2238) is this host's, its state volume mounted above both roles' state,
+# its gateway's addresses and deny the host's own, and its configuration the whole of billet.yaml the
+# module can write, accepting no licence it was not given.
+run "the_converge_inventory_is_this_hosts" {
+  command = plan
+
+  assert {
+    condition = (
+      output.converge_inventory.ansible_connection == "amazon.aws.aws_ssm" &&
+      output.converge_inventory.ansible_aws_ssm_instance_id == "i-0host" &&
+      output.converge_inventory.ansible_aws_ssm_region == "eu-west-1" &&
+      output.converge_inventory.billet_version == "v0.79.0" &&
+      output.converge_inventory.billet_firecracker_enabled == false &&
+      output.converge_inventory.billet_ceph_enabled == false &&
+      output.converge_inventory.billet_ledger_volume_id == "vol-0state" &&
+      output.converge_inventory.billet_state_mount_point == "/var/lib/billet/state"
+    )
+    error_message = "the inventory does not name this host, its release or its state volume"
+  }
+
+  assert {
+    condition = (
+      output.converge_inventory.billet_gateway_config.listen == "10.42.0.10:3128" &&
+      output.converge_inventory.billet_gateway_config.listen == output.converge_inventory.billet_config.node.lambda_microvm.gateway.address &&
+      output.converge_inventory.billet_gateway_config.node_uid == 0 &&
+      output.converge_inventory.billet_gateway_config.resolvers == ["1.1.1.1:53", "8.8.8.8:53"] &&
+      output.converge_inventory.billet_gateway_config.deny == ["198.51.100.7/32"] &&
+      output.converge_inventory.billet_gateway_host_addresses == ["10.42.0.10/32", "198.51.100.7/32"]
+    )
+    error_message = "the inventory's gateway is not the node's, or does not deny this host's own addresses"
+  }
+
+  assert {
+    condition = (
+      startswith(output.converge_inventory.billet_config.server.state_dir, "/var/lib/billet/state/") &&
+      startswith(output.converge_inventory.billet_config.node.state_dir, "/var/lib/billet/state/") &&
+      output.converge_inventory.billet_config.node.lock_dir == "/run/billet/locks" &&
+      output.converge_inventory.billet_config.release.automatic == false &&
+      output.converge_inventory.billet_config.backup.s3.bucket == "browsers-test-backups-123456789012" &&
+      startswith(output.converge_inventory.billet_config.node.lambda_microvm.build.billet, "/opt/billet/") &&
+      !contains(keys(output.converge_inventory.billet_config), "images")
+    )
+    error_message = "the inventory's billet.yaml is not the one the host role converges, or accepts a licence it was not given"
+  }
+
+  # NO SECRET: no key the deployment seals with, and nothing named a token or a secret.
+  assert {
+    condition = (
+      !strcontains(jsonencode(output.converge_inventory), "arn:aws:kms:eu-west-1:123456789012:key/11111111-2222-3333-4444-555555555555") &&
+      length(regexall("(?i)(token|secret|password)", jsonencode(output.converge_inventory))) == 0
+    )
+    error_message = "the inventory carries the sealing key or something named a secret"
+  }
+}
+
+run "an_accepted_licence_is_in_the_inventory" {
+  command = plan
+
+  variables {
+    image_components_accepted = ["google-chrome"]
+  }
+
+  assert {
+    condition     = output.converge_inventory.billet_config.images.accept == ["google-chrome"]
+    error_message = "a licence the operator accepted is not in the inventory's billet.yaml"
   }
 }
