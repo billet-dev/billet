@@ -694,14 +694,17 @@ func (p *Provider) releaseForkView(ctx context.Context, j jail, res *resources) 
 
 	res.ForkView = ""
 
-	// ONLY SAID ONCE THE STORE PROVED IT RELEASED (#1403): a record still naming the view is asked
-	// again by the next release, which the store answers done for a clone gone from the pool and
-	// mapped nowhere, and the name is the lease's, given once a jail. Failing here would keep the
-	// jail, and every host resource it holds, for as long as the jail's filesystem refuses a write.
 	if err := p.writeResources(j, *res); err != nil {
-		p.log.Warn("released a fork's view but could not record it; its next release asks the store again",
-			"runner", j.id, "error", err)
+		return fmt.Errorf("firecracker: %s: %w: %w", j.id, errViewUnrecorded, err)
 	}
 
 	return nil
 }
+
+// errViewUnrecorded is a fork's view the store proved released whose record could not be
+// cleared (#1403). A release asked again is answered done by the store for a clone gone from
+// the pool and mapped nowhere, and the name is never given again in the jail, since a view is
+// attached only before its checkout is marked (CheckoutMarked) and released only after; so a
+// teardown says it and goes on, and a live workspace's release returns it, to be asked again,
+// since a record still naming the view refuses its suspend.
+var errViewUnrecorded = errors.New("released the fork's view but could not record it")

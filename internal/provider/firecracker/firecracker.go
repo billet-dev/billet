@@ -3163,8 +3163,12 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	}
 
 	// A FORK'S VIEW TOO (#1150), which only the VMM proved gone read: its clone is removed,
-	// and one that would not go keeps the jail, which names it, for a later Destroy.
-	if err := p.releaseForkView(ctx, j, res); err != nil {
+	// and one that would not go keeps the jail, which names it, for a later Destroy. One
+	// released but not recorded holds nothing (#1403): the jail and its record go with it.
+	if err := p.releaseForkView(ctx, j, res); errors.Is(err, errViewUnrecorded) {
+		p.log.Warn("released a fork's view but could not record it; the teardown goes on", "runner", id,
+			"error", err)
+	} else if err != nil {
 		return err
 	}
 
@@ -3959,10 +3963,10 @@ type vmmRun struct {
 	running, observed, ended bool
 }
 
-// observeRun is runState with whether its running answer was observed (#1403): only the
-// VMM answering Running is, never a socket gone beside a cgroup that holds a process or
-// cannot be read, nor a socket that did not answer, which running answers true because a
-// caller destroys what is not running.
+// observeRun is runState with whether its running answer was observed (#1403): the VMM
+// answering Running is, and so is one that did not answer, or whose socket is gone, whose
+// cgroup read again holds a process; never one whose cgroup cannot be read, which running
+// answers true because a caller destroys what is not running.
 func (p *Provider) observeRun(ctx context.Context, j jail) (vmmRun, error) {
 	res, err := resourcesOf(j)
 	if err != nil {
@@ -3989,14 +3993,19 @@ func (p *Provider) observeRun(ctx context.Context, j jail) (vmmRun, error) {
 	if err != nil {
 		vmmGone := gone(err)
 
+		// OBSERVED ONLY ON ITS CGROUP, READ, HOLDING A PROCESS (#1403): a VMM that runs wedged or
+		// without its socket is one that was started, and a cgroup read again is the kernel's word
+		// of it; one that cannot be read is not.
+		held := cgroup == cgroupPopulated && p.cgroupHoldsAProcess(j)
+
 		// A VMM WHOSE SOCKET NOTHING ANSWERS IS GONE ONLY IF ITS CGROUP SAYS SO (#1392): the
 		// socket and the pid file are in the chroot it had, and a VMM that took them away
 		// still runs. A cgroup that cannot be read is could-not-tell, which is running.
 		if vmmGone && cgroup == cgroupPopulated {
-			return vmmRun{running: true}, nil
+			return vmmRun{running: true, observed: held}, nil
 		}
 
-		return vmmRun{running: !vmmGone, ended: vmmGone && p.vmmExited(j)}, nil
+		return vmmRun{running: !vmmGone, observed: !vmmGone && held, ended: vmmGone && p.vmmExited(j)}, nil
 	}
 
 	// A DIFFERENT VMM ON THIS SOCKET IS AN ERROR, NOT A "NO".

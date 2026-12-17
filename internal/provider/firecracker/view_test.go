@@ -833,30 +833,94 @@ func TestDestroyingAForkLetsGoOfItsView(t *testing.T) {
 	}
 }
 
-// A VIEW RELEASED BUT NOT RECORDED HOLDS NO TEARDOWN (#1403): the store proved it released, and a
-// record that cannot be written after it (a filesystem that refuses every write) only leaves the next
-// release to ask again, so the jail and what it holds still go.
-func TestAViewReleasedButNotRecordedHoldsNoTeardown(t *testing.T) {
-	t.Parallel()
-
-	h := forkWithItsView(t, `{"state":"pending"}`)
+// failViewRecord makes every staged resource record that clears h's fork's view, and only those,
+// refuse its sync while fail is set, and counts how many it refused: the view's own write after its
+// release, never a record that still names the view (a mark reloaded from the disk).
+func failViewRecord(h *harness, fail *atomic.Bool) *atomic.Int32 {
+	var refused atomic.Int32
 
 	synced := h.p.syncFile
 	h.p.syncFile = func(f *os.File) error {
-		if strings.HasPrefix(filepath.Base(f.Name()), ".resources-") &&
-			slices.Contains(h.disk.calledViews(), "release "+theForkView()+" "+h.p.owner) {
-			return errors.New("no space left on device")
+		if fail.Load() && strings.HasPrefix(filepath.Base(f.Name()), ".resources-") {
+			if staged, err := os.ReadFile(f.Name()); err == nil && !strings.Contains(string(staged), `"fork_view"`) &&
+				strings.Contains(string(staged), `"fork_from"`) {
+				refused.Add(1)
+
+				return errors.New("no space left on device")
+			}
 		}
 
 		return synced(f)
 	}
 
+	return &refused
+}
+
+// A VIEW RELEASED BUT NOT RECORDED HOLDS NO TEARDOWN (#1403): the store proved it released, and a
+// record that cannot be written after it (a filesystem that refuses every write) leaves nothing a
+// teardown needs, so the jail and what it holds still go.
+func TestAViewReleasedButNotRecordedHoldsNoTeardown(t *testing.T) {
+	t.Parallel()
+
+	h := forkWithItsView(t, `{"state":"pending"}`)
+
+	var fail atomic.Bool
+	fail.Store(true)
+	refused := failViewRecord(h, &fail)
+
 	if teardown, err := h.p.Destroy(t.Context(), theInstance); err != nil || teardown != provider.TeardownStopped {
 		t.Fatalf("Destroy with the view's record unwritable = %v, %v; want it stopped", teardown, err)
 	}
 
+	if n := refused.Load(); n != 1 || !slices.Contains(h.disk.calledViews(), "release "+theForkView()+" "+h.p.owner) {
+		t.Fatalf("the view's record refused %d times, its release asked %v; want the release, and its record "+
+			"refused once", n, slices.Contains(h.disk.calledViews(), "release "+theForkView()+" "+h.p.owner))
+	}
+
 	if _, err := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the jail after the teardown: %v, want it gone", err)
+	}
+}
+
+// A LIVE FORK'S VIEW RELEASED BUT NOT RECORDED IS ASKED AGAIN (#1403): a record still naming the view
+// refuses every suspend of its workspace, so the release says it was not recorded, and asked again,
+// the store answers the view released and the record is cleared.
+func TestALiveForksViewReleasedButNotRecordedIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	h := forkWithItsView(t, `{"state":"pending"}`)
+
+	var fail atomic.Bool
+	fail.Store(true)
+	refused := failViewRecord(h, &fail)
+
+	if err := h.p.releaseForkViewOf(t.Context(), theInstance, theView); !errors.Is(err, errViewUnrecorded) ||
+		refused.Load() != 1 {
+		t.Fatalf("a live fork's view released with its record unwritable = %v (refused %d); want it said "+
+			"unrecorded", err, refused.Load())
+	}
+
+	fail.Store(false)
+
+	if err := h.p.releaseForkViewOf(t.Context(), theInstance, theView); err != nil {
+		t.Fatalf("the release asked again = %v, want done", err)
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.ForkView != "" || res.ForkViewDevice != "" {
+		t.Fatalf("the record after the release asked again = %+v, %v; want no view", res, err)
+	}
+
+	released := 0
+
+	for _, call := range h.disk.calledViews() {
+		if call == "release "+theForkView()+" "+h.p.owner {
+			released++
+		}
+	}
+
+	if released != 2 {
+		t.Fatalf("the store was asked the release %d times, want twice: %q", released, h.disk.calledViews())
 	}
 }
 

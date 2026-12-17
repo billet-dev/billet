@@ -663,6 +663,14 @@ func (p *Provider) stopVMMByCgroup(ctx context.Context, j jail, observe bool, st
 	}
 }
 
+// cgroupHoldsAProcess is whether j's cgroup, read, holds a process: the kernel's word, never
+// a mark or a read that failed, which cgroupKnown answers populated too.
+func (p *Provider) cgroupHoldsAProcess(j jail) bool {
+	state, err := p.cgroupStateFn(j)
+
+	return err == nil && state == cgroupPopulated
+}
+
 // cgroupKnown is what j's cgroup says of its VMM, for a reader that decides nothing it cannot
 // take back (a listing, a guard ahead of a stop that proves again):
 //   - cgroupPopulated for one that holds a process, or cannot be read, or is gone since

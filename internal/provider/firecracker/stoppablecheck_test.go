@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -184,32 +185,50 @@ func TestALaunchWhoseTapCouldNotBeClaimedKeepsNoUID(t *testing.T) {
 	}
 }
 
-// RUNNING IS OBSERVED ONLY ON THE VMM'S OWN ANSWER (#1403): its socket gone beside a cgroup that cannot
-// be read is running as could-not-tell, so a listing keeps it, and never observed, so a build asked
-// again is not answered started on it.
-func TestRunningIsObservedOnlyOnTheVMMsOwnAnswer(t *testing.T) {
+// RUNNING IS OBSERVED ON THE VMM'S OWN ANSWER OR ITS CGROUP READ HOLDING A PROCESS (#1403): a VMM
+// that answers Running is, and so is one wedged or gone from its socket whose cgroup, read, holds a
+// process, which was started. One whose cgroup cannot be read is running as could-not-tell, so a
+// listing keeps it, and never observed, so a build asked again is not answered started on it.
+func TestRunningIsObservedOnTheVMMsAnswerOrItsCgroup(t *testing.T) {
 	t.Parallel()
 
-	h := newHarness(t)
-	_, vmm := h.launch(t)
+	for name, c := range map[string]struct {
+		answers  string // "running", "nothing" (a socket that accepts and never answers) or "gone"
+		cgroup   error  // the cgroup's read: nil holds a process
+		observed bool
+	}{
+		"answering Running":                       {answers: "running", observed: true},
+		"not answering, its cgroup holding one":   {answers: "nothing", observed: true},
+		"not answering, its cgroup unread":        {answers: "nothing", cgroup: errors.New("permission denied")},
+		"its socket gone, its cgroup holding one": {answers: "gone", observed: true},
+		"its socket gone, its cgroup unread":      {answers: "gone", cgroup: errors.New("permission denied")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	inst, found, err := h.p.Find(t.Context(), theInstance)
-	if err != nil || !found || !inst.Running || !inst.RunningObserved {
-		t.Fatalf("Find of a VMM answering Running = %+v, %v, %v; want it running, observed", inst, found, err)
-	}
+			h := newHarness(t)
+			_, vmm := h.launch(t)
 
-	vmm.stop()
+			h.p.cgroupStateFn = func(jail) (cgroupState, error) { return cgroupPopulated, c.cgroup }
 
-	h.p.cgroupStateFn = func(jail) (cgroupState, error) { return 0, errors.New("permission denied") }
+			switch c.answers {
+			case "nothing":
+				vmm.mu.Lock()
+				vmm.beforeInfo = func() { panic(http.ErrAbortHandler) }
+				vmm.mu.Unlock()
+			case "gone":
+				vmm.stop()
+			}
 
-	inst, found, err = h.p.Find(t.Context(), theInstance)
-	if err != nil || !found || !inst.Running || inst.RunningObserved {
-		t.Fatalf("Find of a VMM gone from its socket, its cgroup unread = %+v, %v, %v; want it running, "+
-			"not observed", inst, found, err)
-	}
+			inst, found, err := h.p.Find(t.Context(), theInstance)
+			if err != nil || !found || !inst.Running || inst.RunningObserved != c.observed {
+				t.Fatalf("Find = %+v, %v, %v; want it running, observed %v", inst, found, err, c.observed)
+			}
 
-	listed, err := h.p.List(t.Context())
-	if err != nil || len(listed) != 1 || !listed[0].Running || listed[0].RunningObserved {
-		t.Fatalf("List of it = %v, %v; want it alone, running, not observed", listed, err)
+			listed, err := h.p.List(t.Context())
+			if err != nil || len(listed) != 1 || !listed[0].Running || listed[0].RunningObserved != c.observed {
+				t.Fatalf("List = %v, %v; want it alone, running, observed %v", listed, err, c.observed)
+			}
+		})
 	}
 }
