@@ -163,8 +163,13 @@ func TestACommentsAppIsRefusedWhereItsKeyHasNowhereToLive(t *testing.T) {
 	broker := strings.Replace(keylessServerWith("  state_dir: "+t.TempDir()+"\n  token_broker:\n"+
 		"    url: https://broker.internal:8443\n    client_key_path: /etc/billet/broker-client.key\n"),
 		"server:\n", c+"    private_key_path: /etc/billet/c.pem\nserver:\n", 1)
-	if _, err := loadServer(t, broker); err == nil || !strings.Contains(err.Error(), "a broker mints no comments token") {
-		t.Errorf("a comments App beside a broker was not refused by name: %v", err)
+	if _, err := loadServer(t, broker); err == nil || !strings.Contains(err.Error(),
+		"comments_app.private_key_path is written and server.token_broker is set: the broker holds this App's key") {
+		t.Errorf("a comments App's key path beside a broker was not refused by name: %v", err)
+	}
+
+	if _, err := loadServer(t, strings.Replace(broker, "    private_key_path: /etc/billet/c.pem\n", "", 1)); err != nil {
+		t.Errorf("a comments App beside a broker, its key the broker's, does not load: %v", err)
 	}
 }
 

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"hash/fnv"
 	"os"
 	"path/filepath"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 func TestClaimMakesTheDeploymentMarkerDurableBeforeReturning(t *testing.T) {
@@ -1404,4 +1408,333 @@ func claimStaging(t *testing.T, j jail, synced []string) string {
 	t.Fatalf("the claim synced no staging directory under %s: %q", prefix, synced)
 
 	return ""
+}
+
+// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): a jail's removal unlinks its owner marker second to
+// last and its directory last, so a crash between the two left a directory that named no owner, and
+// every List refused the whole host over it. The empty remainder is removed and its lease's lifecycle
+// cleanup finishes, by a List or a Destroy; a directory that names no owner and holds anything else
+// still stops the List.
+func TestARemovalsEmptyRemainderIsNoJail(t *testing.T) {
+	t.Parallel()
+
+	remainder := func(t *testing.T) (*harness, jail) {
+		t.Helper()
+
+		h := newHarness(t)
+		h.launch(t)
+
+		j := h.p.jailFor(theInstance)
+		if err := j.remove(); err != nil {
+			t.Fatalf("remove the jail: %v", err)
+		}
+
+		// THE CRASH BETWEEN THE OWNER MARKER AND THE DIRECTORY.
+		if err := os.Mkdir(j.dir(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		return h, j
+	}
+
+	finished := func(t *testing.T, h *harness, j jail) {
+		t.Helper()
+
+		if _, err := os.Lstat(j.dir()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the remainder is still there: %v", err)
+		}
+
+		if _, err := os.Lstat(h.p.lifecycleFile(theInstance)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the lease's lifecycle cleanup did not finish: %v", err)
+		}
+
+		noClaims(t, h)
+	}
+
+	t.Run("a List", func(t *testing.T) {
+		t.Parallel()
+
+		h, j := remainder(t)
+
+		if _, err := h.p.List(t.Context()); err != nil {
+			t.Fatalf("List over a removal's empty remainder: %v", err)
+		}
+
+		finished(t, h, j)
+	})
+
+	t.Run("a Destroy", func(t *testing.T) {
+		t.Parallel()
+
+		h, j := remainder(t)
+
+		if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+			t.Fatalf("Destroy over a removal's empty remainder: %v", err)
+		}
+
+		finished(t, h, j)
+	})
+
+	t.Run("anything else in it", func(t *testing.T) {
+		t.Parallel()
+
+		h, j := remainder(t)
+
+		if err := os.WriteFile(filepath.Join(j.dir(), "stray"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := h.p.List(t.Context()); err == nil {
+			t.Fatal("List passed over a directory that names no owner and holds something")
+		}
+
+		if _, err := os.Lstat(filepath.Join(j.dir(), "stray")); err != nil {
+			t.Fatalf("what was in it was removed: %v", err)
+		}
+	})
+}
+
+// A JAIL'S REMOVAL NEVER CROSSES A MOUNT BENEATH IT (#1383): RemoveAll descends into a mount, a
+// resume's scratch (#514) or a bind mount of the same filesystem among them, and empties it before the
+// mountpoint answers EBUSY. The removal walks by descriptor, follows no link, and stops at a directory
+// on another mount before anything in it is taken.
+func TestAJailsRemovalNeverCrossesAMountBeneathIt(t *testing.T) {
+	t.Parallel()
+
+	here := regularfile.Mount{Dev: 1, Known: true, ID: 1}
+
+	// mountsAt answers the mount of each directory removeOnMount opens: another mount for one named
+	// mnt, this one for everything else.
+	unread := errors.New("statx: permission denied")
+
+	mountsAt := func(f *os.File) (regularfile.Mount, error) {
+		switch filepath.Base(f.Name()) {
+		case "mnt":
+			return regularfile.Mount{Dev: 1, Known: true, ID: 2}, nil
+		case "unread":
+			return regularfile.Mount{}, unread
+		}
+
+		return here, nil
+	}
+
+	tree := func(t *testing.T) (string, *os.File) {
+		t.Helper()
+
+		base := t.TempDir()
+		for _, d := range []string{"root/a/b", "root/mnt"} {
+			if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for _, f := range []string{"root/a/b/file", "root/mnt/precious"} {
+			if err := os.WriteFile(filepath.Join(base, f), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		dir, err := os.Open(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = dir.Close() })
+
+		return base, dir
+	}
+
+	t.Run("a mount beneath it", func(t *testing.T) {
+		t.Parallel()
+
+		base, dir := tree(t)
+
+		if err := removeOnMount(dir, here, "root", mountsAt); !errors.Is(err, errAcrossMount) {
+			t.Fatalf("removeOnMount = %v, want it stopped at the mount", err)
+		}
+
+		if _, err := os.Stat(filepath.Join(base, "root", "mnt", "precious")); err != nil {
+			t.Fatalf("what was on the mount beneath the jail was taken: %v", err)
+		}
+	})
+
+	// A MOUNT THAT CANNOT BE READ IS NO PROOF THE DIRECTORY IS THE JAIL'S: nothing in it is taken.
+	t.Run("a mount that cannot be read", func(t *testing.T) {
+		t.Parallel()
+
+		base, dir := tree(t)
+
+		if err := os.Rename(filepath.Join(base, "root", "mnt"), filepath.Join(base, "root", "unread")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := removeOnMount(dir, here, "root", mountsAt); !errors.Is(err, unread) {
+			t.Fatalf("removeOnMount = %v, want it stopped where the mount could not be read", err)
+		}
+
+		if _, err := os.Stat(filepath.Join(base, "root", "unread", "precious")); err != nil {
+			t.Fatalf("what was beneath a mount that could not be read was taken: %v", err)
+		}
+	})
+
+	t.Run("no mount beneath it", func(t *testing.T) {
+		t.Parallel()
+
+		base, dir := tree(t)
+
+		if err := os.RemoveAll(filepath.Join(base, "root", "mnt")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := removeOnMount(dir, here, "root", mountsAt); err != nil {
+			t.Fatalf("removeOnMount: %v", err)
+		}
+
+		if _, err := os.Lstat(filepath.Join(base, "root")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the chroot is still there: %v", err)
+		}
+	})
+
+	t.Run("a link beneath it", func(t *testing.T) {
+		t.Parallel()
+
+		base, dir := tree(t)
+		outside := t.TempDir()
+
+		if err := os.WriteFile(filepath.Join(outside, "kept"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.RemoveAll(filepath.Join(base, "root", "mnt")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Symlink(outside, filepath.Join(base, "root", "a", "out")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := removeOnMount(dir, here, "root", mountsAt); err != nil {
+			t.Fatalf("removeOnMount: %v", err)
+		}
+
+		if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+			t.Fatalf("the removal followed a link out of the jail: %v", err)
+		}
+	})
+}
+
+// A JAIL'S REMOVAL USES THE REMOVAL THAT NEVER CROSSES A MOUNT (#1383), read from its source, since a
+// real mount beneath a jail needs root: jail.remove calls removeOnMount, for the chroot and each entry
+// beside it, and never os.RemoveAll.
+func TestAJailsRemovalUsesTheRemovalThatNeverCrossesAMount(t *testing.T) {
+	t.Parallel()
+
+	parsed, err := parser.ParseFile(token.NewFileSet(), "jail.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var body *ast.BlockStmt
+
+	for _, d := range parsed.Decls {
+		if f, ok := d.(*ast.FuncDecl); ok && f.Name.Name == "remove" && f.Recv != nil && f.Body != nil {
+			body = f.Body
+		}
+	}
+
+	if body == nil {
+		t.Fatal("jail.remove is not in jail.go")
+	}
+
+	onMount, removeAll := 0, 0
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+
+		switch fun := call.Fun.(type) {
+		case *ast.Ident:
+			if fun.Name == "removeOnMount" {
+				onMount++
+			}
+		case *ast.SelectorExpr:
+			if x, ok := fun.X.(*ast.Ident); ok && x.Name == "os" && fun.Sel.Name == "RemoveAll" {
+				removeAll++
+			}
+		}
+
+		return true
+	})
+
+	if onMount < 2 || removeAll != 0 {
+		t.Fatalf("jail.remove calls removeOnMount %d times and os.RemoveAll %d times; want the chroot and the "+
+			"entries beside it removed on its mount alone, and never by RemoveAll", onMount, removeAll)
+	}
+}
+
+// A REMAINDER HIDES NO JAIL OF ITS LEASE IN ANOTHER EXEC DIRECTORY (#1383): a List still reports the
+// live one and runs no lifecycle cleanup of its lease, and a Destroy, once the remainder is gone, finds
+// the live one and destroys it, rather than finish a teardown of a jail that is still there.
+func TestARemainderHidesNoJailOfItsLeaseElsewhere(t *testing.T) {
+	t.Parallel()
+
+	setup := func(t *testing.T) (*harness, jail, string) {
+		t.Helper()
+
+		h := newHarness(t)
+		h.launch(t)
+
+		live := h.p.jailFor(theInstance)
+
+		// AN EXEC DIRECTORY SORTED FIRST, holding only a removal's remainder of the same lease.
+		remainder := filepath.Join(h.p.cfg.ChrootBase, "aa-firecracker", theInstance)
+		if err := os.MkdirAll(remainder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		return h, live, remainder
+	}
+
+	t.Run("a List", func(t *testing.T) {
+		t.Parallel()
+
+		h, _, remainder := setup(t)
+
+		instances, err := h.p.List(t.Context())
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+
+		if !slices.ContainsFunc(instances, func(i *Instance) bool { return i.ID == theInstance }) {
+			t.Fatalf("List = %v, want the live jail reported", instances)
+		}
+
+		if _, err := os.Lstat(h.p.lifecycleFile(theInstance)); err != nil {
+			t.Fatalf("a live jail's lease had its lifecycle cleanup run: %v", err)
+		}
+
+		if _, err := os.Lstat(remainder); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the remainder is still there: %v", err)
+		}
+	})
+
+	t.Run("a Destroy", func(t *testing.T) {
+		t.Parallel()
+
+		h, live, remainder := setup(t)
+
+		if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+			t.Fatalf("Destroy: %v", err)
+		}
+
+		if _, err := os.Lstat(live.dir()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the live jail behind the remainder was not destroyed: %v", err)
+		}
+
+		if _, err := os.Lstat(remainder); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the remainder is still there: %v", err)
+		}
+	})
 }

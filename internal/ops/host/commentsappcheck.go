@@ -22,6 +22,11 @@ func checkCommentsApp(ctx context.Context, keys *keyReadBudget, env cli.Env, cfg
 		return nil
 	}
 
+	// A BROKER HOLDS ITS KEY (ADR-025's amendment, #2149): the broker proves the installation and mints.
+	if cfg.Server != nil && cfg.Server.TokenBroker != nil {
+		return checkSecondAppThroughBroker(ctx, env, cfg, target, "comments", c.AppID, c.InstallationID, skipNetwork)
+	}
+
 	where := app.CommentsKeyLocation(cfg, target.Name)
 
 	fmt.Fprintf(env.Stdout, "comments app %d, installation %d, key %s\n", c.AppID, c.InstallationID, where)

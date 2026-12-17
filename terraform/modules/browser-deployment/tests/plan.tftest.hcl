@@ -485,3 +485,25 @@ run "a_named_zone_impaired_now_is_not_refused" {
     error_message = "a standard zone of the region not available now refused the plan"
   }
 }
+
+# EVERY EC2 DESCRIPTION IN EC2'S SET: CreateSecurityGroup refuses a description holding any other
+# character (measured 2026-12-17, an apostrophe, 400 InvalidParameterValue), which no mocked plan
+# sees, so the strings are held to the set here.
+run "ec2_descriptions_are_in_ec2s_set" {
+  command = plan
+
+  # THE EDGE OPEN, so its rules exist to be held to the set too.
+  variables {
+    edge_ingress_cidrs = ["198.51.100.0/24", "203.0.113.0/24"]
+  }
+
+  assert {
+    condition = alltrue([for d in concat(
+      [aws_security_group.sessions.description, aws_security_group.host.description,
+      aws_vpc_security_group_egress_rule.sessions_to_gateway.description, aws_vpc_security_group_egress_rule.host_out.description],
+      [for r in aws_vpc_security_group_ingress_rule.host_gateway : r.description],
+      [for r in aws_vpc_security_group_ingress_rule.host_edge : r.description],
+    ) : can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$*\\[\\]-]*$", d))])
+    error_message = "a security group's or a rule's description holds a character EC2 refuses"
+  }
+}

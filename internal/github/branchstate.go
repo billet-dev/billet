@@ -55,7 +55,7 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		return BranchState{}, err
 	}
 
-	tok, err := w.mint(ctx, repositoryID, repository, branchReadToken)
+	tok, err := w.mintFor(ctx, repositoryID, repository, PurposeBranchRead)
 	if err != nil {
 		return BranchState{}, err
 	}

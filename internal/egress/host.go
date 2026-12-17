@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/durablefile"
@@ -115,6 +116,9 @@ type attached struct {
 	// also are the other interfaces a scan found dispatching to this guest by name (#1296):
 	// rules found on more than one come off only on proof for every one of them.
 	also []string
+	// namesPending says a flush took rules of also's names and the maps that would show which could
+	// not be read when they were put back (#1344): every sweep that serves the guest asks again.
+	namesPending bool
 	// unproved says a live guest was booked from rules an earlier process left on the word of
 	// an inventory alone, with no file of this node's for it: a detach takes its rules off only
 	// on the proof found rules need, since a key is no proof they are this node's (#1296).
@@ -1249,8 +1253,9 @@ func (a *attached) interfaces() []string {
 	return append([]string{a.Interface}, a.also...)
 }
 
-// bookFoundLocked books a as rules an earlier process left, under every interface it holds;
-// the caller holds mu.
+// bookFoundLocked books a as rules an earlier process left, under every interface of its that
+// no other guest holds (#1344): a name another holds stays that guest's, so taking a off the
+// books (takeLocked) never takes it from them; the caller holds mu.
 func (h *Host) bookFoundLocked(a *attached) {
 	// RULES AN EARLIER PROCESS LEFT MAY BE MAIN'S (#2088), and stay so taken, wherever this entry goes,
 	// until a write of this process's replaces them or its drop goes in.
@@ -1258,8 +1263,28 @@ func (h *Host) bookFoundLocked(a *attached) {
 	h.foundOnStart[a.Key] = a
 
 	for _, iface := range a.interfaces() {
-		h.byIface[iface] = a.Key
+		if h.heldByOtherLocked(iface, a.Key) == nil {
+			h.byIface[iface] = a.Key
+		}
 	}
+}
+
+// heldByOtherLocked is the guest other than key the books give iface, when that guest is live or
+// found; nil otherwise. A booking whose key is in neither (a rescan that replaced an entry can leave
+// one, #1344) holds nothing: no guest's rules stand behind it, and nothing would ever take it off
+// the books. A key that is there holds the name whether or not its entry still lists it, since a
+// partial flush can leave its refusals there without its dispatch. The caller holds mu.
+func (h *Host) heldByOtherLocked(iface, key string) *attached {
+	holder, held := h.byIface[iface]
+	if !held || holder == key {
+		return nil
+	}
+
+	if other := h.live[holder]; other != nil {
+		return other
+	}
+
+	return h.foundOnStart[holder]
 }
 
 // listMap is a verdict map's elements, none if it is not there.
@@ -1826,6 +1851,12 @@ func (h *Host) verify(ctx context.Context) {
 		if a.Kind == Routed && !a.lost && a.applied != "" {
 			h.unrefusePort(ctx, a, held)
 		}
+
+		// NAMES A FLUSH TOOK, NOT GIVEN BACK WHEN THEIR MAPS COULD NOT BE READ (#1344), are asked again at
+		// every sweep that serves the guest, until they can be.
+		if !a.lost && a.applied != "" && a.namesPending {
+			h.forgetFlushedNames(ctx, a)
+		}
 	}
 }
 
@@ -2223,9 +2254,7 @@ func (h *Host) lose(ctx context.Context, a *attached, l loss) {
 	// A NAME ANOTHER GUEST HOLDS IS THAT GUEST'S: an element for it under this key would take its
 	// dispatch, and the kernel refuses one that names another chain anyway.
 	targets = slices.DeleteFunc(targets, func(t closeTarget) bool {
-		holder, held := h.byIface[t.iface]
-
-		return held && holder != a.Key
+		return h.heldByOtherLocked(t.iface, a.Key) != nil
 	})
 
 	for _, t := range targets {
@@ -2694,10 +2723,105 @@ func (h *Host) reinstallWith(ctx context.Context, a *attached, b binding, gone b
 		return
 	}
 
+	h.forgetFlushedNames(ctx, a)
+
 	a.admitMu.Lock()
 	defer a.admitMu.Unlock()
 
 	a.admitted = map[netip.Addr]struct{}{}
+}
+
+// forgetFlushedNames drops from a's other names, and from the books where they are a's, each one no
+// map in either table dispatches to a's chains any more (#1344): a flush takes their elements and a
+// reinstall puts back only a's own interface's, so they would stay withheld until a ended. A name a
+// stale element in the other table still holds stays, and a map that cannot be read drops nothing.
+func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
+	h.mu.Lock()
+	also := slices.Clone(a.also)
+	h.mu.Unlock()
+
+	if len(also) == 0 {
+		return
+	}
+
+	still := map[string]bool{}
+
+	// ASKED AGAIN WHILE IT CANNOT TELL, at every sweep that serves the guest: its rules in force by then,
+	// no reinstall asks it.
+	unread := func() {
+		h.mu.Lock()
+		a.namesPending = true
+		h.mu.Unlock()
+	}
+
+	for _, kind := range []Kind{BridgePort, Routed} {
+		family, table, _ := strings.Cut(kind.table(), " ")
+
+		names := []string{"guests"}
+		if kind == BridgePort {
+			names = append(names, "ports")
+		}
+
+		for _, m := range names {
+			elements, err := h.listMap(ctx, family, table, m)
+			if err != nil {
+				unread()
+
+				return
+			}
+
+			for _, e := range elements {
+				var iface string
+				if err := json.Unmarshal(e.key, &iface); err != nil {
+					unread()
+
+					return
+				}
+
+				if e.target == "job_"+a.Key || e.target == "fwd_"+a.Key {
+					still[iface] = true
+				}
+			}
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	// NEW SLICES, never ones a reader outside the lifecycle lock may hold (heldBeside).
+	kept := slices.DeleteFunc(slices.Clone(a.also), func(iface string) bool { return !still[iface] })
+	dropped := func(iface string) bool { return iface != a.Interface && !slices.Contains(kept, iface) }
+
+	for _, iface := range a.also {
+		if !still[iface] && h.byIface[iface] == a.Key {
+			delete(h.byIface, iface)
+		}
+	}
+
+	a.also = kept
+	a.closeOn = slices.DeleteFunc(slices.Clone(a.closeOn), func(t closeTarget) bool { return dropped(t.iface) })
+	a.namesPending = false
+}
+
+// resetCounters zeroes a new listed guest's refusal counters once its rules are in (#1344): `add
+// counter` keeps a counter an earlier guest of its key left, whose counts its report would carry,
+// and a reset in the transaction that adds them fails, since nft asks the kernel for it before
+// the batch commits (nftables 1.0.9 on kernel 7.0, measured 2026-12-17; 1.0.x, 2026-12-03). The
+// guest has not started, so nothing it did is lost. It reports only: one that fails is said, and
+// the attach stands.
+func (h *Host) resetCounters(ctx context.Context, a *attached) {
+	table := a.Kind.table()
+
+	var s strings.Builder
+
+	for _, c := range []string{"denied_c_", "outside_c_", "ipv6_c_"} {
+		fmt.Fprintf(&s, "reset counter %s %s%s\n", table, c, a.Key)
+	}
+
+	if _, err := h.nft(ctx, s.String(), "-f", "-"); err != nil {
+		h.log.Warn("could not reset a new guest's refusal counters, so its report may carry an earlier guest's "+
+			"counts under its key", "guest", a.Key, "error", err)
+	}
 }
 
 // Serves says whether this process serves the guest of key under exactly want (Policy.Same): a
@@ -2786,7 +2910,7 @@ func (h *Host) attachLocked(ctx context.Context, a Attachment, p *Policy) error 
 	// it was given (#1297): a guest attached on a name they carry rules for would run under
 	// another node's rules, a dead guest's list among them, which only their owner takes off.
 	if err := h.NameFree(ctx, a.Interface, a.Kind); err != nil {
-		if errors.Is(err, ErrNameHeld) {
+		if errors.Is(err, ErrNameHeld) && !errors.Is(err, errNameRecorded) {
 			h.countRefused()
 		}
 
@@ -3170,13 +3294,19 @@ func (h *Host) nameClearable(iface string) error {
 
 // ErrNameHeld says a node that does not own its network namespace's egress tables was
 // given an interface name those tables carry rules for: a guest on it would run under
-// another node's rules, which this node may not take off (#1297).
-var ErrNameHeld = errors.New("egress: the interface carries rules in tables another node owns")
+// another node's rules, which this node may not take off (#1297); or one the last owner
+// holds a record of, which would keep this node from taking the tables (#1344).
+var ErrNameHeld = errors.New("egress: the interface is held for another node's guest")
+
+// errNameRecorded is an ErrNameHeld for a name only the last owner's records hold, no rule
+// of the tables' (#1344): passed over as any held name is, never counted as foreign rules.
+var errNameRecorded = errors.New("held by the last owner's records alone")
 
 // NameFree answers nil when a guest of kind may be attached on iface as far as the
 // network namespace's tables go: always for the node that owns them and has read them,
 // which clears what it may and refuses the rest at its attach; and for any other, only once a read of the one
-// name it was given finds no rule dispatching it, ErrNameHeld when one does. A read that
+// name it was given finds no rule dispatching it, ErrNameHeld when one does, and the last
+// owner's records name no guest on it, ErrNameHeld when they do. A read of the tables that
 // fails is could-not-tell, another error, and refuses too. It changes nothing, and reads
 // nothing else (ADR-049).
 func (h *Host) NameFree(ctx context.Context, iface string, kind Kind) error {
@@ -3221,7 +3351,97 @@ func (h *Host) NameFree(ctx context.Context, iface string, kind Kind) error {
 		}
 	}
 
+	// A NAME THE LAST OWNER HOLDS A RECORD OF IS PASSED OVER TOO (#1344): a device of this node's on
+	// it reads to mayTakeOver as that owner's guest still running, and names drawn from the lowest
+	// would keep this node from taking the tables for as long as it is busy. A record that cannot
+	// be read passes over nothing: it refuses the takeover by itself, and decides no guest's rules.
+	if holder, held, err := h.lastOwnersName(iface); err == nil && held {
+		return fmt.Errorf("%w: %w: %s, of which the last owner, %s, holds a record", ErrNameHeld, errNameRecorded,
+			iface, holder)
+	}
+
 	return nil
+}
+
+// lastOwnersName says whether the exclusion's record names another state directory than this
+// node's, and that directory holds a record of a guest on iface: the owner whose guests keep
+// mayTakeOver refusing while their devices are there. The record is read only from a lock
+// directory a taker would take the lock in (lockDirSafe), never made; and each of that owner's
+// records is read alone, so one that cannot be read hides no other's name.
+func (h *Host) lastOwnersName(iface string) (Holder, bool, error) {
+	path, err := h.owner.lockPath()
+	if err != nil {
+		return Holder{}, false, err
+	}
+
+	dir, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Holder{}, false, nil
+	}
+
+	if err != nil {
+		return Holder{}, false, err
+	}
+	defer dir.Close()
+
+	info, err := dir.Stat()
+	if err != nil {
+		return Holder{}, false, err
+	}
+
+	if err := lockDirSafe(dir.Name(), info); err != nil {
+		return Holder{}, false, err
+	}
+
+	holder, err := readHolderAt(dir, filepath.Base(HolderPath(path)))
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && (holder.StateDir == "" || holder.Names(h.stateDir))) {
+		return holder, false, nil
+	}
+
+	if err != nil {
+		return Holder{}, false, err
+	}
+
+	state, err := holder.openStateDir()
+	if err != nil || state == nil {
+		return holder, false, err
+	}
+	defer state.Close()
+
+	// NAMES ALONE, as the directory lists them, so no entry's metadata ends the listing; each
+	// record's own checks are its open's. In name order, so what is read does not depend on the
+	// directory's own.
+	names, err := state.Readdirnames(-1)
+	if err != nil {
+		return holder, false, err
+	}
+
+	slices.Sort(names)
+
+	for _, name := range names {
+		key, ok := strings.CutSuffix(name, recordSuffix)
+		if !ok || !keyRe.MatchString(key) {
+			continue
+		}
+
+		f, _, err := regularfile.OpenAt(state, name)
+		if err != nil {
+			continue
+		}
+
+		data, err := regularfile.ReadAllLimited(f, f.Name(), maxRecordBytes)
+		_ = f.Close()
+
+		if err != nil {
+			continue
+		}
+
+		if r, err := parseRecord(data, key); err == nil && r.Interface == iface {
+			return holder, true, nil
+		}
+	}
+
+	return holder, false, nil
 }
 
 // refuseForeign says, and counts, an attach refused for rules mayClearFound would not
@@ -3458,6 +3678,10 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 		h.reopenName(ctx, a.Key, a.Interface)
 	}
 
+	if b.fresh && b.listed {
+		h.resetCounters(ctx, guest)
+	}
+
 	guest.fwd.serve(ctx)
 
 	h.mu.Lock()
@@ -3557,18 +3781,16 @@ func (h *Host) settleFailedInstall(ctx context.Context, a *attached, restoring b
 }
 
 // keepForLater puts rules that would not come off back on the books, for the next guest on
-// their interface and the next recovery, which owe them only their removal. Unless another
-// holds their interface.
+// their interface and the next recovery, which owe them only their removal: EVEN WHERE ANOTHER
+// GUEST HOLDS THEIR PRIMARY INTERFACE (#1344), under each of their names no other holds, so a
+// guest given one of those finds them at its attach (clearName) and their removal is tried before
+// its rules go in. Their removal takes only what dispatches to their key, and none of a name
+// another guest holds (dispatchOf).
 func (h *Host) keepForLater(a *attached) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	a.removalOnly = true
-
-	if holder, held := h.byIface[a.Interface]; held && holder != a.Key {
-		return
-	}
-
 	h.bookFoundLocked(a)
 }
 
@@ -4019,11 +4241,25 @@ func (h *Host) dispatchOf(ctx context.Context, a *attached) (dispatch, error) {
 			return d, err
 		}
 
-		for _, iface := range slices.Concat(a.interfaces(), d.guests, d.ports) {
+		// NOR ONE ANOTHER GUEST HOLDS ON THE BOOKS (#1344): a flush that stopped partway can take that
+		// guest's dispatch and leave its refusals, which are its own until its removal or a sweep
+		// that serves it again; any guest's, since a routed one's drop can be on a bridge port.
+		candidates := slices.Concat(a.interfaces(), d.guests, d.ports)
+		others := map[string]bool{}
+
+		h.mu.Lock()
+		for _, iface := range candidates {
+			if h.heldByOtherLocked(iface, a.Key) != nil {
+				others[iface] = true
+			}
+		}
+		h.mu.Unlock()
+
+		for _, iface := range candidates {
 			job, inGuests := guests[iface]
 			fwd, inPorts := ports[iface]
 
-			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) {
+			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) || others[iface] {
 				continue
 			}
 
@@ -4643,8 +4879,8 @@ func (h *Host) heldByAnother(key, iface string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if holder, held := h.byIface[iface]; held && holder != key {
-		return fmt.Errorf("egress: %s is %s's, and is not %s's to serve on", iface, holder, key)
+	if other := h.heldByOtherLocked(iface, key); other != nil {
+		return fmt.Errorf("egress: %s is %s's, and is not %s's to serve on", iface, other.Key, key)
 	}
 
 	return nil

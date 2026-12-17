@@ -33,6 +33,8 @@ type secondGitHub struct {
 	// repository mint with GitHub's 422.
 	readFails   bool
 	mintRefuses bool
+	// revokeFails answers every revocation with GitHub unable to answer.
+	revokeFails bool
 	// reads counts repository reads, and revoked the tokens revoked.
 	reads   atomic.Int32
 	revoked atomic.Int32
@@ -73,8 +75,21 @@ func (g *secondGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 		answerJSON(w, map[string]any{"id": id, "account": map[string]string{"login": "acme", "type": "Organization"},
 			"permissions": perms})
+	// THE CONTROL PLANE'S PROOF READS: the owner by id, and their permission on the repository.
+	case strings.HasPrefix(r.URL.Path, "/user/"):
+		answerJSON(w, map[string]any{"id": 5, "login": "ada", "type": "User"})
+	case strings.Contains(r.URL.Path, "/collaborators/") && strings.HasSuffix(r.URL.Path, "/permission"):
+		answerJSON(w, map[string]any{"permission": "write", "user": map[string]any{"id": 5,
+			"permissions": map[string]any{"push": true}}})
 	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
 		g.revoked.Add(1)
+
+		if g.revokeFails {
+			w.WriteHeader(http.StatusBadGateway)
+
+			return
+		}
+
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasPrefix(r.URL.Path, "/repositories/"):
 		g.reads.Add(1)
@@ -119,7 +134,7 @@ func (g *secondGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 
 		answer := map[string]any{"token": "ghs_second" + strconv.Itoa(n),
-			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": asked.Permissions}
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": withMetadata(asked.Permissions)}
 
 		if len(asked.RepositoryIDs) == 1 {
 			id := asked.RepositoryIDs[0]
@@ -224,7 +239,7 @@ func TestABrokerMintsASecondAppsTokenForItsRepositoryAndPurpose(t *testing.T) {
 
 	want, _ := github.PurposeWorkspace.Permissions()
 
-	if tok.RepositoryID != 101 || tok.Repository != "acme/app" || !maps.Equal(tok.Permissions(), want) ||
+	if tok.RepositoryID != 101 || tok.Repository != "acme/app" || !maps.Equal(tok.Permissions(), withMetadata(want)) ||
 		tok.Bearer() == "" {
 		t.Fatalf("the token is for %d %s with %v", tok.RepositoryID, tok.Repository, tok.Permissions())
 	}
@@ -339,11 +354,15 @@ func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
 			Permissions: want},
 		"another grant": {Deployment: deploymentA, Token: "ghs_x", RepositoryID: 101, Repository: "acme/app",
 			Permissions: map[string]string{"pull_requests": "write", "contents": "write"}},
+		"an expiry already past": {Deployment: deploymentA, Token: "ghs_x", RepositoryID: 101, Repository: "acme/app",
+			Permissions: want, ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			answer.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			if answer.ExpiresAt == "" {
+				answer.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			}
 
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				answerJSON(w, answer)
@@ -364,9 +383,36 @@ func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
 				t.Errorf("an answer for %s was taken: %v", name, err)
 			}
 
-			// AND THE TOKEN IT WAS IS ENDED, not left alive for its hour.
+			// AND THE TOKEN IT WAS IS ENDED, not left alive for its hour, and nothing is handed back.
 			if got := gh.revoked.Load(); got != 1 {
 				t.Errorf("the refused token was revoked %d times, want once", got)
+			}
+
+			if left, ok := errors.AsType[*github.UnrevokedTokens](err); ok {
+				t.Errorf("a token GitHub confirmed revoked was handed back: %v", left)
+			}
+
+			// OR, WHERE GITHUB DID NOT CONFIRM IT, HANDED BACK to be asked again until it expires.
+			failing := newSecondGitHub(t, config.BrokerKindComments, nil)
+			failing.revokeFails = true
+
+			before := time.Now()
+
+			_, err = NewClient(ClientOptions{URL: srv.URL, Certificate: cert, Roots: roots, GitHubAPI: failing.URL}).
+				RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22, github.PurposeComment, 101)
+
+			after := time.Now()
+			left, ok := errors.AsType[*github.UnrevokedTokens](err)
+			if !ok || len(left.Tokens) != 1 || left.Tokens[0].Bearer() != "ghs_x" ||
+				!errors.Is(err, github.ErrTokenUnavailable) || failing.revoked.Load() != 1 {
+				t.Fatalf("a refused token GitHub did not confirm revoked answered %v", err)
+			}
+
+			// ITS EXPIRY THE LATEST GITHUB COULD HAVE GIVEN IT, an hour and its skew from now, never the
+			// refused answer's.
+			const latest = time.Hour + 5*time.Minute
+			if at := left.Tokens[0].ExpiresAt(); at.Before(before.Add(latest)) || at.After(after.Add(latest)) {
+				t.Errorf("a refused token is asked again until %s, want an hour and five minutes from the refusal", at)
 			}
 		})
 	}
@@ -385,7 +431,7 @@ func TestABrokerMintsACommentsAppsTokenAndNoWorkspaces(t *testing.T) {
 
 	tok, err := client.RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22,
 		github.PurposeComment, 101)
-	if err != nil || !maps.Equal(tok.Permissions(), want) {
+	if err != nil || !maps.Equal(tok.Permissions(), withMetadata(want)) {
 		t.Fatalf("a comment's token answered %v with %v", err, tok.Permissions())
 	}
 
@@ -474,4 +520,69 @@ func TestABrokerRefusesAnOrganisationsSecondAppNamingNoRepository(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "names no repositories") {
 		t.Errorf("an organisation's second App naming nothing answered %v", err)
 	}
+}
+
+// A DEPLOYMENT THAT HOLDS NO KEY PROVES AN OWNER, TAKES A WORKSPACE'S TOKEN AND OPENS A COMMENT, ALL
+// THROUGH THE BROKER (ADR-025's amendment, #2149): the control plane's workspaces App and comments App,
+// built on a broker's client, against a real broker holding their keys, each token the purpose's
+// and for the repository proved.
+func TestAWorkspaceAndACommentRunThroughABrokerWithNoKeyOnTheHost(t *testing.T) {
+	t.Parallel()
+
+	repos := map[int64]string{101: "acme/app"}
+
+	ws := newSecondGitHub(t, config.BrokerKindWorkspaces, repos)
+	workspaces := secondBroker(t, ws, workspacesOn("acme", "acme/app"))
+
+	tokens := github.NewWorkspaceTokensFromBroker(ws.URL, github.OrganizationTarget("acme"), appID, 22, workspaces)
+
+	tok, err := tokens.Mint(t.Context(), github.WorkspaceRequest{Repository: "acme/app", RepositoryID: 101,
+		OrgID: 7, UserID: 5})
+	if err != nil {
+		t.Fatalf("Mint through the broker: %v", err)
+	}
+
+	want, _ := github.PurposeWorkspace.Permissions()
+	if tok.RepositoryID != 101 || !maps.Equal(tok.Permissions(), withMetadata(want)) {
+		t.Errorf("the workspace's token is for %d with %v", tok.RepositoryID, tok.Permissions())
+	}
+
+	cs := newSecondGitHub(t, config.BrokerKindComments, repos)
+	comments := secondBroker(t, cs, config.BrokerInstallation{AppID: appID, InstallationID: 22, Target: "acme",
+		Kind: config.BrokerKindComments, Repositories: []string{"acme/app"}})
+
+	session, err := github.NewCommentsAppFromBroker(cs.URL, github.OrganizationTarget("acme"), appID, 22,
+		comments).Open(t.Context(), 101)
+	if err != nil {
+		t.Fatalf("a comment's session through the broker: %v", err)
+	}
+
+	session.Close(t.Context())
+
+	// THE READ TOKEN SAYS WHICH KIND OF APP ITS REGISTRATION NAMES, which `billet check` holds the
+	// config's to.
+	for client, want := range map[*Client]string{workspaces: config.BrokerKindWorkspaces,
+		comments: config.BrokerKindComments} {
+		if _, kind, err := client.ReadToken(t.Context(), github.OrganizationTarget("acme"), appID, 22); err != nil ||
+			kind != want {
+			t.Errorf("a %s registration's read token said kind %q (%v)", want, kind, err)
+		}
+	}
+
+	if got := cs.revoked.Load(); got != 1 {
+		t.Errorf("the comment's token was revoked %d times on close, want once", got)
+	}
+}
+
+// withMetadata is a grant as GitHub states it: what was asked, and metadata: read (measured
+// 2026-12-14).
+func withMetadata(asked map[string]string) map[string]string {
+	out := maps.Clone(asked)
+	if out == nil {
+		out = map[string]string{}
+	}
+
+	out["metadata"] = "read"
+
+	return out
 }

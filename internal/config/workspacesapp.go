@@ -51,7 +51,7 @@ func absoluteKeyPaths(keyPaths map[string]string) map[string]string {
 // App's key to the archive; the identity store keeps both already.
 const WorkspacesAppKeyFollowUp = "#991"
 
-// BrokerSecondAppsFollowUp is the issue that has a token broker mint workspace and
+// BrokerSecondAppsFollowUp is the issue that had a token broker mint workspace and
 // comments tokens, for a deployment that holds no key.
 const BrokerSecondAppsFollowUp = "#2149"
 
@@ -118,10 +118,14 @@ func (c *Config) validateWorkspacesAppKeyPaths(keyPaths map[string]string) []err
 		}
 
 		switch {
+		// A BROKER HOLDS ITS KEY (ADR-025's amendment, #2149): the App is named by its ids alone, and a
+		// path beside them would name a key this host must not hold.
 		case c.Server != nil && c.Server.TokenBroker != nil:
-			errs = append(errs, fmt.Errorf("%s is written and server.token_broker is set: a broker mints no "+
-				"workspace token yet, and a brokered deployment holds no key (%s)", where,
-				BrokerSecondAppsFollowUp))
+			if w.PrivateKeyPath != "" {
+				errs = append(errs, fmt.Errorf("%s.private_key_path is written and server.token_broker is set: "+
+					"the broker holds this App's key and mints its tokens, and a brokered deployment holds no key "+
+					"(%s)", where, BrokerSecondAppsFollowUp))
+			}
 
 			continue
 		case c.Server != nil && c.Server.IdentityBackendKind() == IdentitySSM:

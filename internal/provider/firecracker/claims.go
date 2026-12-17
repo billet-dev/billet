@@ -401,8 +401,21 @@ func (p *Provider) reapClaim(claim string) bool {
 		return false
 	}
 
-	if _, found, err := p.findJail(strings.TrimSpace(string(raw))); err != nil || found {
+	holder := strings.TrimSpace(string(raw))
+
+	if _, found, err := p.findJail(holder); err != nil || found {
 		return false
+	}
+
+	// NOR A TAP'S NAME WHOSE HOLDER STILL HAS ITS LIFECYCLE RECORD (#1344): a cleanup that finishes
+	// a teardown its jail is gone from holds the name until its guest's rules are off, and a launch
+	// drawing it meanwhile would clear them at its attach. The record is written before any claim
+	// and removed only after the release, so it marks a cleanup that still owes the name; one that
+	// cannot be read keeps it too.
+	if filepath.Dir(claim) == p.claimsDir("taps") {
+		if _, err := os.Lstat(p.lifecycleFile(holder)); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
 	}
 
 	// A TAP'S NAME WHOSE DEVICE IS STILL THERE IS NOT FREE either (#1308): a launch refused
@@ -1066,13 +1079,25 @@ func (p *Provider) claimedBy(jailID string) (resources, error) {
 
 // releaseOrphaned takes back what a microVM held after its jail is gone.
 func (p *Provider) releaseOrphaned(ctx context.Context, res resources, jailID string) error {
+	_, err := p.releaseOrphanedHolding(ctx, res, jailID, false)
+
+	return err
+}
+
+// releaseOrphanedHolding is releaseOrphaned keeping the tap's claim where holdTap says, for a caller
+// that lets it go once the guest's rules are off (#1344): it answers the tap it would have released,
+// and so the caller may, and none where its removal kept the name (a device that is not billet's,
+// or one that would not go), which stays claimed as it would have.
+func (p *Provider) releaseOrphanedHolding(ctx context.Context, res resources, jailID string,
+	holdTap bool,
+) (string, error) {
 	if res.zero() {
-		return nil
+		return "", nil
 	}
 
 	unlock, err := p.lockClaims(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
 
@@ -1096,7 +1121,12 @@ func (p *Provider) releaseOrphaned(ctx context.Context, res resources, jailID st
 	linkKeep, linkErr := p.removeWorkspaceLink(ctx, res.Tap, jailID)
 	keep = keepEither(keep, linkKeep)
 
-	return errors.Join(err, linkErr, p.releaseResourcesLocked(releasable(res, keep), jailID))
+	var held string
+	if holdTap && keep.Tap == "" && err == nil && linkErr == nil {
+		held, keep = res.Tap, keepEither(keep, resources{Tap: res.Tap})
+	}
+
+	return held, errors.Join(err, linkErr, p.releaseResourcesLocked(releasable(res, keep), jailID))
 }
 
 // keepEither is what either of two teardown decisions says must stay claimed.

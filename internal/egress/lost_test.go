@@ -847,11 +847,15 @@ func TestALostGuestIsNeverClosedOnAnotherGuestsInterface(t *testing.T) {
 		listed(t, "example.com"))
 	h.Prepare(t.Context())
 
+	// ANOTHER GUEST, LIVE ON THE NAME: a booking no live or found guest is behind holds nothing
+	// (#1344, TestALostGuestIsClosedOnANameNoGuestHolds).
 	h.mu.Lock()
+	h.live["billet-other"] = &attached{Attachment: Attachment{Key: "billet-other", Interface: veth, Network: veth,
+		Kind: Routed}}
 	h.byIface[veth] = "billet-other"
 	h.mu.Unlock()
 
-	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true, "billet-other": true})
 
 	if a := h.live[guestKey]; a == nil || !a.lost {
 		t.Fatalf("not lost: %+v", a)
@@ -869,6 +873,50 @@ func TestALostGuestIsNeverClosedOnAnotherGuestsInterface(t *testing.T) {
 
 	if h.byIface[veth] != "billet-other" {
 		t.Fatalf("another guest's interface is booked to %q", h.byIface[veth])
+	}
+}
+
+// A LOST GUEST IS CLOSED ON A NAME NO GUEST HOLDS (#1344): a rescan that replaced an entry can leave
+// its record's name booked to a key neither live nor found, which no guest's rules stand behind and
+// nothing would take off the books; read as another guest's, it kept the lost guest open there.
+func TestALostGuestIsClosedOnANameNoGuestHolds(t *testing.T) {
+	t.Parallel()
+
+	const veth = "bw-3"
+
+	f := newFakeNft()
+	aFoundGuest(f, 0xb1e70009)
+	f.tableListing = func(string) string { return `{"nftables":[]}` }
+
+	h := aHost(t, f)
+	keepFile(t, h, Attachment{Key: guestKey, Interface: veth, Network: veth, Kind: Routed,
+		Gateway: netip.MustParsePrefix("10.236.0.1/30"), Upstream: netip.MustParseAddrPort("10.9.0.1:53")},
+		listed(t, "example.com"))
+	h.Prepare(t.Context())
+
+	h.mu.Lock()
+	h.byIface[veth] = "billet-gone"
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	if a := h.live[guestKey]; a == nil || !a.lost {
+		t.Fatalf("not lost: %+v", a)
+	}
+
+	closed := false
+
+	for _, s := range f.allScripts() {
+		closed = closed || strings.Contains(s, `guests { "`+veth+`" : jump job_`+guestKey)
+	}
+
+	if !closed {
+		t.Fatalf("not closed on %s, which only a booking no guest is behind named:\n%s", veth,
+			strings.Join(f.allScripts(), "\n"))
+	}
+
+	if h.byIface[veth] != guestKey {
+		t.Fatalf("%s is booked to %q, want it the lost guest's", veth, h.byIface[veth])
 	}
 }
 

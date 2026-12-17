@@ -1,6 +1,7 @@
 # THE ZONES ARE CHOSEN AS THE billet MODULE CHOOSES ITS OWN (its network.tf records each lesson as
-# measured): standard zones alone, since a Local Zone's name sorts before a plain one's; only those
-# that sell the host's type, since a zone reporting available need not; and sorted, so an answer in
+# measured): standard zones alone, since a Local Zone's name sorts before a plain one's; the host's
+# the first that sells its type, since a zone reporting available need not, and the connector's
+# second any other; and sorted, so an answer in
 # another order plans no replacement. Each subnet keeps the zone it was created in (ignore_changes),
 # since moving the host's is a migration of its state volume, never an edit.
 data "aws_ec2_instance_type_offerings" "host" {
@@ -60,6 +61,13 @@ locals {
 # THE VPC ANSWERS NO NAME. A security group does not govern the VPC's resolver, which answered a
 # session behind a gateway-only group (measured), so the node refuses a connector whose VPC has DNS
 # support on.
+# No flow logs by default, a cost the beta shape does not want. The connector's subnets carry only
+# sessions to the gateway, which logs why it refused a session's proxy request or tunnel, closes
+# others (an unknown session, a malformed preamble, one past its bound) without a word, and keeps no
+# log of what it admits; the host's subnet also carries
+# its own traffic (AWS's APIs, SSM, its resolvers, the gateway's way out, an opened edge), which
+# without flow logs is seen only on the host. An operator who wants them adds them to vpc_id.
+#trivy:ignore:AVD-AWS-0178
 resource "aws_vpc" "this" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = false
@@ -168,12 +176,13 @@ resource "aws_vpc_security_group_egress_rule" "sessions_to_gateway" {
   cidr_ipv4         = "${local.gateway_ip}/32"
 }
 
-# THE HOST'S GROUP admits the gateway's port from the connector's subnets and nothing else: no SSH,
-# since an operator reaches the host through SSM Session Manager. It lets everything out, for AWS's
+# THE HOST'S GROUP admits the gateway's port from the connector's subnets, and the edge's only from
+# edge_ingress_cidrs, empty by default: no SSH, since an operator reaches the host through SSM
+# Session Manager. It lets everything out, for AWS's
 # APIs, SSM, its resolvers and the sites sessions reach through the gateway.
 resource "aws_security_group" "host" {
   name                   = "${var.name}-host"
-  description            = "billet browser host: the gateway's port from the sessions"
+  description            = "billet browser host: the gateway port from the sessions"
   vpc_id                 = aws_vpc.this.id
   revoke_rules_on_delete = true
 
@@ -184,7 +193,7 @@ resource "aws_vpc_security_group_ingress_rule" "host_gateway" {
   count = 2
 
   security_group_id = aws_security_group.host.id
-  description       = "the browser gateway, from the sessions' connector"
+  description       = "the browser gateway, from the sessions connector"
   ip_protocol       = "tcp"
   from_port         = var.gateway_port
   to_port           = var.gateway_port
@@ -198,7 +207,7 @@ resource "aws_vpc_security_group_ingress_rule" "host_edge" {
   for_each = toset(var.edge_ingress_cidrs)
 
   security_group_id = aws_security_group.host.id
-  description       = "the control plane's edge"
+  description       = "the control plane edge"
   ip_protocol       = "tcp"
   from_port         = var.edge_port
   to_port           = var.edge_port
@@ -208,7 +217,7 @@ resource "aws_vpc_security_group_ingress_rule" "host_edge" {
 #trivy:ignore:AVD-AWS-0104
 resource "aws_vpc_security_group_egress_rule" "host_out" {
   security_group_id = aws_security_group.host.id
-  description       = "AWS's APIs, SSM, the resolvers, and the sites sessions reach through the gateway"
+  description       = "AWS APIs, SSM, the resolvers, and the sites sessions reach through the gateway"
   ip_protocol       = "-1"
   cidr_ipv4         = "0.0.0.0/0"
 }

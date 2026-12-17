@@ -737,11 +737,17 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 		return err
 	}
 
-	var failures []error
+	var (
+		failures []error
+		// THE TAP'S NAME STAYS CLAIMED UNTIL ITS GUEST'S RULES ARE OFF (#1344): a launch drawing it
+		// meanwhile, while the disk's discard fails or is slow, would clear those rules at its
+		// attach, and the guest's report with them. Its device goes first all the same (#1308).
+		held string
+	)
 
 	if orphan, err := p.claimedBy(id); err != nil {
 		failures = append(failures, err)
-	} else if err := p.releaseOrphaned(ctx, orphan, id); err != nil {
+	} else if held, err = p.releaseOrphanedHolding(ctx, orphan, id, true); err != nil {
 		failures = append(failures, err)
 	}
 
@@ -760,6 +766,8 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 	if err != nil {
 		if len(failures) == 0 && (errors.Is(err, errRootUnread) || errors.Is(err, errRootKept)) {
 			p.detachEgress(ctx, id)
+
+			err = errors.Join(err, p.releaseHeldTap(ctx, held, id))
 		}
 
 		return err
@@ -767,10 +775,30 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 
 	// ITS RULES COME OFF NOW, its tap and veth gone and its disk discarded, and before its
 	// lifecycle record goes: whichever caller finishes a teardown an earlier one left (a later
-	// Destroy, or a List's reconciliation), nothing is left to take them off after this.
+	// Destroy, or a List's reconciliation), nothing is left to take them off after this. Then
+	// its tap's name.
 	p.detachEgress(ctx, id)
 
+	if err := p.releaseHeldTap(ctx, held, id); err != nil {
+		return err
+	}
+
 	return p.releaseLifecycle(id)
+}
+
+// releaseHeldTap lets go of a tap's name a lifecycle-only cleanup held until its guest's detach ran,
+// whatever became of the caller's context since, within the bound a launch's unwind has: the detach
+// keeps the guest's report first, and rules it could not take off are found again by the next guest
+// given the name, as after any teardown.
+func (p *Provider) releaseHeldTap(ctx context.Context, tap, id string) error {
+	if tap == "" {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.bootWait)
+	defer cancel()
+
+	return p.releaseResources(ctx, resources{Tap: tap}, id)
 }
 
 func (p *Provider) removeLegacyCgroups(id string) error {

@@ -159,10 +159,14 @@ func (c *Config) validateCommentsAppKeyPaths(keyPaths map[string]string) []error
 		}
 
 		switch {
+		// A BROKER HOLDS ITS KEY (ADR-025's amendment, #2149): the App is named by its ids alone, and a
+		// path beside them would name a key this host must not hold.
 		case c.Server != nil && c.Server.TokenBroker != nil:
-			errs = append(errs, fmt.Errorf("%s is written and server.token_broker is set: a broker mints no "+
-				"comments token yet, and a brokered deployment holds no key (%s)", where,
-				BrokerSecondAppsFollowUp))
+			if ca.PrivateKeyPath != "" {
+				errs = append(errs, fmt.Errorf("%s.private_key_path is written and server.token_broker is set: "+
+					"the broker holds this App's key and mints its tokens, and a brokered deployment holds no key "+
+					"(%s)", where, BrokerSecondAppsFollowUp))
+			}
 
 			continue
 		case c.Server != nil && c.Server.IdentityBackendKind() == IdentitySSM:
