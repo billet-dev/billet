@@ -409,6 +409,9 @@ func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval, run string) (b
 			r.Target, err)
 	case auth == authorityGone:
 		return true, x.gone(ctx, r)
+	case auth != authorityMissing && auth != authorityOther:
+		return true, fmt.Errorf("what access point %s carries could not be told, so nothing is done; run the "+
+			"command again", r.Target)
 	}
 
 	if err := e.homes.AuthorizeRemoval(tagCtx, r.Target, x.authority); err != nil {

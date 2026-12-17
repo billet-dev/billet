@@ -45,8 +45,10 @@ type runHomes struct {
 	tags      map[string]string
 	// authorizeErr fails every tag; authorityErr every read of one; afterAuthorize is run once a tag
 	// is written, holding the lock.
-	authorizeErr   error
-	authorityErr   error
+	authorizeErr error
+	authorityErr error
+	// unknownSaid answers every read could-not-tell with no error, as no reader should.
+	unknownSaid    bool
 	afterAuthorize func(h *runHomes)
 	// stillThere is how many more deletes EFS still describes a target after, untaken;
 	// goneButDescribed how many take it and still answer it described.
@@ -77,6 +79,14 @@ func (h *runHomes) inWindow(ctx context.Context, what string) {
 		h.mu.Unlock()
 
 		return
+	}
+
+	// THE DEADLINE ON ITS OWN, by the wall clock it runs on: never past a step's bound from now.
+	if bounded && time.Until(deadline) > removalStepBound {
+		h.mu.Lock()
+		h.outside = append(h.outside, fmt.Sprintf("%s (deadline %s away, past a step's %s)", what,
+			time.Until(deadline), removalStepBound))
+		h.mu.Unlock()
 	}
 
 	until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
@@ -110,6 +120,10 @@ func (h *runHomes) RemovalAuthority(ctx context.Context, target, authority strin
 
 	if h.authorityErr != nil {
 		return authorityUnknown, "", h.authorityErr
+	}
+
+	if h.unknownSaid {
+		return authorityUnknown, "", nil
 	}
 
 	tag, tagged := h.tags[target]
@@ -1164,5 +1178,19 @@ func TestAFinishWhoseAnswerWasLostIsDone(t *testing.T) {
 	got, err := run.remove(t.Context(), 9, 10, "operator ana")
 	if err != nil || got.Open || got.Abandoned {
 		t.Fatalf("remove: %+v, %v; want it done", got, err)
+	}
+}
+
+// A FIRST READ THAT SAYS NOTHING IT KNOWS STOPS THE RUN (#1465): a verdict of could-not-tell, even with
+// no error beside it, tags nothing and sends nothing.
+func TestAFirstReadThatCouldNotTellTagsNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	f.homes.unknownSaid = true
+
+	if r, err := f.remove(t); err == nil || !r.Open || len(f.homes.authorized) != 0 || len(f.emptier.asks) != 0 {
+		t.Fatalf("remove: %+v, %v, tagged %v, %d asks; want it open, nothing tagged or sent", r, err,
+			f.homes.authorized, len(f.emptier.asks))
 	}
 }

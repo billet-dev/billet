@@ -1,6 +1,7 @@
 package alloc
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"sync"
@@ -337,6 +338,13 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("a claim of a delete whose window already passed answered %v; want it refused", err)
 	}
 
+	// PAST THE SHORTER WINDOW, INSIDE THE LONGER: the fence kept the longer.
+	advance(2 * time.Minute)
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got.AttemptedUntil != ts(clk().Add(-2*time.Minute).Add(2*time.Hour)) {
+		t.Fatalf("the delete's window reads %q, %v; want the two hours it was first claimed for", got.AttemptedUntil, err)
+	}
+
 	if err := abandon(r.ID); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(),
 		"deleting its access point") {
 		t.Fatalf("an abandonment while a delete may run answered %v; want it refused, naming the delete", err)
@@ -563,5 +571,63 @@ func TestAnAbandonIsHeldToTheRunItRead(t *testing.T) {
 	if err := a.AbandonHomeRemovalAsRead(ctx, r.ID, "operator ana", HomeRemovalMark{Run: now.Run,
 		AttemptedUntil: now.AttemptedUntil}); err != nil {
 		t.Fatalf("an abandon held to what it read: %v", err)
+	}
+}
+
+// A ROW THIS LEDGER NEVER WROTE IS NEVER CLAIMED (#1465): a window that does not read, or a phase none of
+// the three, is could-not-tell, so no run claims it and no step is taken of a phase none of them.
+func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const target = "fsap-0123456789abcdef0"
+
+	for name, set := range map[string]string{
+		"a window that does not read": `UPDATE home_removals SET attempted_until = '2026-01-01 garbage' WHERE id = $1`,
+		"a phase none of the three":   `UPDATE home_removals SET phase = '' WHERE id = $1`,
+	} {
+		r, err := a.BeginHomeRemoval(ctx, 94, int64(len(name)), config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
+			target, "operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, set, r.ID)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); !errors.Is(err,
+			ErrHomeRemovalRefused) {
+			t.Errorf("a claim of %s answered %v; want it refused", name, err)
+		}
+	}
+
+	// A RUN THAT HOLDS A REMOVAL WHOSE PHASE WAS BLANKED SINCE takes no step at it.
+	held, err := a.BeginHomeRemoval(ctx, 94, 99, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+		"operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, held.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE home_removals SET phase = '' WHERE id = $1`, held.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, held.ID, "", target, "run-a", at.Add(time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("a step at no phase answered %v; want it refused", err)
 	}
 }

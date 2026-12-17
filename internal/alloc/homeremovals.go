@@ -61,6 +61,11 @@ type HomeRemoval struct {
 	Run string
 }
 
+// knownRemovalPhase is whether phase is one an open removal moves through.
+func knownRemovalPhase(phase string) bool {
+	return phase == HomeRemovalAdmitted || phase == HomeRemovalEmptied || phase == HomeRemovalDeleting
+}
+
 // The phases an open removal moves through (migration 167), each by a step's proof.
 const (
 	// HomeRemovalAdmitted is a removal nothing has yet emptied.
@@ -374,6 +379,22 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 			return fmt.Errorf("%w: a run of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
 		}
 
+		// A ROW THAT DOES NOT READ AS ONE THIS LEDGER WRITES, a window or a phase it never wrote, is
+		// could-not-tell, never one whose window has passed.
+		if r, err := q.ReadHomeRemoval(ctx, id); err == nil {
+			if !knownRemovalPhase(r.Phase) {
+				return fmt.Errorf("%w: removal %s's phase %q is none this ledger writes", ErrHomeRemovalRefused, id,
+					r.Phase)
+			}
+
+			if r.AttemptedUntil != "" {
+				if _, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil); err != nil {
+					return fmt.Errorf("%w: removal %s's window %q does not read, so whether a step of it still runs "+
+						"cannot be told", ErrHomeRemovalRefused, id, r.AttemptedUntil)
+				}
+			}
+		}
+
 		n, err := q.ClaimHomeRemovalRun(ctx, ledgerdb.ClaimHomeRemovalRunParams{ID: id, Target: target, Run: run,
 			AttemptedUntil: ts(until), Now: ts(now)})
 		if err != nil {
@@ -407,6 +428,10 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 // it moved meanwhile (abandoned, finished, at another phase), or run no longer holds it with its window
 // not yet passed.
 func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, run string, until time.Time) error {
+	if !knownRemovalPhase(phase) {
+		return fmt.Errorf("%w: removal %s's phase %q is none this ledger writes", ErrHomeRemovalRefused, id, phase)
+	}
+
 	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.AttemptHomeRemoval(ctx, ledgerdb.AttemptHomeRemovalParams{ID: id, Phase: phase, Target: target,
 			Run: run, AttemptedUntil: ts(until), Now: now})

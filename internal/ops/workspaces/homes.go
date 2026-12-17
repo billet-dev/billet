@@ -99,16 +99,16 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 			"control plane's homes, so it is not carried on here and no other is begun: abandon it (billet "+
 			"workspaces homes abandon %s) once its home there is seen to: %w", *org, *user, removal.ID, removal.ID,
 			err)
-	case errors.Is(err, app.ErrHomeGoneUnrecorded):
-		return fmt.Errorf("owner %d/%d's home is proved gone, and removal %s's record could not be written done; "+
-			"`billet workspaces homes removals` says whether it is still open, and running this again records "+
-			"an open one done: %w", *org, *user, removal.ID, err)
 	case err != nil && removal.Abandoned:
 		return fmt.Errorf("removal %s of owner %d/%d's home was abandoned while it ran: %w", removal.ID, *org, *user,
 			err)
 	case err != nil && removal.ID != "" && !removal.Open:
 		return fmt.Errorf("removal %s of owner %d/%d's home is recorded done (%s), and its run said: %w", removal.ID,
 			*org, *user, removal.Detail, err)
+	case errors.Is(err, app.ErrHomeGoneUnrecorded):
+		return fmt.Errorf("owner %d/%d's home is proved gone, and removal %s's record could not be written done; "+
+			"`billet workspaces homes removals` says whether it is still open, and running this again records "+
+			"an open one done: %w", *org, *user, removal.ID, err)
 	case err != nil && removal.ID != "":
 		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; starts of "+
 			"their workspaces wait while it is open. Run this again, which goes on from where it was, or abandon "+
