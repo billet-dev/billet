@@ -90,6 +90,18 @@ must() {
 cp "$binary" "$work/first"
 printf 'another billet\n' >"$work/second"
 
+# A LINK ON THE WAY IS REFUSED BEFORE ANYTHING IS WRITTEN, wherever it leads.
+as_root mkdir -m 0755 "$installs/elsewhere"
+as_root ln -s "$installs/elsewhere" "$installs/linked"
+install "$work/first" linked "$installs/linked"
+if [ "$(cat "$work/linked.status")" -eq 0 ] ||
+	! grep -q "Refuse an image billet's directory another account could change" "$work/linked.log" ||
+	[ -n "$(as_root find "$installs/elsewhere" -mindepth 1 -print -quit)" ]; then
+	cat "$work/linked.log"
+	echo "browser-host-check: an install through a link was not refused before it wrote" >&2
+	exit 1
+fi
+
 install "$work/first" first
 must first
 install "$work/first" again

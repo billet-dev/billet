@@ -117,6 +117,14 @@ billet_gateway_host_addresses: []
 # checksums, or from this local file, copied as it is, for a host converged
 # from billet_binary_src, which names no release to fetch it from.
 billet_lambda_microvm_billet_src: ""
+# Whether a converge that replaces billet on a lambda-microvm host may do so while
+# browser sessions are open (#2238).
+#
+# FALSE BY DEFAULT, so a pin that moves while sessions run refuses before anything
+# changes: the replacement drains the node and restarts the browser gateway, which
+# ends every session's connections through it. Release the sessions and drain the
+# host as the module's README says, or set this true to accept ending them.
+billet_browser_upgrade_may_end_sessions: false
 billet_service_user: billet
 billet_service_group: billet
 billet_service_home: /var/lib/billet

@@ -46,38 +46,11 @@
       {{ ('local:' ~ billet_lmv_billet_src_stat.stat.checksum)
          if billet_lambda_microvm_billet_src | length > 0 else billet_resolved_version | default('') }}
 
-# CANONICAL THROUGH EVERY EXISTING ANCESTOR, as upgrade-inspect.yml holds billet's
-# state paths, BEFORE ANYTHING IS MADE OR COPIED: admission holds the spelling under
-# /opt/billet, and this holds where it leads, so a directory link under /opt/billet
-# can never make the image's copy, its record or its directory the host's billet or
-# anything else of the host's.
-- name: Resolve the image billet's paths through every existing ancestor
-  ansible.builtin.command:
-    argv: [realpath, --canonicalize-missing, "{{ item }}"]
-  loop:
-    - /opt/billet
-    - "{{ billet_lmv_billet_path | dirname }}"
-    - "{{ billet_lmv_billet_path }}"
-    - "{{ billet_lmv_billet_path }}.release"
-  register: billet_lmv_resolved
-  changed_when: false
-  check_mode: false
-  become: true
-
-- name: Refuse an image billet's path that leads elsewhere
-  ansible.builtin.assert:
-    that:
-      - item.stdout == item.item
-    fail_msg: >-
-      {{ item.item }} resolves to {{ item.stdout }}: a link on its way under
-      /opt/billet leads somewhere else. Refusing to install the image's billet
-      through it.
-  loop: "{{ billet_lmv_resolved.results }}"
-  loop_control:
-    label: "{{ item.item }}"
-
-# ROOT'S, AND WRITABLE BY NO ONE ELSE, every directory on the way that exists and
-# the binary and its record where they exist: a path another account could change
+# ROOT'S, AND WRITABLE BY NO ONE ELSE, A REAL DIRECTORY AND NEVER A LINK, every
+# directory on the way that exists, BEFORE ANYTHING IS MADE OR COPIED, and the
+# binary and its record where they exist: admission holds the spelling under
+# /opt/billet, and this holds where it leads, so a link under /opt/billet can never
+# make the image's copy the host's billet, and a path another account could change
 # between this proof and the writes, or a record it could forge, is refused before
 # its digest is trusted to skip a download.
 - name: Inspect the image billet's directories for their owner

@@ -325,3 +325,62 @@
             path: "{{ billet_browser_check_wait_dir.path }}"
             state: absent
           when: billet_browser_check_wait_dir.path is defined
+
+# A PIN THAT MOVES WHILE BROWSER SESSIONS ARE OPEN IS REFUSED (#2238): the role's
+# own refusal (extracted from main.yml), judged against what `billet status`
+# answers, in the words cmd/billet's status_browsers_test pins.
+- name: Judge the refusal to replace billet under open sessions
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_main: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/main.yml') | from_yaml }}
+  tasks:
+    - name: Take the role's refusal as it is written
+      ansible.builtin.set_fact:
+        billet_browser_check_sessions_rule: >-
+          {{ billet_browser_check_main[-1].block
+             | selectattr('name', 'equalto', 'Refuse to replace billet while browser sessions are open') | first }}
+
+    - name: The refusal runs only for a lambda-microvm host whose billet is replaced, unless told
+      ansible.builtin.assert:
+        that:
+          - billet_browser_check_sessions_rule.when == ['billet_lambda_microvm_node | bool',
+              'billet_binary_upgrade | default(false) | bool', 'billet_installed_binary.stat.exists | default(false)',
+              'not billet_browser_upgrade_may_end_sessions | bool']
+
+    - name: Judge the refusal, its task file removed whatever the cases find
+      block:
+        - name: Make a directory for the refusal's task file
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: billet-browser-check-
+          register: billet_browser_check_sessions_dir
+
+        - name: Write the refusal, unguarded, as a task file of its own
+          ansible.builtin.copy:
+            content: >-
+              {{ [billet_browser_check_sessions_rule | dict2items | rejectattr('key', 'equalto', 'when') | items2dict]
+                 | to_nice_yaml }}
+            dest: "{{ billet_browser_check_sessions_dir.path }}/sessions.yml"
+            mode: "0600"
+
+        - name: Judge each answer by the refusal
+          ansible.builtin.include_tasks: browser-host-sessions-case.yml
+          loop:
+            - {name: none open, rc: 0, lines: ['deployment  x', 'browsers  none open'], refused: false}
+            - {name: browsers not configured, rc: 0, lines: ['deployment  x'], refused: false}
+            - {name: one running, rc: 0, lines: ['browsers  1 open (1 running) for 1 application(s); each is released only on its compute''s proof'], refused: true}
+            - {name: one releasing, rc: 0, lines: ['browsers  2 open (2 releasing) for 1 application(s); each is released only on its compute''s proof'], refused: true}
+            - {name: the ledger unreadable, rc: 0, lines: ['browsers  unavailable: the ledger is busy'], refused: true}
+            - {name: status failed, rc: 1, lines: [], refused: true}
+          loop_control:
+            loop_var: billet_browser_check_sessions_case
+            label: "{{ billet_browser_check_sessions_case.name }}"
+      always:
+        - name: Remove the refusal's task file
+          ansible.builtin.file:
+            path: "{{ billet_browser_check_sessions_dir.path }}"
+            state: absent
+          when: billet_browser_check_sessions_dir.path is defined
