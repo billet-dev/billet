@@ -147,6 +147,9 @@ func (p *Provider) onTheHierarchy(path string, mount uint64) error {
 // jailerSource is the source the jailer's pattern accepts on a cgroup mount's line.
 var jailerSource = regexp.MustCompile(`^[a-z2]*$`)
 
+// cgroupUnreadEvery bounds how often cgroupKnown says a cgroup could not be read.
+const cgroupUnreadEvery = 10 * time.Minute
+
 // stoppable is whether a microVM started now could be stopped: the hierarchy proved the
 // host's, this executable's directory on it where it is there, and a boot to record.
 func (p *Provider) stoppable() error {
@@ -660,6 +663,20 @@ func (p *Provider) stopVMMByCgroup(ctx context.Context, j jail, observe bool, st
 	}
 }
 
+// cgroupHoldsAProcess is whether j's cgroup, proved this jail's as a stop proves it before its
+// kill (checkCgroupRecords), holds a process as read: the kernel's word, never a mark or a read
+// that failed, which cgroupKnown answers populated too, and never a cgroup another jail of the
+// same id under another chroot base resolves to.
+func (p *Provider) cgroupHoldsAProcess(j jail) bool {
+	if _, _, _, err := p.checkCgroupRecords(j); err != nil {
+		return false
+	}
+
+	state, err := p.cgroupStateFn(j)
+
+	return err == nil && state == cgroupPopulated
+}
+
 // cgroupKnown is what j's cgroup says of its VMM, for a reader that decides nothing it cannot
 // take back (a listing, a guard ahead of a stop that proves again):
 //   - cgroupPopulated for one that holds a process, or cannot be read, or is gone since
@@ -672,6 +689,17 @@ func (p *Provider) cgroupKnown(j jail) cgroupState {
 
 	switch {
 	case err != nil:
+		// SAID, AT MOST EVERY TEN MINUTES (#1403): a host whose cgroups cannot be read lists every
+		// VMM as one that may run, which is right, and otherwise says nothing of why.
+		// A CLOCK STEPPED BACK since it was last said, which time.Unix carries no monotonic reading
+		// to see, is no reason to stay silent: said again.
+		last := p.cgroupUnreadSaid.Load()
+		if since := time.Since(time.Unix(0, last)); (since > cgroupUnreadEvery || since < 0) &&
+			p.cgroupUnreadSaid.CompareAndSwap(last, time.Now().UnixNano()) {
+			p.log.Warn("could not read a microVM's cgroup, so it is listed as one that may still run",
+				"jail", j.id, "error", err)
+		}
+
 		return cgroupPopulated
 	case state != cgroupAbsent:
 		return state

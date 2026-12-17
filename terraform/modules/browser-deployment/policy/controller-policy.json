@@ -14,6 +14,51 @@
       ]
     },
     {
+      "Sid": "BilletBackupObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::tfbackupsbucket/backups/*"
+      ]
+    },
+    {
+      "Sid": "BilletBackupList",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::tfbackupsbucket"
+      ],
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "backups/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "BilletBackupKMSUse",
+      "Effect": "Allow",
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "Resource": [
+        "arn:aws:kms:us-west-2:000000000000:key/TFBACKUPKEY"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "s3.us-west-2.amazonaws.com"
+        }
+      }
+    },
+    {
       "Sid": "BilletBrowserContextObjects",
       "Effect": "Allow",
       "Action": [

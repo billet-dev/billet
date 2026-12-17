@@ -91,6 +91,31 @@
           - forward_at | int < unmarked | int < established | int < second | int < internal_drop | int
           - forward_at | int < workspace | int < established | int
 
+    # A BRIDGE'S GUEST SENDS FROM ITS BRIDGE'S SUBNET OR NOT AT ALL (#1404): each bridge's drop of
+    # any other source, by its own subnet, ahead of every rule in forward that could let a packet on.
+    # internal/egress's TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet proves the drop on a kernel.
+    - name: Require each bridge's drop of a source outside its subnet, and of IPv6, ahead of what passes
+      vars:
+        input_at: "{{ billet_gate_on.index('chain input') }}"
+        input0: >-
+          {{ billet_gate_on.index('iifname "billetgate0" ip saddr != { 0.0.0.0, 192.0.2.1/24 } counter drop comment "billet guest forged source"') }}
+        input1: >-
+          {{ billet_gate_on.index('iifname "billetgate1" ip saddr != { 0.0.0.0, 198.51.100.1/24 } counter drop comment "billet guest forged source"') }}
+        accepted: "{{ billet_gate_on.index('iifname @guest_ifaces tcp dport') }}"
+        ipv6: "{{ billet_gate_on.index('iifname @guest_ifaces meta nfproto ipv6 counter drop comment \"billet guest ipv6\"') }}"
+        forward_at: "{{ billet_gate_on.index('chain forward') }}"
+        forged0: >-
+          {{ billet_gate_on.index('iifname "billetgate0" ip saddr != 192.0.2.1/24 counter drop comment "billet guest forged source"') }}
+        forged1: >-
+          {{ billet_gate_on.index('iifname "billetgate1" ip saddr != 198.51.100.1/24 counter drop comment "billet guest forged source"') }}
+        unmarked: "{{ billet_gate_on.index(billet_gate_unmarked) }}"
+        established: "{{ billet_gate_on.index('ct state established,related accept') }}"
+      ansible.builtin.assert:
+        that:
+          - billet_gate_on.count('comment "billet guest forged source"') == 4
+          - input_at | int < input0 | int < input1 | int < accepted | int < forward_at | int
+          - forward_at | int < forged0 | int < forged1 | int < ipv6 | int < unmarked | int < established | int
+
     - name: Require nothing else to differ
       ansible.builtin.assert:
         that:
