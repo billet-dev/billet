@@ -33,10 +33,17 @@ func (socketPlane) OpenGuestStream(context.Context, string, string) (io.ReadWrit
 	return nil, errors.New("no terminal here")
 }
 
+// secondNode is the other node homesSocket's wire answers for.
+const secondNode = "ws-node-2"
+
+// socketRun is the run homesSocket's removal is claimed for.
+const socketRun = "0123456789abcdef0123456789abcdef"
+
 // homesSocket is an operator server relaying emptyings to nodes the scripted wire answers for: ctlNode
-// and secondNode, each at the emptying's wire attaching EFS homes, and each whose probe reached the
-// file system as reached says.
-func homesSocket(t *testing.T, reached ...string) (*operatorServer, *scriptedWire, *tokenClock) {
+// and secondNode, each at the emptying's wire attaching EFS homes, and each whose current process's
+// probe reached the file system as reached says; and owner 9/10's removal through targetA, claimed for
+// socketRun for a step's window.
+func homesSocket(t *testing.T, reached ...string) (*operatorServer, *scriptedWire, *tokenClock, alloc.HomeRemoval) {
 	t.Helper()
 
 	clock := &tokenClock{t: time.Now().UTC()}
@@ -69,26 +76,33 @@ func homesSocket(t *testing.T, reached ...string) (*operatorServer, *scriptedWir
 		}
 	}
 
+	r, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(t.Context(), r.ID, targetA, socketRun, clock.now().Add(removalStepFence)); err != nil {
+		t.Fatal(err)
+	}
+
 	discard := slog.New(slog.DiscardHandler)
 
 	return &operatorServer{jobs: unanswering{}, plane: socketPlane{wire}, log: discard,
-		book: newAttachSessions(unanswering{}, discard), homes: a, clock: clock.now}, wire, clock
+		book: newAttachSessions(unanswering{}, discard), clock: clock.now,
+		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0"}}, wire, clock, r
 }
 
-// secondNode is the other node homesSocket's wire answers for.
-const secondNode = "ws-node-2"
-
-// emptyingAsk is an emptying of owner 9/10's home through targetA, ending a minute from now.
-func emptyingAsk(t *testing.T, now time.Time, after string) HomeEmptyAsk {
+// emptyingAsk is removal r's emptying through targetA for socketRun, ending a window from now.
+func emptyingAsk(t *testing.T, r alloc.HomeRemoval, now time.Time, after string) HomeEmptyAsk {
 	t.Helper()
 
 	home, _, err := (&runHomes{held: map[string]bool{targetA: true}}).RemovalHome(t.Context(),
-		agentauth.Owner{Org: 9, User: 10}, "removal", targetA)
+		agentauth.Owner{Org: 9, User: 10}, r.ID, targetA)
 	if err != nil || home.EFS == nil {
 		t.Fatalf("a home to empty: %v", err)
 	}
 
-	return HomeEmptyAsk{Removal: strings.Repeat("a", 32), FileSystem: "fs-0123456789abcdef0", Home: *home.EFS,
+	return HomeEmptyAsk{Removal: r.ID, Run: socketRun, FileSystem: "fs-0123456789abcdef0", Home: *home.EFS,
 		NotAfter: now.Add(homeEmptyWindow), After: after}
 }
 
@@ -108,6 +122,36 @@ func emptyingsSent(wire *scriptedWire) []string {
 	return sent
 }
 
+// postEmptying is body posted to server's emptying route: its status and, for 200, its reply.
+func postEmptying(t *testing.T, server *operatorServer, body []byte) (int, HomeEmptyReply) {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	server.emptyHome(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, operatorHomeEmptyPath,
+		bytes.NewReader(body)))
+
+	var reply HomeEmptyReply
+
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return rec.Code, reply
+}
+
+func postAsk(t *testing.T, server *operatorServer, ask HomeEmptyAsk) (int, HomeEmptyReply) {
+	t.Helper()
+
+	body, err := json.Marshal(ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return postEmptying(t, server, body)
+}
+
 // THE OPERATOR SOCKET RELAYS AN EMPTYING ONLY FOR ITS OWN PEERS (#1465): the route is held to the same
 // rule every route of the socket is, by what the kernel says of the peer, so a connection the rule
 // refuses is closed with no node asked anything; one it admits reaches a node, which empties the home
@@ -115,7 +159,7 @@ func emptyingsSent(wire *scriptedWire) []string {
 func TestTheOperatorSocketRelaysAnEmptyingOnlyForItsOwnPeers(t *testing.T) {
 	t.Parallel()
 
-	server, wire, clock := homesSocket(t, ctlNode)
+	server, wire, clock, r := homesSocket(t, ctlNode)
 	cfg := socketConfig(t)
 
 	ln, err := listenOperator(t.Context(), cfg)
@@ -142,7 +186,7 @@ func TestTheOperatorSocketRelaysAnEmptyingOnlyForItsOwnPeers(t *testing.T) {
 		<-done
 	}()
 
-	ask := emptyingAsk(t, clock.now(), "")
+	ask := emptyingAsk(t, r, clock.now(), "")
 
 	if reply, err := EmptyHomeThrough(t.Context(), cfg, ask); !errors.Is(err, ErrNoController) {
 		t.Fatalf("a peer the socket refuses: %+v, %v; want nothing answered", reply, err)
@@ -167,68 +211,128 @@ func TestTheOperatorSocketRelaysAnEmptyingOnlyForItsOwnPeers(t *testing.T) {
 		!asked[0].NotAfter.Equal(ask.NotAfter) {
 		t.Errorf("the node was asked %+v; want the home through %s, by %s", asked, targetA, ask.NotAfter)
 	}
+
+	// A REFUSAL IS NOTHING ASKED, said so.
+	other := ask
+	other.Run = strings.Repeat("f", 32)
+
+	if _, err := EmptyHomeThrough(t.Context(), cfg, other); !errors.Is(err, ErrNothingAsked) ||
+		len(emptyingsSent(wire)) != 1 {
+		t.Errorf("an ask of another run: %v; want nothing asked", err)
+	}
 }
 
-// AN EMPTYING GOES ONLY TO A NODE THAT LATELY REACHED THE FILE SYSTEM, AFTER THE ONE LAST ASKED (#1465):
-// none that did, a control plane whose homes are not EFS, or an emptying not ending within its ask,
-// each refused with no node asked; a node not answering is said with the node, never as an answer;
-// and each ask goes to the node after the last one asked, round them all.
+// AN EMPTYING IS RELAYED ONLY FOR THE RUN THAT HOLDS ITS REMOVAL, THROUGH ITS OWN ACCESS POINT, INSIDE ITS
+// WINDOW (#1465): an ask of another run, of a removal not recorded or not open, through another access
+// point, on another file system, ending outside the emptying's window or the run's, or followed by
+// anything, is refused with no node asked.
+func TestAnEmptyingIsRelayedOnlyForTheRunThatHoldsItsRemoval(t *testing.T) {
+	t.Parallel()
+
+	server, wire, clock, r := homesSocket(t, ctlNode)
+	now := clock.now()
+
+	refused := map[string]func(a *HomeEmptyAsk){
+		"of another run":            func(a *HomeEmptyAsk) { a.Run = strings.Repeat("f", 32) },
+		"of no run":                 func(a *HomeEmptyAsk) { a.Run = "" },
+		"of a removal not recorded": func(a *HomeEmptyAsk) { a.Removal = strings.Repeat("e", 32) },
+		"through another access point": func(a *HomeEmptyAsk) {
+			a.Home.AccessPoint = targetB
+			a.Home.AccessPointARN = strings.Replace(a.Home.AccessPointARN, targetA, targetB, 1)
+		},
+		"naming another file system": func(a *HomeEmptyAsk) { a.FileSystem = "fs-0123456789abcdef9" },
+		"of a home on another":       func(a *HomeEmptyAsk) { a.Home.FileSystem = "fs-0123456789abcdef9" },
+		"ended":                      func(a *HomeEmptyAsk) { a.NotAfter = now.Add(-time.Second) },
+		"past an emptying's window":  func(a *HomeEmptyAsk) { a.NotAfter = now.Add(homeEmptyWindow + time.Minute) },
+		"past an emptying's window but inside its run's": func(a *HomeEmptyAsk) {
+			a.NotAfter = now.Add(homeEmptyWindow + homeEmptySkew + time.Second)
+		},
+		"of a home that does not read": func(a *HomeEmptyAsk) { a.Home.UID = 0 },
+	}
+
+	for name, change := range refused {
+		ask := emptyingAsk(t, r, now, "")
+		change(&ask)
+
+		if code, _ := postAsk(t, server, ask); code == http.StatusOK || len(emptyingsSent(wire)) != 0 {
+			t.Errorf("an ask %s: %d, sent %v; want it refused, nothing sent", name, code, emptyingsSent(wire))
+		}
+	}
+
+	// ANYTHING AFTER THE ONE ASK.
+	body, err := json.Marshal(emptyingAsk(t, r, now, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := postEmptying(t, server, append(body, []byte(`{}`)...)); code != http.StatusBadRequest ||
+		len(emptyingsSent(wire)) != 0 {
+		t.Errorf("an ask with something after it: %d; want 400, nothing sent", code)
+	}
+
+	// THE RUN'S WINDOW PASSED, though the emptying's is ahead.
+	clock.advance(removalStepFence - homeEmptyWindow/2)
+
+	if code, _ := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusConflict ||
+		len(emptyingsSent(wire)) != 0 {
+		t.Errorf("an ask ending past its run's window: %d; want 409, nothing sent", code)
+	}
+}
+
+// AN EMPTYING GOES ONLY TO A NODE WHOSE CURRENT PROCESS LATELY REACHED THE FILE SYSTEM, AFTER THE ONE LAST
+// ASKED (#1465): none that did, a process other than the one whose probe the ledger lists, or a control
+// plane whose homes are not EFS, each refused with no node asked; a node the plane delivered nothing to
+// is said as taking nothing; one not answering is said with the node, never as an answer; and each ask
+// goes to the node after the last one asked, round them all.
 func TestAnEmptyingGoesOnlyToANodeThatReachedTheFileSystemAfterTheLastAsked(t *testing.T) {
 	t.Parallel()
 
-	post := func(server *operatorServer, ask HomeEmptyAsk) (int, HomeEmptyReply) {
-		body, err := json.Marshal(ask)
-		if err != nil {
-			t.Fatal(err)
-		}
+	// NONE REACHED: one answered, its every target unreachable.
+	server, wire, clock, r := homesSocket(t)
 
-		rec := httptest.NewRecorder()
-		server.emptyHome(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, operatorHomeEmptyPath,
-			bytes.NewReader(body)))
-
-		var reply HomeEmptyReply
-		if rec.Code == http.StatusOK {
-			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		return rec.Code, reply
+	ledger, ok := server.homes.ledger.(*alloc.Allocator)
+	if !ok {
+		t.Fatalf("the socket's ledger is a %T", server.homes.ledger)
 	}
 
-	// NONE REACHED.
-	server, wire, clock := homesSocket(t)
+	if err := ledger.RecordEFSHomeProbe(t.Context(), alloc.EFSHomeProbe{Node: ctlNode, Incarnation: "inc-1",
+		FileSystem: "fs-0123456789abcdef0", Targets: []alloc.EFSHomeProbeTarget{{
+			Target: netip.MustParseAddr("10.2.1.10"), Outcome: nodeapi.ProbeUnreachable}}}); err != nil {
+		t.Fatal(err)
+	}
 
-	if code, _ := post(server, emptyingAsk(t, clock.now(), "")); code != http.StatusServiceUnavailable ||
+	if code, _ := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusServiceUnavailable ||
 		len(emptyingsSent(wire)) != 0 {
 		t.Fatalf("with no node that reached the file system: %d, sent %v; want 503, nothing", code,
 			emptyingsSent(wire))
 	}
 
-	server, wire, clock = homesSocket(t, ctlNode, secondNode)
+	// ANOTHER PROCESS THAN THE ONE THAT ANSWERED.
+	server, wire, clock, r = homesSocket(t, ctlNode)
 
-	for name, ask := range map[string]HomeEmptyAsk{
-		"ended":          emptyingAsk(t, clock.now().Add(-2*homeEmptyWindow), ""),
-		"past its ask":   emptyingAsk(t, clock.now().Add(homeEmptyAsk), ""),
-		"no file system": func() HomeEmptyAsk { a := emptyingAsk(t, clock.now(), ""); a.FileSystem = ""; return a }(),
-		"another's":      func() HomeEmptyAsk { a := emptyingAsk(t, clock.now(), ""); a.FileSystem = "fs-9"; return a }(),
-	} {
-		if code, _ := post(server, ask); code == http.StatusOK || len(emptyingsSent(wire)) != 0 {
-			t.Errorf("an emptying %s: %d, sent %v; want it refused, nothing sent", name, code, emptyingsSent(wire))
-		}
+	wire.mu.Lock()
+	wire.incarnation = "inc-2"
+	wire.mu.Unlock()
+
+	if code, _ := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusServiceUnavailable ||
+		len(emptyingsSent(wire)) != 0 {
+		t.Errorf("a node whose process is not the one that answered: %d, sent %v; want 503, nothing", code,
+			emptyingsSent(wire))
 	}
+
+	server, wire, clock, r = homesSocket(t, ctlNode, secondNode)
 
 	notEFS := *server
 	notEFS.homes = nil
 
-	if code, _ := post(&notEFS, emptyingAsk(t, clock.now(), "")); code != http.StatusServiceUnavailable ||
+	if code, _ := postAsk(t, &notEFS, emptyingAsk(t, r, clock.now(), "")); code != http.StatusServiceUnavailable ||
 		len(emptyingsSent(wire)) != 0 {
 		t.Errorf("a control plane whose homes are not EFS: %d; want 503, nothing sent", code)
 	}
 
 	// ROUND THEM ALL, after the one last asked.
 	for _, after := range []string{"", ctlNode, secondNode} {
-		if code, reply := post(server, emptyingAsk(t, clock.now(), after)); code != http.StatusOK ||
+		if code, reply := postAsk(t, server, emptyingAsk(t, r, clock.now(), after)); code != http.StatusOK ||
 			reply.Answer == nil {
 			t.Fatalf("an emptying after %q: %d %+v", after, code, reply)
 		}
@@ -243,8 +347,50 @@ func TestAnEmptyingGoesOnlyToANodeThatReachedTheFileSystemAfterTheLastAsked(t *t
 	wire.emptyFailsOn = map[string]bool{ctlNode: true}
 	wire.mu.Unlock()
 
-	if code, reply := post(server, emptyingAsk(t, clock.now(), "")); code != http.StatusOK ||
-		reply.Node != ctlNode || reply.Answer != nil || reply.Unanswered == "" {
+	if code, reply := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusOK ||
+		reply.Node != ctlNode || reply.Answer != nil || reply.Unanswered == "" || reply.NotTaken {
 		t.Errorf("a node not answering: %d %+v; want it named, unanswered", code, reply)
+	}
+
+	// A NODE THE PLANE DELIVERED NOTHING TO TOOK NOTHING.
+	wire.mu.Lock()
+	wire.emptyFailsOn = nil
+	wire.wires[ctlNode] = nodeapi.VersionHomeEmpty - 1
+	wire.wireReads = []int{nodeapi.VersionHomeEmpty}
+	wire.mu.Unlock()
+
+	if code, reply := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusOK ||
+		reply.Node != ctlNode || !reply.NotTaken || reply.Answer != nil || reply.Unanswered != "" {
+		t.Errorf("a node delivered nothing: %d %+v; want it named, having taken nothing", code, reply)
+	}
+}
+
+// A REPLY IS READ ONLY AS EXACTLY ONE THING OF THE NODE IT NAMES (#1465): none said, two said, an answer
+// that fails its check, or no node, is could-not-tell.
+func TestAnEmptyingsReplySaysExactlyOneThing(t *testing.T) {
+	t.Parallel()
+
+	done := &nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone}
+
+	for name, reply := range map[string]HomeEmptyReply{
+		"nothing":            {Node: "n"},
+		"an answer and none": {Node: "n", Answer: done, Unanswered: "x"},
+		"taken and not":      {Node: "n", Answer: done, NotTaken: true},
+		"no node":            {Answer: done},
+		"an undefined one":   {Node: "n", Answer: &nodeapi.HomeEmptiedAnswer{Outcome: "removed"}},
+	} {
+		if err := reply.check(); err == nil {
+			t.Errorf("a reply saying %s was read", name)
+		}
+	}
+
+	for name, reply := range map[string]HomeEmptyReply{
+		"an answer":  {Node: "n", Answer: done},
+		"none taken": {Node: "n", NotTaken: true},
+		"unanswered": {Node: "n", Unanswered: "x"},
+	} {
+		if err := reply.check(); err != nil {
+			t.Errorf("a reply saying %s: %v", name, err)
+		}
 	}
 }

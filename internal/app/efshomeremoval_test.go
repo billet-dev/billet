@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -173,12 +174,34 @@ func TestATargetIsProvedGoneByID(t *testing.T) {
 	}
 
 	target := given.EFS.AccessPoint
+	authority := strings.Repeat("a", 32) + "." + strings.Repeat("1", 32)
+
+	// NOT CARRYING THE RUN'S AUTHORITY, NOTHING IS SENT.
+	if gone, err := h.DeleteHome(ctx, target, authority); !errors.Is(err, errRemovalNotHeld) || gone ||
+		efs.deletes != 0 {
+		t.Fatalf("an untagged access point: DeleteHome = %t, %v after %d deletes; want it refused, none sent", gone,
+			err, efs.deletes)
+	}
+
+	if err := h.AuthorizeRemoval(ctx, target, strings.Repeat("b", 32)+".2"); err != nil {
+		t.Fatal(err)
+	}
+
+	if gone, err := h.DeleteHome(ctx, target, authority); !errors.Is(err, errRemovalNotHeld) || gone ||
+		efs.deletes != 0 {
+		t.Fatalf("an access point carrying another authority: DeleteHome = %t, %v after %d deletes; want it "+
+			"refused, none sent", gone, err, efs.deletes)
+	}
+
+	if err := h.AuthorizeRemoval(ctx, target, authority); err != nil {
+		t.Fatal(err)
+	}
 
 	efs.mu.Lock()
 	efs.deleteFails = true
 	efs.mu.Unlock()
 
-	if gone, err := h.DeleteHome(ctx, target); err == nil || gone {
+	if gone, err := h.DeleteHome(ctx, target, authority); err == nil || gone {
 		t.Fatalf("a refused delete: DeleteHome = %t, %v; want it said", gone, err)
 	}
 
@@ -186,11 +209,11 @@ func TestATargetIsProvedGoneByID(t *testing.T) {
 	efs.deleteFails, efs.lag = false, 2
 	efs.mu.Unlock()
 
-	if gone, err := h.DeleteHome(ctx, target); err != nil || gone {
+	if gone, err := h.DeleteHome(ctx, target, authority); err != nil || gone {
 		t.Fatalf("a delete EFS still describes: DeleteHome = %t, %v; want not gone yet", gone, err)
 	}
 
-	if gone, err := h.DeleteHome(ctx, target); err != nil || !gone {
+	if gone, err := h.DeleteHome(ctx, target, authority); err != nil || !gone {
 		t.Fatalf("a delete EFS no longer describes: DeleteHome = %t, %v; want gone", gone, err)
 	}
 
@@ -200,7 +223,7 @@ func TestATargetIsProvedGoneByID(t *testing.T) {
 
 	deletes := efs.deletes
 
-	if gone, err := h.DeleteHome(ctx, target); err != nil || !gone || efs.deletes != deletes {
+	if gone, err := h.DeleteHome(ctx, target, authority); err != nil || !gone || efs.deletes != deletes {
 		t.Errorf("a target already gone: DeleteHome = %t, %v after %d more deletes; want gone, none asked", gone,
 			err, efs.deletes-deletes)
 	}

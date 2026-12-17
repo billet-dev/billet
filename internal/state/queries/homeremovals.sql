@@ -18,14 +18,14 @@ SELECT CAST(COUNT(*) AS BIGINT)
 -- name: ReadOpenHomeRemoval :one
 -- An owner's removal that is not yet proved done, if there is one.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, run
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id AND state = 'removing';
 
 -- name: ReadHomeRemoval :one
 -- One removal by its id, open or finished.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, run
   FROM home_removals
  WHERE id = @id;
 
@@ -50,12 +50,24 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
 
 -- name: ClaimHomeRemovalRun :execrows
--- Claims a run of an open removal by its operator's command, its first step running until until: only
--- once no step of another run may still be running, so two runs never overlap (migration 167). Only an
--- open row bound to that target moves.
+-- Claims a run of an open removal for run, its first step running until until: only once no step of
+-- another run may still be running, so two runs never overlap (migration 167). Only an open row bound to
+-- that target moves.
 UPDATE home_removals
-   SET attempted_until = @attempted_until
+   SET attempted_until = @attempted_until, run = @run
  WHERE id = @id AND state = 'removing' AND target = @target AND attempted_until <= @now;
+
+-- name: NoteHomeRemovalOfRun :execrows
+-- Records what run said of an open removal, only while run holds it.
+UPDATE home_removals
+   SET detail = @detail
+ WHERE id = @id AND state = 'removing' AND run = @run AND run <> '';
+
+-- name: FinishHomeRemovalOfRun :execrows
+-- Records an open removal proved done by run, only while run holds it.
+UPDATE home_removals
+   SET state = 'removed', detail = @detail, finished_at = @finished_at
+ WHERE id = @id AND state = 'removing' AND run = @run AND run <> '';
 
 -- name: NoteHomeRemoval :execrows
 -- Records what an open removal's last attempt could not tell, leaving it open.
@@ -66,31 +78,35 @@ UPDATE home_removals
 -- name: ListHomeRemovalsOfOwner :many
 -- An owner's removals, newest first.
 SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
-       attempted_until
+       attempted_until, run
   FROM home_removals
  WHERE org_id = @org_id AND user_id = @user_id
  ORDER BY requested_at DESC, id DESC
  LIMIT CAST(@row_limit AS BIGINT);
 
 -- name: AttemptHomeRemoval :execrows
--- Records that a run of an open removal at phase is about to dispatch it to a node, which may run until
--- until. Only an open row at that phase, bound to that target, moves.
+-- Records that run is about to dispatch a step of an open removal at phase to a node, which may run
+-- until until. Only an open row at that phase, bound to that target, that run holds with its window not
+-- yet passed, moves: a run that lost its claim sends nothing more.
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase = @phase AND target = @target;
+ WHERE id = @id AND state = 'removing' AND phase = @phase AND target = @target AND run = @run AND run <> ''
+   AND attempted_until > @now;
 
 -- name: MarkHomeRemovalEmptied :execrows
--- Records that a node read an open removal's home back holding nothing, through its target. Only an
--- open, admitted row bound to that target moves.
+-- Records that a node read an open removal's home back holding nothing, through its target, in run.
+-- Only an open, admitted row bound to that target that run holds moves.
 UPDATE home_removals
    SET phase = 'emptied', detail = @detail
- WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND target = @target;
+ WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND target = @target AND run = @run AND run <> '';
 
 -- name: ClaimHomeRemovalDeleting :execrows
--- Records that an emptied removal's target is about to be deleted, and that the delete may run until
+-- Records that run is about to delete an emptied removal's target, and that the delete may run until
 -- until, which an abandonment waits out; asked again before every delete, so one abandoned since is
--- never sent another. Only an open row emptied or already deleting, bound to that target, moves.
+-- never sent another. Only an open row emptied or already deleting, bound to that target, that run holds
+-- with its window not yet passed, moves.
 UPDATE home_removals
    SET phase = 'deleting',
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
- WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target;
+ WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target AND run = @run
+   AND run <> '' AND attempted_until > @now;

@@ -127,9 +127,9 @@ type operatorServer struct {
 	log   *slog.Logger
 	// book is the terminals open to each lease's VM, which the SSH gateway shares.
 	book *attachSessions
-	// homes is what the socket reads of the ledger to choose a node for an EFS home's emptying, nil
-	// where this control plane's homes are not EFS.
-	homes operatorHomesLedger
+	// homes is what the socket reads of the ledger and the homes' file system for an EFS home's
+	// emptying, nil where this control plane's homes are not EFS.
+	homes *operatorHomes
 	// clock is the time an emptying's window is held to, the wall clock where nil.
 	clock func() time.Time
 }

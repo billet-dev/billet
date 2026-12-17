@@ -57,6 +57,8 @@ type HomeRemoval struct {
 	// AttemptedUntil is when the last step of a run of it may still run, on the control plane's clock
 	// (a dispatch to a node, a delete of its target, a tag of it); '' for none.
 	AttemptedUntil string
+	// Run is the run of its operator's command that last claimed it, '' for none.
+	Run string
 }
 
 // The phases an open removal moves through (migration 167), each by a step's proof.
@@ -88,7 +90,7 @@ func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 	return HomeRemoval{
 		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, Place: r.Place, RequestedBy: r.RequestedBy,
 		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned", Detail: r.Detail,
-		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil,
+		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil, Run: r.Run,
 	}
 }
 
@@ -327,16 +329,20 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 	})
 }
 
-// ClaimHomeRemovalRun claims a run of open removal id by its operator's command, bound to target, its
-// first step running until until (migration 167): refused while a step of another run may still run,
-// so two runs never overlap, and for a removal finished or bound to another target.
-func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target string, until time.Time) error {
+// ClaimHomeRemovalRun claims open removal id, bound to target, for run, a run of its operator's command,
+// its first step running until until (migration 167): refused while a step of another run may still
+// run, so two runs never overlap, and for a removal finished or bound to another target.
+func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error {
+	if run == "" {
+		return fmt.Errorf("%w: a run of removal %s names itself", ErrHomeRemovalRefused, id)
+	}
+
 	now := a.now()
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		n, err := q.ClaimHomeRemovalRun(ctx, ledgerdb.ClaimHomeRemovalRunParams{ID: id, Target: target,
+		n, err := q.ClaimHomeRemovalRun(ctx, ledgerdb.ClaimHomeRemovalRunParams{ID: id, Target: target, Run: run,
 			AttemptedUntil: ts(until), Now: ts(now)})
 		if err != nil {
 			return fmt.Errorf("alloc: claim a run of home removal %s: %w", id, err)
@@ -364,33 +370,75 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target string, 
 	})
 }
 
-// AttemptHomeRemoval records that open removal id, at phase and bound to target, is about to
-// be dispatched to a node that may run until until (migration 167): refused, and nothing sent,
-// when it moved meanwhile (abandoned, finished, at another phase).
-func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target string, until time.Time) error {
-	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+// AttemptHomeRemoval records that run is about to dispatch a step of open removal id, at phase and
+// bound to target, to a node that may run until until (migration 167): refused, and nothing sent, when
+// it moved meanwhile (abandoned, finished, at another phase), or run no longer holds it with its window
+// not yet passed.
+func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, run string, until time.Time) error {
+	now := a.now()
+
+	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.AttemptHomeRemoval(ctx, ledgerdb.AttemptHomeRemovalParams{ID: id, Phase: phase, Target: target,
-			AttemptedUntil: ts(until)})
+			Run: run, AttemptedUntil: ts(until), Now: ts(now)})
 	})
 }
 
-// ClaimHomeRemovalDeleting records that emptied removal id's target, and no other, is about to be
-// deleted, the delete running until until, which an abandonment waits out (migration 167). Refused
-// when it moved meanwhile, or once its abandonment is reserved.
-func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target string, until time.Time) error {
-	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+// ClaimHomeRemovalDeleting records that run is about to delete emptied removal id's target, and no
+// other, the delete running until until, which an abandonment waits out (migration 167). Refused when
+// it moved meanwhile, or run no longer holds it with its window not yet passed.
+func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error {
+	now := a.now()
+
+	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target,
-			AttemptedUntil: ts(until)})
+			Run: run, AttemptedUntil: ts(until), Now: ts(now)})
 	})
 }
 
 // MarkHomeRemovalEmptied records that a node read open removal id's home back holding nothing,
-// through target (migration 167), saying so in detail: only its target's delete and proof
-// remain. Refused when it moved meanwhile.
-func (a *Allocator) MarkHomeRemovalEmptied(ctx context.Context, id, target, detail string) error {
-	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+// through target, in run (migration 167), saying so in detail: only its target's delete and proof
+// remain. Refused when it moved meanwhile, or run no longer holds it.
+func (a *Allocator) MarkHomeRemovalEmptied(ctx context.Context, id, target, run, detail string) error {
+	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.MarkHomeRemovalEmptied(ctx, ledgerdb.MarkHomeRemovalEmptiedParams{ID: id, Target: target,
+			Run: run, Detail: boundRemovalDetail(detail)})
+	})
+}
+
+// NoteHomeRemovalOfRun records what run said of open removal id, only while run holds it, so a run
+// that lost its claim never writes over the one that holds it.
+func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
+	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.NoteHomeRemovalOfRun(ctx, ledgerdb.NoteHomeRemovalOfRunParams{ID: id, Run: run,
 			Detail: boundRemovalDetail(detail)})
+	})
+}
+
+// FinishHomeRemovalOfRun records open removal id proved done by run, only while run holds it.
+func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
+	now := ts(a.now())
+
+	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.FinishHomeRemovalOfRun(ctx, ledgerdb.FinishHomeRemovalOfRunParams{ID: id, Run: run,
+			Detail: boundRemovalDetail(detail), FinishedAt: now})
+	})
+}
+
+// homeRemovalRunWrite is a write of a run's that moves one row, or refuses: the removal moved, or the
+// run no longer holds it.
+func (a *Allocator) homeRemovalRunWrite(ctx context.Context, id string, write func(state.WriteOps) (int64, error),
+) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		n, err := write(state.WriteQueries(tx))
+		if err != nil {
+			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
+		}
+
+		if n != 1 {
+			return fmt.Errorf("%w: home removal %s moved, or this run no longer holds it", ErrHomeRemovalRefused, id)
+		}
+
+		return nil
 	})
 }
 

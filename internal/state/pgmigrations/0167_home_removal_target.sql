@@ -10,3 +10,7 @@ ALTER TABLE home_removals ADD COLUMN phase text NOT NULL DEFAULT 'admitted';
 -- +billet:statement
 ALTER TABLE home_removals ADD COLUMN attempted_until text NOT NULL DEFAULT '';
 -- +billet:end
+
+-- +billet:statement
+ALTER TABLE home_removals ADD COLUMN run text NOT NULL DEFAULT '';
+-- +billet:end

@@ -334,14 +334,18 @@ func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 	return home, false, err
 }
 
-// DeleteHome deletes target, the access point a removal emptied the home through (#1465), and
-// answers gone only once EFS answers it not found by its id: the file system's list names one
-// deleted for a while after (measured 2026-12-13, gone by id about five seconds after), so its
-// absence there proves nothing. One delete and one describe a call: a delete EFS took and could
-// not yet prove is answered not gone, and asked again by the next pass.
-func (h *EFSHomes) DeleteHome(ctx context.Context, target string) (bool, error) {
-	return h.deleteHome(ctx, target)
+// DeleteHome deletes target, the access point a removal emptied the home through (#1465), only while
+// the description it reads just before carries authority, the run's own removal tag, and answers gone
+// only once EFS answers it not found by its id: the file system's list names one deleted for a while
+// after (measured 2026-12-13, gone by id about five seconds after), so its absence there proves
+// nothing. One delete and one describe a call: a delete EFS took and could not yet prove is answered
+// not gone, and asked again. An access point carrying anything else is errRemovalNotHeld, nothing sent.
+func (h *EFSHomes) DeleteHome(ctx context.Context, target, authority string) (bool, error) {
+	return h.deleteHome(ctx, target, authority)
 }
+
+// errRemovalNotHeld is an access point that does not carry the authority a step was to be sent under.
+var errRemovalNotHeld = errors.New("the access point does not carry this run's authority")
 
 // RemovalAuthority reads target's removal tag against authority, the value a run of a removal tagged
 // it with (#1465): held where the tag is exactly that,
@@ -443,12 +447,22 @@ func (h *EFSHomes) RevokeRemoval(ctx context.Context, target, removal string) er
 }
 
 // deleteHome is DeleteHome.
-func (h *EFSHomes) deleteHome(ctx context.Context, target string) (bool, error) {
-	switch _, err := h.efs.DescribeAccessPoint(ctx, target); {
+func (h *EFSHomes) deleteHome(ctx context.Context, target, authority string) (bool, error) {
+	if authority == "" {
+		return false, errors.New("a delete names the authority it is sent under")
+	}
+
+	ap, err := h.efs.DescribeAccessPoint(ctx, target)
+
+	switch {
 	case notFound(err):
 		return true, nil
 	case err != nil:
 		return false, fmt.Errorf("describe access point %s: %w", target, err)
+	case ap.Tags == nil:
+		return false, fmt.Errorf("EFS described access point %s with no tag list", target)
+	case ap.Tags[efshome.TagRemoval] != authority:
+		return false, fmt.Errorf("%w: access point %s does not carry %s", errRemovalNotHeld, target, authority)
 	}
 
 	switch err := h.efs.DeleteAccessPoint(ctx, target); {

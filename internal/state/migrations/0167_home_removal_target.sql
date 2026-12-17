@@ -18,7 +18,9 @@
 -- clock: a node's emptying, a delete of its access point, or a tag of it. A run is claimed only once
 -- it has passed, so two runs never overlap, and an operator's abandonment, which lets the owner's
 -- starts go on, is refused before it, so no node is emptying a home a start has just been given. ''
--- is never attempted.
+-- is never attempted. `run` is the run that holds it, a random value of the run's own: every step of
+-- a run, and every word it records, is a compare of its own run and a window not yet passed, so a run
+-- that lost its claim, paused past its window or overtaken by another, writes and sends nothing more.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.
@@ -33,4 +35,8 @@ ALTER TABLE home_removals ADD COLUMN phase TEXT NOT NULL DEFAULT 'admitted'
 
 -- +billet:statement
 ALTER TABLE home_removals ADD COLUMN attempted_until TEXT NOT NULL DEFAULT ''
+-- +billet:end
+
+-- +billet:statement
+ALTER TABLE home_removals ADD COLUMN run TEXT NOT NULL DEFAULT ''
 -- +billet:end
