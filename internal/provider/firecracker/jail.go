@@ -15,6 +15,7 @@ import (
 
 	"github.com/billet-dev/billet/internal/deploymentid"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/regularfile"
 )
 
 // jail is one microVM's chroot, as the jailer lays it out.
@@ -732,16 +733,6 @@ func (p *Provider) findJail(name string) (jail, bool, error) {
 		j := jail{base: p.cfg.ChrootBase, execName: dir, id: name}
 
 		if _, err := os.Stat(j.dir()); err == nil {
-			// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): gone, and its lease's lifecycle cleanup finishes.
-			gone, err := j.removeIfRemainder()
-			if err != nil {
-				return jail{}, false, fmt.Errorf("firecracker: look for a microVM at %s: %w", j.dir(), err)
-			}
-
-			if gone {
-				continue
-			}
-
 			return j, true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			// NOT "NOT FOUND". A directory billet could not stat is not evidence
@@ -753,6 +744,75 @@ func (p *Provider) findJail(name string) (jail, bool, error) {
 	}
 
 	return jail{}, false, nil
+}
+
+// errAcrossMount is a removal that met a mount beneath what it removes.
+var errAcrossMount = errors.New("a mount of its own is beneath it, which a jail's removal never crosses; " +
+	"unmount it, and the next teardown finishes")
+
+// removeOnMount removes name beneath dir and everything under it, following no link and only on the
+// mount it is handed, which mountOf reads (#1383): RemoveAll descends into a mount beneath what it
+// removes, a bind mount of the same filesystem among them, and empties it before the mountpoint answers
+// EBUSY. A directory on another mount stops it with errAcrossMount, before anything in that directory
+// is taken; what was removed before it stays removed, all of it the jail's own. A name that is not
+// there is nothing to remove.
+func removeOnMount(dir *os.File, mount regularfile.Mount, name string,
+	mountOf func(*os.File) (regularfile.Mount, error),
+) error {
+	var st unix.Stat_t
+	if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+
+		return err
+	}
+
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		if err := unix.Unlinkat(int(dir.Fd()), name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return err
+		}
+
+		return nil
+	}
+
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	child := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
+	defer child.Close()
+
+	on, err := mountOf(child)
+	if err != nil {
+		return err
+	}
+
+	if !mount.Holds(on) {
+		return fmt.Errorf("%s: %w", child.Name(), errAcrossMount)
+	}
+
+	names, err := child.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+
+	for _, n := range names {
+		if err := removeOnMount(child, mount, n, mountOf); err != nil {
+			return err
+		}
+	}
+
+	if err := unix.Unlinkat(int(dir.Fd()), name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
+		return err
+	}
+
+	return nil
 }
 
 // removeIfRemainder removes j's directory where it holds no owner marker and nothing else, and answers
@@ -893,7 +953,24 @@ func (j jail) remove() error {
 		return fail(j.socket(), err)
 	}
 
-	if err := os.RemoveAll(j.root()); err != nil {
+	// ON THE JAIL'S OWN MOUNT ALONE, by descriptor (#1383): a mount beneath it, a resume's scratch
+	// (#514) among them, stops the removal before anything of it is taken.
+	dir, err := os.OpenFile(j.dir(), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fail(j.dir(), err)
+	}
+	defer dir.Close()
+
+	mount, err := regularfile.MountOf(dir)
+	if err != nil {
+		return fail(j.dir(), err)
+	}
+
+	if err := removeOnMount(dir, mount, filepath.Base(j.root()), regularfile.MountOf); err != nil {
 		return fail(j.root(), err)
 	}
 
@@ -918,7 +995,7 @@ func (j jail) remove() error {
 			continue
 		}
 
-		if err := os.RemoveAll(filepath.Join(j.dir(), e.Name())); err != nil {
+		if err := removeOnMount(dir, mount, e.Name(), regularfile.MountOf); err != nil {
 			return fail(e.Name(), err)
 		}
 	}

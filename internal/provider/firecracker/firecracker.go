@@ -2939,6 +2939,17 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 		return err
 	}
 
+	// A REMOVAL'S EMPTY REMAINDER IS NO JAIL (#1383): gone, under the lease's lock, and the lifecycle
+	// cleanup below finishes what that removal began.
+	if found {
+		gone, err := j.removeIfRemainder()
+		if err != nil {
+			return fmt.Errorf("firecracker: look for a microVM at %s: %w", j.dir(), err)
+		}
+
+		found = !gone
+	}
+
 	authorized, err := p.authorizeLifecycle(id, j, found)
 	if err != nil {
 		return err
