@@ -53,6 +53,18 @@ func TestARemovalsTargetIsTheOwnersOwnAccessPoint(t *testing.T) {
 	if target, err := restored.RemovalTarget(ctx, agentauth.Owner{Org: 7, User: 8}); err == nil {
 		t.Errorf("a listing that failed: RemovalTarget = %q, want could-not-tell", target)
 	}
+
+	// A HOME GIVEN, ITS ACCESS POINT GONE OUTSIDE BILLET: its files may remain, and the removal is
+	// refused rather than said done with nothing removed.
+	efs.mu.Lock()
+	efs.listFails = false
+	delete(efs.points, given.EFS.AccessPoint)
+	efs.mu.Unlock()
+
+	if target, err := h.RemovalTarget(ctx, agentauth.Owner{Org: 7, User: 8}); err == nil ||
+		!strings.Contains(err.Error(), "remove it by hand") {
+		t.Errorf("a home whose access point is gone: RemovalTarget = %q, %v; want it refused", target, err)
+	}
 }
 
 // A REMOVAL'S HOME IS ITS TARGET, PROVED THE OWNER'S AND MINTED FOR THE REMOVAL (#1465): a target

@@ -66,7 +66,14 @@ const (
 	// HomeRemovalEmptied is one a node read the home back empty for, through its target: only
 	// the target's delete and its proof remain.
 	HomeRemovalEmptied = "emptied"
+	// HomeRemovalDeleting is one whose target's delete is claimed: never abandoned from then on.
+	HomeRemovalDeleting = "deleting"
 )
+
+// nothingToRemove is what an EFS removal that found no access point of the owner's says, recorded
+// done in the transaction that admits it.
+const nothingToRemove = "no uid or access point of the owner's is recorded, and none is listed on the file " +
+	"system: there is nothing to remove"
 
 // homeAccessPointRe is an EFS access point's id, as a removal's target names it.
 var homeAccessPointRe = regexp.MustCompile(`^fsap-[0-9a-f]{8,40}$`)
@@ -128,6 +135,11 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 		resume := err == nil
 
 		switch {
+		case resume && open.Backend == backend && open.Place == place && open.Target != target:
+			// BOUND FOR GOOD: a removal never acts on another access point than the one it was
+			// admitted for, and one found now is not it.
+			return fmt.Errorf("%w: removal %s of this owner's home is bound to access point %q, and their access "+
+				"point is now %q; abandon it to begin another", ErrHomeRemovalRefused, open.ID, open.Target, target)
 		case resume && (open.Backend != backend || open.Place != place):
 			// THE OPEN ONE IS RESUMED ONLY WHERE IT WAS BEGUN: a home on another backend, or
 			// another cluster, is not the one this removal was asked for, and no proof there
@@ -179,6 +191,18 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 		out = HomeRemoval{ID: id, Org: org, User: user, Backend: backend, Place: place, RequestedBy: by,
 			RequestedAt: now, Open: true, Target: target, Phase: HomeRemovalAdmitted}
 
+		// AN EFS REMOVAL OF NOTHING is done in the transaction that admits it, so no removal bound to
+		// nothing is ever left open.
+		if backend == config.HomesEFS && target == "" {
+			n, err := q.FinishHomeRemoval(ctx, ledgerdb.FinishHomeRemovalParams{ID: id, Detail: nothingToRemove,
+				FinishedAt: now})
+			if err != nil || n != 1 {
+				return fmt.Errorf("alloc: record owner %d/%d's home removal done: %w", org, user, err)
+			}
+
+			out.Open, out.Detail, out.FinishedAt = false, nothingToRemove, now
+		}
+
 		return nil
 	})
 
@@ -229,13 +253,29 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 		}
 
 		for i := range all {
-			if all[i].ID == id {
+			switch {
+			case all[i].ID != id:
+			case all[i].Phase != HomeRemovalAdmitted:
+				return fmt.Errorf("%w: removal %s's home is emptied, and only its access point's delete remains, "+
+					"which the controller carries out", ErrHomeRemovalRefused, id)
+			default:
 				return fmt.Errorf("%w: removal %s was dispatched to a node that may still be emptying the home "+
 					"until %s; abandon it after", ErrHomeRemovalRefused, id, all[i].AttemptedUntil)
 			}
 		}
 
 		return fmt.Errorf("alloc: home removal %s is not open", id)
+	})
+}
+
+// HoldRestoredHomeRemoval abandons open removal id, admitted and never emptied, in detail's words:
+// one a ledger restored from a backup taken after it was admitted carries (#1465), which may have
+// been ended since in the ledger the restore rolled back, so its operator asks for it again if it
+// is still wanted. Refused as an abandonment is, while a dispatch of it may still run.
+func (a *Allocator) HoldRestoredHomeRemoval(ctx context.Context, id, detail string) error {
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id, Detail: boundRemovalDetail(detail),
+			FinishedAt: ts(a.now())})
 	})
 }
 
@@ -246,6 +286,14 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target st
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.AttemptHomeRemoval(ctx, ledgerdb.AttemptHomeRemovalParams{ID: id, Phase: phase, Target: target,
 			AttemptedUntil: ts(until)})
+	})
+}
+
+// ClaimHomeRemovalDeleting records that emptied removal id's target, and no other, is about to be
+// deleted (migration 167): from then on it is never abandoned. Refused when it moved meanwhile.
+func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target string) error {
+	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target})
 	})
 }
 

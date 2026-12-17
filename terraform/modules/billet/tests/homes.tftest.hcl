@@ -216,7 +216,7 @@ run "the_client_role_trusts_the_control_plane_alone_and_mounts_through_an_access
   }
 }
 
-run "the_control_plane_makes_access_points_and_mints_and_deletes_nothing" {
+run "the_control_plane_makes_access_points_mints_and_deletes_only_a_homes_access_point" {
   command = plan
 
   module {

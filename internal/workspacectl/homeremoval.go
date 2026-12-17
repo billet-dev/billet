@@ -38,7 +38,13 @@ type HomeRemover interface {
 		error)
 	DeleteHome(ctx context.Context, target string) (bool, error)
 	Where() string
+	// FileSystem is the homes' file system, which a node's probe proves it reaches.
+	FileSystem() string
 }
+
+// homeEmptyProbeStale is how old a node's probe of the file system may be for it to be asked to
+// empty a home there: three of the controller's probes missed, as billet check reads it.
+const homeEmptyProbeStale = 30 * time.Minute
 
 // The bounds of one removal's step (#1465). homeEmptyWindow is what a dispatch is given, ended on
 // the node by its NotAfter; homeEmptyAsk is how long the plane waits for its answer, past the
@@ -57,7 +63,18 @@ const (
 const (
 	homeRemovalRetry   = time.Minute
 	homeRemovalPartial = 15 * time.Second
+	// homeRemovalHeld is the wait after a dispatch that could not tell or found the home stuck:
+	// long past its fence, so an operator has a window to abandon it.
+	homeRemovalHeld = 10 * time.Minute
 )
+
+// WithRestoredFrom gives the controller what says when the backup its ledger was last put back from
+// was taken (state.RestoredFrom, #1465): an admitted removal recorded before then is held, never
+// carried out, since the ledger the restore rolled back may have ended it; one the controller
+// cannot tell of carries out no admitted removal at all.
+func WithRestoredFrom(read func() (time.Time, bool, error)) Option {
+	return func(c *Controller) { c.restoredFrom = read }
+}
 
 // removeHomes carries the least recently attempted open EFS removal forward by one step.
 func (c *Controller) removeHomes(ctx context.Context) error {
@@ -77,6 +94,23 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 
 	now := c.now()
 
+	// WHETHER THE LEDGER WAS PUT BACK FROM A BACKUP, and when that was taken: what could not be told
+	// carries out no admitted removal.
+	var (
+		restoredAt time.Time
+		restored   bool
+		restoreErr error
+	)
+
+	if c.restoredFrom != nil {
+		restoredAt, restored, restoreErr = c.restoredFrom()
+	}
+
+	if restoreErr != nil {
+		c.log.Warn("whether this ledger was restored from a backup could not be told, so no admitted home removal "+
+			"is carried out until it can", "error", restoreErr)
+	}
+
 	// WHAT THIS PROCESS WAITS ON FOR A REMOVAL NO LONGER OPEN IS FORGOTTEN.
 	listed := map[string]bool{}
 	for i := range open {
@@ -89,10 +123,33 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 		}
 	}
 
+	for id := range c.homeRemovalTried {
+		if !listed[id] {
+			delete(c.homeRemovalTried, id)
+		}
+	}
+
 	for i := range open {
 		r := &open[i]
 		if next, waiting := c.homeRemovals[r.ID]; waiting && now.Before(next) {
 			continue
+		}
+
+		if r.Phase == alloc.HomeRemovalAdmitted {
+			admitted, err := time.Parse(time.RFC3339Nano, r.RequestedAt)
+
+			switch {
+			case restoreErr != nil:
+				continue
+			case err != nil:
+				c.log.Warn("a home removal's admission time does not read, so it is not carried out",
+					"removal", r.ID)
+
+				continue
+			case restored && !admitted.After(restoredAt):
+				// RECORDED BEFORE THE BACKUP THE LEDGER WAS PUT BACK FROM: held, never carried out.
+				return c.holdRestored(ctx, r, restoredAt)
+			}
 		}
 
 		stepCtx, cancel := context.WithTimeout(ctx, homeRemovalStep)
@@ -123,6 +180,27 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 	return nil
 }
 
+// holdRestored abandons r, a removal admitted before the backup the ledger was put back from.
+func (c *Controller) holdRestored(ctx context.Context, r *alloc.HomeRemoval, restoredAt time.Time) error {
+	detail := fmt.Sprintf("held by a ledger restore: this ledger was put back from a backup taken at %s, after "+
+		"this removal was admitted, so it may have been ended since; run `billet workspaces homes remove` again "+
+		"if it is still wanted", restoredAt.UTC().Format(time.RFC3339))
+
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeProbeRecordBudget)
+	defer cancel()
+
+	if err := c.alloc.HoldRestoredHomeRemoval(record, r.ID, detail); err != nil {
+		c.homeRemovals[r.ID] = c.now().Add(homeRemovalRetry)
+
+		return fmt.Errorf("home removal %s, admitted before the backup this ledger was restored from, could not "+
+			"be held: %w", r.ID, err)
+	}
+
+	c.log.Warn("held a home removal a restored ledger carried", "removal", r.ID, "backup_taken_at", restoredAt)
+
+	return nil
+}
+
 // removeHome carries r one step forward, and says how long to wait before the next; an error is
 // what could not be told, said on the removal.
 func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval,
@@ -140,7 +218,7 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 
 	owner := agentauth.Owner{Org: r.Org, User: r.User}
 
-	if r.Phase == alloc.HomeRemovalEmptied {
+	if r.Phase == alloc.HomeRemovalEmptied || r.Phase == alloc.HomeRemovalDeleting {
 		return c.deleteTarget(ctx, remover, r)
 	}
 
@@ -156,8 +234,15 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 			"workspaces homes abandon) and remove the home by hand", r.Target)
 	}
 
-	answer, node, err := c.emptyHome(ctx, r, *home.EFS)
-	if err != nil {
+	answer, node, err := c.emptyHome(ctx, remover, r, *home.EFS)
+
+	switch {
+	case err != nil && node != "":
+		// DISPATCHED, AND NOTHING TOLD: another node is asked next, after the operator's window.
+		c.homeRemovalTried[r.ID] = node
+
+		return homeRemovalHeld, err
+	case err != nil:
 		return homeRemovalRetry, err
 	}
 
@@ -169,7 +254,7 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 		return homeRemovalPartial, c.alloc.NoteHomeRemoval(record, r.ID, fmt.Sprintf("node %s removed %d entries "+
 			"of the home and has more to remove; the next pass goes on", node, answer.Removed))
 	case nodeapi.HomeEmptyStuck:
-		return homeRemovalRetry, fmt.Errorf("node %s removed %d entries of the home and found one it could not "+
+		return homeRemovalHeld, fmt.Errorf("node %s removed %d entries of the home and found one it could not "+
 			"remove, or one on another file system; nothing is deleted while the home holds it", node,
 			answer.Removed)
 	}
@@ -181,10 +266,18 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 		node, r.Target, answer.Removed))
 }
 
-// deleteTarget deletes r's target once its home was emptied, and records r done only on EFS's
-// answer that the target is gone by id.
+// deleteTarget deletes r's target once its home was emptied, its delete claimed first so the removal
+// is never abandoned once it begins, and records r done only on EFS's answer that the target is gone
+// by id.
 func (c *Controller) deleteTarget(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval,
 ) (time.Duration, error) {
+	if r.Phase == alloc.HomeRemovalEmptied {
+		if err := c.alloc.ClaimHomeRemovalDeleting(ctx, r.ID, r.Target); err != nil {
+			return homeRemovalRetry, fmt.Errorf("the removal moved while it was read, so nothing was deleted: %w",
+				err)
+		}
+	}
+
 	gone, err := remover.DeleteHome(ctx, r.Target)
 
 	switch {
@@ -204,30 +297,65 @@ func (c *Controller) deleteTarget(ctx context.Context, remover HomeRemover, r al
 		"remains", r.Target))
 }
 
-// emptyHome asks one node that attaches EFS homes, at the wire that carries it, to empty r's home,
-// once the dispatch is recorded with the window it may run in, and answers what it said and which
-// node said it.
-func (c *Controller) emptyHome(ctx context.Context, r alloc.HomeRemoval, home nodeapi.EFSHomeDelivery,
+// emptyHome asks one node that attaches EFS homes, at the wire that carries it and whose current
+// process lately proved it reaches the file system, to empty r's home, once the dispatch is recorded
+// with the window it may run in, and answers what it said and which node said it: another node than
+// the one last tried for r, where there is one. The node is named only once the dispatch was
+// recorded.
+func (c *Controller) emptyHome(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval,
+	home nodeapi.EFSHomeDelivery,
 ) (nodeapi.HomeEmptiedAnswer, string, error) {
 	nodes, err := c.alloc.WorkspaceNodes(ctx)
 	if err != nil {
 		return nodeapi.HomeEmptiedAnswer{}, "", err
 	}
 
-	var target *nodeplane.WorkspaceTarget
+	probes, err := c.alloc.EFSHomeProbes(ctx)
+	if err != nil {
+		return nodeapi.HomeEmptiedAnswer{}, "", err
+	}
 
-	for _, n := range nodes {
-		t, ok := c.wire.WorkspaceTargetOf(n.Name)
-		if ok && t.Wire >= nodeapi.VersionHomeEmpty && t.ServesHome(config.HomesEFS) {
-			target = &t
+	// ONLY THE CURRENT PROCESS'S ANSWER IS LISTED (alloc.EFSHomeProbes), so a node listed reached is.
+	reached := map[string]bool{}
 
-			break
+	for i := range probes {
+		p := &probes[i]
+		if p.FileSystem != remover.FileSystem() || c.now().Sub(p.ProbedAt) > homeEmptyProbeStale ||
+			p.Unreadable != "" {
+			continue
+		}
+
+		for _, t := range p.Targets {
+			if t.Outcome == nodeapi.ProbeReached {
+				reached[p.Node] = true
+			}
 		}
 	}
 
-	if target == nil {
-		return nodeapi.HomeEmptiedAnswer{}, "", fmt.Errorf("no node attaching EFS homes is at wire %d, which "+
-			"empties one; upgrade one", nodeapi.VersionHomeEmpty)
+	var candidates []nodeplane.WorkspaceTarget
+
+	for i := range nodes {
+		t, ok := c.wire.WorkspaceTargetOf(nodes[i].Name)
+		if ok && t.Wire >= nodeapi.VersionHomeEmpty && t.ServesHome(config.HomesEFS) &&
+			reached[t.Node] {
+			candidates = append(candidates, t)
+		}
+	}
+
+	if len(candidates) == 0 {
+		return nodeapi.HomeEmptiedAnswer{}, "", fmt.Errorf("no node attaching EFS homes at wire %d, which empties "+
+			"one, has lately proved it reaches %s; upgrade one, or see billet check's homes check",
+			nodeapi.VersionHomeEmpty, remover.FileSystem())
+	}
+
+	target := &candidates[0]
+
+	for i := range candidates {
+		if candidates[i].Node != c.homeRemovalTried[r.ID] {
+			target = &candidates[i]
+
+			break
+		}
 	}
 
 	// RECORDED BEFORE IT IS SENT, and only where it was read: an abandonment meanwhile sends nothing,

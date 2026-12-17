@@ -452,6 +452,15 @@ func executeLocked(ctx context.Context, req RestoreRequest) (Result, error) {
 
 	res := Result{Resumed: resumed}
 
+	// WHEN THE LEDGER PUT BACK WAS TAKEN, recorded beside it before anything is published and while
+	// the directory is fenced (#1465): a request recorded before then may have been ended since, and
+	// what carries out a destructive one holds it rather than replay it. Before the ledger lands, so no
+	// crash leaves the archive's ledger without it; an abandoned restore leaves it naming a time the
+	// ledger kept predates, which only holds such a request, never carries one out.
+	if err := recordRestoredFrom(stateDir, req.Plan.Archive); err != nil {
+		return res, err
+	}
+
 	if err := publish(ctx, &res, req, j); err != nil {
 		// THE FENCE STAYS UP. A half-restored directory must not become
 		// startable: a control plane opening it would find whichever pieces did
@@ -2316,4 +2325,21 @@ func (j *journal) setPhase(stateDir, phase string) error {
 	j.Phase = phase
 
 	return j.save(stateDir)
+}
+
+// recordRestoredFrom records, beside the ledger a restore put back, when its archive was taken
+// (state.WriteRestoredFrom, #1465). An archive whose time does not read is refused, since a record
+// it could not write would leave every request the ledger holds looking current.
+func recordRestoredFrom(stateDir string, a *Archive) error {
+	if a == nil {
+		return errors.New("deployarchive: a restore names no archive, so when its ledger was taken cannot be " +
+			"recorded")
+	}
+
+	taken, err := time.Parse(time.RFC3339, a.Manifest.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("deployarchive: the archive's created_at %q is not a time: %w", a.Manifest.CreatedAt, err)
+	}
+
+	return state.WriteRestoredFrom(stateDir, taken)
 }

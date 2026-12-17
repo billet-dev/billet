@@ -217,11 +217,11 @@ type efsRemovalTargets interface {
 // file system holds for them (#1465). AN UNAVAILABLE REMOVAL OPENS NOTHING: one no node can carry
 // out (none at the emptying's wire has proved it reaches this file system) would hold the owner's
 // starts for nothing, and one whose access point could not be found or told apart is refused. An
-// owner the ledger and the file system hold no access point for has nothing to remove, and the
-// removal is recorded done at once, saying so.
+// owner the ledger and the file system hold nothing for has nothing to remove, and the removal is
+// recorded done in the transaction that admits it (alloc.BeginHomeRemoval), saying so.
 func removeEFSHome(ctx context.Context, a efsRemovalLedger, homes efsRemovalTargets, org, user int64, by string,
 ) (alloc.HomeRemoval, error) {
-	if err := efsRemovalAvailable(ctx, a, homes.FileSystem()); err != nil {
+	if err := efsRemovalAvailable(ctx, a, homes.FileSystem(), time.Now()); err != nil {
 		return alloc.HomeRemoval{}, err
 	}
 
@@ -230,24 +230,12 @@ func removeEFSHome(ctx context.Context, a efsRemovalLedger, homes efsRemovalTarg
 		return alloc.HomeRemoval{}, fmt.Errorf("the owner's access point could not be found: %w", err)
 	}
 
-	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesEFS, homes.Where(), target, by)
-	if err != nil || removal.Target != "" {
-		return removal, err
-	}
-
-	const none = "no access point of the owner's is recorded or listed on the file system: there is nothing to remove"
-	if err := a.FinishHomeRemoval(ctx, removal.ID, none); err != nil {
-		return removal, fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
-	}
-
-	removal.Open, removal.Detail = false, none
-
-	return removal, nil
+	return a.BeginHomeRemoval(ctx, org, user, config.HomesEFS, homes.Where(), target, by)
 }
 
-// efsRemovalAvailable is nil once a node at the emptying's wire has recorded a probe of fileSystem,
-// which only a node attaching its homes answers.
-func efsRemovalAvailable(ctx context.Context, a efsRemovalLedger, fileSystem string) error {
+// efsRemovalAvailable is nil once a node at the emptying's wire has proved it reaches fileSystem: its
+// current process's last probe, fresh, reaching a mount target (JudgeEFSTunnel, billet check's rule).
+func efsRemovalAvailable(ctx context.Context, a efsRemovalLedger, fileSystem string, now time.Time) error {
 	nodes, err := a.WorkspaceNodes(ctx)
 	if err != nil {
 		return err
@@ -258,19 +246,21 @@ func efsRemovalAvailable(ctx context.Context, a efsRemovalLedger, fileSystem str
 		return err
 	}
 
-	probed := map[string]bool{}
-	for _, p := range probes {
-		if p.FileSystem == fileSystem {
-			probed[p.Node] = true
-		}
+	byNode := map[string]alloc.EFSHomeProbe{}
+	for i := range probes {
+		byNode[probes[i].Node] = probes[i]
 	}
 
-	for _, n := range nodes {
-		if n.Wire >= nodeapi.VersionHomeEmpty && probed[n.Name] {
+	for i := range nodes {
+		p, answered := byNode[nodes[i].Name]
+
+		if v := JudgeEFSTunnel(nodes[i], p, answered, fileSystem, now); nodes[i].Wire >= nodeapi.VersionHomeEmpty &&
+			v.Unchecked == "" && len(v.Reached) > 0 {
 			return nil
 		}
 	}
 
-	return fmt.Errorf("%w: no node at wire %d has proved it reaches %s, and only one can empty a home there; "+
-		"upgrade a node that attaches EFS homes", ErrHomeRemovalUnavailable, nodeapi.VersionHomeEmpty, fileSystem)
+	return fmt.Errorf("%w: no node at wire %d has lately proved it reaches %s, and only one can empty a home "+
+		"there; upgrade a node that attaches EFS homes, or see billet check's homes check",
+		ErrHomeRemovalUnavailable, nodeapi.VersionHomeEmpty, fileSystem)
 }

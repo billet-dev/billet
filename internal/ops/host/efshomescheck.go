@@ -94,7 +94,50 @@ func checkEFSHomes(ctx context.Context, env cli.Env, cfg *config.Config, uids ef
 			"every ten minutes and at each registration)")
 	}
 
+	reportRestoredRemovals(ctx, env, cfg.Server.IdentityDir, uids)
+
 	return reportErr
+}
+
+// reportRestoredRemovals says, reported and never refused, which open EFS home removals the
+// controller holds because the ledger was put back from a backup taken after they were admitted
+// (#1465), or that whether it was could not be told, in which case it carries out no admitted
+// removal until it can.
+func reportRestoredRemovals(ctx context.Context, env cli.Env, stateDir string, uids efsUIDs) {
+	takenAt, restored, err := state.RestoredFrom(stateDir)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "warn     whether this ledger was restored from a backup could not be told (%v); "+
+			"the controller carries out no admitted home removal until it can\n", err)
+
+		return
+	case !restored:
+		return
+	}
+
+	open, err := uids.OpenHomeRemovals(ctx, config.HomesEFS, 1000)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "warn     the open home removals could not be read: %v\n", err)
+
+		return
+	}
+
+	var held []string
+
+	for i := range open {
+		at, err := time.Parse(time.RFC3339Nano, open[i].RequestedAt)
+		if open[i].Phase == alloc.HomeRemovalAdmitted && (err != nil || !at.After(takenAt)) {
+			held = append(held, open[i].ID)
+		}
+	}
+
+	if len(held) > 0 {
+		fmt.Fprintf(env.Stdout, "warn     %d open home removal(s) were admitted before the backup this ledger was "+
+			"restored from (%s), and the controller holds them rather than carry them out: %s. Run `billet "+
+			"workspaces homes remove` again for each still wanted\n", len(held),
+			takenAt.UTC().Format(time.RFC3339), strings.Join(held, ", "))
+	}
 }
 
 // checkEFSHomeProbes reads the nodes' tunnels from the ledger alone, which maintenance does
@@ -118,6 +161,7 @@ func checkEFSHomeProbes(ctx context.Context, env cli.Env, fileSystem string, tar
 type efsUIDs interface {
 	WorkspaceNodes(ctx context.Context) ([]alloc.WorkspaceNode, error)
 	EFSHomeProbes(ctx context.Context) ([]alloc.EFSHomeProbe, error)
+	OpenHomeRemovals(ctx context.Context, backend string, limit int) ([]alloc.HomeRemoval, error)
 }
 
 // reportEFSHomeProbes judges each node that runs workspaces by its last probe of the EFS

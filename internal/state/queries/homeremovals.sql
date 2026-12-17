@@ -35,11 +35,11 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing';
 
 -- name: AbandonHomeRemoval :execrows
--- Records an open removal an operator gave up, saying who and why. Only an open row moves, and only
--- once no dispatch of it may still be running (migration 167).
+-- Records an open removal an operator gave up, saying who and why. Only an open row nothing has yet
+-- emptied moves, and only once no dispatch of it may still be running (migration 167).
 UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
+ WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND attempted_until <= @finished_at;
 
 -- name: NoteHomeRemoval :execrows
 -- Records what an open removal's last attempt could not tell, leaving it open.
@@ -70,7 +70,7 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
 -- Records that an open removal at phase is about to be dispatched, and may run until until. Only an
 -- open row at that phase, bound to that target, moves.
 UPDATE home_removals
-   SET attempted_until = @attempted_until
+   SET attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
  WHERE id = @id AND state = 'removing' AND phase = @phase AND target = @target;
 
 -- name: MarkHomeRemovalEmptied :execrows
@@ -79,3 +79,10 @@ UPDATE home_removals
 UPDATE home_removals
    SET phase = 'emptied', detail = @detail
  WHERE id = @id AND state = 'removing' AND phase = 'admitted' AND target = @target;
+
+-- name: ClaimHomeRemovalDeleting :execrows
+-- Records that an emptied removal's target is about to be deleted: from then on it is never
+-- abandoned. Only an open, emptied row bound to that target moves.
+UPDATE home_removals
+   SET phase = 'deleting'
+ WHERE id = @id AND state = 'removing' AND phase = 'emptied' AND target = @target;

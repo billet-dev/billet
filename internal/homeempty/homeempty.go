@@ -57,14 +57,14 @@ func Empty(ctx context.Context, root int) (Result, error) {
 		return Result{}, err
 	}
 
-	// READ BACK: only a root holding nothing is emptied.
-	left, err := names(root)
+	// READ BACK, ONE NAME: only a root holding nothing is emptied.
+	left, err := anyName(root)
 	if err != nil {
 		return Result{}, fmt.Errorf("homeempty: read the home's root back: %w", err)
 	}
 
 	switch {
-	case len(left) == 0:
+	case !left:
 		return Result{Outcome: Emptied, Removed: e.removed}, nil
 	case e.stuck:
 		return Result{Outcome: Stuck, Removed: e.removed}, nil
@@ -227,15 +227,23 @@ func (e *emptier) stuckOr(err error, what string) error {
 	return fmt.Errorf("homeempty: %s: %w", what, err)
 }
 
-// names is every name in the directory fd, read through a descriptor of its own.
-func names(fd int) ([]string, error) {
+// anyName says whether the directory fd holds any name, read through a descriptor of its own, one
+// name at most.
+func anyName(fd int) (bool, error) {
 	dup, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 
 	f := os.NewFile(uintptr(dup), "home-dir-"+strconv.Itoa(fd))
 	defer f.Close()
 
-	return f.Readdirnames(-1)
+	switch _, err := f.Readdirnames(1); {
+	case errors.Is(err, io.EOF):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+
+	return true, nil
 }

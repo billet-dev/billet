@@ -320,17 +320,77 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("the emptied removal reads %+v, %v", got, err)
 	}
 
-	// THE WINDOW PASSED: the abandonment is taken.
-	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalEmptied, target, time.Now().Add(-time.Minute)); err != nil {
-		t.Fatalf("AttemptHomeRemoval at emptied: %v", err)
+	// EMPTIED, IT IS NEVER ABANDONED: only its access point's delete remains.
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), "is emptied") {
+		t.Fatalf("an abandonment of an emptied removal answered %v; want it refused", err)
 	}
 
-	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); err != nil {
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, "fsap-00000000000000000"); err == nil {
+		t.Fatal("a delete was claimed through another access point than the removal's")
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target); err != nil {
+		t.Fatalf("ClaimHomeRemovalDeleting: %v", err)
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target); err == nil {
+		t.Fatal("a delete was claimed twice")
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, r.ID, "operator ana"); err == nil {
+		t.Fatal("a removal whose delete is claimed was abandoned")
+	}
+
+	// A FENCE ONLY EXTENDS, and one passed lets an admitted removal be abandoned.
+	other, err := a.BeginHomeRemoval(ctx, 91, 3, config.HomesEFS, efsPlace, target, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, other.ID, HomeRemovalAdmitted, target, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, other.ID, HomeRemovalAdmitted, target, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, other.ID, "operator ana"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("a later dispatch's earlier fence moved the fence back: abandonment answered %v", err)
+	}
+
+	passed, err := a.BeginHomeRemoval(ctx, 91, 4, config.HomesEFS, efsPlace, target, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AttemptHomeRemoval(ctx, passed.ID, HomeRemovalAdmitted, target, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, passed.ID, "operator ana"); err != nil {
 		t.Fatalf("an abandonment once no dispatch may run answered %v", err)
 	}
 
-	if err := a.AttemptHomeRemoval(ctx, r.ID, HomeRemovalEmptied, target, time.Now()); err == nil {
+	if err := a.AttemptHomeRemoval(ctx, passed.ID, HomeRemovalAdmitted, target, time.Now()); err == nil {
 		t.Fatal("a dispatch was recorded of an abandoned removal")
+	}
+
+	// A RESUME FINDING ANOTHER ACCESS POINT IS REFUSED, never bound to it.
+	if _, err := a.BeginHomeRemoval(ctx, 91, 3, config.HomesEFS, efsPlace, "fsap-0123456789abcdef9",
+		"operator"); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "bound to") {
+		t.Fatalf("a resume finding another access point answered %v; want it refused", err)
+	}
+
+	// NOTHING TO REMOVE is done in the transaction that admits it.
+	none, err := a.BeginHomeRemoval(ctx, 91, 5, config.HomesEFS, efsPlace, "", "operator")
+	if err != nil || none.Open || !strings.Contains(none.Detail, "nothing to remove") {
+		t.Fatalf("a removal of nothing reads %+v, %v; want it done", none, err)
+	}
+
+	if _, open, err := a.OpenHomeRemoval(ctx, 91, 5); err != nil || open {
+		t.Fatalf("a removal of nothing was left open: %t, %v", open, err)
 	}
 
 	// A TARGET IS AN EFS REMOVAL'S, by an access point's id.

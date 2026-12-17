@@ -213,9 +213,10 @@ func (h *EFSHomes) deliver(ctx context.Context, owner agentauth.Owner, ap alloc.
 // RemovalTarget is the access point a removal of owner's home is bound to (#1465): the one the
 // ledger records for them, or found by listing the file system for one made under the owner's
 // own token (any generation), which a ledger restored from before the owner was given a home may
-// not record. "" is none, only once the listing answered whole. Two of the owner's is refused,
-// for an operator to tell apart; anything EFS could not answer is an error, and no removal is
-// admitted.
+// not record. "" is none: only once the listing answered whole, and only for an owner the ledger
+// records neither a uid nor an access point for, since a home given and its access point gone
+// may still hold files nothing billet holds reaches. Two of the owner's is refused, for an
+// operator to tell apart; anything EFS could not answer is an error, and no removal is admitted.
 func (h *EFSHomes) RemovalTarget(ctx context.Context, owner agentauth.Owner) (string, error) {
 	if err := owner.Validate(); err != nil {
 		return "", err
@@ -255,6 +256,19 @@ func (h *EFSHomes) RemovalTarget(ctx context.Context, owner agentauth.Owner) (st
 
 	switch len(theirs) {
 	case 0:
+		// A HOME ONCE GIVEN, its access point gone: its files may remain, and are no one's to call
+		// removed.
+		_, given, err := h.ledger.ReadEFSHomeUID(ctx, owner.Org, owner.User)
+		if err != nil {
+			return "", err
+		}
+
+		if given || found {
+			return "", fmt.Errorf("app: owner %s was given a home on %s, and no access point of theirs is found "+
+				"now, so whatever remains at %s cannot be reached through one; remove it by hand", owner,
+				h.cfg.FileSystemID, efshome.RootPath(owner))
+		}
+
 		return "", nil
 	case 1:
 		for id := range theirs {
@@ -296,10 +310,15 @@ func (h *EFSHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 
 	uid := ap.PosixUser.UID
 
-	// THE LEDGER'S UID, WHERE IT HOLDS ONE, IS THE ONE IT FORCES.
-	if given, known, err := h.ledger.ReadEFSHomeUID(ctx, owner.Org, owner.User); err != nil {
+	// THE OWNER'S UID, AS THE LEDGER GIVES IT: a ledger restored from before it was given adopts the
+	// one their surviving access point forces (uid's own rule), so a home removed never frees a uid
+	// another owner could be given over files it still owns. The one it forces, or nothing is sent.
+	given, err := h.uid(ctx, owner)
+	if err != nil {
 		return nodeapi.HomeDelivery{}, false, err
-	} else if known && given != uid {
+	}
+
+	if given != uid {
 		return nodeapi.HomeDelivery{}, false, fmt.Errorf("app: access point %s forces uid %d, and owner %s was "+
 			"given %d", target, uid, owner, given)
 	}

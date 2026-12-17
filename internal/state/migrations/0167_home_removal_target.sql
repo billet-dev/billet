@@ -12,8 +12,9 @@
 --
 -- `phase` is how far an open removal has gone, moved forward only, each move a compare of the
 -- phase it moves from: 'admitted', then 'emptied' once a node read the home's root back holding
--- nothing, after which only the access point's delete and its proof remain, and a delete already
--- proved is never mistaken for an access point removed outside billet.
+-- nothing, then 'deleting' once its access point's delete is claimed, after which only the delete
+-- and its proof remain, and a delete already proved is never mistaken for an access point removed
+-- outside billet. Only an 'admitted' removal may be abandoned.
 --
 -- `attempted_until` is when the last dispatch to a node may still be running, on the control
 -- plane's clock: an operator's abandonment, which lets the owner's starts go on, is refused before

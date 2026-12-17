@@ -236,6 +236,11 @@ type Controller struct {
 	// homeRemovals is when this process asks each open home removal again after one it could
 	// not carry forward (homeremoval.go).
 	homeRemovals map[string]time.Time
+	// homeRemovalTried is the node each removal was last dispatched to without an answer, which
+	// is asked after the others (homeremoval.go).
+	homeRemovalTried map[string]string
+	// restoredFrom says when the backup the ledger was last put back from was taken (homeremoval.go).
+	restoredFrom func() (time.Time, bool, error)
 	homesNext    int
 	// homeStartSpent is the wall-clock time this pass's starts have spent making homes, and
 	// startHomes the home made for each start not yet answered.
@@ -347,21 +352,22 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		Requests: &Requests{alloc: a, cfg: cfg}, wire: wire, deployment: deployment, log: log, now: time.Now,
 		every: 5 * time.Second, sweepEvery: 10 * time.Minute,
 		findEvery: 30 * time.Second, absenceGrace: 2 * time.Minute,
-		tokens:          map[string]*computeTokens{},
-		builds:          map[string]*buildTokens{},
-		unfitCaptures:   map[string]time.Time{},
-		homesState:      map[string]*computeHome{},
-		homeProbes:      map[string]homeProbed{},
-		homeRemovals:    map[string]time.Time{},
-		startHomes:      map[string]startHomeMade{},
-		heldResumes:     map[string]bool{},
-		heldDispatched:  map[string]heldStart{},
-		heldRefused:     map[string]heldStart{},
-		narrowedSaid:    map[string]bool{},
-		waitedResumes:   map[string]bool{},
-		startHomeRetry:  map[string]startRetry{},
-		homeRevokeRetry: map[string]startRetry{},
-		cloneAsked:      map[string]time.Time{}, cloneUnanswered: map[string]int{},
+		tokens:           map[string]*computeTokens{},
+		builds:           map[string]*buildTokens{},
+		unfitCaptures:    map[string]time.Time{},
+		homesState:       map[string]*computeHome{},
+		homeProbes:       map[string]homeProbed{},
+		homeRemovals:     map[string]time.Time{},
+		homeRemovalTried: map[string]string{},
+		startHomes:       map[string]startHomeMade{},
+		heldResumes:      map[string]bool{},
+		heldDispatched:   map[string]heldStart{},
+		heldRefused:      map[string]heldStart{},
+		narrowedSaid:     map[string]bool{},
+		waitedResumes:    map[string]bool{},
+		startHomeRetry:   map[string]startRetry{},
+		homeRevokeRetry:  map[string]startRetry{},
+		cloneAsked:       map[string]time.Time{}, cloneUnanswered: map[string]int{},
 	}
 
 	for _, opt := range opts {

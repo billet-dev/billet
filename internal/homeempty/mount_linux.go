@@ -24,9 +24,10 @@ var ErrThreadNotHome = errors.New("homeempty: a thread that emptied a home could
 // is owned by uid, the uid its access point forces; unmounts it; and puts the thread back in its
 // own namespace before it ends, as a VMM's scratch is mounted (the firecracker provider's
 // inVMMNamespace), since the process's first thread, parked rather than ended, would otherwise
-// keep the home's namespace for good. It answers by hard's end whatever the thread is doing: a
-// mount that has not answered then is given up, and its tunnel, closed at hard by its caller,
-// fails it.
+// keep the home's namespace for good. IT RETURNS ONLY ONCE ITS THREAD IS DONE, so its caller's
+// directory and its node's one emptying slot outlive it: past hard, the tunnel its caller closed
+// there fails whatever the thread is waiting on, a soft mount's call within its own timeouts, and
+// the answer is the window's end, whatever the thread said.
 func EmptyNFS(walk, hard context.Context, dir string, port int, uid int64) (Result, error) {
 	type answer struct {
 		res Result
@@ -47,7 +48,10 @@ func EmptyNFS(walk, hard context.Context, dir string, port int, uid int64) (Resu
 	case a := <-done:
 		return a.res, a.err
 	case <-hard.Done():
-		return Result{}, fmt.Errorf("homeempty: the emptying did not end within its window: %w", hard.Err())
+		late := <-done
+
+		return Result{}, errors.Join(fmt.Errorf("homeempty: the emptying did not end within its window: %w",
+			hard.Err()), late.err)
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 const abandonHomeRemoval = `-- name: AbandonHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'abandoned', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing' AND attempted_until <= $2
+ WHERE id = $3 AND state = 'removing' AND phase = 'admitted' AND attempted_until <= $2
 `
 
 type AbandonHomeRemovalParams struct {
@@ -21,8 +21,8 @@ type AbandonHomeRemovalParams struct {
 	ID         string
 }
 
-// Records an open removal an operator gave up, saying who and why. Only an open row moves, and only
-// once no dispatch of it may still be running (migration 167).
+// Records an open removal an operator gave up, saying who and why. Only an open row nothing has yet
+// emptied moves, and only once no dispatch of it may still be running (migration 167).
 func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, abandonHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
 	if err != nil {
@@ -33,7 +33,7 @@ func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemoval
 
 const attemptHomeRemoval = `-- name: AttemptHomeRemoval :execrows
 UPDATE home_removals
-   SET attempted_until = $1
+   SET attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END
  WHERE id = $2 AND state = 'removing' AND phase = $3 AND target = $4
 `
 
@@ -53,6 +53,27 @@ func (q *Queries) AttemptHomeRemoval(ctx context.Context, arg AttemptHomeRemoval
 		arg.Phase,
 		arg.Target,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const claimHomeRemovalDeleting = `-- name: ClaimHomeRemovalDeleting :execrows
+UPDATE home_removals
+   SET phase = 'deleting'
+ WHERE id = $1 AND state = 'removing' AND phase = 'emptied' AND target = $2
+`
+
+type ClaimHomeRemovalDeletingParams struct {
+	ID     string
+	Target string
+}
+
+// Records that an emptied removal's target is about to be deleted: from then on it is never
+// abandoned. Only an open, emptied row bound to that target moves.
+func (q *Queries) ClaimHomeRemovalDeleting(ctx context.Context, arg ClaimHomeRemovalDeletingParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimHomeRemovalDeleting, arg.ID, arg.Target)
 	if err != nil {
 		return 0, err
 	}

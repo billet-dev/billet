@@ -14,6 +14,7 @@ import (
 	"github.com/billet-dev/billet/internal/nodeapi"
 	"github.com/billet-dev/billet/internal/nodeplane"
 	"github.com/billet-dev/billet/internal/provider"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
@@ -55,7 +56,12 @@ func newWorkspaceController(cfg *config.Config, a *alloc.Allocator, plane *nodep
 			return nil, err
 		}
 
-		opts = append(opts, workspacectl.WithHomes(homes))
+		// A REMOVAL A RESTORED LEDGER CARRIES IS HELD (#1465), by when its backup was taken.
+		opts = append(opts, workspacectl.WithHomes(homes), workspacectl.WithRestoredFrom(func() (time.Time, bool,
+			error,
+		) {
+			return state.RestoredFrom(cfg.Server.IdentityDir)
+		}))
 	case config.HomesCephFS:
 		homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
 		if err != nil {

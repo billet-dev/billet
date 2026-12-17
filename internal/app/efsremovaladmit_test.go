@@ -29,8 +29,15 @@ func (f *admitTargets) RemovalTarget(context.Context, agentauth.Owner) (string, 
 func (*admitTargets) Where() string      { return removalPlace }
 func (*admitTargets) FileSystem() string { return "fs-0123456789abcdef0" }
 
-// probedAt registers node at wire, and records its probe of the homes' file system.
+// probedAt registers node at wire, and records its probe of the homes' file system, reaching it.
 func probedAt(t *testing.T, a *alloc.Allocator, node string, wire int) {
+	t.Helper()
+
+	probedWith(t, a, node, wire, nodeapi.ProbeReached)
+}
+
+// probedWith registers node at wire, and records its probe of the homes' file system as outcome.
+func probedWith(t *testing.T, a *alloc.Allocator, node string, wire int, outcome string) {
 	t.Helper()
 
 	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
@@ -43,7 +50,7 @@ func probedAt(t *testing.T, a *alloc.Allocator, node string, wire int) {
 
 	if err := a.RecordEFSHomeProbe(t.Context(), alloc.EFSHomeProbe{Node: node, Incarnation: "inc-" + node,
 		FileSystem: "fs-0123456789abcdef0", Targets: []alloc.EFSHomeProbeTarget{{
-			Target: netip.MustParseAddr("10.2.1.10"), Outcome: nodeapi.ProbeReached}}}); err != nil {
+			Target: netip.MustParseAddr("10.2.1.10"), Outcome: outcome}}}); err != nil {
 		t.Fatalf("RecordEFSHomeProbe: %v", err)
 	}
 }
@@ -60,10 +67,12 @@ func TestAnEFSHomesRemovalIsAdmittedOnlyWhereItCanBeCarriedOut(t *testing.T) {
 	homes := &admitTargets{target: targetA}
 
 	probedAt(t, a, "older", nodeapi.VersionHomeEmpty-1)
+	probedWith(t, a, "unreaching", nodeapi.VersionHomeEmpty, nodeapi.ProbeUnreachable)
 
 	if r, err := removeEFSHome(ctx, a, homes, 9, 10, "operator ana"); !errors.Is(err, ErrHomeRemovalUnavailable) ||
 		!strings.Contains(err.Error(), "wire 130") || r.ID != "" {
-		t.Fatalf("with no node at the emptying's wire: %+v, %v; want unavailable, nothing opened", r, err)
+		t.Fatalf("with no node at the emptying's wire that reached the file system: %+v, %v; want unavailable, "+
+			"nothing opened", r, err)
 	}
 
 	if _, open, err := a.OpenHomeRemoval(ctx, 9, 10); err != nil || open || homes.asked != 0 {

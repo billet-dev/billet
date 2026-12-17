@@ -22,8 +22,9 @@ func TestANodeEmptiesAnOwnersEFSHome(t *testing.T) {
 	homes := &efsTestHomes{emptyAnswer: nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyPartial, Removed: 12}}
 	r, host := efsRunner(t, homes)
 
-	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandHomeEmpty,
-		nodeapi.WorkspaceCommand{HomeEmpty: aHomeToEmpty()}, false)
+	cmd := aHomeToEmpty()
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandHomeEmpty, nodeapi.WorkspaceCommand{HomeEmpty: cmd}, false)
 	if !res.OK || res.Workspace.HomeEmptied == nil ||
 		*res.Workspace.HomeEmptied != (nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyPartial, Removed: 12}) {
 		t.Fatalf("the emptying answered %+v (%s), want the attacher's partial, 12", res.Workspace, res.Error)
@@ -34,8 +35,8 @@ func TestANodeEmptiesAnOwnersEFSHome(t *testing.T) {
 		t.Errorf("the attacher was asked %v, not the command's credential", homes.emptied)
 	}
 
-	if len(homes.emptyBy) != 1 || homes.emptyBy[0].IsZero() {
-		t.Errorf("the attacher was asked to end by %v, not the command's window", homes.emptyBy)
+	if len(homes.emptyBy) != 1 || !homes.emptyBy[0].Equal(cmd.NotAfter) {
+		t.Errorf("the attacher was asked to end by %v, not the command's window's end %v", homes.emptyBy, cmd.NotAfter)
 	}
 
 	if specs := host.specs(); len(specs) != 0 || len(homes.attached) != 0 {
