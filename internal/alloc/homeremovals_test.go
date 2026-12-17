@@ -1180,3 +1180,92 @@ func TestAnOwnersRequestBindsTheAccessPointRecordedWhereItIsAdmitted(t *testing.
 			got.err, replaced)
 	}
 }
+
+// A MOVE AND ITS EVENT ARE ONE WRITE (#1465): with the trail unwritable, an admission leaves no removal, and a
+// finish and an abandon leave theirs open; with it back, each is written with exactly one event.
+func TestAMoveAndItsEventAreOneWrite(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	trail := func(away bool) {
+		t.Helper()
+
+		from, to := "home_removal_events", "home_removal_events_away"
+		if !away {
+			from, to = to, from
+		}
+
+		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `ALTER TABLE `+from+` RENAME TO `+to)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	finished, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	abandoned, err := a.BeginHomeRemoval(ctx, 43, 44, config.HomesCephFS, testPlace, "", "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	trail(true)
+
+	if _, err := a.BeginHomeRemoval(ctx, 45, 46, config.HomesCephFS, testPlace, "", "operator ana"); err == nil {
+		t.Error("an admission whose event could not be written was answered as admitted")
+	}
+
+	if err := a.FinishHomeRemoval(ctx, finished.ID, "operator ana", "removed"); err == nil {
+		t.Error("a finish whose event could not be written was answered as done")
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, abandoned.ID, "operator bo"); err == nil {
+		t.Error("an abandon whose event could not be written was answered as done")
+	}
+
+	trail(false)
+
+	for owner, want := range map[[2]int64]bool{{45, 46}: false, {41, 42}: true, {43, 44}: true} {
+		if _, open, err := a.OpenHomeRemoval(ctx, owner[0], owner[1]); err != nil || open != want {
+			t.Errorf("owner %v's removal open %t, %v; want %t, its move undone with its event", owner, open, err,
+				want)
+		}
+	}
+
+	if _, err := a.BeginHomeRemoval(ctx, 45, 46, config.HomesCephFS, testPlace, "", "operator ana"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemoval(ctx, finished.ID, "operator ana", "removed"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.AbandonHomeRemoval(ctx, abandoned.ID, "operator bo"); err != nil {
+		t.Fatal(err)
+	}
+
+	for owner, kinds := range map[[2]int64][]string{
+		{45, 46}: {HomeRemovalRequested},
+		{41, 42}: {HomeRemovalCarriedOut, HomeRemovalRequested},
+		{43, 44}: {HomeRemovalAbandonedEvent, HomeRemovalRequested},
+	} {
+		events, err := a.HomeRemovalEvents(ctx, owner[0], owner[1], 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := make([]string, 0, len(events))
+		for _, e := range events {
+			got = append(got, e.Kind)
+		}
+
+		if !slices.Equal(got, kinds) {
+			t.Errorf("owner %v's trail reads %v; want %v, one event a move", owner, got, kinds)
+		}
+	}
+}

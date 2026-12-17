@@ -182,6 +182,22 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 		}
 	}
 
+	// A `--` TAKEN AS A NAME, a removal after it swallowed too: refused, never a removal begun.
+	if _, err := runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", "--by", "--", "--by",
+		"--removal="+r.ID, "--by", "ana"); err == nil || !strings.Contains(err.Error(), "--by is given more than once") {
+		t.Errorf("remove with a `--` swallowed answered %v; want it refused", err)
+	}
+
+	// AN OWNER'S FLAG SWALLOWED, or given twice, in a listing: refused, never everyone's listed.
+	for _, line := range [][]string{
+		{"removals", "--history", "--config", "--org=9", "--config", cfgPath},
+		{"removals", "--history", "--config", cfgPath, "--org", "9", "--org", "9", "--user", "7"},
+	} {
+		if _, err := runHomes(t, line...); err == nil || !strings.Contains(err.Error(), "each given once") {
+			t.Errorf("homes %v answered %v; want it refused", line, err)
+		}
+	}
+
 	// NAMED AS NOTHING: refused, never taken as a removal begun.
 	for _, empty := range []string{"--removal=", "--removal= "} {
 		_, err := runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", empty, "--by", "ana")

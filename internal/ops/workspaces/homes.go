@@ -253,14 +253,21 @@ func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	// AN OWNER NAMED, EVEN AS ZERO, IS AN OWNER ASKED FOR: never everyone's by a zero given.
-	named := false
+	// AN OWNER NAMED, EVEN AS ZERO, IS AN OWNER ASKED FOR: never everyone's by a zero given, nor by an owner's
+	// flag another flag took as its value.
+	named, parsed := false, 0
 
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "org" || f.Name == "user" {
 			named = true
+			parsed++
 		}
 	})
+
+	if given := flagOccurrences(args, "org") + flagOccurrences(args, "user"); given != parsed {
+		return errors.New("--org and --user are each given once, with their values: one was taken as another " +
+			"flag's value, or given twice")
+	}
 
 	switch {
 	case *open && *history:
@@ -380,16 +387,14 @@ func homeRemovalHistory(ctx context.Context, env cli.Env, a *alloc.Allocator, or
 	return nil
 }
 
-// flagOccurrences is how many arguments before a `--` spell flag name, with or without its value after
-// `=`, with one dash or two: what the command line said, whatever the parse made of it.
+// flagOccurrences is how many arguments spell flag name, with or without its value after `=`, with one
+// dash or two: what the command line said, whatever the parse made of it. Every argument is read, a `--`
+// among them, since a flag given no value takes a `--` as its own; the commands that ask it take no
+// positional arguments, so one after a real `--` is refused by the parse anyway.
 func flagOccurrences(args []string, name string) int {
 	n := 0
 
 	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-
 		bare := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
 		if bare == arg {
 			continue
