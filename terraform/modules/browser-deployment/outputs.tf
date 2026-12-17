@@ -82,6 +82,7 @@ output "billet_config" {
         egress_connector = aws_lambdacore_network_connector.sessions.arn
         gateway          = { address = "${local.gateway_ip}:${var.gateway_port}" }
         build = {
+          base_image      = var.microvm_base_image != "" ? var.microvm_base_image : "arn:aws:lambda:${local.region}:aws:microvm-image:al2023-1"
           role            = aws_iam_role.build.arn
           builder_role    = aws_iam_role.image_builder.arn
           artifact_bucket = aws_s3_bucket.artifacts.bucket

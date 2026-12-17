@@ -309,6 +309,7 @@ run "billet_config_names_what_billet_reads" {
       yamldecode(output.billet_config).node.lambda_microvm.build.builder_role == "arn:aws:iam::123456789012:role/browsers-test-image-builder" &&
       yamldecode(output.billet_config).node.lambda_microvm.build.role == "arn:aws:iam::123456789012:role/browsers-test-build" &&
       yamldecode(output.billet_config).node.lambda_microvm.build.artifact_bucket == "browsers-test-artifacts-123456789012" &&
+      yamldecode(output.billet_config).node.lambda_microvm.build.base_image == "arn:aws:lambda:eu-west-1:aws:microvm-image:al2023-1" &&
       yamldecode(output.billet_config).server.jobs == false &&
       yamldecode(output.billet_config).release.version == "v0.79.0" &&
       yamldecode(output.billet_config).release.automatic == false &&

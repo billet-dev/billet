@@ -22,6 +22,17 @@ variable "billet_version" {
   }
 }
 
+variable "microvm_base_image" {
+  description = "AWS's MicroVM base image a browser golden's image is built on. Empty takes AWS's al2023-1 in this region, the base every measurement built on."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.microvm_base_image == "" || can(regex("^arn:aws:lambda:[a-z0-9-]+:aws:microvm-image:[A-Za-z0-9._-]+$", var.microvm_base_image))
+    error_message = "microvm_base_image is AWS's own MicroVM image ARN (arn:aws:lambda:<region>:aws:microvm-image:<name>), never an image of an account's."
+  }
+}
+
 variable "vpc_cidr" {
   description = "The sessions' VPC's address range. Its DNS support is off: a session's MicroVM must resolve nothing but through the gateway."
   type        = string
