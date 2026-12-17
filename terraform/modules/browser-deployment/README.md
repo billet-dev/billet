@@ -37,14 +37,14 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## Replacing the host
 
-An apply that replaces the host or its state volume, and a destroy, stop the host before the volume is detached, so the ledger is never pulled from under a running billet. Before one:
+An apply that replaces the host, and a destroy, stop the host before the state volume is detached, so the ledger is never pulled from under a running billet. Before one:
 
 1. Cordon the host, so no new session is placed on it: `billet drain --node <name>`. A drain never ends a browser session, and says which still run.
-2. Release the sessions still running, or accept that they lose their egress while the host is down.
+2. Have their applications release the sessions still running (`DELETE /api/v1/browser/sessions/<id>`), let their timeouts end them, or accept that they lose their egress while the host is down.
 3. Apply. The provider waits for the stop on a bound of its own; a stop that outlasts it fails the apply, which is safe to run again once the host has stopped.
-4. After a replacement, place sessions on the host again: `billet resume --node <name>`. The cordon is in the ledger, on the volume the new host is given.
+4. Once the new host's converge has mounted the kept volume and its node has registered again under the same name, place sessions on it again: `billet resume --node <name>`. The cordon is in the ledger, on that volume.
 
-Replacing the attachment alone leaves the host stopped: start it again.
+Never replace the state volume itself: a new one is empty, and the ledger, identity and every sealed context's keys are lost unless restored from a backup (`billet local backup` before, `billet local restore` after). Replacing the attachment alone leaves the host stopped: start it again.
 
 ## What it does not
 

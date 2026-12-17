@@ -464,3 +464,23 @@ run "a_name_spelling_a_placeholder_is_refused" {
 
   expect_failures = [var.name]
 }
+
+# A NAMED ZONE THE REGION HAS, IMPAIRED NOW, IS NOT REFUSED: the subnets are judged against the
+# region's standard zones in every state, not the zones available at this plan.
+run "a_named_zone_impaired_now_is_not_refused" {
+  command = plan
+
+  override_data {
+    target = data.aws_availability_zones.usable
+    values = { names = ["eu-west-1b", "eu-west-1c"] }
+  }
+
+  variables {
+    availability_zones = ["eu-west-1b", "eu-west-1a"]
+  }
+
+  assert {
+    condition     = aws_subnet.host.availability_zone == "eu-west-1b" && aws_subnet.connector[1].availability_zone == "eu-west-1a"
+    error_message = "a standard zone of the region not available now refused the plan"
+  }
+}
