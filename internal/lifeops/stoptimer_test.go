@@ -18,8 +18,9 @@ func TestStopTimerProvesTheTimerDisarmed(t *testing.T) {
 
 	quiet := func(over string) string {
 		fields := map[string]string{
-			"ConsistsOf": "", "BoundBy": "", "RequiredBy": "", "PropagatesStopTo": "", "OnSuccess": "",
-			"SuccessAction": "none",
+			"ConsistsOf": "", "BoundBy": "", "RequiredBy": "", "RequisiteOf": "", "PropagatesStopTo": "",
+			"OnSuccess": "", "SuccessAction": "none", "Wants": "", "Requires": "sysinit.target", "BindsTo": "",
+			"Requisite": "",
 		}
 
 		if k, v, ok := strings.Cut(over, "="); ok {
@@ -31,7 +32,10 @@ func TestStopTimerProvesTheTimerDisarmed(t *testing.T) {
 		}
 
 		var b strings.Builder
-		for _, k := range []string{"ConsistsOf", "BoundBy", "RequiredBy", "PropagatesStopTo", "OnSuccess", "SuccessAction"} {
+		for _, k := range []string{
+			"ConsistsOf", "BoundBy", "RequiredBy", "RequisiteOf", "PropagatesStopTo", "OnSuccess", "SuccessAction",
+			"Wants", "Requires", "BindsTo", "Requisite",
+		} {
 			if v, ok := fields[k]; ok {
 				b.WriteString(k + "=" + v + "\n")
 			}
@@ -64,11 +68,21 @@ func TestStopTimerProvesTheTimerDisarmed(t *testing.T) {
 			"SuccessAction=reboot"},
 		{"a property unsaid", quiet("RequiredBy=REMOVE") + "ActiveState=active\n", false, false, false,
 			"did not say its RequiredBy"},
+		{"a requisite of another", quiet("RequisiteOf=billet-server.service") + "ActiveState=active\n", false, false,
+			false, "would reach billet-server.service"},
+		{"a helper stopped when unneeded", quiet("Wants=billet-helper.service") + "ActiveState=active\n", false, false,
+			false, "billet-helper.service, which it pulls in (Wants), stops when unneeded"},
+		{"a helper kept", quiet("Wants=billet-kept.service") + "ActiveState=inactive\n", false, false, true, ""},
 		{"unreadable", "", true, false, false, ""},
 		{"show fails", quiet(""), false, true, false, "read what stopping"},
 	} {
 		h := newHost(t)
-		a := &answers{reply: map[string]string{timer: c.state}, failShow: c.failShow}
+		a := &answers{reply: map[string]string{
+			timer:                   c.state,
+			"sysinit.target":        "StopWhenUnneeded=no\n",
+			"billet-helper.service": "StopWhenUnneeded=yes\n",
+			"billet-kept.service":   "StopWhenUnneeded=no\n",
+		}, failShow: c.failShow}
 
 		if c.fail {
 			a.fail = errors.New("systemctl could not be run")

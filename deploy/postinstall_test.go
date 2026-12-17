@@ -335,21 +335,39 @@ for a in "$@"; do last=$a; done
 if [ "$1" = show ]; then
     [ "${last}" != "${UNREADABLE_TIMER:-}" ] || exit 1
     if [ "${last}" = "${ABSENT_TIMER:-}" ]; then
-        all='LoadState=not-found ActiveState=inactive UnitFileState= ConsistsOf= BoundBy= RequiredBy= PropagatesStopTo= OnSuccess= SuccessAction=none'
+        all='LoadState=not-found ActiveState=inactive UnitFileState= ConsistsOf= BoundBy= RequiredBy= RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
     elif [ "${last}" = "${CARRIED_TIMER:-}" ]; then
-        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy=billet-server.service PropagatesStopTo= OnSuccess= SuccessAction=none'
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy=billet-server.service RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
     elif [ "${last}" = "${INCOMPLETE_TIMER:-}" ]; then
         all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy='
     else
-        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= PropagatesStopTo= OnSuccess= SuccessAction=none'
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires=sysinit.target BindsTo= Requisite='
     fi
-    # ONLY WHAT WAS ASKED, as systemctl show --property answers.
+    # A RELOAD THAT BRINGS AN OVERRIDE IN: once the timer was disabled (a reload), it answers as
+    # reaching a service.
+    if [ "${last}" = "${LATE_TIMER:-}" ] && grep -qx "systemctl disable ${last}" /calls 2>/dev/null; then
+        all='LoadState=loaded ActiveState=active UnitFileState=disabled ConsistsOf= BoundBy= RequiredBy=billet-server.service RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
+    fi
+    if [ "${last}" = "${REQUISITE_TIMER:-}" ]; then
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= RequisiteOf=billet-server.service PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
+    fi
+    if [ "${last}" = "${UNNEEDED_TIMER:-}" ]; then
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants=billet-helper.service Requires=sysinit.target BindsTo= Requisite='
+    fi
+    case "${last}" in
+        sysinit.target) all='StopWhenUnneeded=no' ;;
+        billet-helper.service) all='StopWhenUnneeded=yes' ;;
+    esac
+    # ONLY WHAT WAS ASKED, as systemctl show --property answers, the values alone under --value.
+    value=no
+    for a in "$@"; do [ "${a}" != --value ] || value=yes; done
     for a in "$@"; do
         case "${a}" in
             --property=*)
                 want=${a#--property=}
                 for kv in ${all}; do
-                    [ "${kv%%=*}" != "${want}" ] || printf '%s\n' "${kv}"
+                    [ "${kv%%=*}" = "${want}" ] || continue
+                    if [ "${value}" = yes ]; then printf '%s\n' "${kv#*=}"; else printf '%s\n' "${kv}"; fi
                 done
                 ;;
         esac
@@ -388,7 +406,8 @@ timer_calls() {
 answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
 PATH="/shim:${PATH}" sh /postinstall.sh 2>/disable.err
 for timer in billet-upgrade.timer billet-images-refresh.timer; do
-    grep -qx "systemctl disable --now ${timer}" /calls || { echo "disable did not disable ${timer}:" >&2; cat /calls >&2; exit 1; }
+    grep -qx "systemctl disable ${timer}" /calls && grep -qx "systemctl stop ${timer}" /calls ||
+        { echo "disable did not disable and stop ${timer}:" >&2; cat /calls >&2; exit 1; }
 done
 if grep -q 'enable --now billet-\(upgrade\|images\)' /calls; then
     echo "a pinned host's timers were enabled:" >&2; cat /calls >&2; exit 1
@@ -396,25 +415,34 @@ fi
 
 answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
 ALSO_TIMER=billet-upgrade.timer PATH="/shim:${PATH}" sh /postinstall.sh 2>/also.err
-if grep -qx 'systemctl disable --now billet-upgrade.timer' /calls; then
+if grep -qx 'systemctl disable billet-upgrade.timer' /calls; then
     echo "a timer naming an Also= was disabled:" >&2; cat /calls >&2; exit 1
 fi
-grep -qx 'systemctl disable --now billet-images-refresh.timer' /calls
+grep -qx 'systemctl disable billet-images-refresh.timer' /calls
 grep -F 'names an [Install] Also=' /also.err
 
 # NOTHING ACTED ON BUT WHAT WAS READ: a timer whose stop would carry to a service, or one systemd
 # could not be asked about, is not disabled; one it says is not installed is left quietly.
-for var in CARRIED_TIMER UNREADABLE_TIMER ABSENT_TIMER INCOMPLETE_TIMER UNCATTABLE_TIMER; do
+for var in CARRIED_TIMER UNREADABLE_TIMER ABSENT_TIMER INCOMPLETE_TIMER UNCATTABLE_TIMER UNNEEDED_TIMER REQUISITE_TIMER; do
     answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
     env "${var}=billet-upgrade.timer" PATH="/shim:${PATH}" sh /postinstall.sh 2>/held.err
-    if grep -qx 'systemctl disable --now billet-upgrade.timer' /calls; then
+    if grep -qx -e 'systemctl disable billet-upgrade.timer' -e 'systemctl stop billet-upgrade.timer' /calls; then
         echo "${var}: the upgrade timer was disabled:" >&2; cat /calls >&2; exit 1
     fi
-    grep -qx 'systemctl disable --now billet-images-refresh.timer' /calls
+    grep -qx 'systemctl disable billet-images-refresh.timer' /calls
     if [ "${var}" = ABSENT_TIMER ] && grep -q -e 'billet-upgrade.timer could not be read' -e 'billet-upgrade.timer names' /held.err; then
         echo "an absent timer was said as a refusal:" >&2; cat /held.err >&2; exit 1
     fi
 done
+
+# THE STOP IS GUARDED AGAIN AFTER THE DISABLE'S RELOAD: a timer whose reload brought in a stop that
+# reaches a service is disabled but never stopped.
+answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
+LATE_TIMER=billet-upgrade.timer PATH="/shim:${PATH}" sh /postinstall.sh 2>/late.err
+grep -qx 'systemctl disable billet-upgrade.timer' /calls
+if grep -qx 'systemctl stop billet-upgrade.timer' /calls; then
+    echo "a timer whose reload made its stop reach a service was stopped:" >&2; cat /calls >&2; exit 1
+fi
 
 for locked in '{"closed":false,"update_timers":"leave"}' '{"closed":false,"update_timers":"later"}' \
     '{"closed":true,"update_timers":"disable"}'; do
@@ -431,7 +459,7 @@ for locked in '{"closed":false,"update_timers":"enable"}' '{"closed":false}'; do
     for timer in billet-upgrade.timer billet-images-refresh.timer; do
         grep -qx "systemctl enable --now ${timer}" /calls || { echo "${locked} did not enable ${timer}:" >&2; cat /calls >&2; exit 1; }
     done
-    if grep -q 'disable --now' /calls; then
+    if grep -q 'systemctl disable billet-' /calls; then
         echo "${locked} disabled a timer:" >&2; cat /calls >&2; exit 1
     fi
 done

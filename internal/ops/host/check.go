@@ -1303,10 +1303,10 @@ func reportHeldTimer(ctx context.Context, env cli.Env, label, timer, consequence
 		fmt.Fprintf(env.Stdout, "%-8s %s is off, as release.automatic: false asks; %s\n", label, timer, consequence)
 	case unitFile == "enabled":
 		fmt.Fprintf(env.Stdout, "%-8s %s is enabled, though release.automatic is false: its runs do nothing, "+
-			"and billet local up disables it (or: systemctl disable --now %s)\n", label, timer, timer)
+			"and billet local up holds it off\n", label, timer)
 	case unitFile == "disabled":
-		fmt.Fprintf(env.Stdout, "%-8s %s is disabled but still %s, though release.automatic is false (run: "+
-			"systemctl stop %s)\n", label, timer, active, timer)
+		fmt.Fprintf(env.Stdout, "%-8s %s is disabled but still %s, though release.automatic is false; billet "+
+			"local up stops it where its stop reaches nothing else\n", label, timer, active)
 	default:
 		fmt.Fprintf(env.Stdout, "%-8s could not tell how %s stands: systemd says %q and %q\n", label, timer,
 			unitFile, active)
