@@ -1424,33 +1424,53 @@ func TestAnAbandonNamesItsOperatorBeforeItTakesAnything(t *testing.T) {
 }
 
 // AN OWNER'S REQUEST TO REMOVE THEIR HOME RECORDS THEIR INTENT AND NOTHING MORE (#1465): taken only for a
-// home billet gave them in that organisation, refused while they have a workspace not destroyed, recorded
-// open and in the removal's trail by their GitHub user id, with nothing tagged, asked of a node or
-// deleted; asked again, the same removal. An operator's command then carries it out, and the trail says
-// who asked and who carried it out.
+// home billet gave them in that organisation, bound to the access point the ledger records for them (the
+// production resolver, which builds no EFS client, so the request can ask nothing of EFS), refused where
+// none is recorded, recorded open and in the removal's trail by their GitHub user id, with nothing
+// tagged, asked of a node or deleted; asked again, the same removal. An operator's command then carries it
+// out, and the trail says who asked and who carried it out.
 func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T) {
 	t.Parallel()
 
 	f := newRunFixture(t)
 	ctx := t.Context()
 
+	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
+			FileSystemID: "fs-0123456789abcdef0"}}}}}
 	var targeted int
 
+	resolve := ownerHomeTarget(cfg, f.a)
 	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
-		homeTarget: func(context.Context, agentauth.Owner) (string, string, string, error) {
+		homeTarget: func(ctx context.Context, o agentauth.Owner) (string, string, string, error) {
 			targeted++
 
-			return config.HomesEFS, removalPlace, targetA, nil
+			return resolve(ctx, o)
 		}}
 	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
 
 	// NO HOME GIVEN THERE: one that does not exist, nothing recorded.
-	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusNotFound) || targeted != 0 {
-		t.Fatalf("a request with no home given: %v (targeted %d); want 404, nothing asked", err, targeted)
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusNotFound) {
+		t.Fatalf("a request with no home given: %v; want 404", err)
 	}
 
 	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
 		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A HOME GIVEN, ITS ACCESS POINT NOT RECORDED: an operator's to see to, nothing opened.
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusConflict) ||
+		!errors.Is(err, refuseNoAccessPoint) {
+		t.Fatalf("a request with no access point recorded: %v; want 409 saying no access point is recorded", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a refused request opened a removal (%t, %v)", open, err)
+	}
+
+	if err := f.a.RecordEFSHomeAccessPoint(ctx, "fs-0123456789abcdef0", 9, 10, alloc.EFSHomeAccessPoint{ID: targetA,
+		ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + targetA}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1459,10 +1479,13 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 		t.Fatalf("the owner's request: %+v, %v; want it open, asked by them", got, err)
 	}
 
+	// ASKED AGAIN, the open removal as it is, its home not looked for again.
+	asked := targeted
+
 	again, err := edge.RequestHomeRemoval(ctx, owner, 9)
-	if err != nil || again.ID != got.ID || targeted != 1 {
-		t.Fatalf("asked again: %+v, %v (targeted %d); want the same removal, its target not found again", again,
-			err, targeted)
+	if err != nil || again.ID != got.ID || targeted != asked {
+		t.Fatalf("asked again: %+v, %v (looked for %d times more); want the same removal, nothing looked for",
+			again, err, targeted-asked)
 	}
 
 	// NOTHING IS CARRIED OUT BY THE REQUEST.
@@ -1473,7 +1496,7 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 	}
 
 	if r := removalOf(t, f.a, 10, got.ID); !r.Open || r.Run != "" || r.AttemptedUntil != "" ||
-		r.Target != targetA {
+		r.Target != targetA || r.Place != removalPlace {
 		t.Fatalf("the owner's removal reads %+v; want it open, bound to %s, never claimed", r, targetA)
 	}
 

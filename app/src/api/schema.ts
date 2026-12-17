@@ -345,7 +345,7 @@ export interface paths {
         /** The caller's own removal of their home in one organisation: the one open, else the newest */
         get: operations["getHomeRemoval"];
         put?: never;
-        /** Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while the caller's workspace starts there wait. The body confirms the organisation's id; an open removal is answered as it is */
+        /** Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is */
         post: operations["requestHomeRemoval"];
         delete?: never;
         options?: never;
@@ -6196,7 +6196,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while the caller's workspace starts there wait. The body confirms the organisation's id; an open removal is answered as it is */
+            /** @description Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is */
             202: {
                 headers: {
                     [name: string]: unknown;

@@ -3,6 +3,7 @@ package alloc
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -765,7 +766,7 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 
 	for name, actor := range map[string]HomeRemovalActor{
 		"an owner with no id":     {Owner: true},
-		"an owner with a name":    {Owner: true, ID: 5, Name: "ana"},
+		"an owner with a name":    {Owner: true, ID: 1, Name: "ana"},
 		"an operator with an id":  {ID: 5, Name: "ana"},
 		"an operator with no one": {},
 	} {
@@ -773,6 +774,18 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 			ErrHomeRemovalRefused) {
 			t.Errorf("a removal asked by %s answered %v; want it refused", name, err)
 		}
+	}
+
+	// AN OWNER ASKS FOR THEIR OWN HOME ALONE, and never for an EFS removal of nothing, which is done as it
+	// is admitted and only an operator's admission may be.
+	if _, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, target, OwnerActor(2)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("another owner's request answered %v; want it refused", err)
+	}
+
+	if _, err := a.BeginHomeRemovalAs(ctx, 96, 1, config.HomesEFS, efsPlace, "", OwnerActor(1)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Errorf("an owner's request of a removal of nothing answered %v; want it refused", err)
 	}
 
 	if events, err := a.HomeRemovalEvents(ctx, 0, 0, 10); err != nil || len(events) != 0 {
@@ -802,6 +815,10 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 	cephfs, err := a.BeginHomeRemoval(ctx, 96, 2, config.HomesCephFS, testPlace, "", "operator ana")
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemoval(ctx, cephfs.ID, " ", "removed"); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Errorf("a finish naming no operator answered %v; want it refused", err)
 	}
 
 	if err := a.FinishHomeRemoval(ctx, cephfs.ID, "operator ana", "removed"); err != nil {
@@ -842,19 +859,91 @@ func TestEveryMoveOfARemovalIsKeptInItsTrail(t *testing.T) {
 		{1, HomeRemovalRequested, true, 1, ""},
 	}
 
-	if len(got) != len(want) {
+	// IN THE ORDER OF THE MOVES, those written in one instant among them.
+	if !slices.Equal(got, want) {
 		t.Fatalf("the trail reads %+v; want %+v", got, want)
 	}
 
-	// THE SAME INSTANT ORDERS BY ID, so compare each owner's moves as a set at that instant.
-	for _, w := range want {
-		if !slices.Contains(got, w) {
-			t.Errorf("the trail %+v lacks %+v", got, w)
+	for i := 1; i < len(events); i++ {
+		if events[i].Seq != events[i-1].Seq-1 {
+			t.Errorf("the trail's sequence reads %d after %d; want each one before the last", events[i].Seq,
+				events[i-1].Seq)
 		}
 	}
 
 	if ofOne, err := a.HomeRemovalEvents(ctx, 96, 1, 100); err != nil || len(ofOne) != 2 ||
 		ofOne[0].Kind != HomeRemovalAbandonedEvent || ofOne[1].Kind != HomeRemovalRequested {
 		t.Errorf("owner 96/1's trail reads %+v, %v; want abandoned after requested", ofOne, err)
+	}
+}
+
+// A HOME IS GIVEN WHERE THE LEDGER SAYS SO (#1465): an owner with nothing recorded has none, an EFS uid
+// given them makes one in that organisation alone, and another owner's says nothing of theirs.
+func TestAHomeIsGivenWhereTheLedgerSaysSo(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	if given, err := a.HomeGiven(ctx, 97, 1); err != nil || given {
+		t.Fatalf("an owner with nothing recorded: %t, %v; want none", given, err)
+	}
+
+	if _, err := a.EFSHomeUID(ctx, 97, 1, EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		org, user int64
+		want      bool
+	}{{97, 1, true}, {98, 1, false}, {97, 2, false}} {
+		if given, err := a.HomeGiven(ctx, tc.org, tc.user); err != nil || given != tc.want {
+			t.Errorf("owner %d/%d: %t, %v; want %t", tc.org, tc.user, given, err, tc.want)
+		}
+	}
+}
+
+// NO WORKSPACE IS MADE UNDER ITS OWNER'S HOME'S REMOVAL (#1465): a create of theirs in that organisation is
+// refused, naming the removal, while it is open, whoever asked for it, and taken again once it is carried
+// out; another owner's, and theirs in another organisation, are not held by it.
+func TestNoWorkspaceIsMadeUnderItsOwnersHomesRemoval(t *testing.T) {
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+	ctx := t.Context()
+
+	// createWorkspace's owner, 9919/583231, asks for their own home's removal.
+	r, err := a.BeginHomeRemovalAs(ctx, 9919, 583231, config.HomesCephFS, testPlace, "", OwnerActor(583231))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	create := func(org, user int64, name string) error {
+		_, _, err := a.CreateWorkspace(ctx, CreateRequest{Owner: "octocat", Organisation: "acme", OwnerID: user,
+			OrganisationID: org, RepositoryID: 7777, Repository: "acme/test", Name: name, GoldenID: g.ID,
+			CreatedBy: "test"})
+
+		return err
+	}
+
+	if err := create(9919, 583231, "under"); !errors.Is(err, ErrWorkspaceRefused) || !strings.Contains(err.Error(),
+		r.ID) {
+		t.Fatalf("a create under the owner's removal answered %v; want it refused, naming removal %s", err, r.ID)
+	}
+
+	if live, err := a.HomeGiven(ctx, 9919, 583231); err != nil || live {
+		t.Fatalf("a refused create left a workspace of the owner's (%t, %v)", live, err)
+	}
+
+	for _, o := range [][2]int64{{9919, 583232}, {9920, 583231}} {
+		if err := create(o[0], o[1], fmt.Sprintf("beside-%d-%d", o[0], o[1])); err != nil {
+			t.Errorf("owner %d/%d's create beside the removal answered %v; want it made", o[0], o[1], err)
+		}
+	}
+
+	if err := a.FinishHomeRemoval(ctx, r.ID, "operator ana", "removed"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := create(9919, 583231, "after"); err != nil {
+		t.Fatalf("a create once the removal was carried out answered %v; want it made", err)
 	}
 }

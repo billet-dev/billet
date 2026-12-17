@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/workspace"
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
@@ -124,10 +126,30 @@ func homesController(t *testing.T, renew time.Duration) (*workspacectl.Controlle
 ) {
 	t.Helper()
 
+	f := homesControllerOnLedger(t, renew)
+
+	return f.ctl, f.wire, f.homes, f.clock, f.a
+}
+
+// homesFixture is homesController's, with the ledger it writes.
+type homesFixture struct {
+	ctl   *workspacectl.Controller
+	wire  *scriptedWire
+	homes *fakeHomes
+	clock *tokenClock
+	a     *alloc.Allocator
+	db    *state.DB
+}
+
+// homesControllerOnLedger is homesController with the ledger it writes, for a test that stages a row no
+// allocator call would write in its order.
+func homesControllerOnLedger(t *testing.T, renew time.Duration) homesFixture {
+	t.Helper()
+
 	clock := &tokenClock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	homes := &fakeHomes{renew: renew, clock: clock}
 
-	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
+	ctl, a, wire, db, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
 
@@ -138,7 +160,7 @@ func homesController(t *testing.T, renew time.Duration) (*workspacectl.Controlle
 	wire.homes = []string{config.HomesEFS}
 	wire.mu.Unlock()
 
-	return ctl, wire, homes, clock, a
+	return homesFixture{ctl: ctl, wire: wire, homes: homes, clock: clock, a: a, db: db}
 }
 
 // createdWorkspace builds and publishes a golden through the controller and asks for a
@@ -321,21 +343,37 @@ func TestAStartWaitsForItsHomeOrEndsWithoutOne(t *testing.T) {
 
 // A START WAITS WHILE ITS OWNER'S HOME IS BEING REMOVED (#1465), asking no home of the
 // backend, so none is remade beside the removal; once the removal is proved done it goes on
-// with a home made after it.
+// with a home made after it. A create under an open removal is refused (alloc's
+// TestNoWorkspaceIsMadeUnderItsOwnersHomesRemoval), so the start's wait is the backstop for a
+// create that raced the removal's admission, staged here as that race leaves the ledger: the
+// workspace made, and the removal's open row written beside it.
 func TestAStartWaitsWhileItsOwnersHomeIsBeingRemoved(t *testing.T) {
 	t.Parallel()
 
-	ctl, wire, homes, clock, a := homesController(t, 30*time.Minute)
-
-	removal, err := a.BeginHomeRemoval(t.Context(), provedOctocat.Organisation, provedOctocat.User, config.HomesEFS,
-		"efs fs-0123", "fsap-0123456789abcdef0", "operator")
-	if err != nil {
-		t.Fatalf("BeginHomeRemoval: %v", err)
-	}
+	f := homesControllerOnLedger(t, 30*time.Minute)
+	ctl, wire, homes, clock, a := f.ctl, f.wire, f.homes, f.clock, f.a
 
 	ws := createdWorkspace(t, ctl, a, "during")
 	if ws.OrganisationID != provedOctocat.Organisation || ws.OwnerID != provedOctocat.User {
 		t.Fatalf("the workspace's owner is %d/%d, not the removal's", ws.OrganisationID, ws.OwnerID)
+	}
+
+	const raced = "0123456789abcdef0123456789abcdef"
+
+	if err := f.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO home_removals (id, org_id, user_id, backend, place,
+			requested_by, requested_at, state, target) VALUES (?, ?, ?, ?, ?, ?, ?, 'removing', ?)`, raced,
+			provedOctocat.Organisation, provedOctocat.User, config.HomesEFS, "efs fs-0123", "operator",
+			"2026-12-02T09:00:00Z", "fsap-0123456789abcdef0")
+
+		return err
+	}); err != nil {
+		t.Fatalf("stage the raced removal: %v", err)
+	}
+
+	removal, open, err := a.OpenHomeRemoval(t.Context(), provedOctocat.Organisation, provedOctocat.User)
+	if err != nil || !open || removal.ID != raced {
+		t.Fatalf("the raced removal reads %+v, %t, %v; want it open", removal, open, err)
 	}
 
 	made := homes.made

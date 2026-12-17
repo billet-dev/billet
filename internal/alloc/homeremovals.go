@@ -177,7 +177,9 @@ const (
 
 // HomeRemovalEvent is one move in a removal's trail.
 type HomeRemovalEvent struct {
-	ID        string
+	ID string
+	// Seq orders the trail: each event one past the one before it.
+	Seq       int64
 	At        string
 	RemovalID string
 	Org       int64
@@ -251,7 +253,7 @@ func (a *Allocator) HomeRemovalEvents(ctx context.Context, org, user int64, limi
 
 		for i := range rows {
 			r := &rows[i]
-			out = append(out, HomeRemovalEvent{ID: r.ID, At: r.At, RemovalID: r.RemovalID, Org: r.OrgID,
+			out = append(out, HomeRemovalEvent{ID: r.ID, Seq: r.Seq, At: r.At, RemovalID: r.RemovalID, Org: r.OrgID,
 				User: r.UserID, Kind: r.Kind, Actor: HomeRemovalActor{Owner: r.ActorKind == "owner", ID: r.ActorID,
 					Name: r.Actor}, Detail: r.Detail})
 		}
@@ -387,6 +389,16 @@ func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, bac
 ) (HomeRemoval, error) {
 	if err := actor.check(); err != nil {
 		return HomeRemoval{}, err
+	}
+
+	switch {
+	case actor.Owner && actor.ID != user:
+		return HomeRemoval{}, fmt.Errorf("%w: an owner asks for their own home's removal alone", ErrHomeRemovalRefused)
+	case actor.Owner && backend == config.HomesEFS && target == "":
+		// AN OWNER NEVER CARRIES A REMOVAL OUT, not even one of nothing: an EFS removal bound to no access
+		// point is done as it is admitted, which only an operator's admission may be.
+		return HomeRemoval{}, fmt.Errorf("%w: no access point of yours is recorded there, so there is nothing for "+
+			"an operator to remove", ErrHomeRemovalRefused)
 	}
 
 	by := actor.String()
@@ -542,6 +554,10 @@ func noEFSHomeRecorded(ctx context.Context, q state.ReadOps, org, user int64) er
 // FinishHomeRemoval records removal id proved done, in billet's own words, detail. A
 // removal already finished is left as it is and answered with an error.
 func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, by, detail string) error {
+	if err := OperatorActor(by).check(); err != nil {
+		return err
+	}
+
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		now := ts(a.now())
 
@@ -759,6 +775,10 @@ func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail st
 // FinishHomeRemovalOfRun records open removal id proved done by run, only while run holds it, its record
 // one this ledger wrote, at deleting, through target.
 func (a *Allocator) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error {
+	if err := OperatorActor(by).check(); err != nil {
+		return err
+	}
+
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		if _, _, err := removalWindow(ctx, q, id); err != nil {
 			return 0, err

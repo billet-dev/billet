@@ -397,6 +397,7 @@ type HomeRemoval struct {
 
 type HomeRemovalEvent struct {
 	ID        string
+	Seq       int64
 	At        string
 	RemovalID string
 	OrgID     int64

@@ -6,7 +6,7 @@ type HomeRemovalState string
 // The states a removal is read in.
 const (
 	// HomeRemovalOpen is a removal admitted and not yet carried out: the person's workspace starts in
-	// its organisation wait until an operator carries it out or declines it.
+	// its organisation are refused until an operator carries it out or declines it.
 	HomeRemovalOpen HomeRemovalState = "open"
 	// HomeRemovalRemoved is a removal an operator carried out, the home proved gone.
 	HomeRemovalRemoved HomeRemovalState = "removed"

@@ -133,22 +133,24 @@ SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, d
 
 -- name: InsertHomeRemovalEvent :exec
 -- Records one move of a removal in its trail (migration 168), in the transaction of the move.
-INSERT INTO home_removal_events (id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail)
-VALUES (@id, @at, @removal_id, @org_id, @user_id, @kind, @actor_kind, @actor_id, @actor, @detail);
+INSERT INTO home_removal_events (id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor,
+                                 detail)
+VALUES (@id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM home_removal_events), @at, @removal_id, @org_id, @user_id, @kind,
+        @actor_kind, @actor_id, @actor, @detail);
 
 -- name: ListHomeRemovalEvents :many
 -- The trail of every owner's removals, newest first, at most row_limit.
-SELECT id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+SELECT id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
   FROM home_removal_events
- ORDER BY at DESC, id DESC
+ ORDER BY seq DESC
  LIMIT CAST(@row_limit AS BIGINT);
 
 -- name: ListHomeRemovalEventsOfOwner :many
 -- The trail of one owner's removals, newest first, at most row_limit.
-SELECT id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+SELECT id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
   FROM home_removal_events
  WHERE org_id = @org_id AND user_id = @user_id
- ORDER BY at DESC, id DESC
+ ORDER BY seq DESC
  LIMIT CAST(@row_limit AS BIGINT);
 
 -- name: CountHomeEvidenceOfOwner :one

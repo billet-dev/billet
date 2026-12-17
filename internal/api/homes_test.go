@@ -55,7 +55,7 @@ func (r *removingWorkspaces) HomeRemovalOf(_ context.Context, _ api.WorkspaceOwn
 }
 
 // A PERSON ASKS THAT THEIR OWN HOME BE REMOVED, CONFIRMING ITS ORGANISATION (#1465): accepted, open and
-// held for an operator, saying that their workspace starts there wait; asked again, the same removal;
+// held for an operator, saying that no workspace of theirs is created there meanwhile; asked again, the same removal;
 // read back as it stands.
 func TestAPersonAsksThatTheirHomeBeRemoved(t *testing.T) {
 	t.Parallel()
@@ -75,7 +75,7 @@ func TestAPersonAsksThatTheirHomeBeRemoved(t *testing.T) {
 		}
 
 		if want := "Your home's removal is recorded and held for an operator, who carries it out or declines it. " +
-			"Until then, your workspace starts in this organisation wait."; got.Removal.Message != want {
+			"Until then, no workspace of yours can be created in this organisation."; got.Removal.Message != want {
 			t.Errorf("the request says %q; want %q", got.Removal.Message, want)
 		}
 	}
@@ -103,9 +103,9 @@ func TestARequestToRemoveAHomeIsHeldToItsWords(t *testing.T) {
 	}{
 		"no confirmation":        {"/api/v1/homes/42/removal", `{}`, http.StatusBadRequest},
 		"another organisation":   {"/api/v1/homes/42/removal", `{"confirm":"43"}`, http.StatusBadRequest},
-		"a padded id":            {"/api/v1/homes/042/removal", `{"confirm":"042"}`, http.StatusNotFound},
-		"no id":                  {"/api/v1/homes/acme/removal", `{"confirm":"acme"}`, http.StatusNotFound},
-		"an id below one":        {"/api/v1/homes/0/removal", `{"confirm":"0"}`, http.StatusNotFound},
+		"a padded id":            {"/api/v1/homes/042/removal", `{"confirm":"042"}`, http.StatusBadRequest},
+		"no id":                  {"/api/v1/homes/acme/removal", `{"confirm":"acme"}`, http.StatusBadRequest},
+		"an id below one":        {"/api/v1/homes/0/removal", `{"confirm":"0"}`, http.StatusBadRequest},
 		"something else in body": {"/api/v1/homes/42/removal", `{"confirm":"42","force":true}`, http.StatusBadRequest},
 	} {
 		if code, body := send(t, a, person(t, ""), http.MethodPost, "/api/v1/homes/{org}/removal", tc.path,

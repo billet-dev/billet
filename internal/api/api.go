@@ -303,8 +303,8 @@ func baseRoutes() []Route {
 				http.StatusNotImplemented}},
 		{Method: http.MethodPost, Pattern: "/api/v1/homes/{org}/removal", OperationID: "requestHomeRemoval",
 			Summary: "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded " +
-				"and held for an operator, who carries it out or declines it, while the caller's workspace starts " +
-				"there wait. The body confirms the organisation's id; an open removal is answered as it is",
+				"and held for an operator, who carries it out or declines it, while no workspace of the caller's " +
+				"is created there. The body confirms the organisation's id; an open removal is answered as it is",
 			Response: HomeRemovalResponse{}, Request: HomeRemovalRequestBody{}, PathParameter: "org",
 			Status: http.StatusAccepted,
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
@@ -312,7 +312,7 @@ func baseRoutes() []Route {
 		{Method: http.MethodGet, Pattern: "/api/v1/homes/{org}/removal", OperationID: "getHomeRemoval",
 			Summary:  "The caller's own removal of their home in one organisation: the one open, else the newest",
 			Response: HomeRemovalResponse{}, PathParameter: "org",
-			Refusals: []int{http.StatusNotFound, http.StatusNotImplemented}},
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusNotImplemented}},
 		{Method: http.MethodPost, Pattern: "/api/v1/golden-requests", OperationID: "requestGolden",
 			Summary: "Ask for the first golden of a repository the caller may write that has none of its own; an " +
 				"operator approves it by building it, or builds it as it is asked where server.workspaces.goldens " +

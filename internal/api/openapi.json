@@ -11758,7 +11758,7 @@
                 }
               }
             },
-            "description": "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while the caller's workspace starts there wait. The body confirms the organisation's id; an open removal is answered as it is"
+            "description": "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is"
           },
           "400": {
             "content": {
@@ -11841,7 +11841,7 @@
             "description": "who the caller is, what they may see, or what they asked for could not be read just now"
           }
         },
-        "summary": "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while the caller's workspace starts there wait. The body confirms the organisation's id; an open removal is answered as it is"
+        "summary": "Ask that the caller's own home in one organisation, by its GitHub id, be removed: recorded and held for an operator, who carries it out or declines it, while no workspace of the caller's is created there. The body confirms the organisation's id; an open removal is answered as it is"
       }
     },
     "/api/v1/jobs": {

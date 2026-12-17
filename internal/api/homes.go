@@ -29,7 +29,7 @@ type HomeRemovalRecord struct {
 
 // HomeRemovals is a backend that records a person's request to remove their own home in one
 // organisation (#1465), and nothing more: the request is admitted as an operator's removal is,
-// holds their workspace starts there, and waits for an operator's command to carry it out or
+// refuses their workspace creates there, and waits for an operator's command to carry it out or
 // decline it. A person billet gave no home in that organisation is answered as one that does not
 // exist.
 type HomeRemovals interface {
@@ -40,7 +40,6 @@ type HomeRemovals interface {
 var (
 	refuseNoHomeRemovals = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"this control plane takes no requests to remove a home"}
-	refuseNoHome = &Refusal{http.StatusNotFound, CodeNotFound, "no home of yours in that organisation"}
 )
 
 // homeRemovals is the backend's removal side, the caller and the organisation the path names, or why
@@ -58,9 +57,11 @@ func (o *WorkspaceOps) homeRemovals(g *webauth.Grant, orgPath string) (HomeRemov
 		return nil, WorkspaceOwner{}, 0, refuseNoHomeRemovals
 	}
 
+	// AN ORGANISATION BY ITS GITHUB ID, WRITTEN AS ONE: anything else is no organisation at all.
 	org, err := strconv.ParseInt(orgPath, 10, 64)
 	if err != nil || org <= 0 || strconv.FormatInt(org, 10) != orgPath {
-		return nil, WorkspaceOwner{}, 0, refuseNoHome
+		return nil, WorkspaceOwner{}, 0, &Refusal{http.StatusBadRequest, CodeBadRequest,
+			"the organisation is named by its GitHub id"}
 	}
 
 	return hr, owner, org, nil
@@ -124,7 +125,7 @@ func homeRemovalOf(org int64, r *HomeRemovalRecord) HomeRemoval {
 	switch r.State {
 	case apiwire.HomeRemovalOpen:
 		out.Message = "Your home's removal is recorded and held for an operator, who carries it out or declines " +
-			"it. Until then, your workspace starts in this organisation wait."
+			"it. Until then, no workspace of yours can be created in this organisation."
 	case apiwire.HomeRemovalRemoved:
 		out.Message = "Your home was removed."
 	case apiwire.HomeRemovalAbandoned:

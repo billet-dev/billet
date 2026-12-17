@@ -24,28 +24,35 @@ var _ api.HomeRemovals = (*edgeWorkspaces)(nil)
 // out or `abandon` to decline it. Nothing here, nor anything the control plane runs, carries it out.
 
 // homeTargetOf is where an owner's home is to be removed from: its backend, the place a removal is
-// admitted at, and, for EFS, the owner's own access point by id, "" where the file system holds none.
+// admitted at, and, for EFS, the owner's own access point by id. An *api.Refusal is an answer for the
+// person; any other error is could-not-tell.
 type homeTargetOf func(ctx context.Context, owner agentauth.Owner) (backend, place, target string, err error)
 
-// ownerHomeTarget is homeTargetOf for cfg's homes, built for each request as the operator's command
-// builds them, or nil where the deployment keeps no homes.
+// refuseNoAccessPoint is an owner the ledger records no EFS access point for: whatever their home holds is
+// an operator's to see to, by the command that lists the file system.
+var refuseNoAccessPoint = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+	Message: "no access point of yours is recorded there, so billet cannot remove your home from here; an " +
+		"operator can see to it"}
+
+// ownerHomeTarget is homeTargetOf for cfg's homes, or nil where the deployment keeps no homes. An EFS home's
+// access point is the one the ledger records for the owner, never one listed or described: a person's
+// request asks nothing of EFS, and one the ledger has no record of is an operator's.
 func ownerHomeTarget(cfg *config.Config, a *alloc.Allocator) homeTargetOf {
 	switch cfg.HomesBackend() {
 	case config.HomesEFS:
+		efs := *cfg.Server.Workspaces.Homes.EFS
+
 		return func(ctx context.Context, owner agentauth.Owner) (string, string, string, error) {
-			deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
-			if err != nil {
+			ap, found, err := a.ReadEFSHomeAccessPoint(ctx, efs.FileSystemID, owner.Org, owner.User)
+
+			switch {
+			case err != nil:
 				return "", "", "", err
+			case !found:
+				return "", "", "", refuseNoAccessPoint
 			}
 
-			homes, err := NewEFSHomes(*cfg.Server.Workspaces.Homes.EFS, deployment, a)
-			if err != nil {
-				return "", "", "", err
-			}
-
-			target, err := homes.RemovalTarget(ctx, owner)
-
-			return config.HomesEFS, homes.Where(), target, err
+			return config.HomesEFS, config.EFSHomesPlace(efs.Region, efs.FileSystemID), ap.ID, nil
 		}
 	case config.HomesCephFS:
 		return func(ctx context.Context, _ agentauth.Owner) (string, string, string, error) {
@@ -74,8 +81,8 @@ var (
 		Message: "this deployment keeps no homes"}
 	refuseNoHomeHere = &api.Refusal{Status: http.StatusNotFound, Code: api.CodeNotFound,
 		Message: "no home of yours in that organisation"}
-	refuseHomeUnfound = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
-		Message: "your home could not be found as one billet can remove; an operator can see to it"}
+	refuseHomeUnread = &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable,
+		Message: "where your home is could not be read; ask again later"}
 )
 
 // RequestHomeRemoval records owner's request to remove their own home in organisation org, or answers
@@ -103,10 +110,15 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 
 	backend, place, target, err := e.homeTarget(ctx, agentauth.Owner{Org: org, User: owner.ID})
 	if err != nil {
-		e.logger().Warn("an owner's home could not be found for its removal", "org", org, "user", owner.ID,
+		// A REFUSAL IS THE PERSON'S ANSWER; ANYTHING ELSE IS COULD-NOT-TELL, said apart and never as a refusal.
+		if refused, ok := errors.AsType[*api.Refusal](err); ok {
+			return api.HomeRemovalRecord{}, refused
+		}
+
+		e.logger().Warn("where an owner's home is could not be read for its removal", "org", org, "user", owner.ID,
 			"error", err)
 
-		return api.HomeRemovalRecord{}, refuseHomeUnfound
+		return api.HomeRemovalRecord{}, refuseHomeUnread
 	}
 
 	r, err := e.a.BeginHomeRemovalAs(ctx, org, owner.ID, backend, place, target, alloc.OwnerActor(owner.ID))

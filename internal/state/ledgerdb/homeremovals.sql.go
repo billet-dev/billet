@@ -310,8 +310,10 @@ func (q *Queries) InsertHomeRemoval(ctx context.Context, arg InsertHomeRemovalPa
 }
 
 const insertHomeRemovalEvent = `-- name: InsertHomeRemovalEvent :exec
-INSERT INTO home_removal_events (id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO home_removal_events (id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor,
+                                 detail)
+VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM home_removal_events), $2, $3, $4, $5, $6,
+        $7, $8, $9, $10)
 `
 
 type InsertHomeRemovalEventParams struct {
@@ -345,9 +347,9 @@ func (q *Queries) InsertHomeRemovalEvent(ctx context.Context, arg InsertHomeRemo
 }
 
 const listHomeRemovalEvents = `-- name: ListHomeRemovalEvents :many
-SELECT id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+SELECT id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
   FROM home_removal_events
- ORDER BY at DESC, id DESC
+ ORDER BY seq DESC
  LIMIT CAST($1 AS BIGINT)
 `
 
@@ -363,6 +365,7 @@ func (q *Queries) ListHomeRemovalEvents(ctx context.Context, rowLimit int64) ([]
 		var i HomeRemovalEvent
 		if err := rows.Scan(
 			&i.ID,
+			&i.Seq,
 			&i.At,
 			&i.RemovalID,
 			&i.OrgID,
@@ -387,10 +390,10 @@ func (q *Queries) ListHomeRemovalEvents(ctx context.Context, rowLimit int64) ([]
 }
 
 const listHomeRemovalEventsOfOwner = `-- name: ListHomeRemovalEventsOfOwner :many
-SELECT id, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+SELECT id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
   FROM home_removal_events
  WHERE org_id = $1 AND user_id = $2
- ORDER BY at DESC, id DESC
+ ORDER BY seq DESC
  LIMIT CAST($3 AS BIGINT)
 `
 
@@ -412,6 +415,7 @@ func (q *Queries) ListHomeRemovalEventsOfOwner(ctx context.Context, arg ListHome
 		var i HomeRemovalEvent
 		if err := rows.Scan(
 			&i.ID,
+			&i.Seq,
 			&i.At,
 			&i.RemovalID,
 			&i.OrgID,

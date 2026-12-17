@@ -94,7 +94,7 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	case errors.Is(err, app.ErrHomeUnreachable) && removal.Open:
 		return fmt.Errorf("removal %s of owner %d/%d's home cannot go on: %w. Whatever the file system keeps at their "+
 			"home can no longer be reached from here, and running this again does nothing more. Keep the removal "+
-			"open, since starts of their workspaces wait while it is, and establish by hand what remains at their "+
+			"open, since no workspace of theirs is created there while it is, and establish by hand what remains at their "+
 			"home and whether a new home of theirs is there; once it is seen to, abandon the removal (billet "+
 			"workspaces homes abandon %s)", removal.ID, *org, *user, err, removal.ID)
 	case errors.Is(err, app.ErrRemovalElsewhere) && !removal.Open:
@@ -124,8 +124,8 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 			"`billet workspaces homes removals` says whether it is still open, and running this again records "+
 			"an open one done: %w", *org, *user, removal.ID, err)
 	case err != nil && removal.ID != "":
-		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; starts of "+
-			"their workspaces wait while it is open. Run this again, which goes on from where it was, or abandon "+
+		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; no "+
+			"workspace of theirs is created there while it is open. Run this again, which goes on from where it was, or abandon "+
 			"it: %w", removal.ID, *org, *user, err)
 	case err != nil:
 		return err
@@ -216,16 +216,21 @@ func homeRemovals(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// AN OWNER NAMED, EVEN AS ZERO, IS AN OWNER ASKED FOR: never everyone's by a zero given.
+	named := false
+
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "org" || f.Name == "user" {
+			named = true
+		}
+	})
+
 	switch {
 	case *open && *history:
 		return errors.New("--open and --history are two listings; ask for one")
-	case *open && (*org != 0 || *user != 0):
+	case *open && named:
 		return errors.New("--open lists every owner's; an owner's own removals are listed without it")
-	case *history && (*org != 0 || *user != 0):
-		if err := requireOwner(*org, *user); err != nil {
-			return err
-		}
-	case !*open && !*history:
+	case named || !*open && !*history:
 		if err := requireOwner(*org, *user); err != nil {
 			return err
 		}
@@ -268,7 +273,7 @@ func printHomeRemoval(env cli.Env, r *alloc.HomeRemoval) {
 
 	switch {
 	case r.Open:
-		state = "OPEN (not proved done; starts wait)"
+		state = "OPEN (not proved done; workspaces there refused)"
 	case r.Abandoned:
 		state = "ABANDONED " + r.FinishedAt + " (nothing proved)"
 	}
@@ -294,6 +299,10 @@ func openHomeRemovals(ctx context.Context, env cli.Env, a *alloc.Allocator) erro
 		printHomeRemoval(env, &removals[i])
 	}
 
+	if len(removals) == listLimit {
+		fmt.Fprintf(env.Stdout, "These are the oldest %d open; carry out or decline some to see the rest.\n", listLimit)
+	}
+
 	fmt.Fprintln(env.Stdout, "Carry one out with `billet workspaces homes remove --org ID --user ID --by NAME`, or "+
 		"decline it with `billet workspaces homes abandon <removal> --by NAME`.")
 
@@ -316,13 +325,18 @@ func homeRemovalHistory(ctx context.Context, env cli.Env, a *alloc.Allocator, or
 	for i := range events {
 		e := &events[i]
 
-		actor := "operator " + e.Actor.Name
+		actor := e.Actor.Name
 		if e.Actor.Owner {
 			actor = fmt.Sprintf("the owner (GitHub user %d)", e.Actor.ID)
 		}
 
 		fmt.Fprintf(env.Stdout, "%s  %-11s  owner %d/%d  removal %s  by %s\n  %s\n", e.At, e.Kind, e.Org, e.User,
 			e.RemovalID, actor, dash(e.Detail))
+	}
+
+	if len(events) == listLimit {
+		fmt.Fprintf(env.Stdout, "These are the newest %d moves; name an owner with --org and --user to read theirs "+
+			"alone.\n", listLimit)
 	}
 
 	return nil
