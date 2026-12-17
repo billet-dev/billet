@@ -2,6 +2,7 @@ package ws
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,11 @@ import (
 // word.
 func describeStack(s apiwire.StackState) []string {
 	if s.Read != apiwire.StackRead {
+		// A NODE TOO OLD for the stack's stream may ask its agent's state: said of the stack.
+		if s.Why == apiwire.AgentWhyNodeTooOld {
+			return []string{"unknown: its node's billet does not ask a stack's state; an operator upgrades the node"}
+		}
+
 		return []string{"unknown: " + agentWhyWords(s.Why)}
 	}
 
@@ -26,7 +32,7 @@ func describeStack(s apiwire.StackState) []string {
 	case "starting":
 		words = "starting"
 		if s.Began != "" {
-			words += " since " + s.Began + " (the guest's clock)"
+			words += " since " + stackPlain(s.Began) + " (the guest's clock)"
 		}
 	case "healthy":
 		words = "healthy"
@@ -53,7 +59,7 @@ func describeStack(s apiwire.StackState) []string {
 
 	for name, state := range s.Services {
 		if state != "healthy" {
-			waiting = append(waiting, name+" "+state)
+			waiting = append(waiting, stackPlain(name)+" "+stackPlain(state))
 		}
 	}
 
@@ -64,7 +70,12 @@ func describeStack(s apiwire.StackState) []string {
 	}
 
 	if len(s.Undeclared) > 0 {
-		lines = append(lines, "containers no service declares: "+strings.Join(s.Undeclared, ", "))
+		names := make([]string, 0, len(s.Undeclared))
+		for _, name := range s.Undeclared {
+			names = append(names, stackPlain(name))
+		}
+
+		lines = append(lines, "containers no service declares: "+strings.Join(names, ", "))
 	}
 
 	if st := s.Start; st != nil {
@@ -92,11 +103,11 @@ func stackStartWords(st apiwire.StackStart) string {
 	}
 
 	if st.Result != "" {
-		how = append(how, "result "+st.Result)
+		how = append(how, "result "+stackPlain(st.Result))
 	}
 
 	if st.Exit != "" {
-		how = append(how, st.Exit)
+		how = append(how, stackPlain(st.Exit))
 	}
 
 	words := "its start command"
@@ -109,4 +120,18 @@ func stackStartWords(st apiwire.StackStart) string {
 	}
 
 	return words
+}
+
+// stackWord is a word the guest's grammar for a stack's record allows: a service's or a
+// container's name, a state, a result, an exit, a time.
+var stackWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:+ -]{0,127}$`)
+
+// stackPlain is a word of a stack's record as printed: as it is within stackWord, quoted otherwise, so
+// whatever a server answered prints nothing bare.
+func stackPlain(word string) string {
+	if stackWord.MatchString(word) {
+		return word
+	}
+
+	return strconv.Quote(word)
 }

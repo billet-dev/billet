@@ -136,6 +136,11 @@ func (r Record) Check() error {
 		}
 	}
 
+	// A START NOT BEGUN OR UNDER WAY HAS NO END TO SAY, which only a start's writer could make.
+	if r.Start != nil && (r.State == StateNotStarted || r.State == StateStarting) {
+		return fmt.Errorf("%w: a start's end said of one that has none", ErrMalformed)
+	}
+
 	if r.Start != nil {
 		return r.Start.check()
 	}
@@ -151,6 +156,8 @@ func (o *StartOutcome) check() error {
 		return fmt.Errorf("%w: a start's exit that is none", ErrMalformed)
 	case len(o.Output) > MaxStartLines:
 		return fmt.Errorf("%w: more of a start's output than a record holds", ErrMalformed)
+	case (o.Stopped && o.StopUnproved) || (o.Running && (o.Stopped || o.StopUnproved)):
+		return fmt.Errorf("%w: a start said both stopped and not", ErrMalformed)
 	}
 
 	total := 0

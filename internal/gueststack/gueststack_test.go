@@ -64,19 +64,27 @@ func TestARecordOutsideItsGrammarIsRefused(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(*Record){
-		"a state that is none":         func(r *Record) { r.State = "fine" },
-		"a service named as none is":   func(r *Record) { r.Services = map[string]string{"-api": StateHealthy} },
-		"a service in no state":        func(r *Record) { r.Services = map[string]string{"api": "ok"} },
-		"too many services":            func(r *Record) { r.Services = tooMany },
-		"a container named as none is": func(r *Record) { r.Undeclared = []string{"a b"} },
-		"a beginning that is no time":  func(r *Record) { r.Began = "yesterday" },
-		"a time past its range":        func(r *Record) { r.Seconds = 3 * 60 * 60 },
-		"a result that is no result":   func(r *Record) { r.Start.Result = "Exit Code" },
-		"an exit that is none":         func(r *Record) { r.Start.Exit = "status -1" },
-		"a line with a control":        func(r *Record) { r.Start.Output = []string{"a\x1bb"} },
-		"a line with a bidi mark":      func(r *Record) { r.Start.Output = []string{"a\u202eb"} },
-		"a line past its bound":        func(r *Record) { r.Start.Output = []string{strings.Repeat("a", MaxStartLineSize+1)} },
-		"output past its bound":        func(r *Record) { r.Start.Output = bigOutput() },
+		"a state that is none":             func(r *Record) { r.State = "fine" },
+		"a service named as none is":       func(r *Record) { r.Services = map[string]string{"-api": StateHealthy} },
+		"a service in no state":            func(r *Record) { r.Services = map[string]string{"api": "ok"} },
+		"too many services":                func(r *Record) { r.Services = tooMany },
+		"a container named as none is":     func(r *Record) { r.Undeclared = []string{"a b"} },
+		"a beginning that is no time":      func(r *Record) { r.Began = "yesterday" },
+		"a time past its range":            func(r *Record) { r.Seconds = 3 * 60 * 60 },
+		"a result that is no result":       func(r *Record) { r.Start.Result = "Exit Code" },
+		"an exit that is none":             func(r *Record) { r.Start.Exit = "status -1" },
+		"a line with a control":            func(r *Record) { r.Start.Output = []string{"a\x1bb"} },
+		"a line with a bidi mark":          func(r *Record) { r.Start.Output = []string{"a\u202eb"} },
+		"a line past its bound":            func(r *Record) { r.Start.Output = []string{strings.Repeat("a", MaxStartLineSize+1)} },
+		"output past its bound":            func(r *Record) { r.Start.Output = bigOutput() },
+		"a start's end said of none begun": func(r *Record) { r.State = StateNotStarted },
+		"a start's end said under way":     func(r *Record) { r.State = StateStarting },
+		"stopped and left running": func(r *Record) {
+			r.Start.Stopped, r.Start.Running = true, true
+		},
+		"stopped and not proved stopped": func(r *Record) {
+			r.Start.Stopped, r.Start.StopUnproved = true, true
+		},
 		"more lines than a record holds": func(r *Record) {
 			r.Start.Output = make([]string, MaxStartLines+1)
 		},
@@ -99,7 +107,7 @@ func TestARecordOutsideItsGrammarIsRefused(t *testing.T) {
 		"not its own encoding":   `{"seconds":1,"state":"healthy"}` + "\n",
 		"two values":             `{"state":"healthy","seconds":1}{}` + "\n",
 		"followed by more":       string(good) + "more",
-		"a line past its bound":  strings.Repeat(" ", MaxLine+1) + "\n",
+		"a line past its bound":  `{"state":"healthy","seconds":1,"began":"` + strings.Repeat("x", MaxLine) + `"}`,
 		"no line":                `{"state":"healthy","seconds":1}`,
 		"a state that is none":   `{"state":"fine","seconds":1}` + "\n",
 	} {

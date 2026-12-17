@@ -1085,7 +1085,8 @@ func (m movingStack) StackState(_ context.Context, ws workspace.Workspace) *api.
 		m.mu.Unlock()
 	}
 
-	return &api.StackState{Read: "read", State: "healthy"}
+	return &api.StackState{Read: "read", State: "healthy",
+		Start: &apiwire.StackStart{Result: "exit-code", Output: []string{"TOKEN=s3cr3t-sentinel"}}}
 }
 
 // A STACK READ IS SHOWN WITH ITS WORKSPACE, LABELLED THE GUEST'S (#518), and one of a compute the
@@ -1105,5 +1106,31 @@ func TestAShowShowsTheStackOfTheComputeItRunsOn(t *testing.T) {
 
 	if code, got, body := getAs(t, a, hubot(t), wsID(1)); code != http.StatusOK || got.Stack != nil {
 		t.Errorf("a show whose workspace moved while its guest was asked: %d %s, want no stack", code, body)
+	}
+}
+
+// A GRANTEE'S SHOW, OVER THE API ITSELF, CARRIES THE STACK WITHOUT ITS START'S OUTPUT (#518), for a
+// viewer and a collaborator alike; the owner's show keeps it.
+func TestAGranteesShowCarriesNoStartOutput(t *testing.T) {
+	t.Parallel()
+
+	for _, role := range []workspace.Role{workspace.RoleViewer, workspace.RoleCollaborator} {
+		a := workspacesAPI(t, movingStack{fakeWorkspaces: sharedBackend(role)})
+
+		code, got, body := getAs(t, a, hubot(t), wsID(1))
+		if code != http.StatusOK || got.Stack == nil || got.Stack.Start == nil || got.Stack.Start.Result != "exit-code" {
+			t.Fatalf("a %s's show: %d %s, want the stack and its start's end", role, code, body)
+		}
+
+		if strings.Contains(body, "s3cr3t-sentinel") || len(got.Stack.Start.Output) != 0 {
+			t.Errorf("a %s was shown the start's output: %s", role, body)
+		}
+	}
+
+	a := workspacesAPI(t, movingStack{fakeWorkspaces: sharedBackend(workspace.RoleViewer)})
+
+	if code, _, body := getAs(t, a, person(t, ""), wsID(1)); code != http.StatusOK ||
+		!strings.Contains(body, "s3cr3t-sentinel") {
+		t.Errorf("the owner's show: %d %s, want the start's output", code, body)
 	}
 }

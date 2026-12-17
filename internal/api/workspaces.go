@@ -396,6 +396,12 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 		}
 	}
 
+	// A GRANTEE IS SHOWN THE STACK WITHOUT ITS START'S OUTPUT (#518), which may print what the
+	// owner's secrets hold: attached after the grantee's projection, so held to it here.
+	if !a.Owner() {
+		stack = granteeStack(stack)
+	}
+
 	resp.Agent = agent
 	resp.GoldenBase, resp.Setup, resp.Stack = fromBase, setup, stack
 	resp.NewerGolden = o.newerOf(ctx, a.Workspace)
