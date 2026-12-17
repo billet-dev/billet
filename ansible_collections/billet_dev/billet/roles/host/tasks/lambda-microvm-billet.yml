@@ -76,6 +76,38 @@
   loop_control:
     label: "{{ item.item }}"
 
+# ROOT'S, AND WRITABLE BY NO ONE ELSE, every directory on the way that exists and
+# the binary and its record where they exist: a path another account could change
+# between this proof and the writes, or a record it could forge, is refused before
+# its digest is trusted to skip a download.
+- name: Inspect the image billet's directories for their owner
+  ansible.builtin.stat:
+    path: "{{ billet_lmv_billet_path.split('/')[:item] | join('/') }}"
+    follow: false
+  loop: "{{ range(2, billet_lmv_billet_path.split('/') | length) | list }}"
+  loop_control:
+    label: "{{ billet_lmv_billet_path.split('/')[:item] | join('/') }}"
+  register: billet_lmv_ancestors
+  check_mode: false
+  become: true
+
+- name: Refuse an image billet's directory another account could change
+  ansible.builtin.assert:
+    that:
+      - >-
+        not item.stat.exists
+        or (item.stat.isdir and not item.stat.islnk and item.stat.uid == 0
+            and (item.stat.mode | int(base=8)) // 8 % 8 in [0, 1, 4, 5]
+            and (item.stat.mode | int(base=8)) % 8 in [0, 1, 4, 5])
+    fail_msg: >-
+      {{ item.stat.path | default('') }} is not a directory of root's that only root
+      can write (owner uid {{ item.stat.uid | default('') }}, mode
+      {{ item.stat.mode | default('') }}). Refusing to install the image's billet
+      beneath it.
+  loop: "{{ billet_lmv_ancestors.results }}"
+  loop_control:
+    label: "{{ item.stat.path | default(item.item) }}"
+
 - name: Inspect the image billet's paths before writing them
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -87,12 +119,17 @@
   check_mode: false
   become: true
 
-- name: Refuse an image billet's path that is not a regular file
+- name: Refuse an image billet's path that is not a regular file of root's
   ansible.builtin.assert:
     that:
-      - not item.stat.exists or (item.stat.isreg and not item.stat.islnk)
+      - >-
+        not item.stat.exists
+        or (item.stat.isreg and not item.stat.islnk and item.stat.uid == 0
+            and (item.stat.mode | int(base=8)) // 8 % 8 in [0, 1, 4, 5]
+            and (item.stat.mode | int(base=8)) % 8 in [0, 1, 4, 5])
     fail_msg: >-
-      {{ item.item }} is there and is not a regular file. Refusing to write over it.
+      {{ item.item }} is there and is not a regular file of root's that only root
+      can write. Refusing to trust it or write over it.
   loop: "{{ billet_lmv_targets.results }}"
   loop_control:
     label: "{{ item.item }}"

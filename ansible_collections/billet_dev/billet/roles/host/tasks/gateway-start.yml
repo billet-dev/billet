@@ -62,6 +62,22 @@
          and ((billet_gateway_mtimes[:3] | max | float) > billet_gateway_service_started | float
               or (billet_gateway_exe.rc == 0 and billet_gateway_exe.stdout | trim != '/usr/bin/billet')) }}
 
+# COULD-NOT-TELL IS NEVER "NO RESTART OWED": a running gateway whose executable
+# could not be read might run a replaced binary, so the converge stops here and
+# says so; a process that ended between the two reads is the next converge's.
+- name: Refuse a running browser gateway whose executable could not be read
+  ansible.builtin.assert:
+    that:
+      - >-
+        (billet_gateway_shown.stdout_lines | select('match', '^MainPID=') | first | default('MainPID=0'))
+        in ['MainPID=0', 'MainPID=']
+        or billet_gateway_exe.rc == 0
+    fail_msg: >-
+      billet-gateway.service runs, and what its process executes could not be
+      read ({{ billet_gateway_exe.stderr | default('') | trim }}), so whether it
+      runs this converge's billet could not be told. Converge again; a process that
+      ended between the reads is the usual cause.
+
 # A CHANGED SOCKET UNIT'S LISTENER IS MADE AGAIN ONLY BY RESTARTING THE SOCKET,
 # and the service requires it, so the service is stopped first and started after.
 - name: Stop the browser gateway before its socket is made again

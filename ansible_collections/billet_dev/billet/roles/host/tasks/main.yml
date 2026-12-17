@@ -743,6 +743,30 @@
     # sessions with and the account it trusts that gateway's socket by, billet
     # for its image, the gateway's own configuration and this host's addresses
     # its unit denies. Its sessions reach the world only through that gateway.
+    # A GATEWAY THIS ROLE RENDERED IS NEVER LEFT RUNNING UNSAID on a host whose node
+    # is no longer lambda-microvm: its sessions' way out would stay enabled across
+    # reboots with no node to serve. Taking it away is the operator's, deliberately.
+    - name: Read whether this role rendered a browser gateway here
+      ansible.builtin.stat:
+        path: /etc/systemd/system/billet-gateway.service
+      register: billet_gateway_unit_rendered
+      check_mode: false
+      become: true
+      when: not billet_lambda_microvm_node | bool
+
+    - name: Refuse a browser gateway left behind by a lambda-microvm node
+      ansible.builtin.assert:
+        that:
+          - not billet_gateway_unit_rendered.stat.exists
+        fail_msg: >-
+          /etc/systemd/system/billet-gateway.service is installed, so this host ran a
+          lambda-microvm node and its browser gateway, and this converge names none.
+          Refusing to leave the gateway enabled with no node to serve: release its
+          sessions, then `systemctl disable --now billet-gateway.socket
+          billet-gateway.service` and remove both units and their drop-in directory
+          before converging this host as anything else.
+      when: not billet_lambda_microvm_node | bool
+
     - name: Read the image billet's local file before any write
       ansible.builtin.stat:
         path: "{{ billet_lambda_microvm_billet_src }}"
@@ -953,15 +977,12 @@
         - billet_firecracker_enabled
         - not billet_retirement_node_ordinary | bool
 
-    # A LAMBDA-MICROVM NODE'S IMAGE'S BILLET AND ITS GATEWAY'S SOCKET (#2238),
-    # before services.yml starts the node; the gateway's service after it, once
-    # /usr/bin/billet is this converge's.
-    - name: Install billet for a lambda-microvm node's image
-      ansible.builtin.import_tasks: lambda-microvm-billet.yml
-      when:
-        - billet_lambda_microvm_node | bool
-        - not billet_retirement_node_ordinary | bool
-
+    # A LAMBDA-MICROVM NODE'S GATEWAY'S SOCKET (#2238) before services.yml starts
+    # the node; the gateway's service after it, once /usr/bin/billet is this
+    # converge's, and the image's billet after it too: the node reads that file at
+    # every golden build, so it moves only once the transaction that moved the
+    # node's own billet has committed, never before a node of the old release
+    # could build with it nor where a rollback would leave it moved.
     - name: Configure the browser gateway
       ansible.builtin.import_tasks: gateway.yml
       when:
@@ -973,6 +994,12 @@
 
     - name: Start the browser gateway
       ansible.builtin.import_tasks: gateway-start.yml
+      when:
+        - billet_lambda_microvm_node | bool
+        - not billet_retirement_node_ordinary | bool
+
+    - name: Install billet for a lambda-microvm node's image
+      ansible.builtin.import_tasks: lambda-microvm-billet.yml
       when:
         - billet_lambda_microvm_node | bool
         - not billet_retirement_node_ordinary | bool

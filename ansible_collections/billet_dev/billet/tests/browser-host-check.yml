@@ -186,7 +186,7 @@
               change:
                 billet_resolved_version: ''
                 billet_lambda_microvm_billet_src: /usr/bin/true
-                billet_lmv_src_admitted: {stat: {isreg: true, readable: false}}
+                billet_lmv_src_admitted: {stat: {isreg: true, readable: false, checksum: "{{ billet_browser_check_digest }}"}}
               refused: true
             - name: a local image billet that is not a file
               change: {billet_resolved_version: '', billet_lambda_microvm_billet_src: /nonexistent/billet, billet_lmv_src_admitted: {stat: {isreg: false}}}
@@ -225,7 +225,8 @@
           ansible.builtin.copy:
             content: >-
               {{ billet_browser_check_start_tasks
-                 | selectattr('name', 'equalto', "Decide the browser gateway's restart from what the host shows")
+                 | selectattr('name', 'in', ["Refuse a running browser gateway whose executable could not be read",
+                                             "Decide the browser gateway's restart from what the host shows"])
                  | list | to_nice_yaml }}
             dest: "{{ billet_browser_check_decide_dir.path }}/decide.yml"
             mode: "0600"
@@ -233,14 +234,14 @@
         - name: Judge each host by the decision
           ansible.builtin.include_tasks: browser-host-restart-case.yml
           loop:
-            - {name: never started, service: '', socket: '', exe: {rc: 1, stdout: ''}, mtimes: [5, 5, 5, 5], restart: false, socket_restart: false}
-            - {name: nothing newer, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 50], restart: false, socket_restart: false}
-            - {name: a newer configuration, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [150, 50, 50, 50], restart: true, socket_restart: false}
-            - {name: a newer service unit, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 150, 50, 50], restart: true, socket_restart: false}
-            - {name: a newer drop-in, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 150, 50], restart: true, socket_restart: false}
-            - {name: a replaced binary, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet (deleted)}, mtimes: [50, 50, 50, 50], restart: true, socket_restart: false}
-            - {name: a newer socket unit, service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 95], restart: false, socket_restart: true}
-            - {name: an unreadable process, service: '100', socket: '90', exe: {rc: 1, stdout: ''}, mtimes: [50, 50, 50, 50], restart: false, socket_restart: false}
+            - {name: never started, pid: '0', service: '', socket: '', exe: {rc: 1, stdout: ''}, mtimes: [5, 5, 5, 5], refused: false, restart: false, socket_restart: false}
+            - {name: nothing newer, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 50], refused: false, restart: false, socket_restart: false}
+            - {name: a newer configuration, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [150, 50, 50, 50], refused: false, restart: true, socket_restart: false}
+            - {name: a newer service unit, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 150, 50, 50], refused: false, restart: true, socket_restart: false}
+            - {name: a newer drop-in, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 150, 50], refused: false, restart: true, socket_restart: false}
+            - {name: a replaced binary, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet (deleted)}, mtimes: [50, 50, 50, 50], refused: false, restart: true, socket_restart: false}
+            - {name: a newer socket unit, pid: '4242', service: '100', socket: '90', exe: {rc: 0, stdout: /usr/bin/billet}, mtimes: [50, 50, 50, 95], refused: false, restart: false, socket_restart: true}
+            - {name: a running process whose executable could not be read, pid: '4242', service: '100', socket: '90', exe: {rc: 1, stdout: ''}, mtimes: [50, 50, 50, 50], refused: true, restart: false, socket_restart: false}
           loop_control:
             loop_var: billet_browser_check_restart_case
             label: "{{ billet_browser_check_restart_case.name }}"

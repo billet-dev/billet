@@ -7,7 +7,7 @@
   ansible.builtin.set_fact:
     billet_gateway_shown:
       stdout_lines: >-
-        {{ ['MainPID=4242', 'ActiveEnterTimestamp=' ~ ('@' ~ billet_case.service if billet_case.service else ''), '',
+        {{ ['MainPID=' ~ billet_case.pid, 'ActiveEnterTimestamp=' ~ ('@' ~ billet_case.service if billet_case.service else ''), '',
             'ActiveEnterTimestamp=' ~ ('@' ~ billet_case.socket if billet_case.socket else '')] }}
     billet_gateway_exe: "{{ billet_case.exe }}"
     billet_gateway_files:
@@ -15,12 +15,26 @@
         {{ billet_case.mtimes | map('string') | map('regex_replace', '^(.*)$', '{"stat": {"mtime": \1}}')
            | map('from_json') | list }}
 
-- name: Run the role's decision
-  ansible.builtin.include_tasks: "{{ billet_browser_check_decide_dir.path }}/decide.yml"
+- name: Ask the role's refusal and decision
+  block:
+    - name: Note that the refusal has not refused yet
+      ansible.builtin.set_fact:
+        billet_browser_check_restart_refused: false
+        billet_gateway_owes_restart: false
+        billet_gateway_owes_socket: false
+
+    - name: Run the role's refusal and decision
+      ansible.builtin.include_tasks: "{{ billet_browser_check_decide_dir.path }}/decide.yml"
+  rescue:
+    - name: Note that the role refused, in its own words
+      ansible.builtin.set_fact:
+        billet_browser_check_restart_refused: >-
+          {{ ansible_failed_task.name == 'Refuse a running browser gateway whose executable could not be read' }}
 
 - name: The decision answers the host as it must
   ansible.builtin.assert:
     that:
+      - billet_browser_check_restart_refused | bool == billet_browser_check_restart_case.refused
       - billet_gateway_owes_restart | bool == billet_browser_check_restart_case.restart
       - billet_gateway_owes_socket | bool == billet_browser_check_restart_case.socket_restart
     fail_msg: >-
