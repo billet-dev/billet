@@ -6,6 +6,19 @@ The AWS infrastructure for a billet deployment that runs applications' browser s
 
 A browser-only deployment shares nothing with any other billet deployment: no host, ledger, sealing key, KMS key, network route, GitHub App, credential or operator access. So this module takes no input that could name another deployment's resources (a key, a VPC, a role, a bucket): it creates its own of each, and its grants scope by the owner tag's presence, which is sound because it is the one billet deployment in its account. Put each deployment (development, beta, production) in an account of its own.
 
+## Usage
+
+Pin the module to the billet release the deployment runs, the same version `billet_version` names (on main the source names `main`; a release's copy of this file names its tag):
+
+```hcl
+module "browsers" {
+  source = "github.com/billet-dev/billet//terraform/modules/browser-deployment?ref=main"
+
+  name           = "browsers-prod"
+  billet_version = "v0.80.0"
+}
+```
+
 ## What it creates
 
 - **The sessions' VPC**, its DNS support and hostnames off, since a security group does not govern the VPC's resolver, and DHCP options naming public resolvers for the host: two private subnets in two zones for the connector, with no route out, and a public subnet with an internet gateway for the host. The zones are standard zones, the host's the first that sells its type, sorted, and kept once applied; name them in `availability_zones` where Lambda's connector does not support the default pick (unmeasured outside us-west-2).
