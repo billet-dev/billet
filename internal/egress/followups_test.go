@@ -1406,6 +1406,74 @@ func TestAnAdoptedGuestsNamesAFlushTookAreGivenBack(t *testing.T) {
 	}
 }
 
+// NAMES NOT GIVEN BACK FOR A MAP THAT COULD NOT BE READ ARE ASKED AGAIN (#1344): the guest's rules
+// are in force by the next sweep, so no reinstall asks, and without the guest remembering, they
+// would stay withheld until another flush or its end.
+func TestNamesAMapCouldNotTellAreAskedAgainAtAHealthySweep(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	aFoundGuest(f, 0xb1e70009)
+	f.guests = guestsMap("bt-2", "job_"+guestKey)
+
+	h := aHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+	h.Prepare(t.Context())
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	// THE FLUSH, AND A MAP THAT CANNOT BE READ WHEN THE RULES GO BACK.
+	f.mu.Lock()
+	f.tableListing = func(string) string { return `{"nftables":[]}` }
+	f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+	f.failRoutedGuests = true
+	f.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	kept := a != nil && slices.Contains(a.also, "bt-2")
+	mark := uint32(0)
+	if a != nil {
+		mark = a.mark
+	}
+	h.mu.Unlock()
+
+	if !kept {
+		t.Fatal("bt-2 was given back although a map that would show it could not be read")
+	}
+
+	// A HEALTHY SWEEP: its rules in force, every map read.
+	f.mu.Lock()
+	f.tableListing = func(call string) string { return anEnforcingListing(call, mark) }
+	f.failRoutedGuests = false
+	before := len(f.scripts)
+	f.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	f.mu.Lock()
+	reinstalled := slices.ContainsFunc(f.scripts[before:], func(s string) bool {
+		return strings.Contains(s, "add chain bridge billet_egress job_"+guestKey)
+	})
+	f.mu.Unlock()
+
+	h.mu.Lock()
+	a = h.live[guestKey]
+	kept = a != nil && slices.Contains(a.also, "bt-2")
+	booked := h.byIface["bt-2"] == guestKey
+	h.mu.Unlock()
+
+	if reinstalled {
+		t.Fatal("the healthy sweep put the rules back, so it does not show they were asked again by themselves")
+	}
+
+	if a == nil || kept || booked {
+		t.Fatalf("after a healthy sweep the guest is %v, bt-2 among its names %v and booked to it %v; want it "+
+			"given back", a != nil, kept, booked)
+	}
+}
+
 // RULES WHOSE POLICY THIS PROCESS NEVER HELD TAKE A LIST'S OBJECTS WITH THEM, REPORT OR NOT
 // (#1296): a guest whose file could not be read and whose deny chain is gone may have had a
 // list, and keeping a report of it says nothing of which.
@@ -1746,5 +1814,64 @@ func TestARemovalTakesNoRefusalOfANameAnotherGuestHolds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A NEW LISTED GUEST'S COUNTERS START FROM NOTHING (#1344): its attach declares them with `add
+// counter`, which keeps a counter an earlier guest of its key left, so they are reset once the
+// attach has committed, in a call of their own, since a reset in the transaction that adds them
+// fails (measured 2026-12-17). A guest put back is not reset: its counts are its own.
+func TestANewListedGuestsCountersStartFromNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	scripts := f.allScripts()
+	added := slices.IndexFunc(scripts, func(s string) bool {
+		return strings.Contains(s, "add counter bridge billet_egress denied_c_"+guestKey)
+	})
+
+	reset := slices.IndexFunc(scripts, func(s string) bool {
+		return strings.Contains(s, "reset counter bridge billet_egress denied_c_"+guestKey)
+	})
+
+	if added < 0 || reset <= added {
+		t.Fatalf("the counters were added in script %d and reset in %d, want a reset in a later call:\n%s", added,
+			reset, strings.Join(scripts, "\n---\n"))
+	}
+
+	for _, c := range []string{"denied_c_", "outside_c_", "ipv6_c_"} {
+		if !strings.Contains(scripts[reset], "reset counter bridge billet_egress "+c+guestKey) {
+			t.Errorf("the reset leaves %s%s:\n%s", c, guestKey, scripts[reset])
+		}
+	}
+
+	// A GUEST PUT BACK FROM ITS RECORD, its rules gone, KEEPS ITS COUNTS: the restore declares them
+	// as an attach does, and resets none.
+	g := newFakeNft()
+	g.tableListing = func(string) string { return `{"nftables":[]}` }
+
+	r := aHost(t, g)
+	keepFile(t, r, aGuest(), listed(t, "example.com"))
+	r.Prepare(t.Context())
+	r.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	restored := false
+
+	for _, s := range g.allScripts() {
+		restored = restored || strings.Contains(s, "add counter bridge billet_egress denied_c_"+guestKey)
+
+		if strings.Contains(s, "reset counter") {
+			t.Fatalf("a guest put back had its counters reset:\n%s", s)
+		}
+	}
+
+	if !restored {
+		t.Fatalf("the guest was not put back from its record:\n%s", strings.Join(g.allScripts(), "\n---\n"))
 	}
 }

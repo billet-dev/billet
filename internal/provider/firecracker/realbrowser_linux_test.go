@@ -259,6 +259,22 @@ func runRealBrowserSession(t *testing.T, p *Provider, env realHost, snapshot str
 			started.Identity.WebGLRenderer, started.Identity.CPUs)
 	}
 
+	// THE ENGINE ENDS ITS LAUNCHES BY THEIR LEAVES (#2156): its unit's delegation adopted under the
+	// guest's systemd, not the sweep a guest without it falls back to.
+	var mode guestbrowser.LaunchMode
+
+	realEngineCall(t.Context(), t, p, name, session, func(conn net.Conn) error {
+		var err error
+		mode, err = guestbrowser.LaunchesOn(t.Context(), conn)
+
+		return err
+	})
+
+	if mode != guestbrowser.LaunchesInLeaves {
+		t.Errorf("the engine ends its launches by %q, want %q: its unit's delegation was not adopted",
+			mode, guestbrowser.LaunchesInLeaves)
+	}
+
 	// CDP, OVER THE GUEST'S VSOCK ON THE ENGINE'S PORT, as a node's relay stream reaches it.
 	stream, err := p.DialBrowser(t.Context(), name, session, guestbrowser.CDPPort)
 	if err != nil {

@@ -1,5 +1,11 @@
 # THE CODE-ARTIFACT BUCKET a browser golden's MicroVM image is built from, which the node writes under
 # billet-microvm-images/ and never overwrites, and the build role reads.
+# No access logging: the artifacts bucket holds what the deployment's own images are built from,
+# read and written by its roles alone through TLS; a logging bucket would be a third bucket to own.
+# Not versioned: the node writes each artifact under a name of its own and never overwrites one, so
+# a version could only ever be the first.
+#trivy:ignore:AVD-AWS-0089
+#trivy:ignore:AVD-AWS-0090
 resource "aws_s3_bucket" "artifacts" {
   bucket        = "${var.name}-artifacts-${local.account}"
   force_destroy = var.force_destroy
@@ -9,6 +15,9 @@ resource "aws_s3_bucket" "artifacts" {
 
 # THE BROWSER CONTEXTS' BUCKET, holding each context's sealed versions under contexts/: ciphertext
 # alone, whose keys the ledger and this module's KMS key hold.
+# No access logging: the contexts bucket holds ciphertext billet sealed, read and written by the
+# host's role alone through TLS; a logging bucket would be a third bucket to own and expire.
+#trivy:ignore:AVD-AWS-0089
 resource "aws_s3_bucket" "contexts" {
   bucket        = "${var.name}-contexts-${local.account}"
   force_destroy = var.force_destroy
@@ -53,6 +62,11 @@ resource "aws_s3_bucket_ownership_controls" "contexts" {
 # S3'S OWN KEY: a context is sealed by billet before it is written, and an artifact is what the
 # deployment's own image is built from, so a key of the module's own here would be one more grant
 # the build role and the node need for nothing.
+# S3's own key on purpose: an artifact is what the deployment's own golden image is built from (the
+# operator's linux/amd64 billet and the image's build files), nothing secret. The module grants it to
+# the build role and the host's role, and its policy refuses plain HTTP; a KMS key would add a key
+# policy as a second gate on reading it, which the account's one deployment does not need.
+#trivy:ignore:AVD-AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
   bucket = aws_s3_bucket.artifacts.id
 
@@ -63,6 +77,10 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
   }
 }
 
+# S3's own key on purpose: a context is ciphertext already, sealed by billet before it is written
+# (its keys wrapped under the sealing key made in this module's KMS key, `billet sealing key init
+# --kms`), and a KMS key here would be one more grant the node needs for nothing.
+#trivy:ignore:AVD-AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "contexts" {
   bucket = aws_s3_bucket.contexts.id
 
@@ -136,8 +154,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "contexts" {
 }
 
 # THE SEALING KEY, the control plane's key-encryption key for what it keeps at rest (#1024): its
-# applications' contexts, secrets and webhooks. KMS holds it; billet keeps its id and fingerprint, and
-# the host's role uses it through the three operations sealing asks.
+# applications' contexts, secrets and webhooks. KMS holds it; billet records its id and ARN (a key in KMS has
+# no fingerprint billet could take), and the host's role uses it through the three operations
+# sealing asks.
 resource "aws_kms_key" "sealing" {
   description             = "billet ${var.name}: sealing"
   enable_key_rotation     = true

@@ -47,6 +47,12 @@ type exclusion struct {
 	// path is the lock file; empty is the namespace's own under ExclusionDir.
 	path string
 
+	// probe, set only by a test beside a production node (#1300), makes a take one that can
+	// change nothing whatever it meets: its directory and lock file only opened as they are,
+	// read-only, never made, and the lock never taken, only who holds it read from the kernel,
+	// so a node starting meanwhile is never refused it.
+	probe bool
+
 	mu   sync.Mutex
 	held *os.File
 
@@ -55,6 +61,9 @@ type exclusion struct {
 	fdMu   sync.Mutex
 	handed *os.File
 }
+
+// errTakeoverRefused is a probe's take of a lock nobody holds (#1300), which it never takes.
+var errTakeoverRefused = errors.New("egress: a probe found the exclusion free, and does not take it")
 
 // Holder is who a network namespace's egress exclusion names: the pid and the egress
 // state directory its holder wrote, as it wrote them, and that directory's device and
@@ -201,7 +210,7 @@ func (e *exclusion) take(stateDir string, mayTakeOver func(previous Holder) erro
 		return fmt.Errorf("egress: find this network namespace's exclusion: %w", err)
 	}
 
-	dir, err := openLockDir(filepath.Dir(path))
+	dir, err := openLockDir(filepath.Dir(path), !e.probe)
 	if err != nil {
 		return fmt.Errorf("egress: place %s: %w", path, err)
 	}
@@ -209,12 +218,24 @@ func (e *exclusion) take(stateDir string, mayTakeOver func(previous Holder) erro
 
 	name, holderName := filepath.Base(path), filepath.Base(HolderPath(path))
 
-	f, err := openLockAt(dir, name)
+	f, err := openLockAt(dir, name, !e.probe)
 	if err != nil {
 		return err
 	}
 
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	// A PROBE NEVER TAKES THE LOCK (#1300), not even for an instant, since a node starting then
+	// would be refused it: it reads who holds it from the kernel's table, as a refused take
+	// does, and a lock nobody holds refuses it with nothing read or written.
+	flocked := error(syscall.EWOULDBLOCK)
+	if e.probe {
+		if _, locked, lockErr := lockedByAnyone(f); lockErr == nil && !locked {
+			return errors.Join(errTakeoverRefused, f.Close())
+		}
+	} else {
+		flocked = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+
+	if err := flocked; err != nil {
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
 			return errors.Join(fmt.Errorf("egress: take %s: %w", path, err), f.Close())
 		}
@@ -428,11 +449,13 @@ func holderIDRecord(pid int, stateDir string, id dirID) string {
 // names (#1297), beside its record.
 func HolderIDPath(lock string) string { return HolderPath(lock) + ".id" }
 
-// openLockDir opens the exclusion's directory, made if missing, refusing a link at its
-// name and one anybody but this user or root owns or can write to.
-func openLockDir(dir string) (*os.File, error) {
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, fmt.Errorf("egress: create %s: %w", dir, err)
+// openLockDir opens the exclusion's directory, made if missing where create says, refusing a
+// link at its name and one anybody but this user or root owns or can write to.
+func openLockDir(dir string, create bool) (*os.File, error) {
+	if create {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return nil, fmt.Errorf("egress: create %s: %w", dir, err)
+		}
 	}
 
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
@@ -473,15 +496,29 @@ func lockDirSafe(dir string, info os.FileInfo) error {
 	return nil
 }
 
-// openLockAt opens the lock file in dir for writing without following a link at its name,
-// and only a regular file.
-func openLockAt(dir *os.File, name string) (*os.File, error) {
-	fd, err := openatCloexec(dir, name, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("egress: open %s: %w", filepath.Join(dir.Name(), name), err)
-	}
+// openLockAt opens the lock file in dir without following a link at its name, and only a
+// regular file: for writing, made if missing, where create says; otherwise only its identity,
+// as it is, which answers Stat and nothing else.
+func openLockAt(dir *os.File, name string, create bool) (*os.File, error) {
+	var f *os.File
 
-	f := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
+	if create {
+		fd, err := openatCloexec(dir, name, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("egress: open %s: %w", filepath.Join(dir.Name(), name), err)
+		}
+
+		f = os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
+	} else {
+		// ONLY ITS IDENTITY: on Linux an O_PATH descriptor, which opens nothing whatever the
+		// entry is and which flock refuses, so a probe cannot take the lock through it.
+		id, err := regularfile.OpenIdentityAt(dir, name)
+		if err != nil {
+			return nil, fmt.Errorf("egress: open %s: %w", filepath.Join(dir.Name(), name), err)
+		}
+
+		f = id
+	}
 
 	info, err := f.Stat()
 	if err != nil {

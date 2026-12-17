@@ -879,14 +879,32 @@ func judgeWorkspaceRouting(env cli.Env, fc config.FirecrackerConfig, read routin
 // names its guests resolve. A host that cannot only fails the check when a tier here
 // asks for a list: names are best effort, and a node with neither runs as it did.
 func checkEgress(ctx context.Context, env cli.Env, cfg *config.Config) error {
-	capable := judgeEgress(env, cfg, egress.Check(ctx))
+	return checkEgressWith(ctx, env, cfg, egressReads{
+		check: egress.Check, look: egress.LookAtExclusion, foreign: egress.ForeignRules,
+		lastGuests: egress.LastOwnersGuests, record: egress.CheckHolderRecord,
+	})
+}
+
+// egressReads are what checkEgress reads of this host, each changing nothing: the egress
+// package's own, which a test steers.
+type egressReads struct {
+	check      func(context.Context) error
+	look       func() (egress.ExclusionState, error)
+	foreign    func(context.Context, string) ([]egress.ForeignRule, error)
+	lastGuests func(egress.Holder) ([]egress.ForeignRule, error)
+	record     func(string) error
+}
+
+// checkEgressWith is checkEgress over reads.
+func checkEgressWith(ctx context.Context, env cli.Env, cfg *config.Config, reads egressReads) error {
+	capable := judgeEgress(env, cfg, reads.check(ctx))
 
 	// WHO OWNS THE TABLES IS SAID EITHER WAY: a host that cannot apply a list now may be
 	// one whose owner is the reason.
 	var owned egressOwnership
 
-	owned.state, owned.stateErr = egress.LookAtExclusion()
-	owned.foreign, owned.foreignErr = egress.ForeignRules(ctx, app.EgressStateDir(cfg))
+	owned.state, owned.stateErr = reads.look()
+	owned.foreign, owned.foreignErr = reads.foreign(ctx, app.EgressStateDir(cfg))
 
 	own, err := filepath.Abs(app.EgressStateDir(cfg))
 	if err != nil {
@@ -895,12 +913,12 @@ func checkEgress(ctx context.Context, env cli.Env, cfg *config.Config) error {
 
 	if last := owned.state.Last; owned.stateErr == nil && !owned.state.Held && last.StateDir != "" &&
 		!last.Names(own) {
-		owned.lastGuests, owned.lastErr = egress.LastOwnersGuests(last)
+		owned.lastGuests, owned.lastErr = reads.lastGuests(last)
 	}
 
 	// THE BOUND A NODE'S START APPLIES TO ITS RECORD, so a state directory too long to name
 	// there fails here and not at the start (#1297).
-	owned.recordErr = egress.CheckHolderRecord(own)
+	owned.recordErr = reads.record(own)
 
 	return errors.Join(capable, judgeEgressOwner(env, cfg, owned))
 }

@@ -116,6 +116,9 @@ type attached struct {
 	// also are the other interfaces a scan found dispatching to this guest by name (#1296):
 	// rules found on more than one come off only on proof for every one of them.
 	also []string
+	// namesPending says a flush took rules of also's names and the maps that would show which could
+	// not be read when they were put back (#1344): every sweep that serves the guest asks again.
+	namesPending bool
 	// unproved says a live guest was booked from rules an earlier process left on the word of
 	// an inventory alone, with no file of this node's for it: a detach takes its rules off only
 	// on the proof found rules need, since a key is no proof they are this node's (#1296).
@@ -1848,6 +1851,12 @@ func (h *Host) verify(ctx context.Context) {
 		if a.Kind == Routed && !a.lost && a.applied != "" {
 			h.unrefusePort(ctx, a, held)
 		}
+
+		// NAMES A FLUSH TOOK, NOT GIVEN BACK WHEN THEIR MAPS COULD NOT BE READ (#1344), are asked again at
+		// every sweep that serves the guest, until they can be.
+		if !a.lost && a.applied != "" && a.namesPending {
+			h.forgetFlushedNames(ctx, a)
+		}
 	}
 }
 
@@ -2737,6 +2746,14 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 
 	still := map[string]bool{}
 
+	// ASKED AGAIN WHILE IT CANNOT TELL, at every sweep that serves the guest: its rules in force by then,
+	// no reinstall asks it.
+	unread := func() {
+		h.mu.Lock()
+		a.namesPending = true
+		h.mu.Unlock()
+	}
+
 	for _, kind := range []Kind{BridgePort, Routed} {
 		family, table, _ := strings.Cut(kind.table(), " ")
 
@@ -2748,12 +2765,16 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 		for _, m := range names {
 			elements, err := h.listMap(ctx, family, table, m)
 			if err != nil {
+				unread()
+
 				return
 			}
 
 			for _, e := range elements {
 				var iface string
 				if err := json.Unmarshal(e.key, &iface); err != nil {
+					unread()
+
 					return
 				}
 
@@ -2779,6 +2800,28 @@ func (h *Host) forgetFlushedNames(ctx context.Context, a *attached) {
 
 	a.also = kept
 	a.closeOn = slices.DeleteFunc(slices.Clone(a.closeOn), func(t closeTarget) bool { return dropped(t.iface) })
+	a.namesPending = false
+}
+
+// resetCounters zeroes a new listed guest's refusal counters once its rules are in (#1344): `add
+// counter` keeps a counter an earlier guest of its key left, whose counts its report would carry,
+// and a reset in the transaction that adds them fails, since nft asks the kernel for it before
+// the batch commits (nftables 1.0.9 on kernel 7.0, measured 2026-12-17; 1.0.x, 2026-12-03). The
+// guest has not started, so nothing it did is lost. It reports only: one that fails is said, and
+// the attach stands.
+func (h *Host) resetCounters(ctx context.Context, a *attached) {
+	table := a.Kind.table()
+
+	var s strings.Builder
+
+	for _, c := range []string{"denied_c_", "outside_c_", "ipv6_c_"} {
+		fmt.Fprintf(&s, "reset counter %s %s%s\n", table, c, a.Key)
+	}
+
+	if _, err := h.nft(ctx, s.String(), "-f", "-"); err != nil {
+		h.log.Warn("could not reset a new guest's refusal counters, so its report may carry an earlier guest's "+
+			"counts under its key", "guest", a.Key, "error", err)
+	}
 }
 
 // Serves says whether this process serves the guest of key under exactly want (Policy.Same): a
@@ -3633,6 +3676,10 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	// open guest no sweep reopens would be cut off from its peers for as long as it runs.
 	if a.Kind == BridgePort {
 		h.reopenName(ctx, a.Key, a.Interface)
+	}
+
+	if b.fresh && b.listed {
+		h.resetCounters(ctx, guest)
 	}
 
 	guest.fwd.serve(ctx)
