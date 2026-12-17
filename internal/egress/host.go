@@ -1424,20 +1424,14 @@ func (h *Host) restoreObserved(ctx context.Context, file attachmentFile) bool {
 	h.log.Info("giving a running routed guest its resolver back, which the last process handed over",
 		"guest", file.Key)
 
+	// ANY RESTORE THAT FAILS CLOSES IT (#1512, #2224): one that would reach addresses the node cannot
+	// say it refuses, and one whose restore failed any other way (no mark, its name another's, an nft
+	// write), which would otherwise run with no rules at all, its refusal of the host's own and
+	// internal ranges among them. Lost, it is closed whole and its record read again at every sweep,
+	// served again once a restore succeeds; a name another guest holds is that guest's, never closed.
 	if err := h.restoreFrom(ctx, file); err != nil {
-		// ONE THAT WOULD REACH ADDRESSES THE NODE CANNOT SAY IT REFUSES IS CLOSED (#1512), which owns it
-		// from here; its record read again at every sweep.
-		if errors.Is(err, ErrOwnAddressUnheld) {
-			h.loseOpenRouted(ctx, &attached{Attachment: Attachment{Key: file.Key, Interface: file.Interface,
-				Network: file.Network, Kind: file.Kind}}, file, err)
-
-			return true
-		}
-
-		h.log.Error("could not give a running routed guest its resolver back, so it resolves nothing; this is "+
-			"tried again at the next recovery", "guest", file.Key, "error", err)
-
-		return false
+		h.loseOpenRouted(ctx, &attached{Attachment: Attachment{Key: file.Key, Interface: file.Interface,
+			Network: file.Network, Kind: file.Kind}}, file, err)
 	}
 
 	return true

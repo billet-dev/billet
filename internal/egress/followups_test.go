@@ -762,6 +762,43 @@ func TestAnOpenRoutedGuestGetsItsRulesBackAfterAFlush(t *testing.T) {
 	}
 }
 
+// AN OPEN ROUTED GUEST WHOSE RESTORE FAILS IS CLOSED, WHATEVER THE REASON (#2224): handed over with
+// its rules taken, it is restored from its record, and a restore that cannot reserve a mark would
+// otherwise leave it running with no rules at all, its refusal of the host's own and internal
+// ranges among them. It is lost and closed whole on its interface, failing closed.
+func TestAnOpenRoutedGuestWhoseRestoreFailsIsClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	routed := Attachment{Key: guestKey, Interface: "bw-3", Network: "bw-3", Kind: Routed,
+		Gateway: netip.MustParsePrefix("127.0.0.1/8"), Upstream: netip.MustParseAddrPort("127.0.0.1:53")}
+	keepFile(t, h, routed, Observe())
+
+	h.mu.Lock()
+	for slot := uint32(1); slot <= maxSlot; slot++ {
+		h.slots[markBase|slot] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	h.mu.Lock()
+	a := h.live[guestKey]
+	lost := a != nil && a.lost
+	h.mu.Unlock()
+
+	if !lost {
+		t.Fatalf("an open routed guest whose restore failed is not lost: %+v\n%s", a,
+			strings.Join(f.allScripts(), "\n---\n"))
+	}
+
+	if closesWritten(f, routedTable, "bw-3") == 0 {
+		t.Fatalf("an open routed guest whose restore failed was not closed:\n%s", strings.Join(f.allScripts(), "\n---\n"))
+	}
+}
+
 // A PORTS ELEMENT TAKES ITS FORWARDING CHAIN WITH IT, listed or not (#1296): a flush that
 // stopped partway can leave it beside no deny chain, and the chain would be left with nothing
 // to find it by.
