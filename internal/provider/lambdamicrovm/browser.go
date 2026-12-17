@@ -601,9 +601,9 @@ func (p *Provider) open(ctx context.Context, instance, session string, s microvm
 
 // Keep holds the gateway to every session the node registered, until ctx ends: the gateway keeps
 // its registrations in memory, so after its restart (an upgrade's, among them) each is registered
-// again from its record. It has the gateway forget only what no readable record names, and a
-// releasing session's registration (ADR-057); a record it cannot read registers nothing, forgets
-// nothing, and is said.
+// again from its record. It has the gateway forget only what this process released (ADR-057): a
+// releasing session's registration, and one that landed after its destroy's forget; a record it
+// cannot read registers nothing and is said.
 func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -633,21 +633,20 @@ func (p *Provider) Keep(ctx context.Context, every time.Duration) {
 	}
 }
 
+// releasedFor is how long the keeper holds a released session's digest, within which a registration
+// a cancelled launch sent before its destroy's forget has landed long since.
+const releasedFor = time.Hour
+
 // keepOnce registers again every recorded, registered session the gateway does not hold, and has it
-// forget every session it holds for this node that no record names. Each recorded one is read again
-// under its name's lock, taken only if free, and registered there, so a destroy, which forgets under
-// the same lock before it removes the record, is never followed by a registration of what it forgot.
-// The gateway is asked before the records are read: a session's record is written before its run is
-// sent, so one the gateway held then is named by a record read after, unless a destroy removed it.
+// forget every session it holds that this process released (Provider.released): never one merely
+// absent from the records, which a lost directory or a restart could make of a live session. Each
+// recorded one is read again under its name's lock, taken only if free, and registered there, so a
+// destroy, which forgets under the same lock before it removes the record, is never followed by a
+// registration of what it forgot.
 func (p *Provider) keepOnce(ctx context.Context) error {
 	held, err := p.cfg.Gateway.Registered(ctx)
 	if err != nil {
 		return fmt.Errorf("ask the gateway what it holds: %w", err)
-	}
-
-	names, err := p.rs.namesWhole()
-	if err != nil {
-		return err
 	}
 
 	holds := map[[32]byte]bool{}
@@ -655,50 +654,41 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 		holds[d] = true
 	}
 
-	var errs, unread []error
+	var errs []error
 
-	recorded := map[[32]byte]bool{}
+	// RELEASED, AND HELD AGAIN: a registration that landed after this process's forget.
+	p.mu.Lock()
+	var again [][32]byte
 
-	for _, name := range names {
-		if r, found, err := p.rs.get(name); err != nil {
-			unread = append(unread, err)
-		} else if !found {
-			// LISTED, THEN NOT FOUND: a record removed since the listing, or its directory gone under
-			// it, which is could-not-tell, never a session the node does not hold.
-			unread = append(unread, fmt.Errorf("lambdamicrovm: %s's run record went between its listing and its read", name))
-		} else {
-			// A DIGEST THAT CANNOT BE MADE IS COULD-NOT-TELL, keeping the sweep from what it may name.
-			if d, err := digestOf(r); err != nil {
-				unread = append(unread, err)
-			} else {
-				recorded[d] = true
-			}
+	for d, at := range p.released {
+		switch {
+		case holds[d]:
+			again = append(again, d)
+		case time.Since(at) > releasedFor:
+			delete(p.released, d)
+		}
+	}
+	p.mu.Unlock()
+
+	for _, d := range again {
+		if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
+			errs = append(errs, fmt.Errorf("forget a released session held again: %w", err))
+
+			continue
 		}
 
+		p.cfg.Log.Info("had the gateway forget a released session it held again")
+	}
+
+	names, err := p.rs.names()
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+
+	for _, name := range names {
 		if err := p.keepName(ctx, name, holds); err != nil {
 			errs = append(errs, err)
 		}
-	}
-
-	// A REGISTRATION NO RECORD NAMES, a cancelled launch's that landed after its destroy's forget,
-	// is forgotten, unless a record or its digest could not be read, which leaves every one as it
-	// is; a record whose own registration failed holds back nothing else.
-	if len(unread) > 0 {
-		return errors.Join(append(unread, errs...)...)
-	}
-
-	for _, d := range held {
-		if recorded[d] {
-			continue
-		}
-
-		if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
-			errs = append(errs, fmt.Errorf("forget a session no record names: %w", err))
-
-			continue
-		}
-
-		p.cfg.Log.Info("had the gateway forget a session this node holds no record of")
 	}
 
 	return errors.Join(errs...)

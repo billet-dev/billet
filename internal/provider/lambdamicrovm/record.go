@@ -219,8 +219,14 @@ func (rs records) get(name string) (*record, bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 
+	// ONE DOCUMENT AND NOTHING AFTER IT: More() reports an array's or an object's next element, and
+	// passes a stray closing delimiter after the record.
 	var r record
-	if err := dec.Decode(&r); err != nil || dec.More() {
+	if err := dec.Decode(&r); err != nil {
+		return nil, false, fmt.Errorf("lambdamicrovm: %s's run record is not one billet wrote", name)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, false, fmt.Errorf("lambdamicrovm: %s's run record is not one billet wrote", name)
 	}
 
@@ -251,18 +257,8 @@ func (rs records) remove(name string) error {
 // names is every record's name, in order. A file that is no record's name, or the
 // directory unreadable, is an error: a listing that left a run out would answer short.
 func (rs records) names() ([]string, error) {
-	return rs.list(false)
-}
-
-// namesWhole is names, the directory's absence an error too: a sweep forgets what no record names,
-// so a directory gone (a mount lost, a disk replaced) must never read as no session held.
-func (rs records) namesWhole() ([]string, error) {
-	return rs.list(true)
-}
-
-func (rs records) list(whole bool) ([]string, error) {
 	entries, err := os.ReadDir(rs.dir)
-	if errors.Is(err, fs.ErrNotExist) && !whole {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 

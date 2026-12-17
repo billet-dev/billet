@@ -900,8 +900,8 @@ func TestAGatewaysPublicAddressesReachItsAdmission(t *testing.T) {
 }
 
 // A GATEWAY'S PUBLIC ADDRESSES ARE HELD TO THE RULE ITS SESSIONS ARE: one its file's own validation
-// takes and that rule refuses (the discard-only prefix) fails the gateway's check, its start and its
-// reload alike.
+// takes and that rule refuses (the discard-only prefix) fails the gateway's check, which its reload
+// asks, and its remote channel's start.
 func TestAGatewaysPublicAddressesAreHeldToItsRule(t *testing.T) {
 	t.Parallel()
 
@@ -912,9 +912,46 @@ func TestAGatewaysPublicAddressesAreHeldToItsRule(t *testing.T) {
 		t.Errorf("a public address the sessions' rule refuses: %v, want refused", err)
 	}
 
+	cert, _, err := gatewayKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := *cfg
+	start.ControlListen = "127.0.0.1:0"
+
+	if _, l, err := gatewayRemote(&start, cert); err == nil {
+		_ = l.Close()
+
+		t.Error("a remote channel started on a public address the sessions' rule refuses")
+	}
+
 	cfg.PublicAddresses = []string{"52.1.2.3"}
 
 	if err := checkGatewayAs(cfg, 0); err != nil {
 		t.Errorf("a public address: %v", err)
+	}
+}
+
+// A NODE'S NEXT KEY IS NEVER ITS CURRENT ONE: a next key that is the key the node presents rotates
+// nothing, and its promotion is refused before the gateway is asked.
+func TestANodesNextKeyIsNotItsCurrentOne(t *testing.T) {
+	t.Parallel()
+
+	node := remoteNodeConfig(t, "127.0.0.1:1", [32]byte{1})
+
+	if _, err := NodeGatewayKey(node, false); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := nodeGatewayKeyIn(node.Node.StateDir)
+
+	raw, err := os.ReadFile(filepath.Join(dir, nodeGatewayKeyName))
+	if err != nil || os.WriteFile(filepath.Join(dir, nodeGatewayKeyNext), raw, 0o600) != nil {
+		t.Fatalf("make the next key the current one: %v", err)
+	}
+
+	if _, err := PromoteNodeGatewayKey(t.Context(), node); err == nil || !strings.Contains(err.Error(), "is this node's key already") {
+		t.Errorf("a promotion of the current key: %v, want refused", err)
 	}
 }

@@ -112,6 +112,11 @@ type Provider struct {
 	dialing map[string]*sync.Mutex
 	// said is the MicroVM each name's unanswered read was said for.
 	said map[string]string
+	// released is each session this process asked the gateway to forget, by its digest, with when:
+	// the keeper's one evidence that a registration the gateway holds is one to forget, a cancelled
+	// launch's landing after its destroy's forget. A restart begins with none, so a node that lost
+	// its records never reads their absence as permission to forget anything.
+	released map[browsergateway.Digest]time.Time
 	// launching holds a name whose launch is under way, which nothing else of the provider
 	// acts on meanwhile.
 	launching map[string]*sync.Mutex
@@ -538,6 +543,19 @@ func (p *Provider) settle(ctx context.Context, r *record) error {
 	}
 
 	if r.Granted {
+		// RELEASED BY THIS PROCESS before the gateway is told, so a registration landing after this
+		// forget, while the destroy waits on its terminate or once its record is gone, is the
+		// keeper's to forget.
+		if d, err := digestOf(r); err == nil {
+			p.mu.Lock()
+			if p.released == nil {
+				p.released = map[browsergateway.Digest]time.Time{}
+			}
+
+			p.released[d] = time.Now()
+			p.mu.Unlock()
+		}
+
 		if err := p.forget(ctx, r); err != nil {
 			return err
 		}

@@ -486,10 +486,11 @@ func remoteSource(conn net.Conn) netip.Addr {
 	return a.AddrPort().Addr().Unmap()
 }
 
-// handleTLS is one remote connection: its handshake within handshakeWait, its request read with no
-// lock held (within unlistedWait for a key not listed as it is read, its address's count given back
-// through admitted once it is), then its admission decided, and a registration made, under the
-// admission's read lock, so a reload's swap comes before or after them both. Every other request is
+// handleTLS is one remote connection: its handshake within handshakeWait, then its node's share of
+// the gateway taken by the key's peeked name and its address's count given back through admitted (a
+// key not listed, or a node past its share, keeping its address's count and reading within
+// unlistedWait), its request read with no lock held, then its admission decided, and a registration
+// made, under the admission's read lock, so a reload's swap comes before or after them both. Every other request is
 // carried out after the lock is let go, a refusals proof and a probe among them: a probe asked by a
 // node a reload removed as it ran is still presented, recording at the edge only the gateway's own
 // address, which every probe does.
@@ -570,7 +571,7 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 	// node could keep, and a forget closes connections, which may wait on their peers.
 	// ONE NODE'S SHARE, counted at the peek or, for a node listed only since, once it is judged, and
 	// always before anything is registered: a request past it is refused and registers nothing.
-	busy := busyAtPeek
+	busy := busyAtPeek && ok
 
 	if ok && readErr == nil && !busy && counted == "" {
 		if s.openRemote(name) {
@@ -603,7 +604,7 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	// ADMITTED AFTER A PEEK THAT DID NOT LIST IT (a reload between them): its answer has the bound an
 	// admitted request has, not an unlisted one's second.
-	if ok && !listed && !busy {
+	if ok && !listed && counted != "" {
 		admitted()
 
 		if err := conn.SetDeadline(time.Now().Add(controlWait)); err != nil {
@@ -615,6 +616,11 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 	case busy:
 		s.Log.Info("the gateway's remote control channel refused a node holding as many of its slots as one may",
 			"node", name)
+
+		if err := conn.SetDeadline(time.Now().Add(unlistedWait)); err != nil {
+			return
+		}
+
 		writeControl(conn, controlAnswer{Error: controlRefusedBusy})
 	case !ok:
 		s.Log.Info("the gateway's remote control channel refused a peer it does not admit")

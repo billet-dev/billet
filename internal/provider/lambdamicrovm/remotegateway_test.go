@@ -13,7 +13,7 @@ import (
 	"math/big"
 	"os"
 	"slices"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -166,30 +166,40 @@ func TestARemovedNodeHoldsItsTeardownUntilItIsAdmittedAgain(t *testing.T) {
 	}
 }
 
-// THE KEEPER HAS THE GATEWAY FORGET WHAT NO RECORD NAMES: a registration that landed after its
-// destroy's forget (a cancelled launch's) is forgotten, and a recorded session's is kept.
-func TestTheKeeperForgetsARegistrationNoRecordNames(t *testing.T) {
+// THE KEEPER FORGETS ONLY WHAT ITS PROCESS RELEASED: a registration the gateway holds that no record
+// names and this process never released is kept, since its absence proves nothing; one this process
+// released and the gateway holds again (a cancelled launch's landing after its destroy's forget) is
+// forgotten; and a recorded session's is kept.
+func TestTheKeeperForgetsOnlyWhatItReleased(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
-	spec := browserSpec(t, "billet-ws-kept", []string{"example.com"})
+	kept, gone := browserSpec(t, "billet-ws-kept", nil), browserSpec(t, "billet-ws-gone", nil)
 
-	if _, err := r.launch(t, spec); err != nil {
-		t.Fatal(err)
+	for _, spec := range []provider.Spec{kept, gone} {
+		if _, err := r.launch(t, spec); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// ENDED BY ITS DESTROY, its bridge closed with it.
 	t.Cleanup(func() {
-		if _, err := r.p.Destroy(context.Background(), spec.Name); err != nil { //nolint:usetesting // t.Context() is cancelled before a cleanup runs
-			t.Errorf("end the session: %v", err)
+		if _, err := r.p.Destroy(context.Background(), kept.Name); err != nil { //nolint:usetesting // t.Context() is cancelled before a cleanup runs
+			t.Errorf("end the kept session: %v", err)
 		}
 	})
 
-	kept := mustDigest(t, mustRecord(t, r.p, spec.Name))
-	stray := browsergateway.Digest{9}
+	keptDigest := mustDigest(t, mustRecord(t, r.p, kept.Name))
+	goneDigest := mustDigest(t, mustRecord(t, r.p, gone.Name))
+
+	if td, err := r.p.Destroy(t.Context(), gone.Name); err != nil || td != provider.TeardownStopped {
+		t.Fatalf("destroy: %v, %v", td, err)
+	}
+
+	unknown := browsergateway.Digest{9}
 
 	r.g.mu.Lock()
-	r.g.held[stray] = []string{"example.com"}
+	r.g.held[goneDigest] = nil
+	r.g.held[unknown] = nil
 	r.g.mu.Unlock()
 
 	if err := r.p.keepOnce(t.Context()); err != nil {
@@ -197,12 +207,17 @@ func TestTheKeeperForgetsARegistrationNoRecordNames(t *testing.T) {
 	}
 
 	r.g.mu.Lock()
-	_, strayHeld := r.g.held[stray]
-	_, keptHeld := r.g.held[kept]
+	_, goneHeld := r.g.held[goneDigest]
+	_, unknownHeld := r.g.held[unknown]
+	_, keptHeld := r.g.held[keptDigest]
 	r.g.mu.Unlock()
 
-	if strayHeld {
-		t.Error("a registration no record names is still held")
+	if goneHeld {
+		t.Error("a registration this process released, held again, was kept")
+	}
+
+	if !unknownHeld {
+		t.Error("a registration this process never released was forgotten on its absence from the records")
 	}
 
 	if !keptHeld {
@@ -210,13 +225,13 @@ func TestTheKeeperForgetsARegistrationNoRecordNames(t *testing.T) {
 	}
 }
 
-// A RECORDS DIRECTORY GONE FORGETS NOTHING: the keeper's sweep reads it as could-not-tell, never as
-// no session held, so a mount lost never ends every session's way out.
-func TestAKeeperWithoutItsRecordsForgetsNothing(t *testing.T) {
+// A NODE THAT LOST ITS RECORDS, OR RESTARTED, FORGETS NOTHING: a provider made anew over the same
+// gateway, its records gone, released nothing, so every registration the gateway holds is kept.
+func TestANodeThatLostItsRecordsForgetsNothing(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
-	spec := browserSpec(t, "billet-ws-gone", nil)
+	spec := browserSpec(t, "billet-ws-lost", nil)
 
 	if _, err := r.launch(t, spec); err != nil {
 		t.Fatal(err)
@@ -228,8 +243,15 @@ func TestAKeeperWithoutItsRecordsForgetsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := r.p.keepOnce(t.Context()); err == nil {
-		t.Error("a keeper pass without its records directory answered nothing wrong")
+	again, err := New(r.p.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []*Provider{r.p, again} {
+		if err := p.keepOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	r.g.mu.Lock()
@@ -237,42 +259,14 @@ func TestAKeeperWithoutItsRecordsForgetsNothing(t *testing.T) {
 	r.g.mu.Unlock()
 
 	if !held {
-		t.Error("a keeper pass without its records directory had the gateway forget a session")
+		t.Error("a node that lost its records, or a new one over them, had the gateway forget a session")
 	}
 }
 
-// A RECORD THAT CANNOT BE READ KEEPS THE SWEEP FROM WHAT IT MAY NAME: the keeper forgets nothing
-// while any record is could-not-tell.
-func TestAnUnreadableRecordKeepsTheSweepBack(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t)
-	stray := browsergateway.Digest{7}
-
-	r.g.mu.Lock()
-	r.g.held[stray] = nil
-	r.g.mu.Unlock()
-
-	if err := os.WriteFile(r.p.rs.path("billet-ws-garbled"), []byte("{not a record"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := r.p.keepOnce(t.Context()); err == nil {
-		t.Error("a keeper pass over an unreadable record answered nothing wrong")
-	}
-
-	r.g.mu.Lock()
-	_, held := r.g.held[stray]
-	r.g.mu.Unlock()
-
-	if !held {
-		t.Error("a keeper pass over an unreadable record had the gateway forget a registration")
-	}
-}
-
-// A REGISTRATION LANDING WHILE A DESTROY WAITS ON ITS TERMINATE IS FORGOTTEN BY THE KEEPER'S NEXT PASS:
-// the destroy holds the name through its wait, and once its record is gone no record names it.
-func TestARegistrationLandingDuringADestroyIsForgottenAfterIt(t *testing.T) {
+// A REGISTRATION LANDING WHILE A DESTROY WAITS ON ITS TERMINATE IS THE KEEPER'S TO FORGET AT ONCE: the
+// destroy released it before its forget, so a keeper pass while the destroy still holds the name
+// forgets it, never waiting for the record to go.
+func TestARegistrationLandingDuringADestroyIsForgottenDuringIt(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
@@ -287,6 +281,10 @@ func TestARegistrationLandingDuringADestroyIsForgottenAfterIt(t *testing.T) {
 	r.l.terminating = make(chan struct{})
 	r.l.release = make(chan struct{})
 
+	var released sync.Once
+
+	release := func() { released.Do(func() { close(r.l.release) }) }
+
 	done := make(chan error, 1)
 
 	go func() {
@@ -294,19 +292,29 @@ func TestARegistrationLandingDuringADestroyIsForgottenAfterIt(t *testing.T) {
 		done <- err
 	}()
 
-	<-r.l.terminating
+	t.Cleanup(func() {
+		release()
+		<-done
+	})
 
-	// A CANCELLED LAUNCH'S REGISTRATION, landing after the destroy's forget.
+	select {
+	case <-r.l.terminating:
+	case err := <-done:
+		t.Fatalf("the destroy ended before its terminate: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the destroy did not reach its terminate within 10 s")
+	}
+
 	r.g.mu.Lock()
+	_, forgotten := r.g.held[d]
 	r.g.held[d] = []string{"example.com"}
 	r.g.mu.Unlock()
 
-	close(r.l.release)
-
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if forgotten {
+		t.Fatal("the destroy had not forgotten its session before its terminate")
 	}
 
+	// THE DESTROY HOLDS THE NAME, waiting on its terminate.
 	if err := r.p.keepOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -316,44 +324,89 @@ func TestARegistrationLandingDuringADestroyIsForgottenAfterIt(t *testing.T) {
 	r.g.mu.Unlock()
 
 	if held {
-		t.Error("a registration that landed during a destroy is still held after the keeper's next pass")
+		t.Error("a registration that landed while the destroy waited on its terminate is still held")
+	}
+
+	release()
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	done <- nil
+
+	if _, found, err := r.p.rs.get(spec.Name); err != nil || found {
+		t.Errorf("after the destroy its record: %v, %v, want gone", found, err)
 	}
 }
 
-// A RECORD GONE BETWEEN THE KEEPER'S LISTING AND ITS READ HOLDS ITS SWEEP BACK: listed, then not found,
-// is could-not-tell, never a session the node does not hold.
-func TestARecordGoneMidSweepKeepsTheSweepBack(t *testing.T) {
+// A RUN RECORD IS ONE DOCUMENT AND NOTHING AFTER IT: a record followed by a stray closing delimiter is
+// refused, never read as the record.
+func TestARunRecordIsOneDocument(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
-	first, second := browserSpec(t, "billet-ws-a", nil), browserSpec(t, "billet-ws-b", nil)
+	spec := browserSpec(t, "billet-ws-doc", nil)
 
-	for _, spec := range []provider.Spec{first, second} {
-		if _, err := r.launch(t, spec); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
 	}
 
-	d := mustDigest(t, mustRecord(t, r.p, first.Name))
-	stray := browsergateway.Digest{5}
+	t.Cleanup(func() { r.p.dropConns(spec.Name) })
 
-	// THE FIRST REGISTERED AGAIN BY THE KEEPER, which removes the second's record as it does, after
-	// the listing named it and before its read.
-	r.g.mu.Lock()
-	delete(r.g.held, d)
-	r.g.held[stray] = nil
-	r.g.onRegister = func() { _ = os.Remove(r.p.rs.path(second.Name)) }
-	r.g.mu.Unlock()
+	path := r.p.rs.path(spec.Name)
 
-	if err := r.p.keepOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "between its listing and its read") {
-		t.Errorf("a keeper pass whose record went mid-sweep: %v, want could-not-tell", err)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, append(body, '}'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := r.p.rs.get(spec.Name); err == nil {
+		t.Error("a run record with a stray closing delimiter after it was read")
+	}
+}
+
+// A RELEASING RECORD IS EVIDENCE ACROSS A RESTART: a node that restarted mid-release released nothing
+// in its new process, yet its record says the session is being released, so the keeper forgets the
+// registration the gateway still holds for it.
+func TestAReleasingRecordIsEvidenceAcrossARestart(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	spec := browserSpec(t, "billet-ws-mid", nil)
+
+	if _, err := r.launch(t, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { r.p.dropConns(spec.Name) })
+
+	rec := mustRecord(t, r.p, spec.Name)
+	d := mustDigest(t, rec)
+	rec.Releasing = true
+
+	if err := r.p.rs.put(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := New(r.p.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := again.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 
 	r.g.mu.Lock()
-	_, held := r.g.held[stray]
+	_, held := r.g.held[d]
 	r.g.mu.Unlock()
 
-	if !held {
-		t.Error("a keeper pass whose record went mid-sweep had the gateway forget a registration")
+	if held {
+		t.Error("a releasing record's registration was kept by a node that restarted mid-release")
 	}
 }

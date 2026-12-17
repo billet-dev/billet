@@ -856,6 +856,17 @@ func TestAProbeTakesNoOpenPlace(t *testing.T) {
 	if !errors.Is(err, ErrControl) || !strings.Contains(err.Error(), "names another edge, or none") {
 		t.Errorf("a probe beside a node's held requests: %v, want the gateway's answer that it names no edge", err)
 	}
+
+	// THE HELD REQUESTS STILL HELD as the probe was answered, and each answered once released.
+	if got := r.provedCount(); got != remoteOpen {
+		t.Errorf("%d proofs begun as the probe was answered, want the %d held", got, remoteOpen)
+	}
+
+	for _, err := range h.all() {
+		if err != nil {
+			t.Errorf("a held request: %v", err)
+		}
+	}
 }
 
 // AN ADMITTED NODE IS HELD TO ITS SHARE OF THE GATEWAY'S SLOTS whatever its client does: a request of
@@ -936,19 +947,17 @@ func TestANodesSilentConnectionsCountAgainstItsShare(t *testing.T) {
 		return r.server.openBy["a"]
 	}
 
-	for range maxRemoteConnsPerNode {
+	// EACH COUNTED BEFORE THE NEXT IS DIALLED, so the address's share, given back as each is admitted,
+	// is never crowded by the test's own dials.
+	for i := range maxRemoteConnsPerNode {
 		c, err := dialer.DialContext(t.Context(), "tcp", r.addr)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		t.Cleanup(func() { _ = c.Close() })
-	}
 
-	for deadline := time.Now().Add(5 * time.Second); held() < maxRemoteConnsPerNode; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of the node's silent connections counted, want %d", held(), maxRemoteConnsPerNode)
-		}
+		waitFor(t, "a silent connection counted against its node", func() bool { return held() == i+1 })
 	}
 
 	if _, err := r.node(ka).Registered(t.Context()); err == nil || !strings.Contains(err.Error(), "as many of this node's") {

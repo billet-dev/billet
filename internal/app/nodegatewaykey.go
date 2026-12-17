@@ -196,6 +196,13 @@ func PromoteNodeGatewayKey(ctx context.Context, cfg *config.Config) ([32]byte, e
 		return digest, err
 	}
 
+	// A NEXT KEY THAT IS THE CURRENT ONE rotates nothing, though the gateway admits it.
+	if _, now, err := ownKey(dir, nodeGatewayKeyName, nodeGatewayKeyWho, x509.ExtKeyUsageClientAuth, false); err == nil &&
+		now == digest {
+		return digest, fmt.Errorf("billet: the next key %x is this node's key already; remove %s and rotate again",
+			digest, filepath.Join(dir, nodeGatewayKeyNext))
+	}
+
 	rc, err := remoteGateway(cfg.Node.StateDir, b.Gateway.Control)
 	if err != nil {
 		return digest, err
