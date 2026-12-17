@@ -1018,6 +1018,11 @@ func (c *Converger) DisableCmd(label string) string {
 // ManagerName is what billet calls this service manager in a sentence.
 func (c *Converger) ManagerName() string { return "launchd" }
 
+// StopTimer refuses, as StartTimer does: launchd has no timer units.
+func (c *Converger) StopTimer(_ context.Context, unit string) error {
+	return fmt.Errorf("%s: launchd has no timer units, so there is nothing to stop", unit)
+}
+
 // StartTimer refuses: launchd has no timer units. The scheduled maintenance a
 // Mac runs is the two oneshot agents EnableScheduled installs, and `up` asks the
 // manager's name before it reaches for this.

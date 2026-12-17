@@ -84,7 +84,7 @@ func TestUpArmsTheRefreshTimerOnADockerNodeRunningBilletsImage(t *testing.T) {
 		}
 
 		f := &fakeConverger{}
-		enableTimers(t.Context(), processEnv(), f, cfg, lifeops.UpRequest{})
+		enableTimers(t.Context(), processEnv(), f, cfg, lifeops.UpRequest{}, true)
 
 		got := slices.Contains(f.trace, "enable "+deploy.ImagesRefreshTimerName)
 		if got != tc.want {
