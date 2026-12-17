@@ -583,14 +583,24 @@ func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
 
 	const target = "fsap-0123456789abcdef0"
 
-	for name, set := range map[string]string{
-		"a window that does not read": `UPDATE home_removals SET attempted_until = '2026-01-01 garbage' WHERE id = $1`,
-		"a phase none of the three":   `UPDATE home_removals SET phase = '' WHERE id = $1`,
-	} {
-		r, err := a.BeginHomeRemoval(ctx, 94, int64(len(name)), config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
-			target, "operator")
+	user := int64(0)
+
+	// damaged is a removal claimed by run-a for a minute, if claimed, then set as set says.
+	damaged := func(claimed bool, set string) string {
+		t.Helper()
+
+		user++
+
+		r, err := a.BeginHomeRemoval(ctx, 94, user, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+			"operator")
 		if err != nil {
 			t.Fatal(err)
+		}
+
+		if claimed {
+			if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -601,33 +611,50 @@ func TestARowThisLedgerNeverWroteIsNeverClaimed(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); !errors.Is(err,
-			ErrHomeRemovalRefused) {
-			t.Errorf("a claim of %s answered %v; want it refused", name, err)
+		return r.ID
+	}
+
+	for name, set := range map[string]string{
+		"a window that does not read": `UPDATE home_removals SET attempted_until = '2026-01-01 garbage', run = 'x' ` +
+			`WHERE id = $1`,
+		// ONE MINUTE AHEAD, BUT SORTING BEFORE NOW AS TEXT.
+		"a window in another zone": `UPDATE home_removals SET attempted_until = '2026-12-02T01:01:00.000000000-08:00', ` +
+			`run = 'x' WHERE id = $1`,
+		"a phase none of the three": `UPDATE home_removals SET phase = '' WHERE id = $1`,
+		"a window without a run": `UPDATE home_removals SET attempted_until = '2026-12-01T09:00:00.000000000Z' ` +
+			`WHERE id = $1`,
+		"a run without a window": `UPDATE home_removals SET run = 'x' WHERE id = $1`,
+	} {
+		id := damaged(false, set)
+
+		if err := a.ClaimHomeRemovalRun(ctx, id, target, "run-b", at.Add(time.Minute)); !errors.Is(err,
+			ErrHomeRemovalDamaged) {
+			t.Errorf("a claim of %s answered %v; want it refused, damaged", name, err)
+		}
+
+		if err := a.AbandonHomeRemoval(ctx, id, "operator ana"); !errors.Is(err, ErrHomeRemovalDamaged) {
+			t.Errorf("an abandon of %s answered %v; want it refused, damaged", name, err)
 		}
 	}
 
-	// A RUN THAT HOLDS A REMOVAL WHOSE PHASE WAS BLANKED SINCE takes no step at it.
-	held, err := a.BeginHomeRemoval(ctx, 94, 99, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
-		"operator")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A RUN THAT HOLDS A REMOVAL DAMAGED SINCE takes no step of it, a delete's claim among them.
+	for name, set := range map[string]string{
+		"its phase blanked":  `UPDATE home_removals SET phase = '' WHERE id = $1`,
+		"its window garbled": `UPDATE home_removals SET attempted_until = '9999-garbage' WHERE id = $1`,
+		"its window blanked": `UPDATE home_removals SET attempted_until = '' WHERE id = $1`,
+		"emptied, garbled": `UPDATE home_removals SET phase = 'emptied', attempted_until = '9999-garbage' ` +
+			`WHERE id = $1`,
+	} {
+		id := damaged(true, set)
 
-	if err := a.ClaimHomeRemovalRun(ctx, held.ID, target, "run-a", at.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+		if err := a.AttemptHomeRemoval(ctx, id, HomeRemovalAdmitted, target, "run-a",
+			at.Add(time.Minute)); !errors.Is(err, ErrHomeRemovalRefused) {
+			t.Errorf("a step of a removal %s answered %v; want it refused", name, err)
+		}
 
-	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE home_removals SET phase = '' WHERE id = $1`, held.ID)
-
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := a.AttemptHomeRemoval(ctx, held.ID, "", target, "run-a", at.Add(time.Minute)); !errors.Is(err,
-		ErrHomeRemovalRefused) {
-		t.Errorf("a step at no phase answered %v; want it refused", err)
+		if err := a.ClaimHomeRemovalDeleting(ctx, id, target, "run-a", at.Add(time.Minute)); !errors.Is(err,
+			ErrHomeRemovalRefused) {
+			t.Errorf("a delete's claim of a removal %s answered %v; want it refused", name, err)
+		}
 	}
 }

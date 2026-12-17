@@ -61,6 +61,43 @@ type HomeRemoval struct {
 	Run string
 }
 
+// ErrHomeRemovalDamaged is a removal whose record holds what this ledger never writes: a phase none of
+// the three, a window that is not one of its timestamps, or a run without a window or a window without
+// a run. Whether a step of it may still run cannot be told, so no run claims it and no abandon gives it
+// up.
+var ErrHomeRemovalDamaged = errors.New("the home removal's record holds what this ledger never writes")
+
+// removalWindow reads removal id in q and answers it with its window, held to what this ledger writes:
+// refused for a removal not recorded, ErrHomeRemovalDamaged for one it never wrote, and the read's own
+// error for anything else. A window never attempted is the zero time.
+func removalWindow(ctx context.Context, q state.WriteOps, id string) (ledgerdb.HomeRemoval, time.Time, error) {
+	r, err := q.ReadHomeRemoval(ctx, id)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return r, time.Time{}, fmt.Errorf("%w: home removal %s is not recorded", ErrHomeRemovalRefused, id)
+	case err != nil:
+		return r, time.Time{}, fmt.Errorf("alloc: read home removal %s: %w", id, err)
+	case !knownRemovalPhase(r.Phase):
+		return r, time.Time{}, fmt.Errorf("%w: %w: removal %s's phase %q", ErrHomeRemovalRefused,
+			ErrHomeRemovalDamaged, id, r.Phase)
+	case (r.Run == "") != (r.AttemptedUntil == ""):
+		return r, time.Time{}, fmt.Errorf("%w: %w: removal %s's run %q and window %q", ErrHomeRemovalRefused,
+			ErrHomeRemovalDamaged, id, r.Run, r.AttemptedUntil)
+	case r.AttemptedUntil == "":
+		return r, time.Time{}, nil
+	}
+
+	// ONE OF ITS OWN TIMESTAMPS, BYTE FOR BYTE, since the queries compare them as text.
+	until, err := time.Parse(timestampFormat, r.AttemptedUntil)
+	if err != nil || ts(until) != r.AttemptedUntil {
+		return r, time.Time{}, fmt.Errorf("%w: %w: removal %s's window %q", ErrHomeRemovalRefused,
+			ErrHomeRemovalDamaged, id, r.AttemptedUntil)
+	}
+
+	return r, until, nil
+}
+
 // knownRemovalPhase is whether phase is one an open removal moves through.
 func knownRemovalPhase(phase string) bool {
 	return phase == HomeRemovalAdmitted || phase == HomeRemovalEmptied || phase == HomeRemovalDeleting
@@ -317,23 +354,14 @@ func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark 
 		q := state.WriteQueries(tx)
 		now := ts(a.now())
 
-		r, err := q.ReadHomeRemoval(ctx, id)
+		// A WINDOW THAT DOES NOT READ AS ONE THIS LEDGER WRITES IS NO WINDOW THAT HAS PASSED.
+		r, _, err := removalWindow(ctx, q, id)
 
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("%w: home removal %s is not recorded", ErrHomeRemovalRefused, id)
 		case err != nil:
-			return fmt.Errorf("alloc: read home removal %s: %w", id, err)
+			return err
 		case r.State != "removing":
 			return fmt.Errorf("%w: home removal %s is not open", ErrHomeRemovalRefused, id)
-		}
-
-		// A WINDOW THAT DOES NOT READ AS ONE IS NO WINDOW THAT HAS PASSED.
-		if r.AttemptedUntil != "" {
-			if _, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil); err != nil {
-				return fmt.Errorf("%w: removal %s's window %q does not read, so whether a step of it still runs "+
-					"cannot be told", ErrHomeRemovalRefused, id, r.AttemptedUntil)
-			}
 		}
 
 		var n int64
@@ -379,20 +407,10 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 			return fmt.Errorf("%w: a run of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
 		}
 
-		// A ROW THAT DOES NOT READ AS ONE THIS LEDGER WRITES, a window or a phase it never wrote, is
-		// could-not-tell, never one whose window has passed.
-		if r, err := q.ReadHomeRemoval(ctx, id); err == nil {
-			if !knownRemovalPhase(r.Phase) {
-				return fmt.Errorf("%w: removal %s's phase %q is none this ledger writes", ErrHomeRemovalRefused, id,
-					r.Phase)
-			}
-
-			if r.AttemptedUntil != "" {
-				if _, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil); err != nil {
-					return fmt.Errorf("%w: removal %s's window %q does not read, so whether a step of it still runs "+
-						"cannot be told", ErrHomeRemovalRefused, id, r.AttemptedUntil)
-				}
-			}
+		// A ROW THAT DOES NOT READ AS ONE THIS LEDGER WRITES is could-not-tell, never one whose window
+		// has passed.
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return err
 		}
 
 		n, err := q.ClaimHomeRemovalRun(ctx, ledgerdb.ClaimHomeRemovalRunParams{ID: id, Target: target, Run: run,
@@ -459,7 +477,18 @@ func (a *Allocator) homeRemovalStep(ctx context.Context, id string, until time.T
 			return fmt.Errorf("%w: a step of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
 		}
 
-		n, err := write(state.WriteQueries(tx), ts(now))
+		q := state.WriteQueries(tx)
+
+		// THE WINDOW THE STEP EXTENDS IS ONE THIS LEDGER WROTE AND NOT YET PASSED, read by its time.
+		switch _, held, err := removalWindow(ctx, q, id); {
+		case err != nil:
+			return err
+		case !held.After(now):
+			return fmt.Errorf("%w: home removal %s's window passed, so this run takes no step", ErrHomeRemovalRefused,
+				id)
+		}
+
+		n, err := write(q, ts(now))
 		if err != nil {
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
 		}

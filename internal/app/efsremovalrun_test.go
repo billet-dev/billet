@@ -47,8 +47,10 @@ type runHomes struct {
 	// is written, holding the lock.
 	authorizeErr error
 	authorityErr error
-	// unknownSaid answers every read could-not-tell with no error, as no reader should.
+	// unknownSaid answers every read could-not-tell with no error, as no reader should; reads counts the
+	// reads that got past authorityErr.
 	unknownSaid    bool
+	reads          int
 	afterAuthorize func(h *runHomes)
 	// stillThere is how many more deletes EFS still describes a target after, untaken;
 	// goneButDescribed how many take it and still answer it described.
@@ -81,11 +83,12 @@ func (h *runHomes) inWindow(ctx context.Context, what string) {
 		return
 	}
 
-	// THE DEADLINE ON ITS OWN, by the wall clock it runs on: never past a step's bound from now.
-	if bounded && time.Until(deadline) > removalStepBound {
+	// THE DEADLINE ON ITS OWN, by the wall clock it runs on: a send's context neither ended nor past a
+	// step's bound from now.
+	if left := time.Until(deadline); ctx.Err() != nil || bounded && (left <= 0 || left > removalStepBound) {
 		h.mu.Lock()
-		h.outside = append(h.outside, fmt.Sprintf("%s (deadline %s away, past a step's %s)", what,
-			time.Until(deadline), removalStepBound))
+		h.outside = append(h.outside, fmt.Sprintf("%s (deadline %s away, %v, a step's bound %s)", what,
+			time.Until(deadline), ctx.Err(), removalStepBound))
 		h.mu.Unlock()
 	}
 
@@ -121,6 +124,8 @@ func (h *runHomes) RemovalAuthority(ctx context.Context, target, authority strin
 	if h.authorityErr != nil {
 		return authorityUnknown, "", h.authorityErr
 	}
+
+	h.reads++
 
 	if h.unknownSaid {
 		return authorityUnknown, "", nil
@@ -1189,8 +1194,14 @@ func TestAFirstReadThatCouldNotTellTagsNothing(t *testing.T) {
 	f := newRunFixture(t)
 	f.homes.unknownSaid = true
 
-	if r, err := f.remove(t); err == nil || !r.Open || len(f.homes.authorized) != 0 || len(f.emptier.asks) != 0 {
-		t.Fatalf("remove: %+v, %v, tagged %v, %d asks; want it open, nothing tagged or sent", r, err,
-			f.homes.authorized, len(f.emptier.asks))
+	r, err := f.remove(t)
+	if err == nil || !strings.Contains(err.Error(), "could not be told") || !r.Open || r.Run == "" {
+		t.Fatalf("remove: %+v, %v; want it claimed and open, saying what it could not tell", r, err)
+	}
+
+	if f.homes.reads != 1 || len(f.homes.authorized) != 0 || len(f.homes.readied) != 0 || len(f.emptier.asks) != 0 ||
+		len(f.homes.deleted) != 0 {
+		t.Errorf("read %d times, tagged %v, readied %v, %d asks, deleted %v; want the one read and nothing sent",
+			f.homes.reads, f.homes.authorized, f.homes.readied, len(f.emptier.asks), f.homes.deleted)
 	}
 }
