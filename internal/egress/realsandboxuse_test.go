@@ -1,6 +1,7 @@
 package egress_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,15 @@ func TestEveryRealEgressTestRunsInASandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// THE ONE THAT RUNS BESIDE A NODE ON PURPOSE (#1300): it proves the exclusion in the namespace a
+	// production node owns, builds nothing unless that node holds it, and refuses every takeover, so
+	// it can write nothing there whatever it meets.
+	missing = slices.DeleteFunc(missing, func(finding string) bool {
+		name, _, _ := strings.Cut(finding, ":")
+
+		return name == "TestRealEgressExclusionRefusesBesideTheNode"
+	})
 
 	if len(missing) > 0 {
 		t.Fatalf("these real tests could run beside a production node:\n%s", strings.Join(missing, "\n"))

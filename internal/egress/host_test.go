@@ -3112,3 +3112,43 @@ func TestARoutedGuestsStorageComesAheadOfItsRefusals(t *testing.T) {
 		t.Errorf("a routed guest's closed storage network is not reset first:\n%s", closed)
 	}
 }
+
+// A TAKEOVER REFUSED BY refuseTakeover WRITES NOTHING (#1300): a host whose exclusion is free, its
+// record naming another holder that has gone, is asked whether it may take the tables over, and
+// refused writes no record, no identity, no table and no sweep, and owns nothing; which is what lets
+// the real test beside a production node build a second host there.
+func TestARefusedTakeoverWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := aHost(t, f)
+	h.refuseTakeover = true
+
+	gone := "pid=1 state_dir=" + strconv.Quote(filepath.Join(t.TempDir(), "gone")) + "\n"
+	if err := os.WriteFile(HolderPath(h.owner.path), []byte(gone), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.Prepare(t.Context())
+	h.Reconcile(t.Context(), nil)
+
+	if err := h.Ready(); !errors.Is(err, errTakeoverRefused) {
+		t.Fatalf("Ready = %v, want the takeover refused", err)
+	}
+
+	if h.Owns() {
+		t.Fatal("a refused takeover owns the tables")
+	}
+
+	if raw, err := os.ReadFile(HolderPath(h.owner.path)); err != nil || string(raw) != gone {
+		t.Fatalf("the holder's record = %q, %v, want it as it was", raw, err)
+	}
+
+	if _, err := os.Stat(HolderIDPath(h.owner.path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an identity record was written: %v", err)
+	}
+
+	if scripts := f.allScripts(); len(scripts) != 0 {
+		t.Fatalf("a refused takeover wrote to the tables: %q", scripts)
+	}
+}
