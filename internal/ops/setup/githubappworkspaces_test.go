@@ -740,7 +740,7 @@ func TestAWorkspacesCreateRefusesBeforeTheAppExists(t *testing.T) {
 			}
 
 			return path
-		}, nil, "a broker mints no workspaces App token yet"},
+		}, nil, "create the workspaces App where the broker's keys live"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer

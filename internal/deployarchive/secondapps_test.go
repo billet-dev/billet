@@ -546,3 +546,42 @@ func TestACarriedKeyNeverLandsAtAnOmittedAppsPath(t *testing.T) {
 		t.Fatalf("a key at an omitted App's path planned %+v, refusals %v", plan.Actions, plan.Refusals)
 	}
 }
+
+// A HOST WHOSE BROKER HOLDS ITS KEYS NOW LEAVES AN ARCHIVE'S SECOND APP KEY IN THE ARCHIVE (ADR-025's
+// amendment, #2149), as it does the runner App's: its config names the App by its ids alone, so there
+// is no file to install it at, and that is no reason to refuse the restore.
+func TestASecondAppsKeyStaysInTheArchiveOnAHostOnABroker(t *testing.T) {
+	src := newDeployment(t)
+	dest := filepath.Join(t.TempDir(), "archive")
+
+	if _, err := backupWithSecondApps(t, src, dest, []SecondAppKey{{SecondAppIdentity: workspacesOf,
+		PEM: otherAppKeyPEM(t)}}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	a, err := Open(t.Context(), dest)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	tgt := targetWithWorkspaces(t)
+	tgt.KeysWithBroker = true
+	tgt.SecondApps[0].KeyPath = ""
+
+	plan, err := PlanRestore(t.Context(), a, tgt)
+	if err != nil {
+		t.Fatalf("PlanRestore: %v", err)
+	}
+
+	for _, r := range plan.Refusals {
+		if strings.Contains(r.What, "workspaces") {
+			t.Errorf("a brokered host refused the archive's second App key: %v", r)
+		}
+	}
+
+	for _, act := range plan.Actions {
+		if act.Entry == workspacesOf.Entry() && act.Disposition == Install {
+			t.Errorf("a brokered host installs a second App's key: %+v", act)
+		}
+	}
+}
