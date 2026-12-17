@@ -1379,7 +1379,7 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool, named Ru
 		// AN OPEN ROUTED GUEST (a browser session an older node started, before #1469 made a
 		// session's egress a full workspace's) HAS NO RESOLVER BUT ITS OWN: its namespace
 		// sends DNS to its veth, where nothing else listens, so its observation is put back
-		// from its file's gateway and upstream, or it resolves nothing until it ends (#1307).
+		// from its file's gateway and upstream, or it is closed (#1307, #2224).
 		settled = h.restoreObserved(ctx, file)
 	default:
 		h.restoreRules(ctx, file)
@@ -1419,38 +1419,46 @@ func (h *Host) loseNamed(ctx context.Context, key string, named Running, why err
 }
 
 // restoreObserved puts a running open routed guest's resolver and rules back from its file,
-// answering whether it could: a handover took them off, and nothing else answers its DNS.
+// answering whether it settled it: a handover took them off, and nothing else answers its DNS.
 func (h *Host) restoreObserved(ctx context.Context, file attachmentFile) bool {
 	h.log.Info("giving a running routed guest its resolver back, which the last process handed over",
 		"guest", file.Key)
 
-	if err := h.restoreFrom(ctx, file); err != nil {
-		// ONE THAT WOULD REACH ADDRESSES THE NODE CANNOT SAY IT REFUSES IS CLOSED (#1512), which owns it
-		// from here; its record read again at every sweep.
-		if errors.Is(err, ErrOwnAddressUnheld) {
-			h.loseOpenRouted(ctx, &attached{Attachment: Attachment{Key: file.Key, Interface: file.Interface,
-				Network: file.Network, Kind: file.Kind}}, file, err)
+	err := h.restoreFrom(ctx, file)
+	if err == nil {
+		return true
+	}
 
-			return true
-		}
-
-		h.log.Error("could not give a running routed guest its resolver back, so it resolves nothing; this is "+
-			"tried again at the next recovery", "guest", file.Key, "error", err)
+	// A NAME ANOTHER GUEST HOLDS IS THAT GUEST'S, its traffic under that guest's rules: nothing of
+	// this one's is written there, so it is not booked closed, and it is asked again at the next
+	// recovery, as a lost guest's name another holds is (loseNamed).
+	if held := h.heldByAnother(file.Key, file.Interface); held != nil {
+		h.log.Error("could not give a running routed guest its rules back, since another guest holds the "+
+			"interface its record names; this is tried again at the next recovery", "guest", file.Key,
+			"error", held)
 
 		return false
 	}
 
+	// ANY OTHER RESTORE THAT FAILS CLOSES IT (#1512, #2224): one that would reach addresses the node
+	// cannot say it refuses, and one whose restore failed any other way (no mark, an nft write), which
+	// would otherwise run with no rules at all, its refusal of the host's own and internal ranges
+	// among them. Lost, it is closed whole, and served again once a restore succeeds (tendLost).
+	h.loseOpenRouted(ctx, &attached{Attachment: Attachment{Key: file.Key, Interface: file.Interface,
+		Network: file.Network, Kind: file.Kind}}, file, err)
+
 	return true
 }
 
-// loseOpenRouted loses an open routed guest a restore refused for its own addresses (#1512): closed
-// whole, as a list's guest would be, its job owed no end (it had no list), its report incomplete.
+// loseOpenRouted loses an open routed guest whose rules could not be restored from its record, read
+// whole (#1512, #2224): closed whole, as a list's guest would be, its job owed no end (it had no
+// list), its rules said unrestored, never its record unread.
 func (h *Host) loseOpenRouted(ctx context.Context, a *attached, file attachmentFile, why error) {
 	h.mu.Lock()
 	a.mark = cmp.Or(a.mark, h.unrestored[file.Key])
 	h.mu.Unlock()
 
-	h.lose(ctx, a, loss{file: &file, unknown: true, why: why})
+	h.lose(ctx, a, loss{file: &file, why: why})
 }
 
 // settleGone clears what a guest that has gone left behind with no interface dispatching to
