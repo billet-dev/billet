@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -867,4 +868,209 @@ func TestAListSweepsRootRecordsNoLifecycleRecordNames(t *testing.T) {
 	if record, found, err := h.p.rootRecordOf(theInstance); err != nil || !found || record.kind != rootStore {
 		t.Fatalf("the live lease's root record = %+v, %t, %v, want it kept", record, found, err)
 	}
+}
+
+// A ROOT DISK KEPT FOR ANOTHER STORE IS FORGOTTEN, AND NOTHING ELSE IS (#1383): with its jail gone and
+// the node configured with another store since, its lifecycle record is kept on every List; ForgetRoot
+// marks it released, saying the store it was kept for, and the next List finishes the lease's cleanup,
+// discarding nothing anywhere. A jail still there, a store this node holds, one that cannot be told,
+// another deployment's record, no record, or a name that is no lease, each refuses with the record kept.
+func TestARootKeptForAnotherStoreIsForgotten(t *testing.T) {
+	t.Parallel()
+
+	kept := func(t *testing.T) *harness {
+		t.Helper()
+
+		h := newHarness(t)
+		h.disk.rootStore = "ceph:aaaa/billet-cache"
+		h.launch(t)
+
+		if err := h.p.jailFor(theInstance).remove(); err != nil {
+			t.Fatalf("remove the jail as a crash after its removal leaves it: %v", err)
+		}
+
+		h.disk.mu.Lock()
+		h.disk.rootStore, h.disk.rootStoreNow = "ceph:bbbb/billet-cache", "ceph:bbbb/billet-cache"
+		h.disk.mu.Unlock()
+
+		if _, err := h.p.List(t.Context()); err != nil {
+			t.Fatalf("List: %v", err)
+		}
+
+		if _, err := os.Stat(h.p.lifecycleFile(theInstance)); err != nil {
+			t.Fatalf("the lease's record was not kept for its store: %v", err)
+		}
+
+		return h
+	}
+
+	t.Run("forgotten", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+
+		store, err := h.p.ForgetRoot(t.Context(), theInstance)
+		if err != nil || store != "ceph:aaaa/billet-cache" {
+			t.Fatalf("ForgetRoot = %q, %v; want the store it was kept for", store, err)
+		}
+
+		if _, err := h.p.List(t.Context()); err != nil {
+			t.Fatalf("the List after the forget: %v", err)
+		}
+
+		for _, path := range []string{h.p.lifecycleFile(theInstance), h.p.rootRecordFile(theInstance),
+			h.p.reservationFile(theInstance)} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the finished cleanup left %s: %v", path, err)
+			}
+		}
+
+		if discards, _ := rootDiscards(h); discards != 0 {
+			t.Fatalf("a forgotten root disk was discarded %d times", discards)
+		}
+
+		noClaims(t, h)
+	})
+
+	refused := func(t *testing.T, h *harness, id string) {
+		t.Helper()
+
+		before, readErr := os.ReadFile(h.p.rootRecordFile(theInstance))
+		_, linkBefore := os.Lstat(h.p.reservationFile(theInstance))
+
+		if store, err := h.p.ForgetRoot(t.Context(), id); err == nil {
+			t.Fatalf("ForgetRoot = %q, nil; want it refused", store)
+		}
+
+		after, afterErr := os.ReadFile(h.p.rootRecordFile(theInstance))
+		if !bytes.Equal(after, before) || (readErr == nil) != (afterErr == nil) {
+			t.Fatalf("a refused forget changed the root record: %q (%v), then %q (%v)", before, readErr, after, afterErr)
+		}
+
+		// AND ITS BINDING: a record made bound where it was not turns a discard by name into none.
+		if _, linkAfter := os.Lstat(h.p.reservationFile(theInstance)); (linkBefore == nil) != (linkAfter == nil) {
+			t.Fatalf("a refused forget changed the root record's binding: %v, then %v", linkBefore, linkAfter)
+		}
+	}
+
+	// A RECORD THAT KEEPS NO STORE IS NOTHING TO FORGET: one an older binary left unbound, or of a disk that
+	// names no store, is discarded by name here, and one of none or released discards nothing already.
+	for name, record := range map[string]string{"byname": "byname\n", "none": "none\n", "released": "released\n"} {
+		t.Run("a record of "+name, func(t *testing.T) {
+			t.Parallel()
+
+			h := kept(t)
+
+			if err := os.WriteFile(h.p.rootRecordFile(theInstance), []byte(record), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			refused(t, h, theInstance)
+		})
+	}
+
+	t.Run("a record no reservation binds", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+
+		if err := os.Remove(h.p.reservationFile(theInstance)); err != nil {
+			t.Fatal(err)
+		}
+
+		refused(t, h, theInstance)
+	})
+
+	t.Run("a jail still there", func(t *testing.T) {
+		t.Parallel()
+
+		// ITS ROOT IN ANOTHER STORE TOO, so only the jail refuses.
+		h := newHarness(t)
+		h.disk.rootStore = "ceph:aaaa/billet-cache"
+		h.launch(t)
+
+		h.disk.mu.Lock()
+		h.disk.rootStore, h.disk.rootStoreNow = "ceph:bbbb/billet-cache", "ceph:bbbb/billet-cache"
+		h.disk.mu.Unlock()
+
+		refused(t, h, theInstance)
+	})
+
+	// A ROOT A LOCAL DISK HOLDS WHEREVER IT WAS RECORDED, as a pool's volume is (thinroot.RootStore),
+	// though the store a clone is made in now is another: the node's to discard, never forgotten.
+	t.Run("a root the node's disk holds", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+
+		h.disk.mu.Lock()
+		h.disk.rootStoreLocal = true
+		h.disk.mu.Unlock()
+
+		refused(t, h, theInstance)
+	})
+
+	t.Run("a store this node holds", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+
+		h.disk.mu.Lock()
+		h.disk.rootStore, h.disk.rootStoreNow = "ceph:aaaa/billet-cache", "ceph:aaaa/billet-cache"
+		h.disk.mu.Unlock()
+
+		refused(t, h, theInstance)
+	})
+
+	t.Run("a store that cannot be told", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+
+		h.disk.mu.Lock()
+		h.disk.rootStoreErr = errors.New("ceph: the cluster did not answer")
+		h.disk.mu.Unlock()
+
+		refused(t, h, theInstance)
+	})
+
+	t.Run("another deployment's", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+
+		stranger, err := New(otherTestDeployment, h.p.cfg, &fakeDisk{device: "/dev/rbd1", rootStore: "ceph:cccc/billet-cache",
+			rootStoreNow: "ceph:cccc/billet-cache"})
+		if err != nil {
+			t.Fatalf("New for the second deployment: %v", err)
+		}
+
+		before, err := os.ReadFile(h.p.rootRecordFile(theInstance))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if store, err := stranger.ForgetRoot(t.Context(), theInstance); err == nil {
+			t.Fatalf("another deployment forgot this one's root disk, kept for %q", store)
+		}
+
+		after, err := os.ReadFile(h.p.rootRecordFile(theInstance))
+		if err != nil || !bytes.Equal(after, before) {
+			t.Fatalf("another deployment changed this one's root record: %q, then %q (%v)", before, after, err)
+		}
+	})
+
+	t.Run("no lifecycle record", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		refused(t, h, theInstance)
+	})
+
+	t.Run("no lease", func(t *testing.T) {
+		t.Parallel()
+
+		h := kept(t)
+		refused(t, h, "not-a-lease")
+	})
 }
