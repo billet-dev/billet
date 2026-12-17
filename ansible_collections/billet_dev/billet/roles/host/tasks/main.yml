@@ -810,7 +810,6 @@
           - billet_gateway_config.resolvers | default([]) is not string
           - billet_gateway_config.resolvers | default([]) | length > 0
           - billet_gateway_host_addresses is sequence
-          - billet_gateway_host_addresses is not string
           - billet_gateway_host_addresses | length > 0
           - billet_gateway_host_addresses | select('match', '^[0-9A-Fa-f:.]+/[0-9]+$') | list | length == billet_gateway_host_addresses | length
           - billet_lambda_microvm_billet_src | length > 0 or billet_resolved_version | default('') | length > 0

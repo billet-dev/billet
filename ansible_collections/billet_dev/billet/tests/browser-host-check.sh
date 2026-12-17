@@ -156,6 +156,18 @@ install release:v0.0.4 upgraded "$work/from-release"
 must upgraded
 [ "$(cat "$released")" = 'billet v0.0.4 for linux/amd64' ] || { echo "browser-host-check: a moved pin did not replace the billet" >&2; fail=1; }
 [ "$(head -n 1 "$released.release")" = v0.0.4 ] || { echo "browser-host-check: a moved pin did not move the record" >&2; fail=1; }
+
+# FROM A RELEASE TOO, A DAMAGED FILE IS FETCHED AND INSTALLED AGAIN under a pin
+# that has not moved: its record's digest is what says the bytes are not the
+# release's.
+if [ "$(id -u)" -eq 0 ]; then
+	printf 'damaged\n' >"$released"
+else
+	printf 'damaged\n' | sudo -n tee "$released" >/dev/null
+fi
+install release:v0.0.4 rerepaired "$work/from-release"
+must rerepaired
+[ "$(cat "$released")" = 'billet v0.0.4 for linux/amd64' ] || { echo "browser-host-check: a damaged release billet was not installed again" >&2; fail=1; }
 if [ "$fail" -ne 0 ]; then
 	cat "$work/release.log" "$work/unmoved.log" "$work/moved.log" "$work/tampered.log" "$work/upgraded.log"
 	exit 1
