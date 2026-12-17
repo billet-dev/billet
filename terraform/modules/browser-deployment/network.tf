@@ -61,8 +61,9 @@ locals {
 # session behind a gateway-only group (measured), so the node refuses a connector whose VPC has DNS
 # support on.
 # No flow logs by default, a cost the beta shape does not want. The connector's subnets carry only
-# sessions to the gateway, which logs why it refused a connection and keeps no log of those it
-# admits; the host's subnet also carries
+# sessions to the gateway, which logs why it refused a session's proxy request or tunnel, closes
+# others (an unknown session, a malformed preamble, one past its bound) without a word, and keeps no
+# log of what it admits; the host's subnet also carries
 # its own traffic (AWS's APIs, SSM, its resolvers, the gateway's way out, an opened edge), which
 # without flow logs is seen only on the host. An operator who wants them adds them to vpc_id.
 #trivy:ignore:AVD-AWS-0178
