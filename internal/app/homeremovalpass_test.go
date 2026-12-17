@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"sync"
@@ -35,13 +36,16 @@ type removingHomes struct {
 	held    map[string]bool
 	homeErr error
 	// stillThere is how many more deletes of a target EFS still describes it after; deleteErr
-	// refuses each.
-	stillThere int
-	deleteErr  error
-	readied    []string
-	deleted    []string
-	// authority is what each target's removal tag says, held by default; authorityErr fails every
-	// read of it; authorityReads counts them.
+	// refuses each; goneButDescribed is how many more deletes take the target and answer it still
+	// described, as EFS does for a few seconds after.
+	stillThere       int
+	goneButDescribed int
+	deleteErr        error
+	readied          []string
+	deleted          []string
+	// tags is each target's removal tag, as its operator's command wrote it; authority overrides what a
+	// target's read answers; authorityErr fails every read of it; authorityReads counts them.
+	tags           map[string]string
 	authority      map[string]authorityAnswer
 	authorityErr   error
 	authorityReads int
@@ -73,7 +77,48 @@ func (r *removingHomes) RemovalAuthority(_ context.Context, target, removal stri
 		return a.auth, a.other, nil
 	}
 
-	return workspacectl.AuthorityHeld, "", nil
+	tag, tagged := r.tags[target]
+
+	switch {
+	case !r.held[target]:
+		return workspacectl.AuthorityGone, "", nil
+	case !tagged:
+		return workspacectl.AuthorityMissing, "", nil
+	case removal != "" && tag == removal:
+		return workspacectl.AuthorityHeld, "", nil
+	default:
+		return workspacectl.AuthorityOther, tag, nil
+	}
+}
+
+// beginAuthorized admits a removal of owner 9/user's home bound to target and authorizes it as its
+// operator's command does: its authority recorded, and its target tagged with it.
+func beginAuthorized(t *testing.T, a *alloc.Allocator, homes *removingHomes, user int64, target string,
+) (alloc.HomeRemoval, error) {
+	t.Helper()
+
+	r, err := a.BeginHomeRemoval(t.Context(), 9, user, config.HomesEFS, removalPlace, target, "operator ana")
+	if err != nil {
+		return r, err
+	}
+
+	authority := fmt.Sprintf("%032x", user)
+
+	if err := a.AuthorizeHomeRemoval(t.Context(), r.ID, target, authority, time.Time{}, false); err != nil {
+		t.Fatalf("AuthorizeHomeRemoval: %v", err)
+	}
+
+	r.Authority = authority
+
+	homes.mu.Lock()
+	if homes.tags == nil {
+		homes.tags = map[string]string{}
+	}
+
+	homes.tags[target] = r.AuthorityTag()
+	homes.mu.Unlock()
+
+	return r, nil
 }
 
 func (r *removingHomes) RemovalHome(_ context.Context, owner agentauth.Owner, removal, target string,
@@ -117,6 +162,12 @@ func (r *removingHomes) DeleteHome(_ context.Context, target string) (bool, erro
 	}
 
 	delete(r.held, target)
+
+	if r.goneButDescribed > 0 {
+		r.goneButDescribed--
+
+		return false, nil
+	}
 
 	return true, nil
 }
@@ -194,7 +245,7 @@ func TestAnEFSHomesRemovalActsOnItsTargetAlone(t *testing.T) {
 
 	ctl, wire, homes, clock, a := removingController(t)
 
-	r, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
+	r, err := beginAuthorized(t, a, homes, 10, targetA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +297,7 @@ func TestAnEFSHomesRemovalActsOnItsTargetAlone(t *testing.T) {
 func TestARemovalWhoseTargetIsGoneIsNeverStoodInFor(t *testing.T) {
 	t.Parallel()
 
-	ctl, wire, homes, _, a := removingController(t)
+	ctl, wire, homes, clock, a := removingController(t)
 
 	r, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fsap-00000000000000000",
 		"operator ana")
@@ -264,9 +315,11 @@ func TestARemovalWhoseTargetIsGoneIsNeverStoodInFor(t *testing.T) {
 	}
 
 	// AND ABANDONED, nothing ever ran, so nothing fences it.
-	if err := a.ReserveHomeRemovalAbandon(t.Context(), r.ID); err != nil {
+	if err := a.ReserveHomeRemovalAbandon(t.Context(), r.ID, time.Minute); err != nil {
 		t.Fatal(err)
 	}
+
+	clock.advance(alloc.HomeRemovalDrain + time.Second)
 
 	if err := a.AbandonHomeRemoval(t.Context(), r.ID, "operator ana"); err != nil {
 		t.Errorf("abandoning a removal never dispatched: %v", err)
@@ -280,7 +333,7 @@ func TestAnEmptiedRemovalOnlyDeletesItsTarget(t *testing.T) {
 
 	ctl, wire, homes, clock, a := removingController(t)
 
-	r, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
+	r, err := beginAuthorized(t, a, homes, 10, targetA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,14 +344,14 @@ func TestAnEmptiedRemovalOnlyDeletesItsTarget(t *testing.T) {
 
 	passes(t, ctl, 2)
 
-	// ITS DELETE CLAIMED, it is not abandoned while the delete may still run.
-	if got := removalOf(t, a, 10, r.ID); !got.Open || got.Phase != alloc.HomeRemovalDeleting ||
-		!strings.Contains(got.Detail, "still describes") {
-		t.Fatalf("a delete EFS still describes reads %+v; want open, deleting, said", got)
+	// ITS DELETE CLAIMED, ITS WINDOW RUN ON PAST THE DELETE: what an abandon waits out.
+	window := func() string {
+		return clock.now().Add(2 * time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
 
-	if err := a.AbandonHomeRemoval(t.Context(), r.ID, "operator ana"); err == nil {
-		t.Fatal("a removal whose delete was claimed was abandoned")
+	if got := removalOf(t, a, 10, r.ID); !got.Open || got.Phase != alloc.HomeRemovalDeleting ||
+		!strings.Contains(got.Detail, "still describes") || got.AttemptedUntil != window() {
+		t.Fatalf("a delete EFS still describes reads %+v; want open, deleting, said, its window %s", got, window())
 	}
 
 	clock.advance(time.Minute)
@@ -309,8 +362,10 @@ func TestAnEmptiedRemovalOnlyDeletesItsTarget(t *testing.T) {
 
 	passes(t, ctl, 1)
 
-	if got := removalOf(t, a, 10, r.ID); !got.Open || !strings.Contains(got.Detail, "not yet proved gone") {
-		t.Fatalf("a refused delete reads %+v; want open, said", got)
+	// EVERY DELETE CLAIMED AGAIN RENEWS ITS WINDOW from its own pass.
+	if got := removalOf(t, a, 10, r.ID); !got.Open || !strings.Contains(got.Detail, "not yet proved gone") ||
+		got.AttemptedUntil != window() {
+		t.Fatalf("a refused delete reads %+v; want open, said, its window renewed to %s", got, window())
 	}
 
 	clock.advance(2 * time.Minute)
@@ -336,7 +391,7 @@ func TestAHomeNotYetEmptyIsNeverDeleted(t *testing.T) {
 
 	ctl, wire, homes, clock, a := removingController(t)
 
-	r, err := a.BeginHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, targetA, "operator ana")
+	r, err := beginAuthorized(t, a, homes, 10, targetA)
 	if err != nil {
 		t.Fatal(err)
 	}

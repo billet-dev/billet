@@ -345,11 +345,13 @@ func (h *EFSHomes) DeleteHome(ctx context.Context, target string) (bool, error) 
 	return h.deleteHome(ctx, target)
 }
 
-// RemovalAuthority reads target's removal tag against removal (#1465): held where it names removal,
-// missing where there is none, another's where it names another removal, and gone where EFS answers
-// the access point is gone by its id. Anything that could not be read, a throttled describe among it,
-// is an error, never a missing tag.
-func (h *EFSHomes) RemovalAuthority(ctx context.Context, target, removal string,
+// RemovalAuthority reads target's removal tag against authority, the value a removal's current
+// authorization carries (alloc.HomeRemoval.AuthorityTag, #1465): held where the tag is exactly that,
+// missing where there is none, another's where it is anything else, and gone where EFS answers the
+// access point is gone by its id. An empty authority is held by no tag. Anything that could not be
+// read, a throttled describe or a tag list EFS did not answer whole among it, is an error, never a
+// missing tag.
+func (h *EFSHomes) RemovalAuthority(ctx context.Context, target, authority string,
 ) (workspacectl.RemovalAuthority, string, error) {
 	ap, err := h.efs.DescribeAccessPoint(ctx, target)
 
@@ -367,40 +369,62 @@ func (h *EFSHomes) RemovalAuthority(ctx context.Context, target, removal string,
 	switch {
 	case !tagged:
 		return workspacectl.AuthorityMissing, "", nil
-	case tag == removal:
+	case authority != "" && tag == authority:
 		return workspacectl.AuthorityHeld, "", nil
 	default:
 		return workspacectl.AuthorityOther, tag, nil
 	}
 }
 
-// AuthorizeRemoval tags target with removal's id, its operator's authority for the controller to carry
-// it out (#1465), and reads the tag back: only an access point that names removal answers nil.
-func (h *EFSHomes) AuthorizeRemoval(ctx context.Context, target, removal string) error {
-	if err := h.efs.TagAccessPoint(ctx, target, efshome.TagRemoval, removal); err != nil {
-		return fmt.Errorf("tag access point %s with removal %s: %w", target, removal, err)
+// AuthorizeRemoval tags target with authority, a removal's current authorization, for the controller
+// to carry it out (#1465), and reads the tag back: only an access point that carries exactly that
+// answers nil.
+func (h *EFSHomes) AuthorizeRemoval(ctx context.Context, target, authority string) error {
+	if authority == "" {
+		return errors.New("an authorization names its authority")
 	}
 
-	switch auth, other, err := h.RemovalAuthority(ctx, target, removal); {
+	if err := h.efs.TagAccessPoint(ctx, target, efshome.TagRemoval, authority); err != nil {
+		return fmt.Errorf("tag access point %s with %s: %w", target, authority, err)
+	}
+
+	switch auth, other, err := h.RemovalAuthority(ctx, target, authority); {
 	case err != nil:
 		return fmt.Errorf("read back access point %s's removal tag: %w", target, err)
 	case auth != workspacectl.AuthorityHeld:
-		return fmt.Errorf("access point %s does not read back tagged with removal %s (%q)", target, removal, other)
+		return fmt.Errorf("access point %s does not read back tagged with %s (%q)", target, authority, other)
 	}
 
 	return nil
 }
 
 // RevokeRemoval takes removal's authority off target (#1465), the first step of its abandon, and
-// answers nil once the access point carries none of removal's: untagged, gone, or carrying another
-// removal's tag, which is left as it is. Anything that could not be read is an error.
+// answers nil once the access point carries none of it: untagged, gone, or carrying another removal's
+// tag, which is left as it is. Any authorization of removal is taken off, its id being its own, so a
+// ledger restored from before its latest authorization still takes that one off. Anything that could
+// not be read is an error.
 func (h *EFSHomes) RevokeRemoval(ctx context.Context, target, removal string) error {
-	auth, _, err := h.RemovalAuthority(ctx, target, removal)
+	carries := func() (bool, error) {
+		ap, err := h.efs.DescribeAccessPoint(ctx, target)
 
-	switch {
+		switch {
+		case notFound(err):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("describe access point %s: %w", target, err)
+		case ap.Tags == nil:
+			return false, fmt.Errorf("EFS described access point %s with no tag list", target)
+		}
+
+		tag, tagged := ap.Tags[efshome.TagRemoval]
+
+		return tagged && strings.HasPrefix(tag, removal+"."), nil
+	}
+
+	switch held, err := carries(); {
 	case err != nil:
 		return err
-	case auth != workspacectl.AuthorityHeld:
+	case !held:
 		return nil
 	}
 
@@ -410,10 +434,10 @@ func (h *EFSHomes) RevokeRemoval(ctx context.Context, target, removal string) er
 		return fmt.Errorf("take removal %s's tag off access point %s: %w", removal, target, err)
 	}
 
-	switch auth, _, err := h.RemovalAuthority(ctx, target, removal); {
+	switch held, err := carries(); {
 	case err != nil:
 		return fmt.Errorf("read back access point %s's removal tag: %w", target, err)
-	case auth == workspacectl.AuthorityHeld:
+	case held:
 		return fmt.Errorf("access point %s still reads tagged with removal %s", target, removal)
 	}
 

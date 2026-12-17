@@ -364,14 +364,21 @@ type tag struct {
 }
 
 type accessPoint struct {
-	AccessPointID  string         `json:"AccessPointId"`
-	AccessPointARN string         `json:"AccessPointArn"`
-	ClientToken    string         `json:"ClientToken"`
-	FileSystemID   string         `json:"FileSystemId"`
-	LifeCycleState string         `json:"LifeCycleState"`
-	PosixUser      *posixUser     `json:"PosixUser"`
-	RootDirectory  *rootDirectory `json:"RootDirectory"`
-	Tags           *[]tag         `json:"Tags"`
+	AccessPointID  string          `json:"AccessPointId"`
+	AccessPointARN string          `json:"AccessPointArn"`
+	ClientToken    string          `json:"ClientToken"`
+	FileSystemID   string          `json:"FileSystemId"`
+	LifeCycleState string          `json:"LifeCycleState"`
+	PosixUser      *posixUser      `json:"PosixUser"`
+	RootDirectory  *rootDirectory  `json:"RootDirectory"`
+	Tags           *[]*answeredTag `json:"Tags"`
+}
+
+// answeredTag is one tag as EFS answers it, each field a pointer so one it left out is told apart
+// from one it answered empty.
+type answeredTag struct {
+	Key   *string `json:"Key"`
+	Value *string `json:"Value"`
 }
 
 func (a accessPoint) words() efshome.AccessPoint {
@@ -391,12 +398,24 @@ func (a accessPoint) words() efshome.AccessPoint {
 		}
 	}
 
+	// A TAG LIST ANSWERED WHOLE, OR NONE: a null entry, a field left out or a key twice is a list that
+	// says nothing of a tag's absence, so it is read as none answered (#1465).
 	if a.Tags != nil {
-		out.Tags = make(map[string]string, len(*a.Tags))
+		tags := make(map[string]string, len(*a.Tags))
 
 		for _, t := range *a.Tags {
-			out.Tags[t.Key] = t.Value
+			if t == nil || t.Key == nil || t.Value == nil {
+				return out
+			}
+
+			if _, twice := tags[*t.Key]; twice {
+				return out
+			}
+
+			tags[*t.Key] = *t.Value
 		}
+
+		out.Tags = tags
 	}
 
 	return out

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"slices"
 	"strings"
 	"testing"
 
@@ -15,30 +14,62 @@ import (
 	"github.com/billet-dev/billet/internal/workspacectl"
 )
 
-// admitTargets is the homes an EFS removal's admission asks: the target it finds, or its failure; and
-// the authority it tags that target with, each asked recorded, or its failure.
+// admitTargets is the homes an EFS removal's admission asks: the target it finds, or its failure; the
+// tag each target carries now, one at a time; every authorization asked, as target and value; and its
+// failure.
 type admitTargets struct {
 	target       string
 	err          error
 	asked        int
+	tags         map[string]string
 	authorized   []string
 	authorizeErr error
+	// authorityErr fails every read of a tag, and gone answers every target gone.
+	authorityErr error
+	gone         bool
 }
 
-func (f *admitTargets) AuthorizeRemoval(_ context.Context, target, removal string) error {
-	f.authorized = append(f.authorized, target+" "+removal)
+func (f *admitTargets) AuthorizeRemoval(ctx context.Context, target, authority string) error {
+	f.authorized = append(f.authorized, target+" "+authority)
 
-	return f.authorizeErr
-}
-
-// RemovalAuthority answers held for a removal this fake authorized, missing otherwise.
-func (f *admitTargets) RemovalAuthority(_ context.Context, target, removal string,
-) (workspacectl.RemovalAuthority, string, error) {
-	if f.authorizeErr == nil && slices.Contains(f.authorized, target+" "+removal) {
-		return workspacectl.AuthorityHeld, "", nil
+	// PAST ITS DEADLINE, NOTHING IS SENT, as EFS's client sends and retries nothing then.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	return workspacectl.AuthorityMissing, "", nil
+	if f.authorizeErr != nil {
+		return f.authorizeErr
+	}
+
+	if f.tags == nil {
+		f.tags = map[string]string{}
+	}
+
+	f.tags[target] = authority
+
+	return nil
+}
+
+// RemovalAuthority answers what target's one tag says of authority.
+func (f *admitTargets) RemovalAuthority(_ context.Context, target, authority string,
+) (workspacectl.RemovalAuthority, string, error) {
+	switch {
+	case f.authorityErr != nil:
+		return workspacectl.AuthorityUnknown, "", f.authorityErr
+	case f.gone:
+		return workspacectl.AuthorityGone, "", nil
+	}
+
+	tag, tagged := f.tags[target]
+
+	switch {
+	case !tagged:
+		return workspacectl.AuthorityMissing, "", nil
+	case authority != "" && tag == authority:
+		return workspacectl.AuthorityHeld, "", nil
+	default:
+		return workspacectl.AuthorityOther, tag, nil
+	}
 }
 
 func (f *admitTargets) RemovalTarget(context.Context, agentauth.Owner) (string, error) {

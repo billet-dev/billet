@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -206,16 +208,21 @@ type efsRemovalLedger interface {
 	homeRemovalLedger
 	WorkspaceNodes(ctx context.Context) ([]alloc.WorkspaceNode, error)
 	EFSHomeProbes(ctx context.Context) ([]alloc.EFSHomeProbe, error)
-	AuthorizeHomeRemoval(ctx context.Context, id, target string, until time.Time, reset bool) error
+	AuthorizeHomeRemoval(ctx context.Context, id, target, authority string, until time.Time, reset bool) error
 }
 
-// The bounds of an operator's tag of a removal's access point with its authority (#1465):
-// removalTagBound is what the tag's call and its read back are given, and removalTagFence how long
-// the removal's fence is extended before it, past that bound, which an abandon waits out before it
-// takes the tag off, so no tag in flight lands after it.
+// The bounds of an operator's tag of a removal's access point with its authority, and an abandon's
+// untag of it (#1465). removalTagBound is the absolute deadline of a tag's call and its read back,
+// retries included, and removalTagFence how long the removal's window is extended, from the same
+// instant, before it is sent, past that deadline: an abandon waits it out, so no tag in flight lands
+// after. removalUntagBound is the deadline of an abandon's untag and its read back, and
+// removalRevokeTurn the turn its reservation holds, past that deadline, which another abandon and a
+// new removal of the same owner wait out, so no untag in flight takes a later tag off.
 const (
-	removalTagBound = 60 * time.Second
-	removalTagFence = 2 * time.Minute
+	removalTagBound   = 60 * time.Second
+	removalTagFence   = 2 * time.Minute
+	removalUntagBound = 45 * time.Second
+	removalRevokeTurn = time.Minute
 )
 
 // efsRemovalTargets is what an EFS home's admission asks of the homes: EFSHomes, or a test's.
@@ -237,7 +244,7 @@ type efsRemovalRevoker interface {
 // homeAbandonLedger is what an abandon reads and writes: the allocator, or a test's.
 type homeAbandonLedger interface {
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
-	ReserveHomeRemovalAbandon(ctx context.Context, id string) error
+	ReserveHomeRemovalAbandon(ctx context.Context, id string, turn time.Duration) error
 	AbandonHomeRemoval(ctx context.Context, id, by string) error
 }
 
@@ -276,6 +283,7 @@ var ErrRemovalTagLeft = errors.New("the removal's authority is on an access poin
 	"does not reach")
 
 // abandonHomeRemoval is AbandonHomeRemoval over a ledger and homes a test replaces; homes is nil where
+// abandonHomeRemoval is AbandonHomeRemoval over a ledger and homes a test replaces; homes is nil where
 // the deployment's homes are not EFS.
 func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemovalRevoker, id, by string,
 	untaggedByHand bool, now time.Time,
@@ -293,25 +301,49 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return a.AbandonHomeRemoval(ctx, id, by)
 	}
 
-	// RESERVED FIRST, and kept whatever follows: from now nothing of it is claimed, so its fence runs out.
-	if err := a.ReserveHomeRemovalAbandon(ctx, id); err != nil {
+	// RESERVED FIRST, AND THIS ABANDON'S TURN AT THE TAG TAKEN: from now nothing of it is claimed, and no
+	// other abandon, nor a new removal of the owner's, acts until the turn runs out.
+	if err := a.ReserveHomeRemovalAbandon(ctx, id, removalRevokeTurn); err != nil {
 		return err
 	}
 
-	// THE FENCE AS IT STANDS ONCE RESERVED, which nothing extends from here.
+	// AS IT STANDS ONCE RESERVED, which nothing extends from here: the reservation's drain and the window
+	// each a step claimed before it set, the latter read strictly.
 	if r, _, err = a.HomeRemoval(ctx, id); err != nil {
 		return err
 	}
 
-	if until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil); err == nil && until.After(now) {
-		return fmt.Errorf("%w: removal %s is reserved for its abandonment, and may still be running on a node, "+
-			"deleting its access point or being tagged until %s; run this again after", alloc.ErrHomeRemovalRefused,
-			id, r.AttemptedUntil)
+	reservedAt, err := time.Parse(time.RFC3339Nano, r.RevokingAt)
+	if err != nil {
+		return fmt.Errorf("removal %s's reservation %q does not read: %w", id, r.RevokingAt, err)
+	}
+
+	waitUntil := reservedAt.Add(alloc.HomeRemovalDrain)
+
+	if r.AttemptedUntil != "" {
+		until, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil)
+		if err != nil {
+			return fmt.Errorf("removal %s's window %q does not read, so whether a step of it still runs cannot be "+
+				"told: %w", id, r.AttemptedUntil, err)
+		}
+
+		if until.After(waitUntil) {
+			waitUntil = until
+		}
+	}
+
+	if waitUntil.After(now) {
+		return fmt.Errorf("%w: removal %s is reserved for its abandonment, and a step begun before may still run "+
+			"until %s; run this again after", alloc.ErrHomeRemovalRefused, id, waitUntil.UTC().Format(time.RFC3339))
 	}
 
 	switch {
 	case homes != nil && homes.Where() == r.Place:
-		if err := homes.RevokeRemoval(ctx, r.Target, r.ID); err != nil {
+		// A WALL-CLOCK BOUND, short of this abandon's turn, which another abandon and a new removal wait out.
+		untagCtx, cancel := context.WithTimeout(ctx, removalUntagBound)
+		defer cancel()
+
+		if err := homes.RevokeRemoval(untagCtx, r.Target, r.ID); err != nil {
 			return fmt.Errorf("removal %s's authority could not be taken off access point %s, so it is not "+
 				"abandoned: %w", id, r.Target, err)
 		}
@@ -347,36 +379,68 @@ func removeEFSHome(ctx context.Context, a efsRemovalLedger, homes efsRemovalTarg
 		return r, err
 	}
 
-	return r, authorizeRemoval(ctx, a, homes, r, time.Now())
+	return r, authorizeRemoval(ctx, a, homes, r, time.Now)
 }
 
 // authorizeRemoval tags r's access point with its authority (#1465): what the controller requires
 // before it acts, and an abandon takes off first, so a row whose authority ended carries none. A
-// resume tags again, running the command being the operator's intent, given again. Its fence is
-// extended past the tag's bound first, refused for a removal reserved for its abandonment, so an
-// abandon waits out any tag in flight. A removal whose access point did not already carry its
-// authority begins again at admitted: an emptying proved under an authority that lapsed (a ledger
-// restored from before its abandon) is never acted on.
+// resume tags again, running the command being the operator's intent, given again. A removal whose
+// access point carries its current authority keeps it and its phase; one whose authority lapsed (its
+// tag gone, or another), positively read so, is authorized afresh, a new authority from the admitted
+// phase, so no emptying proved under the lapsed one is ever acted on. One that could not be read, or
+// whose access point is gone, is left as it is.
+//
+// THE TAG'S DEADLINE AND ITS WINDOW FROM ONE INSTANT, taken once the access point was read: the window
+// is recorded, refused for a removal reserved for its abandonment, past the deadline, and the tag is
+// sent and retried only before it, so no tag lands after an abandon waited the window out.
 func authorizeRemoval(ctx context.Context, a efsRemovalLedger, homes efsRemovalTargets, r alloc.HomeRemoval,
-	now time.Time,
+	now func() time.Time,
 ) error {
-	auth, _, err := homes.RemovalAuthority(ctx, r.Target, r.ID)
-	reset := err != nil || auth != workspacectl.AuthorityHeld
+	auth, _, err := homes.RemovalAuthority(ctx, r.Target, r.AuthorityTag())
 
-	if err := a.AuthorizeHomeRemoval(ctx, r.ID, r.Target, now.Add(removalTagFence), reset); err != nil {
+	switch {
+	case err != nil:
+		return fmt.Errorf("removal %s is admitted, and whether its access point %s carries its authority could not "+
+			"be told, so nothing is changed; run the command again: %w", r.ID, r.Target, err)
+	case auth == workspacectl.AuthorityGone:
+		return fmt.Errorf("removal %s is admitted, and its access point %s is gone, so nothing is tagged; the "+
+			"controller finishes it or says what it cannot tell", r.ID, r.Target)
+	}
+
+	authority, reset := r.Authority, auth != workspacectl.AuthorityHeld
+	if reset {
+		if authority, err = newRemovalAuthority(); err != nil {
+			return err
+		}
+	}
+
+	at := now()
+	tagCtx, cancel := context.WithDeadline(ctx, at.Add(removalTagBound))
+	defer cancel()
+
+	if err := a.AuthorizeHomeRemoval(ctx, r.ID, r.Target, authority, at.Add(removalTagFence), reset); err != nil {
 		return fmt.Errorf("removal %s is not authorized on its access point, being abandoned or no longer open: %w",
 			r.ID, err)
 	}
 
-	tagCtx, cancel := context.WithTimeout(ctx, removalTagBound)
-	defer cancel()
+	r.Authority = authority
 
-	if err := homes.AuthorizeRemoval(tagCtx, r.Target, r.ID); err != nil {
+	if err := homes.AuthorizeRemoval(tagCtx, r.Target, r.AuthorityTag()); err != nil {
 		return fmt.Errorf("removal %s is admitted, and whether its access point %s carries its authority could not "+
 			"be told, so it may or may not be carried out; run the command again: %w", r.ID, r.Target, err)
 	}
 
 	return nil
+}
+
+// newRemovalAuthority is a fresh authorization's value: 128 random bits, in hex.
+func newRemovalAuthority() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("make a removal's authority: %w", err)
+	}
+
+	return hex.EncodeToString(b), nil
 }
 
 // efsRemovalAvailable is nil once a node at the emptying's wire has proved it reaches fileSystem: its

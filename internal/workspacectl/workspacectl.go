@@ -242,6 +242,9 @@ type Controller struct {
 	// homeRemovalStepped is when this process last stepped each open home removal, so the least
 	// recently stepped goes next (homeremoval.go).
 	homeRemovalStepped map[string]time.Time
+	// homeRemovalDeleted is every open home removal whose access point this process asked EFS to delete,
+	// which alone makes that access point gone its delete's proof (homeremoval.go).
+	homeRemovalDeleted map[string]bool
 	homesNext          int
 	// homeStartSpent is the wall-clock time this pass's starts have spent making homes, and
 	// startHomes the home made for each start not yet answered.
@@ -361,6 +364,7 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 		homeRemovals:       map[string]time.Time{},
 		homeRemovalTried:   map[string]string{},
 		homeRemovalStepped: map[string]time.Time{},
+		homeRemovalDeleted: map[string]bool{},
 		startHomes:         map[string]startHomeMade{},
 		heldResumes:        map[string]bool{},
 		heldDispatched:     map[string]heldStart{},

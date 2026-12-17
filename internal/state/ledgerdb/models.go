@@ -384,7 +384,9 @@ type HomeRemoval struct {
 	Target         string
 	Phase          string
 	AttemptedUntil string
-	Revoking       int64
+	Authority      string
+	RevokingAt     string
+	RevokeUntil    string
 }
 
 type IssuedCert struct {

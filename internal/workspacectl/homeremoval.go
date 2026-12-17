@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -41,9 +42,10 @@ type HomeRemover interface {
 	Where() string
 	// FileSystem is the homes' file system, which a node's probe proves it reaches.
 	FileSystem() string
-	// RemovalAuthority reads target's removal tag (efshome.TagRemoval) against removal, the row's id,
-	// and answers what it says, and the id it carries for AuthorityOther; an error is could-not-tell.
-	RemovalAuthority(ctx context.Context, target, removal string) (RemovalAuthority, string, error)
+	// RemovalAuthority reads target's removal tag (efshome.TagRemoval) against authority, the value the
+	// removal's current authorization carries (alloc.HomeRemoval.AuthorityTag), and answers what it
+	// says, and the tag it carries for AuthorityOther; an error is could-not-tell.
+	RemovalAuthority(ctx context.Context, target, authority string) (RemovalAuthority, string, error)
 }
 
 // homeEmptyProbeStale is how old a node's probe of the file system may be for it to be asked to
@@ -133,6 +135,12 @@ func (c *Controller) removeHomes(ctx context.Context) error {
 		}
 	}
 
+	for id := range c.homeRemovalDeleted {
+		if !listed[id] {
+			delete(c.homeRemovalDeleted, id)
+		}
+	}
+
 	// LEAST RECENTLY STEPPED FIRST, by this process's own record, so removals held for a reason of their
 	// own (an authority their access point does not carry) never keep one that can go on from its turn.
 	slices.SortStableFunc(open, func(x, y alloc.HomeRemoval) int {
@@ -194,7 +202,7 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 	// operator's command tags it with this removal's id and its abandon takes the tag off first, so a
 	// row whose authority ended since (abandoned, or a ledger put back from before that) does nothing,
 	// and neither does one whose access point could not be read.
-	switch auth, other, err := remover.RemovalAuthority(ctx, r.Target, r.ID); {
+	switch auth, other, err := remover.RemovalAuthority(ctx, r.Target, r.AuthorityTag()); {
 	case err != nil:
 		return homeRemovalHeld, fmt.Errorf("whether access point %s still carries this removal's authority could "+
 			"not be told, so nothing is done: %w", r.Target, err)
@@ -203,14 +211,21 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 		return homeRemovalRetry, fmt.Errorf("its access point %s is gone, and this removal did not empty the home "+
 			"through it, so whatever the file system keeps there cannot be reached from here; abandon it (billet "+
 			"workspaces homes abandon) and remove the home by hand", r.Target)
-	case auth == AuthorityGone:
-		// EMPTIED, AND ITS ACCESS POINT PROVED GONE BY THIS VERY READ: done, with no delete sent.
+	case auth == AuthorityGone && c.homeRemovalDeleted[r.ID]:
+		// EMPTIED, ITS DELETE SENT BY THIS PROCESS, AND ITS ACCESS POINT PROVED GONE BY THIS VERY READ: done,
+		// with no delete sent again.
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeProbeRecordBudget)
 		defer cancel()
 
 		return 0, c.alloc.FinishHomeRemoval(record, r.ID, fmt.Sprintf("the home was emptied through the owner's "+
 			"own access point %s, and the access point is proved gone by id; the home's empty directory is all "+
 			"that remains", r.Target))
+	case auth == AuthorityGone:
+		// GONE, AND NOTHING HERE TOOK IT: a ledger put back from before its abandon, while the home held its
+		// owner's files again, says emptied of a home nothing emptied since. Only its operator can say.
+		return homeRemovalHeld, fmt.Errorf("its access point %s is gone, and nothing this control plane did since "+
+			"it started deleted it, so whether the home was emptied before cannot be told; abandon it (billet "+
+			"workspaces homes abandon) and see to the home by hand", r.Target)
 	case auth == AuthorityMissing:
 		return homeRemovalHeld, fmt.Errorf("access point %s carries no removal's authority: an abandon took it off, "+
 			"or this ledger was put back from before that, so nothing is done; run `billet workspaces homes "+
@@ -273,9 +288,9 @@ func (c *Controller) removeHome(ctx context.Context, remover HomeRemover, r allo
 		node, r.Target, answer.Removed))
 }
 
-// deleteTarget deletes r's target once its home was emptied, its delete claimed first so the removal
-// is never abandoned once it begins, and records r done only on EFS's answer that the target is gone
-// by id.
+// deleteTarget deletes r's target once its home was emptied, its delete claimed first, so an abandon
+// reserved since sends none and one reserved after waits it out, and records r done only on EFS's
+// answer that the target is gone by id.
 func (c *Controller) deleteTarget(ctx context.Context, remover HomeRemover, r alloc.HomeRemoval,
 ) (time.Duration, error) {
 	// CLAIMED BEFORE EVERY DELETE, by a compare that also extends the window an abandonment waits out
@@ -283,6 +298,9 @@ func (c *Controller) deleteTarget(ctx context.Context, remover HomeRemover, r al
 	if err := c.alloc.ClaimHomeRemovalDeleting(ctx, r.ID, r.Target, c.now().Add(homeEmptyFence)); err != nil {
 		return homeRemovalRetry, fmt.Errorf("the removal moved while it was read, so nothing was deleted: %w", err)
 	}
+
+	// WHAT THIS PROCESS ASKED, so its access point gone is this delete's proof and no other's.
+	c.homeRemovalDeleted[r.ID] = true
 
 	gone, err := remover.DeleteHome(ctx, r.Target)
 
@@ -354,13 +372,19 @@ func (c *Controller) emptyHome(ctx context.Context, remover HomeRemover, r alloc
 			nodeapi.VersionHomeEmpty, remover.FileSystem())
 	}
 
+	// THE NEXT AFTER THE ONE LAST TRIED, in the candidates' order, round all of them, so a node that
+	// can carry it out is reached however many before it keep failing.
+	slices.SortFunc(candidates, func(x, y nodeplane.WorkspaceTarget) int { return strings.Compare(x.Node, y.Node) })
+
 	target := &candidates[0]
 
-	for i := range candidates {
-		if candidates[i].Node != c.homeRemovalTried[r.ID] {
-			target = &candidates[i]
+	if last := c.homeRemovalTried[r.ID]; last != "" {
+		for i := range candidates {
+			if candidates[i].Node > last {
+				target = &candidates[i]
 
-			break
+				break
+			}
 		}
 	}
 

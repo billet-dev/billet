@@ -111,6 +111,8 @@ type scriptedWire struct {
 	// and emptyFails every one answered not OK, as a node that could not tell.
 	emptied    *nodeapi.HomeEmptiedAnswer
 	emptyFails bool
+	// emptyFailsOn answers every ask to empty a home sent to the nodes it names not OK.
+	emptyFailsOn map[string]bool
 	// emptyAsked is every home an emptying named, in order.
 	emptyAsked []nodeapi.HomeEmpty
 	// homeUnsettled is what every destroy and suspend naming a home answers of its settlement
@@ -433,7 +435,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 			w.emptyAsked = append(w.emptyAsked, *body.HomeEmpty)
 		}
 
-		answer, fails := nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone}, w.emptyFails
+		answer, fails := nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone}, w.emptyFails || w.emptyFailsOn[node]
 		if w.emptied != nil {
 			answer = *w.emptied
 		}

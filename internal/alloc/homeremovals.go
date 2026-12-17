@@ -57,11 +57,37 @@ type HomeRemoval struct {
 	// AttemptedUntil is when its last step may still run, on the control plane's clock (a dispatch to
 	// a node, a delete of its target, its operator's tag of it); '' for none.
 	AttemptedUntil string
-	// Revoking is an abandonment reserved (migration 167): no step of it is claimed from then on.
-	Revoking bool
+	// Authority is its current authorization, '' for none (migration 167): its access point carries
+	// it as AuthorityTag, which the controller requires before every step.
+	Authority string
+	// RevokingAt is when its abandonment was first reserved, '' for none: no step of it is claimed
+	// from then on, and an EFS removal is abandoned only HomeRemovalDrain after it.
+	RevokingAt string
+	// RevokeUntil is when the one abandon at its tag may still be at it.
+	RevokeUntil string
 }
 
-// The phases an open removal moves through, forward only (migration 167).
+// HomeRemovalDrain is how long after its abandonment is first reserved an EFS removal may be
+// abandoned (#1465): past the longest any step claimed before it may still run (a node's emptying, a
+// delete of its access point, its operator's tag of it), counted from the reservation, so a ledger
+// restore that put back an older window shortens nothing.
+const HomeRemovalDrain = 2 * time.Minute
+
+// Revoking reports whether r's abandonment is reserved.
+func (r HomeRemoval) Revoking() bool { return r.RevokingAt != "" }
+
+// AuthorityTag is the value r's access point carries while r's current authorization holds:
+// billet:removal=<id>.<authority>. ” for a removal never authorized, which no tag matches.
+func (r HomeRemoval) AuthorityTag() string {
+	if r.Authority == "" {
+		return ""
+	}
+
+	return r.ID + "." + r.Authority
+}
+
+// The phases an open removal moves through (migration 167): forward by a step's proof, and back to
+// admitted only when its operator authorizes it afresh after its authority lapsed.
 const (
 	// HomeRemovalAdmitted is a removal nothing has yet emptied.
 	HomeRemovalAdmitted = "admitted"
@@ -91,7 +117,7 @@ func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, Place: r.Place, RequestedBy: r.RequestedBy,
 		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned", Detail: r.Detail,
 		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil,
-		Revoking: r.Revoking == 1,
+		Authority: r.Authority, RevokingAt: r.RevokingAt, RevokeUntil: r.RevokeUntil,
 	}
 }
 
@@ -120,20 +146,54 @@ func (a *Allocator) HomeRemoval(ctx context.Context, id string) (HomeRemoval, bo
 	return out, found, err
 }
 
-// ReserveHomeRemovalAbandon reserves open removal id's abandonment (migration 167): from now no
-// dispatch, delete or tag of it is claimed, so its fence runs out and the tag carrying its authority
-// can be taken off with nothing writing it again. Reserving one already reserved is no change.
-func (a *Allocator) ReserveHomeRemovalAbandon(ctx context.Context, id string) error {
-	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
-		return q.ReserveHomeRemovalAbandon(ctx, id)
+// ReserveHomeRemovalAbandon reserves open removal id's abandonment (migration 167), first now and
+// never moved after, and takes the one abandon's turn at its tag for turn: from now no dispatch,
+// delete or tag of it is claimed, so whatever was claimed before runs out, and the tag carrying its
+// authority can be taken off with nothing writing it again. Refused while another abandon holds the
+// turn, saying until when; one this abandon held before is taken again.
+func (a *Allocator) ReserveHomeRemovalAbandon(ctx context.Context, id string, turn time.Duration) error {
+	now := a.now()
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		n, err := q.ReserveHomeRemovalAbandon(ctx, ledgerdb.ReserveHomeRemovalAbandonParams{ID: id, Now: ts(now),
+			RevokeUntil: ts(now.Add(turn))})
+		if err != nil {
+			return fmt.Errorf("alloc: reserve home removal %s's abandonment: %w", id, err)
+		}
+
+		if n == 1 {
+			return nil
+		}
+
+		r, err := q.ReadHomeRemoval(ctx, id)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("%w: home removal %s is not recorded", ErrHomeRemovalRefused, id)
+		case err != nil:
+			return fmt.Errorf("alloc: read home removal %s: %w", id, err)
+		case r.State != "removing":
+			return fmt.Errorf("%w: home removal %s is not open", ErrHomeRemovalRefused, id)
+		default:
+			return fmt.Errorf("%w: another abandon of removal %s may be taking its authority off until %s; run "+
+				"this again after", ErrHomeRemovalRefused, id, r.RevokeUntil)
+		}
 	})
 }
 
-// AuthorizeHomeRemoval records that its operator is about to tag open removal id's target with its
-// authority, the tag's call running until until; reset begins it again at admitted, for one whose
-// authority had lapsed, so no emptying proved under it is acted on. Refused, and nothing is to be
-// tagged, for one reserved for its abandonment, finished, or bound to another target.
-func (a *Allocator) AuthorizeHomeRemoval(ctx context.Context, id, target string, until time.Time, reset bool) error {
+// AuthorizeHomeRemoval records that its operator is about to tag open removal id's target with
+// authority, its tag's call running until until; reset begins it again at admitted, for one whose
+// authority had lapsed, so no emptying proved under the lapsed one is acted on. Refused, and nothing
+// is to be tagged, for one reserved for its abandonment, finished, or bound to another target.
+func (a *Allocator) AuthorizeHomeRemoval(ctx context.Context, id, target, authority string, until time.Time,
+	reset bool,
+) error {
+	if authority == "" {
+		return fmt.Errorf("%w: an authorization names its authority", ErrHomeRemovalRefused)
+	}
+
 	var r int64
 	if reset {
 		r = 1
@@ -141,7 +201,7 @@ func (a *Allocator) AuthorizeHomeRemoval(ctx context.Context, id, target string,
 
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.AuthorizeHomeRemoval(ctx, ledgerdb.AuthorizeHomeRemovalParams{ID: id, Target: target,
-			AttemptedUntil: ts(until), Reset: r})
+			Authority: authority, AttemptedUntil: ts(until), Reset: r})
 	})
 }
 
@@ -235,6 +295,19 @@ func (a *Allocator) BeginHomeRemoval(ctx context.Context, org, user int64, backe
 			return nil
 		}
 
+		// NOT WHILE AN ABANDON OF A REMOVAL OF THEIRS MAY STILL BE AT ITS TAG (#1465): it would take a new
+		// removal's tag off the same access point.
+		revoking, err := q.CountRevokingHomeRemovalsOfOwner(ctx, ledgerdb.CountRevokingHomeRemovalsOfOwnerParams{
+			OrgID: org, UserID: user, Now: ts(a.now())})
+
+		switch {
+		case err != nil:
+			return fmt.Errorf("alloc: count owner %d/%d's abandons in flight: %w", org, user, err)
+		case revoking > 0:
+			return fmt.Errorf("%w: an abandon of a removal of this owner's may still be taking its authority "+
+				"off; run this again in a minute", ErrHomeRemovalRefused)
+		}
+
 		// NOTHING TO REMOVE IS PROVED AGAIN WHERE IT IS RECORDED: an owner the ledger gave a uid or an
 		// access point since the admission looked has a home, which this removal, bound to none, would
 		// say was removed.
@@ -316,7 +389,7 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 	}
 
 	detail := "abandoned by " + by + ", unproved: the home may remain where the removal was begun"
-	now := ts(a.now())
+	now := a.now()
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
@@ -325,33 +398,53 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("alloc: home removal %s is not recorded", id)
+			return fmt.Errorf("%w: home removal %s is not recorded", ErrHomeRemovalRefused, id)
 		case err != nil:
 			return fmt.Errorf("alloc: read home removal %s: %w", id, err)
 		case r.State != "removing":
-			return fmt.Errorf("alloc: home removal %s is not open", id)
+			return fmt.Errorf("%w: home removal %s is not open", ErrHomeRemovalRefused, id)
+		}
+
+		// A WINDOW THAT DOES NOT READ AS ONE IS NO WINDOW THAT HAS PASSED.
+		if r.AttemptedUntil != "" {
+			if _, err := time.Parse(time.RFC3339Nano, r.AttemptedUntil); err != nil {
+				return fmt.Errorf("%w: removal %s's window %q does not read, so whether a step of it still runs "+
+					"cannot be told", ErrHomeRemovalRefused, id, r.AttemptedUntil)
+			}
 		}
 
 		// AN EFS REMOVAL'S AUTHORITY IS ON ITS ACCESS POINT (#1465), taken off between its reservation and
-		// this, so this never reserves one itself; a CephFS removal, which carries none, is reserved and
-		// abandoned in one.
-		if r.Backend == config.HomesEFS && r.Target != "" && r.Revoking != 1 {
+		// this, so this never reserves one itself, and abandons it only HomeRemovalDrain after its
+		// reservation; a CephFS removal, which carries none and nothing carries out unasked, is reserved
+		// and abandoned in one.
+		efs := r.Backend == config.HomesEFS && r.Target != ""
+		drainedBefore := now
+
+		switch {
+		case efs && r.RevokingAt == "":
 			return fmt.Errorf("%w: removal %s's authority is on its access point %s, and comes off first "+
 				"(billet workspaces homes abandon)", ErrHomeRemovalRefused, id, r.Target)
-		}
-
-		if _, err := q.ReserveHomeRemovalAbandon(ctx, id); err != nil {
-			return fmt.Errorf("alloc: reserve home removal %s's abandonment: %w", id, err)
+		case efs:
+			drainedBefore = now.Add(-HomeRemovalDrain)
+		default:
+			if _, err := q.ReserveHomeRemovalAbandon(ctx, ledgerdb.ReserveHomeRemovalAbandonParams{ID: id,
+				Now: ts(now), RevokeUntil: ts(now)}); err != nil {
+				return fmt.Errorf("alloc: reserve home removal %s's abandonment: %w", id, err)
+			}
 		}
 
 		n, err := q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id,
-			Detail: boundRemovalDetail(detail), FinishedAt: now})
+			Detail: boundRemovalDetail(detail), FinishedAt: ts(now), DrainedBefore: ts(drainedBefore)})
 
 		switch {
 		case err != nil:
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
 		case n == 1:
 			return nil
+		case efs && r.RevokingAt > ts(drainedBefore):
+			return fmt.Errorf("%w: removal %s's abandonment was reserved at %s, and anything of it begun before "+
+				"may still run until %s past that; abandon it after", ErrHomeRemovalRefused, id, r.RevokingAt,
+				HomeRemovalDrain)
 		case r.Phase == HomeRemovalDeleting:
 			return fmt.Errorf("%w: removal %s's access point %s may still be being deleted until %s; abandon it "+
 				"after", ErrHomeRemovalRefused, id, r.Target, r.AttemptedUntil)
@@ -373,7 +466,8 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target st
 }
 
 // ClaimHomeRemovalDeleting records that emptied removal id's target, and no other, is about to be
-// deleted (migration 167): from then on it is never abandoned. Refused when it moved meanwhile.
+// deleted, the delete running until until, which an abandonment waits out (migration 167). Refused
+// when it moved meanwhile, or once its abandonment is reserved.
 func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target string, until time.Time) error {
 	return a.homeRemovalWrite(ctx, id, func(q state.WriteOps) (int64, error) {
 		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target,

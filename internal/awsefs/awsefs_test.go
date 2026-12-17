@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -370,6 +372,106 @@ func TestAMountTargetListingThatIsNotOneIsRefused(t *testing.T) {
 
 		if err == nil {
 			t.Errorf("%s: answered", name)
+		}
+	}
+}
+
+// A TAG LIST IS READ WHOLE OR NOT AT ALL (#1465): an access point described with its tags answers
+// them, one described with an empty list answers none, and one with no list, a null entry, an entry
+// with a field left out, or a key twice answers no list, which a caller reads as could-not-tell, never
+// as a tag's absence.
+func TestATagListIsReadWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+
+	const point = `"AccessPointId":"fsap-0123456789abcdef0","FileSystemId":"fs-0123456789abcdef0"`
+
+	cases := map[string]struct {
+		tags string
+		want map[string]string
+	}{
+		"whole":          {`,"Tags":[{"Key":"billet:removal","Value":"r.a"},{"Key":"Name","Value":"x"}]`, map[string]string{"billet:removal": "r.a", "Name": "x"}},
+		"empty":          {`,"Tags":[]`, map[string]string{}},
+		"no list":        {``, nil},
+		"a null list":    {`,"Tags":null`, nil},
+		"a null entry":   {`,"Tags":[null]`, nil},
+		"no value":       {`,"Tags":[{"Key":"billet:removal"}]`, nil},
+		"no key":         {`,"Tags":[{"Value":"r.a"}]`, nil},
+		"a key twice":    {`,"Tags":[{"Key":"billet:removal","Value":"r.a"},{"Key":"billet:removal","Value":"r.b"}]`, nil},
+		"an empty value": {`,"Tags":[{"Key":"billet:removal","Value":""}]`, map[string]string{"billet:removal": ""}},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := w.Write([]byte(`{"AccessPoints":[{` + point + c.tags + `}]}`)); err != nil {
+					t.Errorf("write the answer: %v", err)
+				}
+			}))
+			defer srv.Close()
+
+			ap, err := newTestClient(srv).DescribeAccessPoint(t.Context(), "fsap-0123456789abcdef0")
+			if err != nil {
+				t.Fatalf("DescribeAccessPoint: %v", err)
+			}
+
+			switch {
+			case c.want == nil && ap.Tags != nil:
+				t.Errorf("tags %s read as %v, want no list", c.tags, ap.Tags)
+			case c.want != nil && !maps.Equal(ap.Tags, c.want):
+				t.Errorf("tags %s read as %v, want %v", c.tags, ap.Tags, c.want)
+			case c.want != nil && ap.Tags == nil:
+				t.Errorf("tags %s read as no list, want %v", c.tags, c.want)
+			}
+		})
+	}
+}
+
+// A REMOVAL'S TAG IS WRITTEN AND TAKEN OFF AS EFS'S TAG CALLS NAME IT (#1465): one key, by the access
+// point's id, and nothing named by anything but an id.
+func TestARemovalsTagIsWrittenAndTakenOffByTheAccessPointsID(t *testing.T) {
+	t.Parallel()
+
+	var seen []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requireSigned(t, r)
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+
+		seen = append(seen, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery+" "+string(body))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(srv)
+
+	if err := c.TagAccessPoint(t.Context(), "fsap-0123456789abcdef0", "billet:removal", "r.a"); err != nil {
+		t.Fatalf("TagAccessPoint: %v", err)
+	}
+
+	if err := c.UntagAccessPoint(t.Context(), "fsap-0123456789abcdef0", "billet:removal"); err != nil {
+		t.Fatalf("UntagAccessPoint: %v", err)
+	}
+
+	want := []string{
+		`POST /2015-02-01/resource-tags/fsap-0123456789abcdef0? {"Tags":[{"Key":"billet:removal","Value":"r.a"}]}`,
+		`DELETE /2015-02-01/resource-tags/fsap-0123456789abcdef0?tagKeys=billet%3Aremoval `,
+	}
+	if !slices.Equal(seen, want) {
+		t.Errorf("EFS was asked\n%q\nwant\n%q", seen, want)
+	}
+
+	for _, bad := range []string{"", "fs-0123456789abcdef0", "../fsap-0123456789abcdef0"} {
+		if err := c.TagAccessPoint(t.Context(), bad, "billet:removal", "r.a"); err == nil {
+			t.Errorf("a tag of %q was sent", bad)
+		}
+
+		if err := c.UntagAccessPoint(t.Context(), bad, "billet:removal"); err == nil {
+			t.Errorf("an untag of %q was sent", bad)
 		}
 	}
 }
