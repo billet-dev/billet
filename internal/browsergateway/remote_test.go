@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/billet-dev/billet/internal/egressprobe"
@@ -1037,8 +1038,9 @@ func TestABusyNodeIsAnsweredBusyOrNotAdmitted(t *testing.T) {
 		t.Errorf("a silent node past its share was answered %+v, %v, want busy", ans, err)
 	}
 
-	if waited := time.Since(begun); waited >= unlistedWait+2*time.Second {
-		t.Errorf("a silent node past its share was answered after %v, want within about %v", waited, unlistedWait)
+	if waited := time.Since(begun); waited < unlistedWait-100*time.Millisecond || waited >= unlistedWait+2*time.Second {
+		t.Errorf("a silent node past its share was answered after %v, want once its read's %v passed", waited,
+			unlistedWait)
 	}
 
 	// REMOVED SINCE ITS PEEK: not admitted, never busy.
@@ -1408,122 +1410,123 @@ func (c *closeHeld) Close() error {
 	return c.Conn.Close()
 }
 
+// closingRig is a registry holding one session of d as node:a's, with one connection whose close
+// waits to be let go, in a synctest bubble.
+func closingRig(t *testing.T, d Digest) (*Registry, *closeHeld) {
+	t.Helper()
+
+	reg := NewRegistry()
+
+	if err := reg.Register("node:a", d, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	a, b := net.Pipe()
+	t.Cleanup(func() { _ = b.Close() })
+
+	held := &closeHeld{Conn: a, began: make(chan struct{}), release: make(chan struct{})}
+
+	_, release, err := reg.claimDigest(d, held, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(release)
+
+	return reg, held
+}
+
+// forgetting starts node:a's forget of d, answering a channel closed once it answers.
+func forgetting(reg *Registry, d Digest) chan struct{} {
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		reg.Forget("node:a", d)
+	}()
+
+	return done
+}
+
+func answered(done chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
 // A FORGET JOINS ONE UNDER WAY: a second forget of a session whose first is still closing its
 // connections answers only once they are closed, never at once that nothing is held.
 func TestAForgetJoinsOneUnderWay(t *testing.T) {
 	t.Parallel()
 
-	reg := NewRegistry()
-	d := Digest(sha256.Sum256([]byte("closing")))
+	synctest.Test(t, func(t *testing.T) {
+		d := Digest(sha256.Sum256([]byte("closing")))
+		reg, held := closingRig(t, d)
 
-	if err := reg.Register("node:a", d, Rule{}); err != nil {
-		t.Fatal(err)
-	}
+		first := forgetting(reg, d)
+		<-held.began
 
-	a, b := net.Pipe()
-	defer b.Close()
+		// BOTH BLOCKED: the first in its close, the second wherever it waits.
+		second := forgetting(reg, d)
+		synctest.Wait()
 
-	held := &closeHeld{Conn: a, began: make(chan struct{}), release: make(chan struct{})}
-
-	if _, release, err := reg.claimDigest(d, held, func() {}); err != nil {
-		t.Fatal(err)
-	} else {
-		defer release()
-	}
-
-	first := make(chan struct{})
-
-	go func() {
-		defer close(first)
-		reg.Forget("node:a", d)
-	}()
-
-	<-held.began
-
-	second := make(chan struct{})
-
-	go func() {
-		defer close(second)
-		reg.Forget("node:a", d)
-	}()
-
-	select {
-	case <-second:
-		t.Error("a second forget answered while the first was still closing the session's connections")
-	case <-time.After(300 * time.Millisecond):
-	}
-
-	close(held.release)
-
-	for _, done := range []chan struct{}{first, second} {
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatal("a forget did not answer within 10 s of the connections closing")
+		if answered(second) {
+			t.Error("a second forget answered while the first was still closing the session's connections")
 		}
-	}
+
+		close(held.release)
+		synctest.Wait()
+
+		if !answered(first) || !answered(second) {
+			t.Error("a forget did not answer once the connections were closed")
+		}
+	})
 }
 
 // A FORGET WAITS FOR AN EARLIER FORGET OF THE SAME DIGEST: a session registered again while the first
 // forget is still closing the earlier session's connections is forgotten, and that forget answers only
-// once the earlier session's are closed too.
+// once the earlier session's are closed too; both ended, the session is gone and its digest free.
 func TestAForgetWaitsForAnEarlierOneOfTheSameDigest(t *testing.T) {
 	t.Parallel()
 
-	reg := NewRegistry()
-	d := Digest(sha256.Sum256([]byte("again")))
+	synctest.Test(t, func(t *testing.T) {
+		d := Digest(sha256.Sum256([]byte("again")))
+		reg, held := closingRig(t, d)
 
-	if err := reg.Register("node:a", d, Rule{}); err != nil {
-		t.Fatal(err)
-	}
+		first := forgetting(reg, d)
+		<-held.began
 
-	a, b := net.Pipe()
-	defer b.Close()
-
-	held := &closeHeld{Conn: a, began: make(chan struct{}), release: make(chan struct{})}
-
-	if _, release, err := reg.claimDigest(d, held, func() {}); err != nil {
-		t.Fatal(err)
-	} else {
-		defer release()
-	}
-
-	first := make(chan struct{})
-
-	go func() {
-		defer close(first)
-		reg.Forget("node:a", d)
-	}()
-
-	<-held.began
-
-	// REGISTERED AGAIN between the two forgets.
-	if err := reg.Register("node:a", d, Rule{}); err != nil {
-		t.Fatal(err)
-	}
-
-	second := make(chan struct{})
-
-	go func() {
-		defer close(second)
-		reg.Forget("node:a", d)
-	}()
-
-	select {
-	case <-second:
-		t.Error("a forget answered while an earlier forget of its digest was still closing its connections")
-	case <-time.After(300 * time.Millisecond):
-	}
-
-	close(held.release)
-
-	for _, done := range []chan struct{}{first, second} {
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatal("a forget did not answer within 10 s of the connections closing")
+		// REGISTERED AGAIN between the two forgets.
+		if err := reg.Register("node:a", d, Rule{}); err != nil {
+			close(held.release)
+			t.Fatal(err)
 		}
-	}
+
+		second := forgetting(reg, d)
+		synctest.Wait()
+
+		if answered(second) {
+			t.Error("a forget answered while an earlier forget of its digest was still closing its connections")
+		}
+
+		close(held.release)
+		synctest.Wait()
+
+		if !answered(first) || !answered(second) {
+			t.Fatal("a forget did not answer once the connections were closed")
+		}
+
+		if got := reg.Registered("node:a"); len(got) != 0 {
+			t.Errorf("the session registered between two forgets is still held: %x", got)
+		}
+
+		if err := reg.Register("node:b", d, Rule{}); err != nil {
+			t.Errorf("a digest whose two forgets ended is refused to another registrant: %v", err)
+		}
+	})
 }
 
 // A DIGEST ANOTHER REGISTRANT'S FORGET IS STILL CLOSING IS REFUSED TO ANOTHER: no node takes a session
@@ -1531,41 +1534,26 @@ func TestAForgetWaitsForAnEarlierOneOfTheSameDigest(t *testing.T) {
 func TestADigestClosingIsRefusedToAnother(t *testing.T) {
 	t.Parallel()
 
-	reg := NewRegistry()
-	d := Digest(sha256.Sum256([]byte("another")))
+	synctest.Test(t, func(t *testing.T) {
+		d := Digest(sha256.Sum256([]byte("another")))
+		reg, held := closingRig(t, d)
 
-	if err := reg.Register("node:a", d, Rule{}); err != nil {
-		t.Fatal(err)
-	}
+		first := forgetting(reg, d)
+		<-held.began
 
-	a, b := net.Pipe()
-	defer b.Close()
+		if err := reg.Register("node:b", d, Rule{}); !errors.Is(err, ErrRegistrant) {
+			t.Errorf("another registrant registered a digest still closing: %v, want ErrRegistrant", err)
+		}
 
-	held := &closeHeld{Conn: a, began: make(chan struct{}), release: make(chan struct{})}
+		close(held.release)
+		synctest.Wait()
 
-	if _, release, err := reg.claimDigest(d, held, func() {}); err != nil {
-		t.Fatal(err)
-	} else {
-		defer release()
-	}
+		if !answered(first) {
+			t.Fatal("the forget did not answer once its connection was closed")
+		}
 
-	first := make(chan struct{})
-
-	go func() {
-		defer close(first)
-		reg.Forget("node:a", d)
-	}()
-
-	<-held.began
-
-	if err := reg.Register("node:b", d, Rule{}); !errors.Is(err, ErrRegistrant) {
-		t.Errorf("another registrant registered a digest still closing: %v, want ErrRegistrant", err)
-	}
-
-	close(held.release)
-	<-first
-
-	if err := reg.Register("node:b", d, Rule{}); err != nil {
-		t.Errorf("a digest closed is refused to another registrant: %v", err)
-	}
+		if err := reg.Register("node:b", d, Rule{}); err != nil {
+			t.Errorf("a digest closed is refused to another registrant: %v", err)
+		}
+	})
 }

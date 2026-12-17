@@ -1,6 +1,7 @@
 package lambdamicrovm
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -534,8 +536,25 @@ func TestARunRecordWithTheLargestListIsReadBack(t *testing.T) {
 		t.Fatalf("the largest record read back: %v, %v", found, err)
 	}
 
-	if !slices.Equal(got.Hosts, rec.Hosts) || !got.Registered || !got.Releasing {
-		t.Errorf("the largest record read back with %d hosts, registered %v, releasing %v; want it as written",
-			len(got.Hosts), got.Registered, got.Releasing)
+	// THE WHOLE RECORD, compared by its encoding and never printed, since it holds the session's secrets.
+	want, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if body, err := json.Marshal(got); err != nil || !bytes.Equal(body, want) {
+		t.Errorf("the largest record read back is not the record written (%d hosts)", len(got.Hosts))
+	}
+
+	// PAST ITS BOUND, never written, and the record before it stays.
+	large := *got
+	large.Hosts = slices.Repeat(rec.Hosts, maxRecord/len(want)+2)
+
+	if err := r.p.rs.put(&large); err == nil {
+		t.Error("a run record past its bound was written")
+	}
+
+	if again, found, err := r.p.rs.get(spec.Name); err != nil || !found || len(again.Hosts) != len(rec.Hosts) {
+		t.Errorf("the record before a refused write: %v, %v", found, err)
 	}
 }

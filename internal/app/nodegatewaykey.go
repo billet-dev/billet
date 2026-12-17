@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/billet-dev/billet/internal/browsergateway"
@@ -51,9 +52,10 @@ func nodeGatewayCert(stateDir string) (tls.Certificate, error) {
 
 // remoteGateway is the node's end of its gateway's control channel on another host.
 func remoteGateway(stateDir string, c *config.LambdaMicroVMGatewayControl) (*browsergateway.RemoteControl, error) {
+	// THE CONFIGURATION'S RULE, and never quoted: what was pasted in its place may be a key.
 	pin, err := hex.DecodeString(c.Identity)
-	if err != nil || len(pin) != 32 {
-		return nil, fmt.Errorf("billet: node.lambda_microvm.gateway.control.identity %q is not a SHA-256", c.Identity)
+	if err != nil || len(pin) != 32 || strings.ToLower(c.Identity) != c.Identity {
+		return nil, errors.New("billet: node.lambda_microvm.gateway.control.identity is not a SHA-256 in lower-case hex")
 	}
 
 	rc := &browsergateway.RemoteControl{Address: c.Address, Key: func() (tls.Certificate, error) {

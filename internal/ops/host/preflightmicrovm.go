@@ -38,7 +38,10 @@ func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, ma
 	say("billet", proof.Billet, b.Build.Billet+" is linux/amd64, the billet every golden's image runs")
 	var held string
 
-	if c := b.Gateway.Control; c != nil {
+	if c := b.Gateway.Control; c != nil && proof.RemoteUnasked {
+		fmt.Fprintf(env.Stdout, "microvm  gateway: at %s on another host, not asked during maintenance\n", c.Address)
+		held = "none proved"
+	} else if c != nil {
 		say("gateway", proof.Gateway, fmt.Sprintf("answers at %s with the key this node pins, identity %s, and "+
 			"admits this node's key", c.Address, hex.EncodeToString(proof.Identity[:])))
 		held = fmt.Sprintf("%d held from inside the gateway's unit on its own host (the instance metadata service, "+

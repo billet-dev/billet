@@ -92,8 +92,34 @@ func LoadGateway(path string) (*GatewayConfig, error) {
 	return ParseGateway(path, data)
 }
 
+// nullEntry is the line of the first null element of any list in n, or 0.
+func nullEntry(n *yaml.Node) int {
+	for _, c := range n.Content {
+		if n.Kind == yaml.SequenceNode && c.Kind == yaml.ScalarNode && c.ShortTag() == "!!null" {
+			return c.Line
+		}
+
+		if line := nullEntry(c); line != 0 {
+			return line
+		}
+	}
+
+	return 0
+}
+
 // ParseGateway is LoadGateway over bytes already read.
 func ParseGateway(name string, data []byte) (*GatewayConfig, error) {
+	// AN EMPTY ENTRY IN A LIST IS REFUSED, never dropped: the decoder leaves a null element of a list of
+	// structs out, so "nodes: [~]" would read as no node, and a reload would forget every node's sessions.
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("gateway config %s: %w", name, err)
+	}
+
+	if line := nullEntry(&doc); line != 0 {
+		return nil, fmt.Errorf("gateway config %s: line %d: a list holds an empty entry", name, line)
+	}
+
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 
@@ -120,7 +146,8 @@ func ParseGateway(name string, data []byte) (*GatewayConfig, error) {
 // or one that is not an IP literal and a port, or a deny prefix that is not one.
 func (c *GatewayConfig) Validate() error {
 	// UNMAPPED: [::ffff:0.0.0.0] binds every address as 0.0.0.0 does.
-	if ap, err := netip.ParseAddrPort(c.Listen); err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() {
+	if ap, err := netip.ParseAddrPort(c.Listen); err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() ||
+		ap.Addr().Unmap().IsMulticast() {
 		return fmt.Errorf("listen %q is not an IP address and a port sessions can reach", c.Listen)
 	}
 
@@ -205,7 +232,8 @@ func (c *GatewayConfig) validateRemote() error {
 	}
 
 	ap, err := netip.ParseAddrPort(c.ControlListen)
-	if err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() || ap.Addr().Zone() != "" {
+	if err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() || ap.Addr().Unmap().IsMulticast() ||
+		ap.Addr().Zone() != "" {
 		return fmt.Errorf("control_listen %q is not an IP address and a port nodes can reach", c.ControlListen)
 	}
 
@@ -217,10 +245,12 @@ func (c *GatewayConfig) validateRemote() error {
 
 	names, keys := map[string]bool{}, map[string]bool{}
 
-	for _, n := range c.Nodes {
+	for i, n := range c.Nodes {
 		switch {
 		case !gatewayNodeName.MatchString(n.Name):
-			return fmt.Errorf("nodes: %q is not a node's name (lower-case letters, digits, dot, dash, underscore)", n.Name)
+			// NEVER QUOTED until it matches: what was pasted in its place may be a key.
+			return fmt.Errorf("nodes: entry %d's name is not a node's name (lower-case letters, digits, dot, dash, "+
+				"underscore)", i+1)
 		case names[n.Name]:
 			return fmt.Errorf("nodes: %q is named twice", n.Name)
 		case len(n.Keys) == 0 || len(n.Keys) > 2:

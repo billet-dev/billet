@@ -105,7 +105,8 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 		}
 
 		ap, err := netip.ParseAddrPort(c.Address)
-		if err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() || ap.Addr().Zone() != "" {
+		if err != nil || ap.Port() == 0 || ap.Addr().Unmap().IsUnspecified() || ap.Addr().Unmap().IsMulticast() ||
+			ap.Addr().Zone() != "" {
 			errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control.address %q is not an IP address "+
 				"and a port", c.Address))
 		} else if s, err := netip.ParseAddrPort(b.Gateway.Address); err == nil && s.Addr().Unmap() == ap.Addr().Unmap() &&

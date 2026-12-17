@@ -45,6 +45,9 @@ type LambdaMicroVMProof struct {
 	// its answer, its refusals proved against the public addresses its own file names, and none of
 	// them dialled from here, whose reach says nothing of the gateway's host.
 	Remote bool
+	// RemoteUnasked says that gateway was not asked, during maintenance, which reaches nothing past
+	// this host: its answer and its refusals not proved.
+	RemoteUnasked bool
 	// Connector is the provider's own proof of the deployment's egress connector, and Version the
 	// version it proved.
 	Connector error
@@ -88,6 +91,14 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 		control, err := remoteGateway(cfg.Node.StateDir, c)
 		if err != nil {
 			proof.Gateway = err
+
+			break
+		}
+
+		// NOT ASKED DURING MAINTENANCE, which asks nothing past this host, and so not proved.
+		if !askAWS {
+			proof.RemoteUnasked = true
+			proof.RefusalsErr = errors.New("not proved: a gateway on another host is not asked during maintenance")
 
 			break
 		}

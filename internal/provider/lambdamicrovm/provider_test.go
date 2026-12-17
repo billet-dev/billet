@@ -1139,12 +1139,28 @@ func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
 	d := mustDigest(t, mustRecord(t, r.p, spec.Name))
 	r.l.terminating, r.l.release = make(chan struct{}), make(chan struct{})
 
+	// EVERY REGISTRATION FROM HERE ON IS COUNTED: a later pass forgetting one would hide it.
+	var registered atomic.Int32
+
+	r.g.mu.Lock()
+	r.g.onRegister = func() { registered.Add(1) }
+	r.g.mu.Unlock()
+
 	destroyed := make(chan error, 1)
 
 	go func() {
 		_, err := r.p.Destroy(context.WithoutCancel(t.Context()), spec.Name)
 		destroyed <- err
 	}()
+
+	var once sync.Once
+
+	release := func() { once.Do(func() { close(r.l.release) }) }
+
+	t.Cleanup(func() {
+		release()
+		<-destroyed
+	})
 
 	<-r.l.terminating
 
@@ -1153,9 +1169,22 @@ func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	close(r.l.release)
+	r.g.mu.Lock()
+	_, held := r.g.held[d]
+	r.g.mu.Unlock()
 
-	if err := <-destroyed; err != nil {
+	if held || registered.Load() != 0 {
+		t.Errorf("the keeper registered a session its destroy forgot, while it terminated: held %v, %d registrations",
+			held, registered.Load())
+	}
+
+	release()
+
+	// PUT BACK for the cleanup's read, whatever it answered.
+	err := <-destroyed
+	destroyed <- nil
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1164,11 +1193,8 @@ func TestTheKeeperNeverRegistersWhatADestroyForgot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.g.mu.Lock()
-	defer r.g.mu.Unlock()
-
-	if _, ok := r.g.held[d]; ok {
-		t.Error("the keeper registered again a session its destroy forgot")
+	if n := registered.Load(); n != 0 {
+		t.Errorf("the keeper registered %d times after the destroy forgot the session", n)
 	}
 }
 

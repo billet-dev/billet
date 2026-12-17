@@ -48,6 +48,10 @@ func TestAGatewaysRemoteControlIsHeldToWhatItNames(t *testing.T) {
 		"every address":             {"control_listen: 10.0.1.5:7443", "control_listen: 0.0.0.0:7443", "control_listen"},
 		"every address, mapped":     {"control_listen: 10.0.1.5:7443", `control_listen: "[::ffff:0.0.0.0]:7443"`, "control_listen"},
 		"no port":                   {"control_listen: 10.0.1.5:7443", "control_listen: 10.0.1.5:0", "control_listen"},
+		"a multicast group":         {"control_listen: 10.0.1.5:7443", "control_listen: 224.0.0.1:7443", "control_listen"},
+		"a multicast group, mapped": {"control_listen: 10.0.1.5:7443", `control_listen: "[::ffff:224.0.0.1]:7443"`, "control_listen"},
+		"a multicast group, IPv6":   {"control_listen: 10.0.1.5:7443", `control_listen: "[ff02::1]:7443"`, "control_listen"},
+		"an empty node":             {"nodes:\n", "nodes:\n  -\n", "empty entry"},
 		"sessions' own address":     {"control_listen: 10.0.1.5:7443", "control_listen: 10.0.1.5:3128", "listen's own"},
 		"it, spelled as IPv6":       {"control_listen: 10.0.1.5:7443", `control_listen: "[::ffff:10.0.1.5]:3128"`, "listen's own"},
 		"a second document":         {"public_addresses: [52.1.2.3]\n", "public_addresses: [52.1.2.3]\n---\nlisten: 10.0.1.6:1\n", "more than one document"},
@@ -89,6 +93,12 @@ func TestAGatewaysRemoteControlIsHeldToWhatItNames(t *testing.T) {
 
 	if cfg, err := ParseGateway("gateway.yaml", []byte(empty)); err != nil || len(cfg.AdmittedKeys()) != 0 {
 		t.Errorf("a listener naming no node: %v", err)
+	}
+
+	// A NAME THAT IS NOT ONE IS NEVER REPEATED either.
+	badName := strings.Replace(remoteGateway, "name: node-a", "name: MIIEvSECRETKEYMATERIAL", 1)
+	if _, err := ParseGateway("gateway.yaml", []byte(badName)); err == nil || strings.Contains(err.Error(), "SECRETKEY") {
+		t.Errorf("a name that is not one: %v, want refused quoting nothing of it", err)
 	}
 
 	// A KEY'S VALUE IS NEVER REPEATED, since what was pasted in its place may be a private key.
@@ -144,6 +154,10 @@ func TestANodeReachesItsGatewayOneWay(t *testing.T) {
 		{"every address, mapped", strings.Replace(remoteNodeGateway, "address: 10.0.1.5:7443",
 			`address: "[::ffff:0.0.0.0]:7443"`, 1), "control.address"},
 		{"no port", strings.Replace(remoteNodeGateway, "address: 10.0.1.5:7443", "address: 10.0.1.5", 1), "control.address"},
+		{"a multicast group", strings.Replace(remoteNodeGateway, "address: 10.0.1.5:7443", "address: 224.0.0.1:7443", 1),
+			"control.address"},
+		{"a multicast group, IPv6", strings.Replace(remoteNodeGateway, "address: 10.0.1.5:7443", `address: "[ff02::1]:7443"`, 1),
+			"control.address"},
 		{"an identity in upper case", strings.Replace(remoteNodeGateway, nodeKeyA, strings.ToUpper(nodeKeyA), 1), "control.identity"},
 		{"no identity", strings.Replace(remoteNodeGateway, "        identity: "+nodeKeyA+"\n", "", 1), "control.identity"},
 	} {

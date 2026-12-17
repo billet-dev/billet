@@ -1511,3 +1511,32 @@ func TestABuildRecordIsOneDocument(t *testing.T) {
 		t.Error("a build record with a stray closing delimiter after it was read")
 	}
 }
+
+// A BUILD RECORD PAST ITS BOUND IS NEVER WRITTEN: its read would refuse it, and the build could never be
+// ended; the record before it stays as it was.
+func TestABuildRecordPastItsBoundIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	br := newBuildRig(t)
+
+	if _, err := br.launchBuild(t); err != nil {
+		t.Fatal(err)
+	}
+
+	before, found, err := br.p.bs.get(testBuilder)
+	if err != nil || !found {
+		t.Fatalf("the build's record: %v, %v", found, err)
+	}
+
+	large := *before
+	large.BaseImage = strings.Repeat("a", maxRecord)
+
+	if err := br.p.bs.put(&large); err == nil {
+		t.Error("a build record past its bound was written")
+	}
+
+	after, found, err := br.p.bs.get(testBuilder)
+	if err != nil || !found || after.BaseImage != before.BaseImage {
+		t.Errorf("the record before a refused write: %v, %v, base image %d bytes", found, err, len(after.BaseImage))
+	}
+}
