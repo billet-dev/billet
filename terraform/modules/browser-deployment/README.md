@@ -50,21 +50,25 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## Every plan is read by hand
 
-Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes or replaces any volume, volume attachment, instance or KMS key of this module, whatever its name, so a `moved` block renaming the state volume in the same plan is refused too (`MOD` is the module's address in your root, such as `module.browsers`):
+Terraform's `prevent_destroy` cannot depend on a variable, so the module sets none: a development deployment must be destroyable whole. For a deployment whose ledger matters, the gate is the plan, read before every apply. Save it and refuse it if it deletes or replaces any volume, volume attachment, instance or KMS key of this module, whatever its name and wherever a `moved` block takes it (`MOD` is the module's address in your root, such as `module.browsers`, and the check refuses to run without it):
 
 ```sh
 terraform plan -out plan
-terraform show -json plan | jq -e --arg mod "$MOD" '[.resource_changes[]
-  | select(.module_address == $mod and .mode == "managed")
-  | select(.type == "aws_ebs_volume" or .type == "aws_volume_attachment" or .type == "aws_instance" or .type == "aws_kms_key")
-  | select(.change.actions | index("delete"))] | length == 0'
+terraform show -json plan | jq -e --arg mod "${MOD:?set MOD to the module's address, such as module.browsers}" '
+  def protected: test("^(aws_ebs_volume|aws_volume_attachment|aws_instance|aws_kms_key)[.]");
+  def ours: (.mode == "managed") and (
+    (.module_address == $mod and (.type + "." | protected))
+    or ((.previous_address // "") | startswith($mod + ".") and (ltrimstr($mod + ".") | protected)));
+  def replaced: (.change.actions | index("delete")) or ((.change.actions | index("create")) and (.change.actions | index("forget")));
+  [.resource_changes[] | select(ours)] as $ours
+  | ($ours | length > 0) and ([$ours[] | select(replaced)] | length == 0)'
 ```
 
-A non-zero exit is a plan to read again, never to apply. A plan that deletes nothing of these types in the module passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
+A non-zero exit is a plan to read again, never to apply: it deletes or replaces one of these, or `MOD` names no module holding them (a typo, or a missing index). A plan that touches none of them passes, whatever it does elsewhere. A change to `billet_version` alone re-renders `billet_config` and replaces nothing.
 
 ## Backups
 
-`billet-backup.timer` runs `billet local backup` daily into `/var/lib/billet/backups`. The package installs the timer disabled and `billet local up` enables it, saying so if it cannot; `billet check` says whether it is enabled and whether an archive exists. Where the state volume is mounted at `/var/lib/billet`, the archives are on it, so losing the volume loses them too; where it is mounted at `server.state_dir` alone, they are on the root disk, which a host replacement deletes. Either way, copy the newest archive off the host before any replacement. billet uploads each archive to S3 when `backup.s3` names a bucket, but the module makes no bucket for it and grants the host nothing there yet ([#2237](https://github.com/billet-dev/billet/issues/2237)). Until it does, copy the archive off the host yourself, or take snapshots of the volume (`state_volume_id`) by a policy of your own. The sealing key lives in KMS and outlives the volume; the ledger's data keys wrapped under it do not.
+`billet-backup.timer` runs `billet local backup` daily into `/var/lib/billet/backups`. The package installs the timer disabled and `billet local up` enables it, saying so if it cannot; `billet check` says whether it is enabled and how old the newest archive directory is, which is advice: an interrupted backup leaves a directory without its manifest. Where the state volume is mounted at `/var/lib/billet`, the archives are on it, so losing the volume loses them too; where it is mounted at `server.state_dir` alone, they are on the root disk, which a host replacement deletes. Either way, copy the newest archive off the host before any replacement, and verify the copy with `billet local restore --from <copy> --dry-run` on a host that holds no deployment. billet uploads each archive to S3 when `backup.s3` names a bucket, but the module makes no bucket for it and grants the host nothing there yet ([#2237](https://github.com/billet-dev/billet/issues/2237)). Until it does, copy the archive off the host yourself, or take snapshots of the volume (`state_volume_id`) by a policy of your own. The sealing key lives in KMS and outlives the volume; the ledger's data keys wrapped under it do not.
 
 ## Replacing the host
 

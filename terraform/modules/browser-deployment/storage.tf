@@ -63,9 +63,9 @@ resource "aws_s3_bucket_ownership_controls" "contexts" {
 # deployment's own image is built from, so a key of the module's own here would be one more grant
 # the build role and the node need for nothing.
 # S3's own key on purpose: an artifact is what the deployment's own golden image is built from (the
-# operator's linux/amd64 billet and the image's build files), readable by this account's build role
-# and node alone through the bucket's policy and TLS, and a KMS key here would be one more grant both
-# need, guarding nothing the bucket's policy does not.
+# operator's linux/amd64 billet and the image's build files), nothing secret. The module grants it to
+# the build role and the host's role, and its policy refuses plain HTTP; a KMS key would add a key
+# policy as a second gate on reading it, which the account's one deployment does not need.
 #trivy:ignore:AVD-AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
   bucket = aws_s3_bucket.artifacts.id
