@@ -141,7 +141,7 @@ func edgeForApplicationsAlone(cfg *config.Config) bool {
 
 	e := cfg.Server.Edge
 
-	return e.Applications != nil && len(cfg.GitHubTargets()) == 0 && e.GitHub == nil && len(e.OIDC) == 0
+	return e.Applications != nil && cfg.ServesNoGitHub() && e.GitHub == nil && len(e.OIDC) == 0
 }
 
 // serveEdge builds the edge from cfg over the allocator, binds it, and runs it

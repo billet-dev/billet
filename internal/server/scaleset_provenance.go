@@ -79,7 +79,25 @@ func groupOrDefault(group string) string {
 func (s *Server) judgeUndeclaredScaleSets(
 	ctx context.Context, declared map[string]map[scaleSetKey]struct{},
 ) error {
-	if s.completionStore == nil || len(s.targets) == 0 {
+	if s.completionStore == nil {
+		return nil
+	}
+
+	// A CONTROL PLANE THAT SERVES NO GITHUB (ADR-065) can remove no scale set it recorded: each one
+	// still in its ledger is said, never skipped, with how it goes.
+	if len(s.targets) == 0 {
+		recorded, err := s.completionStore.AllScaleSets(ctx)
+		if err != nil {
+			return fmt.Errorf("server: read recorded scale sets: %w", err)
+		}
+
+		for _, rec := range recorded {
+			s.log.Warn("a scale set billet created is still recorded, and this control plane serves no GitHub, "+
+				"so it cannot remove it; it advertises nothing. Remove it with `billet teardown` from a "+
+				"configuration that serves its target", "name", rec.Label, "group", rec.RunnerGroup,
+				"scale_set", rec.ID, "path", rec.Target)
+		}
+
 		return nil
 	}
 

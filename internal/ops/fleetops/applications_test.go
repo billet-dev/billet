@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/billet-dev/billet/internal/alloc"
+	billetapp "github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/github"
@@ -370,6 +371,38 @@ func TestAnOperatorNamesAnApplicationsOwnerAskingGitHubNothing(t *testing.T) {
 
 	if _, err := ledgerOf(t, cfg).ApplicationNamed(t.Context(), "shouty"); err == nil {
 		t.Error("a refused operator owner's application was written")
+	}
+}
+
+// A DEPLOYMENT THAT SERVES NO GITHUB REGISTERS ITS OPERATOR'S OWNERS AND NO GITHUB ACCOUNT (ADR-065):
+// its configuration, with no github section, no target and no job, loads for the command, which
+// registers an operator owner's application and refuses a GitHub owner, saying why.
+func TestADeploymentWithNoGitHubRegistersItsOperatorsOwners(t *testing.T) {
+	stateDir := t.TempDir()
+	seedLedger(t, stateDir)
+
+	cfg := filepath.Join(t.TempDir(), "billet.yaml")
+	if err := os.WriteFile(cfg, []byte("server:\n  listen: 127.0.0.1:7717\n  state_dir: "+stateDir+
+		"\n  max_vcpu: 8\n  max_memory: 32GiB\n  jobs: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _ := apps(t, cfg, "", "create", "--name", "backend", "--operator-owner", "platform")
+	if !strings.Contains(out, `owned by operator owner "platform"`) {
+		t.Errorf("create printed %q", out)
+	}
+
+	if got, err := ledgerOf(t, cfg).ApplicationNamed(t.Context(), "backend"); err != nil ||
+		got.Owner != (alloc.ApplicationOwner{ID: 1, Login: "platform", Type: alloc.OperatorOwnerType}) {
+		t.Errorf("the ledger holds its owner as %+v (%v), want operator owner platform", got.Owner, err)
+	}
+
+	env, _, _ := appsEnv("")
+	err := runApplications(t.Context(), env, []string{"create", "--name", "other", "--owner", "acme",
+		"--config", cfg}, billetapp.ResolveServedOwner)
+	if err == nil || !strings.Contains(err.Error(), "serves no GitHub") ||
+		!strings.Contains(err.Error(), "--operator-owner") {
+		t.Errorf("a GitHub owner on a deployment with no GitHub answered %v", err)
 	}
 }
 

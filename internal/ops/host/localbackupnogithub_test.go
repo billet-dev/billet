@@ -14,7 +14,10 @@ import (
 func TestARestoreTargetWithNoGitHubSaysSo(t *testing.T) {
 	var target deployarchive.Target
 
-	archiveTargets(&config.Config{Server: &config.ServerConfig{TokenBroker: &config.TokenBrokerConfig{}}}, &target)
+	noJobs := false
+
+	archiveTargets(&config.Config{Server: &config.ServerConfig{Jobs: &noJobs, TokenBroker: &config.TokenBrokerConfig{}}},
+		&target)
 
 	if !target.NoGitHub || target.KeysWithBroker || !target.GitHub.IsZero() || target.AppKeyPath != "" ||
 		len(target.Targets) != 0 {

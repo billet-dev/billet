@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -176,4 +177,13 @@ func (c *Config) validateWorkspaces() []error {
 	errs = append(errs, validateWorkspaceGoldens(w)...)
 
 	return append(errs, validateWorkspaceSchedules(w.Schedules)...)
+}
+
+// networkOnly reports a workspaces block naming its network and nothing else, which a deployment
+// that serves no GitHub keeps for its browser sessions' egress (ADR-065).
+func (w *WorkspacesConfig) networkOnly() bool {
+	rest := *w
+	rest.Network = nil
+
+	return reflect.ValueOf(rest).IsZero()
 }
