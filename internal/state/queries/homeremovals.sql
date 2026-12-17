@@ -159,3 +159,10 @@ SELECT id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, act
 SELECT CAST((SELECT COUNT(*) FROM workspaces w WHERE w.organisation_id = @org_id AND w.owner_id = @user_id)
           + (SELECT COUNT(*) FROM efs_home_owners e WHERE e.org_id = @org_id AND e.user_id = @user_id)
        AS BIGINT);
+
+-- name: CountRemovedHomeRemovalsOfTarget :one
+-- How many of an owner's removals were carried out through one access point (#1465): a removal carried
+-- out deleted it, so no removal is bound to it again.
+SELECT CAST(COUNT(*) AS BIGINT)
+  FROM home_removals
+ WHERE org_id = @org_id AND user_id = @user_id AND state = 'removed' AND target = @target;

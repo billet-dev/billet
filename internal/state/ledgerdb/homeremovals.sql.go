@@ -226,6 +226,27 @@ func (q *Queries) CountOwedComputeHomesOfOwner(ctx context.Context, arg CountOwe
 	return column_1, err
 }
 
+const countRemovedHomeRemovalsOfTarget = `-- name: CountRemovedHomeRemovalsOfTarget :one
+SELECT CAST(COUNT(*) AS BIGINT)
+  FROM home_removals
+ WHERE org_id = $1 AND user_id = $2 AND state = 'removed' AND target = $3
+`
+
+type CountRemovedHomeRemovalsOfTargetParams struct {
+	OrgID  int64
+	UserID int64
+	Target string
+}
+
+// How many of an owner's removals were carried out through one access point (#1465): a removal carried
+// out deleted it, so no removal is bound to it again.
+func (q *Queries) CountRemovedHomeRemovalsOfTarget(ctx context.Context, arg CountRemovedHomeRemovalsOfTargetParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRemovedHomeRemovalsOfTarget, arg.OrgID, arg.UserID, arg.Target)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const finishHomeRemoval = `-- name: FinishHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'removed', detail = $1, finished_at = $2

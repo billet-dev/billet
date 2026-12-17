@@ -947,3 +947,46 @@ func TestNoWorkspaceIsMadeUnderItsOwnersHomesRemoval(t *testing.T) {
 		t.Fatalf("a create once the removal was carried out answered %v; want it made", err)
 	}
 }
+
+// A WORKSPACE IS A HOME GIVEN (#1465): an owner with a workspace in an organisation, whatever its state and
+// with no EFS uid, was given a home there, and their neighbours were not.
+func TestAWorkspaceIsAHomeGiven(t *testing.T) {
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+	ctx := t.Context()
+
+	createWorkspace(t, a, g, "given") // owner 9919/583231
+
+	for _, tc := range []struct {
+		org, user int64
+		want      bool
+	}{{9919, 583231, true}, {9919, 583232, false}, {9920, 583231, false}} {
+		if given, err := a.HomeGiven(ctx, tc.org, tc.user); err != nil || given != tc.want {
+			t.Errorf("owner %d/%d: %t, %v; want %t", tc.org, tc.user, given, err, tc.want)
+		}
+	}
+}
+
+// AN OWNER IS ANSWERED THE OPEN REMOVAL AS IT IS (#1465): whatever access point and place an operator's
+// admission bound it to, an owner asking meanwhile is answered it, never the words of an operator's resume,
+// and nothing more is written.
+func TestAnOwnerIsAnsweredTheOpenRemovalAsItIs(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	opened, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
+		"fsap-0123456789abcdef0", "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := a.BeginHomeRemovalAs(ctx, 41, 42, config.HomesEFS, "efs us-east-1 fs-0fedcba9876543210",
+		"fsap-0fedcba9876543210", OwnerActor(42))
+	if err != nil || got.ID != opened.ID || got.Target != opened.Target || got.Place != opened.Place {
+		t.Fatalf("the owner asking meanwhile was answered %+v, %v; want removal %s as it is", got, err, opened.ID)
+	}
+
+	if events, err := a.HomeRemovalEvents(ctx, 41, 42, 10); err != nil || len(events) != 1 {
+		t.Fatalf("the trail reads %+v, %v; want the operator's request alone", events, err)
+	}
+}

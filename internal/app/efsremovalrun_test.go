@@ -1488,24 +1488,30 @@ func TestAnOwnersRequestRecordsTheirIntentAndAnOperatorCarriesItOut(t *testing.T
 			again, err, targeted-asked)
 	}
 
-	// NOTHING IS CARRIED OUT BY THE REQUEST.
-	if len(f.homes.authorized) != 0 || len(f.homes.readied) != 0 || len(f.emptier.asks) != 0 ||
-		len(f.homes.deleted) != 0 {
-		t.Fatalf("the request tagged %v, readied %v, asked %d, deleted %v; want nothing", f.homes.authorized,
-			f.homes.readied, len(f.emptier.asks), f.homes.deleted)
-	}
-
+	// NOTHING IS CARRIED OUT BY THE REQUEST: the edge holds the ledger and its resolver alone, no EFS client
+	// and no emptier, so what it did is what the ledger records.
 	if r := removalOf(t, f.a, 10, got.ID); !r.Open || r.Run != "" || r.AttemptedUntil != "" ||
 		r.Target != targetA || r.Place != removalPlace {
 		t.Fatalf("the owner's removal reads %+v; want it open, bound to %s, never claimed", r, targetA)
 	}
 
-	// THE OPERATOR CARRIES IT OUT, later.
+	// THE OPERATOR CARRIES IT OUT, later, its access point proved the owner's one first.
 	f.clock.advance(time.Minute)
 
 	done, err := f.remove(t)
-	if err != nil || done.ID != got.ID || done.Open {
-		t.Fatalf("the operator's command: %+v, %v; want the owner's removal done", done, err)
+	if err != nil || done.ID != got.ID || done.Open || f.homes.asked != 1 {
+		t.Fatalf("the operator's command: %+v, %v (the owner's access point asked of EFS %d times); want the "+
+			"owner's removal done, its access point asked once", done, err, f.homes.asked)
+	}
+
+	// ASKED AGAIN BEFORE A NEW HOME IS GIVEN: the ledger still records the access point the removal deleted,
+	// and no removal is bound to it again.
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusConflict) {
+		t.Fatalf("a request after the removal was carried out: %v; want 409", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a request after the removal was carried out opened one (%t, %v)", open, err)
 	}
 
 	events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10)
@@ -1527,4 +1533,46 @@ func isRefusal(err error, status int) bool {
 	r, ok := errors.AsType[*api.Refusal](err)
 
 	return ok && r.Status == status
+}
+
+// AN OWNER'S REQUEST IS CARRIED OUT ONLY THROUGH THEIR ONE ACCESS POINT (#1465): it bound the one the
+// ledger records, never asked of EFS, so the operator's run asks EFS first, as an operator's admission
+// does, and touches nothing where the owner's access point is another, or could not be told.
+func TestAnOwnersRequestIsCarriedOutOnlyThroughTheirOneAccessPoint(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]func(h *runHomes){
+		"another access point": func(h *runHomes) { h.target = targetB },
+		"could not be told":    func(h *runHomes) { h.targetErr = errors.New("the listing was cut short") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRunFixture(t)
+			ctx := t.Context()
+
+			r, err := f.a.BeginHomeRemovalAs(ctx, 9, 10, config.HomesEFS, removalPlace, targetA, alloc.OwnerActor(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			set(f.homes)
+
+			got, err := f.remove(t)
+			if err == nil || got.ID != r.ID || f.homes.asked != 1 {
+				t.Fatalf("remove: %+v, %v (asked %d); want it refused or could-not-tell, asked once", got, err,
+					f.homes.asked)
+			}
+
+			if len(f.homes.authorized) != 0 || len(f.homes.readied) != 0 || len(f.emptier.asks) != 0 ||
+				len(f.homes.deleted) != 0 {
+				t.Errorf("tagged %v, readied %v, %d asks, deleted %v; want nothing", f.homes.authorized,
+					f.homes.readied, len(f.emptier.asks), f.homes.deleted)
+			}
+
+			if now := removalOf(t, f.a, 10, r.ID); !now.Open || now.Run != "" || now.Target != targetA {
+				t.Errorf("the removal reads %+v; want it open, unclaimed, still bound to %s", now, targetA)
+			}
+		})
+	}
 }

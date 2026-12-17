@@ -409,6 +409,24 @@ func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval, run, by string
 		return false, err
 	}
 
+	// AN OWNER'S REQUEST BOUND THE ACCESS POINT THE LEDGER RECORDS, never one EFS was asked of: before
+	// anything of it is touched, EFS is asked as an operator's admission asks it, and the run goes on only
+	// where the owner's one access point is still the one bound. An operator's admission proved it so, and
+	// no access point is made while a removal is open.
+	if r.Phase == alloc.HomeRemovalAdmitted && r.RequestedBy == alloc.OwnerActor(r.User).String() {
+		found, err := e.homes.RemovalTarget(ctx, agentauth.Owner{Org: r.Org, User: r.User})
+
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("whether access point %s, which the owner's request bound, is still their only "+
+				"one could not be proved, so nothing is done; run the command again, or abandon the removal: %w",
+				r.Target, err)
+		case found != r.Target:
+			return false, fmt.Errorf("%w: the owner's request bound access point %s, and their access point is now "+
+				"%q; abandon the removal", alloc.ErrHomeRemovalRefused, r.Target, found)
+		}
+	}
+
 	x := efsRun{efsRemoval: e, id: run, authority: r.ID + "." + run, by: by}
 
 	// THE RUN'S WINDOW, AND THE TAG'S DEADLINE INSIDE IT, from before the instant it is recorded.

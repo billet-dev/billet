@@ -432,6 +432,14 @@ func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, bac
 
 		resume := err == nil
 
+		// AN OWNER'S REQUEST IS ANSWERED THE OPEN REMOVAL AS IT IS, whoever opened it and wherever: the checks
+		// below are an operator's resume, and their words name access points and places the owner is not told.
+		if resume && actor.Owner {
+			out = homeRemovalOf(&open)
+
+			return nil
+		}
+
 		switch {
 		case resume && open.Backend == backend && open.Place == place && open.Target != target:
 			// BOUND FOR GOOD: a removal never acts on another access point than the one it was
@@ -478,6 +486,22 @@ func (a *Allocator) BeginHomeRemovalAs(ctx context.Context, org, user int64, bac
 			out = homeRemovalOf(&open)
 
 			return nil
+		}
+
+		// AN ACCESS POINT A REMOVAL DELETED IS NEVER BOUND AGAIN: the ledger's record of the owner's access
+		// point outlives its removal until a start gives them a new one, and a removal bound to the one deleted
+		// could only find it gone.
+		if target != "" {
+			removed, err := q.CountRemovedHomeRemovalsOfTarget(ctx, ledgerdb.CountRemovedHomeRemovalsOfTargetParams{
+				OrgID: org, UserID: user, Target: target})
+			if err != nil {
+				return fmt.Errorf("alloc: read owner %d/%d's removals of access point %s: %w", org, user, target, err)
+			}
+
+			if removed > 0 {
+				return fmt.Errorf("%w: the home that access point %s reached was removed already, and no home has been "+
+					"given since", ErrHomeRemovalRefused, target)
+			}
 		}
 
 		// NOTHING TO REMOVE IS PROVED AGAIN WHERE IT IS RECORDED: an owner the ledger gave a uid or an
