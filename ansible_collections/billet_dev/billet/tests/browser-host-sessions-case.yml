@@ -25,7 +25,7 @@
       - billet_browser_check_refused == billet_browser_check_sessions_case.refused
       - >-
         not billet_browser_check_refused
-        or billet_browser_check_why.startswith('Refuse to replace billet while browser sessions are open: This converge replaces billet')
+        or billet_browser_check_why.startswith('Refuse to end browser sessions that are open: This converge ')
     fail_msg: >-
       {{ billet_browser_check_sessions_case.name }}: the refusal
       {{ 'refused' if billet_browser_check_refused else 'admitted' }} it, and must

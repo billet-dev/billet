@@ -120,7 +120,7 @@
     - name: The refusal is guarded by the node's provider alone
       ansible.builtin.assert:
         that:
-          - billet_browser_check_refusal.when == 'billet_lambda_microvm_node | bool'
+          - billet_browser_check_refusal.when == ['billet_lambda_microvm_node | bool', 'not billet_retirement_node_ordinary | bool']
 
     - name: Judge the refusal, its task file removed whatever the cases find
       block:
@@ -341,14 +341,14 @@
       ansible.builtin.set_fact:
         billet_browser_check_sessions_rule: >-
           {{ billet_browser_check_main[-1].block
-             | selectattr('name', 'equalto', 'Refuse to replace billet while browser sessions are open') | first }}
+             | selectattr('name', 'equalto', 'Refuse to end browser sessions that are open') | first }}
 
-    - name: The refusal runs only for a lambda-microvm host whose billet is replaced, unless told
+    - name: The refusal runs wherever this converge ends sessions, unless told
       ansible.builtin.assert:
         that:
-          - billet_browser_check_sessions_rule.when == ['billet_lambda_microvm_node | bool',
-              'billet_binary_upgrade | default(false) | bool', 'billet_installed_binary.stat.exists | default(false)',
-              'not billet_browser_upgrade_may_end_sessions | bool']
+          - billet_browser_check_sessions_rule.when == ['billet_ends_browser_sessions | bool',
+              'billet_installed_binary.stat.exists | default(false)',
+              'not billet_browser_upgrade_may_end_sessions | bool', 'not billet_retirement_node_ordinary | bool']
 
     - name: Judge the refusal, its task file removed whatever the cases find
       block:
@@ -384,3 +384,49 @@
             path: "{{ billet_browser_check_sessions_dir.path }}"
             state: absent
           when: billet_browser_check_sessions_dir.path is defined
+
+# WHAT ENDS A BROWSER HOST'S SESSIONS (#2238): the role's own decision (extracted
+# from main.yml), judged against a replaced billet, a changed gateway configuration,
+# a changed unit, and none of them.
+- name: Decide what ends a browser host's sessions as the role does
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_browser_check_main: >-
+      {{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/main.yml') | from_yaml }}
+  tasks:
+    - name: Judge the decision, its task file removed whatever the cases find
+      block:
+        - name: Make a directory for the decision's task file
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: billet-browser-check-
+          register: billet_browser_check_ends_dir
+
+        - name: Write the decision as a task file of its own
+          ansible.builtin.copy:
+            content: >-
+              {{ billet_browser_check_main[-1].block
+                 | selectattr('name', 'equalto', "Decide whether this converge ends a browser host's sessions")
+                 | list | to_nice_yaml }}
+            dest: "{{ billet_browser_check_ends_dir.path }}/ends.yml"
+            mode: "0600"
+
+        - name: Judge each converge by the decision
+          ansible.builtin.include_tasks: browser-host-ends-case.yml
+          loop:
+            - {name: nothing changes, node: true, upgrade: false, installed: "listen: 10.42.0.10:3128\nnode_uid: 0\n", units: false, ends: false}
+            - {name: billet replaced, node: true, upgrade: true, installed: "listen: 10.42.0.10:3128\nnode_uid: 0\n", units: false, ends: true}
+            - {name: gateway configuration changed, node: true, upgrade: false, installed: "listen: 10.42.0.11:3128\nnode_uid: 0\n", units: false, ends: true}
+            - {name: a gateway unit changed, node: true, upgrade: false, installed: "listen: 10.42.0.10:3128\nnode_uid: 0\n", units: true, ends: true}
+            - {name: not a browser host, node: false, upgrade: true, installed: "", units: true, ends: false}
+          loop_control:
+            loop_var: billet_browser_check_ends_case
+            label: "{{ billet_browser_check_ends_case.name }}"
+      always:
+        - name: Remove the decision's task file
+          ansible.builtin.file:
+            path: "{{ billet_browser_check_ends_dir.path }}"
+            state: absent
+          when: billet_browser_check_ends_dir.path is defined

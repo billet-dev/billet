@@ -209,8 +209,6 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/ceph-homes.yml / Verify the provisioning identity reaches its group | parity:read-only Ceph/RBD observation; exact command and inventory operands are fingerprinted; E:server.workspaces.homes.cephfs.user (default billet-homes-<fs>-<group>, CheckCephFSHomes); E:server.workspaces.homes.cephfs.keyring_path (default /etc/ceph/ceph.client.<user>.keyring, an absolute path, CheckCephFSHomes); E:server.workspaces.homes.cephfs.fs; E:server.workspaces.homes.cephfs.group |
 | tasks/main.yml / Remove disabled Ceph kernel module policy | const:/etc/modules-load.d/billet-rbd.conf |
 | tasks/main.yml / Remove disabled Firecracker scratch kernel module policy | const:/etc/modules-load.d/billet-dm-crypt.conf |
-| tasks/main.yml / Read the image billet's local file before any write | parity:read-only stat of an inventory path on the controller, the same in a node-only pass over the same configuration; it writes nothing on the host |
-| tasks/main.yml / Read the browser sessions open before billet is replaced | parity:binary transaction only; retirement-binary-refusal.yml rejects a binary change before ordinary work, so the read it guards never runs on the retained route |
 | tasks/alerts.yml / Record ownership of a legacy billet SMTP configuration | const:/etc/billet/msmtprc-managed; inventory:_billet_alert_root |
 | tasks/alerts.yml / Install the send-only mail path | parity:package installation and maintainer scripts are the ordinary node-host operation, outside path admission (R7.7) |
 | tasks/alerts.yml / Install the protected SMTP configuration | const:/etc/msmtprc; inventory:_billet_alert_root |
