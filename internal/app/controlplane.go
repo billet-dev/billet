@@ -672,8 +672,9 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 
 		// AN EFS HOME'S EMPTYING IS RELAYED ONLY WHERE THE HOMES ARE EFS (#1465).
 		if cp.cfg.HomesBackend() == config.HomesEFS {
-			opServer.homes = &operatorHomes{ledger: cp.allocator,
-				fileSystem: cp.cfg.Server.Workspaces.Homes.EFS.FileSystemID}
+			efs := cp.cfg.Server.Workspaces.Homes.EFS
+			opServer.homes = &operatorHomes{ledger: cp.allocator, fileSystem: efs.FileSystemID,
+				place: config.EFSHomesPlace(efs.Region, efs.FileSystemID)}
 		}
 
 		serveOperator(ctx, cp.cfg, opServer)

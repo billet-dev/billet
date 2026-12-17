@@ -94,7 +94,7 @@ func homesSocket(t *testing.T, reached ...string) (*operatorServer, *scriptedWir
 
 	return &operatorServer{jobs: unanswering{}, plane: socketPlane{wire}, log: discard,
 		book: newAttachSessions(unanswering{}, discard), clock: clock.now,
-		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0"}}, wire, clock, r, db
+		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0", place: removalPlace}}, wire, clock, r, db
 }
 
 // emptyingAsk is removal r's emptying through targetA for socketRun, ending a window from now.
@@ -536,7 +536,7 @@ func TestARunEmptiesAHomeThroughTheRealSocket(t *testing.T) {
 	discard := slog.New(slog.DiscardHandler)
 	server := &operatorServer{jobs: unanswering{}, plane: socketPlane{wire}, log: discard,
 		book: newAttachSessions(unanswering{}, discard), clock: clock.now,
-		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0"}}
+		homes: &operatorHomes{ledger: a, fileSystem: "fs-0123456789abcdef0", place: removalPlace}}
 
 	ln, err := listenOperator(t.Context(), cfg)
 	if err != nil {
@@ -582,7 +582,7 @@ func TestARunEmptiesAHomeThroughTheRealSocket(t *testing.T) {
 
 	if len(asked) != 1 || asked[0].EFS == nil || asked[0].EFS.AccessPoint != targetA ||
 		asked[0].EFS.SecretAccessKey.Reveal() != "removal-secret-padding" ||
-		asked[0].EFS.SessionToken.Reveal() != "removal-token-padding" {
+		asked[0].EFS.SessionToken.Reveal() != "removal-token-padding" || !asked[0].EFS.ExpiresAt.After(asked[0].NotAfter) {
 		t.Errorf("the node was asked %+v; want the home through %s with the credential the homes minted", asked,
 			targetA)
 	}
@@ -590,5 +590,34 @@ func TestARunEmptiesAHomeThroughTheRealSocket(t *testing.T) {
 	if len(homes.deleted) != 1 || homes.deleted[0] != targetA || len(homes.outside) != 0 {
 		t.Errorf("deleted %v, sent outside a window %v; want %s deleted once, every send inside its window",
 			homes.deleted, homes.outside, targetA)
+	}
+}
+
+// AN EMPTYING OF A REMOVAL ADMITTED ELSEWHERE IS NEVER RELAYED (#1465): one bound to the same access point,
+// held by the ask's run, named on this control plane's file system, but recorded at another place, is
+// refused with no node asked.
+func TestAnEmptyingOfARemovalAdmittedElsewhereIsNeverRelayed(t *testing.T) {
+	t.Parallel()
+
+	server, wire, clock, _, _ := homesSocket(t, ctlNode)
+	a, ok := server.homes.ledger.(*alloc.Allocator)
+	if !ok {
+		t.Fatalf("the socket's ledger is a %T", server.homes.ledger)
+	}
+
+	r, err := a.BeginHomeRemoval(t.Context(), 9, 11, config.HomesEFS, "efs us-east-1 fs-0123456789abcdef0", targetA,
+		"operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(t.Context(), r.ID, targetA, socketRun, clock.now().Add(removalStepFence)); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusConflict ||
+		len(emptyingsSent(wire)) != 0 {
+		t.Errorf("an emptying of a removal admitted elsewhere: %d, sent %v; want 409, nothing sent", code,
+			emptyingsSent(wire))
 	}
 }

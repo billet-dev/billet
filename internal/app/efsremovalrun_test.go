@@ -195,8 +195,18 @@ func (h *runHomes) RemovalHome(ctx context.Context, owner agentauth.Owner, remov
 			MountTargets:   []string{"10.2.1.10"}, UID: 1000000000, AccessKeyID: "ASIAEXAMPLEEXAMPLE12",
 			SecretAccessKey: nodeapi.NewCredential("removal-secret-padding"),
 			SessionToken:    nodeapi.NewCredential("removal-token-padding"),
-			ExpiresAt:       time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
+			ExpiresAt:       h.expiry(),
 		}}, false, nil
+}
+
+// expiry is when a credential the homes mint now expires: an hour on the run's clock, or a fixed
+// instant where the homes read no clock.
+func (h *runHomes) expiry() time.Time {
+	if h.now == nil {
+		return time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	}
+
+	return h.now().Add(time.Hour)
 }
 
 func (h *runHomes) DeleteHome(ctx context.Context, target, authority string) (bool, error) {
@@ -681,7 +691,7 @@ func TestARemovalWhoseAccessPointIsGoneIsDoneOnlyWhereItsDeleteWasClaimed(t *tes
 				return
 			}
 
-			if err == nil || !got.Open || !strings.Contains(err.Error(), "while this removal stays open") {
+			if !errors.Is(err, ErrHomeUnreachable) || !got.Open {
 				t.Fatalf("remove: %+v, %v; want it open, to be abandoned", got, err)
 			}
 		})
@@ -694,12 +704,20 @@ func TestARemovalWhoseAccessPointIsGoneIsDoneOnlyWhereItsDeleteWasClaimed(t *tes
 func TestARunProvesTheHomeEmptyItselfBeforeItDeletes(t *testing.T) {
 	t.Parallel()
 
-	for _, stuck := range []bool{false, true} {
-		t.Run(map[bool]string{false: "emptied", true: "stuck"}[stuck], func(t *testing.T) {
+	for _, tc := range []struct {
+		phase string
+		stuck bool
+	}{
+		{alloc.HomeRemovalEmptied, false}, {alloc.HomeRemovalEmptied, true},
+		{alloc.HomeRemovalDeleting, false}, {alloc.HomeRemovalDeleting, true},
+	} {
+		stuck := tc.stuck
+
+		t.Run(tc.phase+map[bool]string{false: ", emptied", true: ", stuck"}[stuck], func(t *testing.T) {
 			t.Parallel()
 
 			f := newRunFixture(t)
-			f.staged(t, alloc.HomeRemovalEmptied)
+			f.staged(t, tc.phase)
 
 			if stuck {
 				f.emptier.answers = []emptyAnswer{{reply: HomeEmptyReply{Node: "node-a",
@@ -844,22 +862,36 @@ func TestAnEFSRemovalsAbandonWaitsOutItsRunThenTakesItsTagOff(t *testing.T) {
 
 	homes.err, homes.revoked = nil, nil
 
-	// A RUN THAT CLAIMS IT WHILE THE ABANDON WAITS keeps it: the ledger refuses the abandon.
+	// THE FAILED ABANDON'S CLAIM PASSED.
+	f.clock.advance(abandonHold + time.Second)
+
+	// WHILE THE ABANDON HOLDS THE REMOVAL no run claims it; and a ledger put back meanwhile to the record
+	// it first read, as a restore from before its claim leaves it, abandons nothing, no second untag sent.
+	before := removalOf(t, f.a, 10, r.ID)
+
 	onWait = func() {
-		if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, targetA, "run-b", f.clock.now().Add(removalStepFence)); err != nil {
-			t.Errorf("a run while the abandon waited: %v", err)
+		if err := f.a.ClaimHomeRemovalRun(ctx, r.ID, targetA, "run-b", f.clock.now().Add(removalStepFence)); !errors.Is(err,
+			alloc.ErrHomeRemovalRefused) {
+			t.Errorf("a run while the abandon held the removal answered %v; want it refused", err)
+		}
+
+		if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE home_removals SET run = $1, attempted_until = $2 WHERE id = $3`,
+				before.Run, before.AttemptedUntil, r.ID)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
 
 	if err := abandonHomeRemoval(ctx, f.a, homes, r.ID, "operator ana", false, f.clock.now(), wait); !errors.Is(err,
 		alloc.ErrHomeRemovalRefused) || !removalOf(t, f.a, 10, r.ID).Open {
-		t.Fatalf("an abandon a run overtook while it waited: %v; want it refused, the removal open", err)
+		t.Fatalf("an abandon whose claim a restore took away: %v; want it refused, the removal open", err)
 	}
 
-	// THE RUN'S OWN TAG IS LEFT ON: only the abandon's first untag, before the run claimed it, was sent.
 	if len(homes.revoked) != 1 {
-		t.Errorf("an abandon a run overtook revoked %v; want only its first untag, the run's tag left on",
-			homes.revoked)
+		t.Errorf("an abandon whose claim a restore took away revoked %v; want only its first untag", homes.revoked)
 	}
 
 	// A TAG A RESTORED LEDGER FORGOT, landing while the abandon waits, is taken off after the wait.
@@ -1279,5 +1311,40 @@ func TestAResumeOfADamagedRecordSaysSoAndAsksNothing(t *testing.T) {
 		len(f.emptier.asks) != 0 || len(f.homes.deleted) != 0 {
 		t.Errorf("read %d, searched %d, tagged %v, readied %v, %d asks, deleted %v; want nothing", f.homes.reads,
 			f.homes.asked, f.homes.authorized, f.homes.readied, len(f.emptier.asks), f.homes.deleted)
+	}
+}
+
+// rolledBackFinish is a ledger put back, just before its finish, to the removal's record from before its
+// delete was claimed.
+type rolledBackFinish struct {
+	*alloc.Allocator
+
+	db *state.DB
+}
+
+func (l rolledBackFinish) FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error {
+	if err := l.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE home_removals SET phase = 'emptied' WHERE id = $1`, id)
+
+		return err
+	}); err != nil {
+		return err
+	}
+
+	return l.Allocator.FinishHomeRemovalOfRun(ctx, id, target, run, detail)
+}
+
+// A FINISH REFUSED ON A RECORD PUT BACK BEFORE ITS DELETE'S CLAIM IS SAID UNREACHABLE (#1465), never told
+// to run again: a run would find the access point gone with nothing to finish it on.
+func TestAFinishRefusedOnARolledBackRecordIsSaidUnreachable(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	run := f.run()
+	run.ledger = rolledBackFinish{Allocator: f.a, db: f.db}
+
+	got, err := run.remove(t.Context(), 9, 10, "operator ana")
+	if !errors.Is(err, ErrHomeUnreachable) || !got.Open || got.Phase != alloc.HomeRemovalEmptied {
+		t.Fatalf("remove: %+v, %v; want it open, emptied, said unreachable", got, err)
 	}
 }

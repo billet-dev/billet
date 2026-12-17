@@ -49,14 +49,14 @@ UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
  WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
 
--- name: AbandonHomeRemovalAsRead :execrows
--- Records an open EFS removal an operator gave up, as AbandonHomeRemoval does, only while the run that
--- holds it and its window are still those the abandon read: a run that claimed it since, whatever its
--- window now, keeps it (migration 167).
+-- name: AbandonHomeRemovalHeld :execrows
+-- Records an open EFS removal an operator gave up, only while the abandon still holds it: its own claim,
+-- run and window as it recorded them, not yet passed. A ledger restored from before the abandon claimed
+-- it, or a claim of the abandon's that passed, abandons nothing (migration 167).
 UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at AND run = @run
-   AND attempted_until = @attempted_until;
+ WHERE id = @id AND state = 'removing' AND run = @run AND run <> '' AND attempted_until = @attempted_until
+   AND attempted_until > @finished_at;
 
 -- name: ClaimHomeRemovalRun :execrows
 -- Claims a run of an open removal for run, its first step running until until: only once no step of

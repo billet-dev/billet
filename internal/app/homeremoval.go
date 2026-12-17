@@ -357,10 +357,21 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 	case errors.Is(runErr, ErrHomeGoneUnrecorded) && !got.Open && !got.Abandoned:
 		// A FINISH WHOSE ANSWER WAS LOST, read back recorded done, is done.
 		return got, nil
+	case errors.Is(runErr, ErrHomeGoneUnrecorded) && got.Open && got.Phase != alloc.HomeRemovalDeleting:
+		// ITS DELETE'S CLAIM IS NO LONGER RECORDED (the ledger was put back to before it), so running the
+		// command again would find the access point gone with nothing to finish it on.
+		return got, fmt.Errorf("%w: access point %s is proved gone, and the removal now reads %s, from before its "+
+			"delete was claimed: %w", ErrHomeUnreachable, r.Target, got.Phase, runErr)
 	}
 
 	return got, runErr
 }
+
+// ErrHomeUnreachable is a removal whose access point is gone with no delete of it recorded on the
+// removal: whatever the file system keeps at the owner's home can no longer be reached or told from here,
+// and its operator sees to it by hand while the removal stays open, so starts of the owner's workspaces
+// keep waiting, and only then abandons it.
+var ErrHomeUnreachable = errors.New("app: the removal's access point is gone with no delete of it recorded")
 
 // errTargetGone says a removal's access point is gone, by its id.
 var errTargetGone = errors.New("the removal's access point is gone")
@@ -649,12 +660,14 @@ func (x efsRun) holds(ctx context.Context, target string) error {
 		return nil
 	case auth == authorityGone:
 		return errTargetGone
-	case auth == authorityOther && other != "":
-		return fmt.Errorf("access point %s carries another authority (%s): another run of this command, or an "+
+	case auth == authorityOther:
+		return fmt.Errorf("access point %s carries another authority (%q): another run of this command, or an "+
 			"abandon, took it, so this run does nothing more", target, other)
-	default:
+	case auth == authorityMissing:
 		return fmt.Errorf("access point %s carries no removal's authority: an abandon took it off, so this run does "+
 			"nothing more", target)
+	default:
+		return fmt.Errorf("what access point %s carries could not be told, so this run does nothing more", target)
 	}
 }
 
@@ -671,10 +684,8 @@ func (x efsRun) gone(ctx context.Context, r alloc.HomeRemoval) error {
 	case !found || !current.Open:
 		return nil
 	case current.Phase != alloc.HomeRemovalDeleting:
-		return fmt.Errorf("its access point %s is gone, and this removal never deleted it, so whatever the file "+
-			"system keeps there cannot be reached or told from here. See to the home by hand while this removal "+
-			"stays open, since starts of the owner's workspaces wait while it does, and only then abandon it "+
-			"(billet workspaces homes abandon)", r.Target)
+		return fmt.Errorf("%w: access point %s is gone, and no delete of it is recorded on this removal",
+			ErrHomeUnreachable, r.Target)
 	}
 
 	return x.finish(ctx, r, false)
@@ -729,8 +740,14 @@ type efsRemovalRevoker interface {
 type homeAbandonLedger interface {
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
 	AbandonHomeRemoval(ctx context.Context, id, by string) error
-	AbandonHomeRemovalAsRead(ctx context.Context, id, by string, mark alloc.HomeRemovalMark) error
+	ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error
+	AbandonHomeRemovalHeld(ctx context.Context, id, by string, mark alloc.HomeRemovalMark) error
 }
+
+// abandonHold is how long an EFS removal's abandon claims it for: its untag, a step's whole window, its
+// untag again and its own ledger writes, each bounded, with slack, so its final write lands while it
+// still holds the removal.
+const abandonHold = removalUntagBound + removalStepFence + removalUntagBound + 30*time.Second
 
 // AbandonHomeRemoval is `billet workspaces homes abandon`: an operator gives up open removal id, asked
 // by by. An EFS removal's abandon waits out whatever step of a run may still run, by the removal's
@@ -824,6 +841,32 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 			r.Target, efshome.TagRemoval, r.ID+".", r.Target, efshome.TagRemoval)
 	}
 
+	// THE ABANDON CLAIMS THE REMOVAL ITSELF, under an id of its own, for as long as it may take: no run
+	// claims it meanwhile, no other abandon either, and a ledger put back to before this claim abandons
+	// nothing at its end.
+	suffix, err := newRemovalRun()
+	if err != nil {
+		return err
+	}
+
+	held := "abandon." + suffix
+
+	if err := a.ClaimHomeRemovalRun(ctx, id, r.Target, held, now.Add(abandonHold)); err != nil {
+		return err
+	}
+
+	claimed, found, err := a.HomeRemoval(ctx, id)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("removal %s could not be read once claimed, so it is not abandoned: %w", id, err)
+	case !found || !claimed.Open || claimed.Run != held:
+		return fmt.Errorf("%w: the abandon does not hold removal %s once it claimed it", alloc.ErrHomeRemovalRefused,
+			id)
+	}
+
+	mark := alloc.HomeRemovalMark{Run: claimed.Run, AttemptedUntil: claimed.AttemptedUntil}
+
 	if err := revoke(); err != nil {
 		return err
 	}
@@ -834,8 +877,8 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return fmt.Errorf("removal %s's authority is off its access point, and it was not abandoned: %w", id, err)
 	}
 
-	// A RUN THAT CLAIMED IT MEANWHILE may have tagged it again: nothing is abandoned over it, nor is its
-	// tag taken off.
+	// A TAG A RESTORED LEDGER FORGOT, sent before the abandon began, has landed by now: taken off again,
+	// only while the abandon still holds the removal.
 	again, found, err := a.HomeRemoval(ctx, id)
 
 	switch {
@@ -843,23 +886,17 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return fmt.Errorf("removal %s could not be read again, so it is not abandoned: %w", id, err)
 	case !found || !again.Open:
 		return fmt.Errorf("%w: home removal %s is no longer open", alloc.ErrHomeRemovalRefused, id)
+	case again.Run != mark.Run || again.AttemptedUntil != mark.AttemptedUntil:
+		return fmt.Errorf("%w: the abandon no longer holds removal %s (the ledger was put back to before its "+
+			"claim), so nothing more is taken off and it is not abandoned; abandon it again",
+			alloc.ErrHomeRemovalRefused, id)
 	}
 
-	if _, err := again.Window(); err != nil {
-		return err
-	}
-
-	if again.Run != r.Run || again.AttemptedUntil != r.AttemptedUntil {
-		return fmt.Errorf("%w: a run of removal %s claimed it while the abandon waited; abandon it again once that "+
-			"run has ended", alloc.ErrHomeRemovalRefused, id)
-	}
-
-	// A TAG A RESTORED LEDGER FORGOT, sent before the abandon began, has landed by now: taken off again.
 	if err := revoke(); err != nil {
 		return err
 	}
 
-	return a.AbandonHomeRemovalAsRead(ctx, id, by, alloc.HomeRemovalMark{Run: r.Run, AttemptedUntil: r.AttemptedUntil})
+	return a.AbandonHomeRemovalHeld(ctx, id, by, mark)
 }
 
 // efsRemovalAvailable is nil once a node at the emptying's wire has proved it reaches fileSystem: its

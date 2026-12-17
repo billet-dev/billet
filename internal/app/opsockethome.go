@@ -99,6 +99,8 @@ type operatorHomesLedger interface {
 type operatorHomes struct {
 	ledger     operatorHomesLedger
 	fileSystem string
+	// place is where those homes are, as a removal records the place it was admitted at.
+	place string
 }
 
 // emptyHome relays one emptying to one node and answers what became of it. An ask that does not read,
@@ -207,6 +209,9 @@ func (s *operatorServer) admitEmptying(ctx context.Context, ask HomeEmptyAsk) er
 		return fmt.Errorf("removal %s could not be read: %w", ask.Removal, err)
 	case !found || !r.Open || r.Backend != config.HomesEFS:
 		return fmt.Errorf("removal %s is not an open EFS removal", ask.Removal)
+	case r.Place != s.homes.place:
+		return fmt.Errorf("removal %s was admitted at %s, and this control plane's homes are at %s", ask.Removal,
+			r.Place, s.homes.place)
 	case r.Target != ask.Home.AccessPoint:
 		return fmt.Errorf("removal %s is bound to access point %s, not %s", ask.Removal, r.Target,
 			ask.Home.AccessPoint)

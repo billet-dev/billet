@@ -523,9 +523,9 @@ func TestARunOfARemovalIsItsOperatorsAloneWhileItRuns(t *testing.T) {
 	}
 }
 
-// AN ABANDON IS HELD TO THE RUN AND WINDOW IT READ (#1465): a run that claimed the removal since keeps
-// it, even once that run's window has passed too; the run and window it read abandon it.
-func TestAnAbandonIsHeldToTheRunItRead(t *testing.T) {
+// AN ABANDON IS TAKEN ONLY WHILE IT HOLDS THE REMOVAL (#1465): under its own claim, not yet passed; a
+// ledger put back to before it claimed the removal, or a claim of its that passed, abandons nothing.
+func TestAnAbandonIsTakenOnlyWhileItHoldsTheRemoval(t *testing.T) {
 	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
 	ctx := t.Context()
@@ -544,33 +544,47 @@ func TestAnAbandonIsHeldToTheRunItRead(t *testing.T) {
 
 	at = at.Add(2 * time.Minute)
 
-	read, _, err := a.HomeRemoval(ctx, r.ID)
+	// THE ABANDON'S OWN CLAIM.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "abandon-1", at.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	held, _, err := a.HomeRemoval(ctx, r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// A RUN CLAIMS IT, AND ITS WINDOW PASSES, while the abandon is between its read and its write.
-	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-b", at.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	mark := HomeRemovalMark{Run: held.Run, AttemptedUntil: held.AttemptedUntil}
+
+	// A RUN IS REFUSED WHILE THE ABANDON HOLDS IT.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-b", at.Add(time.Minute)); !errors.Is(err,
+		ErrHomeRemovalRefused) {
+		t.Fatalf("a run while the abandon holds the removal answered %v; want it refused", err)
 	}
 
-	at = at.Add(2 * time.Minute)
-
-	mark := HomeRemovalMark{Run: read.Run, AttemptedUntil: read.AttemptedUntil}
-
-	if err := a.AbandonHomeRemovalAsRead(ctx, r.ID, "operator ana", mark); !errors.Is(err, ErrHomeRemovalRefused) ||
-		!strings.Contains(err.Error(), "claimed it since") {
-		t.Fatalf("an abandon a run overtook answered %v; want it refused", err)
+	// ANOTHER CLAIM'S MARK, as a ledger put back to before the abandon's claim would hold, abandons nothing.
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", HomeRemovalMark{Run: "run-a",
+		AttemptedUntil: ts(at.Add(-time.Minute))}); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon under another's claim answered %v; want it refused", err)
 	}
 
-	now, _, err := a.HomeRemoval(ctx, r.ID)
-	if err != nil || !now.Open {
-		t.Fatalf("the overtaken abandon left %+v, %v; want it open", now, err)
+	// ITS CLAIM PASSED, it abandons nothing.
+	late := at
+	at = at.Add(5 * time.Minute)
+
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", mark); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("an abandon whose claim passed answered %v; want it refused", err)
 	}
 
-	if err := a.AbandonHomeRemovalAsRead(ctx, r.ID, "operator ana", HomeRemovalMark{Run: now.Run,
-		AttemptedUntil: now.AttemptedUntil}); err != nil {
-		t.Fatalf("an abandon held to what it read: %v", err)
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open {
+		t.Fatalf("the removal reads %+v, %v; want it open", got, err)
+	}
+
+	// UNDER ITS CLAIM, it is abandoned.
+	at = late.Add(3 * time.Minute)
+
+	if err := a.AbandonHomeRemovalHeld(ctx, r.ID, "operator ana", mark); err != nil {
+		t.Fatalf("an abandon under its own claim: %v", err)
 	}
 }
 

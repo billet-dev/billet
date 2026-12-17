@@ -357,16 +357,17 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 	return a.abandonHomeRemoval(ctx, id, by, nil)
 }
 
-// HomeRemovalMark is what an abandon read of a removal's run: the run that held it and its window.
+// HomeRemovalMark is an abandon's own claim of a removal: the run it claimed it as and the window it
+// recorded, as the ledger holds them.
 type HomeRemovalMark struct {
 	Run            string
 	AttemptedUntil string
 }
 
-// AbandonHomeRemovalAsRead is AbandonHomeRemoval held to mark, the run and window its abandon read
-// before it took the removal's tag off: refused where a run claimed the removal since, whatever its
-// window now (#1465).
-func (a *Allocator) AbandonHomeRemovalAsRead(ctx context.Context, id, by string, mark HomeRemovalMark) error {
+// AbandonHomeRemovalHeld abandons open EFS removal id only while the abandon still holds it under mark,
+// its own claim not yet passed (#1465): refused where a ledger restored from before its claim puts back
+// another run's, or its claim passed.
+func (a *Allocator) AbandonHomeRemovalHeld(ctx context.Context, id, by string, mark HomeRemovalMark) error {
 	return a.abandonHomeRemoval(ctx, id, by, &mark)
 }
 
@@ -397,7 +398,7 @@ func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark 
 			n, err = q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id,
 				Detail: boundRemovalDetail(detail), FinishedAt: now})
 		} else {
-			n, err = q.AbandonHomeRemovalAsRead(ctx, ledgerdb.AbandonHomeRemovalAsReadParams{ID: id,
+			n, err = q.AbandonHomeRemovalHeld(ctx, ledgerdb.AbandonHomeRemovalHeldParams{ID: id,
 				Detail: boundRemovalDetail(detail), FinishedAt: now, Run: mark.Run,
 				AttemptedUntil: mark.AttemptedUntil})
 		}
@@ -407,9 +408,9 @@ func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark 
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
 		case n == 1:
 			return nil
-		case mark != nil && (r.Run != mark.Run || r.AttemptedUntil != mark.AttemptedUntil):
-			return fmt.Errorf("%w: a run of removal %s claimed it since the abandon read it; abandon it again once "+
-				"that run has ended", ErrHomeRemovalRefused, id)
+		case mark != nil:
+			return fmt.Errorf("%w: the abandon no longer holds removal %s (its claim passed, or the ledger was "+
+				"put back to before it), so it is not abandoned; abandon it again", ErrHomeRemovalRefused, id)
 		default:
 			return fmt.Errorf("%w: a run of removal %s may still be emptying its home, deleting its access point "+
 				"or tagging it until %s; abandon it after", ErrHomeRemovalRefused, id, r.AttemptedUntil)

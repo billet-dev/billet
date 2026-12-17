@@ -91,6 +91,12 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("what became of removal %s of owner %d/%d's home could not be read: it may be done, "+
 			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d` before running "+
 			"this again: %w", removal.ID, *org, *user, *org, *user, err)
+	case errors.Is(err, app.ErrHomeUnreachable) && removal.Open:
+		return fmt.Errorf("removal %s of owner %d/%d's home cannot go on: %w. Whatever the file system keeps at their "+
+			"home can no longer be reached from here, and running this again does nothing more. Keep the removal "+
+			"open, since starts of their workspaces wait while it is, and establish by hand what remains at their "+
+			"home and whether a new home of theirs is there; once it is seen to, abandon the removal (billet "+
+			"workspaces homes abandon %s)", removal.ID, *org, *user, err, removal.ID)
 	case errors.Is(err, app.ErrRemovalElsewhere) && !removal.Open:
 		return fmt.Errorf("owner %d/%d's removal %s, begun on another backend or file system, is no longer open (%s); "+
 			"running this again begins a removal here: %w", *org, *user, removal.ID, removal.Detail, err)

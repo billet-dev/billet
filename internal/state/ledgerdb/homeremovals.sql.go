@@ -32,14 +32,14 @@ func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemoval
 	return result.RowsAffected()
 }
 
-const abandonHomeRemovalAsRead = `-- name: AbandonHomeRemovalAsRead :execrows
+const abandonHomeRemovalHeld = `-- name: AbandonHomeRemovalHeld :execrows
 UPDATE home_removals
    SET state = 'abandoned', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing' AND attempted_until <= $2 AND run = $4
-   AND attempted_until = $5
+ WHERE id = $3 AND state = 'removing' AND run = $4 AND run <> '' AND attempted_until = $5
+   AND attempted_until > $2
 `
 
-type AbandonHomeRemovalAsReadParams struct {
+type AbandonHomeRemovalHeldParams struct {
 	Detail         string
 	FinishedAt     string
 	ID             string
@@ -47,11 +47,11 @@ type AbandonHomeRemovalAsReadParams struct {
 	AttemptedUntil string
 }
 
-// Records an open EFS removal an operator gave up, as AbandonHomeRemoval does, only while the run that
-// holds it and its window are still those the abandon read: a run that claimed it since, whatever its
-// window now, keeps it (migration 167).
-func (q *Queries) AbandonHomeRemovalAsRead(ctx context.Context, arg AbandonHomeRemovalAsReadParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, abandonHomeRemovalAsRead,
+// Records an open EFS removal an operator gave up, only while the abandon still holds it: its own claim,
+// run and window as it recorded them, not yet passed. A ledger restored from before the abandon claimed
+// it, or a claim of the abandon's that passed, abandons nothing (migration 167).
+func (q *Queries) AbandonHomeRemovalHeld(ctx context.Context, arg AbandonHomeRemovalHeldParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, abandonHomeRemovalHeld,
 		arg.Detail,
 		arg.FinishedAt,
 		arg.ID,
