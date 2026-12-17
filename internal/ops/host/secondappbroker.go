@@ -34,7 +34,10 @@ func checkSecondAppThroughBroker(ctx context.Context, env cli.Env, cfg *config.C
 		return fmt.Errorf("target %s's %s App: the token broker's client: %w", target.Name, label, err)
 	}
 
-	_, err = cred.Broker.Tokens(app.GitHubTargetOf(target), appID, installationID).InstallationToken(ctx)
+	tok, err := cred.Broker.Tokens(app.GitHubTargetOf(target), appID, installationID).InstallationToken(ctx)
+	if err == nil {
+		err = github.CheckSecondAppReadToken(tok)
+	}
 
 	switch {
 	case errors.Is(err, github.ErrTokenUnavailable), github.Undecided(err):

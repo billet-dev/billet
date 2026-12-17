@@ -284,6 +284,10 @@ func (b *brokerProof) InstallationToken(ctx context.Context) (Token, error) {
 		return Token{}, err //nolint:wrapcheck // the source's own words, read by Undecided.
 	}
 
+	if err := CheckSecondAppReadToken(tok); err != nil {
+		return Token{}, err
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -1317,6 +1321,17 @@ func foldKey(name string) string {
 	}
 
 	return b.String()
+}
+
+// CheckSecondAppReadToken refuses a second App's read token from a broker that holds anything but
+// metadata: read, which is all a proof reads with: a token another registration's grant widened is
+// no answer to this App's question, so it is could-not-tell, never a proof (ADR-025's amendment).
+func CheckSecondAppReadToken(tok Token) error {
+	if !HoldsExactly(tok.Permissions(), map[string]string{"metadata": "read"}) {
+		return fmt.Errorf("%w: the broker's read token holds another grant than metadata: read", ErrTokenUnavailable)
+	}
+
+	return nil
 }
 
 // HoldsExactly reports whether a token's stated grant is what was asked and nothing more, but the

@@ -33,6 +33,8 @@ type secondGitHub struct {
 	// repository mint with GitHub's 422.
 	readFails   bool
 	mintRefuses bool
+	// revokeFails answers every revocation with GitHub unable to answer.
+	revokeFails bool
 	// reads counts repository reads, and revoked the tokens revoked.
 	reads   atomic.Int32
 	revoked atomic.Int32
@@ -81,6 +83,13 @@ func (g *secondGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			"permissions": map[string]any{"push": true}}})
 	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
 		g.revoked.Add(1)
+
+		if g.revokeFails {
+			w.WriteHeader(http.StatusBadGateway)
+
+			return
+		}
+
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasPrefix(r.URL.Path, "/repositories/"):
 		g.reads.Add(1)
@@ -373,6 +382,17 @@ func TestAClientRefusesARepositoryTokenOtherThanAsked(t *testing.T) {
 			// AND THE TOKEN IT WAS IS ENDED, not left alive for its hour.
 			if got := gh.revoked.Load(); got != 1 {
 				t.Errorf("the refused token was revoked %d times, want once", got)
+			}
+
+			// OR, WHERE GITHUB DID NOT CONFIRM IT, HANDED BACK to be asked again until it expires.
+			failing := newSecondGitHub(t, config.BrokerKindComments, nil)
+			failing.revokeFails = true
+
+			_, err = NewClient(ClientOptions{URL: srv.URL, Certificate: cert, Roots: roots, GitHubAPI: failing.URL}).
+				RepositoryToken(t.Context(), github.OrganizationTarget("acme"), appID, 22, github.PurposeComment, 101)
+			if left, ok := errors.AsType[*github.UnrevokedTokens](err); !ok || len(left.Tokens) != 1 ||
+				left.Tokens[0].Bearer() != "ghs_x" || !errors.Is(err, github.ErrTokenUnavailable) {
+				t.Errorf("a refused token GitHub did not confirm revoked answered %v", err)
 			}
 		})
 	}

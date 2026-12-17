@@ -19,10 +19,17 @@ type fakeSecondBroker struct {
 	asked    []TokenPurpose
 	repoIDs  []int64
 	refusing error
+	// readGrant, when set, is the grant the read token states instead of metadata: read.
+	readGrant map[string]string
 }
 
 func (b *fakeSecondBroker) Tokens(Target, int64, int64) TokenSource {
-	return staticTokens(NewToken(b.read, time.Now().Add(time.Hour), map[string]string{"metadata": "read"}))
+	grant := map[string]string{"metadata": "read"}
+	if b.readGrant != nil {
+		grant = b.readGrant
+	}
+
+	return staticTokens(NewToken(b.read, time.Now().Add(time.Hour), grant))
 }
 
 func (b *fakeSecondBroker) RepositoryToken(_ context.Context, _ Target, _, _ int64, purpose TokenPurpose,
@@ -130,5 +137,40 @@ func TestABrokersTokenForARenamedRepositoryIsRefusedAndRevoked(t *testing.T) {
 
 	if _, err := refusing.Mint(t.Context(), adaOnWidgets); !errors.Is(err, ErrNotCovered) {
 		t.Errorf("the broker's refusal answered %v, want it unchanged", err)
+	}
+}
+
+// A BROKER'S READ TOKEN HOLDING ANOTHER GRANT THAN metadata: read IS NO PROOF'S (ADR-025's amendment):
+// a wider one, a write one or none at all is could-not-tell, and GitHub is never read with it.
+func TestABrokersReadTokenWithAnotherGrantProvesNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, grant := range map[string]map[string]string{
+		"wider":   {"metadata": "read", "contents": "write"},
+		"write":   {"metadata": "write"},
+		"nothing": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newWorkspacesFake(t)
+			f.issued = map[string]bool{"ghs_broker_read": true}
+			srv := f.server(t)
+
+			w := NewWorkspaceTokensFromBroker(srv.URL, OrganizationTarget("acme"), 7, 42,
+				&fakeSecondBroker{read: "ghs_broker_read", answers: "acme/widgets", readGrant: grant})
+
+			if _, err := w.ProveWriteAccess(t.Context(), adaOnWidgets); !errors.Is(err, ErrTokenUnavailable) {
+				t.Errorf("a read token holding %v proved %v", grant, err)
+			}
+
+			f.mu.Lock()
+			read := len(f.readBearers)
+			f.mu.Unlock()
+
+			if read != 0 {
+				t.Errorf("GitHub was read %d times with a read token holding %v", read, grant)
+			}
+		})
 	}
 }

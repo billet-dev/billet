@@ -339,6 +339,10 @@ func (c *Client) RepositoryToken(ctx context.Context, target github.Target, appI
 		if revoked := github.RevokeRepositoryToken(context.WithoutCancel(ctx), c.githubAPI, tok); revoked != nil {
 			slog.Default().Error("could not revoke a repository token the broker answered and this host refused",
 				"repository", out.Repository, "error", revoked)
+
+			// HANDED BACK, so its caller asks again until it expires: it may reach more than was asked.
+			return fmt.Errorf("%w; its token was not confirmed revoked: %w", err,
+				&github.UnrevokedTokens{Tokens: []github.RepositoryToken{tok}})
 		}
 
 		return err
