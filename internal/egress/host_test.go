@@ -53,8 +53,9 @@ type fakeNft struct {
 	guardTable string
 	guests     string
 	// routedGuests answers a listing of the routed table's guests map, when set, and
-	// routedReplies its replies map.
+	// routedReplies its replies map; failRoutedGuests says that listing cannot be read.
 	routedGuests, routedReplies string
+	failRoutedGuests            bool
 	// owners and replies answer listings of those maps, with none empty.
 	owners, replies string
 	jobs            string
@@ -200,6 +201,8 @@ func (f *fakeNft) run(_ context.Context, script string, args ...string) ([]byte,
 		return []byte(f.jobs), nil
 	case strings.Contains(call, "list map bridge billet_egress guests"):
 		return []byte(f.guests), nil
+	case strings.Contains(call, "list map inet billet_egress_routed guests") && f.failRoutedGuests:
+		return nil, errors.New("Error: Could not process rule: Permission denied")
 	case strings.Contains(call, "list map inet billet_egress_routed guests") && f.routedGuests != "":
 		return []byte(f.routedGuests), nil
 	case strings.Contains(call, "list map inet billet_egress_routed replies") && f.routedReplies != "":

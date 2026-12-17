@@ -1333,6 +1333,79 @@ func TestAnAdoptedGuestRunsOnTheNameItsFileRecords(t *testing.T) {
 	}
 }
 
+// AN ADOPTED GUEST'S OTHER NAMES A FLUSH TOOK ARE NOT WITHHELD UNTIL IT ENDS (#1344): its rules are
+// put back on the name its file records alone, so a name no map dispatches to it on any more leaves
+// its other names and the books, and can be drawn again; one a stale element still dispatches to it
+// on, in the routed table or the bridge's ports, stays, and so does every one while a map cannot be
+// read.
+func TestAnAdoptedGuestsNamesAFlushTookAreGivenBack(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		leave func(f *fakeNft)
+		kept  bool
+	}{
+		"both tables flushed": {leave: func(*fakeNft) {}},
+		"a stale element left in the routed table": {
+			leave: func(f *fakeNft) { f.routedGuests = guestsMap("bt-2", "job_"+guestKey) }, kept: true,
+		},
+		"a stale port left on the bridge": {
+			leave: func(f *fakeNft) { f.ports = guestsMap("bt-2", "fwd_"+guestKey) }, kept: true,
+		},
+		"a map that cannot be read": {leave: func(f *fakeNft) { f.failRoutedGuests = true }, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+			f.guests = guestsMap("bt-2", "job_"+guestKey)
+
+			h := aHost(t, f)
+			keepFile(t, h, aGuest(), listed(t, "example.com"))
+			h.Prepare(t.Context())
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			if a := h.live[guestKey]; a == nil || !slices.Contains(a.also, "bt-2") {
+				t.Fatalf("the adopted guest = %+v, want bt-2 among its names", a)
+			}
+
+			// THE FLUSH: nothing of the guest's is left, but perhaps something stale elsewhere.
+			f.mu.Lock()
+			f.tableListing = func(string) string { return `{"nftables":[]}` }
+			f.guests = `{"nftables":[{"map":{"elem":[]}}]}`
+			tc.leave(f)
+			before := len(f.scripts)
+			f.mu.Unlock()
+
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			f.mu.Lock()
+			reinstalled := slices.ContainsFunc(f.scripts[before:], func(s string) bool {
+				return strings.Contains(s, "add chain bridge billet_egress job_"+guestKey)
+			})
+			f.mu.Unlock()
+
+			h.mu.Lock()
+			a := h.live[guestKey]
+			primary := h.byIface[guestTap]
+			kept := a != nil && slices.Contains(a.also, "bt-2")
+			booked := h.byIface["bt-2"] == guestKey
+			h.mu.Unlock()
+
+			if a == nil || a.lost || primary != guestKey || !reinstalled {
+				t.Fatalf("after the flush the guest is %+v, %s booked to %q, its rules put back %v; want it served on "+
+					"its own name again", a, guestTap, primary, reinstalled)
+			}
+
+			if kept != tc.kept || booked != tc.kept {
+				t.Fatalf("after the flush, bt-2 among its names %v and booked to it %v; want both %v", kept, booked,
+					tc.kept)
+			}
+		})
+	}
+}
+
 // RULES WHOSE POLICY THIS PROCESS NEVER HELD TAKE A LIST'S OBJECTS WITH THEM, REPORT OR NOT
 // (#1296): a guest whose file could not be read and whose deny chain is gone may have had a
 // list, and keeping a report of it says nothing of which.
