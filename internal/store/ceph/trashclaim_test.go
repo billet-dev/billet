@@ -37,6 +37,10 @@ type claimFake struct {
 	// discardWriteFailures answers that many writes of the discard registry with an error that
 	// did not land (#1518).
 	discardWriteFailures int
+	// poolMissing answers every command that opens the pool as rbd does for a pool that is not there:
+	// ENOENT, as for an image that is not there (#2251). moveSaysAbsent answers a move to the trash
+	// with ENOENT whatever the pool lists.
+	poolMissing, moveSaysAbsent bool
 	// discardsUnread answers every listing of the discard registry with an error, and
 	// discardsUnopened with ENOENT while the pool lists it.
 	discardsUnread, discardsUnopened bool
@@ -110,6 +114,12 @@ func claimFakeName(handle string) string {
 
 func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, error) {
 	f.calls = append(f.calls, slices.Clone(args))
+
+	// A POOL THAT IS NOT THERE answers every command that opens it as rbd does (#2251).
+	if f.poolMissing && (slices.Contains(args, "info") || slices.Contains(args, "image-meta") ||
+		slices.Contains(args, "create")) {
+		return nil, exitError(2, "rbd: error opening pool 'billet-cache': (2) No such file or directory")
+	}
 
 	switch {
 	case slices.Contains(args, "trash"):
@@ -278,6 +288,10 @@ func (f *claimFake) run(_ context.Context, _ string, args []string) ([]byte, err
 
 		return json.Marshal(map[string]string{"name": name, "id": id})
 	case slices.Contains(args, "ls"):
+		if f.poolMissing {
+			return nil, exitError(2, "rbd: error opening pool 'billet-cache': (2) No such file or directory")
+		}
+
 		names := []string{}
 		for name := range f.pool {
 			names = append(names, name)
@@ -357,6 +371,14 @@ func (f *claimFake) trashVerb(args []string) ([]byte, error) {
 		return nil, nil
 	case "mv":
 		name := claimFakeName(args[len(args)-1])
+
+		// A POOL THAT IS NOT THERE, which rbd answers with the same errno as an image that is not
+		// (#2251; Ceph 20.2.0, measured 2026-12-17); and a move that answers an image's absence
+		// whatever the pool lists, which no measured rbd does, for the listing's own refusal.
+		if f.poolMissing || f.moveSaysAbsent {
+			return nil, exitError(2, "rbd: error opening pool 'billet-cache': (2) No such file or directory")
+		}
+
 		id, ok := f.pool[name]
 		if !ok {
 			// A MOVE LEFT PENDING IS FINISHED BY ITS NAME, as librbd does.

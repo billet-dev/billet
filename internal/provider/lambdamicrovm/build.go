@@ -489,7 +489,7 @@ func imageInput(b *build) awsmicrovm.ImageInput {
 func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Instance, error) {
 	switch {
 	case b.Image == "":
-		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true}, nil
+		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true, RunningObserved: true}, nil
 	case isOver(b.Ended):
 		return &provider.Instance{ID: b.Name, Name: b.Name, Terminal: true, Ended: true}, nil
 	}
@@ -505,7 +505,7 @@ func (p *Provider) buildInstance(ctx context.Context, b *build) (*provider.Insta
 
 	switch s := v.State; {
 	case s == awsmicrovm.VersionPending, s == awsmicrovm.VersionInProgress, s == awsmicrovm.VersionSuccessful:
-		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true}, nil
+		return &provider.Instance{ID: b.Name, Name: b.Name, Running: true, RunningObserved: true}, nil
 	case isOver(s):
 		return &provider.Instance{ID: b.Name, Name: b.Name, Terminal: true, Ended: true}, nil
 	default:

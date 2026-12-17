@@ -461,6 +461,8 @@ func TestAnEmptiedCgroupIsTheVMMsEndToTheGuard(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
+	// NO CGROUP FOR THE CONTROL, which the emptied one is put in place of below (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	j := h.p.jailFor(theInstance)
@@ -539,6 +541,8 @@ func TestACgroupGoneSinceABootIsItsVMMsEnd(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
+			// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
+			h.noCgroups = true
 			h.launch(t)
 
 			j := h.p.jailFor(theInstance)
@@ -650,6 +654,8 @@ func TestTheGuardRefusesWhileTheCgroupMayHoldTheVMM(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
+			// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
+			h.noCgroups = true
 			h.launch(t)
 
 			j := h.p.jailFor(theInstance)
@@ -683,6 +689,8 @@ func TestAnEmptiedCgroupOutranksTheSocket(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
+	// NO CGROUP FOR THE CONTROL, which the emptied one is put in place of below (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	j := h.p.jailFor(theInstance)
@@ -1155,6 +1163,8 @@ func TestAJailClaimedInAnEarlierBootIsItsVMMsEnd(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t)
+			// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
+			h.noCgroups = true
 			h.launch(t)
 
 			j := h.p.jailFor(theInstance)
@@ -1377,6 +1387,8 @@ func TestAClaimCutShortBeforeItsRecordHoldsNothing(t *testing.T) {
 			return syncTestDirectory(dir)
 		},
 	))
+	// NO CGROUP, as a reboot or a claim cut short leaves it: what the cgroup records decide (#2260).
+	h.noCgroups = true
 	h.launch(t)
 
 	if visibleUnsynced || !stagedSynced || !latched || !placedAtClaim {

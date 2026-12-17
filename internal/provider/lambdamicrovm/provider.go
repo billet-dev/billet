@@ -424,7 +424,7 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 
 		return ended, true, nil
 	case awsmicrovm.StateRunning:
-		return &provider.Instance{ID: name, Name: name, Running: true}, true, nil
+		return &provider.Instance{ID: name, Name: name, Running: true, RunningObserved: true}, true, nil
 	default:
 		return &provider.Instance{ID: name, Name: name}, true, nil
 	}

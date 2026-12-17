@@ -26,12 +26,14 @@ const (
 	browserArtifactsPlaceholder = "tfartifactbucket"
 	browserContextsPlaceholder  = "tfcontextsbucket"
 	browserSealingPlaceholder   = "arn:aws:kms:us-west-2:000000000000:key/TFSEALINGKEY"
+	browserBackupsPlaceholder   = "tfbackupsbucket"
+	browserBackupKeyPlaceholder = "arn:aws:kms:us-west-2:000000000000:key/TFBACKUPKEY"
 )
 
 // browserDeploymentPolicyCases are the module's four principals' grants, each what `billet init iam`
 // prints for a lambda-microvm node and its control plane on one host (ADR-057's beta shape): the
 // node's, the image builder it assumes, the build role Lambda builds as, and the control plane's
-// contexts bucket and sealing key. Ownership is by the owner tag's presence, since the module's
+// contexts bucket, sealing key and backups bucket under its own key (#2237). Ownership is by the owner tag's presence, since the module's
 // deployment is the one billet deployment in its account (#2201).
 func browserDeploymentPolicyCases() map[string]awspolicy.Inputs {
 	return map[string]awspolicy.Inputs{
@@ -56,6 +58,9 @@ func browserDeploymentPolicyCases() map[string]awspolicy.Inputs {
 			Partition: "aws", DNSSuffix: "amazonaws.com", Region: browserRegionPlaceholder, NoCompute: true,
 			BrowserContexts: &awspolicy.BrowserContexts{Bucket: browserContextsPlaceholder, Prefix: "contexts"},
 			Sealing:         &awspolicy.Sealing{KMSKeyARNs: []string{browserSealingPlaceholder}},
+			Backup: &awspolicy.Backup{
+				Bucket: browserBackupsPlaceholder, Prefix: "backups", KMSKeyARN: browserBackupKeyPlaceholder,
+			},
 		},
 	}
 }
@@ -112,7 +117,8 @@ func TestTheBrowserDeploymentModuleReplacesEveryPlaceholder(t *testing.T) {
 	// form after them, so the ARNs appear by their tokens.
 	for _, p := range []string{`"` + browserAccountPlaceholder + `"`, `"` + browserRegionPlaceholder + `"`,
 		":network-connector:TFCONNECTOR", ":role/TFIMAGEBUILDER", ":role/TFBUILDROLE", ":key/TFSEALINGKEY",
-		`"` + browserArtifactsPlaceholder + `"`, `"` + browserContextsPlaceholder + `"`} {
+		":key/TFBACKUPKEY", `"` + browserArtifactsPlaceholder + `"`, `"` + browserContextsPlaceholder + `"`,
+		`"` + browserBackupsPlaceholder + `"`} {
 		if !strings.Contains(string(main), p) {
 			t.Errorf("iam.tf does not replace %s", p)
 		}

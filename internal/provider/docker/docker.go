@@ -494,6 +494,8 @@ func (p *Provider) listBy(ctx context.Context, label string, filters ...string) 
 			// that a job is over.
 			Running: state != "created" && state != "exited" &&
 				state != "dead" && state != "removing",
+			// Only the daemon's own word that it runs, never a state it has not named.
+			RunningObserved: state == "running",
 			// Only the two states a started container's process ends in.
 			Ended: state == "exited" || state == "dead",
 		})

@@ -234,6 +234,8 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeJailUIDs(ctx, env, args[1:])
 		case "gateway-key":
 			return host.NodeGatewayKey(ctx, env, args[1:])
+		case "forget-root":
+			return host.NodeForgetRoot(ctx, env, args[1:])
 		case "backup":
 			return host.NodeBackup(ctx, env, args[1:])
 		case "restore":

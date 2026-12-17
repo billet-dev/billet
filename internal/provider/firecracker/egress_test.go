@@ -374,6 +374,8 @@ func TestAGuestsRulesComeOffOnlyOnceItIsProvedGone(t *testing.T) {
 	k := &egressKernel{}
 	h, host := egressHarness(t, k)
 
+	// THE PID-FILE FALLBACK'S, for a VMM no cgroup was made for (#2260).
+	h.noCgroups = true
 	launchListed(t, h, nil)
 
 	j := h.p.jailFor(theInstance)

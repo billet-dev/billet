@@ -100,6 +100,9 @@ type fakeVMM struct {
 	listener net.Listener
 	server   *http.Server
 	stopped  bool
+	// onStop runs once the VMM has stopped, outside mu: its process gone, which empties its
+	// cgroup on the fake host (serveVMM).
+	onStop func()
 }
 
 type recordedPut struct {
@@ -191,6 +194,14 @@ func (v *fakeVMM) stop() {
 
 	if err := v.server.Close(); err != nil {
 		panic("closing a test vmm: " + err.Error())
+	}
+
+	v.mu.Lock()
+	onStop := v.onStop
+	v.mu.Unlock()
+
+	if onStop != nil {
+		onStop()
 	}
 }
 
@@ -1156,8 +1167,11 @@ type harness struct {
 	wsHost *workspaceHost
 	// vmmVersion is what the VMM's binary answers --version in a suspension's harness.
 	vmmVersion atomic.Pointer[string]
-	// cgroups is each jail's cgroup on the fake host, by jail id; none unless a test made one.
+	// cgroups is each jail's cgroup on the fake host, by jail id: the jailer's, or a test's.
 	cgroups map[string]*fakeCgroup
+	// noCgroups is a jailer that makes no cgroup, as for a VMM no cgroup was made for: what the
+	// pid-file fallback's tests stage (#2260).
+	noCgroups bool
 	// receiver is every guest's secrets' receiver in a checkout harness, which a
 	// workspace's repository token is pushed to (#1191); receiverOn replaces it with one
 	// that reads what each guest had been told.
@@ -1782,6 +1796,9 @@ type fakeCgroup struct {
 	// emptiesAfter is how many reads after its kill a killed cgroup still says it holds a
 	// process, a VMM whose exit takes a while; zero empties it at the kill.
 	emptiesAfter int
+	// vmm is the VMM whose process the cgroup holds, which a kill that empties it ends, as the
+	// kernel ends the real one (#2260); nil for a cgroup a test made by hand.
+	vmm *fakeVMM
 }
 
 // cgroupState is the kernel's cgroup.events for a jail on the fake host: absent unless a
@@ -1814,17 +1831,29 @@ func (h *harness) cgroupState(j jail) (cgroupState, error) {
 // cgroupKill is a write of cgroup.kill on the fake host.
 func (h *harness) cgroupKill(j jail) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 
 	c := h.cgroups[j.id]
 	if c == nil {
+		h.mu.Unlock()
+
 		return errors.New("no such cgroup")
 	}
 
 	c.kills++
 
+	var killed *fakeVMM
+
 	if !c.stuck && c.emptiesAfter == 0 {
 		c.populated = false
+		killed = c.vmm
+	}
+
+	h.mu.Unlock()
+
+	// ITS VMM ENDED BY THE KILL, outside the harness's lock, since its stop empties the cgroup
+	// again under it.
+	if killed != nil {
+		killed.stop()
 	}
 
 	return nil
@@ -2181,6 +2210,19 @@ func (h *harness) record(ctx context.Context, bin string, args []string) ([]byte
 		// a live one writes its own over the top.
 		h.writeExitedPID(idOf(args))
 
+		// AND A CGROUP, as the real jailer makes for every launch (billet passes --cgroup), empty
+		// until a VMM runs in it (serveVMM): a jailer whose VMM died at its start leaves one
+		// emptied (#2260). One a test made already is the test's.
+		h.mu.Lock()
+		if _, made := h.cgroups[idOf(args)]; !made && !h.noCgroups {
+			if h.cgroups == nil {
+				h.cgroups = map[string]*fakeCgroup{}
+			}
+
+			h.cgroups[idOf(args)] = &fakeCgroup{}
+		}
+		h.mu.Unlock()
+
 		if jailer != nil {
 			jailer(idOf(args))
 		}
@@ -2323,9 +2365,53 @@ func (h *harness) serveVMM(t *testing.T, id string) *fakeVMM {
 	v.mu.Lock()
 	v.root = h.p.jailFor(id).root()
 	v.onLoad = func() { h.hold.restored(id) }
+	v.onStop = func() { h.vmmExited(id, v) }
 	v.mu.Unlock()
 
+	// ITS PROCESS IN THE JAIL'S CGROUP while it runs, as the real one is (#2260).
+	h.mu.Lock()
+	if c := h.cgroups[id]; c != nil && c.vmm == nil {
+		c.populated, c.vmm = true, v
+	}
+	h.mu.Unlock()
+
 	return v
+}
+
+// stopThenRemoveJail is what a teardown that crashed once it had removed id's jail leaves
+// (#2260): its VMM stopped first, as a teardown removes a jail only once its VMM is proved
+// gone, then the jail removed.
+func (h *harness) stopThenRemoveJail(id string) error {
+	h.stopVMMOf(id)
+
+	return h.p.jailFor(id).remove()
+}
+
+// stopVMMOf stops the VMM id's cgroup holds, if it holds one, as its process ending would.
+func (h *harness) stopVMMOf(id string) {
+	h.mu.Lock()
+
+	var v *fakeVMM
+	if c := h.cgroups[id]; c != nil {
+		v = c.vmm
+	}
+
+	h.mu.Unlock()
+
+	if v != nil {
+		v.stop()
+	}
+}
+
+// vmmExited empties id's cgroup of v, its VMM, which has stopped: a cgroup holding another
+// VMM since, or one a test made by hand, is left as it is.
+func (h *harness) vmmExited(id string, v *fakeVMM) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if c := h.cgroups[id]; c != nil && c.vmm == v && !c.stuck {
+		c.populated = false
+	}
 }
 
 // aSpec is a launch that should succeed.
