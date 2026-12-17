@@ -141,7 +141,7 @@ variable "contexts_noncurrent_days" {
 }
 
 variable "backup_noncurrent_days" {
-  description = "How long an archive the backups bucket superseded is kept before its expiry. billet never deletes an archive, so this is the backups' retention."
+  description = "How long an object version the backups bucket superseded is kept before its expiry. Only a replaced version expires: each archive is written under a key of its own and stays current, since billet deletes nothing."
   type        = number
   default     = 30
   validation {

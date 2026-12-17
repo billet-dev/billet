@@ -553,8 +553,13 @@ run "backups_are_kept_off_the_host_and_never_deleted_by_it" {
   }
 
   assert {
-    condition     = aws_s3_bucket_lifecycle_configuration.backups.rule[0].noncurrent_version_expiration[0].noncurrent_days == 45
-    error_message = "a superseded archive is not expired after backup_noncurrent_days"
+    condition = (
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule) == 1 &&
+      aws_s3_bucket_lifecycle_configuration.backups.rule[0].status == "Enabled" &&
+      aws_s3_bucket_lifecycle_configuration.backups.rule[0].noncurrent_version_expiration[0].noncurrent_days == 45 &&
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule[0].expiration) == 0
+    )
+    error_message = "a superseded archive is not expired after backup_noncurrent_days, or a current one is expired"
   }
 
   assert {
@@ -570,6 +575,9 @@ run "backups_are_kept_off_the_host_and_never_deleted_by_it" {
       aws_s3_bucket_public_access_block.backups.block_public_acls && aws_s3_bucket_public_access_block.backups.block_public_policy &&
       aws_s3_bucket_public_access_block.backups.ignore_public_acls && aws_s3_bucket_public_access_block.backups.restrict_public_buckets &&
       one(jsondecode(aws_s3_bucket_policy.backups.policy).Statement).Effect == "Deny" &&
+      one(jsondecode(aws_s3_bucket_policy.backups.policy).Statement).Principal == "*" &&
+      one(jsondecode(aws_s3_bucket_policy.backups.policy).Statement).Action == "s3:*" &&
+      toset(one(jsondecode(aws_s3_bucket_policy.backups.policy).Statement).Resource) == toset(["arn:aws:s3:::browsers-test-backups-123456789012", "arn:aws:s3:::browsers-test-backups-123456789012/*"]) &&
       one(jsondecode(aws_s3_bucket_policy.backups.policy).Statement).Condition.Bool["aws:SecureTransport"] == "false"
     )
     error_message = "the backups bucket is not private, or does not deny plain HTTP"
@@ -588,10 +596,19 @@ run "backups_are_kept_off_the_host_and_never_deleted_by_it" {
     error_message = "the control plane's grant is not this deployment's backups bucket and key, or the keys are swapped"
   }
 
+  # EVERY S3 ACTION THE HOST'S ROLE IS ALLOWED, in both its policies, is one of these on one of its
+  # own buckets: so no delete reaches the backups bucket, by name or by a wildcard.
   assert {
-    condition = alltrue([for st in jsondecode(aws_iam_role_policy.host_controller.policy).Statement :
-    !(anytrue([for r in flatten([st.Resource]) : strcontains(r, "backups")]) && anytrue([for a in flatten([st.Action]) : strcontains(lower(a), "delete")]))])
-    error_message = "a statement lets the host delete from the backups bucket"
+    condition = alltrue(flatten([for p in [aws_iam_role_policy.host_node.policy, aws_iam_role_policy.host_controller.policy] : [
+      for st in jsondecode(p).Statement : [
+        for a in flatten([st.Action]) : (
+          !startswith(lower(a), "s3:") ||
+          (contains(["s3:getobject", "s3:putobject", "s3:listbucket", "s3:getbucketversioning", "s3:getlifecycleconfiguration"], lower(a)) ||
+          (lower(a) == "s3:deleteobject" && alltrue([for r in flatten([st.Resource]) : strcontains(r, "-contexts-")])))
+        ) && !(startswith(lower(a), "s3:") && anytrue([for r in flatten([st.Resource]) : r == "*" || endswith(r, ":::*")]))
+      ] if st.Effect == "Allow"
+    ]]))
+    error_message = "the host's role is allowed an S3 action beyond reading and putting its own buckets' objects, or a delete outside the contexts bucket"
   }
 
   assert {

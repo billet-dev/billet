@@ -154,10 +154,10 @@ locals {
 output "converge_inventory" {
   description = "The host role's inventory for this host, without the converge module's transfer bucket and the control plane's edge, which the operator merges over it. Its SSM connection is named only where session_manager grants it. Holds no secret."
   value = merge(local.converge_connection, {
-    billet_version              = var.billet_version
-    billet_firecracker_enabled  = false
-    billet_ceph_enabled         = false
-    billet_ledger_volume_id     = aws_ebs_volume.state.id
+    billet_version             = var.billet_version
+    billet_firecracker_enabled = false
+    billet_ceph_enabled        = false
+    billet_ledger_volume_id    = aws_ebs_volume.state.id
 
     billet_gateway_config = {
       listen         = "${local.gateway_ip}:${var.gateway_port}"

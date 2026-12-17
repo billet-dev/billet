@@ -45,7 +45,7 @@ The control plane's edge (the applications' API, sign-in and live view) is close
 
 ## After the apply
 
-- Converge the host with the collection's `host` role ([#2238](https://github.com/billet-dev/billet/issues/2238)): the `converge_inventory` output is its inventory, less the converge module's transfer bucket and the control plane's edge, which you merge over it. It formats the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mounts it at `server.state_dir` (`/var/lib/billet/server`); `node.state_dir` (`/var/lib/billet/node`) stays on the root disk. It installs billet and the same release's `linux/amd64` billet for the image, and renders and starts the gateway. These are the converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<state_volume_id without its dash>`, not `/dev/sdf`.
+- Converge the host with the collection's `host` role from a release that carries [#2238](https://github.com/billet-dev/billet/issues/2238), the first whose role converges a `lambda-microvm` node and its gateway: the `converge_inventory` output is its inventory, less the converge module's transfer bucket and the control plane's edge, which you merge over it. It formats the state volume only while it holds no filesystem, since after a host replacement it holds the ledger, and mounts it at `server.state_dir` (`/var/lib/billet/server`); `node.state_dir` (`/var/lib/billet/node`) stays on the root disk. It installs billet and the same release's `linux/amd64` billet for the image, and renders and starts the gateway. These are the converge's, not Terraform's. A Nitro host names the volume `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<state_volume_id without its dash>`, not `/dev/sdf`.
 - Write the gateway's `/etc/billet-gateway/gateway.yaml` (its `listen` the `gateway_address` output, `deny` naming the `egress_address`; [Browser gateway](../../../docs/deploying/browser-gateway.md)) and start it: `systemctl enable --now billet-gateway.socket billet-gateway.service`. `billet local up`'s preflight asks the gateway, so it comes first.
 - Merge `billet_config` into the host's `billet.yaml`, and start billet (`billet local up`).
 - Then make the control plane's sealing key in the module's KMS key, which billet refuses before the deployment is commissioned: `billet sealing key init --kms <sealing_kms_key_arn> --config /etc/billet/billet.yaml`, the ARN being the module's `sealing_kms_key_arn` output, which your root re-exports to read it with `terraform output`.
@@ -75,8 +75,8 @@ A non-zero exit is a plan to read again, never to apply: it deletes or replaces 
 
 To restore onto a new host, whether the volume was lost or a fresh deployment takes its state over, nothing on the new host may make a deployment of its own first, since a restore refuses a commissioned one:
 
-1. Make sure the old host can no longer start billet: it is stopped, and its volume is gone or detached.
-2. Converge the new host with the same inventory and `billet_server_prepare_only: true`, so its `billet.yaml` names the same `backup.s3` and both of billet's services are installed and held, never started.
+1. Make sure the old host can no longer start billet: for a planned move, drain it (`billet drain --node <name> --wait`), take a last backup (`billet local backup`), and stop and disable both of its services; otherwise it is stopped and its volume gone or detached.
+2. Take the inventory again from the apply that made the new host and its blank volume (`converge_inventory` names the instance and the volume, which are new), keeping the buckets and keys the archive was written to, and converge the new host with it and `billet_server_prepare_only: true`, so its `billet.yaml` names the same `backup.s3` and both of billet's services are installed and held, never started.
 3. `billet local restore --from-backup latest --dry-run`, then `billet local restore --from-backup latest --old-controller-fenced`, on the new host.
 4. Converge it again without `billet_server_prepare_only`.
 
@@ -88,8 +88,9 @@ An apply that replaces the host, and a destroy, stop the host before the state v
 
 1. Cordon the host, so no new session is placed on it: `billet drain --node <name>`. A drain never ends a browser session, and says which still run.
 2. Have their applications release the sessions still running (`POST /api/v1/browser/sessions/<id>/release`), or let their timeouts end them. A session's grant pins the gateway's key, which lives under `/var/lib/billet-gateway`, off the state volume, so the new host's gateway has another and a session that outlives the replacement never reaches its sites again.
-3. Apply. The provider waits for the stop on a bound of its own; a stop that outlasts it fails the apply, which is safe to run again once the host has stopped.
-4. Once the new host's converge has mounted the kept volume and its node has registered again under the same name, place sessions on it again: `billet resume --node <name>`. The cordon is in the ledger, on that volume.
+3. Wait for the node to hold nothing: `billet drain --node <name> --wait`. A release is accepted before its session has saved its profile and its MicroVM is gone, and the records the node settles each one from are on the root disk the replacement deletes, so apply only once this exits 0; exit 3 names the compute still held, a golden's build among it.
+4. Apply. The provider waits for the stop on a bound of its own; a stop that outlasts it fails the apply, which is safe to run again once the host has stopped.
+5. Once the new host's converge has mounted the kept volume and its node has registered again under the same name, place sessions on it again: `billet resume --node <name>`. The cordon is in the ledger, on that volume.
 
 The node's own state under `node.state_dir` does not survive a replacement: its MicroVM runs' records and its acceptance record are on the root disk. Sessions are released before the replacement for that reason, and the new node registers afresh over loopback.
 
