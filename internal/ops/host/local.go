@@ -152,7 +152,8 @@ func cmdLocalStatus(ctx context.Context, env cli.Env, args []string) error {
 // the two services whose order is their safety content, and a timer is a
 // oneshot with nothing to drain. What an operator needs to see is that a host
 // which stopped acting on rollouts is one whose timer somebody disabled — the
-// package enables both, and a disabled one looks exactly like a working one
+// package enables both unless release.automatic is false (#2222), and a disabled
+// one looks exactly like a working one
 // from every other angle.
 func printTimers(ctx context.Context, env cli.Env) {
 	for _, timer := range []string{deploy.UpgradeTimerName, deploy.ImagesRefreshTimerName} {

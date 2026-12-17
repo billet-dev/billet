@@ -54,7 +54,7 @@ output "host_security_group_id" {
 }
 
 output "state_volume_id" {
-  description = "The host's state volume, attached as /dev/sdf (on a Nitro host /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<this id without its dash>), which the host's converge formats only while it holds no filesystem and mounts as billet's state directory."
+  description = "The host's state volume, attached as /dev/sdf (on a Nitro host /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<this id without its dash>), which the host's converge formats only while it holds no filesystem and mounts as billet's state directory."
   value       = aws_ebs_volume.state.id
 }
 

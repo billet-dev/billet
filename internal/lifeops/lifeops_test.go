@@ -23,6 +23,8 @@ type answers struct {
 	calls [][]string
 	reply map[string]string
 	fail  error
+	// failShow fails a `show` alone, the stop before it succeeding.
+	failShow bool
 	// block holds the call inside the runner until released, so a timeout is
 	// exercised against a runner that is genuinely slow rather than one that
 	// returns an error instantly.
@@ -47,6 +49,9 @@ func (a *answers) run(ctx context.Context, _ string, args []string) ([]byte, err
 	}
 	if a.fail != nil {
 		return nil, a.fail
+	}
+	if a.failShow && args[0] == "show" {
+		return nil, fmt.Errorf("systemctl show could not be run")
 	}
 
 	if args[0] == "get-property" {
@@ -134,6 +139,19 @@ func filterProperties(reply string, args []string) string {
 		}
 		if ok && (len(asked) == 0 || asked[key]) {
 			kept = append(kept, line)
+		}
+	}
+
+	// `--value` PRINTS THE VALUES ALONE, one a line, as systemctl does: a fake that kept the
+	// names would refuse what the real command answers to StartTimer and StopTimer.
+	for _, arg := range args {
+		if arg == "--value" {
+			for i, line := range kept {
+				_, value, _ := strings.Cut(line, "=")
+				kept[i] = value
+			}
+
+			break
 		}
 	}
 

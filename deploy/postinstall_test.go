@@ -302,3 +302,169 @@ grep -F 'systemctl daemon-reload && systemd-tmpfiles --create /usr/lib/tmpfiles.
 		t.Fatalf("package host lock directory: %v\n%s", err, out)
 	}
 }
+
+// TestPackageHoldsTheUpdateTimersToTheConfigurationsWord executes the postinstall in a
+// container under a billet whose answer inside the lifecycle lock differs from the one before
+// it, so only the locked answer can decide (#2222): "disable" disables and stops both and
+// enables neither, so a pinned host's package upgrade (its pin moving) leaves nothing scheduled
+// that could act on a release, and refuses a timer naming an [Install] Also=; "leave" and a word
+// the package does not know touch neither timer at all; "enable", and an answer without the
+// field (an older billet's), enable both; and a retired controller's closed answer touches
+// neither whatever it says of the timers.
+func TestPackageHoldsTheUpdateTimersToTheConfigurationsWord(t *testing.T) {
+	t.Parallel()
+
+	ctx := packageDocker(t)
+	script, err := filepath.Abs("scripts/postinstall.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "billet-package-timers-" + filepath.Base(filepath.Dir(t.TempDir()))
+	removeOnCleanup(t, name)
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--pull=never", "--network=none",
+		"--name", name, "--mount", "type=bind,src="+script+",dst=/postinstall.sh,readonly",
+		"-i", "ubuntu:24.04", "sh", "-eu")
+	cmd.Stdin = strings.NewReader(`
+mkdir /shim
+cat >/shim/systemctl <<'SHIM'
+#!/bin/sh
+printf "systemctl %s\n" "$*" >>/calls
+[ "$1" != is-active ] || exit 3
+last=""
+for a in "$@"; do last=$a; done
+if [ "$1" = show ]; then
+    [ "${last}" != "${UNREADABLE_TIMER:-}" ] || exit 1
+    if [ "${last}" = "${ABSENT_TIMER:-}" ]; then
+        all='LoadState=not-found ActiveState=inactive UnitFileState= ConsistsOf= BoundBy= RequiredBy= RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
+    elif [ "${last}" = "${CARRIED_TIMER:-}" ]; then
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy=billet-server.service RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
+    elif [ "${last}" = "${INCOMPLETE_TIMER:-}" ]; then
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy='
+    else
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires=sysinit.target BindsTo= Requisite='
+    fi
+    # A RELOAD THAT BRINGS AN OVERRIDE IN: once the timer was disabled (a reload), it answers as
+    # reaching a service.
+    if [ "${last}" = "${LATE_TIMER:-}" ] && grep -qx "systemctl disable ${last}" /calls 2>/dev/null; then
+        all='LoadState=loaded ActiveState=active UnitFileState=disabled ConsistsOf= BoundBy= RequiredBy=billet-server.service RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
+    fi
+    if [ "${last}" = "${REQUISITE_TIMER:-}" ]; then
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= RequisiteOf=billet-server.service PropagatesStopTo= OnSuccess= SuccessAction=none Wants= Requires= BindsTo= Requisite='
+    fi
+    if [ "${last}" = "${UNNEEDED_TIMER:-}" ]; then
+        all='LoadState=loaded ActiveState=active UnitFileState=enabled ConsistsOf= BoundBy= RequiredBy= RequisiteOf= PropagatesStopTo= OnSuccess= SuccessAction=none Wants=billet-helper.service Requires=sysinit.target BindsTo= Requisite='
+    fi
+    case "${last}" in
+        sysinit.target) all='StopWhenUnneeded=no' ;;
+        billet-helper.service) all='StopWhenUnneeded=yes' ;;
+    esac
+    # ONLY WHAT WAS ASKED, as systemctl show --property answers, the values alone under --value.
+    value=no
+    for a in "$@"; do [ "${a}" != --value ] || value=yes; done
+    for a in "$@"; do
+        case "${a}" in
+            --property=*)
+                want=${a#--property=}
+                for kv in ${all}; do
+                    [ "${kv%%=*}" = "${want}" ] || continue
+                    if [ "${value}" = yes ]; then printf '%s\n' "${kv#*=}"; else printf '%s\n' "${kv}"; fi
+                done
+                ;;
+        esac
+    done
+    exit 0
+fi
+if [ "$1" = cat ]; then
+    [ "$2" != "${UNCATTABLE_TIMER:-}" ] || exit 1
+    printf '[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n'
+    [ "$2" != "${ALSO_TIMER:-}" ] || printf 'Also=billet-backup.timer\n'
+    exit 0
+fi
+exit 0
+SHIM
+printf '#!/bin/sh\nexit 0\n' >/shim/systemd-tmpfiles
+chmod 0755 /shim/systemctl /shim/systemd-tmpfiles
+mkdir -p /run/systemd/system
+
+# answer FIRST LOCKED: billet answers FIRST to the call before the lifecycle lock and LOCKED to
+# the one inside it, so a script deciding from the first answer is seen.
+answer() {
+    printf '%s\n' "$1" >/answer.first
+    printf '%s\n' "$2" >/answer.locked
+    cat >/usr/bin/billet <<'FAKE'
+#!/bin/sh
+if [ -e /answered ]; then cat /answer.locked; else : >/answered; cat /answer.first; fi
+FAKE
+    chmod 0755 /usr/bin/billet
+    rm -f /calls /answered
+}
+
+timer_calls() {
+    grep -E '(enable|disable|start|stop) (--now )?billet-(upgrade|images-refresh)[.]timer' /calls || true
+}
+
+answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
+PATH="/shim:${PATH}" sh /postinstall.sh 2>/disable.err
+for timer in billet-upgrade.timer billet-images-refresh.timer; do
+    grep -qx "systemctl disable ${timer}" /calls && grep -qx "systemctl stop ${timer}" /calls ||
+        { echo "disable did not disable and stop ${timer}:" >&2; cat /calls >&2; exit 1; }
+done
+if grep -q 'enable --now billet-\(upgrade\|images\)' /calls; then
+    echo "a pinned host's timers were enabled:" >&2; cat /calls >&2; exit 1
+fi
+
+answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
+ALSO_TIMER=billet-upgrade.timer PATH="/shim:${PATH}" sh /postinstall.sh 2>/also.err
+if grep -qx 'systemctl disable billet-upgrade.timer' /calls; then
+    echo "a timer naming an Also= was disabled:" >&2; cat /calls >&2; exit 1
+fi
+grep -qx 'systemctl disable billet-images-refresh.timer' /calls
+grep -F 'names an [Install] Also=' /also.err
+
+# NOTHING ACTED ON BUT WHAT WAS READ: a timer whose stop would carry to a service, or one systemd
+# could not be asked about, is not disabled; one it says is not installed is left quietly.
+for var in CARRIED_TIMER UNREADABLE_TIMER ABSENT_TIMER INCOMPLETE_TIMER UNCATTABLE_TIMER UNNEEDED_TIMER REQUISITE_TIMER; do
+    answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
+    env "${var}=billet-upgrade.timer" PATH="/shim:${PATH}" sh /postinstall.sh 2>/held.err
+    if grep -qx -e 'systemctl disable billet-upgrade.timer' -e 'systemctl stop billet-upgrade.timer' /calls; then
+        echo "${var}: the upgrade timer was disabled:" >&2; cat /calls >&2; exit 1
+    fi
+    grep -qx 'systemctl disable billet-images-refresh.timer' /calls
+    if [ "${var}" = ABSENT_TIMER ] && grep -q -e 'billet-upgrade.timer could not be read' -e 'billet-upgrade.timer names' /held.err; then
+        echo "an absent timer was said as a refusal:" >&2; cat /held.err >&2; exit 1
+    fi
+done
+
+# THE STOP IS GUARDED AGAIN AFTER THE DISABLE'S RELOAD: a timer whose reload brought in a stop that
+# reaches a service is disabled but never stopped.
+answer '{"closed":false,"update_timers":"enable"}' '{"closed":false,"update_timers":"disable"}'
+LATE_TIMER=billet-upgrade.timer PATH="/shim:${PATH}" sh /postinstall.sh 2>/late.err
+grep -qx 'systemctl disable billet-upgrade.timer' /calls
+if grep -qx 'systemctl stop billet-upgrade.timer' /calls; then
+    echo "a timer whose reload made its stop reach a service was stopped:" >&2; cat /calls >&2; exit 1
+fi
+
+for locked in '{"closed":false,"update_timers":"leave"}' '{"closed":false,"update_timers":"later"}' \
+    '{"closed":true,"update_timers":"disable"}'; do
+    answer '{"closed":false,"update_timers":"enable"}' "${locked}"
+    PATH="/shim:${PATH}" sh /postinstall.sh 2>/left.err
+    if [ -n "$(timer_calls)" ]; then
+        echo "${locked} moved a timer:" >&2; cat /calls >&2; exit 1
+    fi
+done
+
+for locked in '{"closed":false,"update_timers":"enable"}' '{"closed":false}'; do
+    answer '{"closed":false,"update_timers":"disable"}' "${locked}"
+    PATH="/shim:${PATH}" sh /postinstall.sh
+    for timer in billet-upgrade.timer billet-images-refresh.timer; do
+        grep -qx "systemctl enable --now ${timer}" /calls || { echo "${locked} did not enable ${timer}:" >&2; cat /calls >&2; exit 1; }
+    done
+    if grep -q 'systemctl disable billet-' /calls; then
+        echo "${locked} disabled a timer:" >&2; cat /calls >&2; exit 1
+    fi
+done
+`)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("package update timers: %v\n%s", err, out)
+	}
+}
