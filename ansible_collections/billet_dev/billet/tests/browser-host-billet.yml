@@ -1,0 +1,24 @@
+---
+# The image billet's install (lambda-microvm-billet.yml, #2238), run for real into
+# a directory browser-host-check.sh names, from the local file it names or, with
+# no file, from the release it names at a release base it serves from a
+# directory. The driver runs it several times and reads each run's recap.
+- name: Install a lambda-microvm node's image billet
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Install it as the role does
+      ansible.builtin.include_role:
+        name: billet_dev.billet.host
+        tasks_from: lambda-microvm-billet.yml
+      vars:
+        billet_lambda_microvm_billet_src: "{{ billet_browser_billet_src | default('') }}"
+        billet_resolved_version: "{{ billet_browser_billet_version | default('') }}"
+        billet_release_url_base: "{{ billet_browser_billet_release_base | default('') }}"
+        billet_fetch_retries: 0
+        billet_effective_config:
+          node:
+            lambda_microvm:
+              build:
+                billet: "{{ billet_browser_billet_dir }}/linux-amd64/billet"

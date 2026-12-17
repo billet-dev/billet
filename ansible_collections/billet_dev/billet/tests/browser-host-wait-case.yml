@@ -1,0 +1,33 @@
+---
+# One case of browser-host-check.yml's waits: what pgrep and systemctl answer,
+# judged by the wait's own condition.
+- name: Put what pgrep and systemctl answer where the wait reads it
+  ansible.builtin.set_fact:
+    "{{ billet_browser_check_wait_case[0].processes }}":
+      rc: "{{ billet_browser_check_wait_case[1].rc }}"
+      stdout_lines: "{{ billet_browser_check_wait_case[1].pids }}"
+    "{{ billet_browser_check_wait_case[0].gateway }}":
+      rc: 0
+      stdout: "{{ billet_browser_check_wait_case[1].gateway }}"
+    billet_browser_check_wait_done: false
+
+- name: Ask the wait
+  block:
+    - name: Run the wait's own condition
+      ansible.builtin.include_tasks: "{{ billet_browser_check_wait_dir.path }}/{{ billet_browser_check_wait_case[0].processes }}.yml"
+
+    - name: Note that the wait is done
+      ansible.builtin.set_fact:
+        billet_browser_check_wait_done: true
+  rescue:
+    - name: Note that the wait goes on
+      ansible.builtin.set_fact:
+        billet_browser_check_wait_done: false
+
+- name: The wait answers the host as it must
+  ansible.builtin.assert:
+    that:
+      - billet_browser_check_wait_done == billet_browser_check_wait_case[1].done
+    fail_msg: >-
+      {{ billet_browser_check_wait_case[0].name }} wait, {{ billet_browser_check_wait_case[1].name }}:
+      it is {{ 'done' if billet_browser_check_wait_done else 'still waiting' }}.
