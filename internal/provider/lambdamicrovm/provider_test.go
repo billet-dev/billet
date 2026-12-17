@@ -464,15 +464,26 @@ func (l *lockedLog) String() string {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
+	return newRigGateway(t, nil)
+}
+
+// newRigGateway is newRig whose node reaches gw, or the rig's fake gateway when gw is nil.
+func newRigGateway(t *testing.T, gw Gateway) *rig {
+	t.Helper()
+
 	r := &rig{logs: &lockedLog{}}
 	r.l = newFakeLambda(t, &r.order)
 	r.g = &fakeGateway{held: map[browsergateway.Digest][]string{}, order: &r.order, identity: sha256.Sum256([]byte("gw"))}
+
+	if gw == nil {
+		gw = r.g
+	}
 
 	p, err := New(Config{
 		StateDir: t.TempDir(), Region: "us-west-2", Ingress: []string{"ingress"}, Egress: []string{testConnector},
 		Network:        newFakeNetwork(),
 		MaxDuration:    time.Hour,
-		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: r.g,
+		GatewayAddress: netip.MustParseAddrPort("203.0.113.10:3128"), Lambda: r.l, Gateway: gw,
 		Account: func(context.Context) (string, error) { return "111122223333", nil },
 		Dial: func(ctx context.Context, url string, _ awsmicrovm.Token, class microvmbridge.Class,
 			secret [microvmbridge.SecretSize]byte,

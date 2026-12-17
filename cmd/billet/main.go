@@ -232,6 +232,8 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeLVMDevices(ctx, env, args[1:])
 		case "jail-uids":
 			return host.NodeJailUIDs(ctx, env, args[1:])
+		case "gateway-key":
+			return host.NodeGatewayKey(ctx, env, args[1:])
 		case "backup":
 			return host.NodeBackup(ctx, env, args[1:])
 		case "restore":

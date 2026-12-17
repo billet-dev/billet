@@ -35,6 +35,9 @@ sudoedit /etc/billet-gateway/gateway.yaml
 | `resolvers` | public resolvers it asks every name of, fully qualified, as `IP:port`. Never the host's stub, a link-local, private or shared address, or a VPC's resolver, which a security group does not govern |
 | `deny` | prefixes no session reaches, beside every address that is not public: the deployment's own public addresses (its control plane's, its nodes', its Elastic IP) |
 | `edge_origin` | the control plane's edge, as an `https` origin with no path (a name or a public IPv4 address, the default port left out), at which the gateway presents its sessions' egress probes: the one place its own probe may reach though `deny` names it. Leave it out and the gateway presents none (see below) |
+| `control_listen` | for nodes on other hosts ([below](#nodes-on-other-hosts)): an IP literal of this host and a port, never `listen`'s. Leave it out and the gateway takes registrations on its socket alone |
+| `nodes` | the nodes `control_listen` admits, each a `name` (lower-case letters, digits, `.`, `-`, `_`) and the `keys` it may present, the SHA-256 of each in lower-case hex as `billet node gateway-key` prints it: one, or two while it rotates |
+| `public_addresses` | this host's public addresses (its Elastic IP), as IP literals: a node on another host cannot read them, so the gateway proves itself unable to reach these for it |
 
 Then deny it this host's own addresses, which only this host can name: its private address and, where it holds one, its Elastic IP. systemd judges what reaches the gateway by its source and what leaves by its destination, so sessions, which come from the VPC's other addresses, still reach it, and the gateway can no longer dial this host (the node's and the control plane's listeners among them). Anything on this host that dials the gateway's own `listen` address is refused as well, which nothing of billet's does.
 
@@ -74,6 +77,46 @@ The gateway refuses to start as root or as the node's account, with a key anothe
 
 Where `server.browsers.egress_probe` is set, a session's node asks this gateway, on its control channel, to present the session's egress probe at the control plane's edge before the session's MicroVM runs ([#1565](https://github.com/billet-dev/billet/issues/1565), [ADR-062](../reference/decisions/adr-062-measured-session-egress.md)), so the edge records the address a session's traffic leaves from. Name the edge in `edge_origin`, its `server.edge.public_url` as an origin: `https`, the host in lower case and its port if it names one other than 443, with no path; a name or a public IPv4 address, never IPv6, since the probe is presented over IPv4. The gateway presents a probe there alone, at the edge's probe route, by POST, following no redirect and reading nothing of the answer but its status. That is its one exception to `deny`, which keeps every session from the control plane: the probe may reach whatever address the `edge_origin`'s name resolves to through `resolvers` though `deny` names it, and sends the probe only once the edge's certificate is verified as that name; it is still refused an address that is not public, and the drop-in above still refuses it this host's own. A session is held to `deny` as before. With no `edge_origin` the gateway presents no probe, and a gateway on the control plane's own host cannot reach its edge at all, so in either case its sessions' addresses are unknown.
 
+## Nodes on other hosts
+
+A node reaches a gateway on its own host through its socket. A gateway on a host of its own takes nodes on other hosts at `control_listen` instead (#2200): the same requests as its socket, over TLS 1.3, each side held to a key the other names, and no authority trusted.
+
+On each such node, make the key it presents and read its digest:
+
+```bash
+sudo billet node gateway-key
+```
+
+The key is made once under `node.state_dir`, in `gateway-key/`, and printed again at every asking. List it in the gateway's file, with this host's Elastic IP:
+
+```yaml
+control_listen: 10.0.1.5:7443
+nodes:
+  - name: browser-node-1
+    keys: [3f1c…]
+public_addresses: [203.0.113.7]
+```
+
+Then `sudo systemctl reload billet-gateway`. Point the node at the gateway's address and identity, which `journalctl -u billet-gateway` names at every start, in place of `control_socket` and `account`:
+
+```yaml
+node:
+  lambda_microvm:
+    gateway:
+      address: 10.0.1.5:3128
+      control:
+        address: 10.0.1.5:7443
+        identity: 9a4e…
+```
+
+A node's sessions are held under its name, and no node reads, forgets or takes over another's. The gateway's security group admits `control_listen`'s port from its nodes alone.
+
+**A reload revokes.** `systemctl reload billet-gateway` reads the file again: a node no longer named has every session it registered forgotten and each connection they held closed, and its next request is refused as not admitted. A request admitted before the reload is answered before its sessions are forgotten, so nothing it registered survives. A file that cannot be read, or is not one, leaves the nodes admitted as they were, and the journal says so. Every other key in the file waits for a restart, and the journal names any that changed.
+
+**Rotating a node's key.** `billet node gateway-key rotate` makes the next key and prints its digest. List it beside the current one (a node names at most two) and reload, then `billet node gateway-key rotate --promote`, which asks the gateway with the next key first and makes it the node's own only once the gateway admits it. List the next key alone and reload again.
+
+`billet check` on such a node proves the gateway at `control.address` presents the key the node pins and answers that identity, that it admits the node's key, and that it reaches none of its refusals from inside its own unit, its file's `public_addresses` among them: a gateway whose file names none fails the check. The check dials nothing itself, since this host's reach says nothing of the gateway's.
+
 ## Production
 
-On an instance of its own the gateway holds the deployment's Elastic IP, its fixed egress address, and its security group admits the sessions' connector on `listen`'s port. Its nodes reach its control socket on that host. A node on another host, over TCP with mutual TLS, is not built yet: until it is, the node and the gateway share a host.
+On an instance of its own the gateway holds the deployment's Elastic IP, its fixed egress address, and its security group admits the sessions' connector on `listen`'s port and its nodes on `control_listen`'s.

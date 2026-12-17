@@ -13,7 +13,8 @@ import (
 
 // Gateway is `billet gateway`: the deployment's gateway for managed browser sessions (ADR-057), the
 // one way a Lambda MicroVM's session reaches out, run as an account of its own beside the node.
-// ready tells the service manager it serves, as cmd/billet hands it.
+// ready tells the service manager it serves, as cmd/billet hands it. A SIGHUP (`systemctl reload
+// billet-gateway`) reads its file again for the nodes its remote control channel admits (#2200).
 func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error) error {
 	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("usage: billet gateway serve --config gateway.yaml")
@@ -36,5 +37,9 @@ func Gateway(ctx context.Context, env cli.Env, args []string, ready func() error
 		return fmt.Errorf("billet gateway serve: %w", err)
 	}
 
-	return app.ServeGateway(ctx, cfg, slog.Default(), ready)
+	reloads, stop := app.GatewayHangups(ctx)
+	defer stop()
+
+	return app.ServeGateway(ctx, cfg, slog.Default(), app.GatewayRun{Ready: ready, Reloads: reloads,
+		Reread: func() (*config.GatewayConfig, error) { return config.LoadGateway(*path) }})
 }

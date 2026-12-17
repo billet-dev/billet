@@ -41,6 +41,10 @@ type LambdaMicroVMProof struct {
 	ByUnit       int
 	Unreached    int
 	PublicUnread bool
+	// Remote says the gateway is on another host (#2200): its pin and this node's admission proved by
+	// its answer, its refusals proved against the public addresses its own file names, and none of
+	// them dialled from here, whose reach says nothing of the gateway's host.
+	Remote bool
 	// Connector is the provider's own proof of the deployment's egress connector, and Version the
 	// version it proved.
 	Connector error
@@ -77,12 +81,33 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 
 	proof := LambdaMicroVMProof{Billet: proveAMD64Billet(b.Build.Billet), Asked: askAWS}
 
-	uid, err := gatewayUID(b.Gateway.Account)
+	switch c := b.Gateway.Control; {
+	case c != nil:
+		proof.Remote = true
 
-	switch {
-	case err != nil:
-		proof.Gateway = err
+		control, err := remoteGateway(cfg.Node.StateDir, c)
+		if err != nil {
+			proof.Gateway = err
+
+			break
+		}
+
+		// THE PIN PROVED BY THE HANDSHAKE, ADMISSION BY THE ANSWER, AND ITS IDENTITY HELD TO THE PIN.
+		if proof.Identity, err = control.Identity(ctx); err != nil {
+			proof.Gateway = fmt.Errorf("the gateway does not answer at %s: %w", c.Address, err)
+
+			break
+		}
+
+		proveRemoteGatewayRefusals(ctx, control, &proof)
 	default:
+		uid, err := gatewayUID(b.Gateway.Account)
+		if err != nil {
+			proof.Gateway = err
+
+			break
+		}
+
 		control := browsergateway.NewControl(b.Gateway.ControlSocket, uid)
 
 		if proof.Identity, err = control.Identity(ctx); err != nil {
@@ -189,6 +214,42 @@ func proveGatewayRefusals(ctx context.Context, control *browsergateway.Control, 
 	}
 
 	proof.RefusalsErr = publicErr
+}
+
+// proveRemoteGatewayRefusals asks a gateway on another host to prove, from inside its own unit,
+// what it cannot reach, against the public addresses its own file names, and judges every answer
+// held. A gateway whose file names no public address has not proved its own unreached, so is not
+// proved.
+func proveRemoteGatewayRefusals(ctx context.Context, control *browsergateway.RemoteControl, proof *LambdaMicroVMProof) {
+	refusals, err := control.Refusals(ctx)
+	if err != nil {
+		proof.RefusalsErr = fmt.Errorf("the gateway did not prove its refusals: %w", err)
+
+		return
+	}
+
+	proof.Refusals = refusals
+
+	var (
+		open   []string
+		public bool
+	)
+
+	for _, r := range refusals {
+		public = public || strings.HasPrefix(r.What, gatewayPublicRefusal)
+
+		if !r.Held() {
+			open = append(open, r.What+" "+r.Verdict)
+		}
+	}
+
+	switch {
+	case len(open) > 0:
+		proof.RefusalsErr = fmt.Errorf("the gateway is not held from %s", strings.Join(open, ", "))
+	case !public:
+		proof.RefusalsErr = errors.New("the gateway's file names no public_addresses, so it has not proved its own " +
+			"public address unreached")
+	}
 }
 
 // proveAMD64Billet proves the billet at path is a linux/amd64 executable: an image is x86_64

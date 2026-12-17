@@ -1,0 +1,441 @@
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/billet-dev/billet/internal/browsergateway"
+	"github.com/billet-dev/billet/internal/config"
+)
+
+const (
+	gatewayRemoteEnv = "BILLET_TEST_GATEWAY_REMOTE"
+	gatewayReadyEnv  = "BILLET_TEST_GATEWAY_READY"
+)
+
+// TestGatewayRemoteHelper is a gateway run as its command runs it, a process of its own: its file
+// read, its reloads its SIGHUPs, until a SIGTERM. Only the test below runs it, as its child.
+func TestGatewayRemoteHelper(t *testing.T) {
+	path := os.Getenv(gatewayRemoteEnv)
+	if path == "" {
+		t.Skip("run by TestARemoteNodeAcrossReloadsAndARestart alone")
+	}
+
+	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.LoadGateway(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reloads, stopHangups := GatewayHangups(ctx)
+	defer stopHangups()
+
+	err = serveGateway(ctx, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)), GatewayRun{
+		Ready:   func() error { return os.WriteFile(os.Getenv(gatewayReadyEnv), []byte("ready"), 0o600) },
+		Reloads: reloads, Reread: func() (*config.GatewayConfig, error) { return config.LoadGateway(path) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// remoteGatewayProcess is a gateway child serving the file at path.
+type remoteGatewayProcess struct {
+	cmd  *exec.Cmd
+	done chan error
+}
+
+func startRemoteGateway(t *testing.T, path string) *remoteGatewayProcess {
+	t.Helper()
+
+	ready := filepath.Join(t.TempDir(), "ready")
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestGatewayRemoteHelper$", "-test.count=1") //nolint:noctx // ended by its SIGTERM
+	cmd.Env = append(os.Environ(), gatewayRemoteEnv+"="+path, gatewayReadyEnv+"="+ready)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &remoteGatewayProcess{cmd: cmd, done: make(chan error, 1)}
+
+	go func() { p.done <- cmd.Wait() }()
+
+	t.Cleanup(func() { p.stop(t) })
+
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			return p
+		}
+
+		select {
+		case err := <-p.done:
+			p.done <- err
+			t.Fatalf("the gateway ended before it was ready: %v", err)
+		default:
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the gateway was not ready within 30 s")
+		}
+	}
+}
+
+func (p *remoteGatewayProcess) stop(t *testing.T) {
+	t.Helper()
+
+	if p.cmd.ProcessState != nil {
+		return
+	}
+
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Errorf("signal the gateway to end: %v", err)
+	}
+
+	select {
+	case err := <-p.done:
+		if err != nil {
+			t.Errorf("the gateway ended on its SIGTERM with %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Errorf("the gateway did not end within 30 s of its SIGTERM (killed: %v)", p.cmd.Process.Kill())
+	}
+}
+
+// writeRemoteGateway writes the gateway's file at path, admitting nodes (each name to its keys).
+func writeRemoteGateway(t *testing.T, path, dir string, ports [2]int, nodes map[string][][32]byte) {
+	t.Helper()
+
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "listen: 127.0.0.1:%d\nstate_dir: %s\ncontrol_socket: %s\nnode_uid: %d\nresolvers: [1.1.1.1:53]\n"+
+		"control_listen: 127.0.0.1:%d\npublic_addresses: [203.0.113.7]\nnodes:\n", ports[0], filepath.Join(dir, "state"),
+		filepath.Join(dir, "control.sock"), os.Getuid(), ports[1])
+
+	names := make([]string, 0, len(nodes))
+	for name := range nodes {
+		names = append(names, name)
+	}
+
+	slices.Sort(names)
+
+	for _, name := range names {
+		keys := make([]string, 0, len(nodes[name]))
+		for _, k := range nodes[name] {
+			keys = append(keys, hex.EncodeToString(k[:]))
+		}
+
+		fmt.Fprintf(&b, "  - name: %s\n    keys: [%s]\n", name, strings.Join(keys, ", "))
+	}
+
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// remoteNodeConfig is a node's configuration whose gateway is at address, pinned to identity.
+func remoteNodeConfig(t *testing.T, address string, identity [32]byte) *config.Config {
+	t.Helper()
+
+	return &config.Config{Node: &config.NodeConfig{StateDir: t.TempDir(), LambdaMicroVM: &config.LambdaMicroVMConfig{
+		Gateway: config.LambdaMicroVMGateway{Control: &config.LambdaMicroVMGatewayControl{Address: address,
+			Identity: hex.EncodeToString(identity[:])}},
+	}}}
+}
+
+// within asks until it holds, or fails after ten seconds.
+func within(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); !holds(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not hold within 10 s", what)
+		}
+	}
+}
+
+// A NODE ON ANOTHER HOST, AGAINST A GATEWAY RUN AS ITS OWN PROCESS OVER LOOPBACK TCP (#2200): the
+// node's key is made only when asked for, and a node with none presents nothing; the gateway admits
+// each listed node under its own name and keeps them apart; a reload by SIGHUP that drops a node
+// revokes it and forgets its sessions while the other keeps its own; a rotation is promoted only
+// once the gateway admits the next key; and a restart keeps the gateway's identity, loses every
+// registration, and admits the same nodes again.
+func TestARemoteNodeAcrossReloadsAndARestart(t *testing.T) {
+	t.Parallel()
+
+	dir := gatewayDir(t)
+	path := filepath.Join(dir, "gateway.yaml")
+	ports := [2]int{freePort(t), freePort(t)}
+	address := "127.0.0.1:" + strconv.Itoa(ports[1])
+
+	// THE GATEWAY'S IDENTITY, its key made before its first start as its own start would make it.
+	_, identity, err := gatewayKey(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, b := remoteNodeConfig(t, address, identity), remoteNodeConfig(t, address, identity)
+
+	// NO KEY UNTIL ASKED FOR: the node's client presents nothing it made on its own.
+	ca, err := remoteGateway(a.Node.StateDir, a.Node.LambdaMicroVM.Gateway.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ca.Key(); !errors.Is(err, ErrNoNodeGatewayKey) {
+		t.Fatalf("a node with no key: %v, want ErrNoNodeGatewayKey", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(a.Node.StateDir, nodeGatewayKeyDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("asking a node's key made its directory: %v", err)
+	}
+
+	ka, err := NodeGatewayKey(a, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if again, err := NodeGatewayKey(a, false); err != nil || again != ka {
+		t.Fatalf("asked again, the node's key is %x, %v, want the same %x", again, err, ka)
+	}
+
+	kb, err := NodeGatewayKey(b, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cb, err := remoteGateway(b.Node.StateDir, b.Node.LambdaMicroVM.Gateway.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeRemoteGateway(t, path, dir, ports, map[string][][32]byte{"node-a": {ka}, "node-b": {kb}})
+	gw := startRemoteGateway(t, path)
+	ctx := t.Context()
+
+	da, db := browsergateway.Digest{1}, browsergateway.Digest{2}
+	if err := ca.Register(ctx, da, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cb.Register(ctx, db, []string{"example.com"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := ca.Registered(ctx); err != nil || !slices.Equal(got, []browsergateway.Digest{da}) {
+		t.Errorf("node a reads back %x, %v, want its own alone", got, err)
+	}
+
+	if err := cb.Register(ctx, da, nil); !errors.Is(err, browsergateway.ErrRegistrant) {
+		t.Errorf("node b registering node a's session: %v, want ErrRegistrant", err)
+	}
+
+	// ITS REFUSALS PROVED AGAINST THE PUBLIC ADDRESS ITS OWN FILE NAMES.
+	var proof LambdaMicroVMProof
+
+	proveRemoteGatewayRefusals(ctx, ca, &proof)
+
+	if !slices.ContainsFunc(proof.Refusals, func(r browsergateway.Refusal) bool {
+		return strings.HasPrefix(r.What, gatewayPublicRefusal)
+	}) {
+		t.Errorf("the remote refusals %+v name no public address of the gateway's file", proof.Refusals)
+	}
+
+	// A RELOAD DROPPING NODE B: b refused, its session forgotten; a keeps its own.
+	writeRemoteGateway(t, path, dir, ports, map[string][][32]byte{"node-a": {ka}})
+
+	if err := gw.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+
+	within(t, "node b refused after the reload", func() bool {
+		_, err := cb.Registered(ctx)
+
+		return errors.Is(err, browsergateway.ErrNotAdmitted)
+	})
+
+	if got, err := ca.Registered(ctx); err != nil || !slices.Equal(got, []browsergateway.Digest{da}) {
+		t.Errorf("node a after b's revocation reads back %x, %v, want its own", got, err)
+	}
+
+	// A ROTATION IS PROMOTED ONLY ONCE THE GATEWAY ADMITS THE NEXT KEY.
+	next, err := NodeGatewayKey(a, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := PromoteNodeGatewayKey(ctx, a); !errors.Is(err, browsergateway.ErrNotAdmitted) {
+		t.Errorf("a promotion the gateway does not admit: %v, want ErrNotAdmitted", err)
+	}
+
+	if _, present, err := ownKey(nodeGatewayKeyIn(a.Node.StateDir), nodeGatewayKeyName, "t",
+		x509.ExtKeyUsageClientAuth, false); err != nil || present != ka {
+		t.Fatalf("a refused promotion changed the node's key to %x, %v", present, err)
+	}
+
+	writeRemoteGateway(t, path, dir, ports, map[string][][32]byte{"node-a": {ka, next}})
+
+	if err := gw.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+
+	var promoted [32]byte
+
+	within(t, "the next key promoted once listed", func() bool {
+		promoted, err = PromoteNodeGatewayKey(ctx, a)
+
+		return err == nil
+	})
+
+	if promoted != next {
+		t.Errorf("promoted %x, want the next key %x", promoted, next)
+	}
+
+	writeRemoteGateway(t, path, dir, ports, map[string][][32]byte{"node-a": {next}})
+
+	if err := gw.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+
+	within(t, "node a's sessions kept under its promoted key alone", func() bool {
+		got, err := ca.Registered(ctx)
+
+		return err == nil && slices.Equal(got, []browsergateway.Digest{da})
+	})
+
+	// A RESTART: the same identity, nothing registered, the same nodes admitted.
+	gw.stop(t)
+	startRemoteGateway(t, path)
+
+	if id, err := ca.Identity(ctx); err != nil || id != identity {
+		t.Errorf("after a restart the gateway is %x, %v, want the same %x", id, err, identity)
+	}
+
+	if got, err := ca.Registered(ctx); err != nil || len(got) != 0 {
+		t.Errorf("after a restart node a holds %x, %v, want nothing", got, err)
+	}
+
+	if err := ca.Register(ctx, da, nil); err != nil {
+		t.Errorf("node a registering again after a restart: %v", err)
+	}
+
+	if _, err := cb.Registered(ctx); !errors.Is(err, browsergateway.ErrNotAdmitted) {
+		t.Errorf("node b after a restart: %v, want still refused", err)
+	}
+}
+
+// A REMOTE GATEWAY'S REFUSALS PROVE NOTHING OF ITS PUBLIC ADDRESS UNTIL ITS FILE NAMES ONE: every
+// refusal held but no row of a public address is not proved, a row naming one held is, and one
+// open fails by name.
+func TestARemoteGatewaysRefusalsNeedItsPublicAddress(t *testing.T) {
+	t.Parallel()
+
+	cert, identity, err := gatewayKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	node := remoteNodeConfig(t, "", identity)
+
+	key, err := NodeGatewayKey(node, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		refusals []browsergateway.Refusal
+		want     string
+	}{
+		{"no public address", []browsergateway.Refusal{{What: "loopback", Verdict: browsergateway.RefusalRefused}},
+			"names no public_addresses"},
+		{"its public address held", []browsergateway.Refusal{{What: "loopback", Verdict: browsergateway.RefusalRefused},
+			{What: gatewayPublicRefusal + " 1", Verdict: browsergateway.RefusalNoAnswer}}, ""},
+		{"its public address open", []browsergateway.Refusal{{What: "loopback", Verdict: browsergateway.RefusalRefused},
+			{What: gatewayPublicRefusal + " 1", Verdict: browsergateway.RefusalOpen}}, gatewayPublicRefusal + " 1 open"},
+	} {
+		l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert},
+			MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s := &browsergateway.ControlServer{Registry: browsergateway.NewRegistry(), Identity: identity,
+			Log: slog.New(slog.DiscardHandler), Admit: func(int) bool { return false },
+			Remote:   browsergateway.NewAdmission(map[[32]byte]string{key: "a"}, nil),
+			Refusals: func(context.Context, []netip.Addr) []browsergateway.Refusal { return tc.refusals }}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- s.ServeTLS(ctx, l) }()
+
+		control, err := remoteGateway(node.Node.StateDir, &config.LambdaMicroVMGatewayControl{
+			Address: l.Addr().String(), Identity: hex.EncodeToString(identity[:])})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var proof LambdaMicroVMProof
+
+		proveRemoteGatewayRefusals(t.Context(), control, &proof)
+
+		switch {
+		case tc.want == "" && proof.RefusalsErr != nil:
+			t.Errorf("%s: %v, want proved", tc.name, proof.RefusalsErr)
+		case tc.want != "" && (proof.RefusalsErr == nil || !strings.Contains(proof.RefusalsErr.Error(), tc.want)):
+			t.Errorf("%s: %v, want refused naming %q", tc.name, proof.RefusalsErr, tc.want)
+		}
+
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Errorf("%s: ServeTLS: %v", tc.name, err)
+		}
+	}
+}
+
+// A NODE REACHES ITS GATEWAY AS ITS CONFIGURATION SAYS: over TLS to the address it names, held to
+// the identity it pins, where it names a control on another host; by its socket otherwise.
+func TestLambdaGatewayIsTheOneTheNodeNames(t *testing.T) {
+	t.Parallel()
+
+	identity := [32]byte{7}
+
+	gw, err := lambdaGateway(t.TempDir(), config.LambdaMicroVMGateway{Control: &config.LambdaMicroVMGatewayControl{
+		Address: "10.0.1.5:7443", Identity: hex.EncodeToString(identity[:])}})
+	if rc, ok := gw.(*browsergateway.RemoteControl); err != nil || !ok || rc.Address != "10.0.1.5:7443" || rc.Pin != identity {
+		t.Errorf("a remote control reached as %#v, %v", gw, err)
+	}
+
+	me, err := user.Current()
+	if err != nil || me.Uid == "0" {
+		return
+	}
+
+	gw, err = lambdaGateway(t.TempDir(), config.LambdaMicroVMGateway{ControlSocket: "/run/billet-gateway/control.sock",
+		Account: me.Username})
+	if _, ok := gw.(*browsergateway.Control); err != nil || !ok {
+		t.Errorf("a control socket reached as %#v, %v", gw, err)
+	}
+}

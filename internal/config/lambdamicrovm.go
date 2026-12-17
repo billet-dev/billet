@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -46,8 +47,20 @@ type LambdaMicroVMBuild struct {
 // node holds the socket to (browsergateway.Control).
 type LambdaMicroVMGateway struct {
 	Address       string `yaml:"address"`
-	ControlSocket string `yaml:"control_socket"`
-	Account       string `yaml:"account"`
+	ControlSocket string `yaml:"control_socket,omitempty"`
+	Account       string `yaml:"account,omitempty"`
+	// Control is the gateway's control channel on another host (#2200), in place of ControlSocket
+	// and Account: reached over TLS 1.3, the gateway held to the identity it names, this node
+	// presenting the key `billet node gateway-key` prints.
+	Control *LambdaMicroVMGatewayControl `yaml:"control,omitempty"`
+}
+
+// LambdaMicroVMGatewayControl is a gateway's control channel on another host: its address, and the
+// SHA-256 of its key's public key in lower-case hex, which `billet check` on the gateway's node
+// shows and its log prints at every start.
+type LambdaMicroVMGatewayControl struct {
+	Address  string `yaml:"address"`
+	Identity string `yaml:"identity"`
 }
 
 // IngressConnector is the managed connector a MicroVM's HTTPS endpoint is reached through, in
@@ -84,13 +97,32 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 			"which a session's forwarder dials by its literal", b.Gateway.Address))
 	}
 
-	if s := b.Gateway.ControlSocket; s == "" || !filepath.IsAbs(s) || filepath.Clean(s) != s {
-		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control_socket %q is not an absolute, clean path", s))
-	}
+	if c := b.Gateway.Control; c != nil {
+		// THE GATEWAY ON ANOTHER HOST (#2200): its socket and account are a local gateway's alone.
+		if b.Gateway.ControlSocket != "" || b.Gateway.Account != "" {
+			errs = append(errs, errors.New("node.lambda_microvm.gateway names both a control socket and a remote "+
+				"control: a gateway is reached one way"))
+		}
 
-	if a := b.Gateway.Account; a == "" || a == "root" || strings.ContainsAny(a, ":/ \t\r\n") {
-		errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.account %q names no account of the gateway's "+
-			"own: a node trusts its socket by it, so never root's", a))
+		if ap, err := netip.ParseAddrPort(c.Address); err != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() ||
+			ap.Addr().Zone() != "" {
+			errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control.address %q is not an IP address "+
+				"and a port", c.Address))
+		}
+
+		if d, err := hex.DecodeString(c.Identity); err != nil || len(d) != 32 || strings.ToLower(c.Identity) != c.Identity {
+			errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control.identity %q is not a SHA-256 in "+
+				"lower-case hex, as the gateway's log prints it", c.Identity))
+		}
+	} else {
+		if s := b.Gateway.ControlSocket; s == "" || !filepath.IsAbs(s) || filepath.Clean(s) != s {
+			errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control_socket %q is not an absolute, clean path", s))
+		}
+
+		if a := b.Gateway.Account; a == "" || a == "root" || strings.ContainsAny(a, ":/ \t\r\n") {
+			errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.account %q names no account of the gateway's "+
+				"own: a node trusts its socket by it, so never root's", a))
+		}
 	}
 
 	if c := b.Build; !strings.HasPrefix(c.BaseImage, "arn:aws") || !strings.Contains(c.BaseImage, ":microvm-image:") {

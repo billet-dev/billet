@@ -31,6 +31,11 @@ UMask=0077
 
 ExecStart=/usr/bin/billet gateway serve --config /etc/billet-gateway/gateway.yaml
 
+# A RELOAD READS ITS FILE AGAIN for the nodes on other hosts it admits (#2200),
+# forgetting every session of a node it no longer names and refusing that
+# node's next request; anything else in the file waits for a restart.
+ExecReload=/bin/kill -HUP $MAINPID
+
 # ITS KEY, made at its first start and never replaced: every session's grant
 # pins it. A real directory, its own, 0700: the gateway refuses a link.
 StateDirectory=billet-gateway

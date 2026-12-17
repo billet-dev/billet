@@ -36,13 +36,23 @@ func checkLambdaMicroVM(ctx context.Context, env cli.Env, cfg *config.Config, ma
 	}
 
 	say("billet", proof.Billet, b.Build.Billet+" is linux/amd64, the billet every golden's image runs")
-	say("gateway", proof.Gateway, fmt.Sprintf("answers on %s as %s, identity %s", b.Gateway.ControlSocket,
-		b.Gateway.Account, hex.EncodeToString(proof.Identity[:])))
-	held := fmt.Sprintf("%d held from inside the gateway's unit (the instance metadata service, loopback, this "+
-		"host's own and public addresses, billet's state): %d by the unit, this host reaching them, and %d that "+
-		"nothing on this host reaches", len(proof.Refusals), proof.ByUnit, proof.Unreached)
-	if proof.PublicUnread {
-		held += "; this host's public address not read during maintenance"
+	var held string
+
+	if c := b.Gateway.Control; c != nil {
+		say("gateway", proof.Gateway, fmt.Sprintf("answers at %s with the key this node pins, identity %s, and "+
+			"admits this node's key", c.Address, hex.EncodeToString(proof.Identity[:])))
+		held = fmt.Sprintf("%d held from inside the gateway's unit on its own host (the instance metadata service, "+
+			"loopback, its host's own addresses and the public addresses its file names, billet's state)",
+			len(proof.Refusals))
+	} else {
+		say("gateway", proof.Gateway, fmt.Sprintf("answers on %s as %s, identity %s", b.Gateway.ControlSocket,
+			b.Gateway.Account, hex.EncodeToString(proof.Identity[:])))
+		held = fmt.Sprintf("%d held from inside the gateway's unit (the instance metadata service, loopback, this "+
+			"host's own and public addresses, billet's state): %d by the unit, this host reaching them, and %d that "+
+			"nothing on this host reaches", len(proof.Refusals), proof.ByUnit, proof.Unreached)
+		if proof.PublicUnread {
+			held += "; this host's public address not read during maintenance"
+		}
 	}
 
 	say("refusals", proof.RefusalsErr, held)

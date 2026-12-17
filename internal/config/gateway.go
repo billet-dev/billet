@@ -2,12 +2,14 @@ package config
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -38,6 +40,45 @@ type GatewayConfig struct {
 	// at which the gateway presents its sessions' egress probes (#1565, ADR-062): the one place its
 	// own probe may reach though deny names it. Empty, the gateway presents none.
 	EdgeOrigin string `yaml:"edge_origin"`
+	// ControlListen is a second control channel, beside the socket, for nodes on other hosts (#2200):
+	// an IP literal and a port, over TLS 1.3 under the gateway's own key, each node admitted by the
+	// SHA-256 of its key's public key, as Nodes names it. Empty, the gateway takes no node from
+	// another host.
+	ControlListen string `yaml:"control_listen,omitempty"`
+	// Nodes are the nodes ControlListen admits, each by name and the keys it may present (two while
+	// one is rotated); `systemctl reload billet-gateway` reads them again, and a node no longer named
+	// has every session it registered forgotten.
+	Nodes []GatewayNode `yaml:"nodes,omitempty"`
+	// PublicAddresses are this host's own public addresses (its Elastic IP), which its refusals prove
+	// it cannot dial for a node on another host, who cannot know them.
+	PublicAddresses []string `yaml:"public_addresses,omitempty"`
+}
+
+// GatewayNode is a node a gateway's ControlListen admits: its name, which its sessions are held under,
+// and the SHA-256 of each key it may present, in lower-case hex as `billet node gateway-key` prints it.
+type GatewayNode struct {
+	Name string   `yaml:"name"`
+	Keys []string `yaml:"keys"`
+}
+
+// gatewayNodeName is a node's name in a gateway's file, its sessions' registrant.
+var gatewayNodeName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+// AdmittedKeys is each key ControlListen admits, by its SHA-256, to its node's name.
+func (c *GatewayConfig) AdmittedKeys() map[[32]byte]string {
+	out := map[[32]byte]string{}
+
+	for _, n := range c.Nodes {
+		for _, k := range n.Keys {
+			var d [32]byte
+			if b, err := hex.DecodeString(k); err == nil && len(b) == len(d) {
+				copy(d[:], b)
+				out[d] = n.Name
+			}
+		}
+	}
+
+	return out
 }
 
 // LoadGateway reads and validates the gateway's file at path.
@@ -111,6 +152,10 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
+	if err := c.validateRemote(); err != nil {
+		return err
+	}
+
 	if c.EdgeOrigin != "" && !httpsOrigin(c.EdgeOrigin) {
 		// NOT REPEATED WHEN IT HOLDS AN @, which may be a credential somebody pasted.
 		shown := strconv.Quote(c.EdgeOrigin)
@@ -121,6 +166,75 @@ func (c *GatewayConfig) Validate() error {
 		return fmt.Errorf("edge_origin %s is not the edge's origin as its public_url names it: https, the host in "+
 			"lower case and no path, the default port left out, and a name or a public IPv4 address, never IPv6",
 			shown)
+	}
+
+	return nil
+}
+
+// validateRemote refuses a remote control channel that is not one (#2200): an address that is not
+// an IP literal and a port other than listen's, no node to admit, a node's name or key that is not
+// one, a key named twice, more than two keys for a node, or a public address that is not one; and
+// nodes or a control address apart from each other.
+func (c *GatewayConfig) validateRemote() error {
+	for _, a := range c.PublicAddresses {
+		addr, err := netip.ParseAddr(a)
+		if err != nil || addr.String() != a || addr.Zone() != "" || !publicResolver(addr) {
+			return fmt.Errorf("public_addresses %q is not a public IP address, written as Go writes it", a)
+		}
+	}
+
+	if c.ControlListen == "" {
+		switch {
+		case len(c.Nodes) > 0:
+			return errors.New("nodes names nodes, and control_listen names no address to admit them at")
+		case len(c.PublicAddresses) > 0:
+			return errors.New("public_addresses names this host's addresses for nodes on other hosts, and " +
+				"control_listen names no address to admit them at")
+		}
+
+		return nil
+	}
+
+	ap, err := netip.ParseAddrPort(c.ControlListen)
+	if err != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().Zone() != "" {
+		return fmt.Errorf("control_listen %q is not an IP address and a port nodes can reach", c.ControlListen)
+	}
+
+	if l, err := netip.ParseAddrPort(c.Listen); err == nil && l == ap {
+		return errors.New("control_listen is listen's own address: nodes and sessions are reached apart")
+	}
+
+	if len(c.Nodes) == 0 {
+		return errors.New("control_listen names an address, and nodes names no node to admit there")
+	}
+
+	names, keys := map[string]bool{}, map[string]bool{}
+
+	for _, n := range c.Nodes {
+		switch {
+		case !gatewayNodeName.MatchString(n.Name):
+			return fmt.Errorf("nodes: %q is not a node's name (lower-case letters, digits, dot, dash, underscore)", n.Name)
+		case names[n.Name]:
+			return fmt.Errorf("nodes: %q is named twice", n.Name)
+		case len(n.Keys) == 0 || len(n.Keys) > 2:
+			return fmt.Errorf("nodes: %q names %d keys, and a node is admitted by one, or two while it rotates",
+				n.Name, len(n.Keys))
+		}
+
+		names[n.Name] = true
+
+		for _, k := range n.Keys {
+			if b, err := hex.DecodeString(k); err != nil || len(b) != 32 || strings.ToLower(k) != k {
+				return fmt.Errorf("nodes: %q's key %q is not a SHA-256 in lower-case hex, as billet node "+
+					"gateway-key prints it", n.Name, k)
+			}
+
+			if keys[k] {
+				return fmt.Errorf("nodes: the key %s is named twice", k)
+			}
+
+			keys[k] = true
+		}
 	}
 
 	return nil

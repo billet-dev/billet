@@ -426,6 +426,30 @@ gateway_sandbox() {
         return 1
     fi
 
+    # A RELOAD UNDER ITS SANDBOX (#2200): its ExecReload signals the one process,
+    # which reads its file again and keeps serving, never a restart and never an
+    # end. Its log says it took the reload, which a SIGHUP left to its default
+    # would never write.
+    if ! systemctl reload billet-gateway.service; then
+        why="systemctl reload billet-gateway failed under its sandbox"
+        gateway_stop
+        return 1
+    fi
+    reloaded=""
+    for _ in $(seq 1 50); do
+        if journalctl -u billet-gateway.service _PID="${pid}" -o cat --no-pager | grep -F "the gateway's reload read its file" >/dev/null; then
+            reloaded=yes
+            break
+        fi
+        sleep 0.1
+    done
+    if [ -z "${reloaded}" ] || [ "$(systemctl show --property=MainPID --value billet-gateway.service)" != "${pid}" ] ||
+        [ "$(systemctl show --property=ActiveState --value billet-gateway.service)" != active ]; then
+        why="billet-gateway did not take a reload in the process that serves: reloaded '${reloaded}', main pid $(systemctl show --property=MainPID --value billet-gateway.service), want ${pid}"
+        gateway_stop
+        return 1
+    fi
+
     # ITS OWN FILE IS IN ITS NAMESPACE, so the absences below are its view's and
     # not a failed look.
     if ! nsenter -t "${pid}" -m test -s /etc/billet-gateway/gateway.yaml; then
