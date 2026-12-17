@@ -86,6 +86,12 @@ A guest booted from the guest release that carries #1381 has TUN, with `/dev/net
 
 A node that cannot apply a list still starts, since it may never be sent one. It refuses a listed launch and says why in its log, and runs open guests unwatched; a browser session is a full workspace's egress, a list, and is refused there too. Placement knows a node's wire and not this, so on a fleet with such a node a listed job's launch can fail there and be reassigned: `billet check` on each node is what finds it first.
 
+## An open guest's own address
+
+A guest with no list has no rules of its own, so the host role's guard keeps it to its bridge's subnet. On each guest bridge it drops a packet whose source is outside the subnet, both what the host would forward and what a guest asks of the host itself, and it drops a guest's IPv6. Without those drops, Ubuntu's loose `rp_filter` would let an open guest send off the host un-NATed from an address it chose, and have the host answer that address (#1404, measured in the [egress record](../reference/records/egress-allowlist.md)).
+
+`billet check` on a Firecracker node says, on a `network` line for each bridge, whether the guard keeps that bridge's guests to its subnet. A host converged with an earlier collection lacks the drops: the line warns and names converging the host role from this release as the fix. It warns rather than fails, for now.
+
 ## When something is refused that should not be
 
 Read what the job was refused in `billet jobs show <lease>`: a name in `refused` needs adding, or a CDN behind a listed name is answering from an address the guest asked for by another name. A tool that resolved a name off the list usually fails with "server can't find" or "connection refused" naming neither the list nor billet, so start there.

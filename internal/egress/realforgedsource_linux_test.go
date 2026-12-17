@@ -194,7 +194,7 @@ func TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet(t *testing.T) { //nolint
 	// EACH CHAIN'S DROP COUNTED ITS ONE, so the drops, and nothing else of the guard's or the
 	// kernel's, are what stopped them; taken away, both get through.
 	for _, chain := range []string{"forward", "input"} {
-		handles, dropped := forgedSourceRules(t, hostNS, chain)
+		handles, dropped := forgedSourceRules(t, hostNS, chain, bridge)
 		if len(handles) != 1 || dropped != 1 {
 			t.Fatalf("the rendered guard's %q drop in %s counted %d packets in %d rules; want one rule, which "+
 				"counted the chosen source's one", forgedSourceComment, chain, dropped, len(handles))
@@ -236,9 +236,10 @@ func listenUDPIn(t *testing.T, ns string, addr netip.AddrPort) *net.UDPConn {
 	return l
 }
 
-// forgedSourceRules answers the handles of the guard's forged-source drops in chain of ns and how
-// many packets they counted, from the chain's listing.
-func forgedSourceRules(t *testing.T, ns, chain string) ([]string, int) {
+// forgedSourceRules answers the handles of the guard's forged-source drops for bridge in chain of ns
+// and how many packets they counted, from the chain's listing: the role's defaults render one for
+// each of their bridges.
+func forgedSourceRules(t *testing.T, ns, chain, bridge string) ([]string, int) {
 	t.Helper()
 
 	listing, err := exec.CommandContext(t.Context(), "ip", "netns", "exec", ns, "nft", "-a", "list", "chain",
@@ -255,7 +256,8 @@ func forgedSourceRules(t *testing.T, ns, chain string) ([]string, int) {
 	scanner := bufio.NewScanner(bytes.NewReader(listing))
 	for scanner.Scan() {
 		line := scanner.Text()
-		if !strings.Contains(line, `comment "`+forgedSourceComment+`"`) {
+		if !strings.Contains(line, `comment "`+forgedSourceComment+`"`) ||
+			!strings.Contains(line, `iifname "`+bridge+`"`) {
 			continue
 		}
 

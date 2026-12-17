@@ -87,7 +87,8 @@ table inet billet_guard {
   AND TO THE HOST TOO (#1404): a guest that asked the host's resolver, or any port the host serves
   it, from an address it chose would have the host's answer masqueraded to that address, a
   reflector. Only the unspecified address besides the subnet's, which a DHCP client sends from
-  before it holds a lease.
+  before it holds a lease. A neighbour's address on the same bridge is inside the subnet and stays
+  open to it: the guard does not bind a port to its guest's address.
 #}
 {% for network in billet_networks %}
     iifname {{ network.name | to_json }} ip saddr != { 0.0.0.0, {{ network.address }}/{{ network.prefix }} } counter drop comment "billet guest forged source"
@@ -121,6 +122,9 @@ table inet billet_guard {
   it un-NATed, from whatever address the guest chose.
 #}
     iifname @guest_ifaces meta nfproto ipv6 counter drop comment "billet guest ipv6"
+{#
+  The internal ranges' IPv6 drop below is behind this one, kept as a backstop should it ever go.
+#}
 {#
   EACH LIMIT FOR BOTH KINDS OF GUEST: the bridges' guests, and the guests in namespaces of
   their own (a workspace's or a runner's fork's, behind a bw-* veth, ADR-060), one rule each,

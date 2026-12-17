@@ -104,4 +104,5 @@ So under the reverse-path filtering Ubuntu ships, which the role does not change
 - **At scale.** Seven guests at once, on one host.
 - **An open guest's chosen source from a real tap** (#1404). The measurement above used a veth on the bridge in place of a Firecracker tap. The forward hook and the masquerade judge a tap's packets as they judge a veth's, and that was read from the rules, not run.
 - **IPv6 from an open guest** (#1404). The guard's IPv6 drop in forward was rendered, loaded and pinned, but no guest's IPv6 was forwarded through it: the test host forwards none.
+- **A neighbour's address** (#1404). The drops close the reflector, and the way out, only to addresses outside the bridge's subnet. A guest that sends from a neighbour's address on the same bridge is inside the subnet, so the host still answers that neighbour. The guard binds no port to its guest's address, and this was not measured.
 - **The test in its own sandbox** (#1404). It was run on the shared test host only as the copy described above; run as written, it needs a host whose sandbox has an uplink.
