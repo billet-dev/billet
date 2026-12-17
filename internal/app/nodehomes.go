@@ -100,7 +100,9 @@ func NodeHomes(cfg *config.Config) (map[string]node.HomeAttacher, error) {
 	}
 
 	if cfg.Node.EFSHomes != nil {
-		out[config.HomesEFS] = newEFSHomes(*cfg.Node.EFSHomes)
+		e := newEFSHomes(*cfg.Node.EFSHomes)
+		e.emptyDir = filepath.Join(cfg.Node.StateDir, homeEmptyDir)
+		out[config.HomesEFS] = e
 	}
 
 	return out, nil

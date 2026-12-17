@@ -41,7 +41,7 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 		return nil, fmt.Errorf("billet: node.lambda_microvm.gateway.address: %w", err)
 	}
 
-	uid, err := gatewayUID(b.Gateway.Account)
+	gateway, err := lambdaGateway(cfg.Node.StateDir, b.Gateway)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func newLambdaMicroVM(cfg *config.Config, deployment string, account func(contex
 		// LAMBDA'S WHOLE EIGHT HOURS, which the allocator places a session to (fitsBackendLife).
 		Egress: []string{b.EgressConnector}, MaxDuration: config.LambdaMicroVMMaxLifetime, GatewayAddress: addr,
 		Lambda:  awsmicrovm.New(b.Region, "", awscreds.Default(), nil),
-		Gateway: browsergateway.NewControl(b.Gateway.ControlSocket, uid),
+		Gateway: gateway,
 		// NO TIMEOUT ON THE CLIENT: a bridge connection lives as long as its session; its dial
 		// is bounded by its context, and its hello by the bridge's own wait.
 		Dial:    lambdamicrovm.BridgeDialer(&http.Client{}),
@@ -181,4 +181,25 @@ func runProviderKeeper(ctx context.Context, p provider.Provider) func() {
 		cancel()
 		<-done
 	}
+}
+
+// lambdaGateway is the node's end of its gateway's control channel: its socket, held to the
+// gateway's account, or, for a gateway on another host (#2200), TLS to it, held to the key the
+// node pins, presenting the node's own.
+func lambdaGateway(stateDir string, g config.LambdaMicroVMGateway) (lambdamicrovm.Gateway, error) {
+	if g.Control != nil {
+		rc, err := remoteGateway(stateDir, g.Control)
+		if err != nil {
+			return nil, err
+		}
+
+		return rc, nil
+	}
+
+	uid, err := gatewayUID(g.Account)
+	if err != nil {
+		return nil, err
+	}
+
+	return browsergateway.NewControl(g.ControlSocket, uid), nil
 }

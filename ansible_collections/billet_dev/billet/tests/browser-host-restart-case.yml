@@ -1,0 +1,42 @@
+---
+# One case of browser-host-check.yml's gateway restart: what the host shows, as
+# systemctl show, readlink and stat answer it, judged by the role's decision.
+- name: Put what the host shows where the decision reads it
+  vars:
+    billet_case: "{{ billet_browser_check_restart_case }}"
+  ansible.builtin.set_fact:
+    billet_gateway_shown:
+      stdout_lines: >-
+        {{ ['MainPID=' ~ billet_case.pid, 'ActiveEnterTimestamp=' ~ ('@' ~ billet_case.service if billet_case.service else ''), '',
+            'ActiveEnterTimestamp=' ~ ('@' ~ billet_case.socket if billet_case.socket else '')] }}
+    billet_gateway_exe: "{{ billet_case.exe }}"
+    billet_gateway_files:
+      results: >-
+        {{ billet_case.mtimes | map('string') | map('regex_replace', '^(.*)$', '{"stat": {"mtime": \1}}')
+           | map('from_json') | list }}
+
+- name: Ask the role's refusal and decision
+  block:
+    - name: Note that the refusal has not refused yet
+      ansible.builtin.set_fact:
+        billet_browser_check_restart_refused: false
+        billet_gateway_owes_restart: false
+        billet_gateway_owes_socket: false
+
+    - name: Run the role's refusal and decision
+      ansible.builtin.include_tasks: "{{ billet_browser_check_decide_dir.path }}/decide.yml"
+  rescue:
+    - name: Note that the role refused, in its own words
+      ansible.builtin.set_fact:
+        billet_browser_check_restart_refused: >-
+          {{ ansible_failed_task.name == 'Refuse a running browser gateway whose executable could not be read' }}
+
+- name: The decision answers the host as it must
+  ansible.builtin.assert:
+    that:
+      - billet_browser_check_restart_refused | bool == billet_browser_check_restart_case.refused
+      - billet_gateway_owes_restart | bool == billet_browser_check_restart_case.restart
+      - billet_gateway_owes_socket | bool == billet_browser_check_restart_case.socket_restart
+    fail_msg: >-
+      {{ billet_browser_check_restart_case.name }}: the decision owes a restart
+      {{ billet_gateway_owes_restart }} and a socket restart {{ billet_gateway_owes_socket }}.

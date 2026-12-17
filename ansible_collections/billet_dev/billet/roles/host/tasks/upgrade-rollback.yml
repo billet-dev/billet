@@ -274,6 +274,19 @@
     mode: "0600"
   become: true
 
+- name: Read the browser gateway's main process before waiting for billet processes
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=MainPID, --value, billet-gateway.service]
+  register: billet_gateway_pid_before_recovery
+  changed_when: false
+  failed_when: false
+  become: true
+
+# THE BROWSER GATEWAY'S MAIN PROCESS IS NOT WAITED FOR (#2238): it runs billet for
+# as long as its sessions do, and like the Go transaction this one leaves it on
+# the binary it started with and restarts it onto the installed one afterwards
+# (gateway-start.yml). Only that one process, by the pid its unit names, never an
+# account's: every other billet process is waited for, on every host.
 - name: Wait for every billet process started before executable removal to finish
   ansible.builtin.command:
     argv:
@@ -283,7 +296,11 @@
   register: billet_processes_before_recovery
   changed_when: false
   failed_when: billet_processes_before_recovery.rc not in [0, 1]
-  until: billet_processes_before_recovery.rc == 1
+  until: >-
+    billet_processes_before_recovery.rc == 1
+    or billet_processes_before_recovery.stdout_lines | map('trim')
+       | reject('equalto', billet_gateway_pid_before_recovery.stdout | default('') | trim)
+       | list | length == 0
   retries: 30
   delay: 1
   become: true

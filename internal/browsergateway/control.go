@@ -68,7 +68,9 @@ type controlRequest struct {
 
 // controlAnswer is the gateway's answer: an error's kind, or what was asked.
 type controlAnswer struct {
-	Error    string    `json:"error,omitempty"`
+	Error string `json:"error,omitempty"`
+	// Node is the name a remote peer is admitted under, answered to its identity request (#2200).
+	Node     string    `json:"node,omitempty"`
 	Digests  []string  `json:"digests,omitempty"`
 	Identity string    `json:"identity,omitempty"`
 	Refusals []Refusal `json:"refusals,omitempty"`
@@ -79,6 +81,10 @@ const (
 	controlRefusedRequest    = "request"
 	controlRefusedRule       = "rule"
 	controlRefusedRegistrant = "registrant"
+	// controlRefusedPeer is a remote peer whose key the gateway's file does not list (#2200).
+	controlRefusedPeer = "peer"
+	// controlRefusedBusy is an admitted node holding as many of the gateway's slots as one node may.
+	controlRefusedBusy = "busy"
 	// controlProbeRefused is a probe the edge recorded nothing for, and controlProbeFailed one the
 	// gateway could not present.
 	controlProbeRefused = "probe_refused"
@@ -109,6 +115,21 @@ type ControlServer struct {
 	// Probe presents a session's egress probe at its edge (#1565, Gateway.ProbeEgress); nil, for a
 	// gateway configured with no edge, answers that it names none (controlProbeEdge).
 	Probe func(ctx context.Context, url string, probe *egressprobe.Secret) error
+	// Remote admits ServeTLS's peers (#2200): each node by its key, and this host's public addresses,
+	// which a remote node's refusals request is proved against, since it cannot name them.
+	Remote *Admission
+
+	// openMu and openBy count each admitted node's open remote requests, which maxRemoteConnsPerNode
+	// bounds whatever the node's own client does.
+	openMu sync.Mutex
+	openBy map[string]int
+
+	// read, judged and answered, a test's alone, run once a remote peer's request is read and before
+	// its admission is judged, once it is judged and a registration made with the lock still held,
+	// and once the lock is let go.
+	read     func()
+	judged   func()
+	answered func()
 }
 
 // Serve serves l until ctx ends.
@@ -162,8 +183,13 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 
-	registrant := "uid:" + strconv.Itoa(uid)
+	s.serve(ctx, conn, "uid:"+strconv.Itoa(uid), nil, false)
+}
 
+// serve answers one request on conn, whose peer is already proved registrant.
+func (s *ControlServer) serve(ctx context.Context, conn net.Conn, registrant string, public []netip.Addr,
+	remote bool,
+) {
 	req, err := readControl[controlRequest](conn)
 	if err != nil {
 		s.Log.Info("the gateway's control channel refused a request", "why", controlRefusedRequest)
@@ -172,11 +198,30 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 
-	// A REFUSALS REQUEST WITHIN THE CONNECTION'S OWN BOUND, its dials made under ctx.
-	ans := s.answer(registrant, req)
+	s.respond(ctx, conn, req, s.answer(registrant, req), public, remote)
+}
+
+// respond finishes ans, what answer said of req, and writes it: a refusals proof and a probe, which
+// change nothing, made here within their own bounds. remote says req came over the TLS channel from
+// a node on another host (#2200), which names no public address of the gateway's host, since it
+// cannot know them, its refusals proved against public instead.
+func (s *ControlServer) respond(ctx context.Context, conn net.Conn, req controlRequest, ans controlAnswer,
+	public []netip.Addr, remote bool,
+) {
+	// A REFUSALS REQUEST WITHIN THE CONNECTION'S OWN BOUND, its dials made under ctx; a remote node's
+	// names no address, and is proved against the host's own, as its file names them.
+	if remote && req.Op == opRefusals && req.Addresses != nil {
+		ans = controlAnswer{Error: controlRefusedRequest}
+	}
+
 	if req.Op == opRefusals && ans.Error == "" {
 		proveCtx, cancel := context.WithTimeout(ctx, controlWait-time.Second)
-		ans = s.refusals(proveCtx, req)
+
+		if remote {
+			ans = controlAnswer{Refusals: s.Refusals(proveCtx, public)}
+		} else {
+			ans = s.refusals(proveCtx, req)
+		}
 
 		cancel()
 	}
@@ -338,11 +383,17 @@ func readControlWithin[T any](r io.Reader, limit int) (T, error) {
 		return v, fmt.Errorf("%w: a message that is not one line within its bound", ErrControl)
 	}
 
+	// ONE OBJECT: a null or any other value decodes to a zero message, which reads as success.
+	if trimmed := bytes.TrimLeft(line, " \t\r"); len(trimmed) == 0 || trimmed[0] != '{' {
+		return v, fmt.Errorf("%w: a message that is not one JSON object", ErrControl)
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 
+	// THE DECODER'S WORDS NEVER QUOTED: they can carry what the peer wrote.
 	if err := dec.Decode(&v); err != nil {
-		return v, fmt.Errorf("%w: a message that is not one: %w", ErrControl, err)
+		return v, fmt.Errorf("%w: a message that is not one", ErrControl)
 	}
 
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -429,7 +480,12 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return controlAnswer{}, err
 	}
 
-	// A REFUSAL IS ONE OF ITS KINDS, never the gateway's words quoted.
+	return controlAnswerErr(ans)
+}
+
+// controlAnswerErr is ans, or the error its kind says: A REFUSAL IS ONE OF ITS KINDS, never the
+// gateway's words quoted.
+func controlAnswerErr(ans controlAnswer) (controlAnswer, error) {
 	switch ans.Error {
 	case "":
 		return ans, nil
@@ -439,6 +495,10 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return ans, fmt.Errorf("%w: the gateway says another holds the session", ErrRegistrant)
 	case controlRefusedRequest:
 		return ans, fmt.Errorf("%w: the request", ErrControl)
+	case controlRefusedPeer:
+		return ans, ErrNotAdmitted
+	case controlRefusedBusy:
+		return ans, fmt.Errorf("%w: the gateway holds as many of this node's requests as it takes", ErrControl)
 	case controlProbeRefused:
 		return ans, egressprobe.ErrRefused
 	case controlProbeFailed:
@@ -509,15 +569,23 @@ func (c *Control) prove() error {
 	}
 }
 
+// asker sends one request on a control channel and reads its answer: a Control's or a
+// RemoteControl's.
+type asker func(ctx context.Context, req controlRequest) (controlAnswer, error)
+
 // Register registers the session d names with the gateway: every public host when hosts is nil,
 // or exactly the hosts listed.
 func (c *Control) Register(ctx context.Context, d Digest, hosts []string) error {
+	return register(ctx, c.ask, d, hosts)
+}
+
+func register(ctx context.Context, ask asker, d Digest, hosts []string) error {
 	req := controlRequest{Op: opRegister, Digest: hex.EncodeToString(d[:]), Open: hosts == nil, Hosts: hosts}
 	if hosts != nil && len(hosts) == 0 {
 		return fmt.Errorf("%w: a list naming no host", ErrRule)
 	}
 
-	_, err := c.ask(ctx, req)
+	_, err := ask(ctx, req)
 
 	return err
 }
@@ -525,11 +593,15 @@ func (c *Control) Register(ctx context.Context, d Digest, hosts []string) error 
 // Probe has the gateway present a session's egress probe at its edge, from its own unit (#1565):
 // egressprobe.ErrRefused for a probe the edge records nothing for.
 func (c *Control) Probe(ctx context.Context, url string, probe *egressprobe.Secret) error {
+	return presentProbe(ctx, c.ask, url, probe)
+}
+
+func presentProbe(ctx context.Context, ask asker, url string, probe *egressprobe.Secret) error {
 	if url == "" || probe == nil || *probe == "" {
 		return fmt.Errorf("%w: a probe with no URL or none to present", ErrControl)
 	}
 
-	_, err := c.ask(ctx, controlRequest{Op: opProbe, URL: url, Probe: probe.Reveal()})
+	_, err := ask(ctx, controlRequest{Op: opProbe, URL: url, Probe: probe.Reveal()})
 
 	return err
 }
@@ -543,7 +615,11 @@ func (c *Control) Forget(ctx context.Context, d Digest) error {
 
 // Registered is every session this node holds at the gateway.
 func (c *Control) Registered(ctx context.Context) ([]Digest, error) {
-	ans, err := c.ask(ctx, controlRequest{Op: opRegistered})
+	return registered(ctx, c.ask)
+}
+
+func registered(ctx context.Context, ask asker) ([]Digest, error) {
+	ans, err := ask(ctx, controlRequest{Op: opRegistered})
 	if err != nil {
 		return nil, err
 	}
@@ -588,7 +664,11 @@ func (c *Control) Refusals(ctx context.Context, public []netip.Addr) ([]Refusal,
 		addrs = append(addrs, a.String())
 	}
 
-	ans, err := c.ask(ctx, controlRequest{Op: opRefusals, Addresses: addrs})
+	return askRefusals(ctx, c.ask, controlRequest{Op: opRefusals, Addresses: addrs})
+}
+
+func askRefusals(ctx context.Context, ask asker, req controlRequest) ([]Refusal, error) {
+	ans, err := ask(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -610,9 +690,13 @@ func (c *Control) Refusals(ctx context.Context, public []netip.Addr) ([]Refusal,
 
 // Identity is the SHA-256 of the gateway's key's public key, which a session's grant pins.
 func (c *Control) Identity(ctx context.Context) ([32]byte, error) {
+	return identity(ctx, c.ask)
+}
+
+func identity(ctx context.Context, ask asker) ([32]byte, error) {
 	var id [32]byte
 
-	ans, err := c.ask(ctx, controlRequest{Op: opIdentity})
+	ans, err := ask(ctx, controlRequest{Op: opIdentity})
 	if err != nil {
 		return id, err
 	}

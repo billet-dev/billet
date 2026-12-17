@@ -230,6 +230,8 @@ func (r *Runner) WorkspaceCommand(
 		err = r.workspaceClone(ctx, cmd, res.Workspace)
 	case nodeapi.CommandHomesProbe:
 		err = r.homesProbe(ctx, cmd, res.Workspace)
+	case nodeapi.CommandHomeEmpty:
+		err = r.homeEmpty(ctx, cmd, res.Workspace)
 	default:
 		err = fmt.Errorf("unknown workspace command %q", kind)
 	}

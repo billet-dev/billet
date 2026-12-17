@@ -72,7 +72,7 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	// ONLY A BACKEND WHOSE HOMES CAN BE REMOVED OPENS THE LEDGER.
-	if cfg.HomesBackend() != config.HomesCephFS {
+	if b := cfg.HomesBackend(); b != config.HomesCephFS && b != config.HomesEFS {
 		_, err := app.RemoveHome(ctx, cfg, nil, *org, *user, operatorName(*by))
 
 		return err
@@ -87,16 +87,54 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	removal, err := app.RemoveHome(ctx, cfg, a, *org, *user, operatorName(*by))
 
 	switch {
+	case errors.Is(err, app.ErrRemovalUnread):
+		return fmt.Errorf("what became of removal %s of owner %d/%d's home could not be read: it may be done, "+
+			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d` before running "+
+			"this again: %w", removal.ID, *org, *user, *org, *user, err)
+	case errors.Is(err, app.ErrHomeUnreachable) && removal.Open:
+		return fmt.Errorf("removal %s of owner %d/%d's home cannot go on: %w. Whatever the file system keeps at their "+
+			"home can no longer be reached from here, and running this again does nothing more. Keep the removal "+
+			"open, since starts of their workspaces wait while it is, and establish by hand what remains at their "+
+			"home and whether a new home of theirs is there; once it is seen to, abandon the removal (billet "+
+			"workspaces homes abandon %s)", removal.ID, *org, *user, err, removal.ID)
+	case errors.Is(err, app.ErrRemovalElsewhere) && !removal.Open:
+		return fmt.Errorf("owner %d/%d's removal %s, begun on another backend or file system, is no longer open (%s); "+
+			"running this again begins a removal here: %w", *org, *user, removal.ID, removal.Detail, err)
+	case errors.Is(err, app.ErrRemovalElsewhere):
+		return fmt.Errorf("owner %d/%d's open removal %s was begun on another backend or file system than this "+
+			"control plane's homes, so it is not carried on here and no other is begun: abandon it (billet "+
+			"workspaces homes abandon %s) once its home there is seen to: %w", *org, *user, removal.ID, removal.ID,
+			err)
+	case errors.Is(err, alloc.ErrHomeRemovalDamaged):
+		return fmt.Errorf("removal %s of owner %d/%d's home holds what this ledger never writes, as a ledger edited "+
+			"by hand or damaged would, so whether a step of it still runs cannot be told: neither a run nor an "+
+			"abandon acts on it. Restore a ledger whose record of it reads: %w", removal.ID, *org, *user, err)
+	case err != nil && removal.Abandoned:
+		// AS IT NOW STANDS, with no word of a run's that would say to run it again.
+		return fmt.Errorf("removal %s of owner %d/%d's home was abandoned while this command ran: %s", removal.ID,
+			*org, *user, removal.Detail)
+	case err != nil && removal.ID != "" && !removal.Open:
+		// DONE, whatever this command's own run could not do: another run finished it.
+		fmt.Fprintf(env.Stdout, "Removed owner %d/%d's home (removal %s): %s.\n", *org, *user, removal.ID,
+			removal.Detail)
+
+		return nil
 	case errors.Is(err, app.ErrHomeGoneUnrecorded):
 		return fmt.Errorf("owner %d/%d's home is proved gone, and removal %s's record could not be written done; "+
 			"`billet workspaces homes removals` says whether it is still open, and running this again records "+
 			"an open one done: %w", *org, *user, removal.ID, err)
 	case err != nil && removal.ID != "":
 		return fmt.Errorf("removal %s of owner %d/%d's home is open, and nothing is reported removed; starts of "+
-			"their workspaces wait while it is open. Run this again once the cluster answers, or abandon it: %w",
-			removal.ID, *org, *user, err)
+			"their workspaces wait while it is open. Run this again, which goes on from where it was, or abandon "+
+			"it: %w", removal.ID, *org, *user, err)
 	case err != nil:
 		return err
+	case removal.Abandoned:
+		return fmt.Errorf("removal %s of owner %d/%d's home was abandoned while it ran: %s", removal.ID, *org,
+			*user, removal.Detail)
+	case removal.Open:
+		return fmt.Errorf("removal %s of owner %d/%d's home is still open, and nothing is reported removed; run "+
+			"this again to go on: %s", removal.ID, *org, *user, removal.Detail)
 	}
 
 	fmt.Fprintf(env.Stdout, "Removed owner %d/%d's home (removal %s): %s.\n", *org, *user, removal.ID,
@@ -127,6 +165,8 @@ func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet workspaces homes abandon", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	by := fs.String("by", "", "the operator abandoning it, recorded with the removal (required)")
+	untagged := fs.Bool("untagged-by-hand", false, "an EFS removal's billet:removal tag was taken off its access "+
+		"point by hand, where this control plane no longer reaches its file system")
 
 	id, err := oneID(fs, args, "billet workspaces homes abandon <removal> --by NAME")
 	if err != nil {
@@ -137,13 +177,20 @@ func abandonHomeRemoval(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	a, _, closeDB, err := app.OpenOperator(ctx, *cfgPath)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+
+	a, _, closeDB, err := app.OpenOperatorWith(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer closeDB()
 
-	if err := a.AbandonHomeRemoval(ctx, id, operatorName(*by)); err != nil {
+	// AN EFS REMOVAL'S AUTHORITY COMES OFF ITS ACCESS POINT FIRST (#1465), by hand where this control plane
+	// no longer reaches its file system, which its operator then says.
+	if err := app.AbandonHomeRemoval(ctx, cfg, a, id, operatorName(*by), *untagged); err != nil {
 		return err
 	}
 

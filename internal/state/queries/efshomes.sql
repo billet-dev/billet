@@ -34,6 +34,13 @@ SELECT access_point_id, access_point_arn, proved_at
   FROM efs_home_access_points
  WHERE file_system_id = @file_system_id AND org_id = @org_id AND user_id = @user_id;
 
+-- name: CountEFSHomeAccessPointsOfOwner :one
+-- How many access points are recorded as an owner's home, on any file system: a removal that found
+-- none to bind to is refused while one is (#1465).
+SELECT CAST(COUNT(*) AS BIGINT)
+  FROM efs_home_access_points
+ WHERE org_id = @org_id AND user_id = @user_id;
+
 -- name: UpsertEFSHomeAccessPoint :exec
 -- Records the access point proved as an owner's home on one file system, replacing one
 -- recorded before (a home whose access point was removed outside billet and made again).

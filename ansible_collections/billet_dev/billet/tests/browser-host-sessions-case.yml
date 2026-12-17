@@ -1,0 +1,33 @@
+---
+# One case of browser-host-check.yml's open sessions: what `billet status` answers,
+# judged by the role's refusal.
+- name: Put what billet status answers where the refusal reads it
+  ansible.builtin.set_fact:
+    billet_browser_sessions_before_upgrade:
+      rc: "{{ billet_browser_check_sessions_case.rc }}"
+      stdout_lines: "{{ billet_browser_check_sessions_case.lines }}"
+    billet_browser_check_refused: false
+    billet_browser_check_why: ""
+
+- name: Ask the refusal
+  block:
+    - name: Run the role's refusal
+      ansible.builtin.include_tasks: "{{ billet_browser_check_sessions_dir.path }}/sessions.yml"
+  rescue:
+    - name: Note that the refusal refused, and in its own words
+      ansible.builtin.set_fact:
+        billet_browser_check_refused: true
+        billet_browser_check_why: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"
+
+- name: The refusal answers the case as it must
+  ansible.builtin.assert:
+    that:
+      - billet_browser_check_refused == billet_browser_check_sessions_case.refused
+      - >-
+        not billet_browser_check_refused
+        or billet_browser_check_why.startswith('Refuse to end browser sessions that are open: This converge ')
+    fail_msg: >-
+      {{ billet_browser_check_sessions_case.name }}: the refusal
+      {{ 'refused' if billet_browser_check_refused else 'admitted' }} it, and must
+      {{ 'refuse' if billet_browser_check_sessions_case.refused else 'admit' }} it
+      ({{ billet_browser_check_why }}).

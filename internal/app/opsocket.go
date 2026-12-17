@@ -127,12 +127,29 @@ type operatorServer struct {
 	log   *slog.Logger
 	// book is the terminals open to each lease's VM, which the SSH gateway shares.
 	book *attachSessions
+	// homes is what the socket reads of the ledger and the homes' file system for an EFS home's
+	// emptying, nil where this control plane's homes are not EFS.
+	homes *operatorHomes
+	// clock is the time an emptying's window is held to, the wall clock where nil.
+	clock func() time.Time
+}
+
+// now is the socket's time.
+func (s *operatorServer) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+
+	return time.Now()
 }
 
 // operatorPlane is what the operator socket asks of the nodes, through the plane.
 type operatorPlane interface {
 	ReadJobLog(ctx context.Context, nodeName string, spec nodeapi.LogReadSpec) (nodeapi.LogReadResult, error)
 	OpenGuestStream(ctx context.Context, nodeName, leaseID string) (io.ReadWriteCloser, error)
+	WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool)
+	WorkspaceCommand(ctx context.Context, nodeName string, kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand,
+		fence nodeplane.WorkspaceDispatch) (nodeapi.CommandResult, string, error)
 }
 
 var _ operatorPlane = (*nodeplane.Plane)(nil)
@@ -148,8 +165,15 @@ func serveOperator(ctx context.Context, cfg *config.Config, server *operatorServ
 		return
 	}
 
+	serveOperatorOn(ctx, cfg, ln, server)
+}
+
+// serveOperatorOn serves the socket's every route on ln, whose peer rule holds each of them alike,
+// until ctx ends.
+func serveOperatorOn(ctx context.Context, cfg *config.Config, ln *peerListener, server *operatorServer) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+operatorLogPath, server.readLog)
+	mux.HandleFunc("POST "+operatorHomeEmptyPath, server.emptyHome)
 
 	mux.HandleFunc("POST "+operatorAttachExitPath, server.shellExited)
 
