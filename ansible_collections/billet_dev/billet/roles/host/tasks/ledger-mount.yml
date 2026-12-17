@@ -177,6 +177,32 @@
   become: true
   when: billet_ledger_current_source.rc != 0
 
+# ABOVE THE STATE, THE NODE WRITES THERE TOO (#2238), so it is held to the same
+# stopped evidence before its state directory is mounted over.
+- name: Inspect billet-node before adopting an unmounted state directory
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=ActiveState, --property=MainPID, billet-node.service]
+  register: billet_ledger_node_state
+  changed_when: false
+  check_mode: false
+  become: true
+  when:
+    - billet_ledger_current_source.rc != 0
+    - billet_node_state_on_volume | bool
+
+- name: Refuse to adopt the ledger volume under a running node
+  ansible.builtin.assert:
+    that:
+      - "'ActiveState=inactive' in billet_ledger_node_state.stdout_lines or 'ActiveState=failed' in billet_ledger_node_state.stdout_lines"
+      - "'MainPID=0' in billet_ledger_node_state.stdout_lines"
+    fail_msg: >-
+      billet-node.service is not proved stopped ({{ billet_ledger_node_state.stdout_lines | join(', ') }})
+      but its state directory {{ billet_candidate_node_state_dir }} is about to be
+      mounted over. Stop billet-node and wait for it to exit, then re-run.
+  when:
+    - billet_ledger_current_source.rc != 0
+    - billet_node_state_on_volume | bool
+
 - name: Refuse to adopt the ledger volume under a running server
   ansible.builtin.assert:
     that:
@@ -196,6 +222,10 @@
 # ABOVE THE STATE, the role has already made the state directories it will
 # make again on the volume (account.yml), so what would be shadowed is counted
 # as everything but a directory, at any depth: an empty directory hides nothing.
+# Nor does the initialisation lock `billet local prepare` makes beside the server's
+# identity directory (root's, taken by root installers alone, made again on the
+# volume by the next). A scan that skipped anything is not a scan that found
+# nothing.
 - name: List root-disk content under the state directory
   ansible.builtin.find:
     paths: "{{ billet_ledger_mount_point }}"
@@ -213,7 +243,9 @@
       - >-
         (billet_ledger_rootdisk_content.matched == 0)
         if billet_state_mount_point | length == 0 else
-        (billet_ledger_rootdisk_content.files | rejectattr('isdir') | list | length == 0)
+        (billet_ledger_rootdisk_content.files | rejectattr('isdir')
+         | rejectattr('path', 'equalto', billet_ledger_mount_point ~ '/.billet-identity.lock') | list | length == 0)
+      - billet_ledger_rootdisk_content.skipped_paths | default({}) | length == 0
     fail_msg: >-
       {{ billet_ledger_mount_point }} already holds
       {{ billet_ledger_rootdisk_content.matched }} file(s) on the ROOT DISK and
@@ -312,6 +344,106 @@
       does not match; refusing to continue rather than run against the wrong
       disk.
   when: not ansible_check_mode
+
+# A VOLUME OF THE OTHER LAYOUT IS REFUSED (#2238): mounted at server.state_dir
+# it held the ledger at its root, and mounted above the state a new server
+# directory beneath it would be a second, empty deployment beside the first.
+# Its root holds only the state directories' top components, lost+found and the
+# initialisation lock.
+- name: List the top of the mounted volume
+  ansible.builtin.find:
+    paths: "{{ billet_ledger_mount_point }}"
+    hidden: true
+    file_type: any
+  register: billet_ledger_volume_top
+  check_mode: false
+  become: true
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Refuse a volume whose top is not this layout's
+  vars:
+    billet_ledger_layout_names: >-
+      {{ ['lost+found', '.billet-identity.lock',
+          billet_candidate_server_state_dir[(billet_state_mount_point | length) + 1:].split('/')[0]]
+         + ([billet_candidate_node_state_dir[(billet_state_mount_point | length) + 1:].split('/')[0]]
+            if billet_node_state_on_volume | bool else []) }}
+    billet_ledger_volume_strays: >-
+      {{ billet_ledger_volume_top.files | map(attribute='path') | map('basename')
+         | reject('in', billet_ledger_layout_names) | list }}
+  ansible.builtin.assert:
+    that:
+      - billet_ledger_volume_strays | length == 0
+      - billet_ledger_volume_top.skipped_paths | default({}) | length == 0
+    fail_msg: >-
+      The ledger volume {{ billet_ledger_volume_id }} mounted at
+      {{ billet_ledger_mount_point }} holds {{ billet_ledger_volume_strays | join(', ') }}
+      at its top, which this layout does not put there: it is most likely a volume
+      whose ledger was kept at its root, by a host that mounted it at
+      server.state_dir. Refusing to start a second deployment beside it. Move its
+      contents under the state directories deliberately, or converge with the
+      layout it was written under.
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Inspect each state directory on the mounted volume before it is owned
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop: >-
+    {{ [billet_candidate_server_state_dir]
+       + ([billet_candidate_node_state_dir] if billet_node_state_on_volume | bool else []) }}
+  register: billet_ledger_state_dirs_before
+  check_mode: false
+  become: true
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Refuse a state directory on the volume that is not a directory
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isdir and not item.stat.islnk)
+    fail_msg: >-
+      {{ item.item }} on the ledger volume is not a directory (a link, or
+      another file). Refusing to own or write through it.
+  loop: "{{ billet_ledger_state_dirs_before.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Prove each existing state directory is on the volume before it is owned
+  ansible.builtin.command:
+    argv: [findmnt, -no, SOURCE, --target, "{{ item.item }}"]
+  loop: "{{ billet_ledger_state_dirs_before.results | default([]) | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: billet_ledger_state_dirs_before_source
+  changed_when: false
+  check_mode: false
+  become: true
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
+
+- name: Refuse an existing state directory mounted from elsewhere
+  ansible.builtin.assert:
+    that:
+      - (item.stdout | trim) == (billet_ledger_mounted_source.stdout | trim)
+    fail_msg: >-
+      {{ item.item.item }} is served by {{ item.stdout | trim }}, not the ledger
+      volume mounted at {{ billet_ledger_mount_point }}: something is mounted over
+      it. Refusing to own it.
+  loop: "{{ billet_ledger_state_dirs_before_source.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+  when:
+    - billet_state_mount_point | length > 0
+    - not ansible_check_mode
 
 - name: Re-apply state directory ownership on the mounted filesystem
   ansible.builtin.file:

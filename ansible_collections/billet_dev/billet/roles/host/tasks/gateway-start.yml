@@ -1,22 +1,55 @@
 ---
 # THE BROWSER GATEWAY'S SERVICE, ONCE /usr/bin/billet IS THIS CONVERGE'S (#2238).
 #
-# RESTARTED ONLY BY ITS OWN RULES: when its configuration, its units or its
-# drop-in changed, or this converge installed another binary, which the package
-# also restarts it onto. Nothing else restarts it, since a restart ends every
-# session's connections through it (its node registers each again at its next
-# start: the unit's "nothing to drain").
-- name: Restart the browser gateway onto what this converge changed
+# RESTARTED ONLY BY ITS OWN RULES: when gateway.yml recorded that its
+# configuration, its units or its drop-in changed (in this converge or one that
+# was interrupted before it got here), or this converge installed another
+# binary, which the package also restarts it onto. Nothing else restarts it,
+# since a restart ends every session's connections through it (its node
+# registers each again at its next start: the unit's "nothing to drain").
+- name: Read what the browser gateway is owed
+  ansible.builtin.slurp:
+    src: /etc/billet-gateway/restart-pending
+  register: billet_gateway_pending
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Decide the browser gateway's restart
+  ansible.builtin.set_fact:
+    billet_gateway_owes_socket: "{{ 'socket' in (billet_gateway_pending.content | default('') | b64decode) }}"
+    billet_gateway_owes_restart: >-
+      {{ (billet_gateway_pending.content | default('') | length > 0)
+         or billet_binary_upgrade | default(false) | bool }}
+
+# A CHANGED SOCKET UNIT'S LISTENER IS MADE AGAIN ONLY BY RESTARTING THE SOCKET,
+# and the service requires it, so the service is stopped first and started after.
+- name: Stop the browser gateway before its socket is made again
+  ansible.builtin.systemd_service:
+    name: billet-gateway.service
+    state: stopped
+  when:
+    - not ansible_check_mode
+    - billet_gateway_owes_socket | bool
+  become: true
+
+- name: Make the browser gateway's socket again
+  ansible.builtin.systemd_service:
+    name: billet-gateway.socket
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - billet_gateway_owes_socket | bool
+  become: true
+
+- name: Restart the browser gateway onto what it is owed
   ansible.builtin.systemd_service:
     name: billet-gateway.service
     state: restarted
   when:
     - not ansible_check_mode
-    - >-
-      billet_gateway_config_file is changed
-      or billet_gateway_units is changed
-      or billet_gateway_dropin is changed
-      or billet_binary_upgrade | default(false) | bool
+    - billet_gateway_owes_restart | bool
+    - not billet_gateway_owes_socket | bool
   become: true
 
 - name: Start the browser gateway
@@ -46,5 +79,13 @@
       billet-gateway.service is {{ billet_gateway_active.stdout | trim }} after
       this converge started it, so the node's sessions have no way out. Read its
       journal (journalctl -u billet-gateway.service) for what it refused in
-      /etc/billet-gateway/gateway.yaml.
+      /etc/billet-gateway/gateway.yaml; the restart it is owed stays recorded.
   when: not ansible_check_mode
+
+# ONLY ONCE IT SERVES WHAT IT WAS OWED.
+- name: Forget what the browser gateway was owed
+  ansible.builtin.file:
+    path: /etc/billet-gateway/restart-pending
+    state: absent
+  when: not ansible_check_mode
+  become: true

@@ -8,6 +8,8 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/upgrade-recover.yml / Read the transaction pointer before recovery | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-recover.yml / Inspect what serves the state directory before recovery | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-recover.yml / Resolve the recovery mount and expected device real paths | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
+| tasks/upgrade-recover.yml / Inspect what serves each state directory before recovery | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
+| tasks/upgrade-recover.yml / Resolve each state directory's device before recovery | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-finalize.yml / Read the transaction pointer before finalization | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-finalize.yml / Open the committed ledger to operator commands | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-finalize.yml / Durably open the committed ledger to operator commands | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
@@ -32,6 +34,7 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/upgrade-rollback.yml / Hide the installed executable while recovery owns the ledger | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-rollback.yml / Fence the ledger throughout recovery | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-rollback.yml / Wait for every billet process started before executable removal to finish | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
+| tasks/upgrade-rollback.yml / Read the browser gateway's account before waiting for billet processes | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-rollback.yml / Inspect service process state before recovering upgrade inputs | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-rollback.yml / Inspect service cgroups before recovering upgrade inputs | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
 | tasks/upgrade-rollback.yml / Write the isolated recovery validation configuration | parity:historical recovery only; the retained entry has no interrupted transaction and binary changes refuse before ordinary work |
@@ -208,6 +211,7 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/ceph-homes.yml / Verify the provisioning identity reaches its group | parity:read-only Ceph/RBD observation; exact command and inventory operands are fingerprinted; E:server.workspaces.homes.cephfs.user (default billet-homes-<fs>-<group>, CheckCephFSHomes); E:server.workspaces.homes.cephfs.keyring_path (default /etc/ceph/ceph.client.<user>.keyring, an absolute path, CheckCephFSHomes); E:server.workspaces.homes.cephfs.fs; E:server.workspaces.homes.cephfs.group |
 | tasks/main.yml / Remove disabled Ceph kernel module policy | const:/etc/modules-load.d/billet-rbd.conf |
 | tasks/main.yml / Remove disabled Firecracker scratch kernel module policy | const:/etc/modules-load.d/billet-dm-crypt.conf |
+| tasks/main.yml / Read the image billet's local file before any write | parity:read-only stat of an inventory path on the controller, the same in a node-only pass over the same configuration; it writes nothing on the host |
 | tasks/alerts.yml / Record ownership of a legacy billet SMTP configuration | const:/etc/billet/msmtprc-managed; inventory:_billet_alert_root |
 | tasks/alerts.yml / Install the send-only mail path | parity:package installation and maintainer scripts are the ordinary node-host operation, outside path admission (R7.7) |
 | tasks/alerts.yml / Install the protected SMTP configuration | const:/etc/msmtprc; inventory:_billet_alert_root |
@@ -245,6 +249,7 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/services.yml / Fence the ledger against operator commands during migration and rollback | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Durably fence every ledger mount before exposing the candidate | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Wait for operator commands started before the fence to finish | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
+| tasks/services.yml / Read the browser gateway's account before waiting for billet processes | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Preserve the stopped control-plane ledger | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Record that the stopped ledger existed before migration | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |
 | tasks/services.yml / Durably flush the stopped ledger snapshot before marking it complete | parity:binary transaction only; retirement-binary-refusal.yml rejects it before ordinary work |

@@ -14,22 +14,31 @@
     billet_gateway_host_addresses: "{{ billet_browser_check_inputs.billet_gateway_host_addresses }}"
     billet_lambda_microvm_billet_src: "{{ billet_browser_check_inputs.billet_lambda_microvm_billet_src }}"
     billet_resolved_version: "{{ billet_browser_check_inputs.billet_resolved_version }}"
+    billet_lmv_src_admitted: "{{ billet_browser_check_inputs.billet_lmv_src_admitted }}"
     billet_browser_check_refused: false
+    billet_browser_check_why: ""
 
 - name: Ask the refusal
   block:
     - name: Run the role's refusal
       ansible.builtin.include_tasks: "{{ billet_browser_check_dir.path }}/refusal.yml"
   rescue:
-    - name: Note that the refusal refused
+    - name: Note that the refusal refused, and in its own words
       ansible.builtin.set_fact:
         billet_browser_check_refused: true
+        billet_browser_check_why: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"
 
+# REFUSED BY THE ROLE'S OWN ASSERT, NAMING WHAT A NODE NEEDS, never by a template
+# that failed on an undefined value.
 - name: The refusal answers the case as it must
   ansible.builtin.assert:
     that:
       - billet_browser_check_refused == billet_browser_check_case.refused
+      - >-
+        not billet_browser_check_refused
+        or billet_browser_check_why.startswith('Refuse a lambda-microvm node missing what it starts with: A lambda-microvm node needs:')
     fail_msg: >-
       {{ billet_browser_check_case.name }}: the refusal
       {{ 'refused' if billet_browser_check_refused else 'admitted' }} it, and must
-      {{ 'refuse' if billet_browser_check_case.refused else 'admit' }} it.
+      {{ 'refuse' if billet_browser_check_case.refused else 'admit' }} it, by the
+      role's own refusal ({{ billet_browser_check_why }}).

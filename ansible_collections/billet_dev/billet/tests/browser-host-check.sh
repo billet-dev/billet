@@ -86,13 +86,26 @@ fail=0
 [ "$again" = 0 ] || { echo "browser-host-check: the same file again changed '$again', want 0" >&2; fail=1; }
 [ -n "$replaced" ] && [ "$replaced" -gt 0 ] || { echo "browser-host-check: another file changed '$replaced'" >&2; fail=1; }
 [ "$(sha256sum "$installed" | cut -d' ' -f1)" = "$want" ] || { echo "browser-host-check: the installed billet is not the second file" >&2; fail=1; }
-[ "$(cat "$installed.release")" = "local:$want" ] || { echo "browser-host-check: the record says '$(cat "$installed.release")'" >&2; fail=1; }
+[ "$(cat "$installed.release")" = "local:$want
+$want" ] || { echo "browser-host-check: the record says '$(cat "$installed.release")'" >&2; fail=1; }
 [ "$(stat -c %a "$installed")" = 755 ] || { echo "browser-host-check: the installed billet is mode $(stat -c %a "$installed")" >&2; fail=1; }
 if [ "$fail" -ne 0 ]; then
 	cat "$work/first.log" "$work/again.log" "$work/replaced.log"
 	exit 1
 fi
 echo "browser-host-check: installed ($first changed), unchanged (0), replaced ($replaced changed)"
+
+# A DAMAGED FILE IS INSTALLED AGAIN, its record naming bytes it no longer holds.
+# The file is root's, as the install made it.
+if [ "$(id -u)" -eq 0 ]; then
+	printf 'damaged\n' >"$installed"
+else
+	printf 'damaged\n' | sudo -n tee "$installed" >/dev/null
+fi
+install "$work/second" repaired
+must repaired
+[ "$(sha256sum "$installed" | cut -d' ' -f1)" = "$want" ] || { echo "browser-host-check: a damaged billet was not installed again" >&2; exit 1; }
+[ "$(changed "$work/repaired.log")" -gt 0 ] || { echo "browser-host-check: a damaged billet changed nothing" >&2; exit 1; }
 
 # FROM A RELEASE: a directory standing for the release base, holding v0.0.1's
 # linux/amd64 archive and its checksums. Installed, then with the archive gone
@@ -110,14 +123,41 @@ install release:v0.0.1 unmoved "$work/from-release"
 must unmoved
 install release:v0.0.2 moved "$work/from-release"
 
+# A RELEASE WHOSE ARCHIVE DOES NOT MATCH ITS CHECKSUMS INSTALLS NOTHING.
+mkdir -p "$work/releases/v0.0.3"
+printf 'billet v0.0.3, tampered\n' >"$work/archive/billet"
+tar -czf "$work/releases/v0.0.3/billet_0.0.3_linux_amd64.tar.gz" -C "$work/archive" billet
+printf '%064d  billet_0.0.3_linux_amd64.tar.gz\n' 0 >"$work/releases/v0.0.3/checksums.txt"
+install release:v0.0.3 tampered "$work/from-release"
+
+# AND A RELEASE THAT IS THERE REPLACES IT, BINARY AND RECORD.
+mkdir -p "$work/releases/v0.0.4"
+printf 'billet v0.0.4 for linux/amd64\n' >"$work/archive/billet"
+tar -czf "$work/releases/v0.0.4/billet_0.0.4_linux_amd64.tar.gz" -C "$work/archive" billet
+(cd "$work/releases/v0.0.4" && sha256sum billet_0.0.4_linux_amd64.tar.gz >checksums.txt)
+
 released=$work/from-release/linux-amd64/billet
+first_sum=$(printf 'billet v0.0.1 for linux/amd64\n' | sha256sum | cut -d' ' -f1)
 [ "$(cat "$released")" = 'billet v0.0.1 for linux/amd64' ] || { echo "browser-host-check: the release's billet is not installed" >&2; fail=1; }
-[ "$(cat "$released.release")" = v0.0.1 ] || { echo "browser-host-check: the release record says '$(cat "$released.release")'" >&2; fail=1; }
+[ "$(cat "$released.release")" = "v0.0.1
+$first_sum" ] || { echo "browser-host-check: the release record says '$(cat "$released.release")'" >&2; fail=1; }
 [ "$(changed "$work/unmoved.log")" = 0 ] || { echo "browser-host-check: an unmoved pin changed something" >&2; fail=1; }
+# A MOVED PIN FAILS ON ITS DOWNLOAD, AND LEAVES WHAT WAS THERE.
 [ "$(cat "$work/moved.status")" -ne 0 ] || { echo "browser-host-check: a moved pin fetched nothing" >&2; fail=1; }
-[ "$(cat "$released.release")" = v0.0.1 ] || { echo "browser-host-check: a failed fetch changed the record" >&2; fail=1; }
+grep -q "TASK \[billet_dev.billet.host : Download the release's linux/amd64 archive\]" "$work/moved.log" &&
+	sed -n "/Download the release's linux\/amd64 archive/,\$p" "$work/moved.log" | grep -q 'FAILED!' ||
+	{ echo "browser-host-check: a moved pin failed somewhere but its download" >&2; fail=1; }
+[ "$(cat "$work/tampered.status")" -ne 0 ] || { echo "browser-host-check: a tampered archive was installed" >&2; fail=1; }
+grep -qi 'checksum' "$work/tampered.log" || { echo "browser-host-check: a tampered archive failed for another reason" >&2; fail=1; }
+[ "$(cat "$released")" = 'billet v0.0.1 for linux/amd64' ] || { echo "browser-host-check: a failed fetch changed the billet" >&2; fail=1; }
+[ "$(cat "$released.release")" = "v0.0.1
+$first_sum" ] || { echo "browser-host-check: a failed fetch changed the record" >&2; fail=1; }
+install release:v0.0.4 upgraded "$work/from-release"
+must upgraded
+[ "$(cat "$released")" = 'billet v0.0.4 for linux/amd64' ] || { echo "browser-host-check: a moved pin did not replace the billet" >&2; fail=1; }
+[ "$(head -n 1 "$released.release")" = v0.0.4 ] || { echo "browser-host-check: a moved pin did not move the record" >&2; fail=1; }
 if [ "$fail" -ne 0 ]; then
-	cat "$work/release.log" "$work/unmoved.log" "$work/moved.log"
+	cat "$work/release.log" "$work/unmoved.log" "$work/moved.log" "$work/tampered.log" "$work/upgraded.log"
 	exit 1
 fi
-echo "browser-host-check: a release installed, an unmoved pin fetched nothing, a moved pin fetched"
+echo "browser-host-check: a release installed, an unmoved pin fetched nothing, a moved pin fetched, a tampered archive installed nothing"

@@ -94,11 +94,13 @@ The collection's `host` role converges the module's host and moves it when its p
 |---|---|
 | `ansible_aws_ssm_instance_id` | the module's `host_instance_id` output |
 | `billet_version` | the module's `billet_version` input, so the image's billet and the host's are one release |
-| `billet_config` | the module's `billet_config` output, merged with this host's own parts (below) |
+| `billet_config` | the module's `billet_config` output, which is YAML text (`terraform output -raw billet_config`, read with `from_yaml`), merged recursively (`combine(..., recursive=true)`) with this host's own parts (below) |
+| `billet_firecracker_enabled`, `billet_ceph_enabled` | `false`: both default to true, for a Firecracker host, and a `lambda-microvm` node is refused beside either |
 | `billet_ledger_volume_id` | the module's `state_volume_id` output |
 | `billet_state_mount_point` | `/var/lib/billet/state`: the volume is mounted there, and `server.state_dir` and `node.state_dir` are directories beneath it, so the node's record of each MicroVM run survives the host as the ledger does |
-| `billet_gateway_config` | `gateway.yaml` as a mapping: `listen` the module's `gateway_address`, `state_dir: /var/lib/billet-gateway`, `control_socket: /run/billet-gateway/control.sock`, `node_uid: 0`, `resolvers`, and `deny` naming the deployment's own public addresses (the module's `egress_address`) |
-| `billet_gateway_host_addresses` | this host's own addresses as prefixes (its private address and its Elastic IP), which the role denies the gateway by IP in a drop-in |
+| `billet_gateway_config` | `gateway.yaml` as a mapping: `listen` the module's `gateway_address`, `state_dir: /var/lib/billet-gateway`, `control_socket: /run/billet-gateway/control.sock`, `node_uid: 0`, `resolvers`, and `deny` naming the deployment's own public addresses: this host's Elastic IP and the module's `egress_address` |
+| `billet_gateway_host_addresses` | this host's own addresses as prefixes, a list (its private address and its Elastic IP), which the role denies the gateway by IP in a drop-in |
+| `billet_lambda_microvm_billet_src` | empty: the image's billet comes from the release `billet_version` names; set it to a local file only for a host converged from `billet_binary_src` |
 
 This host's own parts of `billet_config`, which the module cannot know:
 
@@ -129,7 +131,7 @@ images:
   accept: [google-chrome]
 ```
 
-The role refuses a `lambda-microvm` node before it changes anything when `node.lock_dir` is missing (the node's unit makes root's home read-only, and a node with none never starts), when the gateway's control socket or account is not the packaged one, when `build.billet` is not an absolute path, when `billet_gateway_config` names no `listen`, when no host address is named, or when there is no release to take the image's billet from. The inventory holds no secret: the sealing key's KMS ARN and an application's keys are the operator's, given to `billet sealing key init` and `billet applications` after the first converge.
+The role refuses a `lambda-microvm` node before it changes anything when `node.lock_dir` is not `/run/billet/locks` (the node's unit makes root's home read-only and may write only that lock directory, and a node with none never starts), when the gateway's control socket or account is not the packaged one, when `build.billet` is not a clean path under `/opt/billet` (so it can never be the host's own billet), when `billet_gateway_config`'s `listen` is not the node's `gateway.address` or its `state_dir`, `node_uid` or `resolvers` are not the packaged gateway's, when the host's addresses are not a list of prefixes, or when there is no release or local file to take the image's billet from. It refuses `billet_state_mount_point` that is not a directory of its own under `/var/lib/billet` with both state directories beneath it, a volume whose top holds another layout's state (its ledger at its root, as a volume mounted at `server.state_dir` keeps it), and a converge that would drop or move a mount it made before. The inventory holds no secret: the sealing key's KMS ARN and an application's keys are the operator's, given to `billet sealing key init` and `billet applications` after the first converge.
 
 A converge whose pin has not moved changes nothing. One that moves it fetches the new release's `linux/amd64` billet, verified against its checksums, which only a golden built afterwards carries, and replaces billet on the host through the role's upgrade transaction, which drains the node. It restarts the gateway onto the new binary, which ends every session's connections through it; the node registers each session again at the gateway's next start. What a drain does to a running browser session has not been measured: treat a pin change as one that may cut running sessions, and move it when none is wanted.
 

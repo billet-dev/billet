@@ -168,6 +168,42 @@
       check_mode: false
       become: true
 
+    # FOUND BY WHAT IT IS, NOT BY THE NAME THIS INVENTORY DERIVES (#2238): a host
+    # whose volume is mounted above its state has its unit at another name, and an
+    # inventory that dropped billet_state_mount_point would look for the one under
+    # server.state_dir and find nothing.
+    - name: Find every ledger mount unit installed
+      when: not billet_retirement_node_ordinary | bool
+      ansible.builtin.find:
+        paths: /etc/systemd/system
+        patterns: "*.mount"
+        contains: "^Description=billet control-plane ledger "
+        file_type: file
+      register: billet_ledger_mount_units_installed
+      check_mode: false
+      become: true
+
+    - name: Refuse to drop or move a previously configured ledger volume
+      when: not billet_retirement_node_ordinary | bool
+      ansible.builtin.assert:
+        that:
+          - billet_ledger_volume_id | length > 0 or billet_ledger_mount_units_installed.matched == 0
+          - >-
+            billet_ledger_volume_id | length == 0
+            or billet_ledger_mount_units_installed.files | map(attribute='path') | map('basename')
+               | reject('equalto', billet_ledger_mount_unit_name) | list | length == 0
+          - billet_state_mount_point | length == 0 or billet_ledger_volume_id | length > 0
+        fail_msg: >-
+          This host has a ledger mount unit installed
+          ({{ billet_ledger_mount_units_installed.files | map(attribute='path') | map('basename') | join(', ') }})
+          and this converge would mount {{ billet_ledger_mount_unit_name if billet_ledger_volume_id | length > 0 else 'none' }},
+          or names billet_state_mount_point without billet_ledger_volume_id.
+          Refusing to render billet's units without the mount they were fenced on,
+          or on another one: a failed mount would then start billet on the root
+          disk. Keep billet_ledger_volume_id and billet_state_mount_point as they
+          were converged, or migrate the state off the volume and remove the unit
+          deliberately first.
+
     - name: Refuse to drop a previously configured ledger volume
       when: not billet_retirement_node_ordinary | bool
       ansible.builtin.assert:
@@ -743,31 +779,57 @@
     # sessions with and the account it trusts that gateway's socket by, billet
     # for its image, the gateway's own configuration and this host's addresses
     # its unit denies. Its sessions reach the world only through that gateway.
+    - name: Read the image billet's local file before any write
+      ansible.builtin.stat:
+        path: "{{ billet_lambda_microvm_billet_src }}"
+      register: billet_lmv_src_admitted
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      when:
+        - billet_lambda_microvm_node | bool
+        - billet_lambda_microvm_billet_src | length > 0
+
     - name: Refuse a lambda-microvm node missing what it starts with
       ansible.builtin.assert:
         that:
           - not billet_firecracker_enabled
           - not billet_ceph_enabled
-          - (billet_effective_config.node.lock_dir | default('')) | length > 0
+          - (billet_effective_config.node.lock_dir | default('')) == '/run/billet/locks'
           - (billet_effective_config.node.lambda_microvm.gateway.control_socket | default('')) == '/run/billet-gateway/control.sock'
           - (billet_effective_config.node.lambda_microvm.gateway.account | default('')) == 'billet-gateway'
-          - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is match('^/[^ ]*[^/ ]$')
+          - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is match('^/opt/billet/([A-Za-z0-9._-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$')
+          - (billet_effective_config.node.lambda_microvm.build.billet | default('')) is not search('/\\.\\.?(/|$)')
           - billet_gateway_config is mapping
+          - (billet_gateway_config.listen | default('')) == (billet_effective_config.node.lambda_microvm.gateway.address | default(''))
           - (billet_gateway_config.listen | default('')) | length > 0
           - (billet_gateway_config.control_socket | default('')) == '/run/billet-gateway/control.sock'
+          - (billet_gateway_config.state_dir | default('')) == '/var/lib/billet-gateway'
+          - (billet_gateway_config.node_uid | default(-1) | string) == '0'
+          - billet_gateway_config.resolvers | default([]) is sequence
+          - billet_gateway_config.resolvers | default([]) is not string
+          - billet_gateway_config.resolvers | default([]) | length > 0
+          - billet_gateway_host_addresses is sequence
+          - billet_gateway_host_addresses is not string
           - billet_gateway_host_addresses | length > 0
+          - billet_gateway_host_addresses | select('match', '^[0-9A-Fa-f:.]+/[0-9]+$') | list | length == billet_gateway_host_addresses | length
           - billet_lambda_microvm_billet_src | length > 0 or billet_resolved_version | default('') | length > 0
+          - billet_lambda_microvm_billet_src | length == 0 or (billet_lmv_src_admitted.stat.isreg | default(false))
         fail_msg: >-
           A lambda-microvm node needs: billet_firecracker_enabled and
-          billet_ceph_enabled false; node.lock_dir set; node.lambda_microvm.gateway
-          naming control_socket /run/billet-gateway/control.sock (the packaged
-          socket unit's path) and account billet-gateway (the account this role
-          makes); node.lambda_microvm.build.billet, the absolute path the image's
-          billet is installed at; billet_gateway_config with listen and the same
-          control_socket; billet_gateway_host_addresses naming this host's own
-          addresses; and billet_version (or a channel) or
-          billet_lambda_microvm_billet_src, the release its image's billet is
-          taken from.
+          billet_ceph_enabled false; node.lock_dir /run/billet/locks, the one the
+          node's unit may write; node.lambda_microvm.gateway naming control_socket
+          /run/billet-gateway/control.sock (the packaged socket unit's path) and
+          account billet-gateway (the account this role makes);
+          node.lambda_microvm.build.billet, a clean path under /opt/billet where
+          the image's billet is installed and nothing else of the host's is;
+          billet_gateway_config with listen equal to the node's gateway.address,
+          the same control_socket, state_dir /var/lib/billet-gateway, node_uid 0
+          (the node runs as root) and a list of resolvers;
+          billet_gateway_host_addresses, a list of this host's own addresses as
+          prefixes; and billet_version (or a channel) or
+          billet_lambda_microvm_billet_src, a regular file on the machine running
+          this converge, the release its image's billet is taken from.
       when: billet_lambda_microvm_node | bool
 
     # THE REFUSAL IN THAT FILE ONLY EXISTS IF SOMETHING RUNS IT. network-disable.yml

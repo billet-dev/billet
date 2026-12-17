@@ -43,7 +43,7 @@
           max_memory: 4GiB
           lambda_microvm:
             region: us-west-2
-            egress_connector: arn:aws:lambda:us-west-2:111111111111:egress-connector:example
+            egress_connector: arn:aws:lambda:us-west-2:111111111111:network-connector:example
             gateway:
               address: 10.42.0.10:3128
               control_socket: /run/billet-gateway/control.sock
@@ -53,4 +53,4 @@
               role: arn:aws:iam::111111111111:role/example-build
               builder_role: arn:aws:iam::111111111111:role/example-builder
               artifact_bucket: example-artifacts
-              billet: /opt/billet-browser-check/linux-amd64/billet
+              billet: /opt/billet/browser-check/linux-amd64/billet

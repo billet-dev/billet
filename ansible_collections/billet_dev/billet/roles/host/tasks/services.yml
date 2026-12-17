@@ -509,16 +509,28 @@
           - sync
       changed_when: false
 
+    - name: Read the browser gateway's account before waiting for billet processes
+      ansible.builtin.command:
+        argv: [id, -u, billet-gateway]
+      register: billet_gateway_uid_before_ledger_backup
+      changed_when: false
+      failed_when: false
+
+    # THE BROWSER GATEWAY'S PROCESS IS NOT WAITED FOR (#2238): it runs billet for
+    # as long as its sessions do, under its own account, and like the Go transaction
+    # this one leaves it on the binary it started with and restarts it onto the
+    # installed one afterwards (gateway-start.yml). Every other billet process is.
     - name: Wait for operator commands started before the fence to finish
       ansible.builtin.command:
-        argv:
-          - pgrep
-          - -x
-          - billet
+        argv: [ps, -C, billet, -o, "uid="]
       register: billet_processes_before_ledger_backup
       changed_when: false
       failed_when: billet_processes_before_ledger_backup.rc not in [0, 1]
-      until: billet_processes_before_ledger_backup.rc == 1
+      until: >-
+        billet_processes_before_ledger_backup.stdout_lines | map('trim')
+        | reject('equalto', billet_gateway_uid_before_ledger_backup.stdout | trim
+                 if billet_gateway_uid_before_ledger_backup.rc == 0 else '')
+        | reject('equalto', '') | list | length == 0
       retries: 30
       delay: 1
 

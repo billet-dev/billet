@@ -103,6 +103,36 @@
   register: billet_gateway_dropin
   become: true
 
+# WHAT THE GATEWAY MUST BE RESTARTED ONTO IS WRITTEN DOWN BEFORE ANYTHING ELSE OF
+# THIS CONVERGE CAN FAIL, so a converge interrupted before gateway-start.yml leaves
+# the next one a record of it rather than unchanged files and an old process. A
+# changed socket unit is said as such: its listener is made again only by a
+# restart of the socket, which the service requires.
+- name: Read what the browser gateway was already owed
+  ansible.builtin.slurp:
+    src: /etc/billet-gateway/restart-pending
+  register: billet_gateway_pending_before
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Remember what the browser gateway must be restarted onto
+  vars:
+    billet_gateway_socket_changed: >-
+      {{ billet_gateway_units.results | selectattr('item', 'equalto', 'billet-gateway.socket')
+         | selectattr('changed') | list | length > 0
+         or 'socket' in (billet_gateway_pending_before.content | default('') | b64decode) }}
+  ansible.builtin.copy:
+    content: "{{ 'socket' if billet_gateway_socket_changed | bool else 'service' }}\n"
+    dest: /etc/billet-gateway/restart-pending
+    owner: root
+    group: root
+    mode: "0600"
+  become: true
+  when:
+    - billet_gateway_config_file is changed or billet_gateway_units is changed or billet_gateway_dropin is changed
+    - not ansible_check_mode
+
 - name: Load the browser gateway's units
   ansible.builtin.systemd_service:
     daemon_reload: true

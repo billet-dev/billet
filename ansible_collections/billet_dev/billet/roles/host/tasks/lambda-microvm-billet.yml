@@ -6,8 +6,10 @@
 # that release's checksums.txt as binary.yml verifies its own, or from
 # billet_lambda_microvm_billet_src, copied as it is.
 #
-# THE RELEASE IT CAME FROM IS RECORDED BESIDE IT, so a converge whose pin has not
-# moved fetches nothing and changes nothing, and one whose pin moved replaces it.
+# THE RELEASE IT CAME FROM IS RECORDED BESIDE IT, WITH THE DIGEST OF WHAT WAS
+# INSTALLED, so a converge whose pin has not moved and whose file is still those
+# bytes fetches nothing and changes nothing, and one whose pin moved, or whose file
+# was replaced or damaged, installs it again.
 # Only a golden built afterwards carries the new copy: a running session's image
 # is the one it was built with.
 #
@@ -61,18 +63,30 @@
   check_mode: false
   become: true
 
-- name: Read whether the image's billet is installed
+- name: Read whether the image's billet is installed, and its digest
   ansible.builtin.stat:
     path: "{{ billet_lmv_billet_path }}"
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
   register: billet_lmv_billet_stat
   check_mode: false
   become: true
 
+# CURRENT ONLY ON EVERY PROOF: a regular file whose digest is the one recorded
+# beside it, under the release this converge asks for. A record that could not be
+# read is not current, so the file is installed again.
 - name: Decide whether the image's billet is current
+  vars:
+    billet_lmv_record: "{{ (billet_lmv_billet_recorded.content | default('') | b64decode).split('\n') }}"
   ansible.builtin.set_fact:
     billet_lmv_billet_current: >-
       {{ billet_lmv_billet_stat.stat.exists
-         and (billet_lmv_billet_recorded.content | default('') | b64decode | trim) == (billet_lmv_billet_release | trim) }}
+         and billet_lmv_billet_stat.stat.isreg
+         and (billet_lmv_record[0] | default('') | trim) == (billet_lmv_billet_release | trim)
+         and (billet_lmv_record[1] | default('') | trim) == (billet_lmv_billet_stat.stat.checksum | default(''))
+         and (billet_lmv_billet_src_stat.stat.checksum | default(billet_lmv_billet_stat.stat.checksum))
+             == billet_lmv_billet_stat.stat.checksum }}
 
 - name: Install the image's billet from a local file
   ansible.builtin.copy:
@@ -150,12 +164,24 @@
       become: true
       when: billet_lmv_workdir.path is defined
 
-# AFTER THE BINARY, so a converge interrupted between the two fetches it again.
-- name: Record the release the image's billet came from
+# AFTER THE BINARY, AND OF WHAT IS THERE NOW, so a converge interrupted between
+# the two sees a record that does not name the file's bytes and installs it again.
+- name: Read the digest of the image's billet now installed
+  ansible.builtin.stat:
+    path: "{{ billet_lmv_billet_path }}"
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: billet_lmv_billet_installed
+  check_mode: false
+  become: true
+
+- name: Record the release and digest of the image's billet
   ansible.builtin.copy:
-    content: "{{ billet_lmv_billet_release | trim }}\n"
+    content: "{{ billet_lmv_billet_release | trim }}\n{{ billet_lmv_billet_installed.stat.checksum | default('') }}\n"
     dest: "{{ billet_lmv_billet_path }}.release"
     owner: root
     group: root
     mode: "0644"
   become: true
+  when: billet_lmv_billet_installed.stat.isreg | default(false)
