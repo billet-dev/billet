@@ -1629,8 +1629,10 @@ func TestARemovalNamedIsCarriedOnOrNothingIs(t *testing.T) {
 
 	named.expect = other.ID
 
-	if _, err := named.remove(ctx, 9, 10, ""); !errors.Is(err, alloc.ErrHomeRemovalRefused) {
-		t.Fatalf("remove by no one: %v; want it refused", err)
+	for _, by := range []string{"", "operator \xff"} {
+		if _, err := named.remove(ctx, 9, 10, by); !errors.Is(err, alloc.ErrHomeRemovalRefused) {
+			t.Fatalf("remove by %q: %v; want it refused", by, err)
+		}
 	}
 
 	if r := removalOf(t, f.a, 10, other.ID); !r.Open || r.Run != "" || len(f.homes.authorized) != 0 ||
@@ -1708,4 +1710,56 @@ func (f *runFixture) ownerRequest(t *testing.T) (alloc.HomeRemoval, error) {
 	}
 
 	return f.a.RequestHomeRemoval(t.Context(), 9, 10, config.HomesEFS, removalPlace, "fs-0123456789abcdef0")
+}
+
+// AN OWNER'S REQUEST THAT COULD NOT BE READ IS ANSWERED SO (#1465): 503, never a refusal and never the
+// ledger's own words, and nothing opened.
+func TestAnOwnersRequestThatCouldNotBeReadIsAnsweredSo(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	cfg := &config.Config{Server: &config.ServerConfig{Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesEFS, EFS: &config.EFSHomesConfig{Region: "us-west-2",
+			FileSystemID: "fs-0123456789abcdef0"}}}}}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTarget(cfg)}
+	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
+
+	if _, err := f.a.EFSHomeUID(ctx, 9, 10, alloc.EFSUIDRequest{Range: config.UIDRange{First: 1000000000,
+		Last: 1000000010}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE ADMISSION'S READ OF THE OWNER'S ACCESS POINT FAILS, everything the edge read before it answering.
+	if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `ALTER TABLE efs_home_access_points RENAME TO efs_home_access_points_away`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := edge.RequestHomeRemoval(ctx, owner, 9)
+	if r, ok := errors.AsType[*api.Refusal](err); !ok || r.Status != http.StatusServiceUnavailable ||
+		strings.Contains(r.Message, "efs_home_access_points") {
+		t.Fatalf("a request whose access point could not be read: %v; want 503 in words of its own", err)
+	}
+
+	if _, open, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || open {
+		t.Fatalf("a request that could not be read opened a removal (%t, %v)", open, err)
+	}
+
+	// THE EDGE'S OWN READ OF AN OPEN REMOVAL FAILS.
+	if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `ALTER TABLE home_removals RENAME TO home_removals_away`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := edge.RequestHomeRemoval(ctx, owner, 9); !isRefusal(err, http.StatusServiceUnavailable) {
+		t.Fatalf("a request whose open removal could not be read: %v; want 503", err)
+	}
 }

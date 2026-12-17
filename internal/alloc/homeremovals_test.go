@@ -1055,3 +1055,117 @@ func TestARemovalNamedIsResumedOrNothingIs(t *testing.T) {
 		t.Fatalf("a resume of an abandoned removal opened one (%t, %v)", open, err)
 	}
 }
+
+// A NAME THE TRAIL CANNOT HOLD IS REFUSED BEFORE ANYTHING IS DONE (#1465): invalid UTF-8 and a NUL, which
+// PostgreSQL refuses only when the move is written, are refused at the admission, the finish and the abandon.
+func TestANameTheTrailCannotHoldIsRefused(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"operator \xff", "operator a\x00b"} {
+		if err := CheckHomeRemovalOperator(bad); !errors.Is(err, ErrHomeRemovalRefused) {
+			t.Errorf("CheckHomeRemovalOperator(%q) = %v; want it refused", bad, err)
+		}
+
+		if _, err := a.BeginHomeRemoval(ctx, 43, 44, config.HomesCephFS, testPlace, "", bad); !errors.Is(err,
+			ErrHomeRemovalRefused) {
+			t.Errorf("an admission by %q answered %v; want it refused", bad, err)
+		}
+
+		if err := a.FinishHomeRemoval(ctx, r.ID, bad, "removed"); !errors.Is(err, ErrHomeRemovalRefused) {
+			t.Errorf("a finish by %q answered %v; want it refused", bad, err)
+		}
+
+		if err := a.AbandonHomeRemoval(ctx, r.ID, bad); !errors.Is(err, ErrHomeRemovalRefused) {
+			t.Errorf("an abandon by %q answered %v; want it refused", bad, err)
+		}
+	}
+
+	if got, open, err := a.OpenHomeRemoval(ctx, 41, 42); err != nil || !open || got.ID != r.ID {
+		t.Fatalf("the removal reads %+v, %t, %v; want it still open", got, open, err)
+	}
+}
+
+// AN UNREADABLE OPEN REMOVAL IS COULD-NOT-TELL (#1465): an owner's request whose read of an open removal
+// fails is answered that, never a refusal read after it, and writes nothing.
+func TestAnUnreadableOpenRemovalIsCouldNotTell(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `ALTER TABLE home_removals RENAME TO home_removals_away`)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0",
+		"fs-0123456789abcdef0")
+	if err == nil || errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("a request whose open removal could not be read answered %v; want could-not-tell, no refusal", err)
+	}
+
+	if events, err := a.HomeRemovalEvents(ctx, 41, 42, 10); err != nil || len(events) != 0 {
+		t.Fatalf("the trail reads %+v, %v; want nothing written", events, err)
+	}
+}
+
+// AN OWNER'S REQUEST BINDS THE ACCESS POINT RECORDED WHERE IT IS ADMITTED (#1465): one replaced while the
+// request waits for the ledger's writer is the one bound, never the one an earlier read saw.
+func TestAnOwnersRequestBindsTheAccessPointRecordedWhereItIsAdmitted(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	const (
+		fileSystem = "fs-0123456789abcdef0"
+		first      = "fsap-0123456789abcdef1"
+		replaced   = "fsap-0123456789abcdef2"
+	)
+
+	if err := a.RecordEFSHomeAccessPoint(ctx, fileSystem, 41, 42, EFSHomeAccessPoint{ID: first,
+		ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" + first}); err != nil {
+		t.Fatal(err)
+	}
+
+	type answer struct {
+		r   HomeRemoval
+		err error
+	}
+
+	done := make(chan answer, 1)
+
+	// THE WRITER HELD while the request is asked and the record is replaced: a read the request made outside
+	// its own transaction would see the first, uncommitted replacement unseen.
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		go func() {
+			r, err := a.RequestHomeRemoval(ctx, 41, 42, config.HomesEFS, "efs us-west-2 "+fileSystem, fileSystem)
+			done <- answer{r, err}
+		}()
+
+		_, err := tx.ExecContext(ctx, `UPDATE efs_home_access_points SET access_point_id = $1, access_point_arn = $2
+			WHERE file_system_id = $3 AND org_id = $4 AND user_id = $5`, replaced,
+			"arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/"+replaced, fileSystem, 41, 42)
+		if err != nil {
+			return err
+		}
+
+		// THE REQUEST'S OWN READS, IF IT MADE ANY OUTSIDE ITS TRANSACTION, are let happen before the commit.
+		time.Sleep(100 * time.Millisecond)
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := <-done
+	if got.err != nil || got.r.Target != replaced {
+		t.Fatalf("the request bound %+v, %v; want the access point recorded when it was admitted, %s", got.r,
+			got.err, replaced)
+	}
+}

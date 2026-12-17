@@ -162,6 +162,10 @@ func requireOperator(by string) error {
 	switch {
 	case strings.TrimSpace(by) == "":
 		return errors.New("a home's removal names who removed it: pass --by NAME")
+	case strings.HasPrefix(strings.TrimSpace(by), "-"):
+		// AN OPTION TAKEN AS A NAME: `--by $NAME --removal=ID` with $NAME empty gives --by the next option,
+		// and the removal named would go unread.
+		return fmt.Errorf("--by %q reads as an option, not a name: pass --by NAME, the name quoted", by)
 	case len(operatorName(by)) > alloc.MaxHomeRemovalAsker:
 		return fmt.Errorf("--by is too long: a removal records at most %d bytes of who asked",
 			alloc.MaxHomeRemovalAsker-len(operatorName("")))

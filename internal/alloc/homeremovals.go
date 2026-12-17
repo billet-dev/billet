@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/state"
@@ -158,6 +159,10 @@ func (a HomeRemovalActor) check() error {
 		return fmt.Errorf("%w: an owner is named by their GitHub user id alone", ErrHomeRemovalRefused)
 	case !a.Owner && (a.ID != 0 || strings.TrimSpace(a.Name) == ""):
 		return fmt.Errorf("%w: it names no one who asked", ErrHomeRemovalRefused)
+	case !utf8.ValidString(a.Name) || strings.ContainsRune(a.Name, 0):
+		// A NAME THE TRAIL CAN HOLD: PostgreSQL refuses invalid UTF-8 and a NUL in text, and a refusal there
+		// would come only when the move it records is written, after what it carried out.
+		return fmt.Errorf("%w: who asked is not valid UTF-8 text", ErrHomeRemovalRefused)
 	case len(a.String()) > MaxHomeRemovalAsker:
 		return fmt.Errorf("%w: who asked is longer than %d bytes", ErrHomeRemovalRefused, MaxHomeRemovalAsker)
 	}
@@ -489,6 +494,11 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 
 		open, err := q.ReadOpenHomeRemoval(ctx, ledgerdb.ReadOpenHomeRemovalParams{OrgID: org, UserID: user})
 
+		// COULD-NOT-TELL WHETHER ONE IS OPEN DECIDES NOTHING ELSE: never a refusal read after it.
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("alloc: read owner %d/%d's open home removal: %w", org, user, err)
+		}
+
 		resume := err == nil
 
 		// THE REMOVAL NAMED, OPEN NOW, OR NOTHING: none is admitted in its place.
@@ -714,8 +724,8 @@ func (a *Allocator) AbandonHomeRemovalHeld(ctx context.Context, id, by string, m
 }
 
 func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark *HomeRemovalMark) error {
-	if strings.TrimSpace(by) == "" {
-		return fmt.Errorf("%w: an abandonment names the operator", ErrHomeRemovalRefused)
+	if err := CheckHomeRemovalOperator(by); err != nil {
+		return fmt.Errorf("an abandonment names the operator: %w", err)
 	}
 
 	detail := "abandoned by " + by + ", unproved: the home may remain where the removal was begun"

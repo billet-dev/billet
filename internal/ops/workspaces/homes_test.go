@@ -158,6 +158,13 @@ func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// AN OPTION TAKEN AS A NAME, as `--by $NAME --removal=ID` with $NAME empty gives: refused, never a removal
+	// begun with the one named unread.
+	if _, err := runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", "--by",
+		"--removal="+r.ID); err == nil || !strings.Contains(err.Error(), "reads as an option") {
+		t.Errorf("remove with --by given the next option answered %v; want it refused", err)
+	}
+
 	// NAMED AS NOTHING: refused, never taken as a removal begun.
 	for _, empty := range []string{"--removal=", "--removal= "} {
 		_, err := runHomes(t, "remove", "--config", cfgPath, "--org", "9", "--user", "7", empty, "--by", "ana")

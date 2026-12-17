@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -114,6 +113,13 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 		open, found, openErr := a.OpenHomeRemoval(ctx, org, user)
 
 		switch {
+		case openErr != nil && expect != "":
+			// COULD-NOT-TELL WHETHER THE ONE NAMED IS OPEN, said as that beside the cluster's answer.
+			return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether removal %s is open could not be read: "+
+				"%w", expect, openErr))
+		case openErr == nil && !found && expect != "":
+			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; "+
+				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect)
 		case openErr == nil && found && expect != "" && open.ID != expect:
 			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; "+
 				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect, open.ID)
@@ -865,8 +871,9 @@ var ErrRemovalTagLeft = errors.New("the removal's authority is on an access poin
 func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemovalRevoker, id, by string,
 	untaggedByHand bool, now func() time.Time, sleep func(context.Context, time.Duration) error,
 ) error {
-	if strings.TrimSpace(by) == "" {
-		return fmt.Errorf("%w: an abandonment names the operator", alloc.ErrHomeRemovalRefused)
+	// WHO ABANDONS IT IS ONE THE TRAIL CAN RECORD, asked before anything is claimed or taken off.
+	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
+		return fmt.Errorf("an abandonment names the operator: %w", err)
 	}
 
 	r, found, err := a.HomeRemoval(ctx, id)

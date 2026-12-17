@@ -101,7 +101,10 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 
 	switch {
 	case err != nil:
-		return api.HomeRemovalRecord{}, err
+		e.logger().Warn("whether an owner's home's removal is open could not be read", "org", org, "user",
+			owner.ID, "error", err)
+
+		return api.HomeRemovalRecord{}, refuseHomeUnread
 	case found:
 		return homeRemovalRecordOf(&open), nil
 	}
@@ -131,7 +134,11 @@ func (e *edgeWorkspaces) RequestHomeRemoval(ctx context.Context, owner api.Works
 		return api.HomeRemovalRecord{}, &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
 			Message: strings.TrimPrefix(err.Error(), alloc.ErrHomeRemovalRefused.Error()+": ")}
 	case err != nil:
-		return api.HomeRemovalRecord{}, err
+		// COULD-NOT-TELL, said apart and never as a refusal.
+		e.logger().Warn("an owner's request to remove their home could not be admitted", "org", org, "user",
+			owner.ID, "error", err)
+
+		return api.HomeRemovalRecord{}, refuseHomeUnread
 	}
 
 	return homeRemovalRecordOf(&r), nil

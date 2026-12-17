@@ -18,8 +18,9 @@ import (
 type removalLedgerFake struct {
 	calls    []string
 	beginErr error
-	// open is the id of a removal already open, and empty for none.
-	open string
+	// open is the id of a removal already open, and empty for none; openErr fails its read.
+	open    string
+	openErr error
 }
 
 func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, _, by string,
@@ -47,6 +48,10 @@ func (f *removalLedgerFake) ResumeHomeRemoval(_ context.Context, id string, org,
 }
 
 func (f *removalLedgerFake) OpenHomeRemoval(context.Context, int64, int64) (alloc.HomeRemoval, bool, error) {
+	if f.openErr != nil {
+		return alloc.HomeRemoval{}, false, f.openErr
+	}
+
 	if f.open != "" {
 		return alloc.HomeRemoval{ID: f.open, Open: true}, true, nil
 	}
@@ -204,13 +209,33 @@ func TestACephFSRemovalNamedIsResumedNeverAdmitted(t *testing.T) {
 			homes.calls, a.calls)
 	}
 
-	// THE CAP MISSING, ANOTHER REMOVAL OPEN: the one named is said not open, never the other said waiting.
-	a, homes = &removalLedgerFake{open: "r2"}, &removerFake{availableErr: ceph.ErrRemovalUnavailable}
+	// THE CAP MISSING: the one named, never another, is what is said, and a read that failed is said as that.
+	for name, tc := range map[string]struct {
+		ledger *removalLedgerFake
+		says   string
+		unread bool
+	}{
+		"another open":        {&removalLedgerFake{open: "r2"}, "the owner's open removal is r2", false},
+		"none open":           {&removalLedgerFake{}, "the owner has no open removal", false},
+		"the read that fails": {&removalLedgerFake{openErr: errors.New("the ledger is away")}, "could not be read", true},
+	} {
+		homes = &removerFake{availableErr: ceph.ErrRemovalUnavailable}
 
-	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator ana", "r9"); !errors.Is(err,
-		alloc.ErrHomeRemovalRefused) || errors.Is(err, ErrHomeRemovalUnavailable) || !strings.Contains(err.Error(),
-		"removal r9 is not open") {
-		t.Fatalf("a removal named with another open and no cap: %v; want r9 refused as not open", err)
+		_, err := removeHomeOf(ctx, tc.ledger, homes, 9, 10, "operator ana", "r9")
+		if err == nil || !strings.Contains(err.Error(), tc.says) || errors.Is(err, alloc.ErrHomeRemovalRefused) ==
+			tc.unread || slices.Contains(homes.calls, "remove org 9 user 10") {
+			t.Errorf("%s, no cap, r9 named: %v; want it saying %q, refused %t, nothing removed", name, err, tc.says,
+				!tc.unread)
+		}
+	}
+
+	// A NAME THE TRAIL CANNOT HOLD: refused before the cluster is asked.
+	a, homes = &removalLedgerFake{}, &removerFake{}
+
+	if _, err := removeHomeOf(ctx, a, homes, 9, 10, "operator \xff", "r9"); !errors.Is(err,
+		alloc.ErrHomeRemovalRefused) || len(homes.calls) != 0 {
+		t.Fatalf("a removal by an invalid name: %v, the cluster asked %v; want it refused, nothing asked", err,
+			homes.calls)
 	}
 
 	a, homes = &removalLedgerFake{beginErr: fmt.Errorf("%w: removal r9 is not open", alloc.ErrHomeRemovalRefused)},
