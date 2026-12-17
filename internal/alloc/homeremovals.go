@@ -285,15 +285,32 @@ func (a *Allocator) FinishHomeRemoval(ctx context.Context, id, detail string) er
 // an abandonment lets the owner's starts go on, and none may be given the home a node is
 // emptying.
 func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error {
+	return a.abandonHomeRemoval(ctx, id, by, nil)
+}
+
+// HomeRemovalMark is what an abandon read of a removal's run: the run that held it and its window.
+type HomeRemovalMark struct {
+	Run            string
+	AttemptedUntil string
+}
+
+// AbandonHomeRemovalAsRead is AbandonHomeRemoval held to mark, the run and window its abandon read
+// before it took the removal's tag off: refused where a run claimed the removal since, whatever its
+// window now (#1465).
+func (a *Allocator) AbandonHomeRemovalAsRead(ctx context.Context, id, by string, mark HomeRemovalMark) error {
+	return a.abandonHomeRemoval(ctx, id, by, &mark)
+}
+
+func (a *Allocator) abandonHomeRemoval(ctx context.Context, id, by string, mark *HomeRemovalMark) error {
 	if strings.TrimSpace(by) == "" {
 		return fmt.Errorf("%w: an abandonment names the operator", ErrHomeRemovalRefused)
 	}
 
 	detail := "abandoned by " + by + ", unproved: the home may remain where the removal was begun"
-	now := ts(a.now())
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
+		now := ts(a.now())
 
 		r, err := q.ReadHomeRemoval(ctx, id)
 
@@ -314,14 +331,25 @@ func (a *Allocator) AbandonHomeRemoval(ctx context.Context, id, by string) error
 			}
 		}
 
-		n, err := q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id,
-			Detail: boundRemovalDetail(detail), FinishedAt: now})
+		var n int64
+
+		if mark == nil {
+			n, err = q.AbandonHomeRemoval(ctx, ledgerdb.AbandonHomeRemovalParams{ID: id,
+				Detail: boundRemovalDetail(detail), FinishedAt: now})
+		} else {
+			n, err = q.AbandonHomeRemovalAsRead(ctx, ledgerdb.AbandonHomeRemovalAsReadParams{ID: id,
+				Detail: boundRemovalDetail(detail), FinishedAt: now, Run: mark.Run,
+				AttemptedUntil: mark.AttemptedUntil})
+		}
 
 		switch {
 		case err != nil:
 			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
 		case n == 1:
 			return nil
+		case mark != nil && (r.Run != mark.Run || r.AttemptedUntil != mark.AttemptedUntil):
+			return fmt.Errorf("%w: a run of removal %s claimed it since the abandon read it; abandon it again once "+
+				"that run has ended", ErrHomeRemovalRefused, id)
 		default:
 			return fmt.Errorf("%w: a run of removal %s may still be emptying its home, deleting its access point "+
 				"or tagging it until %s; abandon it after", ErrHomeRemovalRefused, id, r.AttemptedUntil)
@@ -337,10 +365,14 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 		return fmt.Errorf("%w: a run of removal %s names itself", ErrHomeRemovalRefused, id)
 	}
 
-	now := a.now()
-
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
+
+		// THE TIME A WINDOW IS JUDGED AT IS READ ONCE THE WRITE HOLDS THE LEDGER, never before it waited.
+		now := a.now()
+		if !until.After(now) {
+			return fmt.Errorf("%w: a run of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
+		}
 
 		n, err := q.ClaimHomeRemovalRun(ctx, ledgerdb.ClaimHomeRemovalRunParams{ID: id, Target: target, Run: run,
 			AttemptedUntil: ts(until), Now: ts(now)})
@@ -375,11 +407,9 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 // it moved meanwhile (abandoned, finished, at another phase), or run no longer holds it with its window
 // not yet passed.
 func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, run string, until time.Time) error {
-	now := a.now()
-
-	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.AttemptHomeRemoval(ctx, ledgerdb.AttemptHomeRemovalParams{ID: id, Phase: phase, Target: target,
-			Run: run, AttemptedUntil: ts(until), Now: ts(now)})
+			Run: run, AttemptedUntil: ts(until), Now: now})
 	})
 }
 
@@ -387,11 +417,33 @@ func (a *Allocator) AttemptHomeRemoval(ctx context.Context, id, phase, target, r
 // other, the delete running until until, which an abandonment waits out (migration 167). Refused when
 // it moved meanwhile, or run no longer holds it with its window not yet passed.
 func (a *Allocator) ClaimHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error {
-	now := a.now()
-
-	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+	return a.homeRemovalStep(ctx, id, until, func(q state.WriteOps, now string) (int64, error) {
 		return q.ClaimHomeRemovalDeleting(ctx, ledgerdb.ClaimHomeRemovalDeletingParams{ID: id, Target: target,
-			Run: run, AttemptedUntil: ts(until), Now: ts(now)})
+			Run: run, AttemptedUntil: ts(until), Now: now})
+	})
+}
+
+// homeRemovalStep is a run's step: its time read once the write holds the ledger, so a run that waited
+// for it past its window extends nothing, and a window already passed refused.
+func (a *Allocator) homeRemovalStep(ctx context.Context, id string, until time.Time,
+	write func(q state.WriteOps, now string) (int64, error),
+) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		now := a.now()
+		if !until.After(now) {
+			return fmt.Errorf("%w: a step of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
+		}
+
+		n, err := write(state.WriteQueries(tx), ts(now))
+		if err != nil {
+			return fmt.Errorf("alloc: write home removal %s: %w", id, err)
+		}
+
+		if n != 1 {
+			return fmt.Errorf("%w: home removal %s moved, or this run no longer holds it", ErrHomeRemovalRefused, id)
+		}
+
+		return nil
 	})
 }
 

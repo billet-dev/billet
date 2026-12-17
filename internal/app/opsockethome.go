@@ -144,7 +144,7 @@ func (s *operatorServer) emptyHome(w http.ResponseWriter, r *http.Request) {
 
 	reply := HomeEmptyReply{Node: target.Node}
 
-	res, _, err := s.plane.WorkspaceCommand(ctx, target.Node, nodeapi.CommandHomeEmpty, nodeapi.WorkspaceCommand{
+	res, took, err := s.plane.WorkspaceCommand(ctx, target.Node, nodeapi.CommandHomeEmpty, nodeapi.WorkspaceCommand{
 		HomeEmpty: &nodeapi.HomeEmpty{EFS: &ask.Home, NotAfter: ask.NotAfter}},
 		nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation, MinWire: nodeapi.VersionHomeEmpty})
 
@@ -152,8 +152,14 @@ func (s *operatorServer) emptyHome(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		reply.Unanswered = fmt.Sprintf("node %s did not answer its emptying, which may have run until %s: %v",
 			target.Node, ask.NotAfter.UTC().Format(time.RFC3339), err)
-	case res.Workspace != nil && res.Workspace.NotAttempted:
+	case res.Workspace != nil && res.Workspace.NotAttempted && !res.OK && res.Workspace.HomeEmptied == nil &&
+		took == "":
+		// ONLY A RESULT THAT SAYS NOTHING ELSE, of no process that took it, is nothing taken; anything
+		// contradictory is could-not-tell.
 		reply.NotTaken = true
+	case res.Workspace != nil && res.Workspace.NotAttempted:
+		reply.Unanswered = fmt.Sprintf("node %s's result says both that nothing was delivered and more, so what "+
+			"became of the home cannot be told", target.Node)
 	case !res.OK || res.Workspace == nil || res.Workspace.HomeEmptied == nil:
 		// THE NODE'S WORDS ARE NOT QUOTED: its own log says why.
 		reply.Unanswered = fmt.Sprintf("node %s could not tell what became of the home; its own log says why",
@@ -213,9 +219,10 @@ func (s *operatorServer) admitEmptying(ctx context.Context, ask HomeEmptyAsk) er
 	switch {
 	case err != nil:
 		return fmt.Errorf("removal %s's window %q does not read", ask.Removal, r.AttemptedUntil)
-	case !until.After(now) || !ask.NotAfter.Before(until):
-		return fmt.Errorf("removal %s's window ends at %s, which the emptying does not end inside", ask.Removal,
-			r.AttemptedUntil)
+	case !until.After(now) || !ask.NotAfter.Add(homeEmptyAnswer).Before(until):
+		// THE WHOLE DISPATCH, ITS ANSWER WAITED FOR, INSIDE THE RUN'S WINDOW.
+		return fmt.Errorf("removal %s's window ends at %s, which the emptying and its answer do not end inside",
+			ask.Removal, r.AttemptedUntil)
 	}
 
 	return nil

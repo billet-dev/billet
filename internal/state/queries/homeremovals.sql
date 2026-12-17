@@ -49,6 +49,15 @@ UPDATE home_removals
    SET state = 'abandoned', detail = @detail, finished_at = @finished_at
  WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at;
 
+-- name: AbandonHomeRemovalAsRead :execrows
+-- Records an open EFS removal an operator gave up, as AbandonHomeRemoval does, only while the run that
+-- holds it and its window are still those the abandon read: a run that claimed it since, whatever its
+-- window now, keeps it (migration 167).
+UPDATE home_removals
+   SET state = 'abandoned', detail = @detail, finished_at = @finished_at
+ WHERE id = @id AND state = 'removing' AND attempted_until <= @finished_at AND run = @run
+   AND attempted_until = @attempted_until;
+
 -- name: ClaimHomeRemovalRun :execrows
 -- Claims a run of an open removal for run, its first step running until until: only once no step of
 -- another run may still be running, so two runs never overlap (migration 167). Only an open row bound to

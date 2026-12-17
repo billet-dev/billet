@@ -229,9 +229,18 @@ func (h *EFSHomes) RemovalTarget(ctx context.Context, owner agentauth.Owner) (st
 
 	theirs := map[string]bool{}
 
+	// ONE OF THEIRS BEING DELETED, OR DELETED, says a home was given whatever the ledger says, and that
+	// what it holds may remain where no access point reaches it.
+	var dying []string
+
 	for _, ap := range aps {
-		if efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner) &&
-			ap.LifeCycleState != "deleted" && ap.LifeCycleState != "deleting" {
+		if !efshome.TokenOwnedBy(ap.ClientToken, h.deployment, h.cfg.FileSystemID, owner) {
+			continue
+		}
+
+		if ap.LifeCycleState == "deleted" || ap.LifeCycleState == "deleting" {
+			dying = append(dying, ap.ID)
+		} else {
 			theirs[ap.ID] = true
 		}
 	}
@@ -263,10 +272,10 @@ func (h *EFSHomes) RemovalTarget(ctx context.Context, owner agentauth.Owner) (st
 			return "", err
 		}
 
-		if given || found {
+		if given || found || len(dying) > 0 {
 			return "", fmt.Errorf("app: owner %s was given a home on %s, and no access point of theirs is found "+
-				"now, so whatever remains at %s cannot be reached through one; remove it by hand", owner,
-				h.cfg.FileSystemID, efshome.RootPath(owner))
+				"now (%d being deleted or deleted), so whatever remains at %s cannot be reached through one; remove "+
+				"it by hand", owner, h.cfg.FileSystemID, len(dying), efshome.RootPath(owner))
 		}
 
 		return "", nil

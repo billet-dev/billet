@@ -19,6 +19,7 @@ import (
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
 	"github.com/billet-dev/billet/internal/nodeapi"
+	"github.com/billet-dev/billet/internal/nodeplane"
 )
 
 // socketPlane is the scripted wire as the operator socket's plane: its workspace commands the wire's,
@@ -270,6 +271,14 @@ func TestAnEmptyingIsRelayedOnlyForTheRunThatHoldsItsRemoval(t *testing.T) {
 		t.Errorf("an ask with something after it: %d; want 400, nothing sent", code)
 	}
 
+	// THE EMPTYING INSIDE THE RUN'S WINDOW, BUT NOT ITS ANSWER.
+	clock.advance(removalStepFence - homeEmptyWindow - homeEmptyAnswer + 5*time.Second)
+
+	if code, _ := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusConflict ||
+		len(emptyingsSent(wire)) != 0 {
+		t.Errorf("an ask whose answer would outlast its run's window: %d; want 409, nothing sent", code)
+	}
+
 	// THE RUN'S WINDOW PASSED, though the emptying's is ahead.
 	clock.advance(removalStepFence - homeEmptyWindow/2)
 
@@ -392,5 +401,31 @@ func TestAnEmptyingsReplySaysExactlyOneThing(t *testing.T) {
 		if err := reply.check(); err != nil {
 			t.Errorf("a reply saying %s: %v", name, err)
 		}
+	}
+}
+
+// contradictoryPlane answers every emptying both that nothing was delivered and that the home was read
+// back empty, by a process that took it.
+type contradictoryPlane struct{ socketPlane }
+
+func (contradictoryPlane) WorkspaceCommand(context.Context, string, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	nodeplane.WorkspaceDispatch,
+) (nodeapi.CommandResult, string, error) {
+	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{NotAttempted: true,
+		HomeEmptied: &nodeapi.HomeEmptiedAnswer{Outcome: nodeapi.HomeEmptyDone}}}, "inc-1", nil
+}
+
+// A RESULT THAT CONTRADICTS ITSELF IS NEVER NOTHING TAKEN (#1465): one saying both that nothing was
+// delivered and that the home was emptied is could-not-tell, so the run waits out its window before it
+// asks another node.
+func TestAContradictoryResultIsNeverNothingTaken(t *testing.T) {
+	t.Parallel()
+
+	server, wire, clock, r := homesSocket(t, ctlNode)
+	server.plane = contradictoryPlane{socketPlane{wire}}
+
+	if code, reply := postAsk(t, server, emptyingAsk(t, r, clock.now(), "")); code != http.StatusOK ||
+		reply.NotTaken || reply.Unanswered == "" {
+		t.Errorf("a contradictory result: %d %+v; want it unanswered, never nothing taken", code, reply)
 	}
 }

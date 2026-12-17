@@ -278,7 +278,14 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 
 	r := open
 
-	if !found || open.Backend != config.HomesEFS || open.Place != e.homes.Where() {
+	switch {
+	case found && (open.Backend != config.HomesEFS || open.Place != e.homes.Where()):
+		// ONLY THE REMOVAL READ IS EVER CARRIED ON: one begun elsewhere is its operator's to abandon, and
+		// none is begun here in its place.
+		return open, fmt.Errorf("%w: removal %s of this owner's %s home at %s is open, and this control plane's "+
+			"homes are EFS at %s; abandon it to begin another", alloc.ErrHomeRemovalRefused, open.ID, open.Backend,
+			open.Place, e.homes.Where())
+	case !found:
 		if err := efsRemovalAvailable(ctx, e.ledger, e.homes.FileSystem(), e.now()); err != nil {
 			return alloc.HomeRemoval{}, err
 		}
@@ -288,8 +295,13 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 			return alloc.HomeRemoval{}, fmt.Errorf("the owner's access point could not be found: %w", err)
 		}
 
-		if r, err = e.ledger.BeginHomeRemoval(ctx, org, user, config.HomesEFS, e.homes.Where(), target,
-			by); err != nil || !r.Open {
+		r, err = e.ledger.BeginHomeRemoval(ctx, org, user, config.HomesEFS, e.homes.Where(), target, by)
+
+		switch {
+		case err != nil && r.ID != "":
+			// AN ADMISSION WHOSE COMMIT DID NOT ANSWER may or may not be recorded.
+			return r, errors.Join(err, fmt.Errorf("%w: whether removal %s was admitted", ErrRemovalUnread, r.ID))
+		case err != nil || !r.Open:
 			return r, err
 		}
 	}
@@ -688,6 +700,7 @@ type efsRemovalRevoker interface {
 type homeAbandonLedger interface {
 	HomeRemoval(ctx context.Context, id string) (alloc.HomeRemoval, bool, error)
 	AbandonHomeRemoval(ctx context.Context, id, by string) error
+	AbandonHomeRemovalAsRead(ctx context.Context, id, by string, mark alloc.HomeRemovalMark) error
 }
 
 // AbandonHomeRemoval is `billet workspaces homes abandon`: an operator gives up open removal id, asked
@@ -757,8 +770,13 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		}
 	}
 
-	switch {
-	case homes != nil && homes.Where() == r.Place:
+	reaches := homes != nil && homes.Where() == r.Place
+
+	revoke := func() error {
+		if !reaches {
+			return nil
+		}
+
 		untagCtx, cancel := context.WithTimeout(ctx, removalUntagBound)
 		defer cancel()
 
@@ -766,11 +784,21 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 			return fmt.Errorf("removal %s's authority could not be taken off access point %s, so it is not "+
 				"abandoned: %w", id, r.Target, err)
 		}
-	case !untaggedByHand:
-		return fmt.Errorf("%w: removal %s's authority is on access point %s at %s, which this control plane no "+
-			"longer reaches; take it off by hand (aws efs untag-resource --resource-id %s --tag-keys %s) and run "+
-			"this again with --untagged-by-hand", ErrRemovalTagLeft, id, r.Target, r.Place, r.Target,
-			efshome.TagRemoval)
+
+		return nil
+	}
+
+	if !reaches && !untaggedByHand {
+		return fmt.Errorf("%w: removal %s may have tagged access point %s at %s, which this control plane no longer "+
+			"reaches. Describe it there (aws efs describe-access-points --access-point-id %s), and only if its %s "+
+			"tag's value begins %q, take that tag off (aws efs untag-resource --resource-id %s --tag-keys %s), "+
+			"describe it again to see it gone, and run this again with --untagged-by-hand; a tag of another "+
+			"removal's is left as it is, and one that cannot be read is not taken for none", ErrRemovalTagLeft, id, r.Target, r.Place,
+			r.Target, efshome.TagRemoval, r.ID+".", r.Target, efshome.TagRemoval)
+	}
+
+	if err := revoke(); err != nil {
+		return err
 	}
 
 	// A STEP'S WHOLE WINDOW ON THIS CLOCK, whatever the ledger says: a restored row's window says nothing
@@ -779,7 +807,8 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 		return fmt.Errorf("removal %s's authority is off its access point, and it was not abandoned: %w", id, err)
 	}
 
-	// A RUN THAT CLAIMED IT MEANWHILE may have tagged it again: nothing is abandoned over it.
+	// A RUN THAT CLAIMED IT MEANWHILE may have tagged it again: nothing is abandoned over it, nor is its
+	// tag taken off.
 	again, found, err := a.HomeRemoval(ctx, id)
 
 	switch {
@@ -792,7 +821,12 @@ func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemov
 			"run has ended", alloc.ErrHomeRemovalRefused, id)
 	}
 
-	return a.AbandonHomeRemoval(ctx, id, by)
+	// A TAG A RESTORED LEDGER FORGOT, sent before the abandon began, has landed by now: taken off again.
+	if err := revoke(); err != nil {
+		return err
+	}
+
+	return a.AbandonHomeRemovalAsRead(ctx, id, by, alloc.HomeRemovalMark{Run: r.Run, AttemptedUntil: r.AttemptedUntil})
 }
 
 // efsRemovalAvailable is nil once a node at the emptying's wire has proved it reaches fileSystem: its

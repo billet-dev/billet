@@ -87,14 +87,14 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	removal, err := app.RemoveHome(ctx, cfg, a, *org, *user, operatorName(*by))
 
 	switch {
-	case errors.Is(err, app.ErrHomeGoneUnrecorded):
-		return fmt.Errorf("owner %d/%d's home is proved gone, and removal %s's record could not be written done; "+
-			"`billet workspaces homes removals` says whether it is still open, and running this again records "+
-			"an open one done: %w", *org, *user, removal.ID, err)
 	case errors.Is(err, app.ErrRemovalUnread):
 		return fmt.Errorf("what became of removal %s of owner %d/%d's home could not be read: it may be done, "+
 			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d` before running "+
 			"this again: %w", removal.ID, *org, *user, *org, *user, err)
+	case errors.Is(err, app.ErrHomeGoneUnrecorded):
+		return fmt.Errorf("owner %d/%d's home is proved gone, and removal %s's record could not be written done; "+
+			"`billet workspaces homes removals` says whether it is still open, and running this again records "+
+			"an open one done: %w", *org, *user, removal.ID, err)
 	case err != nil && removal.Abandoned:
 		return fmt.Errorf("removal %s of owner %d/%d's home was abandoned while it ran: %w", removal.ID, *org, *user,
 			err)

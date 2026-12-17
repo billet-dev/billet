@@ -327,9 +327,14 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatalf("ClaimHomeRemovalDeleting: %v", err)
 	}
 
-	// CLAIMED AGAIN BEFORE EVERY DELETE, and an earlier window never moves the fence back.
-	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", clk().Add(-time.Hour)); err != nil {
+	// CLAIMED AGAIN BEFORE EVERY DELETE, and an earlier window never moves the fence back; one already
+	// passed is refused.
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", clk().Add(time.Minute)); err != nil {
 		t.Fatalf("a second claim of a delete: %v", err)
+	}
+
+	if err := a.ClaimHomeRemovalDeleting(ctx, r.ID, target, "run-a", clk()); !errors.Is(err, ErrHomeRemovalRefused) {
+		t.Fatalf("a claim of a delete whose window already passed answered %v; want it refused", err)
 	}
 
 	if err := abandon(r.ID); !errors.Is(err, ErrHomeRemovalRefused) || !strings.Contains(err.Error(),
@@ -394,7 +399,7 @@ func TestAnEFSRemovalMovesOnlyForwardFromWhereItWasRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := a.AttemptHomeRemoval(ctx, other.ID, HomeRemovalAdmitted, target, "run-d", clk().Add(-time.Hour)); err != nil {
+	if err := a.AttemptHomeRemoval(ctx, other.ID, HomeRemovalAdmitted, target, "run-d", clk().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -504,5 +509,56 @@ func TestARunOfARemovalIsItsOperatorsAloneWhileItRuns(t *testing.T) {
 	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(2*time.Minute)); !errors.Is(err,
 		ErrHomeRemovalRefused) || !strings.Contains(err.Error(), "not open") {
 		t.Fatalf("a run of an abandoned removal answered %v; want it refused", err)
+	}
+}
+
+// AN ABANDON IS HELD TO THE RUN AND WINDOW IT READ (#1465): a run that claimed the removal since keeps
+// it, even once that run's window has passed too; the run and window it read abandon it.
+func TestAnAbandonIsHeldToTheRunItRead(t *testing.T) {
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	ctx := t.Context()
+
+	const target = "fsap-0123456789abcdef0"
+
+	r, err := a.BeginHomeRemoval(ctx, 93, 1, config.HomesEFS, "efs us-west-2 fs-0123456789abcdef0", target,
+		"operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-a", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	at = at.Add(2 * time.Minute)
+
+	read, _, err := a.HomeRemoval(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A RUN CLAIMS IT, AND ITS WINDOW PASSES, while the abandon is between its read and its write.
+	if err := a.ClaimHomeRemovalRun(ctx, r.ID, target, "run-b", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	at = at.Add(2 * time.Minute)
+
+	mark := HomeRemovalMark{Run: read.Run, AttemptedUntil: read.AttemptedUntil}
+
+	if err := a.AbandonHomeRemovalAsRead(ctx, r.ID, "operator ana", mark); !errors.Is(err, ErrHomeRemovalRefused) ||
+		!strings.Contains(err.Error(), "claimed it since") {
+		t.Fatalf("an abandon a run overtook answered %v; want it refused", err)
+	}
+
+	now, _, err := a.HomeRemoval(ctx, r.ID)
+	if err != nil || !now.Open {
+		t.Fatalf("the overtaken abandon left %+v, %v; want it open", now, err)
+	}
+
+	if err := a.AbandonHomeRemovalAsRead(ctx, r.ID, "operator ana", HomeRemovalMark{Run: now.Run,
+		AttemptedUntil: now.AttemptedUntil}); err != nil {
+		t.Fatalf("an abandon held to what it read: %v", err)
 	}
 }

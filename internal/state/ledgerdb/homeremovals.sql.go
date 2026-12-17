@@ -32,6 +32,38 @@ func (q *Queries) AbandonHomeRemoval(ctx context.Context, arg AbandonHomeRemoval
 	return result.RowsAffected()
 }
 
+const abandonHomeRemovalAsRead = `-- name: AbandonHomeRemovalAsRead :execrows
+UPDATE home_removals
+   SET state = 'abandoned', detail = $1, finished_at = $2
+ WHERE id = $3 AND state = 'removing' AND attempted_until <= $2 AND run = $4
+   AND attempted_until = $5
+`
+
+type AbandonHomeRemovalAsReadParams struct {
+	Detail         string
+	FinishedAt     string
+	ID             string
+	Run            string
+	AttemptedUntil string
+}
+
+// Records an open EFS removal an operator gave up, as AbandonHomeRemoval does, only while the run that
+// holds it and its window are still those the abandon read: a run that claimed it since, whatever its
+// window now, keeps it (migration 167).
+func (q *Queries) AbandonHomeRemovalAsRead(ctx context.Context, arg AbandonHomeRemovalAsReadParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, abandonHomeRemovalAsRead,
+		arg.Detail,
+		arg.FinishedAt,
+		arg.ID,
+		arg.Run,
+		arg.AttemptedUntil,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const attemptHomeRemoval = `-- name: AttemptHomeRemoval :execrows
 UPDATE home_removals
    SET attempted_until = CASE WHEN attempted_until > $1 THEN attempted_until ELSE $1 END

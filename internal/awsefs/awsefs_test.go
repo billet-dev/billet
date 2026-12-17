@@ -172,6 +172,36 @@ func TestOnlyAThrottleOrA5xxIsAskedAgain(t *testing.T) {
 	}
 }
 
+// A REMOVAL'S MUTATION IS SENT ONCE (#1465): a throttle or a 5xx to a delete or an untag is answered,
+// never asked again, since its caller checks the access point's tag before each one it sends.
+func TestARemovalsMutationIsSentOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, send := range map[string]func(*Client) error{
+		"a delete": func(c *Client) error { return c.DeleteAccessPoint(t.Context(), "fsap-0123456789abcdef0") },
+		"an untag": func(c *Client) error {
+			return c.UntagAccessPoint(t.Context(), "fsap-0123456789abcdef0", "billet:removal")
+		},
+	} {
+		for _, status := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
+			var calls atomic.Int32
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(status)
+				_, _ = fmt.Fprint(w, `{"ErrorCode":"ThrottlingException","Message":"m"}`)
+			}))
+
+			err := send(newTestClient(srv))
+			srv.Close()
+
+			if err == nil || calls.Load() != 1 {
+				t.Errorf("%s answered %d: %d calls, err %v; want one, said", name, status, calls.Load(), err)
+			}
+		}
+	}
+}
+
 func TestARedirectIsNeverFollowed(t *testing.T) {
 	t.Parallel()
 

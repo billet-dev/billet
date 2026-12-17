@@ -165,6 +165,19 @@ func (c Client) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // call sends one request and decodes a 2xx answer into out (nil for none).
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body any, out any) error {
+	return c.callUpTo(ctx, maxAttempts, method, path, query, body, out)
+}
+
+// callOnce is call sent once, never asked again: a removal's mutation, which its caller asks again only
+// after checking again what it is sent on (#1465).
+func (c *Client) callOnce(ctx context.Context, method, path string, query url.Values, body any, out any) error {
+	return c.callUpTo(ctx, 1, method, path, query, body, out)
+}
+
+// callUpTo is call asked at most attempts times.
+func (c *Client) callUpTo(ctx context.Context, attempts int, method, path string, query url.Values, body any,
+	out any,
+) error {
 	var payload []byte
 
 	if body != nil {
@@ -183,7 +196,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 
 	var lastErr error
 
-	for attempt := range maxAttempts {
+	for attempt := range attempts {
 		if attempt > 0 {
 			if err := c.sleep(ctx, time.Duration(attempt)*time.Second); err != nil {
 				return err
@@ -482,13 +495,14 @@ var homeAccessPointRe = regexp.MustCompile(`^fsap-[0-9a-f]{8,40}$`)
 // DeleteAccessPoint asks EFS to delete one access point by its id (#1465): an answer is that
 // EFS took the request, never that it is gone, which only a describe by id answering
 // AccessPointNotFound proves (measured 2026-12-13: gone from about five seconds after, while the
-// file system's list still named it). One already gone answers ErrAccessPointNotFound.
+// file system's list still named it). One already gone answers ErrAccessPointNotFound. Sent once and
+// never asked again: its caller checks the access point's tag before each delete it sends.
 func (c *Client) DeleteAccessPoint(ctx context.Context, id string) error {
 	if !homeAccessPointRe.MatchString(id) {
 		return errors.New("awsefs: an access point to delete is named by its id")
 	}
 
-	return c.call(ctx, http.MethodDelete, "/access-points/"+id, nil, nil, nil)
+	return c.callOnce(ctx, http.MethodDelete, "/access-points/"+id, nil, nil, nil)
 }
 
 // TagAccessPoint sets tag key to value on access point id (TagResource, #1465). An access point gone
@@ -505,14 +519,15 @@ func (c *Client) TagAccessPoint(ctx context.Context, id, key, value string) erro
 	return c.call(ctx, http.MethodPost, "/resource-tags/"+id, nil, body, nil)
 }
 
-// UntagAccessPoint takes tag key off access point id (UntagResource, #1465). An access point gone
-// answers ErrAccessPointNotFound.
+// UntagAccessPoint takes tag key off access point id (UntagResource, #1465), sent once and never asked
+// again, since what it takes off is checked before it and may have changed by a retry. An access point
+// gone answers ErrAccessPointNotFound.
 func (c *Client) UntagAccessPoint(ctx context.Context, id, key string) error {
 	if !homeAccessPointRe.MatchString(id) {
 		return errors.New("awsefs: an access point to untag is named by its id")
 	}
 
-	return c.call(ctx, http.MethodDelete, "/resource-tags/"+id, url.Values{"tagKeys": {key}}, nil, nil)
+	return c.callOnce(ctx, http.MethodDelete, "/resource-tags/"+id, url.Values{"tagKeys": {key}}, nil, nil)
 }
 
 // AccessPoints lists every access point on a file system.

@@ -228,3 +228,35 @@ func TestATargetIsProvedGoneByID(t *testing.T) {
 			err, efs.deletes-deletes)
 	}
 }
+
+// AN ACCESS POINT OF THE OWNER'S BEING DELETED IS NEVER NOTHING TO REMOVE (#1465): over a ledger restored
+// from before the owner was given a home, an access point made under their token that EFS lists as
+// deleting, or deleted, says a home was given and may still hold files no access point reaches, so the
+// owner's target is refused rather than answered none.
+func TestAnAccessPointBeingDeletedIsNeverNothingToRemove(t *testing.T) {
+	t.Parallel()
+
+	h, efs, _, _ := testEFSHomes(t)
+	ctx := t.Context()
+
+	given, err := h.Home(ctx, ownedWorkspace(7, 8), workspace.Compute{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restored, _, _, _ := testEFSHomes(t)
+	restored.efs = efs
+
+	for _, state := range []string{"deleting", "deleted"} {
+		efs.mu.Lock()
+		ap := efs.points[given.EFS.AccessPoint]
+		ap.LifeCycleState = state
+		efs.points[given.EFS.AccessPoint] = ap
+		efs.mu.Unlock()
+
+		if target, err := restored.RemovalTarget(ctx, agentauth.Owner{Org: 7, User: 8}); err == nil || target != "" {
+			t.Errorf("an access point of theirs %s: target %q, %v; want it refused, never nothing", state, target,
+				err)
+		}
+	}
+}
