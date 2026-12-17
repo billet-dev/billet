@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -829,6 +830,33 @@ func TestDestroyingAForkLetsGoOfItsView(t *testing.T) {
 
 	if !slices.Contains(h.disk.calledViews(), "release "+theForkView()+" "+h.p.owner) {
 		t.Errorf("a destroyed fork's view was left: %q", h.disk.calledViews())
+	}
+}
+
+// A VIEW RELEASED BUT NOT RECORDED HOLDS NO TEARDOWN (#1403): the store proved it released, and a
+// record that cannot be written after it (a filesystem that refuses every write) only leaves the next
+// release to ask again, so the jail and what it holds still go.
+func TestAViewReleasedButNotRecordedHoldsNoTeardown(t *testing.T) {
+	t.Parallel()
+
+	h := forkWithItsView(t, `{"state":"pending"}`)
+
+	synced := h.p.syncFile
+	h.p.syncFile = func(f *os.File) error {
+		if strings.HasPrefix(filepath.Base(f.Name()), ".resources-") &&
+			slices.Contains(h.disk.calledViews(), "release "+theForkView()+" "+h.p.owner) {
+			return errors.New("no space left on device")
+		}
+
+		return synced(f)
+	}
+
+	if teardown, err := h.p.Destroy(t.Context(), theInstance); err != nil || teardown != provider.TeardownStopped {
+		t.Fatalf("Destroy with the view's record unwritable = %v, %v; want it stopped", teardown, err)
+	}
+
+	if _, err := os.Lstat(h.p.jailFor(theInstance).dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the jail after the teardown: %v, want it gone", err)
 	}
 }
 

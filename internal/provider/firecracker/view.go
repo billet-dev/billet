@@ -694,5 +694,14 @@ func (p *Provider) releaseForkView(ctx context.Context, j jail, res *resources) 
 
 	res.ForkView = ""
 
-	return p.writeResources(j, *res)
+	// ONLY SAID ONCE THE STORE PROVED IT RELEASED (#1403): a record still naming the view is asked
+	// again by the next release, which the store answers done for a clone gone from the pool and
+	// mapped nowhere, and the name is the lease's, given once a jail. Failing here would keep the
+	// jail, and every host resource it holds, for as long as the jail's filesystem refuses a write.
+	if err := p.writeResources(j, *res); err != nil {
+		p.log.Warn("released a fork's view but could not record it; its next release asks the store again",
+			"runner", j.id, "error", err)
+	}
+
+	return nil
 }
