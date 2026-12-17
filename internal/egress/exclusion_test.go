@@ -212,6 +212,11 @@ func TestTablesAnotherNodeLeftAreTakenOnlyOnceItsGuestsHaveEnded(t *testing.T) {
 		t.Fatalf("another node's readiness while the guest still runs = %v, want the tables in use", err)
 	}
 
+	// ITS REFUSED TAKE RELEASED BEFORE IT IS ASKED AGAIN (#2270), as after the refusal above: a test
+	// beside it that forks shares the lock's open file until its child execs, so the flock can outlive
+	// the refusal's close for that moment, and a take asked in it finds the lock held by this process.
+	waitReleased(t, lock)
+
 	running.Store(false)
 	other.Reconcile(t.Context(), map[string]bool{})
 
