@@ -103,7 +103,7 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	// A DEPLOYMENT THAT SERVES NO GITHUB (ADR-065) has no App key to capture, and its archive says
 	// so: read from its configuration alone, which names no github section and no target.
 	targets := cfg.GitHubTargets()
-	noGitHub := len(targets) == 0
+	noGitHub := cfg.ServesNoGitHub()
 
 	dest, err := filepath.Abs(o.out)
 	if err != nil {

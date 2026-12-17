@@ -317,7 +317,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// holds one App per owner, and a check that verified one and reported "the
 	// App is fine" would be vouching for a credential it never tested.
 	targets := cfg.GitHubTargets()
-	report.noGitHub = cfg.Server != nil && len(targets) == 0
+	report.noGitHub = cfg.ServesNoGitHub()
 
 	// A CONTROL PLANE THAT SERVES NO GITHUB SAYS SO (ADR-065): it runs applications' browser
 	// sessions alone, and there is no App to verify, which its configuration says, never a

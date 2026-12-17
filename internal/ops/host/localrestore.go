@@ -563,8 +563,8 @@ func archiveTargets(cfg *config.Config, target *deployarchive.Target) {
 	targets := cfg.GitHubTargets()
 	if len(targets) == 0 {
 		// A CONTROL PLANE'S CONFIG WITH NO GITHUB serves none (ADR-065), which the plan holds an
-		// archive to; both callers have refused a config with no control plane.
-		target.NoGitHub = true
+		// archive to.
+		target.NoGitHub = cfg.ServesNoGitHub()
 
 		return
 	}

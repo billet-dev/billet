@@ -170,8 +170,9 @@ type ServerConfig struct {
 	// Jobs says whether this control plane runs GitHub Actions jobs (#2198): absent or true, it
 	// listens for its tiers' jobs; false, it runs none and holds no tier, for a deployment that
 	// runs applications' browser sessions alone, and it runs no listener rather than refusing to
-	// run with nothing to listen for, but all else a control plane runs. It says nothing of GitHub: a target is served for
-	// whatever else asks one, as before.
+	// run with nothing to listen for, but all else a control plane runs. It says nothing of GitHub by
+	// itself: such a control plane may serve a target for whatever else asks one, or no GitHub at all
+	// (ADR-065, ServesNoGitHub).
 	Jobs *bool `yaml:"jobs,omitempty"`
 	// Listen is the address nodes dial. Nodes always connect outbound, so on a
 	// single-box deployment this stays on loopback and billet needs no open port
