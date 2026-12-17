@@ -91,6 +91,12 @@ func TestAGatewaysRemoteControlIsHeldToWhatItNames(t *testing.T) {
 		t.Errorf("a listener naming no node: %v", err)
 	}
 
+	// A KEY'S VALUE IS NEVER REPEATED, since what was pasted in its place may be a private key.
+	secret := strings.Replace(remoteGateway, "keys: ["+nodeKeyC+"]", "keys: [MIIEvSECRETKEYMATERIAL]", 1)
+	if _, err := ParseGateway("gateway.yaml", []byte(secret)); err == nil || strings.Contains(err.Error(), "SECRETKEY") {
+		t.Errorf("a key that is not one: %v, want refused quoting nothing of it", err)
+	}
+
 	// PUBLIC ADDRESSES WITH NO REMOTE CHANNEL name what nothing proves for a node on another host.
 	if _, err := ParseGateway("gateway.yaml", []byte(goodGateway+"public_addresses: [52.1.2.3]\n")); err == nil ||
 		!strings.Contains(err.Error(), "control_listen names no address") {
@@ -118,6 +124,12 @@ func TestANodeReachesItsGatewayOneWay(t *testing.T) {
 	if g := c.Node.LambdaMicroVM.Gateway; g.Control == nil || g.Control.Address != "10.0.1.5:7443" ||
 		g.Control.Identity != nodeKeyA || g.ControlSocket != "" {
 		t.Errorf("read %+v", g)
+	}
+
+	secret := strings.Replace(remoteNodeGateway, nodeKeyA, "MIIEvSECRETKEYMATERIAL", 1)
+	if _, err := Load(writeConfig(t, lambdaMicroVMConfig(t, localNodeGateway, secret))); err == nil ||
+		strings.Contains(err.Error(), "SECRETKEY") {
+		t.Errorf("an identity that is not one: %v, want refused quoting nothing of it", err)
 	}
 
 	for _, tc := range []struct{ name, replacement, want string }{

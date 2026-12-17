@@ -166,6 +166,11 @@ func (bs builds) put(b *build) error {
 		return fmt.Errorf("lambdamicrovm: encode %s's build record: %w", b.Name, err)
 	}
 
+	// NEVER ONE ITS READ REFUSES, as a run record: a build whose record cannot be read back is never ended.
+	if len(body) > maxRecord {
+		return fmt.Errorf("lambdamicrovm: %s's build record is %d bytes, past its bound of %d", b.Name, len(body), maxRecord)
+	}
+
 	if _, err := (durablefile.Installer{}).Install(bs.dir, b.Name+".json", 0o600, func(w io.Writer) error {
 		_, err := w.Write(body)
 

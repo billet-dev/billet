@@ -117,8 +117,9 @@ func checkLambdaMicroVMBlock(b *LambdaMicroVMConfig) []error {
 		}
 
 		if d, err := hex.DecodeString(c.Identity); err != nil || len(d) != 32 || strings.ToLower(c.Identity) != c.Identity {
-			errs = append(errs, fmt.Errorf("node.lambda_microvm.gateway.control.identity %q is not a SHA-256 in "+
-				"lower-case hex, as the gateway's log prints it", c.Identity))
+			// NEVER REPEATED IN AN ERROR: what was pasted in its place may be a key.
+			errs = append(errs, errors.New("node.lambda_microvm.gateway.control.identity is not a SHA-256 in "+
+				"lower-case hex, as the gateway's log prints it"))
 		}
 	} else {
 		if s := b.Gateway.ControlSocket; s == "" || !filepath.IsAbs(s) || filepath.Clean(s) != s {

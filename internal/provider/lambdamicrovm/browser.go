@@ -671,14 +671,15 @@ func (p *Provider) keepOnce(ctx context.Context) error {
 	p.mu.Unlock()
 
 	for _, d := range again {
+		// ASKED ONCE THIS PASS, whatever its answer: a releasing record naming it asks nothing more, and
+		// a forget that failed is asked again at the next pass.
+		delete(holds, d)
+
 		if err := p.cfg.Gateway.Forget(ctx, d); err != nil {
 			errs = append(errs, fmt.Errorf("forget a released session held again: %w", err))
 
 			continue
 		}
-
-		// FORGOTTEN ONCE THIS PASS: a releasing record naming it asks nothing more.
-		delete(holds, d)
 
 		p.cfg.Log.Info("had the gateway forget a released session it held again")
 	}

@@ -1014,7 +1014,14 @@ func TestABusyNodeIsAnsweredBusyOrNotAdmitted(t *testing.T) {
 		waitFor(t, "a silent connection counted against its node", func() bool { return held() == i+1 })
 	}
 
-	// SILENT PAST ITS READ'S SECOND, still answered busy.
+	if got := held(); got != maxRemoteConnsPerNode {
+		t.Fatalf("%d of the node's silent connections still counted as the next was dialled, want %d", got,
+			maxRemoteConnsPerNode)
+	}
+
+	// SILENT PAST ITS READ'S SECOND, still answered busy, within that second and its own write's.
+	begun := time.Now()
+
 	c, err := dialer.DialContext(t.Context(), "tcp", r.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -1028,6 +1035,10 @@ func TestABusyNodeIsAnsweredBusyOrNotAdmitted(t *testing.T) {
 
 	if ans, err := readControlWithin[controlAnswer](c, maxAnswer); err != nil || ans.Error != controlRefusedBusy {
 		t.Errorf("a silent node past its share was answered %+v, %v, want busy", ans, err)
+	}
+
+	if waited := time.Since(begun); waited >= unlistedWait+2*time.Second {
+		t.Errorf("a silent node past its share was answered after %v, want within about %v", waited, unlistedWait)
 	}
 
 	// REMOVED SINCE ITS PEEK: not admitted, never busy.
@@ -1450,5 +1461,111 @@ func TestAForgetJoinsOneUnderWay(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("a forget did not answer within 10 s of the connections closing")
 		}
+	}
+}
+
+// A FORGET WAITS FOR AN EARLIER FORGET OF THE SAME DIGEST: a session registered again while the first
+// forget is still closing the earlier session's connections is forgotten, and that forget answers only
+// once the earlier session's are closed too.
+func TestAForgetWaitsForAnEarlierOneOfTheSameDigest(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	d := Digest(sha256.Sum256([]byte("again")))
+
+	if err := reg.Register("node:a", d, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	a, b := net.Pipe()
+	defer b.Close()
+
+	held := &closeHeld{Conn: a, began: make(chan struct{}), release: make(chan struct{})}
+
+	if _, release, err := reg.claimDigest(d, held, func() {}); err != nil {
+		t.Fatal(err)
+	} else {
+		defer release()
+	}
+
+	first := make(chan struct{})
+
+	go func() {
+		defer close(first)
+		reg.Forget("node:a", d)
+	}()
+
+	<-held.began
+
+	// REGISTERED AGAIN between the two forgets.
+	if err := reg.Register("node:a", d, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	second := make(chan struct{})
+
+	go func() {
+		defer close(second)
+		reg.Forget("node:a", d)
+	}()
+
+	select {
+	case <-second:
+		t.Error("a forget answered while an earlier forget of its digest was still closing its connections")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	close(held.release)
+
+	for _, done := range []chan struct{}{first, second} {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a forget did not answer within 10 s of the connections closing")
+		}
+	}
+}
+
+// A DIGEST ANOTHER REGISTRANT'S FORGET IS STILL CLOSING IS REFUSED TO ANOTHER: no node takes a session
+// whose connections another's forget has not yet ended; once closed, it is free.
+func TestADigestClosingIsRefusedToAnother(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	d := Digest(sha256.Sum256([]byte("another")))
+
+	if err := reg.Register("node:a", d, Rule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	a, b := net.Pipe()
+	defer b.Close()
+
+	held := &closeHeld{Conn: a, began: make(chan struct{}), release: make(chan struct{})}
+
+	if _, release, err := reg.claimDigest(d, held, func() {}); err != nil {
+		t.Fatal(err)
+	} else {
+		defer release()
+	}
+
+	first := make(chan struct{})
+
+	go func() {
+		defer close(first)
+		reg.Forget("node:a", d)
+	}()
+
+	<-held.began
+
+	if err := reg.Register("node:b", d, Rule{}); !errors.Is(err, ErrRegistrant) {
+		t.Errorf("another registrant registered a digest still closing: %v, want ErrRegistrant", err)
+	}
+
+	close(held.release)
+	<-first
+
+	if err := reg.Register("node:b", d, Rule{}); err != nil {
+		t.Errorf("a digest closed is refused to another registrant: %v", err)
 	}
 }

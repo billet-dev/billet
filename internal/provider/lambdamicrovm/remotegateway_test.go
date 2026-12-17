@@ -530,7 +530,12 @@ func TestARunRecordWithTheLargestListIsReadBack(t *testing.T) {
 	}
 
 	got, found, err := r.p.rs.get(spec.Name)
-	if err != nil || !found || len(got.Hosts) != 64 {
-		t.Errorf("the largest record read back: %v, %v, %d hosts", found, err, len(got.Hosts))
+	if err != nil || !found {
+		t.Fatalf("the largest record read back: %v, %v", found, err)
+	}
+
+	if !slices.Equal(got.Hosts, rec.Hosts) || !got.Registered || !got.Releasing {
+		t.Errorf("the largest record read back with %d hosts, registered %v, releasing %v; want it as written",
+			len(got.Hosts), got.Registered, got.Releasing)
 	}
 }

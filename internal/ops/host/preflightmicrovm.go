@@ -13,7 +13,7 @@ import (
 
 // checkLambdaMicroVM is `billet check`'s word on a lambda-microvm node (ADR-057): its golden's
 // billet, its gateway, its egress connector by the provider's own proof, and its image builder,
-// each said, a failure of any failing the check, since a node of them serves no session. A
+// each said, a failure of any failing the check, since a node's sessions need each proved. A
 // maintenance probe (an upgrade's, or its rollback's validation) asks AWS nothing and fails on
 // nothing of them, saying each: a gateway already down would otherwise roll back every upgrade,
 // the one that would mend it among them.

@@ -230,14 +230,15 @@ func (c *GatewayConfig) validateRemote() error {
 
 		names[n.Name] = true
 
-		for _, k := range n.Keys {
+		for i, k := range n.Keys {
+			// NEVER REPEATED IN AN ERROR: what was pasted in a key's place may be a private key.
 			if b, err := hex.DecodeString(k); err != nil || len(b) != 32 || strings.ToLower(k) != k {
-				return fmt.Errorf("nodes: %q's key %q is not a SHA-256 in lower-case hex, as billet node "+
-					"gateway-key prints it", n.Name, k)
+				return fmt.Errorf("nodes: %q's key %d is not a SHA-256 in lower-case hex, as billet node "+
+					"gateway-key prints it", n.Name, i+1)
 			}
 
 			if keys[k] {
-				return fmt.Errorf("nodes: the key %s is named twice", k)
+				return fmt.Errorf("nodes: %q's key %d is named twice", n.Name, i+1)
 			}
 
 			keys[k] = true

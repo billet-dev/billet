@@ -762,7 +762,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		}
 
 		// A LAMBDA-MICROVM NODE'S GATEWAY, CONNECTOR AND IMAGE BUILDER, by the provider's own proofs
-		// (ADR-057): a node of any of them unproved serves no session.
+		// (ADR-057): not every part a node's sessions need is proved while any of them is not.
 		if cfg.Node.Provider == config.ProviderLambdaMicroVM && cfg.Node.LambdaMicroVM != nil {
 			if err := checkLambdaMicroVM(ctx, env, cfg, skipNetworkProbes); err != nil {
 				return report, errors.Join(cacheFailure, err)

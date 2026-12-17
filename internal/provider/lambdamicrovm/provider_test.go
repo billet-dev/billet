@@ -358,8 +358,10 @@ type fakeGateway struct {
 	mu        sync.Mutex
 	held      map[browsergateway.Digest][]string
 	forgetErr error
-	order     *[]string
-	identity  [32]byte
+	// forgets counts every forget asked, answered or not.
+	forgets  int
+	order    *[]string
+	identity [32]byte
 	// probes is each probe the gateway was asked to present, as "url probe", probeErr what it
 	// answers, and probeBlock whether it answers only once its context ends (or the test's own
 	// guard passes), probeLeft how long that context had when it was asked.
@@ -413,6 +415,8 @@ func (g *fakeGateway) Register(_ context.Context, d browsergateway.Digest, hosts
 func (g *fakeGateway) Forget(_ context.Context, d browsergateway.Digest) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	g.forgets++
 
 	if g.forgetErr != nil {
 		return g.forgetErr
@@ -1502,9 +1506,18 @@ func TestAReleaseTheGatewayWasToldOfStaysReleased(t *testing.T) {
 
 	// A LATE REGISTRATION, a cancelled launch's landing after the release's forget, is forgotten by
 	// the keeper while the release stands, its MicroVM not yet proved ended.
+	forgets := func() int {
+		r.g.mu.Lock()
+		defer r.g.mu.Unlock()
+
+		return r.g.forgets
+	}
+
 	r.g.mu.Lock()
 	r.g.held[d] = []string{"example.com"}
 	r.g.mu.Unlock()
+
+	before := forgets()
 
 	if err := r.p.keepOnce(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1516,6 +1529,43 @@ func TestAReleaseTheGatewayWasToldOfStaysReleased(t *testing.T) {
 
 	if held {
 		t.Fatal("the keeper left a releasing session's late registration held")
+	}
+
+	// ONE FORGET A PASS, its record and the released set naming it both; and one asked whatever its
+	// answer, a failed one asked again at the next pass.
+	if n := forgets() - before; n != 1 {
+		t.Errorf("a pass asked %d forgets of one released session, want 1", n)
+	}
+
+	r.g.mu.Lock()
+	r.g.held[d] = []string{"example.com"}
+	r.g.forgetErr = errors.New("the gateway did not answer")
+	r.g.mu.Unlock()
+
+	before = forgets()
+
+	if err := r.p.keepOnce(t.Context()); err == nil {
+		t.Error("a pass whose forget failed answered no error")
+	}
+
+	if n := forgets() - before; n != 1 {
+		t.Errorf("a pass whose forget failed asked %d forgets, want 1", n)
+	}
+
+	r.g.mu.Lock()
+	r.g.forgetErr = nil
+	r.g.mu.Unlock()
+
+	if err := r.p.keepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.mu.Lock()
+	_, held = r.g.held[d]
+	r.g.mu.Unlock()
+
+	if held {
+		t.Fatal("the next pass did not forget what a failed one could not")
 	}
 
 	// A LAUNCH ASKED OF ITS NAME FINISHES THE RELEASE, and is a new run of a new token.

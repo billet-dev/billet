@@ -129,6 +129,12 @@ func (r *Registry) register(registrant string, d Digest, rule Rule) ([]held, err
 
 	s, ok := r.sessions[d]
 
+	// A DIGEST ANOTHER REGISTRANT'S FORGET IS STILL CLOSING is theirs until it is closed: a node never
+	// takes a session whose connections another's forget has not yet ended.
+	if c := r.closing[d]; !ok && c != nil && c.registrant != registrant {
+		return nil, ErrRegistrant
+	}
+
 	switch {
 	case !ok:
 		r.sessions[d] = &session{registrant: registrant, rule: rule, conns: map[net.Conn]context.CancelFunc{}}
@@ -209,6 +215,9 @@ func (r *Registry) Forget(registrant string, d Digest) {
 		r.closing = map[Digest]*closingSession{}
 	}
 
+	// A FORGET OF AN EARLIER SESSION OF THIS DIGEST STILL CLOSING (a registration landed between the
+	// two) is waited for too, so this one answers only once every connection of the digest is closed.
+	prev := r.closing[d]
 	c := &closingSession{registrant: registrant, done: make(chan struct{})}
 	r.closing[d] = c
 	r.mu.Unlock()
@@ -217,6 +226,10 @@ func (r *Registry) Forget(registrant string, d Digest) {
 		cancel()
 
 		_ = conn.Close()
+	}
+
+	if prev != nil && prev.registrant == registrant {
+		<-prev.done
 	}
 
 	r.mu.Lock()
