@@ -2,6 +2,7 @@ package host
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -108,5 +109,22 @@ func TestTheNodesGatewayKeyIsMadeOnceAndRotatedApart(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(local, "gateway-key")); !os.IsNotExist(err) {
 		t.Errorf("a key directory was made for a node whose gateway shares its host: %v", err)
+	}
+}
+
+// A ROTATION TAKES NO ARGUMENT: a promotion asked without its dashes is refused, never read as a rotate.
+func TestARotationTakesNoArgument(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	err := nodeGatewayKeyRotate(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, []string{"promote"},
+		func(string) (*config.Config, error) {
+			t.Error("a rotation with a stray argument read its configuration")
+
+			return nil, errors.New("not read")
+		})
+	if err == nil || !strings.Contains(err.Error(), "unexpected argument") {
+		t.Errorf("a rotation given an argument: %v, want refused", err)
 	}
 }

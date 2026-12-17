@@ -323,7 +323,14 @@ func (l *fakeLambda) Get(_ context.Context, id string) (awsmicrovm.MicroVM, erro
 func (l *fakeLambda) Terminate(_ context.Context, id string) error {
 	if l.terminating != nil {
 		close(l.terminating)
-		<-l.release
+
+		// BOUNDED, so a keeper that blocks on the name this terminate holds fails its test rather than
+		// hanging it.
+		select {
+		case <-l.release:
+		case <-time.After(30 * time.Second):
+			return errors.New("the fake's terminate was never let go")
+		}
 	}
 
 	l.mu.Lock()

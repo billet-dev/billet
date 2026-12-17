@@ -136,8 +136,8 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 		proveGatewayRefusals(ctx, control, askAWS, &proof)
 	}
 
-	if proof.Gateway != nil {
-		proof.RefusalsErr = errors.New("not proved: the gateway was not asked")
+	if proof.Gateway != nil && proof.RefusalsErr == nil {
+		proof.RefusalsErr = errors.New("not proved: the gateway's own check failed first")
 	}
 
 	if !askAWS {
