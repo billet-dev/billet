@@ -3026,7 +3026,7 @@ func (h *Host) heldBeside(key, iface string) (*attached, error) {
 		}
 	}
 
-	return nil, nil
+	return nil, nil //nolint:nilnil // held by none is not an error
 }
 
 // heldBesideErr is the refusal of iface, which held's rules hold beside another name, or which
