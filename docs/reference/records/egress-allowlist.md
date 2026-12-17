@@ -78,8 +78,29 @@ On 2026-11-09 the same probes ran in real Firecracker guests on 6.8: an `m8i.4xl
 
 Upgrading from tables without the bridge-port rule needed no converge: the node's next start added it, since its base script makes the tables what they should be in one transaction.
 
+## An open guest's chosen source (#1404)
+
+Measured on 2026-12-17 on the shared Linux test host: Ubuntu 24.04, kernel `7.0.0-1021-aws`, nftables 1.0.9. The guard was the role's `network.nft.j2`, rendered by ansible-core 2.21.2 with one bridge, `billet0` at 172.31.0.1/24. Everything ran in three namespaces made for the run and removed after it:
+- a host, with the bridge and an uplink whose default route is the outside;
+- a guest on the bridge at 172.31.0.10, also holding 203.0.113.9, an address it chose;
+- an outside, with a route back to anything and no reverse-path filter of its own, so what arrived there is what the host sent.
+
+The guest sent one UDP datagram from each address, and the host's uplink was captured as well.
+
+| Case | What left the host |
+|---|---|
+| The guard before #1404, `rp_filter` 2 (Ubuntu's default) | the guest's own datagram, masqueraded to the uplink's address, and the chosen one, from 203.0.113.9: un-NATed, carrying the address the guest chose |
+| The same guard, `rp_filter` 1 | the guest's own datagram alone |
+| The guard with #1404's drop, `rp_filter` 2 | the guest's own datagram alone, the drop counting the chosen one |
+
+So under the reverse-path filtering Ubuntu ships, which the role does not change, an open guest, which has no chain of its own, could send off the host from any address the host routes back. The guard now drops a bridge guest's forwarded packet whose source is outside its bridge's subnet, ahead of every other rule in forward, established flows included.
+
+`TestRealTheRolesGuardKeepsAGuestToItsBridgesSubnet` (`internal/egress`) makes that run on the rendered guard. It also takes the drop away by its handle and shows the chosen source leave, so the drop, and nothing else of the guard's or the kernel's, is what keeps it in. `guest-storage-check` pins the rule on every bridge, ahead of the established accept.
+
 ## What this did not prove
 
 - **The link-local frame from a real guest, with the rule alone between it and the host.** On a real tap the host's own `rp_filter` closed the path first, and it was not lowered for a tap to show the rule doing so; the namespace tests show that on both kernels.
 - **A guest harming a neighbour.** The ADR's list of what this does not do includes claiming a neighbour's DNS tuple first, and taking its MAC or address on the bridge. Those were read from the rules and the kernel's source and not run.
 - **At scale.** Seven guests at once, on one host.
+- **An open guest's chosen source from a real tap** (#1404). The measurement above used a veth on the bridge in place of a Firecracker tap. The forward hook and the masquerade judge a tap's packets as they judge a veth's, and that was read from the rules, not run.
+- **IPv6 from an open guest** (#1404). The role forwards IPv4 alone and gives its bridges no IPv6, so the drop judges IPv4. A host that forwards IPv6 for another reason is not covered.

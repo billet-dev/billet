@@ -96,6 +96,17 @@ table inet billet_guard {
   chain forward {
     type filter hook forward priority filter; policy accept;
 {#
+  A BRIDGE'S GUEST SENDS FROM ITS BRIDGE'S SUBNET OR NOT AT ALL (#1404), ahead of everything,
+  established flows included: the masquerade below rewrites only a source inside the subnet, and
+  Ubuntu's loose rp_filter, which the role does not change, forwards any source the host has a
+  route back to. Measured 2026-12-17 (nftables 1.0.9, kernel 7.0, this guard rendered, rp_filter
+  2): an open guest's datagram from an address it chose left the uplink un-NATed; strict
+  rp_filter stopped it, and so does this.
+#}
+{% for network in billet_networks %}
+    iifname {{ network.name | to_json }} ip saddr != {{ network.address }}/{{ network.prefix }} counter drop comment "billet guest forged source"
+{% endfor %}
+{#
   EACH LIMIT FOR BOTH KINDS OF GUEST: the bridges' guests, and the guests in namespaces of
   their own (a workspace's or a runner's fork's, behind a bw-* veth, ADR-060), one rule each,
   since one rule cannot match a set of names and a wildcard at once, both drawing on the
