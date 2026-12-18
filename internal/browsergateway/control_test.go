@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -245,18 +246,62 @@ func TestTheControlChannelTakesOnlyWhatItSpeaks(t *testing.T) {
 	}
 }
 
-// A PEER THE GATEWAY DOES NOT ADMIT IS ANSWERED NOTHING.
-func TestAPeerTheGatewayDoesNotAdmitIsAnsweredNothing(t *testing.T) {
+// A PEER THE GATEWAY DOES NOT ADMIT IS TOLD THAT ALONE (#2273), and its client says it is this
+// account, never a node's key or a message out of bound.
+func TestAPeerTheGatewayDoesNotAdmitIsToldThatAlone(t *testing.T) {
 	t.Parallel()
 
 	r := newControlRig(t, func(int) bool { return false })
 
-	if got := r.ask(t, `{"op":"identity"}`+"\n"); got != "" {
-		t.Errorf("a peer not admitted was answered %q", got)
+	// READ WITHOUT ASKING: the gateway answers a peer it refuses before it reads anything, and closes.
+	c, err := (&net.Dialer{}).DialContext(t.Context(), "unix", r.path)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if _, err := r.client.Identity(t.Context()); err == nil {
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := io.ReadAll(c)
+	_ = c.Close()
+
+	if err != nil || string(got) != `{"error":"peer"}`+"\n" {
+		t.Errorf("a peer not admitted was answered %q (%v), want the peer refusal alone", got, err)
+	}
+
+	id, err := r.client.Identity(t.Context())
+	if !errors.Is(err, ErrAccountNotAdmitted) || errors.Is(err, ErrNotAdmitted) {
+		t.Fatalf("a node not admitted: %v, want ErrAccountNotAdmitted alone", err)
+	}
+
+	if want := fmt.Sprintf("(uid %d)", os.Geteuid()); !strings.Contains(err.Error(), want) {
+		t.Errorf("the refusal %q does not name the account %s", err, want)
+	}
+
+	if id != ([32]byte{}) {
 		t.Error("a node not admitted learned an identity")
+	}
+}
+
+// A PEER THAT CLOSES WITHOUT A LINE is said apart from one whose message is out of bound (#2273).
+func TestAPeerThatClosesWithoutALineIsSaidApart(t *testing.T) {
+	t.Parallel()
+
+	if _, err := readControlWithin[controlAnswer](strings.NewReader(""), maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "closed without a message") {
+		t.Errorf("an empty read: %v, want the peer closed without a message", err)
+	}
+
+	long := strings.Repeat("x", maxAnswer+1) + "\n"
+	if _, err := readControlWithin[controlAnswer](strings.NewReader(long), maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "within its bound") {
+		t.Errorf("an oversized message: %v, want one out of bound", err)
+	}
+
+	if _, err := readControlWithin[controlAnswer](strings.NewReader(`{"error":""}`), maxAnswer); !errors.Is(err, ErrControl) ||
+		!strings.Contains(err.Error(), "within its bound") {
+		t.Errorf("a message with no end of line: %v, want one that is not one line", err)
 	}
 }
 

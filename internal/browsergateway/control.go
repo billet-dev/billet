@@ -115,10 +115,14 @@ const (
 // ErrControl is a request the gateway refused, or an answer the client could not read.
 var ErrControl = errors.New("browsergateway: the control channel refused")
 
+// ErrAccountNotAdmitted is a local gateway's answer that the account asking is not the one its file
+// admits (its node_uid), which its node runs as (#2273).
+var ErrAccountNotAdmitted = errors.New("browsergateway: the gateway does not admit this account")
+
 // ControlServer serves a gateway's control channel on a Unix socket: a node registers, forgets and
 // reads back its sessions, and asks the gateway's identity (the SHA-256 of its key's public key,
 // which a session's grant pins). Each connection's peer is the registrant, by its uid as the
-// kernel recorded it, and only a uid admit admits is answered at all.
+// kernel recorded it, and a uid admit does not admit is answered only that it is not.
 type ControlServer struct {
 	Registry *Registry
 	Identity [32]byte
@@ -195,8 +199,11 @@ func (s *ControlServer) handle(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 
+	// A PEER IT DOES NOT ADMIT IS TOLD SO (#2273), as a remote one is, and nothing else: a node's
+	// check run as another account then says which, not that the channel said nothing.
 	if !s.Admit(uid) {
 		s.Log.Info("the gateway's control channel refused a peer it does not admit", "uid", uid)
+		writeControl(conn, controlAnswer{Error: controlRefusedPeer})
 
 		return
 	}
@@ -421,6 +428,10 @@ func readControlWithin[T any](r io.Reader, limit int) (T, error) {
 	var v T
 
 	line, err := bufio.NewReaderSize(io.LimitReader(r, int64(limit)+1), 4096).ReadBytes('\n')
+	if errors.Is(err, io.EOF) && len(line) == 0 {
+		return v, fmt.Errorf("%w: the peer closed without a message", ErrControl)
+	}
+
 	if err != nil || len(line) > limit {
 		return v, fmt.Errorf("%w: a message that is not one line within its bound", ErrControl)
 	}
@@ -513,8 +524,14 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return controlAnswer{}, err
 	}
 
-	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return controlAnswer{}, fmt.Errorf("browsergateway: ask the gateway: %w", err)
+	// A GATEWAY THAT REFUSES THE PEER answers and closes before it reads the request, so a write that
+	// failed may have left that answer to read; any other failed write is the write's.
+	if _, werr := conn.Write(append(b, '\n')); werr != nil {
+		if ans, err := readControlWithin[controlAnswer](conn, maxAnswer); err == nil && ans.Error == controlRefusedPeer {
+			return ans, accountNotAdmitted()
+		}
+
+		return controlAnswer{}, fmt.Errorf("browsergateway: ask the gateway: %w", werr)
 	}
 
 	ans, err := readControlWithin[controlAnswer](conn, maxAnswer)
@@ -522,7 +539,19 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return controlAnswer{}, err
 	}
 
+	// THIS SOCKET'S PEER REFUSAL IS AN ACCOUNT'S, never a node's key, which only a remote one names.
+	if ans.Error == controlRefusedPeer {
+		return ans, accountNotAdmitted()
+	}
+
 	return controlAnswerErr(ans)
+}
+
+// accountNotAdmitted is a local gateway's peer refusal, naming the account the kernel records for
+// this process's end.
+func accountNotAdmitted() error {
+	return fmt.Errorf("%w (uid %d): its file's node_uid names the account it admits", ErrAccountNotAdmitted,
+		os.Geteuid())
 }
 
 // controlAnswerErr is ans, or the error its kind says: A REFUSAL IS ONE OF ITS KINDS, never the
