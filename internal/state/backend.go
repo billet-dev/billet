@@ -128,6 +128,11 @@ type backend interface {
 	// rather than inherit from a server or session default.
 	writeTxOptions() *sql.TxOptions
 
+	// readTxOptions is how an ordinary handle's read transaction (DB.View) begins:
+	// nil for the engine's own BEGIN where that is one snapshot already, or the
+	// options an engine must state so its several reads are one (#1098).
+	readTxOptions() *sql.TxOptions
+
 	// beginWrite runs inside a freshly begun write transaction, before anything
 	// else, and is what makes that transaction the only writer.
 	//

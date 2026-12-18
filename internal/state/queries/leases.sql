@@ -350,10 +350,11 @@ ON CONFLICT (tier) DO UPDATE SET generation = tier_releases.generation + 1;
 
 -- name: CountActiveRunnersAt :one
 -- CountActiveRunnerLeases, and the tier's release generation (zero for a tier
--- none of whose leases has closed), IN ONE STATEMENT. Two statements in one
--- transaction are two snapshots under PostgreSQL's READ COMMITTED, so a close
+-- none of whose leases has closed), IN ONE STATEMENT. Two statements in a
+-- transaction at PostgreSQL's READ COMMITTED are two snapshots, so a close
 -- landing between them would pair the count from before it with the
--- generation after it, and a drain would trust a count the close made wrong.
+-- generation after it, and a drain would trust a count the close made wrong. A View
+-- is one snapshot on either engine (#1098); the statement is one wherever it is read.
 -- The predicate is CountActiveRunnerLeases's, and a test holds them equal.
 SELECT CAST((SELECT COUNT(*) FROM leases l
               WHERE l.tier = @tier AND l.phase NOT IN ('done','failed') AND l.phase <> 'capacity'

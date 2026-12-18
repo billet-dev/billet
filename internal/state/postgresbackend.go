@@ -442,6 +442,20 @@ func (*postgresBackend) writeTxOptions() *sql.TxOptions {
 	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 }
 
+// readTxOptions begins every read at READ ONLY, REPEATABLE READ, stated in the BEGIN and
+// never inherited from default_transaction_isolation (#1098).
+//
+// ONE SNAPSHOT FOR EVERY READ OF A VIEW, which is what a View promises its caller: at READ
+// COMMITTED, a stock server's default, each statement takes its own, and two reads of one
+// View could straddle a writer's commit, the first seeing the ledger before it and the
+// second after. A read decides nothing it writes, so the snapshot taken at its first
+// statement is the one it should hold, unlike a write's (writeTxOptions). READ ONLY, which
+// never meets a serialization failure, and which refuses a write whatever the session's
+// default_transaction_read_only was set to.
+func (*postgresBackend) readTxOptions() *sql.TxOptions {
+	return &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+}
+
 // beginWrite takes a transaction-scoped advisory lock, and it is what makes this
 // backend's transactions mean what SQLite's mean.
 //
