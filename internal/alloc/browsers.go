@@ -282,7 +282,11 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				if !could && a.enforces(n.provider) && n.wire >= BrowserHostsWireVersion && a.browserSiteOffered(n.site) &&
 					n.provider == golden.Provider && (golden.Shared || present[n.name]) {
 					unready := !c.browsers && !n.provider.RunsJobs() && (c.store == "" || c.store == golden.StoreID)
-					unasked := c.browsers && c.store == golden.StoreID && !matching[n.name] && !other[n.name]
+					// ASKED ONLY WHERE IT WILL BE: an alias golden's fingerprint is asked of a host at
+					// GoldenFingerprintWireVersion or newer, a pinned one's of any, as the workspace
+					// controller asks them, so a host never asked is no wait.
+					willBeAsked := golden.PinnedImage() || n.wire >= GoldenFingerprintWireVersion
+					unasked := c.browsers && c.store == golden.StoreID && willBeAsked && !matching[n.name] && !other[n.name]
 					starting = starting || unready || unasked
 				}
 

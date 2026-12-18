@@ -239,3 +239,40 @@ func TestAListedSessionWaitsForAHostThatIsStarting(t *testing.T) {
 		t.Fatalf("a listed session that waits was recorded: %d sessions, %v", len(got), err)
 	}
 }
+
+// A HOST IS WAITED FOR ITS FINGERPRINT ONLY WHERE IT WILL BE ASKED (#2279): an alias golden's is
+// asked of a host at GoldenFingerprintWireVersion or newer, so one below it that says it runs
+// sessions is no wait (the list is not enforced), and one at it is.
+func TestAHostIsWaitedForItsFingerprintOnlyWhereItWillBeAsked(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		wire  int
+		waits bool
+	}{
+		{GoldenFingerprintWireVersion - 1, false},
+		{GoldenFingerprintWireVersion, true},
+	} {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGoldenOf(t, a, epoch, "browser-image@verified")
+		ctx := t.Context()
+
+		listed := aSessionRequest(newApp(t, a), g)
+		listed.AllowedHosts = []string{"example.com"}
+
+		reg := testRegistration(wsHost, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = tc.wire, tc.wire
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+
+		if _, err := a.RegisterNode(ctx, reg); err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		_, _, err := a.CreateBrowserSession(ctx, listed)
+		if waits := errors.Is(err, ErrBrowserHostStarting); waits != tc.waits {
+			t.Errorf("an alias golden's host at wire %d, not asked its fingerprint: %v, want a wait %v", tc.wire, err,
+				tc.waits)
+		}
+	}
+}

@@ -48,16 +48,23 @@ func newBrowserAllocator(t *testing.T, now func() time.Time) (*Allocator, int64)
 func publishedBrowserGolden(t *testing.T, a *Allocator, nodeEpoch int64) workspace.Golden {
 	t.Helper()
 
+	return publishedBrowserGoldenOf(t, a, nodeEpoch, browserImage)
+}
+
+// publishedBrowserGoldenOf is publishedBrowserGolden of image.
+func publishedBrowserGoldenOf(t *testing.T, a *Allocator, nodeEpoch int64, image string) workspace.Golden {
+	t.Helper()
+
 	ctx := t.Context()
 
 	g, b, err := a.RequestGoldenBuild(ctx, GoldenBuildRequest{
-		Kind: workspace.GoldenBrowser, Image: browserImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Kind: workspace.GoldenBrowser, Image: image, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
 	}
 
-	if g.Scope != workspace.BrowserScope(browserImage) || g.RepositoryID != 0 {
+	if g.Scope != workspace.BrowserScope(image) || g.RepositoryID != 0 {
 		t.Fatalf("a browser golden was recorded with scope %q and repository %d", g.Scope, g.RepositoryID)
 	}
 

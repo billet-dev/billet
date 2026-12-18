@@ -311,6 +311,12 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			alloc.KeepAliveWireVersion)
 	}
 
+	if VersionGoldenFingerprint != alloc.GoldenFingerprintWireVersion {
+		t.Errorf("nodeapi.VersionGoldenFingerprint = %d, alloc.GoldenFingerprintWireVersion = %d: a listed session "+
+			"would wait on a host's fingerprint for an alias golden it is never asked", VersionGoldenFingerprint,
+			alloc.GoldenFingerprintWireVersion)
+	}
+
 	if VersionBrowserHosts != alloc.BrowserHostsWireVersion {
 		t.Errorf("nodeapi.VersionBrowserHosts = %d, alloc.BrowserHostsWireVersion = %d: a host between the two "+
 			"would be placed a listed session whose start it is never sent", VersionBrowserHosts,

@@ -160,6 +160,15 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		}
 	}
 
+	// A QUOTA A LATER GOLDEN MET is still the 429 it is: the wait keeps it beneath.
+	exceeded := &application.Exceeded{Which: application.QuotaConcurrentSessions, Limit: 1}
+	if err := startRefusal(errors.Join(fmt.Errorf("golden g1: %w", starting), exceeded)); !errors.Is(err,
+		api.ErrBrowserHostStarting) {
+		t.Errorf("a wait beside a quota = %v, want ErrBrowserHostStarting", err)
+	} else if got, ok := errors.AsType[*application.Exceeded](err); !ok || got != exceeded {
+		t.Errorf("a wait beside a quota lost the quota's refusal: %v", err)
+	}
+
 	notEnforced := fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsNotEnforced)
 	if err := startRefusal(notEnforced); !errors.Is(err, api.ErrAllowedHostsNotEnforced) ||
 		errors.Is(err, api.ErrNoBrowserRoom) {
