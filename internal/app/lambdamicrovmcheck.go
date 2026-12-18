@@ -127,7 +127,14 @@ func ProveLambdaMicroVMNode(ctx context.Context, cfg *config.Config, deployment 
 
 		control := browsergateway.NewControl(b.Gateway.ControlSocket, uid)
 
-		if proof.Identity, err = control.Identity(ctx); err != nil {
+		if proof.Identity, err = control.Identity(ctx); errors.Is(err, browsergateway.ErrAccountNotAdmitted) {
+			// THE CHECK ASKS AS WHOEVER RAN IT, and the gateway admits the node's account alone.
+			proof.Gateway = fmt.Errorf("the gateway on %s does not admit the account this check runs as: run "+
+				"billet check as the account the node runs as (root for the packaged unit): %w",
+				b.Gateway.ControlSocket, err)
+
+			break
+		} else if err != nil {
 			proof.Gateway = fmt.Errorf("the gateway does not answer on %s: %w", b.Gateway.ControlSocket, err)
 
 			break

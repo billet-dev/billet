@@ -31,7 +31,7 @@ sudoedit /etc/billet-gateway/gateway.yaml
 | `listen` | where sessions reach it: an IP literal of this host and a port, never every address. Its own address is always denied to the sessions it carries |
 | `state_dir` | `/var/lib/billet-gateway`, the unit's state directory |
 | `control_socket` | `/run/billet-gateway/control.sock`, the path `billet-gateway.socket` listens on, byte for byte: the gateway refuses a socket handed it at another path |
-| `node_uid` | the one account whose registrations it takes: `0` for a node run as root, as `billet-node.service` runs it. Always written out |
+| `node_uid` | the one account whose registrations it takes: `0` for a node run as root, as `billet-node.service` runs it. Always written out. It answers any other account only that it does not admit it, so `billet check` on the node's host is run as the node's account (root for the packaged unit) |
 | `resolvers` | public resolvers it asks every name of, fully qualified, as `IP:port`. Never the host's stub, a link-local, private or shared address, or a VPC's resolver, which a security group does not govern |
 | `deny` | prefixes no session reaches, beside every address that is not public: the deployment's own public addresses (its control plane's, its nodes', its Elastic IP) |
 | `edge_origin` | the control plane's edge, as an `https` origin with no path (a name or a public IPv4 address, the default port left out), at which the gateway presents its sessions' egress probes: the one place its own probe may reach though `deny` names it. Leave it out and the gateway presents none (see below) |
