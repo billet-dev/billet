@@ -907,6 +907,11 @@ func (a *Allocator) MarkHomeRemovalEmptied(ctx context.Context, id, target, run,
 // that lost its claim never writes over the one that holds it.
 func (a *Allocator) NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error {
 	return a.homeRemovalRunWrite(ctx, id, func(q state.WriteOps) (int64, error) {
+		// A RECORD THIS LEDGER NEVER WROTE IS WRITTEN NOTHING, as a finish of it is not.
+		if _, _, err := removalWindow(ctx, q, id); err != nil {
+			return 0, err
+		}
+
 		return q.NoteHomeRemovalOfRun(ctx, ledgerdb.NoteHomeRemovalOfRunParams{ID: id, Run: run,
 			Detail: boundRemovalDetail(detail)})
 	})

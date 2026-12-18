@@ -1304,3 +1304,35 @@ func TestAMoveAndItsEventAreOneWrite(t *testing.T) {
 		}
 	}
 }
+
+// A RUN WRITES NOTHING TO A RECORD THIS LEDGER NEVER WROTE (#2274): its note, as its finish, is refused on a
+// removal whose record does not read as the ledger writes it, and the detail stays as it was.
+func TestARunWritesNothingToADamagedRecord(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err == nil {
+		err = a.ClaimHomeRemovalRun(ctx, r.ID, "", "run1", time.Now().Add(time.Hour))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE home_removals SET phase = 'bogus' WHERE id = $1`, r.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.NoteHomeRemovalOfRun(ctx, r.ID, "run1", "a word"); !errors.Is(err, ErrHomeRemovalDamaged) {
+		t.Errorf("a note to a damaged record answered %v; want ErrHomeRemovalDamaged", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || got.Detail == "a word" {
+		t.Errorf("the damaged record reads %+v, %v; want its detail as it was", got, err)
+	}
+}

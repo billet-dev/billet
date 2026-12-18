@@ -23,9 +23,12 @@ type removalLedgerFake struct {
 	// open is the id of a removal already open, and empty for none; openErr fails its read.
 	open    string
 	openErr error
-	// run is the run that last claimed a removal; claimErr refuses every claim.
+	// run is the run that last claimed a removal; claimErr refuses every claim; finished is the removal its run
+	// finished; readErr fails every read back.
 	run      string
 	claimErr error
+	finished string
+	readErr  error
 }
 
 func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, _, by string,
@@ -65,7 +68,7 @@ func (f *removalLedgerFake) OpenHomeRemoval(context.Context, int64, int64) (allo
 }
 
 func (f *removalLedgerFake) FinishHomeRemoval(_ context.Context, id, by, detail string) error {
-	f.calls = append(f.calls, "finish "+id+" by "+by+": "+detail)
+	f.calls = append(f.calls, "UNGUARDED finish "+id+" by "+by+": "+detail)
 
 	return nil
 }
@@ -105,12 +108,23 @@ func (f *removalLedgerFake) FinishHomeRemovalOfRun(_ context.Context, id, target
 	}
 
 	f.calls = append(f.calls, "finish "+id+" by "+by+": "+detail)
+	f.finished = id
 
 	return nil
 }
 
+// HomeRemoval reads a removal back as the fake's run left it: done once finished, else open.
+func (f *removalLedgerFake) HomeRemoval(_ context.Context, id string) (alloc.HomeRemoval, bool, error) {
+	if f.readErr != nil {
+		return alloc.HomeRemoval{}, false, f.readErr
+	}
+
+	return alloc.HomeRemoval{ID: id, Org: 9, User: 10, Backend: config.HomesCephFS, Place: "cephfs fsid homes/billet",
+		Open: f.finished != id, Phase: alloc.HomeRemovalDeleting, Run: f.run}, true, nil
+}
+
 func (f *removalLedgerFake) NoteHomeRemoval(_ context.Context, id, detail string) error {
-	f.calls = append(f.calls, "note "+id+" "+detail)
+	f.calls = append(f.calls, "UNGUARDED note "+id+" "+detail)
 
 	return nil
 }
@@ -308,6 +322,7 @@ type heldRemover struct {
 	entered  chan struct{}
 	release  chan struct{}
 	deadline time.Time
+	left     time.Duration
 	removed  int
 }
 
@@ -319,6 +334,7 @@ func (h *heldRemover) Remove(ctx context.Context, _ agentauth.Owner) error {
 	h.mu.Lock()
 	h.removed++
 	h.deadline, _ = ctx.Deadline()
+	h.left = time.Until(h.deadline)
 	h.mu.Unlock()
 
 	if h.entered != nil {
@@ -358,7 +374,12 @@ func TestACephFSRemovalIsHeldByItsRun(t *testing.T) {
 		done <- answer{r, err}
 	}()
 
-	<-held.entered
+	// THE RUN REACHES THE CLUSTER, or ends first, and says why.
+	select {
+	case <-held.entered:
+	case got := <-done:
+		t.Fatalf("the run ended before it asked the cluster: %+v, %v", got.r, got.err)
+	}
 
 	open, found, err := f.a.OpenHomeRemoval(ctx, 9, 10)
 	if err != nil || !found || open.Run == "" || open.Phase != alloc.HomeRemovalDeleting {
@@ -371,10 +392,11 @@ func TestACephFSRemovalIsHeldByItsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE CLUSTER ASKED ONLY BEFORE THE WINDOW ENDS: a deadline, and before it.
-	if held.deadline.IsZero() || !held.deadline.Before(until) {
-		t.Errorf("the cluster was asked under deadline %v, the run's window ending %v; want a deadline before it",
-			held.deadline, until)
+	// THE CLUSTER ASKED ONLY BEFORE THE WINDOW ENDS: a deadline, before it, and no further off than a step's
+	// bound when it was asked.
+	if held.deadline.IsZero() || !held.deadline.Before(until) || held.left <= 0 || held.left > removalStepBound {
+		t.Errorf("the cluster was asked under deadline %v (%v left), the run's window ending %v; want one before it, "+
+			"at most %v off", held.deadline, held.left, until, removalStepBound)
 	}
 
 	// ANOTHER RUN, and an abandon, while it holds it: refused, nothing removed.
@@ -436,11 +458,31 @@ func TestAnAbandonOfACephFSRemovalHoldsItAndWaitsOutAStep(t *testing.T) {
 
 	f.past()
 
-	var slept []time.Duration
+	var (
+		slept   []time.Duration
+		holding alloc.HomeRemoval
+	)
 
 	if err := abandonHomeRemoval(ctx, f.a, nil, r.ID, "operator cy", false, f.clock.now,
-		func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }); err != nil {
+		func(_ context.Context, d time.Duration) error {
+			slept = append(slept, d)
+			holding = removalOf(t, f.a, 10, r.ID)
+
+			// A RUN ASKED WHILE THE ABANDON WAITS: refused, the abandon's claim held.
+			if _, err := removeHomeOf(ctx, f.a, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now); !errors.Is(err,
+				alloc.ErrHomeRemovalRefused) {
+				t.Errorf("a run while the abandon waits: %v; want it refused", err)
+			}
+
+			f.clock.advance(d)
+
+			return nil
+		}); err != nil {
 		t.Fatalf("an abandon past the window: %v", err)
+	}
+
+	if !holding.Open || !strings.HasPrefix(holding.Run, "abandon.") {
+		t.Errorf("while the abandon waited the removal read %+v; want it open, held by the abandon", holding)
 	}
 
 	got := removalOf(t, f.a, 10, r.ID)
@@ -448,5 +490,118 @@ func TestAnAbandonOfACephFSRemovalHoldsItAndWaitsOutAStep(t *testing.T) {
 		!strings.HasPrefix(got.Run, "abandon.") {
 		t.Fatalf("the removal reads %+v, the abandon slept %v; want it abandoned under the abandon's own claim, "+
 			"after a step's whole window", got, slept)
+	}
+}
+
+// clockJumpLedger is a ledger whose clock jumps forward by jump as a run's delete is claimed, as a host's wall
+// clock may step while the run's monotonic deadline stands.
+type clockJumpLedger struct {
+	*alloc.Allocator
+	clock *tokenClock
+	jump  time.Duration
+}
+
+func (l clockJumpLedger) ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error {
+	err := l.Allocator.ClaimCephFSHomeRemovalDeleting(ctx, id, run, until)
+	l.clock.advance(l.jump)
+
+	return err
+}
+
+// A RUN WHOSE CLAIM PASSED BY THE WALL CLOCK ASKS THE CLUSTER NOTHING (#2274): its deadline is monotonic, and
+// a wall clock stepped past its window between its delete's claim and the cluster's ask is read again just
+// before it, so nothing is asked, and the removal stays open for the next run.
+func TestARunWhoseClaimPassedByTheWallClockAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	r, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, removalStepBound}, homes, 9, 10, "operator ana", "",
+		f.clock.now)
+	if err == nil || homes.removed != 0 || !r.Open {
+		t.Fatalf("a run whose claim passed by the wall clock: %+v, %v, %d asks of the cluster; want it refused, "+
+			"nothing asked, the removal open", r, err, homes.removed)
+	}
+
+	// A STEP OF PART OF IT: the cluster asked, under no more than what the wall clock leaves.
+	f.past()
+
+	jumped := 60 * time.Second
+	part := &heldRemover{}
+
+	if _, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jumped}, part, 9, 10, "operator ana", "",
+		f.clock.now); err != nil || part.removed != 1 || part.left > removalStepBound-jumped+time.Second {
+		t.Fatalf("a run whose wall clock stepped %v: %v, %d asks, %v left; want the cluster asked once under at most "+
+			"%v", jumped, err, part.removed, part.left, removalStepBound-jumped)
+	}
+}
+
+// A RUN THAT LOST ITS CLAIM RECORDS NOTHING (#2274): another run that claimed the removal once the first's
+// window passed carries it out and records it, and the first's finish, once its cluster answers, is refused;
+// the trail says the second's operator alone carried it out.
+func TestARunThatLostItsClaimRecordsNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	held := &heldRemover{entered: make(chan struct{}), release: make(chan struct{})}
+
+	var once sync.Once
+
+	release := func() { once.Do(func() { close(held.release) }) }
+	t.Cleanup(release)
+
+	type answer struct {
+		r   alloc.HomeRemoval
+		err error
+	}
+
+	done := make(chan answer, 1)
+
+	go func() {
+		r, err := removeHomeOf(ctx, f.a, held, 9, 10, "operator ana", "", f.clock.now)
+		done <- answer{r, err}
+	}()
+
+	select {
+	case <-held.entered:
+	case got := <-done:
+		t.Fatalf("the first run ended before it asked the cluster: %+v, %v", got.r, got.err)
+	}
+
+	// THE FIRST'S WINDOW PASSES; A SECOND CARRIES IT OUT.
+	f.past()
+
+	second, err := removeHomeOf(ctx, f.a, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now)
+	if err != nil || second.Open {
+		t.Fatalf("the second run: %+v, %v; want the removal done", second, err)
+	}
+
+	release()
+
+	first := <-done
+	if first.r.Open || first.r.Run == "" {
+		t.Errorf("the first run answers %+v, %v; want the removal as it stands, done by the other run", first.r,
+			first.err)
+	}
+
+	events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var carried []string
+
+	for _, e := range events {
+		if e.Kind == alloc.HomeRemovalCarriedOut {
+			carried = append(carried, e.Actor.Name)
+		}
+	}
+
+	if !slices.Equal(carried, []string{"operator bo"}) {
+		t.Errorf("the trail says the removal was carried out by %v; want operator bo alone", carried)
 	}
 }
