@@ -527,9 +527,10 @@ func sealPoolOrderTx(ctx context.Context, q state.WriteOps, order, node, request
 // release_contradicted, so a contradicted seal answers ErrPoolReleaseContradicted at every
 // ask until a person takes the host back and closes the order.
 //
-// IN A WRITE TRANSACTION, though it writes nothing: on PostgreSQL a read is READ COMMITTED,
-// so a contradiction could commit between reading the order's run and reading its node,
-// and every write holds the writer lock, so here none can.
+// IN A WRITE TRANSACTION, though it writes nothing: its reads follow the writer lock, so no
+// contradiction commits between reading the order's run and reading its node, and none is
+// older than the last write. A View would be one snapshot too (#1098), but one taken
+// without the lock.
 func (a *Allocator) PoolReleaseProof(ctx context.Context, order string) (releaseproof.Proof, error) {
 	var proof releaseproof.Proof
 

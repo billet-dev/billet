@@ -285,8 +285,8 @@ func sealingKeysOf(rows []ledgerdb.SealingKey, wraps map[string]int) []SealingKe
 // name and the registry does not: what a report or a backup judges which keys values
 // wait on from.
 //
-// THE COUNTS ARE READ BEFORE THE REGISTRY, so even at READ COMMITTED (an operator's
-// PostgreSQL handle) the two reads err only the safe way: a registry only gains keys,
+// THE COUNTS ARE READ BEFORE THE REGISTRY, so even were the two reads two snapshots (a View
+// is one on either engine, #1098) they would err only the safe way: a registry only gains keys,
 // so an id a counted data key names is in the registry read after it, and a key
 // rotated away from or retired between them still shows the use it had.
 func (a *Allocator) SealingKeysInUse(ctx context.Context) ([]SealingKey, []string, error) {

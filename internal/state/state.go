@@ -1494,7 +1494,9 @@ func (db *DB) PoolStats() Pools {
 // same reason Reader hands back a Querier rather than the pool.
 //
 // A TRANSACTION rather than bare queries, so a caller issuing several of them
-// sees one consistent snapshot instead of rows from either side of a commit.
+// sees one consistent snapshot instead of rows from either side of a commit: SQLite's
+// read transaction is one, and PostgreSQL's is begun REPEATABLE READ so it is one too,
+// whatever the server's default (#1098).
 func (db *DB) View(ctx context.Context, fn func(Querier) error) error {
 	return db.view(ctx, db.readTxOptions(), fn)
 }
@@ -1502,8 +1504,9 @@ func (db *DB) View(ctx context.Context, fn func(Querier) error) error {
 // ViewSnapshot is View in one snapshot of the ledger on either engine: an explicit READ ONLY
 // transaction at REPEATABLE READ, as an inspection's every read is, for a read whose several
 // statements must agree with each other (a measurement of the fleet another registration could
-// otherwise change between two of them on PostgreSQL, where an ordinary read is READ COMMITTED).
-// SQLite's read transaction is a snapshot already and accepts both options.
+// otherwise change between two of them). Every View is one snapshot now (#1098); this one names
+// the reason at its call site. SQLite's read transaction is a snapshot already and accepts both
+// options.
 func (db *DB) ViewSnapshot(ctx context.Context, fn func(Querier) error) error {
 	return db.view(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, fn)
 }
@@ -1734,9 +1737,10 @@ func admitInspectRead(ctx context.Context, query string) error {
 	return nil
 }
 
-// readTxOptions is how a read transaction begins: the engine's default for an
-// ordinary handle, and for an inspection an EXPLICIT READ ONLY transaction at
-// REPEATABLE READ.
+// readTxOptions is how a read transaction begins: what the engine states for an
+// ordinary handle (READ ONLY at REPEATABLE READ on PostgreSQL, #1098; SQLite's own
+// BEGIN), and for an inspection an EXPLICIT READ ONLY transaction at REPEATABLE READ
+// on either engine.
 //
 // READ ONLY BECAUSE THE SESSION DEFAULT CAN BE UNDONE: PostgreSQL's
 // default_transaction_read_only is a setting any statement on the connection
@@ -1749,7 +1753,7 @@ func admitInspectRead(ctx context.Context, query string) error {
 // a snapshot already and accepts both options (measured on the bundled driver).
 func (db *DB) readTxOptions() *sql.TxOptions {
 	if !db.inspect {
-		return nil
+		return db.backend.readTxOptions()
 	}
 
 	return &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
