@@ -96,7 +96,8 @@ const (
 	controlRefusedRequest    = "request"
 	controlRefusedRule       = "rule"
 	controlRefusedRegistrant = "registrant"
-	// controlRefusedPeer is a remote peer whose key the gateway's file does not list (#2200).
+	// controlRefusedPeer is a remote peer whose key the gateway's file does not list (#2200), or a
+	// local one whose account its node_uid does not name (#2273).
 	controlRefusedPeer = "peer"
 	// controlRefusedBusy is an admitted node holding as many of the gateway's slots as one node may.
 	controlRefusedBusy = "busy"
@@ -524,6 +525,11 @@ func (c *Control) ask(ctx context.Context, req controlRequest) (controlAnswer, e
 		return controlAnswer{}, err
 	}
 
+	return askOn(conn, b)
+}
+
+// askOn writes the request b as one line on conn and reads the local gateway's answer.
+func askOn(conn io.ReadWriter, b []byte) (controlAnswer, error) {
 	// A GATEWAY THAT REFUSES THE PEER answers and closes before it reads the request, so a write that
 	// failed may have left that answer to read; any other failed write is the write's.
 	if _, werr := conn.Write(append(b, '\n')); werr != nil {

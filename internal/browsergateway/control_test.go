@@ -284,6 +284,36 @@ func TestAPeerTheGatewayDoesNotAdmitIsToldThatAlone(t *testing.T) {
 	}
 }
 
+// failedWrite is a connection whose request cannot be written, as one the gateway closed, and whose
+// reads give what the gateway left before it closed.
+type failedWrite struct{ io.Reader }
+
+var errClosed = errors.New("the gateway closed its end")
+
+func (failedWrite) Write([]byte) (int, error) { return 0, errClosed }
+
+// A WRITE THAT FAILED IS ITS OWN ERROR unless the gateway left a peer refusal to read, which alone
+// replaces it (#2273): never another answer read as success, nor nothing read as a refusal.
+func TestAFailedWriteGivesWayOnlyToAPeerRefusal(t *testing.T) {
+	t.Parallel()
+
+	if _, err := askOn(failedWrite{strings.NewReader(`{"error":"peer"}` + "\n")}, []byte(`{"op":"identity"}`)); !errors.Is(err, ErrAccountNotAdmitted) {
+		t.Errorf("a refusal left before the close: %v, want ErrAccountNotAdmitted", err)
+	}
+
+	for name, left := range map[string]string{
+		"an identity": `{"identity":"` + strings.Repeat("ab", 32) + `"}` + "\n",
+		"a success":   `{}` + "\n",
+		"a refusal":   `{"error":"rule"}` + "\n",
+		"nothing":     "",
+	} {
+		if ans, err := askOn(failedWrite{strings.NewReader(left)}, []byte(`{"op":"identity"}`)); !errors.Is(err, errClosed) ||
+			ans.Identity != "" || ans.Error != "" || ans.Held != nil {
+			t.Errorf("%s left before the close: %+v, %v, want the write's own error and no answer", name, ans, err)
+		}
+	}
+}
+
 // A PEER THAT CLOSES WITHOUT A LINE is said apart from one whose message is out of bound (#2273).
 func TestAPeerThatClosesWithoutALineIsSaidApart(t *testing.T) {
 	t.Parallel()
@@ -293,7 +323,11 @@ func TestAPeerThatClosesWithoutALineIsSaidApart(t *testing.T) {
 		t.Errorf("an empty read: %v, want the peer closed without a message", err)
 	}
 
-	long := strings.Repeat("x", maxAnswer+1) + "\n"
+	// ONE OBJECT OF ITS BOUND AND ITS NEWLINE, a byte over, all of it read: only the length check
+	// refuses it.
+	head, tail := `{"error":"`, `"}`
+	long := head + strings.Repeat("x", maxAnswer-len(head)-len(tail)) + tail + "\n"
+
 	if _, err := readControlWithin[controlAnswer](strings.NewReader(long), maxAnswer); !errors.Is(err, ErrControl) ||
 		!strings.Contains(err.Error(), "within its bound") {
 		t.Errorf("an oversized message: %v, want one out of bound", err)
