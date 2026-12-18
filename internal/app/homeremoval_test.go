@@ -29,6 +29,8 @@ type removalLedgerFake struct {
 	claimErr error
 	finished string
 	readErr  error
+	// damaged reads every removal back as no record this ledger writes: a run with no window.
+	damaged bool
 }
 
 func (f *removalLedgerFake) BeginHomeRemoval(_ context.Context, org, user int64, backend, place, _, by string,
@@ -119,8 +121,22 @@ func (f *removalLedgerFake) HomeRemoval(_ context.Context, id string) (alloc.Hom
 		return alloc.HomeRemoval{}, false, f.readErr
 	}
 
-	return alloc.HomeRemoval{ID: id, Org: 9, User: 10, Backend: config.HomesCephFS, Place: "cephfs fsid homes/billet",
-		Open: f.finished != id, Phase: alloc.HomeRemovalDeleting, Run: f.run}, true, nil
+	if f.damaged {
+		return alloc.HomeRemoval{ID: id, Org: 9, User: 10, Backend: config.HomesCephFS,
+			Place: "cephfs fsid homes/billet", Open: true, Phase: alloc.HomeRemovalDeleting, Run: "lost"}, true, nil
+	}
+
+	// AS THE LEDGER WRITES ONE: removed once its run finished it, else open, and its claim, whose window the fake
+	// does not keep, not shown, as a record of no run.
+	r := alloc.HomeRemoval{ID: id, Org: 9, User: 10, Backend: config.HomesCephFS, Place: "cephfs fsid homes/billet",
+		Phase: alloc.HomeRemovalAdmitted}
+	if f.finished == id {
+		r.Removed, r.FinishedAt = true, "2026-12-17T09:00:00.000000000Z"
+	} else {
+		r.Open = true
+	}
+
+	return r, true, nil
 }
 
 func (f *removalLedgerFake) NoteHomeRemoval(_ context.Context, id, detail string) error {
@@ -402,10 +418,10 @@ func TestACephFSRemovalIsHeldByItsRun(t *testing.T) {
 	// ANOTHER RUN, and an abandon, while it holds it: refused, nothing removed.
 	other := &heldRemover{}
 
-	if _, err := removeHomeOf(ctx, f.a, other, 9, 10, "operator bo", "", f.clock.now); !errors.Is(err,
-		alloc.ErrHomeRemovalRefused) || other.removed != 0 {
-		t.Errorf("a second run while the first holds the removal: %v, %d removals; want it refused, none", err,
-			other.removed)
+	if got, err := removeHomeOf(ctx, f.a, other, 9, 10, "operator bo", "", f.clock.now); !errors.Is(err,
+		alloc.ErrHomeRemovalRefused) || other.removed != 0 || got.Run != open.Run {
+		t.Errorf("a second run while the first holds the removal: %+v, %v, %d removals; want it refused, none, the "+
+			"removal answered as it stands, held by the first", got, err, other.removed)
 	}
 
 	waited := false
@@ -518,11 +534,15 @@ func TestARunWhoseClaimPassedByTheWallClockAsksNothing(t *testing.T) {
 	ctx := t.Context()
 	homes := &heldRemover{}
 
-	r, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, removalStepBound}, homes, 9, 10, "operator ana", "",
-		f.clock.now)
-	if err == nil || homes.removed != 0 || !r.Open {
-		t.Fatalf("a run whose claim passed by the wall clock: %+v, %v, %d asks of the cluster; want it refused, "+
-			"nothing asked, the removal open", r, err, homes.removed)
+	for _, jump := range []time.Duration{removalStepBound, removalStepFence + time.Second} {
+		f.past()
+
+		r, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jump}, homes, 9, 10, "operator ana", "",
+			f.clock.now)
+		if err == nil || homes.removed != 0 || !r.Open {
+			t.Fatalf("a run whose wall clock stepped %v: %+v, %v, %d asks of the cluster; want it refused, nothing "+
+				"asked, the removal open", jump, r, err, homes.removed)
+		}
 	}
 
 	// A STEP OF PART OF IT: the cluster asked, under no more than what the wall clock leaves.
@@ -532,7 +552,8 @@ func TestARunWhoseClaimPassedByTheWallClockAsksNothing(t *testing.T) {
 	part := &heldRemover{}
 
 	if _, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jumped}, part, 9, 10, "operator ana", "",
-		f.clock.now); err != nil || part.removed != 1 || part.left > removalStepBound-jumped+time.Second {
+		f.clock.now); err != nil || part.removed != 1 || part.deadline.IsZero() || part.left <= 0 ||
+		part.left > removalStepBound-jumped+time.Second {
 		t.Fatalf("a run whose wall clock stepped %v: %v, %d asks, %v left; want the cluster asked once under at most "+
 			"%v", jumped, err, part.removed, part.left, removalStepBound-jumped)
 	}
@@ -603,5 +624,173 @@ func TestARunThatLostItsClaimRecordsNothing(t *testing.T) {
 
 	if !slices.Equal(carried, []string{"operator bo"}) {
 		t.Errorf("the trail says the removal was carried out by %v; want operator bo alone", carried)
+	}
+}
+
+// A RUN'S TIME LEFT IS SPENT BY A STALL AFTER IT IS READ (#2274): the deadline the cluster is asked under is the
+// instant the time left was read plus it, so a stall between reading it and asking spends it, rather than
+// starting it afresh. The wall clock steps first, so the time left is shorter than the run's own deadline, which
+// would otherwise bound the ask whatever became of the time left.
+func TestARunsTimeLeftIsSpentByAStall(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	const (
+		jump  = 60 * time.Second
+		stall = 2 * time.Second
+	)
+
+	// THE RUN'S SECOND READ OF THE CLOCK, the one its ask takes the time left from, stalls before answering.
+	var reads int
+
+	clock := func() time.Time {
+		reads++
+		if reads == 2 {
+			time.Sleep(stall)
+		}
+
+		return f.clock.now()
+	}
+
+	if _, err := removeHomeOf(ctx, clockJumpLedger{f.a, f.clock, jump}, homes, 9, 10, "operator ana", "",
+		clock); err != nil || homes.removed != 1 {
+		t.Fatalf("the run: %v, %d asks; want it done", err, homes.removed)
+	}
+
+	if want := removalStepBound - jump - stall + time.Second/2; homes.left <= 0 || homes.left > want {
+		t.Errorf("the cluster was asked with %v left after a %v step and a %v stall; want the stall spent from the "+
+			"time left, at most %v", homes.left, jump, stall, want)
+	}
+}
+
+// A RUN SUPERSEDED WHILE IT ASKED RECORDS NOTHING OVER THE RUN THAT HOLDS THE REMOVAL (#2274): its finish, held
+// to its own run, is refused while another run holds the still-open removal inside its own ask, which then
+// carries it out, and the trail says that run's operator alone carried it out.
+func TestARunSupersededWhileItAskedRecordsNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	type answer struct {
+		r   alloc.HomeRemoval
+		err error
+	}
+
+	// start runs a removal by by, the cluster held, and answers what it ends with and the one way to let it go.
+	start := func(by string, held *heldRemover) (chan answer, func()) {
+		done := make(chan answer, 1)
+
+		var once sync.Once
+
+		release := func() { once.Do(func() { close(held.release) }) }
+		t.Cleanup(release)
+
+		go func() {
+			r, err := removeHomeOf(ctx, f.a, held, 9, 10, by, "", f.clock.now)
+			done <- answer{r, err}
+		}()
+
+		select {
+		case <-held.entered:
+		case got := <-done:
+			t.Fatalf("%s's run ended before it asked the cluster: %+v, %v", by, got.r, got.err)
+		}
+
+		return done, release
+	}
+
+	first := &heldRemover{entered: make(chan struct{}), release: make(chan struct{})}
+	firstDone, releaseFirst := start("operator ana", first)
+
+	f.past()
+
+	second := &heldRemover{entered: make(chan struct{}), release: make(chan struct{})}
+	secondDone, releaseSecond := start("operator bo", second)
+
+	holder, found, err := f.a.OpenHomeRemoval(ctx, 9, 10)
+	if err != nil || !found || holder.Run == "" {
+		t.Fatalf("the removal while the second run asks reads %+v, %t, %v", holder, found, err)
+	}
+
+	releaseFirst()
+
+	got := <-firstDone
+	if got.err == nil || !got.r.Open || got.r.Run != holder.Run {
+		t.Fatalf("the first run, superseded: %+v, %v; want its finish refused, the removal open under the second's "+
+			"run %s", got.r, got.err, holder.Run)
+	}
+
+	releaseSecond()
+
+	if got := <-secondDone; got.err != nil || got.r.Open || !got.r.Removed {
+		t.Fatalf("the second run: %+v, %v; want the removal done", got.r, got.err)
+	}
+
+	events, err := f.a.HomeRemovalEvents(ctx, 9, 10, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var carried []string
+
+	for _, e := range events {
+		if e.Kind == alloc.HomeRemovalCarriedOut {
+			carried = append(carried, e.Actor.Name)
+		}
+	}
+
+	if !slices.Equal(carried, []string{"operator bo"}) {
+		t.Errorf("the trail says the removal was carried out by %v; want operator bo alone", carried)
+	}
+}
+
+// A CEPHFS RUN READS ITS REMOVAL BACK AS THE LEDGER WRITES ONE (#2274): one that reads back damaged is said so,
+// never taken for done, whatever the run itself did.
+func TestACephFSRunReadsItsRemovalBackAsTheLedgerWritesOne(t *testing.T) {
+	t.Parallel()
+
+	a, homes := &removalLedgerFake{damaged: true}, &removerFake{}
+
+	if _, err := removeHomeOf(t.Context(), a, homes, 9, 10, "operator ana", "", time.Now); !errors.Is(err,
+		alloc.ErrHomeRemovalDamaged) {
+		t.Fatalf("a run whose removal reads back damaged: %v; want it said so", err)
+	}
+}
+
+// racingClaimLedger is a ledger on which another run carries the removal out just before this run claims it.
+type racingClaimLedger struct {
+	*alloc.Allocator
+	before func()
+}
+
+func (l racingClaimLedger) ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error {
+	l.before()
+
+	return l.Allocator.ClaimHomeRemovalRun(ctx, id, target, run, until)
+}
+
+// A RUN WHOSE CLAIM IS REFUSED ANSWERS THE REMOVAL AS IT STANDS (#2274): another run carried it out between
+// this run's admission and its claim, so this one asks the cluster nothing and answers the removal done.
+func TestARunWhoseClaimIsRefusedAnswersTheRemovalAsItStands(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	other := func() {
+		if _, err := removeHomeOf(ctx, f.a, &heldRemover{}, 9, 10, "operator bo", "", f.clock.now); err != nil {
+			t.Errorf("the other run: %v", err)
+		}
+	}
+
+	got, err := removeHomeOf(ctx, racingClaimLedger{f.a, other}, homes, 9, 10, "operator ana", "", f.clock.now)
+	if !errors.Is(err, alloc.ErrHomeRemovalRefused) || homes.removed != 0 || got.Open || !got.Removed {
+		t.Fatalf("a run whose claim was refused: %+v, %v, %d asks; want it refused, nothing asked, the removal "+
+			"answered done as it stands", got, err, homes.removed)
 	}
 }

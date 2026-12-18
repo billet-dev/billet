@@ -46,6 +46,8 @@ type HomeRemoval struct {
 	Open bool
 	// Abandoned is one an operator gave up, which proved nothing.
 	Abandoned bool
+	// Removed is one proved done: the ledger's own word for it, never read from Open and Abandoned both false.
+	Removed bool
 	// Detail is billet's own words for what became of it, or for what its last attempt
 	// could not tell.
 	Detail     string
@@ -99,6 +101,11 @@ func (r HomeRemoval) Window() (time.Time, error) {
 	}
 
 	switch {
+	case !r.Open && !r.Abandoned && !r.Removed:
+		return damaged("state, which is none of removing, removed and abandoned")
+	case r.Open && r.FinishedAt != "":
+		// AN OPEN REMOVAL NEVER CARRIES A FINISH: one that does was finished and reopened by no move of ours.
+		return damaged(fmt.Sprintf("finish at %s, which an open removal never carries", r.FinishedAt))
 	case !knownRemovalPhase(r.Phase):
 		return damaged(fmt.Sprintf("phase %q", r.Phase))
 	case (r.Run == "") != (r.AttemptedUntil == ""):
@@ -355,7 +362,8 @@ const MaxHomeRemovalAsker = 256
 func homeRemovalOf(r *ledgerdb.HomeRemoval) HomeRemoval {
 	return HomeRemoval{
 		ID: r.ID, Org: r.OrgID, User: r.UserID, Backend: r.Backend, Place: r.Place, RequestedBy: r.RequestedBy,
-		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned", Detail: r.Detail,
+		RequestedAt: r.RequestedAt, Open: r.State == "removing", Abandoned: r.State == "abandoned",
+		Removed: r.State == "removed", Detail: r.Detail,
 		FinishedAt: r.FinishedAt, Target: r.Target, Phase: r.Phase, AttemptedUntil: r.AttemptedUntil, Run: r.Run,
 	}
 }
@@ -783,9 +791,10 @@ func (a *Allocator) ClaimHomeRemovalRun(ctx context.Context, id, target, run str
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		// THE TIME A WINDOW IS JUDGED AT IS READ ONCE THE WRITE HOLDS THE LEDGER, never before it waited.
-		now := a.now()
-		if !until.After(now) {
+		// THE TIME A WINDOW IS JUDGED AT IS READ ONCE THE WRITE HOLDS THE LEDGER, never before it waited, and
+		// compared on the wall clock, which the ledger's windows are written in, never a monotonic reading.
+		now := a.now().Round(0)
+		if !until.Round(0).After(now) {
 			return fmt.Errorf("%w: a run of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
 		}
 
@@ -864,8 +873,8 @@ func (a *Allocator) homeRemovalStep(ctx context.Context, id string, until time.T
 	write func(q state.WriteOps, now string) (int64, error),
 ) error {
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
-		now := a.now()
-		if !until.After(now) {
+		now := a.now().Round(0)
+		if !until.Round(0).After(now) {
 			return fmt.Errorf("%w: a step of removal %s asks a window already passed", ErrHomeRemovalRefused, id)
 		}
 

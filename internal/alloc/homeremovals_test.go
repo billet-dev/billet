@@ -1336,3 +1336,26 @@ func TestARunWritesNothingToADamagedRecord(t *testing.T) {
 		t.Errorf("the damaged record reads %+v, %v; want its detail as it was", got, err)
 	}
 }
+
+// AN OPEN REMOVAL CARRYING A FINISH IS NO RECORD THIS LEDGER WROTE (#2274), nor one in no known state: each is
+// damaged, and nothing is decided from it.
+func TestAnOpenRemovalCarryingAFinishIsDamaged(t *testing.T) {
+	for name, r := range map[string]HomeRemoval{
+		"open with a finish": {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted,
+			FinishedAt: "2026-12-17T09:00:00.000000000Z"},
+		"in no known state": {ID: "r1", Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
+	} {
+		if _, err := r.Window(); !errors.Is(err, ErrHomeRemovalDamaged) {
+			t.Errorf("a removal %s reads %v; want it damaged", name, err)
+		}
+	}
+
+	for name, r := range map[string]HomeRemoval{
+		"open":    {ID: "r1", Open: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
+		"removed": {ID: "r1", Removed: true, Backend: config.HomesCephFS, Phase: HomeRemovalAdmitted},
+	} {
+		if _, err := r.Window(); err != nil {
+			t.Errorf("a removal %s reads %v; want it as the ledger writes one", name, err)
+		}
+	}
+}

@@ -184,15 +184,18 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 
 	until := now().Add(removalStepFence)
 
-	if err := a.ClaimHomeRemovalRun(stepCtx, removal.ID, "", run, until); err != nil {
-		return removal, err
+	runErr := a.ClaimHomeRemovalRun(stepCtx, removal.ID, "", run, until)
+	claimed := runErr == nil
+
+	if claimed {
+		runErr = a.ClaimCephFSHomeRemovalDeleting(stepCtx, removal.ID, run, until)
 	}
 
-	if err := a.ClaimCephFSHomeRemovalDeleting(stepCtx, removal.ID, run, until); err != nil {
-		return removal, err
+	asked := claimed && runErr == nil
+	if asked {
+		runErr = askCephFSRemoval(stepCtx, homes, removal, org, user, until.Add(removalStepBound-removalStepFence),
+			now)
 	}
-
-	runErr := askCephFSRemoval(stepCtx, homes, removal, org, user, until.Add(removalStepBound-removalStepFence), now)
 
 	// THE RECORD, whatever became of the run's deadline: only while the run holds the removal.
 	record, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -201,15 +204,18 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
 		"was revoked before"
 
-	if runErr == nil {
+	switch {
+	case asked && runErr == nil:
 		if err := a.FinishHomeRemovalOfRun(record, removal.ID, "", run, by, done); err != nil {
 			runErr = fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 		}
-	} else if noteErr := a.NoteHomeRemovalOfRun(record, removal.ID, run,
-		"the home's removal could not be proved: "+runErr.Error()); noteErr != nil &&
-		!errors.Is(noteErr, alloc.ErrHomeRemovalRefused) {
+	case claimed && runErr != nil:
 		// THE REMOVAL STAYS OPEN, saying what could not be told, only while this run holds it.
-		runErr = errors.Join(runErr, noteErr)
+		if noteErr := a.NoteHomeRemovalOfRun(record, removal.ID, run,
+			"the home's removal could not be proved: "+runErr.Error()); noteErr != nil &&
+			!errors.Is(noteErr, alloc.ErrHomeRemovalRefused) {
+			runErr = errors.Join(runErr, noteErr)
+		}
 	}
 
 	// AS IT STANDS NOW, read again whatever the run did; one that could not be read is said so, never
@@ -222,8 +228,15 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	case !found:
 		return removal, errors.Join(runErr, fmt.Errorf("%w: removal %s is not recorded", ErrRemovalUnread,
 			removal.ID))
-	case errors.Is(runErr, ErrHomeGoneUnrecorded) && !got.Open && !got.Abandoned:
-		// A FINISH WHOSE ANSWER WAS LOST, read back recorded done, is done.
+	}
+
+	// A RECORD THAT DOES NOT READ AS ONE THIS LEDGER WRITES says so, never taken for done or open.
+	if _, err := got.Window(); err != nil {
+		return got, errors.Join(runErr, err)
+	}
+
+	if errors.Is(runErr, ErrHomeGoneUnrecorded) && got.Removed {
+		// A FINISH WHOSE ANSWER WAS LOST, read back recorded removed, is done.
 		return got, nil
 	}
 
@@ -237,14 +250,23 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal alloc.HomeRemoval, org, user int64,
 	stop time.Time, now func() time.Time,
 ) error {
+	// THE TIME LEFT IS AN INSTANT, anchored where it was read: a pause after reading it spends it, rather than
+	// starting it afresh, and a command is not started once it has passed.
+	measured := time.Now()
+
 	left := stop.Round(0).Sub(now().Round(0))
 	if left <= 0 || ctx.Err() != nil {
 		return fmt.Errorf("the run's claim of removal %s had no time left by this host's clock, so the cluster was "+
 			"asked nothing; run the command again", removal.ID)
 	}
 
-	askCtx, cancel := context.WithTimeout(ctx, left)
+	askCtx, cancel := context.WithDeadline(ctx, measured.Add(left))
 	defer cancel()
+
+	if askCtx.Err() != nil {
+		return fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked, so it was asked "+
+			"nothing; run the command again", removal.ID)
+	}
 
 	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}); err != nil {
 		return err
