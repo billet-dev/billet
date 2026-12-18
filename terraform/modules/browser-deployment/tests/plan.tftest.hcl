@@ -979,6 +979,9 @@ run "a_gateway_of_its_own" {
   assert {
     condition = (aws_instance.gateway[0].private_ip == "10.42.0.11" && aws_instance.host.private_ip == "10.42.0.10" &&
       aws_instance.gateway[0].instance_type == "t4g.small" && aws_instance.gateway[0].iam_instance_profile == "browsers-test-gateway" &&
+      toset(aws_instance.gateway[0].vpc_security_group_ids) == toset(["sg-0gateway"]) &&
+      aws_iam_instance_profile.gateway[0].role == "browsers-test-gateway" && aws_iam_role.gateway[0].name == "browsers-test-gateway" &&
+      aws_iam_role_policy_attachment.gateway_session_manager[0].role == "browsers-test-gateway" &&
     aws_instance.host.iam_instance_profile == "browsers-test-host")
     error_message = "the gateway is not at .11 under a profile of its own, or the host moved off .10"
   }
@@ -1020,8 +1023,13 @@ run "a_gateway_of_its_own" {
 
   assert {
     condition = (toset(keys(aws_vpc_security_group_egress_rule.gateway_out_tcp)) == toset(["443", "80"]) &&
+      alltrue([for k, r in aws_vpc_security_group_egress_rule.gateway_out_tcp :
+      r.ip_protocol == "tcp" && r.from_port == tonumber(k) && r.to_port == tonumber(k) && r.cidr_ipv4 == "0.0.0.0/0" && r.security_group_id == "sg-0gateway"]) &&
       length(aws_vpc_security_group_egress_rule.gateway_out_dns) == 4 &&
-    aws_vpc_security_group_egress_rule.gateway_out_ntp[0].from_port == 123)
+      alltrue([for k, r in aws_vpc_security_group_egress_rule.gateway_out_dns :
+      r.from_port == 53 && r.to_port == 53 && contains(["1.1.1.1/32", "8.8.8.8/32"], r.cidr_ipv4) && r.security_group_id == "sg-0gateway"]) &&
+      aws_vpc_security_group_egress_rule.gateway_out_ntp[0].from_port == 123 && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].ip_protocol == "udp" &&
+    aws_vpc_security_group_egress_rule.gateway_out_ntp[0].security_group_id == "sg-0gateway")
     error_message = "the gateway does not let out what the sites its sessions reach need"
   }
 
