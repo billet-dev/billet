@@ -95,7 +95,8 @@ func (s Secret) MarshalJSON() ([]byte, error) { return json.Marshal(s.redacted()
 
 // Present presents p at its URL: the name resolved by resolve, its IPv4 address held to admit and
 // dialled by dial, over TLS verified by roots (nil, the system's), and answered 204. It follows no
-// redirect, reads nothing of the answer but its status, and is bounded by ctx alone.
+// redirect, reads nothing of the answer but its status, and is bounded by ctx alone: an answer
+// read once ctx has ended is never taken, whatever it says.
 func Present(ctx context.Context, p Probe,
 	resolve func(ctx context.Context, network, host string) ([]netip.Addr, error),
 	admit func(netip.Addr) error,
@@ -155,10 +156,33 @@ func Present(ctx context.Context, p Probe,
 	}
 	defer resp.Body.Close()
 
+	// JUDGED AS ITS STATUS ARRIVES, before its body is drained: a body that outlasts the bound does
+	// not turn an answer given within it into none.
+	verdict := judge(ctx, time.Now(), resp.StatusCode)
+
 	// NOTHING OF THE ANSWER IS READ OR QUOTED but its status.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // drained for the close alone
 
-	switch resp.StatusCode {
+	return verdict
+}
+
+// judge is what an answer of status, read at now, says of a probe bounded by ctx.
+func judge(ctx context.Context, now time.Time, status int) error {
+	// AN ANSWER PAST THE BOUND IS NONE: net/http hands back a response that raced its context's end
+	// (measured: Go 1.26's persistConn.roundTrip, #2281), and a deadline's context is told it ended
+	// on a goroutine of its own. So a deadline is judged by the time the answer was read, and any
+	// other end of the context by the context: a probe is recorded only where the edge answered
+	// within its bound.
+	deadline, hasDeadline := ctx.Deadline()
+	if hasDeadline && !now.Before(deadline) {
+		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.DeadlineExceeded)
+	}
+
+	if err := ctx.Err(); err != nil && (!hasDeadline || !errors.Is(err, context.DeadlineExceeded)) {
+		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.Cause(ctx))
+	}
+
+	switch status {
 	case http.StatusNoContent:
 		return nil
 	case http.StatusNotFound:
@@ -166,7 +190,7 @@ func Present(ctx context.Context, p Probe,
 	case http.StatusConflict:
 		return ErrMismatch
 	default:
-		return fmt.Errorf("%w: it answered %d", ErrAnswer, resp.StatusCode)
+		return fmt.Errorf("%w: it answered %d", ErrAnswer, status)
 	}
 }
 
