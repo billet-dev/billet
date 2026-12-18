@@ -90,8 +90,15 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			}
 
 			// REMOVED WHERE IT CAN BE, so runs do not pile up on the shared cluster: whichever incarnation is there,
-			// which under this run's own deployment is this run's.
-			if h.RemovalAvailable(context.WithoutCancel(ctx)) == nil {
+			// which under this run's own deployment is this run's. Where removal is expected, a probe that fails is
+			// a failure of the test, never a home left quietly.
+			available := h.RemovalAvailable(context.WithoutCancel(ctx))
+			if available != nil && expect == "present" {
+				t.Errorf("cleanup could not probe removal for %s: %v; its home is left: subvolume %s", o, available,
+					h.Name(o))
+			}
+
+			if available == nil {
 				incarnation, err := h.Incarnation(context.WithoutCancel(ctx), o)
 				if err == nil {
 					err = h.Remove(context.WithoutCancel(ctx), o, incarnation, readyNow)
@@ -103,7 +110,13 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			}
 
 			if err := h.subvolumeAbsent(context.WithoutCancel(ctx), h.Name(o)); err != nil {
-				t.Logf("LEFT for the cluster's owner: subvolume %s in %s/%s (%v)", h.Name(o), cfg.FS, cfg.Group, err)
+				if expect == "present" {
+					t.Errorf("LEFT for the cluster's owner: subvolume %s in %s/%s (%v)", h.Name(o), cfg.FS, cfg.Group,
+						err)
+				} else {
+					t.Logf("LEFT for the cluster's owner: subvolume %s in %s/%s (%v)", h.Name(o), cfg.FS, cfg.Group,
+						err)
+				}
 			}
 		}
 	})

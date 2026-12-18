@@ -1860,9 +1860,24 @@ func TestARestoredCephFSRemovalRemovesNoHomeGivenSince(t *testing.T) {
 				cluster.home)
 		}
 
-		if open, found, err := f.a.OpenHomeRemoval(ctx, 9, 10); err != nil || !found || open.ID != r.ID ||
-			open.Target != bound {
-			t.Fatalf("%s: the restored removal reads %+v, %t, %v; want it open as restored", backup, open, found, err)
+		restored, found, err := f.a.OpenHomeRemoval(ctx, 9, 10)
+		if err != nil || !found || restored.ID != r.ID || restored.Target != bound {
+			t.Fatalf("%s: the restored removal reads %+v, %t, %v; want it open as restored", backup, restored, found,
+				err)
+		}
+
+		// AND A COMMAND NAMING NO REMOVAL, which goes on with the one open, refused the same way, the removal as
+		// it was restored.
+		if _, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", "", f.clock.now,
+			f.sleepFor); !errors.Is(err, alloc.ErrHomeRemovalRefused) || len(cluster.removed) != removed ||
+			cluster.home != homeSince {
+			t.Fatalf("%s: an unnamed command against the restored removal: %v, removed %v; want it refused, nothing "+
+				"removed", backup, err, cluster.removed)
+		}
+
+		if after, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || after != restored {
+			t.Fatalf("%s: after the unnamed command the removal reads %+v, %v; want it as restored, %+v", backup,
+				after, err, restored)
 		}
 	}
 }
@@ -2622,5 +2637,32 @@ func TestAnAbandonMakesNoDeploymentIdentity(t *testing.T) {
 
 	if _, found, err := state.PeekDeploymentID(dir); err != nil || found {
 		t.Fatalf("after the abandon, the identity directory holds one (%t, %v); want none made", found, err)
+	}
+}
+
+// A RUN THAT COULD NOT READ THE HOME NAMES THE REMOVAL OPEN (#2278): a removal open while the owner's home could not
+// be read is answered beside the error, so its operator goes on with it by its id, and nothing more is done.
+func TestARunThatCouldNotReadTheHomeNamesTheRemovalOpen(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	r, err := f.a.BeginHomeRemoval(ctx, 9, 10, config.HomesCephFS, "cephfs fsid homes/billet", homeFirst,
+		"operator ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cluster := &incarnationCluster{home: homeFirst, readErr: errors.New("signal: killed")}
+
+	got, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator bob", "", f.clock.now, f.sleepFor)
+	if err == nil || got.ID != r.ID || !got.Open || !strings.Contains(err.Error(), r.ID) || len(cluster.removed) != 0 {
+		t.Fatalf("a run that could not read the home: %+v, %v, removed %v; want the open removal named, nothing done",
+			got, err, cluster.removed)
+	}
+
+	if after, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || after.Run != "" || after.Phase != alloc.HomeRemovalAdmitted {
+		t.Fatalf("the open removal reads %+v, %v; want it untouched", after, err)
 	}
 }

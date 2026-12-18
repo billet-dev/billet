@@ -165,6 +165,40 @@ func ledgerOf(ctx context.Context, ledger LedgerBinding, deployment string) erro
 	return nil
 }
 
+// beforeAdmission is a run that stopped on err before anything was admitted: the owner's open removal named beside
+// it, since starts wait on it while it stays open, so its operator goes on with it by its id; one named, only as
+// itself, refused where it is not the open one; and a ledger that could not be read said as that, never as none.
+func beforeAdmission(ctx context.Context, a homeRemovalLedger, org, user int64, expect string, err error) (
+	alloc.HomeRemoval, error,
+) {
+	open, found, openErr := a.OpenHomeRemoval(ctx, org, user)
+
+	switch {
+	case openErr != nil && expect != "":
+		// COULD-NOT-TELL WHETHER THE ONE NAMED IS OPEN, said as that beside the cluster's answer.
+		return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether removal %s is open could not be read: %w",
+			expect, openErr))
+	case openErr != nil:
+		// COULD-NOT-TELL WHETHER ONE IS OPEN, which may be holding the owner's workspaces: never said as none.
+		return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether a removal of the owner's home is open "+
+			"could not be read: %w", openErr))
+	case !found && expect != "":
+		return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; "+
+			"none is begun in its place", alloc.ErrHomeRemovalRefused, expect)
+	case found && expect != "" && open.ID != expect:
+		return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; "+
+			"none is begun in its place", alloc.ErrHomeRemovalRefused, expect, open.ID)
+	case found:
+		err = fmt.Errorf("removal %s is open and waits for this: %w", open.ID, err)
+	}
+
+	if errors.Is(err, ceph.ErrRemovalUnavailable) {
+		return open, fmt.Errorf("%w: %w", ErrHomeRemovalUnavailable, err)
+	}
+
+	return open, err
+}
+
 // removeHomeOf is RemoveHomeRemoval over a ledger, a cluster and a clock a test replaces.
 //
 // A RUN OF ITS OWN, AS AN EFS REMOVAL'S IS (#2274): the removal is claimed by this run's id with a window,
@@ -187,38 +221,13 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	}
 
 	if err := homes.RemovalAvailable(ctx); err != nil {
-		// AN OPEN REMOVAL IS NAMED, since starts wait on it while it stays open; one named, only as itself.
-		open, found, openErr := a.OpenHomeRemoval(ctx, org, user)
-
-		switch {
-		case openErr != nil && expect != "":
-			// COULD-NOT-TELL WHETHER THE ONE NAMED IS OPEN, said as that beside the cluster's answer.
-			return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether removal %s is open could not be read: "+
-				"%w", expect, openErr))
-		case openErr != nil:
-			// COULD-NOT-TELL WHETHER ONE IS OPEN, which may be holding the owner's workspaces: never said as none.
-			return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether a removal of the owner's home is open "+
-				"could not be read: %w", openErr))
-		case openErr == nil && !found && expect != "":
-			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; "+
-				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect)
-		case openErr == nil && found && expect != "" && open.ID != expect:
-			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; "+
-				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect, open.ID)
-		case openErr == nil && found:
-			err = fmt.Errorf("removal %s is open and waits for this: %w", open.ID, err)
-		}
-
-		if errors.Is(err, ceph.ErrRemovalUnavailable) {
-			return open, fmt.Errorf("%w: %w", ErrHomeRemovalUnavailable, err)
-		}
-
-		return open, err
+		return beforeAdmission(ctx, a, org, user, expect, err)
 	}
 
 	place, err := homes.Where(ctx)
 	if err != nil {
-		return alloc.HomeRemoval{}, fmt.Errorf("where the home is reached could not be told: %w", err)
+		return beforeAdmission(ctx, a, org, user, expect,
+			fmt.Errorf("where the home is reached could not be told: %w", err))
 	}
 
 	begin := a.BeginHomeRemoval
@@ -234,7 +243,8 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	// and a resume that reads none finishes only on its absence's proof.
 	incarnation, err := homes.Incarnation(ctx, agentauth.Owner{Org: org, User: user})
 	if err != nil {
-		return alloc.HomeRemoval{}, fmt.Errorf("which home the owner has could not be told: %w", err)
+		return beforeAdmission(ctx, a, org, user, expect,
+			fmt.Errorf("which home the owner has could not be told: %w", err))
 	}
 
 	removal, err := begin(ctx, org, user, config.HomesCephFS, place, incarnation, by)
