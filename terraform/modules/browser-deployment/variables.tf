@@ -96,9 +96,9 @@ variable "gateway_instance" {
 }
 
 variable "gateway_instance_type" {
-  description = "The gateway instance's type, of host_architecture."
+  description = "The gateway instance's type, of host_architecture: null, the default, is t4g.small for arm64 and t3.small for amd64."
   type        = string
-  default     = "t4g.small"
+  default     = null
 }
 
 variable "gateway_root_gib" {
@@ -113,8 +113,8 @@ variable "gateway_control_port" {
   default     = 7443
 
   validation {
-    condition     = var.gateway_control_port >= 1024 && var.gateway_control_port <= 65535 && var.gateway_control_port != var.gateway_port
-    error_message = "gateway_control_port is an unprivileged port other than gateway_port."
+    condition     = var.gateway_control_port >= 1024 && var.gateway_control_port <= 65535 && (!var.gateway_instance || var.gateway_control_port != var.gateway_port)
+    error_message = "gateway_control_port is an unprivileged port, other than gateway_port where gateway_instance runs both on one instance."
   }
 }
 
@@ -137,11 +137,15 @@ variable "gateway_nodes" {
   }))
   default = []
 
+  # THE GATEWAY'S OWN GRAMMAR (internal/config/gateway.go): a name of lower-case letters, digits,
+  # dots, dashes and underscores, each name once, one or two keys each, each key once in the file.
   validation {
-    condition = alltrue([for n in var.gateway_nodes : length(n.keys) >= 1 && length(n.keys) <= 2 && alltrue([
-      for k in n.keys : can(regex("^[0-9a-f]{64}$", k))
-    ])])
-    error_message = "each of gateway_nodes names one or two keys, each 64 lower-case hex digits."
+    condition = alltrue([for n in var.gateway_nodes : can(regex("^[a-z0-9][a-z0-9._-]{0,62}$", n.name)) &&
+      length(n.keys) >= 1 && length(n.keys) <= 2 && alltrue([for k in n.keys : can(regex("^[0-9a-f]{64}$", k))])
+      ]) && length(distinct([for n in var.gateway_nodes : n.name])) == length(var.gateway_nodes) && length(distinct(flatten([
+        for n in var.gateway_nodes : n.keys
+    ]))) == length(flatten([for n in var.gateway_nodes : n.keys]))
+    error_message = "each of gateway_nodes is a name of lower-case letters, digits, dots, dashes and underscores, named once, with one or two keys of 64 lower-case hex digits, no key named twice."
   }
 }
 

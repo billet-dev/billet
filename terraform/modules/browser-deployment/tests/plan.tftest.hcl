@@ -977,8 +977,10 @@ run "a_gateway_of_its_own" {
   }
 
   assert {
-    condition     = aws_instance.gateway[0].private_ip == "10.42.0.11" && aws_instance.host.private_ip == "10.42.0.10"
-    error_message = "the gateway is not at .11, or the host moved off .10"
+    condition = (aws_instance.gateway[0].private_ip == "10.42.0.11" && aws_instance.host.private_ip == "10.42.0.10" &&
+      aws_instance.gateway[0].instance_type == "t4g.small" && aws_instance.gateway[0].iam_instance_profile == "browsers-test-gateway" &&
+    aws_instance.host.iam_instance_profile == "browsers-test-host")
+    error_message = "the gateway is not at .11 under a profile of its own, or the host moved off .10"
   }
 
   assert {
@@ -988,6 +990,7 @@ run "a_gateway_of_its_own" {
 
   assert {
     condition = (aws_eip_association.host.instance_id == "i-0gateway" && aws_eip_association.host_own[0].instance_id == "i-0host" &&
+      aws_eip_association.host.allocation_id == aws_eip.host.id && aws_eip_association.host_own[0].allocation_id == aws_eip.host_own[0].id &&
     output.egress_address == "198.51.100.7" && output.host_address == "198.51.100.8")
     error_message = "the Elastic IP is not the gateway's, or the host has no address of its own"
   }
@@ -999,7 +1002,7 @@ run "a_gateway_of_its_own" {
 
   assert {
     condition = (aws_vpc_security_group_egress_rule.host_out_control[0].cidr_ipv4 == "10.42.0.11/32" &&
-      aws_vpc_security_group_egress_rule.host_out_control[0].from_port == 7443 &&
+      aws_vpc_security_group_egress_rule.host_out_control[0].from_port == 7443 && aws_vpc_security_group_egress_rule.host_out_control[0].to_port == 7443 &&
       aws_vpc_security_group_egress_rule.host_out_control[0].ip_protocol == "tcp" &&
     aws_vpc_security_group_egress_rule.host_out_control[0].security_group_id == "sg-0host")
     error_message = "the host does not reach the gateway's control port at its address alone"
@@ -1007,10 +1010,10 @@ run "a_gateway_of_its_own" {
 
   assert {
     condition = (length(aws_vpc_security_group_ingress_rule.gateway_sessions) == 2 && alltrue([for i, r in aws_vpc_security_group_ingress_rule.gateway_sessions :
-      r.from_port == 3128 && r.ip_protocol == "tcp" && r.cidr_ipv4 == ["10.42.1.0/24", "10.42.2.0/24"][i] && r.security_group_id == "sg-0gateway"
+      r.from_port == 3128 && r.to_port == 3128 && r.ip_protocol == "tcp" && r.cidr_ipv4 == ["10.42.1.0/24", "10.42.2.0/24"][i] && r.security_group_id == "sg-0gateway"
       ]) &&
       aws_vpc_security_group_ingress_rule.gateway_control[0].referenced_security_group_id == "sg-0host" &&
-      aws_vpc_security_group_ingress_rule.gateway_control[0].from_port == 7443 &&
+      aws_vpc_security_group_ingress_rule.gateway_control[0].from_port == 7443 && aws_vpc_security_group_ingress_rule.gateway_control[0].to_port == 7443 &&
     aws_vpc_security_group_ingress_rule.gateway_control[0].security_group_id == "sg-0gateway")
     error_message = "the gateway admits something besides the sessions on its port and the host on its control port"
   }
@@ -1044,6 +1047,7 @@ run "a_gateway_of_its_own" {
       output.gateway_converge_inventory.billet_gateway_config.control_listen == "10.42.0.11:7443" &&
       output.gateway_converge_inventory.billet_gateway_config.node_uid == 0 &&
       output.gateway_converge_inventory.billet_gateway_config.nodes[0].name == "browsers-1" &&
+      output.gateway_converge_inventory.billet_gateway_config.nodes[0].keys[0] == "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" &&
       join(",", output.gateway_converge_inventory.billet_gateway_config.public_addresses) == "198.51.100.7" &&
       join(",", output.gateway_converge_inventory.billet_gateway_config.deny) == "198.51.100.7/32,198.51.100.8/32" &&
     join(",", output.gateway_converge_inventory.billet_gateway_host_addresses) == "10.42.0.11/32,198.51.100.7/32")
@@ -1066,10 +1070,103 @@ run "a_control_port_that_is_the_gateways_port_is_refused" {
   command = plan
 
   variables {
+    gateway_instance     = true
     gateway_control_port = 3128
   }
 
   expect_failures = [var.gateway_control_port]
+}
+
+# A DEPLOYMENT WITHOUT A GATEWAY OF ITS OWN keeps any gateway port it had, its control port unused.
+run "a_gateway_port_of_7443_stays_where_no_instance_listens_on_it" {
+  command = plan
+
+  variables {
+    gateway_port = 7443
+  }
+
+  assert {
+    condition     = length(aws_instance.gateway) == 0
+    error_message = "a gateway instance is planned"
+  }
+}
+
+# THE FIRST APPLY OF THE MOVE: the instance made, no identity or node yet, the node's control block
+# naming none, which the host role refuses until the second apply names it.
+run "the_first_apply_of_the_move_names_no_identity" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+  }
+
+  assert {
+    condition = (output.converge_inventory.billet_config.node.lambda_microvm.gateway.control.identity == "" &&
+    length(output.gateway_converge_inventory.billet_gateway_config.nodes) == 0)
+    error_message = "the first apply names an identity or a node it cannot know"
+  }
+}
+
+# AN amd64 HOST'S GATEWAY IS amd64 TOO, by default.
+run "an_amd64_gateway_by_default" {
+  command = plan
+
+  variables {
+    host_architecture  = "amd64"
+    host_instance_type = "t3.small"
+    gateway_instance   = true
+  }
+
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.gateway
+    values = { locations = ["eu-west-1b", "eu-west-1c"] }
+  }
+
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.host
+    values = { locations = ["eu-west-1b", "eu-west-1c"] }
+  }
+
+  assert {
+    condition     = aws_instance.gateway[0].instance_type == "t3.small"
+    error_message = "an amd64 host's gateway is not amd64's"
+  }
+}
+
+run "a_node_name_in_capitals_is_refused" {
+  command = plan
+
+  variables {
+    gateway_nodes = [{ name = "Browsers-1", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] }]
+  }
+
+  expect_failures = [var.gateway_nodes]
+}
+
+run "a_node_named_twice_is_refused" {
+  command = plan
+
+  variables {
+    gateway_nodes = [
+      { name = "browsers-1", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] },
+      { name = "browsers-1", keys = ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] },
+    ]
+  }
+
+  expect_failures = [var.gateway_nodes]
+}
+
+run "a_key_named_twice_is_refused" {
+  command = plan
+
+  variables {
+    gateway_nodes = [
+      { name = "browsers-1", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] },
+      { name = "browsers-2", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] },
+    ]
+  }
+
+  expect_failures = [var.gateway_nodes]
 }
 
 run "an_identity_that_is_not_a_digest_is_refused" {

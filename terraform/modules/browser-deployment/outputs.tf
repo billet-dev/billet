@@ -172,7 +172,7 @@ output "converge_inventory" {
     # NOTHING OF A GATEWAY on a host whose gateway has an instance of its own: the host role renders
     # none beside a node whose gateway names control.
     billet_gateway_config         = { for k, v in local.local_gateway_config : k => v if !var.gateway_instance }
-    billet_gateway_host_addresses = var.gateway_instance ? [] : ["${local.host_ip}/32", "${aws_eip.host.public_ip}/32"]
+    billet_gateway_host_addresses = [for a in ["${local.host_ip}/32", "${aws_eip.host.public_ip}/32"] : a if !var.gateway_instance]
 
     billet_config = merge(
       {

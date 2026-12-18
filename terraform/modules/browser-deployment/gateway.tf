@@ -128,7 +128,7 @@ resource "aws_instance" "gateway" {
   count = var.gateway_instance ? 1 : 0
 
   ami                    = data.aws_ssm_parameter.ubuntu.insecure_value
-  instance_type          = var.gateway_instance_type
+  instance_type          = local.gateway_type
   subnet_id              = aws_subnet.host.id
   private_ip             = local.gateway_ip
   vpc_security_group_ids = [aws_security_group.gateway[0].id]
@@ -158,7 +158,7 @@ resource "aws_instance" "gateway" {
 
     precondition {
       condition     = contains(local.gateway_zones, aws_subnet.host.availability_zone)
-      error_message = "The host's subnet is in ${aws_subnet.host.availability_zone}, which does not offer ${var.gateway_instance_type} for the gateway."
+      error_message = "The host's subnet is in ${aws_subnet.host.availability_zone}, which does not offer ${local.gateway_type} for the gateway."
     }
   }
 }
@@ -168,10 +168,12 @@ data "aws_ec2_instance_type_offerings" "gateway" {
 
   filter {
     name   = "instance-type"
-    values = [var.gateway_instance_type]
+    values = [local.gateway_type]
   }
 }
 
 locals {
+  # OF THE HOST'S ARCHITECTURE, whose Ubuntu image both instances boot.
+  gateway_type  = coalesce(var.gateway_instance_type, var.host_architecture == "arm64" ? "t4g.small" : "t3.small")
   gateway_zones = data.aws_ec2_instance_type_offerings.gateway.locations
 }

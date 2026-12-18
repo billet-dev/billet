@@ -100,7 +100,9 @@ resource "aws_eip_association" "host" {
   allocation_id = aws_eip.host.id
   instance_id   = var.gateway_instance ? aws_instance.gateway[0].id : aws_instance.host.id
 
-  depends_on = [aws_route.host_internet]
+  # THE HOST HAS ITS OWN ADDRESS BEFORE THIS ONE MOVES to the gateway: the README's move associates
+  # it first, by itself, which takes this one off the host as it goes on.
+  depends_on = [aws_route.host_internet, aws_eip_association.host_own]
 }
 
 # THE HOST'S OWN ADDRESS, where the gateway holds the deployment's: its subnet gives no public
