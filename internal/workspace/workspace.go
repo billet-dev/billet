@@ -395,6 +395,10 @@ type Workspace struct {
 	// written and a checkout is never resized. 0 is a charge the ledger cannot tell, never one
 	// of none.
 	VolumeBytes int64
+	// ReservedVolumeBytes is what was reserved for its checkout before it existed (#516): the
+	// size the node of the VMM that may create it says it creates one at, or for a recovery the
+	// most of that and what bounded the checkout before, where both are known. 0 is none.
+	ReservedVolumeBytes int64
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal

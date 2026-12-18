@@ -44,3 +44,34 @@ func TestACheckoutsSizeIsBelievedOnlyWhereAStartReadIt(t *testing.T) {
 		}
 	}
 }
+
+// A FIND'S SIZE IS BELIEVED ONLY OF A VMM IT FOUND RUNNING, AT THE WIRE THAT SAYS IT (#516), and only
+// as a size a device can have.
+func TestAFindsCheckoutSizeIsBelievedOnlyOfAVMMItFoundRunning(t *testing.T) {
+	t.Parallel()
+
+	const size = int64(1) << 35
+
+	at := nodeapi.VersionWorkspaceVolumeBytes
+
+	for _, tc := range []struct {
+		name string
+		wire int
+		res  *nodeapi.WorkspaceResult
+		want int64
+	}{
+		{"found running at the wire", at, &nodeapi.WorkspaceResult{Found: true, Running: true, CheckoutBytes: size}, size},
+		{"found running below the wire", at - 1, &nodeapi.WorkspaceResult{Found: true, Running: true,
+			CheckoutBytes: size}, 0},
+		{"found not running", at, &nodeapi.WorkspaceResult{Found: true, CheckoutBytes: size}, 0},
+		{"not found", at, &nodeapi.WorkspaceResult{Running: true, CheckoutBytes: size}, 0},
+		{"no whole sectors", at, &nodeapi.WorkspaceResult{Found: true, Running: true, CheckoutBytes: size + 1}, 0},
+		{"past the largest checkout", at, &nodeapi.WorkspaceResult{Found: true, Running: true,
+			CheckoutBytes: maxCheckoutBytes + 512}, 0},
+		{"no answer", at, nil, 0},
+	} {
+		if got := foundCheckoutBytes(tc.wire, tc.res); got != tc.want {
+			t.Errorf("%s: believed %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}

@@ -9,11 +9,11 @@ INSERT INTO workspaces
    (id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
     epoch, current_compute, forked_from, fork_view, branch, created_by, created_at, updated_at,
     owner_id, organisation_id, repository_id, network, ref, clone_state, conversation,
-    conversation_resumed, resume_home)
+    conversation_resumed, resume_home, reserved_volume_bytes)
 VALUES (@id, @owner, @organisation, @repository, @name, @golden_id, @volume, @volume_holder,
         @state, 0, @current_compute, @forked_from, @fork_view, @branch, @created_by,
         @created_at, @updated_at, @owner_id, @organisation_id, @repository_id, @network, @ref,
-        @clone_state, @conversation, @conversation_resumed, @resume_home);
+        @clone_state, @conversation, @conversation_resumed, @resume_home, @reserved_volume_bytes);
 
 -- name: ReadWorkspace :one
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
@@ -24,7 +24,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes
+       volume_bytes, reserved_volume_bytes
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -38,7 +38,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -56,7 +56,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -74,7 +74,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -215,7 +215,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
        home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at,
        start_waiting, start_waiting_since, suspend_refusal, egress_closed, egress_closed_since, egress_closed_compute,
-       volume_bytes
+       volume_bytes, reserved_volume_bytes
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -245,10 +245,11 @@ UPDATE workspaces
 -- written only on the row its writer read and only while it needs recovery, in the transaction
 -- that moves it to creating, which moves its epoch. Its checkout's size is forgotten (#516): the
 -- recovery's launch claims the checkout again and reads it again, and one a restored ledger still
--- names may have been deleted since, and is created again at whatever size its node creates.
+-- names may have been deleted since, and is created again at whatever size its node creates. What
+-- it reserves until then is its writer's (alloc.BeginRecover).
 UPDATE workspaces SET golden_id = @golden_id, recovered_at = @recovered_at, conversation = @conversation,
        conversation_resumed = @conversation_resumed, conversation_home = @conversation_home,
-       volume_bytes = 0
+       volume_bytes = 0, reserved_volume_bytes = @reserved_volume_bytes
  WHERE id = @id AND epoch = @epoch AND state = 'needs_recovery';
 
 -- name: SetWorkspaceSuspendHolders :execrows
@@ -500,6 +501,12 @@ UPDATE nodes
        forks_workspaces = @forks_workspaces, own_address = @own_address,
        workspace_volume_bytes = @workspace_volume_bytes
  WHERE name = @name;
+
+-- name: ReadNodeWorkspaceVolumeBytes :one
+-- The size a node's newest registration says it creates a workspace's checkout at (#516), 0 where
+-- it did not say: what a VMM placed on it reserves for a checkout it may create, read in the
+-- transaction that places it.
+SELECT workspace_volume_bytes FROM nodes WHERE name = @name;
 
 -- name: RecordWorkspaceVolumeBytes :execrows
 -- The size a started launch read its workspace's checkout at from its device (#516), recorded as
