@@ -75,6 +75,12 @@ const KeepAliveWireVersion = 91
 // older node is never sent the list, and a session with one never runs reaching more.
 const BrowserHostsWireVersion = 95
 
+// GoldenFingerprintWireVersion is the oldest wire a host is asked its fingerprint for a golden that
+// names its image by alias (nodeapi.VersionGoldenFingerprint, mirrored and held equal by the same
+// test): the workspace controller asks one below it only for a golden pinned to a generation, so a
+// listed session waits for a host's fingerprint only where it will be asked (#2279).
+const GoldenFingerprintWireVersion = 105
+
 // ApplicationGoldenWireVersion is the oldest wire a golden build that declares an
 // application is placed on (nodeapi.VersionApplicationStarts, #518, mirrored and held equal
 // by the same test): an older node would build the image alone, or take the claim of a

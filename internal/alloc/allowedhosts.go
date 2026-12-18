@@ -36,6 +36,14 @@ var ErrSessionTooLong = errors.New("alloc: no host that could run this session l
 var ErrAllowedHostsNotEnforced = errors.New("alloc: no host that runs browser sessions enforces a list of " +
 	"allowed hosts")
 
+// ErrBrowserHostStarting is a listed session where no host says it runs browser sessions yet but
+// a host whose compute is browser sessions alone (lambda-microvm, dev-docker) is live, enforces a
+// list and has not yet said it can start one, as it does once its gateway and its backend answer
+// (#2279): a wait, which it wraps with ErrNoCapacity, never ErrAllowedHostsNotEnforced, since that
+// host's next registration changes the answer.
+var ErrBrowserHostStarting = errors.New("alloc: the host that would run this session has not yet said it runs " +
+	"browser sessions")
+
 // ErrNoEnforcingHost is a listed session's golden that no host enforcing a list could run (#1031):
 // no room for that golden, which it wraps with ErrNoCapacity so a caller trying goldens goes on to
 // the next, and never ErrAllowedHostsNotEnforced, which is the session's answer only once every
@@ -241,12 +249,28 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 		}
 
 		enforced, err := a.allowedHostsEnforcedTx(ctx, db)
-		if err == nil && !enforced {
-			err = ErrAllowedHostsNotEnforced
+		if err == nil && !enforced.yes {
+			err = enforced.refusal()
 		}
 
 		return err
 	})
+}
+
+// listEnforced is whether a host enforces a session's list: yes, or, when none does, whether one
+// that will once it has started is live (#2279).
+type listEnforced struct {
+	yes, starting bool
+}
+
+// refusal is the answer of a list no host enforces now: a wait while a host that will is starting,
+// else ErrAllowedHostsNotEnforced.
+func (e listEnforced) refusal() error {
+	if e.starting {
+		return fmt.Errorf("%w: %w", ErrNoCapacity, ErrBrowserHostStarting)
+	}
+
+	return ErrAllowedHostsNotEnforced
 }
 
 // enforcesHosts says whether a node of provider enforces a browser session's list of allowed
@@ -290,24 +314,38 @@ func fitsBackendLife(provider config.ProviderKind, req BrowserSessionRequest) bo
 }
 
 // allowedHostsEnforcedTx says whether any live host that runs browser sessions, at a site that
-// offers them, enforces a list of allowed hosts (BrowserHostsWireVersion), whatever room it has.
-func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (bool, error) {
+// offers them, enforces a list of allowed hosts (BrowserHostsWireVersion), whatever room it has;
+// and, where none does, whether a live one that enforces lists and whose compute is browser
+// sessions alone has not yet said it runs them, which it does once it has started (#2279).
+func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (listEnforced, error) {
+	var out listEnforced
+
 	nodes, _, err := a.liveNodesGuarded(ctx, tx)
 	if err != nil {
-		return false, err
+		return out, err
 	}
 
 	caps, err := readWorkspaceCaps(ctx, tx)
 	if err != nil {
-		return false, err
+		return out, err
 	}
 
 	for _, n := range nodes {
-		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && a.enforces(n.provider) &&
-			a.browserSiteOffered(n.site) {
-			return true, nil
+		if n.wire < BrowserHostsWireVersion || !a.enforces(n.provider) || !a.browserSiteOffered(n.site) {
+			continue
+		}
+
+		if c, ok := caps[n.name]; ok && c.browsers {
+			return listEnforced{yes: true}, nil
+		}
+
+		// A HOST THAT RUNS NOTHING ELSE says it runs browser sessions once its gateway and its
+		// backend answer, at a registration soon after its first: until then it is starting.
+		// One of a kind that runs other work may never say so, and is no reason to wait.
+		if !n.provider.RunsJobs() {
+			out.starting = true
 		}
 	}
 
-	return false, nil
+	return out, nil
 }
