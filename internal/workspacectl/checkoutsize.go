@@ -40,6 +40,16 @@ func (c *Computes) foundCheckout(ctx context.Context, cmp workspace.Compute, byt
 	}
 }
 
+// wireOf is the wire node's registered process negotiated, 0 where none is registered.
+func (c *Computes) wireOf(node string) int {
+	target, ok := c.wire.WorkspaceTargetOf(node)
+	if !ok {
+		return 0
+	}
+
+	return target.Wire
+}
+
 // foundCheckoutBytes is the size a find answered with res read the checkout of a workspace's
 // running VMM at (#516), or 0 for none proved: only from a process at the wire that says it, of a
 // VMM it found running, as a device can have it.

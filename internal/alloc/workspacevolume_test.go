@@ -171,6 +171,7 @@ func TestARecoveryForgetsItsCheckoutsSizeAndReservesItOnlyWhereBounded(t *testin
 		want                     int64
 	}{
 		{"its read beats its new node", gib(32), gib(48), gib(16), gib(48)},
+		{"its reservation beats a smaller read and its new node", gib(64), gib(32), gib(16), gib(64)},
 		{"its new node beats its read", gib(32), gib(48), gib(64), gib(64)},
 		{"its reservation beats its new node, nothing read", gib(64), 0, gib(16), gib(64)},
 		{"its new node beats its reservation, nothing read", gib(16), 0, gib(64), gib(64)},
@@ -220,5 +221,64 @@ func TestARecoveryForgetsItsCheckoutsSizeAndReservesItOnlyWhereBounded(t *testin
 					got.VolumeBytes, got.ReservedVolumeBytes, tc.want)
 			}
 		})
+	}
+}
+
+// A CREATE RESERVES THE SIZE OF THE HOST IT IS PLACED ON, NEVER ANOTHER'S (#516): two hosts saying
+// two sizes reserve each workspace placed on one that one's, a create asked of a host included.
+func TestACreateReservesTheSizeOfTheHostItIsPlacedOn(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	const other = "ws-host-2"
+
+	register := func(name string, size int64) {
+		t.Helper()
+
+		reg := testRegistration(name, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+		reg.SuspendsWorkspaces, reg.WorkspaceVolumeBytes = true, size
+
+		e, err := a.RegisterNode(ctx, reg)
+		if err != nil {
+			t.Fatalf("RegisterNode %s: %v", name, err)
+		}
+
+		if err := a.RecordNodeFingerprint(ctx, name, e, wsImage, wsFingerprint); err != nil {
+			t.Fatalf("RecordNodeFingerprint %s: %v", name, err)
+		}
+	}
+
+	register(wsHost, int64(40*config.GiB))
+	register(other, int64(64*config.GiB))
+
+	// SHARED THROUGH THE STORE, so either host may restore it.
+	if err := a.MarkGoldenShared(ctx, g.ID); err != nil {
+		t.Fatalf("MarkGoldenShared: %v", err)
+	}
+
+	for _, host := range []string{other, wsHost} {
+		ws, c, err := a.CreateWorkspace(ctx, CreateRequest{
+			Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777,
+			Repository: "acme/test", Name: "on-" + host, GoldenID: g.ID, CreatedBy: "test", Host: host,
+		})
+		if err != nil {
+			t.Fatalf("CreateWorkspace on %s: %v", host, err)
+		}
+
+		want := int64(40 * config.GiB)
+		if host == other {
+			want = int64(64 * config.GiB)
+		}
+
+		if got := wsOf(t, a, ws.ID); c.Node != host || got.ReservedVolumeBytes != want || got.VolumeBytes != 0 {
+			t.Errorf("a create asked of %s was placed on %s, reserved %d and charged %d; want %d reserved, nothing read",
+				host, c.Node, got.ReservedVolumeBytes, got.VolumeBytes, want)
+		}
 	}
 }

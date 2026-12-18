@@ -5,8 +5,8 @@
 -- create, a fork or a recovery would otherwise be admitted against a sum that does not yet hold
 -- what it is about to write. `reserved_volume_bytes` is what the transaction that places the VMM
 -- that may create the checkout reserves for it: the size the placed node's registration says it
--- creates a checkout at, or for a recovery the most of that and what bounded the checkout before
--- (what was read, else what was reserved), only where both are known. It is kept apart from
+-- creates a checkout at, or for a recovery the most of that, what was read and what was reserved
+-- before, only where its node's size and one of the two before are known. It is kept apart from
 -- `volume_bytes`, the proved size, which a reservation never overwrites, since a figure read
 -- before a checkout exists is not what it will be. A workspace's charge is its proved size where
 -- one was read, else its reservation, else a size the ledger cannot tell. 0 is none reserved,

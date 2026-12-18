@@ -46,8 +46,9 @@ type scriptedWire struct {
 	// every launch's.
 	loseResume, loseLaunch bool
 	// found and running are what a find answers, and ended whether its node proved the instance
-	// ended (#1798).
+	// ended (#1798); foundBytes the size of the checkout it says the VMM holds (#516).
 	found, running, ended bool
+	foundBytes            int64
 	// incarnation is the node process registered now, and homes the homes backends it
 	// says it attaches.
 	incarnation string
@@ -346,7 +347,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 	switch kind {
 	case nodeapi.CommandWorkspaceFind:
 		res.Workspace.Found, res.Workspace.Running = w.found, w.running
-		res.Workspace.Ended = w.ended
+		res.Workspace.Ended, res.Workspace.CheckoutBytes = w.ended, w.foundBytes
 	case nodeapi.CommandWorkspaceSuspend:
 		res.Workspace.EndedHolders = w.endedHolders
 
@@ -904,6 +905,7 @@ func TestAResumeWhoseAnswerWasLostIsNeverSentAgain(t *testing.T) {
 			}
 
 			wire.loseResume, wire.found, wire.running = false, tc.found, tc.running
+			wire.foundBytes = 1 << 35
 
 			for range 4 {
 				if err := ctl.Pass(ctx); err != nil {
@@ -923,6 +925,12 @@ func TestAResumeWhoseAnswerWasLostIsNeverSentAgain(t *testing.T) {
 			if got.State != tc.want {
 				t.Fatalf("the workspace is %s after a lost resume answer when %s, want %s",
 					got.State, tc.name, tc.want)
+			}
+
+			// A RESUME FOUND RUNNING IS CHARGED THE CHECKOUT A FIND OF IT READ (#516), its next ordinary one.
+			if tc.want == workspace.StateRunning && got.VolumeBytes != 1<<35 {
+				t.Fatalf("a resume found running after its answer was lost is charged %d for its checkout, want %d",
+					got.VolumeBytes, 1<<35)
 			}
 
 			gens, err := a.Generations(ctx, ws.ID)

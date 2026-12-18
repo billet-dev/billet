@@ -2207,8 +2207,9 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 		}
 
 		// WHAT IT RESERVES UNTIL ITS LAUNCH READS ITS CHECKOUT AGAIN (#516): the checkout may exist,
-		// at what bounded it before, or be created again at its new node's size, so it is reserved
-		// the most of the two only where both are known; either unknown is a size it cannot tell.
+		// at what bounded it before (the most of what was read and reserved), or be created again at
+		// its new node's size, so it is reserved the most of the two only where both are known;
+		// either unknown is a size it cannot tell.
 		nodeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
 		if err != nil {
 			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
