@@ -176,6 +176,24 @@ func (r *Registry) Registered(registrant string) []Digest {
 	return out
 }
 
+// Held is how many sessions the gateway holds, every registrant's, those a forget is still ending
+// among them, since their connections are open until it has: what a restart of the gateway would
+// end.
+func (r *Registry) Held() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	n := len(r.sessions)
+
+	for d := range r.closing {
+		if _, ok := r.sessions[d]; !ok {
+			n++
+		}
+	}
+
+	return n
+}
+
 // Forget makes registrant's session d names unknown and ends every connection it holds, and what
 // each reaches out with: whatever it had open ends now, a lookup or a dial under way included, each
 // connection closed before Forget returns, and nothing it opens after is admitted. A session

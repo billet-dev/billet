@@ -155,9 +155,24 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 		}
 	}
 
+	// THE FILE IT RUNS: its start's, its nodes and public addresses replaced at each reload that
+	// takes them up, whose digests its host's converge asks (#2200).
+	running := &gatewayRunning{}
+	if err := running.set(cfg); err != nil {
+		_ = control.Close()
+		_ = sessions.Close()
+
+		if remoteL != nil {
+			_ = remoteL.Close()
+		}
+
+		return err
+	}
+
 	cs := &browsergateway.ControlServer{Registry: reg, Identity: identity, Admit: func(uid int) bool { return uid == nodeUID }, Log: log,
 		Remote:   remote,
-		Refusals: gatewayRefusals}
+		Refusals: gatewayRefusals,
+		Applied:  running.digests}
 
 	// A SESSION'S EGRESS PROBE, PRESENTED FROM THIS UNIT (#1565) as a session's traffic leaves, only
 	// at the edge its file names: with none, a probe is answered that it names none.
@@ -182,7 +197,7 @@ func serveGateway(ctx context.Context, cfg *config.GatewayConfig, log *slog.Logg
 	}
 
 	// A RELOAD ENDS NOTHING: it runs until the others have.
-	wg.Go(func() { gatewayReloads(ctx, cfg, run, remote, reg, log) })
+	wg.Go(func() { gatewayReloads(ctx, cfg, run, remote, reg, log, running) })
 	wg.Wait()
 
 	return errors.Join(errs[:]...)
@@ -289,7 +304,7 @@ func gatewayPublic(cfg *config.GatewayConfig) ([]netip.Addr, error) {
 // forgotten. A file it cannot read or that is not one keeps what it admitted, said loudly; a change
 // to anything else is said to need a restart, and is not taken up.
 func gatewayReloads(ctx context.Context, cfg *config.GatewayConfig, run GatewayRun,
-	remote *browsergateway.Admission, reg *browsergateway.Registry, log *slog.Logger,
+	remote *browsergateway.Admission, reg *browsergateway.Registry, log *slog.Logger, running *gatewayRunning,
 ) {
 	if run.Reloads == nil || run.Reread == nil {
 		return
@@ -302,50 +317,74 @@ func gatewayReloads(ctx context.Context, cfg *config.GatewayConfig, run GatewayR
 		case <-run.Reloads:
 		}
 
-		next, err := run.Reread()
-		if err != nil {
-			log.Error("the gateway's reload could not read its file, so it admits the nodes it admitted", "error", err)
+		// A RELOAD UNDER WAY IS WAITED FOR by an applied request (#2200), from its read through what
+		// it publishes, so the gateway never says a file it no longer admits by.
+		func() {
+			defer running.reloading()()
 
-			continue
-		}
-
-		// THE CHECKS OF ITS START, as `billet gateway check` makes them: a file the unit's reload would
-		// refuse is never taken by a signal sent another way.
-		euid := 0
-		if run.accountChecked {
-			euid = os.Geteuid()
-		}
-
-		if err := checkGatewayAs(next, euid); err != nil {
-			log.Error("the gateway's reload read a file its start would refuse, so it admits the nodes it admitted",
-				"error", err)
-
-			continue
-		}
-
-		if stale := gatewayRestartFields(cfg, next); len(stale) > 0 {
-			log.Warn("the gateway's reload takes up only its nodes and public addresses: the rest waits for a restart",
-				"changed", stale)
-		}
-
-		if remote == nil {
-			log.Info("the gateway's reload read its file; it serves no remote control channel, so admits no node "+
-				"from another host before a restart", "nodes", len(next.Nodes))
-
-			continue
-		}
-
-		public, err := gatewayPublic(next)
-		if err != nil {
-			log.Error("the gateway's reload could not read its public addresses, so it admits the nodes it admitted",
-				"error", err)
-
-			continue
-		}
-
-		removed := remote.Replace(reg, next.AdmittedKeys(), public)
-		log.Info("the gateway's reload read its file, and admits its nodes", "nodes", len(next.Nodes), "removed", removed)
+			gatewayReload(cfg, run, remote, reg, log, running)
+		}()
 	}
+}
+
+// gatewayReload takes up one reload: the nodes and public addresses its file names now replace those
+// remote admitted, and the file the gateway runs says them.
+func gatewayReload(cfg *config.GatewayConfig, run GatewayRun, remote *browsergateway.Admission,
+	reg *browsergateway.Registry, log *slog.Logger, running *gatewayRunning,
+) {
+	next, err := run.Reread()
+	if err != nil {
+		log.Error("the gateway's reload could not read its file, so it admits the nodes it admitted", "error", err)
+
+		return
+	}
+
+	// THE CHECKS OF ITS START, as `billet gateway check` makes them: a file the unit's reload would
+	// refuse is never taken by a signal sent another way.
+	euid := 0
+	if run.accountChecked {
+		euid = os.Geteuid()
+	}
+
+	if err := checkGatewayAs(next, euid); err != nil {
+		log.Error("the gateway's reload read a file its start would refuse, so it admits the nodes it admitted",
+			"error", err)
+
+		return
+	}
+
+	if stale := gatewayRestartFields(cfg, next); len(stale) > 0 {
+		log.Warn("the gateway's reload takes up only its nodes and public addresses: the rest waits for a restart",
+			"changed", stale)
+	}
+
+	if remote == nil {
+		log.Info("the gateway's reload read its file; it serves no remote control channel, so admits no node "+
+			"from another host before a restart", "nodes", len(next.Nodes))
+
+		return
+	}
+
+	public, err := gatewayPublic(next)
+	if err != nil {
+		log.Error("the gateway's reload could not read its public addresses, so it admits the nodes it admitted",
+			"error", err)
+
+		return
+	}
+
+	removed := remote.Replace(reg, next.AdmittedKeys(), public)
+
+	took := *cfg
+	took.Nodes, took.PublicAddresses = next.Nodes, next.PublicAddresses
+
+	// A FILE IT TOOK BUT CANNOT SAY leaves it saying the last one, which its host's converge
+	// reads as a reload not taken, and says so.
+	if err := running.set(&took); err != nil {
+		log.Error("the gateway took its reload's nodes and cannot say the file it runs", "error", err)
+	}
+
+	log.Info("the gateway's reload read its file, and admits its nodes", "nodes", len(next.Nodes), "removed", removed)
 }
 
 // gatewayRestartFields is each field of next, by its key, other than those a reload takes up, that
@@ -753,4 +792,71 @@ func hostAddresses() ([]netip.Addr, error) {
 	}
 
 	return out, nil
+}
+
+// GatewayHeld is how many sessions the gateway on this host holds, every node's, asked on its own
+// control socket held by account (#2200): what a restart of it would end, which its host's converge
+// reads before it restarts the gateway. An answer that does not say, or a socket not proved the
+// gateway's, is an error, never none.
+func GatewayHeld(ctx context.Context, socket, account string) (int, error) {
+	uid, err := gatewayUID(account)
+	if err != nil {
+		return 0, err
+	}
+
+	return browsergateway.NewControl(socket, uid).Held(ctx)
+}
+
+// gatewayRunning is the file a gateway runs, as its digests: its start's, its nodes and public
+// addresses its last reload's that took them up.
+type gatewayRunning struct {
+	// busy is held by a reload from its read through what it publishes, and taken to read by an
+	// applied request, which so never answers what a reload under way is replacing.
+	busy          sync.RWMutex
+	mu            sync.Mutex
+	full, restart [32]byte
+}
+
+// reloading holds the record for a reload under way, and is what lets it go.
+func (r *gatewayRunning) reloading() func() {
+	r.busy.Lock()
+
+	return r.busy.Unlock
+}
+
+func (r *gatewayRunning) set(cfg *config.GatewayConfig) error {
+	full, restart, err := cfg.Digests()
+	if err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.full, r.restart = full, restart
+
+	return nil
+}
+
+func (r *gatewayRunning) digests() ([32]byte, [32]byte) {
+	r.busy.RLock()
+	defer r.busy.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.full, r.restart
+}
+
+// GatewayApplied is the digests of the file the gateway on this host runs, asked on its own control
+// socket held by account (#2200): its host's converge compares them with its file's to know whether
+// the gateway took it. An answer that does not say, or a socket not proved the gateway's, is an
+// error.
+func GatewayApplied(ctx context.Context, socket, account string) ([32]byte, [32]byte, error) {
+	uid, err := gatewayUID(account)
+	if err != nil {
+		return [32]byte{}, [32]byte{}, err
+	}
+
+	return browsergateway.NewControl(socket, uid).Applied(ctx)
 }

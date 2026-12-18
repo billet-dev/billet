@@ -164,9 +164,17 @@ Hold App keys for deployments that hold none, and mint their installation tokens
 
 On a control-plane host configured with `server.token_broker`: make the key this host proves its deployment with, at `client_key_path`, and print the deployment, the key's fingerprint and the stanza to register at the broker. It refuses to replace a key that exists, because the broker knows it by fingerprint; `--show` prints an existing key's. An active-passive pair runs it on each host and registers both.
 
-### `billet gateway check --config gateway.yaml`
+### `billet gateway check --config gateway.yaml [--digests]`
 
-Whether the gateway would take its file: its own validation (one document, no key it lacks) and the checks its start makes (each resolver public by the rule its sessions are held to), saying how many nodes on other hosts it names; a file it would refuse fails, naming why. It says nothing of what a running gateway admits, which its journal says. The packaged unit's reload runs it before it signals the gateway, so `systemctl reload billet-gateway` of a file the gateway would not take fails, rather than leaving the nodes it admitted while saying it reloaded (#2200).
+Whether the gateway would take its file: its own validation (one document, no key it lacks) and the checks its start makes (each resolver public by the rule its sessions are held to), saying how many nodes on other hosts it names; a file it would refuse fails, naming why. It says nothing of what a running gateway admits, which its journal says. The packaged unit's reload runs it before it signals the gateway, so `systemctl reload billet-gateway` of a file the gateway would not take fails, rather than leaving the nodes it admitted while saying it reloaded (#2200). With `--digests` it prints, for a file it would take, only the two digests `billet gateway applied` prints of a running gateway.
+
+### `billet gateway applied [--socket PATH] [--account NAME]`
+
+The digests of the file the gateway on this host runs, asked on its control socket as `held` asks: `applied`, the SHA-256 of its file as it runs it (its start's, its `nodes` and `public_addresses` its last reload's that took them up), and `restart`, the same without those two, each over the file's one encoding. `billet gateway check --digests` prints the same two lines for a file, so where only `applied` differs a reload takes it up, and where `restart` differs only a restart does (#2200). It fails where the gateway could not say. Only the gateway's own host may ask it.
+
+### `billet gateway held [--socket PATH] [--account NAME]`
+
+How many sessions the gateway on this host holds, every node's, asked on its control socket (`/run/billet-gateway/control.sock` by default) as root, the socket proved the gateway's account's (`billet-gateway` by default): what a restart of the gateway would end, since a restart empties its registry and ends every connection through it (#2200). It prints `held N`, and fails, never answering none, where the gateway could not say: not running, a socket not proved the gateway's, or a gateway too old to be asked. Only the gateway's own host may ask it: a node on another host is refused it. The `browser_gateway` role restarts a running gateway only on its answer of `held 0`.
 
 ### `billet gateway serve --config gateway.yaml`
 

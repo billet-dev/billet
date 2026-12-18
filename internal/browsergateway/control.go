@@ -46,6 +46,15 @@ const (
 	// opProbe asks the gateway to present a session's egress probe at its edge (#1565), dialled
 	// from its own unit as the session's traffic leaves, so the edge records the address it saw.
 	opProbe = "probe"
+	// opHeld asks how many sessions the gateway holds, every registrant's: on its own socket alone,
+	// for its host's converge, which restarts it only while it holds none (#2200). A remote node is
+	// refused it, as it is told nothing of another's.
+	opHeld = "held"
+	// opApplied asks the digests of the file the gateway runs, whole and without what a reload
+	// takes up (config.GatewayConfig.Digests): its start's, its nodes and public addresses its last
+	// reload's. On its own socket alone, for its host's converge, which reloads it until it says it
+	// took its file (#2200).
+	opApplied = "applied"
 )
 
 // maxRefusalAddresses bounds the public addresses a refusals request names.
@@ -74,6 +83,12 @@ type controlAnswer struct {
 	Digests  []string  `json:"digests,omitempty"`
 	Identity string    `json:"identity,omitempty"`
 	Refusals []Refusal `json:"refusals,omitempty"`
+	// Held is a held request's answer, set whatever it counts, so an answer without it is none.
+	Held *int `json:"held,omitempty"`
+	// Applied and Restart are an applied request's answer: the digests of the file the gateway runs,
+	// whole and without what a reload takes up, in lower-case hex.
+	Applied string `json:"applied,omitempty"`
+	Restart string `json:"restart,omitempty"`
 }
 
 // The kinds of a refusal on the control channel.
@@ -115,6 +130,9 @@ type ControlServer struct {
 	// Probe presents a session's egress probe at its edge (#1565, Gateway.ProbeEgress); nil, for a
 	// gateway configured with no edge, answers that it names none (controlProbeEdge).
 	Probe func(ctx context.Context, url string, probe *egressprobe.Secret) error
+	// Applied is the digests of the file the gateway runs, whole and without what a reload takes up
+	// (#2200); nil refuses an applied request.
+	Applied func() ([32]byte, [32]byte)
 	// Remote admits ServeTLS's peers (#2200): each node by its key, and this host's public addresses,
 	// which a remote node's refusals request is proved against, since it cannot name them.
 	Remote *Admission
@@ -214,6 +232,12 @@ func (s *ControlServer) respond(ctx context.Context, conn net.Conn, req controlR
 		ans = controlAnswer{Error: controlRefusedRequest}
 	}
 
+	// HOW MANY SESSIONS THE GATEWAY HOLDS, AND THE FILE IT RUNS, are its own host's to ask, never a
+	// remote node's.
+	if remote && (req.Op == opHeld || req.Op == opApplied) {
+		ans = controlAnswer{Error: controlRefusedRequest}
+	}
+
 	if req.Op == opRefusals && ans.Error == "" {
 		proveCtx, cancel := context.WithTimeout(ctx, controlWait-time.Second)
 
@@ -261,7 +285,7 @@ const probeWithin = egressprobe.Within - 750*time.Millisecond
 // opName is op as a log may say it: one of the operations, or "other", never a peer's words.
 func opName(op string) string {
 	switch op {
-	case opRegister, opForget, opRegistered, opIdentity, opRefusals, opProbe:
+	case opRegister, opForget, opRegistered, opIdentity, opRefusals, opProbe, opHeld, opApplied:
 		return op
 	}
 
@@ -300,6 +324,24 @@ func (s *ControlServer) answer(registrant string, req controlRequest) controlAns
 		}
 
 		return controlAnswer{Identity: hex.EncodeToString(s.Identity[:])}
+	case opHeld:
+		// A REMOTE NODE'S IS REFUSED BY respond, which knows where it came from.
+		if req.Digest != "" || req.Open || req.Hosts != nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		held := s.Registry.Held()
+
+		return controlAnswer{Held: &held}
+	case opApplied:
+		// A REMOTE NODE'S IS REFUSED BY respond, which knows where it came from.
+		if req.Digest != "" || req.Open || req.Hosts != nil || s.Applied == nil {
+			return controlAnswer{Error: controlRefusedRequest}
+		}
+
+		full, restart := s.Applied()
+
+		return controlAnswer{Applied: hex.EncodeToString(full[:]), Restart: hex.EncodeToString(restart[:])}
 	case opRegistered:
 		if req.Digest != "" || req.Open || req.Hosts != nil {
 			return controlAnswer{Error: controlRefusedRequest}
@@ -611,6 +653,44 @@ func (c *Control) Forget(ctx context.Context, d Digest) error {
 	_, err := c.ask(ctx, controlRequest{Op: opForget, Digest: hex.EncodeToString(d[:])})
 
 	return err
+}
+
+// Held is how many sessions the gateway holds, every registrant's, as it answers on its own socket:
+// what a restart of it would end. An answer that does not say is an error, never none.
+func (c *Control) Held(ctx context.Context) (int, error) {
+	ans, err := c.ask(ctx, controlRequest{Op: opHeld})
+	if err != nil {
+		return 0, err
+	}
+
+	if ans.Held == nil || *ans.Held < 0 {
+		return 0, fmt.Errorf("%w: an answer that does not say how many sessions it holds", ErrControl)
+	}
+
+	return *ans.Held, nil
+}
+
+// Applied is the digests of the file the gateway runs, whole and without what a reload takes up, as
+// it answers on its own socket (#2200). An answer that does not say both is an error.
+func (c *Control) Applied(ctx context.Context) ([32]byte, [32]byte, error) {
+	var full, restart [32]byte
+
+	ans, err := c.ask(ctx, controlRequest{Op: opApplied})
+	if err != nil {
+		return full, restart, err
+	}
+
+	f, errF := hex.DecodeString(ans.Applied)
+	r, errR := hex.DecodeString(ans.Restart)
+
+	if errF != nil || errR != nil || len(f) != len(full) || len(r) != len(restart) {
+		return full, restart, fmt.Errorf("%w: an answer that does not say the file the gateway runs", ErrControl)
+	}
+
+	copy(full[:], f)
+	copy(restart[:], r)
+
+	return full, restart, nil
 }
 
 // Registered is every session this node holds at the gateway.

@@ -170,3 +170,14 @@ billet_updates_enabled: >-
 # gateway beside it and billet for linux/amd64 for its image.
 billet_lambda_microvm_node: >-
   {{ (billet_effective_config.get('node') or {}).get('provider', '') == 'lambda-microvm' }}
+# A lambda-microvm node whose gateway is on a host of its own (#2200): its
+# gateway names `control`, the gateway's listener for nodes on other hosts, and
+# the browser_gateway role converges that host. Nothing of the gateway is
+# rendered here, and billet_gateway_config is empty.
+billet_lambda_microvm_remote_gateway: >-
+  {{ billet_lambda_microvm_node | bool
+     and (((((billet_effective_config.get('node') or {}).get('lambda_microvm') or {}).get('gateway') or {}).get('control')) is not none) }}
+# A lambda-microvm node whose gateway runs beside it, on this host, which this
+# role renders and starts.
+billet_lambda_microvm_local_gateway: >-
+  {{ billet_lambda_microvm_node | bool and not billet_lambda_microvm_remote_gateway | bool }}
