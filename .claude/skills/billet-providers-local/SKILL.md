@@ -92,6 +92,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Every first exec waits for the guest agent, and a begun delete finishes.**
 - **A guest whose runner is older than the pin is given the pinned one before its registration, from an archive the node already holds (#972).**
 - **A configured store is proved a volume of its own when the provider is built, and read again before every list, launch and destroy (#1460).**
+- **A node is held to the store it last used, by an id the store carries, and moves only by `billet node tart-store accept`'s proof (#1460).**
 
 ### Simulated: [references/simulated.md](references/simulated.md)
 

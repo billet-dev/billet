@@ -69,6 +69,13 @@ case "$1 ${2:-}" in
             *) cat "$BILLET_FAKE_FIXTURES/node-config-change/${BILLET_FAKE_VERDICT:-restart}.json" ;;
         esac
         ;;
+    "node tart-store")
+        # THE STORE ACCEPTED AFTER THE DRAIN (#1460), with the configuration
+        # installed by then, or refused as the case asks.
+        cp "$config" "$BILLET_FAKE_STATE/at-accept" 2>/dev/null || :
+        [ "${BILLET_FAKE_ACCEPT_RC:-0}" = 0 ] || { echo "billet node tart-store accept: the host runs billet's billet-x" >&2; exit "$BILLET_FAKE_ACCEPT_RC"; }
+        echo "Accepted /Volumes/Builds/tart as this node's tart store"
+        ;;
     "local up")
         cp "$config" "$BILLET_FAKE_STATE/at-up" 2>/dev/null || :
         [ "${BILLET_FAKE_UP_RC:-0}" = 0 ] || { echo "refuse   the loaded sh.billet.node differs from its plist" >&2; exit "$BILLET_FAKE_UP_RC"; }
@@ -149,7 +156,7 @@ run() {
     while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do envs="$envs $1"; shift; done
     [ "$#" -gt 0 ] && shift
     : >"$work/calls"
-    rm -f "$work/state/checked" "$work/state/at-down" "$work/state/at-up" "$work/state/store-at-check"
+    rm -f "$work/state/checked" "$work/state/at-down" "$work/state/at-up" "$work/state/store-at-check" "$work/state/at-accept"
     status=0
     # shellcheck disable=SC2086
     env BILLET_FAKE_CALLS="$work/calls" BILLET_FAKE_STATE="$work/state" BILLET_FAKE_FIXTURES="$here/fixtures" \
@@ -216,7 +223,7 @@ run "a missing configuration is refused" "cannot be told apart from a running no
 fresh
 cp "$conf" "$work/old.yaml"
 run "a changed configuration drains, replaces and brings up" pass -- -e "@$work/config-a.yml"
-calls_are "billet check;billet node config-change;billet local down;billet local up;" "a changed configuration"
+calls_are "billet check;billet node config-change;billet local down;billet node tart-store accept;billet local up;" "a changed configuration"
 is_config "$conf" none
 cmp -s "$work/state/checked" "$conf" || { echo "FAIL: the check was not given the configuration that was installed" >&2; exit 1; }
 cmp -s "$work/state/at-down" "$work/old.yaml" || { echo "FAIL: the drain did not run against the configuration the node was running" >&2; exit 1; }
@@ -259,7 +266,7 @@ grep -q 'runs `billet local down`' "$work/out.log" || { echo "FAIL: a dry run di
 #    previous configuration is, and does not claim the node is stopped.
 BILLET_TEST_STAGED=staged run "a node that does not come up is reported with the backup" "The previous configuration is at" \
     BILLET_FAKE_UP_RC=1 -- -e "@$work/config-b.yml"
-calls_are "billet check;billet node config-change;billet local down;billet local up;" "a node that did not come up"
+calls_are "billet check;billet node config-change;billet local down;billet node tart-store accept;billet local up;" "a node that did not come up"
 grep -q 'differs from its plist' "$work/out.log" || { echo "FAIL: the refusal did not quote local up" >&2; exit 1; }
 grep -q 'billet local status' "$work/out.log" || { echo "FAIL: the refusal did not name local status" >&2; exit 1; }
 is_config "$conf" 16
@@ -294,7 +301,7 @@ run "an unreadable ACL listing is refused" "could not be listed" BILLET_FAKE_LS_
 #     must fail rather than report a converged node.
 BILLET_TEST_STAGED=staged run "a node restarted during the converge is refused" "something started it between the drain and the install" \
     BILLET_FAKE_RESTARTED=1 -- -e "@$work/config-b.yml"
-calls_are "billet check;billet node config-change;billet local down;billet local up;" "a node restarted during the converge"
+calls_are "billet check;billet node config-change;billet local down;billet node tart-store accept;billet local up;" "a node restarted during the converge"
 
 # 11. A change billet says the node does not read (#183: a tier or a nodes:
 #     entry for another host in a shared catalogue): checked, installed, and
@@ -313,7 +320,7 @@ no_candidate "a change the node does not read"
 #     exactly as before.
 fresh
 run "no verdict is a drain" pass BILLET_FAKE_VERDICT=absent -- -e "@$work/config-a.yml"
-calls_are "billet check;billet node config-change;billet local down;billet local up;" "no verdict"
+calls_are "billet check;billet node config-change;billet local down;billet node tart-store accept;billet local up;" "no verdict"
 is_config "$conf" none
 no_candidate "no verdict"
 
@@ -322,7 +329,7 @@ no_candidate "no verdict"
 for verdict in truncated empty failed-keep; do
     fresh
     run "a $verdict answer is a drain" pass BILLET_FAKE_VERDICT=$verdict -- -e "@$work/config-a.yml"
-    calls_are "billet check;billet node config-change;billet local down;billet local up;" "a $verdict answer"
+    calls_are "billet check;billet node config-change;billet local down;billet node tart-store accept;billet local up;" "a $verdict answer"
     is_config "$conf" none
     no_candidate "a $verdict answer"
 done
@@ -347,6 +354,14 @@ run "a configured tart store's directory is made before the check" pass BILLET_F
 [ "$(stat -c %a "$store" 2>/dev/null || stat -f %Lp "$store")" = 700 ] || { echo "FAIL: the store's directory is not 0700" >&2; exit 1; }
 [ -e "$work/state/store-at-check" ] || { echo "FAIL: the store's directory was not there when the candidate was checked" >&2; exit 1; }
 no_candidate "a configured tart store"
+cmp -s "$work/state/at-accept" "$conf" || { echo "FAIL: the store was accepted before the new configuration was installed" >&2; exit 1; }
+
+# 14b. A store the node cannot be proved to have left: the accept refuses, and
+#      the node is left stopped rather than started on a store it would refuse.
+fresh
+mkdir -p "$store"
+BILLET_TEST_STAGED=staged run "a store not proved left keeps the node stopped" "Refuse to start a node on a tart store not proved left" BILLET_FAKE_STORE="$store" BILLET_FAKE_ACCEPT_RC=1 -- -e "@$work/config-c.yml"
+calls_are "billet check;billet node config-change;billet local down;billet node tart-store accept;" "a store not proved left"
 
 # 15. A configured tart store whose drive is not mounted: its mount point is not
 #     there, so nothing is made in its place and the converge fails before the

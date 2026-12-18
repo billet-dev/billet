@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,8 +12,14 @@ import (
 
 // A NODE'S TART PROVIDER IS THE ONE THAT CAN RESOLVE `@verified`: built without
 // node.state_dir it refuses every verified launch, and the CLI builds every provider here.
+//
+// AND IT IS HELD TO THE STORE THE NODE LAST USED AND TO THE ACCOUNT'S ONE (#1460): building it records the
+// store under the state directory and names it in the account's lock. HOME is the test's own, so neither is
+// written in the home of whoever runs it.
 func TestANodesTartProviderReadsItsStateDirectory(t *testing.T) {
-	t.Parallel()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TART_HOME", "")
 
 	cfg := &config.Config{Node: &config.NodeConfig{
 		Provider: config.ProviderTart,
@@ -31,6 +38,15 @@ func TestANodesTartProviderReadsItsStateDirectory(t *testing.T) {
 
 	if _, err := p.VerifiedImages(t.Context()); err != nil {
 		t.Fatalf("VerifiedImages: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(cfg.Node.StateDir, "tart-store.json")); err != nil {
+		t.Fatalf("the node's store is not recorded under its state directory: %v", err)
+	}
+
+	lock, err := os.ReadFile(filepath.Join(home, ".billet", "tart-store.lock"))
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(lock)), filepath.Join(home, ".tart")) {
+		t.Fatalf("the account's store lock reads %q, %v; want it to name %s", lock, err, filepath.Join(home, ".tart"))
 	}
 }
 

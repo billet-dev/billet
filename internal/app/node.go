@@ -1078,10 +1078,20 @@ func NewProvider(cfg *config.Config, deployment string, storeOptions ...ceph.Opt
 
 		stateDir := cfg.Node.StateDir
 
+		// THE STORE THE NODE LAST USED, AND THE ACCOUNT'S ONE (#1460): the node and its verifications, both built
+		// here, are held to the store recorded under the state directory and to the one every running billet of
+		// this account uses.
+		accountLock, err := tart.AccountStoreLock()
+		if err != nil {
+			return nil, err
+		}
+
 		return tart.New(deployment,
 			tart.WithLogger(slog.Default()),
 			tart.WithConfig(tartCfg),
 			tart.WithStateDir(stateDir),
+			tart.WithBoundStore(),
+			tart.WithAccountLock(accountLock),
 			// READ AT EACH START OF A GUEST, because the node records it at every
 			// registration, after this provider is built.
 			tart.WithMacOSLimit(func() (int, bool, error) {

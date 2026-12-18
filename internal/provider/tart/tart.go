@@ -256,6 +256,14 @@ type Provider struct {
 	// volumeMu guards volume's pinned directories, which checkStore records as each first appears.
 	volumeMu sync.Mutex
 
+	// bindsStore holds New to the store the node last used, recorded under stateDir (#1460); defaultStore is the
+	// account's store where none is configured, which a first start on a configured one proves holds no guest.
+	bindsStore   bool
+	defaultStore string
+	// accountLock names the account's one tart store, held shared by accountHeld for this process's life.
+	accountLock string
+	accountHeld *os.File
+
 	// home is TART_HOME — where tart keeps vms/<name>/ directories. Resolved
 	// once at construction so every read of an ownership marker and every write
 	// of a run log agrees with the tart binary about which store they share.
@@ -480,6 +488,29 @@ func WithMacOSLimit(read func() (int, bool, error)) Option {
 	return func(p *Provider) { p.macOSLimit = read }
 }
 
+// WithBoundStore holds the provider to the store its node last used, as recorded under its state directory, and
+// records this one on a node's first start (#1460). The node and its verifications ask for it; a check does not,
+// since it changes nothing.
+func WithBoundStore() Option {
+	return func(p *Provider) { p.bindsStore = true }
+}
+
+// WithAccountLock holds, for the process's life, the account's one tart store at path (#1460), refusing a store
+// another running billet of the account does not use.
+func WithAccountLock(path string) Option {
+	return func(p *Provider) { p.accountLock = path }
+}
+
+// withProcessTable reads the host's processes through ps and names each one's executable through path, for a test.
+func withProcessTable(ps string, path func(pid int) (string, error)) Option {
+	return func(p *Provider) { p.ps, p.processPath = ps, path }
+}
+
+// withDefaultStore names the account's default store, for a test.
+func withDefaultStore(dir string) Option {
+	return func(p *Provider) { p.defaultStore = dir }
+}
+
 // New builds a tart provider. owner names this billet deployment and is written
 // into every VM directory it creates.
 func New(owner string, opts ...Option) (*Provider, error) {
@@ -580,6 +611,34 @@ func New(owner string, opts ...Option) (*Provider, error) {
 			}
 
 			p.home = filepath.Join(home, ".tart")
+		}
+	}
+
+	if p.defaultStore == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			p.defaultStore = filepath.Join(home, ".tart")
+		}
+	}
+
+	if p.bindsStore {
+		if p.stateDir == "" {
+			return nil, errors.New("tart: a node's store is held to its record under its state directory, and " +
+				"none was given")
+		}
+
+		if err := p.bindStore(); err != nil {
+			return nil, err
+		}
+
+		if p.accountLock != "" {
+			id, _, err := readStoreID(p.home)
+			if err != nil {
+				return nil, err
+			}
+
+			if err := p.holdAccountStore(id); err != nil {
+				return nil, err
+			}
 		}
 	}
 

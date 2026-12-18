@@ -1146,6 +1146,17 @@ func checkTartHost(ctx context.Context, env cli.Env, cfg *config.Config, skipNet
 			"with `sudo diskutil enableOwnership <volume>`\n", report.Store)
 	}
 
+	// WHETHER THE NODE WOULD START ON THIS STORE (#1460), read and changing nothing: a node refuses any store
+	// but the one it recorded, and the line names the command that moves it. Said, not failed, since a move is
+	// made with the node stopped, after this check.
+	switch problem, err := p.StoreRecordProblem(cfg.Node.StateDir); {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "         record   could not tell whether the node would start on %s: %v\n",
+			report.Store, err)
+	case problem != "":
+		fmt.Fprintf(env.Stdout, "         record   %s\n", problem)
+	}
+
 	// SAID EVERY TIME, like softnet's grant. Which billets serialize against each
 	// other is decided by TART_HOME, so two processes that disagree about the
 	// store take different locks and exclude nothing — printing the path is what
