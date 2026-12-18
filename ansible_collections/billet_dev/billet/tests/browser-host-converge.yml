@@ -15,6 +15,11 @@
       billet_enable_node: true
       billet_firecracker_enabled: false
       billet_ceph_enabled: false
+      # THE STATE VOLUME THE MODULE ALWAYS NAMES: a fresh host adopting it refused its
+      # first converge until service-account.yml's late identity check stopped
+      # replacing the server unit's reading (#2299).
+      billet_ledger_volume_id: vol-0123456789abcdef0
+      billet_ledger_device: "{{ billet_browser_check_ledger_device }}"
       billet_lambda_microvm_billet_src: "{{ billet_browser_check_binary_src }}"
       billet_gateway_config:
         listen: 10.42.0.10:3128
