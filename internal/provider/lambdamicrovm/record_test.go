@@ -86,6 +86,51 @@ func TestALinkInARecordsDirectorysPlaceIsNoInventory(t *testing.T) {
 	}
 }
 
+// A LINK AT THE STORES' SHARED PARENT IS NO INVENTORY EITHER (#2263): another directory's empty stores
+// behind it list nothing, read nothing absent, and refuse the start.
+func TestALinkAtTheStoresParentIsNoInventory(t *testing.T) {
+	t.Parallel()
+
+	state := t.TempDir()
+	stores := storesOf(state)
+
+	if err := establish(state, stores...); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := stores[0].put(testRecord(t, "billet-ws-one")); err != nil {
+		t.Fatal(err)
+	}
+
+	parent := filepath.Dir(stores[0].dir)
+	if err := os.Rename(parent, parent+".moved"); err != nil {
+		t.Fatal(err)
+	}
+
+	other := filepath.Join(t.TempDir(), "lambda-microvm")
+	for _, rs := range storesOf(filepath.Dir(other)) {
+		if err := rs.make(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Symlink(other, parent); err != nil {
+		t.Fatal(err)
+	}
+
+	if names, err := stores[0].names(); err == nil {
+		t.Errorf("stores behind a linked parent listed as %v, want an error", names)
+	}
+
+	if _, found, err := stores[0].get("billet-ws-one"); err == nil || found {
+		t.Errorf("a record behind a linked parent: found %v, %v; want an error", found, err)
+	}
+
+	if err := establish(state, stores...); err == nil {
+		t.Error("a start over a linked parent was admitted")
+	}
+}
+
 // A RELEASE THAT GIVES A RECORDS' DIRECTORY AN IDENTITY CAN BE ROLLED BACK FROM: this one lists past
 // the identity's file, never refusing it as no record (#2263).
 func TestAnIdentitysFileIsListedPast(t *testing.T) {

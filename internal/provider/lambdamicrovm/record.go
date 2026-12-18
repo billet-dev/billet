@@ -298,7 +298,18 @@ func markerFound(marker string) (bool, error) {
 // open opens the store's directory, never through a link, proved still linked, so every read made
 // relative to the descriptor it answers is of that directory, whatever its path names meanwhile.
 func (rs records) open() (*os.File, error) {
-	fd, err := unix.Open(rs.dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	// THE SHARED PARENT TOO, never through a link: billet makes it, and a link there to another
+	// directory's empty stores would pass every check made below it.
+	const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+	parent, err := unix.Open(filepath.Dir(rs.dir), flags, 0)
+	if err != nil {
+		return nil, fmt.Errorf("lambdamicrovm: open the records' directories' parent %s, never through a "+
+			"link: %w", filepath.Dir(rs.dir), err)
+	}
+
+	fd, err := unix.Openat(parent, filepath.Base(rs.dir), flags, 0)
+	_ = unix.Close(parent)
 
 	switch {
 	case errors.Is(err, unix.ENOENT):
