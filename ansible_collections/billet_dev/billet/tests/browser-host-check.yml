@@ -299,6 +299,7 @@
             - {name: a running service, remote: true, rendered: [false, false], units: [{rc: 0, stdout: "LoadState=loaded\nActiveState=active\nUnitFileState=disabled"}, "{{ billet_browser_check_disabled }}"], refused: true, says: ActiveState=active}
             - {name: a refreshing service, remote: true, rendered: [false, false], units: [{rc: 0, stdout: "LoadState=loaded\nActiveState=refreshing\nUnitFileState=disabled"}, "{{ billet_browser_check_disabled }}"], refused: true, says: ActiveState=refreshing}
             - {name: an enabled socket, remote: true, rendered: [false, false], units: ["{{ billet_browser_check_disabled }}", {rc: 0, stdout: "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled"}], refused: true, says: UnitFileState=enabled}
+            - {name: a masked unit still running, remote: true, rendered: [false, false], units: [{rc: 0, stdout: "LoadState=masked\nActiveState=active\nUnitFileState=masked"}, "{{ billet_browser_check_absent }}"], refused: true, says: ActiveState=active}
             - {name: an answer that says nothing, remote: true, rendered: [false, false], units: [{rc: 0, stdout: ""}, "{{ billet_browser_check_absent }}"], refused: true, says: ''}
             - {name: a state that cannot be read, remote: true, rendered: [false, false], units: [{rc: 1, stdout: ""}, "{{ billet_browser_check_absent }}"], refused: true, says: ''}
           loop_control:

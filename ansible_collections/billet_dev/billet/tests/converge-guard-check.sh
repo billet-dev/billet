@@ -417,7 +417,19 @@ if operation == "daemon-reload":
         unit["NeedDaemonReload"] = "no"
     path.write_text(json.dumps(units))
     sys.exit(0)
-names = [a for a in args if a.endswith((".service", ".timer", ".mount"))]
+names = [a for a in args if a.endswith((".service", ".timer", ".mount", ".socket"))]
+# A BROWSER GATEWAY THESE HOSTS NEVER HAD, as systemd shows a unit it has no file for:
+# the host role asks it of every host that runs no gateway beside a node (#2200).
+if operation == "show" and len(names) == 1 and names[0] in ("billet-gateway.service", "billet-gateway.socket") \
+        and names[0] not in units:
+    absent = dict(LoadState="not-found", ActiveState="inactive", UnitFileState="")
+    for arg in args:
+        if arg.startswith("--property="):
+            for key in arg.split("=", 1)[1].split(","):
+                if key not in absent:
+                    sys.exit("the recovery systemctl fake does not know property " + key)
+                print(key + "=" + absent[key])
+    sys.exit(0)
 if len(names) != 1 or names[0] not in units:
     sys.exit("the recovery systemctl fake does not know the unit: " + repr(args))
 unit = units[names[0]]

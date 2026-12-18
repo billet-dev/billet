@@ -115,14 +115,6 @@
   check_mode: false
   become: true
 
-# A RELOAD OF WHAT AN INTERRUPTED CONVERGE LEFT PENDING leaves the running units on
-# the definitions they started with, which gateway-decide.yml then owes a restart.
-- name: Note a reload of what an interrupted converge left pending
-  ansible.builtin.set_fact:
-    billet_gateway_units_reloaded_pending: >-
-      {{ billet_gateway_need_reload.rc != 0 or 'NeedDaemonReload=yes' in billet_gateway_need_reload.stdout_lines }}
-  when: not ansible_check_mode
-
 - name: Load the browser gateway's units
   ansible.builtin.systemd_service:
     daemon_reload: true

@@ -963,11 +963,12 @@
       ansible.builtin.assert:
         that:
           - billet_gateway_unit_rendered.results | selectattr('stat.exists') | list | length == 0
-          # EACH UNIT PROVED QUIET, never one merely not said to run: absent or masked, or
-          # loaded, stopped and neither enabled nor linked.
+          # EACH UNIT PROVED QUIET, never one merely not said to run: stopped, and absent,
+          # masked, or loaded and neither enabled nor linked.
           - >-
             (billet_gateway_unit_state.results | selectattr('rc', 'equalto', 0)
-             | selectattr('stdout', 'search', '(?m)^LoadState=(not-found|masked)$') | list | length)
+             | selectattr('stdout', 'search', '(?m)^LoadState=(not-found|masked)$')
+             | selectattr('stdout', 'search', '(?m)^ActiveState=(inactive|failed)$') | list | length)
             + (billet_gateway_unit_state.results | selectattr('rc', 'equalto', 0)
                | selectattr('stdout', 'search', '(?m)^LoadState=loaded$')
                | selectattr('stdout', 'search', '(?m)^ActiveState=(inactive|failed)$')

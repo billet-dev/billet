@@ -10,7 +10,11 @@
 - name: Refuse a restart of the browser gateway its caller did not authorize
   ansible.builtin.assert:
     that:
-      - not (billet_gateway_owes_restart | bool or billet_gateway_owes_socket | bool) or billet_gateway_restart_authorized | bool
+      # A STOPPED GATEWAY ENDS NOTHING: its socket is made again whatever was authorized.
+      - >-
+        (billet_gateway_shown.stdout_lines | select('match', '^MainPID=') | first | default('MainPID=0')) in ['MainPID=0', 'MainPID=']
+        or not (billet_gateway_owes_restart | bool or billet_gateway_owes_socket | bool)
+        or billet_gateway_restart_authorized | bool
     fail_msg: >-
       The browser gateway owes a restart its converge did not decide to make (the gateway
       started, or something changed, after it asked how many sessions it holds), which

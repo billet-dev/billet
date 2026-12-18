@@ -591,7 +591,9 @@ func (s *ControlServer) handleTLS(ctx context.Context, raw net.Conn, admitted fu
 
 	s.Remote.mu.RUnlock()
 
-	if ok && readErr == nil && !busy && req.Op != opRegister {
+	// WHAT THE GATEWAY HOLDS AND RUNS IS NEVER ANSWERED A REMOTE NODE, nor waited for: respond refuses
+	// it, and an applied request is not held behind a reload under way.
+	if ok && readErr == nil && !busy && req.Op != opRegister && req.Op != opHeld && req.Op != opApplied {
 		ans = s.answer(RemoteRegistrant(name), req)
 		if req.Op == opIdentity && ans.Error == "" {
 			ans.Node = name
