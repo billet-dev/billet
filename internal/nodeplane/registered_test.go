@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/config"
@@ -15,15 +16,25 @@ import (
 // errLedgerDown is refusingRegistrar's outage.
 var errLedgerDown = errors.New("the ledger is down")
 
-// refusingRegistrar records registrations until refuse is set, then answers each an outage.
+// refusingRegistrar records registrations until refuse is set, then answers each an outage, once
+// release is closed where it is set.
 type refusingRegistrar struct {
 	recordingRegistrar
 
-	refuse atomic.Bool
+	refuse  atomic.Bool
+	release chan struct{}
 }
 
 func (r *refusingRegistrar) RegisterNode(ctx context.Context, reg alloc.NodeRegistration) (int64, error) {
 	if r.refuse.Load() {
+		if r.release != nil {
+			select {
+			case <-r.release:
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+
 		return 0, errLedgerDown
 	}
 
@@ -116,7 +127,7 @@ func TestARegisteredNodeIsToldOnceItsRegistrationsSettle(t *testing.T) {
 func TestOnlyTheLastOfOverlappingRegistrationsTells(t *testing.T) {
 	t.Parallel()
 
-	reg := &refusingRegistrar{}
+	reg := &refusingRegistrar{release: make(chan struct{})}
 	committed := make(chan struct{})
 	proceed := make(chan struct{})
 
@@ -152,7 +163,13 @@ func TestOnlyTheLastOfOverlappingRegistrationsTells(t *testing.T) {
 	}()
 
 	// THE FIRST IS RECORDED AND HELD; the second queues behind it, and will be refused.
-	<-committed
+	select {
+	case <-committed:
+	case err := <-first:
+		t.Fatalf("the first registration returned before its ledger write was held: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first registration never reached its ledger write")
+	}
 
 	go func() {
 		_, err := p.Register(t.Context(), request("b"))
@@ -169,6 +186,13 @@ func TestOnlyTheLastOfOverlappingRegistrationsTells(t *testing.T) {
 	if err := <-first; err != nil {
 		t.Fatalf("the first registration: %v", err)
 	}
+
+	// THE FIRST SETTLED, the second still under way at its ledger: nothing is told.
+	if n := told.Load(); n != 0 {
+		t.Fatalf("a registration settling while another was under way was told (%d)", n)
+	}
+
+	close(reg.release)
 
 	if err := <-second; !errors.Is(err, errLedgerDown) {
 		t.Fatalf("the second registration was not refused by its ledger: %v", err)

@@ -841,7 +841,7 @@ func (c *Controller) Schedule(
 	var workspaces *workspacectl.Controller
 	if !opts.DryRun {
 		workspaces, err = newWorkspaceController(cp.cfg, cp.allocator, wire.nodes, cp.deployment,
-			append([]workspacectl.Option{workspacectl.WithKick(cp.workspacesKick)}, cp.steering.Workspaces...))
+			cp.workspacesKick, cp.steering.Workspaces)
 		if err != nil {
 			return nil, err
 		}

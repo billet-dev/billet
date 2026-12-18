@@ -1968,6 +1968,10 @@ func (k *Kick) Wake() {
 	}
 }
 
+// PendingForTest says whether a pass this kick asked is still waiting to be taken, for a test of
+// whose loop takes it.
+func (k *Kick) PendingForTest() bool { return k != nil && len(k.ch) > 0 }
+
 // woken is what a pass waits on beside its ticker: nothing for a nil Kick, which never fires.
 func (k *Kick) woken() <-chan struct{} {
 	if k == nil {
