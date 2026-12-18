@@ -130,8 +130,8 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			t.Fatalf("an identity without the cap: Remove = %v, want ErrRemovalUnavailable", err)
 		}
 
-		if err := h.subvolumeAbsent(ctx, h.Name(revoked)); err == nil {
-			t.Fatal("a refused removal left the home gone")
+		if got, err := h.Incarnation(ctx, revoked); err != nil || got != incarnation {
+			t.Fatalf("a refused removal left the home as %q, %v; want it there as %s", got, err, incarnation)
 		}
 
 		return

@@ -182,7 +182,13 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 	}
 
 	removal, err := begin(ctx, org, user, config.HomesCephFS, place, incarnation, by)
-	if err != nil {
+
+	switch {
+	case err != nil && removal.ID != "":
+		// AN ADMISSION WHOSE COMMIT DID NOT ANSWER may or may not be recorded, and its id is what goes on with it.
+		return removal, errors.Join(err, fmt.Errorf("%w: whether removal %s was admitted", ErrRemovalUnread,
+			removal.ID))
+	case err != nil:
 		return alloc.HomeRemoval{}, err
 	}
 
@@ -286,7 +292,8 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 			return nil
 		}
 
-		runErr = askCephFSRemoval(stepCtx, homes, removal, org, user, until.Add(removalStepBound-removalStepFence),
+		runErr = askCephFSRemoval(stepCtx, homes, removal, incarnation, org, user,
+			until.Add(removalStepBound-removalStepFence),
 			now, stillHeld)
 	}
 
@@ -341,8 +348,8 @@ func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverCli
 // removal was admitted at, only before stop by now's clock, the wall clock the ledger's window is on: a
 // run's deadline is the monotonic clock's, which a step of the wall clock does not move, so the time left
 // is read again on the wall clock just before the cluster is asked, and the ask is bounded by it.
-func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal alloc.HomeRemoval, org, user int64,
-	stop time.Time, now func() time.Time, stillHeld func(context.Context) error,
+func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal alloc.HomeRemoval, read string,
+	org, user int64, stop time.Time, now func() time.Time, stillHeld func(context.Context) error,
 ) error {
 	// THE TIME LEFT IS AN INSTANT, anchored where it was read: a pause after reading it spends it, rather than
 	// starting it afresh, and a command is not started once it has passed.
@@ -396,8 +403,20 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	}
 
 	// ONLY THE INCARNATION IT WAS ADMITTED FOR: another, or a home there for a removal bound to none, is not the
-	// home it was asked for, and is refused for an operator to abandon.
-	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, removal.Target, ready); err != nil {
+	// home it was asked for, and is refused for an operator to abandon. AND ONLY ONE THIS RUN READ THERE: a run that
+	// read the home absent when it began proves its absence and removes nothing, so a removal it went on with,
+	// opened since for a home given since, is never carried out on that read.
+	asked := removal.Target
+	if read == "" {
+		asked = ""
+	}
+
+	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, asked, ready); err != nil {
+		if read == "" && removal.Target != "" && errors.Is(err, ceph.ErrRemovalUnbound) {
+			return fmt.Errorf("the home was read absent when this run began, and one is there now, so nothing was "+
+				"asked; run the command again with --removal %s, which reads it afresh: %w", removal.ID, err)
+		}
+
 		if errors.Is(err, ceph.ErrHomeGivenSince) || errors.Is(err, ceph.ErrRemovalUnbound) {
 			return fmt.Errorf("%w; abandon it (billet workspaces homes abandon %s --by NAME) and ask for the home's "+
 				"removal again", err, removal.ID)

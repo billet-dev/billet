@@ -215,7 +215,11 @@ func TestAHomesIncarnationIsTheUUIDItsPathEndsWith(t *testing.T) {
 				`", "path": null}`)}
 		},
 		"a path that is no string": func(f *homesFake) { f.answer[info] = reply{out: []byte(`{"path": 7}`)} },
-		"no path":                  func(f *homesFake) { f.answer[info] = reply{out: []byte(`{"state": "complete"}`)} },
+		"a malformed byte beside its path": func(f *homesFake) {
+			f.answer[info] = reply{out: []byte(`{"path": "/volumes/billet/` + name + `/` + homeIncarnation +
+				`", "state": "` + "\xff" + `"}`)}
+		},
+		"no path": func(f *homesFake) { f.answer[info] = reply{out: []byte(`{"state": "complete"}`)} },
 		"something after it": func(f *homesFake) {
 			f.answer[info] = reply{out: []byte(`{"path": "/volumes/billet/` + name + `/` + homeIncarnation + `"} {}`)}
 		},

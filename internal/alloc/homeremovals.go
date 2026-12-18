@@ -622,8 +622,9 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 			// A CEPHFS HOME THERE NOW IS ANOTHER INCARNATION THAN THE ONE ADMITTED (#2278), or one a removal bound
 			// to none cannot say is the one it was asked for: a home given since, never removed. One absent now
 			// resumes, and its run proves it gone.
-			return fmt.Errorf("%w: removal %s of this owner's home is bound to incarnation %q, and their home now "+
-				"is %q; abandon it to begin another", ErrHomeRemovalRefused, open.ID, open.Target, target)
+			return fmt.Errorf("%w: removal %s of this owner's home is bound to incarnation %q, and their home was "+
+				"read as %q; read it again (run the command again), and abandon the removal only if the home is still "+
+				"another", ErrHomeRemovalRefused, open.ID, open.Target, target)
 		case resume && backend == config.HomesCephFS && open.Backend == backend && open.Place == place:
 		case resume && open.Backend == backend && open.Place == place && open.Target != target:
 			// BOUND FOR GOOD: a removal never acts on another access point than the one it was

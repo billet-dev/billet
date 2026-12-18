@@ -297,7 +297,8 @@ func TestWhereTheHomesAreIsTheClustersOwnIdentity(t *testing.T) {
 	for _, dump := range []string{`{"mons": []}`, `{"fsid": "not-a-uuid", "mons": []}`,
 		`{"fsid": ` + other + `, "fsid": ` + fsid + `, "mons": []}`,
 		`{"fsid": ` + other + `, "FSID": ` + fsid + `, "mons": []}`,
-		`{"fsid": ` + fsid + `, "mons": []} {}`} {
+		`{"fsid": ` + fsid + `, "mons": []} {}`,
+		`{"fsid": ` + fsid + `, "mons": [], "name": "` + "\xff" + `"}`} {
 		f = newHomesFake()
 		f.answer["mon dump"] = reply{out: []byte(dump)}
 

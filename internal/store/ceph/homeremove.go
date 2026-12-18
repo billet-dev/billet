@@ -9,6 +9,7 @@ import (
 	"io"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/billet-dev/billet/internal/agentauth"
 	"github.com/billet-dev/billet/internal/config"
@@ -195,6 +196,11 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation s
 // members of one name and matches names without regard to case, so an answer naming two paths, or two fsids, would
 // be read as either; this reads it as neither.
 func oneString(out []byte, member string) (string, error) {
+	// WHOLE UTF-8 FIRST: Go's decoder takes a malformed byte in any string, this member's or another's.
+	if !utf8.Valid(out) {
+		return "", errors.New("it is not UTF-8")
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(out))
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
