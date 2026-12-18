@@ -34,6 +34,26 @@ func TestShowSaysWhatAWorkspacesCheckoutIsCharged(t *testing.T) {
 		t.Errorf("a workspace charged a size the ledger cannot tell is shown as %q", out.String())
 	}
 
+	// A RESERVATION IS SHOWN AS ONE while nothing has read the checkout, and the read wins once it has.
+	ws.ReservedVolumeBytes = int64(40 * config.GiB)
+	out.Reset()
+
+	printWorkspace(&out, ws, nil, nil)
+
+	if !strings.Contains(out.String(), "charged:     40GiB reserved for its checkout") {
+		t.Errorf("a workspace with a reservation alone is shown as %q", out.String())
+	}
+
+	ws.VolumeBytes = int64(32 * config.GiB)
+	out.Reset()
+
+	printWorkspace(&out, ws, nil, nil)
+
+	if !strings.Contains(out.String(), "charged:     32GiB for its checkout\n") || strings.Contains(out.String(),
+		"reserved") {
+		t.Errorf("a workspace read and reserved is shown as %q", out.String())
+	}
+
 	if got := checkoutCharge(0); got != "unknown" {
 		t.Errorf("a listing shows an unknown charge as %q, want unknown", got)
 	}

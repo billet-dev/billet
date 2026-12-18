@@ -401,6 +401,20 @@ func TestALaunchAnswersTheSizeItReadItsCheckoutAt(t *testing.T) {
 	if inst == nil || inst.CheckoutBytes != theCheckoutBytes {
 		t.Errorf("the launch answered %+v, want its checkout read at %d", inst, theCheckoutBytes)
 	}
+
+	// AND A FIND OF ITS VMM READS THE CHECKOUT IT HOLDS, which measures one no launch read.
+	found, ok, err := h.p.Find(t.Context(), theInstance)
+	if err != nil || !ok || found.CheckoutBytes != theCheckoutBytes {
+		t.Errorf("a find of the launched VMM answered %+v (%t, %v), want its checkout read at %d", found, ok, err,
+			theCheckoutBytes)
+	}
+
+	// ONE WHOSE SLOT NO LONGER HOLDS IT READS NONE.
+	h.p.slotHolds = func(string, string) bool { return false }
+
+	if found, ok, err := h.p.Find(t.Context(), theInstance); err != nil || !ok || found.CheckoutBytes != 0 {
+		t.Errorf("a find of a VMM whose slot holds no checkout answered %+v (%t, %v), want no size", found, ok, err)
+	}
 }
 
 // THE SIZE A NODE SAYS IS THE ONE THE STORE CREATES (#516): rounded up to a whole MiB, as rbd

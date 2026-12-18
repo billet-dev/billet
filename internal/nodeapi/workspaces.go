@@ -1354,9 +1354,9 @@ type GoldenDisk struct {
 // an outcome read out of prose is how a reworded error releases capacity a VMM is
 // still using.
 type WorkspaceResult struct {
-	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a started workspace's
-	// checkout as its launch or fork read it from its device (#516): the size it was created at,
-	// which the plane records as its charge. 0 where none was read.
+	// CheckoutBytes, from VersionWorkspaceVolumeBytes, is the size of a workspace's checkout as
+	// a launch or a fork that started it, or a find of its VMM, read it from its device (#516):
+	// the size it was created at, which the plane records as its charge. 0 where none was read.
 	CheckoutBytes int64 `json:"checkout_bytes,omitempty"`
 	// Hold is golden_held's answer (VersionApplicationGolden, #518).
 	Hold *GoldenHold `json:"hold,omitempty"`

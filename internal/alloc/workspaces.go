@@ -426,6 +426,14 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
+		// ITS CHECKOUT IS RESERVED BEFORE IT EXISTS (#516), at the size the node whose VMM creates
+		// it says it creates one at: a create's and a fork's first VMM each claim a checkout of their
+		// own. Kept apart from the size its device is read at, which replaces nothing of it.
+		reserved, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
+		}
+
 		wsID, err := newLeaseID()
 		if err != nil {
 			return err
@@ -451,7 +459,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			ForkedFrom: req.ForkedFrom, ForkView: req.View, Branch: req.Branch,
 			CreatedBy: req.CreatedBy, CreatedAt: now, UpdatedAt: now, Ref: req.Ref,
 			Conversation: req.Conversation, ConversationResumed: req.ConversationResumed,
-			ResumeHome: req.ResumeHome,
+			ResumeHome: req.ResumeHome, ReservedVolumeBytes: reserved,
 		}
 
 		// A CREATE'S CHECKOUT IS CLONED; A FORK'S IS ITS SOURCE'S COPY (#1150).
@@ -467,7 +475,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			OwnerID: ws.OwnerID, OrganisationID: ws.OrganisationID, RepositoryID: ws.RepositoryID,
 			Network: ws.Network, Ref: ws.Ref, CloneState: string(ws.Clone),
 			Conversation: ws.Conversation, ConversationResumed: boolInt(ws.ConversationResumed),
-			ResumeHome: ws.ResumeHome,
+			ResumeHome: ws.ResumeHome, ReservedVolumeBytes: ws.ReservedVolumeBytes,
 		}); err != nil {
 			return fmt.Errorf("alloc: record workspace %s: %w", ws.Name, err)
 		}
@@ -2198,9 +2206,18 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 			resumed, home = 0, ""
 		}
 
+		// WHAT IT RESERVES UNTIL ITS LAUNCH READS ITS CHECKOUT AGAIN (#516): the most of what was read
+		// and reserved before and what its new node creates a checkout at, so a checkout that exists
+		// is never reserved less than it was read at, nor one created again less than its node makes.
+		nodeBytes, err := q.ReadNodeWorkspaceVolumeBytes(ctx, node)
+		if err != nil {
+			return fmt.Errorf("alloc: read the checkout size node %s creates: %w", node, err)
+		}
+
 		written, err := q.RecoverWorkspace(ctx, ledgerdb.RecoverWorkspaceParams{
 			ID: ws.ID, Epoch: ws.Epoch, GoldenID: golden.ID, RecoveredAt: now, Conversation: conversation,
 			ConversationResumed: resumed, ConversationHome: home,
+			ReservedVolumeBytes: max(ws.VolumeBytes, ws.ReservedVolumeBytes, nodeBytes),
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: record workspace %s's recovery: %w", ws.ID, err)
@@ -2907,6 +2924,27 @@ func (a *Allocator) SetWorkspaceClone(ctx context.Context, id string, outcome wo
 	})
 }
 
+// RecordCheckoutBytes records the size a find of one of workspace id's running VMMs read its
+// checkout at from the device it holds (#516) as the workspace's charge: the checkout's own size,
+// which no VMM resizes, and which measures a workspace that launched before its size was read. An
+// observation, recorded without moving the epoch and only when it differs; a size that is no size
+// is refused.
+func (a *Allocator) RecordCheckoutBytes(ctx context.Context, id string, bytes int64) error {
+	if bytes <= 0 {
+		return fmt.Errorf("alloc: workspace %s's checkout cannot be recorded at %d bytes", id, bytes)
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := state.WriteQueries(tx).RecordWorkspaceVolumeBytes(ctx, ledgerdb.RecordWorkspaceVolumeBytesParams{
+			ID: id, VolumeBytes: bytes,
+		}); err != nil {
+			return fmt.Errorf("alloc: record the size of workspace %s's checkout: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
 // IdleWorkspace is a running workspace nothing has been seen to use.
 type IdleWorkspace struct {
 	ID, Owner, Organisation, Repository, Name string
@@ -3359,6 +3397,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		EgressClosed:       r.EgressClosed, EgressClosedSince: r.EgressClosedSince,
 		EgressClosedCompute: r.EgressClosedCompute,
 		VolumeBytes:         r.VolumeBytes,
+		ReservedVolumeBytes: r.ReservedVolumeBytes,
 	}
 }
 

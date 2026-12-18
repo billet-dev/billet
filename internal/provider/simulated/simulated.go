@@ -383,6 +383,11 @@ func (p *Provider) Find(ctx context.Context, name string) (*provider.Instance, b
 		return nil, false, nil
 	}
 
+	// A WORKSPACE'S VMM ANSWERS THE SIZE OF THE CHECKOUT IT HOLDS (#516), as a real one reads it.
+	if r.workload == provider.WorkloadWorkspace {
+		return p.host.withCheckoutLocked(p.render(r), r.volume), true, nil
+	}
+
 	return p.render(r), true, nil
 }
 

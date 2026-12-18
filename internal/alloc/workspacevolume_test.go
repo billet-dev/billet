@@ -69,8 +69,10 @@ func TestAWorkspaceIsChargedTheSizeItsStartReadItsCheckoutAt(t *testing.T) {
 
 	ws, c := createWorkspace(t, a, g, "read")
 
-	if got := wsOf(t, a, ws.ID).VolumeBytes; got != 0 {
-		t.Fatalf("a workspace not yet started is charged %d for its checkout, its node's word taken for it", got)
+	if got := wsOf(t, a, ws.ID); got.VolumeBytes != 0 || got.ReservedVolumeBytes != int64(32*config.GiB) {
+		t.Fatalf("a workspace not yet started is charged %d and reserved %d for its checkout; want nothing "+
+			"charged, its node's word taken only as a reservation of %d", got.VolumeBytes, got.ReservedVolumeBytes,
+			32*config.GiB)
 	}
 
 	launching, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
@@ -120,9 +122,43 @@ func TestAWorkspaceIsChargedTheSizeItsStartReadItsCheckoutAt(t *testing.T) {
 	}
 }
 
+// A FIND'S READ OF A RUNNING VMM'S CHECKOUT IS RECORDED AS THE WORKSPACE'S CHARGE (#516), without
+// moving its epoch, and its reservation is left as it was; a size that is no size is refused.
+func TestAFindsReadOfACheckoutIsItsCharge(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+
+	sizedWorkspaceHost(t, a, int64(32*config.GiB))
+
+	ws, _ := runningWorkspace(t, a, g, "found")
+	before := wsOf(t, a, ws.ID)
+
+	for _, size := range []int64{0, -1} {
+		if err := a.RecordCheckoutBytes(ctx, ws.ID, size); err == nil {
+			t.Errorf("a checkout read at %d bytes was recorded", size)
+		}
+	}
+
+	if err := a.RecordCheckoutBytes(ctx, ws.ID, int64(40*config.GiB)); err != nil {
+		t.Fatalf("RecordCheckoutBytes: %v", err)
+	}
+
+	got := wsOf(t, a, ws.ID)
+	if got.VolumeBytes != int64(40*config.GiB) || got.ReservedVolumeBytes != before.ReservedVolumeBytes ||
+		got.Epoch != before.Epoch || got.UpdatedAt != before.UpdatedAt {
+		t.Errorf("after the find the workspace is charged %d, reserved %d, at epoch %d (updated %s); want %d, %d, "+
+			"%d (%s)", got.VolumeBytes, got.ReservedVolumeBytes, got.Epoch, got.UpdatedAt, 40*config.GiB,
+			before.ReservedVolumeBytes, before.Epoch, before.UpdatedAt)
+	}
+}
+
 // A RECOVERY FORGETS ITS CHECKOUT'S SIZE (#516): its launch claims the checkout again and reads it
 // again, and one a restored ledger still names may have been deleted and is created again at
-// whatever size its node creates, so what was read before is never carried across.
+// whatever size its node creates, so what was read before is never carried across as read; until
+// then it reserves the most of what was read and reserved and what its new node says.
 func TestARecoveryForgetsItsCheckoutsSize(t *testing.T) {
 	t.Parallel()
 
@@ -155,11 +191,15 @@ func TestARecoveryForgetsItsCheckoutsSize(t *testing.T) {
 		t.Fatalf("before its recovery began the workspace is charged %d, want what its start read", asked.VolumeBytes)
 	}
 
+	// ITS NEW NODE SAYS LESS THAN WAS READ: the checkout that exists is reserved at what it was read at.
+	sizedWorkspaceHost(t, a, int64(16*config.GiB))
+
 	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, g.ID, "", false); err != nil {
 		t.Fatalf("BeginRecover: %v", err)
 	}
 
-	if got := wsOf(t, a, ws.ID).VolumeBytes; got != 0 {
-		t.Errorf("a recovery begun kept the charge %d its checkout was read at before", got)
+	if got := wsOf(t, a, ws.ID); got.VolumeBytes != 0 || got.ReservedVolumeBytes != int64(48*config.GiB) {
+		t.Errorf("a recovery begun is charged %d and reserved %d; want its read forgotten and %d reserved, the "+
+			"most of what was read and what its node says", got.VolumeBytes, got.ReservedVolumeBytes, 48*config.GiB)
 	}
 }
