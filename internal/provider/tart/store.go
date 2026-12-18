@@ -1,10 +1,13 @@
 package tart
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 // storeVolume is what the volume a configured store is on says of itself (#1460): its mount point, its
@@ -16,8 +19,21 @@ type storeVolume struct {
 	IgnoresOwners bool
 	RootFS        bool
 	Device        uint64
+	Inode         uint64
 	UID           uint32
 	IsDir         bool
+	// Subdirs are vms/ and .billet/ as they stand under the store, where they exist: each must be a directory, not
+	// a link, on the store's own device, since tart and billet write there and a link or a mount there would put
+	// the store's guests on another volume.
+	Subdirs []storeSubdir
+}
+
+// storeSubdir is one of the store's own directories as lstat read it.
+type storeSubdir struct {
+	Name   string
+	Device uint64
+	IsDir  bool
+	IsLink bool
 }
 
 // errStoreVolume is a configured store that is not on a volume billet keeps a store on, or whose volume is no
@@ -47,7 +63,33 @@ func judgeStoreVolume(dir string, v storeVolume) error {
 			os.Getuid())
 	}
 
+	for _, sub := range v.Subdirs {
+		switch {
+		case sub.IsLink || !sub.IsDir:
+			return fmt.Errorf("%w: %s/%s is not a directory of the store's own, so what is written there could be on "+
+				"another volume", errStoreVolume, dir, sub.Name)
+		case sub.Device != v.Device:
+			return fmt.Errorf("%w: %s/%s is on another device than the store, a volume mounted inside it",
+				errStoreVolume, dir, sub.Name)
+		}
+	}
+
 	return nil
+}
+
+// storeEnv is the environment a tart command runs in against home: this process's, with any TART_HOME it inherited
+// replaced by home (#1460), so every invocation names its store and none falls back to ~/.tart or to another the
+// environment names.
+func storeEnv(home string, extra ...string) []string {
+	env := make([]string, 0, len(os.Environ())+1+len(extra))
+
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "TART_HOME=") {
+			env = append(env, kv)
+		}
+	}
+
+	return append(append(env, "TART_HOME="+home), extra...)
 }
 
 // checkStore is nil where the store is the one the node started with: no configured store, or one whose volume is
@@ -63,11 +105,42 @@ func (p *Provider) checkStore() error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: %s could not be read: %w", errStoreVolume, p.home, err)
-	case now.Device != p.volume.Device || now.Mount != p.volume.Mount:
-		return fmt.Errorf("%w: %s is now on device %d mounted at %s, and the node started with device %d at %s; "+
-			"restart the node once the store's volume is the one it should be", errStoreVolume, p.home, now.Device,
-			now.Mount, p.volume.Device, p.volume.Mount)
+	case now.Device != p.volume.Device || now.Inode != p.volume.Inode || now.Mount != p.volume.Mount:
+		return fmt.Errorf("%w: %s is now directory %d on device %d mounted at %s, and the node started with "+
+			"directory %d on device %d at %s; restart the node once the store is the one it should be",
+			errStoreVolume, p.home, now.Inode, now.Device, now.Mount, p.volume.Inode, p.volume.Device, p.volume.Mount)
 	}
 
 	return judgeStoreVolume(p.home, now)
+}
+
+// openStoreFile opens or creates a lock file at path as openLockFile does, and where path is in the store, only once
+// the store is still the one the node started with (#1460), so no lock, slot, token or custody is taken in a volume
+// that took its place.
+func (p *Provider) openStoreFile(path string) (*os.File, error) {
+	if p.inStore(path) {
+		if err := p.checkStore(); err != nil {
+			return nil, err
+		}
+	}
+
+	return openLockFile(path)
+}
+
+// lockStoreFile is lockPath for a file in the store, held to checkStore as openStoreFile is.
+func (p *Provider) lockStoreFile(ctx context.Context, path string, how int, window time.Duration) (heldFile, error) {
+	if p.inStore(path) {
+		if err := p.checkStore(); err != nil {
+			return heldFile{}, err
+		}
+	}
+
+	return lockPath(ctx, path, how, window)
+}
+
+// inStore is whether path is under the provider's store.
+func (p *Provider) inStore(path string) bool {
+	rel, err := filepath.Rel(p.home, path)
+
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

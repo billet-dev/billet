@@ -185,17 +185,22 @@
 
 # THE TART STORE'S DIRECTORY (#1460), made as the node account where the
 # configuration names node.tart.storage_dir, so the candidate's check can prove
-# the volume it is on. Only the directory: the drive is the operator's to attach,
-# format as APFS and give ownership (`sudo diskutil enableOwnership <volume>`).
-# On a drive that is not mounted, /Volumes is root's and this fails, so the
-# store never lands on the internal disk.
+# the volume it is on. ONLY THE LAST COMPONENT, by mkdir without -p: on a drive
+# that is not mounted its mount point is not there and this fails, so no
+# directory is ever made on the internal disk in its place; and an existing
+# directory is left exactly as it is, never chmod'ed, whatever it turns out to
+# be. The drive is the operator's to attach, format as APFS and give ownership
+# (`sudo diskutil enableOwnership <volume>`). Asked at every converge, not only
+# a changed one, so a drive gone since is said at once.
 - name: Make the tart store's directory the configuration names
-  ansible.builtin.file:
-    path: "{{ billet_config.node.tart.storage_dir }}"
-    state: directory
-    mode: "0700"
+  ansible.builtin.command:
+    argv:
+      - mkdir
+      - -m
+      - "0700"
+      - "{{ billet_config.node.tart.storage_dir }}"
+    creates: "{{ billet_config.node.tart.storage_dir }}"
   when:
-    - billet_macos_node_changes | bool
     - not ansible_check_mode
     - billet_config.node.tart.storage_dir is defined
 

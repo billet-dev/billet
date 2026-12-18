@@ -118,6 +118,11 @@ func (p *Provider) storeLockPath() string {
 // that the check and the act are one. There is no degraded mode and no config
 // knob, so a caller that cannot take it does not act.
 func (p *Provider) lockStore(ctx context.Context, why string) (func(), error) {
+	// THE STORE THE NODE STARTED WITH (#1460), before its lock is made or taken.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	path := p.storeLockPath()
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

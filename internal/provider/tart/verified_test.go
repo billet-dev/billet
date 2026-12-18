@@ -3873,3 +3873,41 @@ func TestAConfiguredStoreKeepsItsPrivateStoresAtItsOwnTop(t *testing.T) {
 		t.Fatalf("the base is not in the shared store: %v", err)
 	}
 }
+
+// A BASE IN A STORE THAT WENT AWAY IS NOT RECORDED INVALID (#1460): a base whose files cannot be found once the
+// store's volume is no longer the one the node started with answers could-not-tell, and its record keeps no mark,
+// so the base is whole again once the drive is back.
+func TestABaseInAStoreThatWentAwayIsNotRecordedInvalid(t *testing.T) {
+	t.Parallel()
+
+	_, p := verifiedStub(t)
+	rec := mustVerify(t, p)
+
+	v := externalVolume()
+	p.volume = &v
+	p.readVolume = func(string) (storeVolume, error) {
+		gone := externalVolume()
+		gone.Device++
+
+		return gone, nil
+	}
+
+	if err := os.RemoveAll(p.vmDir(rec.Base)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.compareBase(t.Context(), *rec); !errors.Is(err, errStoreVolume) {
+		t.Fatalf("a base missed in a store that went away: %v; want could-not-tell", err)
+	}
+
+	st, err := p.loadVerifiedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range st.verified.Records {
+		if r.Base == rec.Base && r.Invalid != "" {
+			t.Fatalf("the base was recorded invalid (%q) for a store that went away", r.Invalid)
+		}
+	}
+}

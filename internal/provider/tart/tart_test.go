@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -266,8 +267,11 @@ func newStub(t *testing.T) *stub {
 		t.Fatalf("mark test image pulled: %v", err)
 	}
 
+	// EVERY INVOCATION NAMES ITS STORE (#1460): a tart run without TART_HOME would fall back to ~/.tart, so the stub
+	// refuses one rather than answering from billet's store, which is what hid every command that named none.
 	script := `#!/bin/sh
-vms="${TART_HOME:-` + s.home + `}/vms"
+if [ -z "${TART_HOME:-}" ]; then echo "stub tart: TART_HOME unset" >&2; exit 97; fi
+vms="${TART_HOME}/vms"
 mkdir -p "$vms"
 printf '%s\n' "$*" >> "` + s.argvLog + `"
 printf '%s|%s|%s\n' "${TART_HOME:-}" "${TART_NO_AUTO_PRUNE:-}" "$*" >> "` + s.envLog + `"
@@ -3413,7 +3417,7 @@ func TestTheConfiguredStoreIsTheProvidersOneHome(t *testing.T) {
 
 // externalVolume is a store's volume as an external APFS drive with ownership on reads, this account's.
 func externalVolume() storeVolume {
-	return storeVolume{Mount: "/Volumes/Builds", FSType: "apfs", Device: 16777239, UID: uint32(os.Getuid()),
+	return storeVolume{Mount: "/Volumes/Builds", FSType: "apfs", Device: 16777239, Inode: 2, UID: uint32(os.Getuid()),
 		IsDir: true}
 }
 
@@ -3435,6 +3439,12 @@ func TestAConfiguredStoreIsProvedAVolumeOfItsOwn(t *testing.T) {
 		"ownership ignored":  {func(v *storeVolume) { v.IgnoresOwners = true }, "enableOwnership"},
 		"another account's":  {func(v *storeVolume) { v.UID = uint32(os.Getuid()) + 1 }, "not this node's account"},
 		"not a directory":    {func(v *storeVolume) { v.IsDir = false }, "not a directory"},
+		"vms/ a link": {func(v *storeVolume) {
+			v.Subdirs = []storeSubdir{{Name: "vms", Device: v.Device, IsDir: false, IsLink: true}}
+		}, "not a directory of the store's own"},
+		"a volume mounted at vms/": {func(v *storeVolume) {
+			v.Subdirs = []storeSubdir{{Name: "vms", Device: v.Device + 1, IsDir: true}}
+		}, "a volume mounted inside it"},
 	} {
 		v := externalVolume()
 		c.change(&v)
@@ -3458,8 +3468,9 @@ func TestAConfiguredStoreIsProvedAVolumeOfItsOwn(t *testing.T) {
 func TestAStoreWhoseVolumeWentAwayListsNothingItErrors(t *testing.T) {
 	t.Setenv("TART_HOME", "")
 
-	replugged, onBoot, unowned := externalVolume(), externalVolume(), externalVolume()
+	replugged, onBoot, unowned, renamed := externalVolume(), externalVolume(), externalVolume(), externalVolume()
 	replugged.Device++
+	renamed.Inode++
 	onBoot.Mount, onBoot.RootFS, onBoot.Device = "/", true, 16777230
 	unowned.IgnoresOwners = true
 
@@ -3471,6 +3482,7 @@ func TestAStoreWhoseVolumeWentAwayListsNothingItErrors(t *testing.T) {
 		"replugged under another device": {v: replugged},
 		"a directory on the boot volume where it was": {v: onBoot},
 		"remounted ignoring ownership":                {v: unowned},
+		"another directory on the same volume":        {v: renamed},
 	} {
 		reads := 0
 
@@ -3491,13 +3503,143 @@ func TestAStoreWhoseVolumeWentAwayListsNothingItErrors(t *testing.T) {
 			t.Errorf("%s: List answered %v, %v; want could-not-tell, no list", what, got, err)
 		}
 
-		if _, err := p.Launch(t.Context(), provider.Spec{}); err == nil {
-			t.Errorf("%s: Launch went on", what)
+		if _, err := p.Launch(t.Context(), validSpec("billet-lease1")); !errors.Is(err, errStoreVolume) {
+			t.Errorf("%s: Launch answered %v; want it refused for the store", what, err)
 		}
 
 		if teardown, err := p.Destroy(t.Context(), "billet-0123456789abcdef0123456789abcdef"); !errors.Is(err,
 			errStoreVolume) || teardown != provider.TeardownRequested {
 			t.Errorf("%s: Destroy answered %v, %v; want could-not-tell, nothing torn down", what, teardown, err)
 		}
+	}
+}
+
+// A STORE IS READ AGAIN AFTER LIST'S ENUMERATION AND UNDER DESTROY'S LOCK (#1460): a list or a destroy whose store
+// changed once tart had listed it, after it had enumerated or waited, answers could-not-tell, never an inventory or
+// a teardown of a store that is no longer the one the node started with. The reader answers the volume the node
+// started with until the stub tart has listed, and another after, so only a check made after the listing sees it.
+func TestAStoreIsReadAgainAfterTheListAndUnderTheLock(t *testing.T) {
+	stub := newStub(t)
+	stub.vm(t, "billet-lease1", "running", testOwner)
+
+	p, err := New(testOwner, WithBinary(stub.bin), WithConfig(config.TartConfig{StorageDir: stub.home}),
+		withStoreVolumes(func(string) (storeVolume, error) {
+			v := externalVolume()
+
+			if argv, err := os.ReadFile(stub.argvLog); err == nil &&
+				slices.ContainsFunc(strings.Split(string(argv), "\n"), func(l string) bool {
+					return strings.HasPrefix(l, "list")
+				}) {
+				v.Device++
+			}
+
+			return v, nil
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := p.List(t.Context()); !errors.Is(err, errStoreVolume) || got != nil {
+		t.Fatalf("a list whose store changed once tart had listed it: %v, %v; want could-not-tell", got, err)
+	}
+
+	if err := os.Truncate(stub.argvLog, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	teardown, err := p.Destroy(t.Context(), "billet-0123456789abcdef0123456789abcdef")
+	if !errors.Is(err, errStoreVolume) || teardown != provider.TeardownRequested {
+		t.Fatalf("a destroy of a VM gone whose store changed once tart had listed it: %v, %v; want could-not-tell",
+			teardown, err)
+	}
+}
+
+// BILLET'S FILES ARE READ FROM THE LITERAL DIRECTORY, NEVER A PATTERN (#1460): a store whose path holds [, * or ?
+// lists its own slot, token and limit files, and a directory that is not there holds none.
+func TestBilletsFilesAreReadFromTheLiteralDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "Builds[1]*?")
+	p := &Provider{home: home}
+
+	if got, err := p.billetFiles(tokenPrefix); err != nil || len(got) != 0 {
+		t.Fatalf("a store with no billet directory: %v, %v; want none", got, err)
+	}
+
+	dir := filepath.Join(home, storeStateDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{tokenPrefix + "a", tokenPrefix + "b", limitPrefix + "c"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := p.billetFiles(tokenPrefix)
+	if err != nil || !slices.Equal(got, []string{filepath.Join(dir, tokenPrefix+"a"), filepath.Join(dir, tokenPrefix+"b")}) {
+		t.Fatalf("a store named as a pattern lists %v, %v; want its two tokens", got, err)
+	}
+}
+
+// A STORE LOCK IS OPENED ONLY IN THE STORE THE NODE STARTED WITH (#1460): a lock, slot, token or custody file in a
+// store whose volume changed is neither opened nor made, while a file outside the store is opened as ever.
+func TestAStoreLockIsOpenedOnlyInTheStoreTheNodeStartedWith(t *testing.T) {
+	home, outside := t.TempDir(), t.TempDir()
+	v := externalVolume()
+	p := &Provider{home: home, volume: &v, readVolume: func(string) (storeVolume, error) {
+		gone := externalVolume()
+		gone.Device++
+
+		return gone, nil
+	}}
+
+	path := p.billetPath(tokenPrefix + "x")
+	if f, err := p.openStoreFile(path); !errors.Is(err, errStoreVolume) {
+		if f != nil {
+			_ = f.Close()
+		}
+
+		t.Fatalf("a lock in a store whose volume changed: %v; want could-not-tell", err)
+	}
+
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a lock in a store whose volume changed was made: %v", err)
+	}
+
+	f, err := p.openStoreFile(filepath.Join(outside, "records.lock"))
+	if err != nil {
+		t.Fatalf("a lock outside the store: %v", err)
+	}
+
+	_ = f.Close()
+}
+
+// WHAT A NODE REPORTS OF ITS STORE IS OF THE STORE IT STARTED WITH (#1460): a guest's usage, the verified images and
+// their bases, the orphan probes and the store's room each answer could-not-tell once the volume changed, never
+// what a volume that took its place holds.
+func TestWhatANodeReportsOfItsStoreIsOfTheStoreItStartedWith(t *testing.T) {
+	v := externalVolume()
+	p := &Provider{home: t.TempDir(), stateDir: t.TempDir(), volume: &v,
+		readVolume: func(string) (storeVolume, error) {
+			gone := externalVolume()
+			gone.Device++
+
+			return gone, nil
+		}}
+
+	if _, err := p.UsageTarget(t.Context(), "billet-0123456789abcdef0123456789abcdef"); !errors.Is(err, errStoreVolume) {
+		t.Errorf("UsageTarget: %v; want could-not-tell", err)
+	}
+
+	if _, err := p.VerifiedImages(t.Context()); !errors.Is(err, errStoreVolume) {
+		t.Errorf("VerifiedImages: %v; want could-not-tell", err)
+	}
+
+	if _, err := p.OrphanProbes(t.Context()); !errors.Is(err, errStoreVolume) {
+		t.Errorf("OrphanProbes: %v; want could-not-tell", err)
+	}
+
+	if _, _, err := p.StoreSpace(VerifiedRecord{}); !errors.Is(err, errStoreVolume) {
+		t.Errorf("StoreSpace: %v; want could-not-tell", err)
 	}
 }

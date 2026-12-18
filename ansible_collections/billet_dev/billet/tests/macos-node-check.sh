@@ -338,10 +338,26 @@ billet_config:
       storage_dir: $store
 EOF
 fresh
+mkdir -p "$(dirname "$store")"   # the drive, mounted
 run "a configured tart store's directory is made before the check" pass BILLET_FAKE_STORE="$store" -- -e "@$work/config-c.yml"
 [ -d "$store" ] || { echo "FAIL: the configured tart store's directory was not made" >&2; exit 1; }
 [ "$(stat -c %a "$store" 2>/dev/null || stat -f %Lp "$store")" = 700 ] || { echo "FAIL: the store's directory is not 0700" >&2; exit 1; }
 [ -e "$work/state/store-at-check" ] || { echo "FAIL: the store's directory was not there when the candidate was checked" >&2; exit 1; }
 no_candidate "a configured tart store"
+
+# 15. A configured tart store whose drive is not mounted: its mount point is not
+#     there, so nothing is made in its place and the converge fails before the
+#     node is drained; an existing directory is never chmod'ed.
+gone="$work/root/Volumes/Gone/tart"
+sed "s#$store#$gone#" "$work/config-c.yml" >"$work/config-d.yml"
+fresh
+run "a store whose drive is not mounted is refused" "Make the tart store's directory" -- -e "@$work/config-d.yml"
+[ ! -e "$work/root/Volumes/Gone" ] || { echo "FAIL: a missing drive's mount point was made" >&2; exit 1; }
+[ ! -e "$work/state/at-down" ] || { echo "FAIL: a store whose drive is not mounted drained the node" >&2; exit 1; }
+fresh
+mkdir -p "$store"
+chmod 0755 "$store"
+run "an existing store's directory is left as it is" pass BILLET_FAKE_STORE="$store" -- -e "@$work/config-c.yml"
+[ "$(stat -c %a "$store" 2>/dev/null || stat -f %Lp "$store")" = 755 ] || { echo "FAIL: an existing store's directory was chmod'ed" >&2; exit 1; }
 
 echo "macos-node-check: every case behaved as the role requires"

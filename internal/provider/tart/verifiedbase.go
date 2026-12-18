@@ -93,11 +93,16 @@ func (p *Provider) runShared(ctx context.Context, args ...string) (string, error
 // runIn runs tart against one store with automatic pruning off, streaming to progress
 // when one is given.
 func (p *Provider) runIn(ctx context.Context, home string, progress io.Writer, args ...string) (string, error) {
+	if err := p.checkStore(); err != nil {
+		return "", err
+	}
+
 	// #nosec G204 -- the binary is operator configuration and every argument is built
 	// here, from typed config and validated names. No shell.
+	// THE STORE THE NODE STARTED WITH (#1460), whose volume a private store at its top shares.
 	cmd := exec.CommandContext(ctx, p.tart, args...)
 	cmd.WaitDelay = commandWaitDelay
-	cmd.Env = append(os.Environ(), "TART_HOME="+home, "TART_NO_AUTO_PRUNE=1")
+	cmd.Env = storeEnv(home, "TART_NO_AUTO_PRUNE=1")
 
 	var stdout, stderr strings.Builder
 
@@ -557,6 +562,12 @@ func (p *Provider) compareBase(ctx context.Context, rec VerifiedRecord) error {
 
 	if err == nil && slices.Equal(now, rec.Files) {
 		return nil
+	}
+
+	// A BASE MISSED OR CHANGED IN A STORE THAT IS NO LONGER THE ONE THE NODE STARTED WITH is could-not-tell, never
+	// recorded invalid (#1460): a drive that went away would otherwise spoil a base that is whole on it.
+	if err := p.checkStore(); err != nil {
+		return err
 	}
 
 	why := "its files are not the ones billet probed"

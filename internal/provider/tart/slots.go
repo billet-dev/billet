@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +73,32 @@ func (c *guestClaim) release() {
 
 func (p *Provider) billetPath(name string) string {
 	return filepath.Join(p.home, storeStateDir, name)
+}
+
+// billetFiles is every file of billet's directory in the store whose name begins with prefix, by its path, read from
+// the literal directory: a store's path is never a pattern, since a volume may be named with [, * or ? (#1460). A
+// directory that is not there holds none; any other failure to read it is returned.
+func (p *Provider) billetFiles(prefix string) ([]string, error) {
+	dir := filepath.Join(p.home, storeStateDir)
+
+	entries, err := os.ReadDir(dir)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+
+	var out []string
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+
+	return out, nil
 }
 
 // guestOSOf reads which operating system a VM runs from its config.json. A config with
@@ -156,7 +183,7 @@ func (p *Provider) macOSLimitFor(isProbe bool) (int, error) {
 // claimLinuxToken takes a Linux guest's token, under the slot lock that makes creating
 // one and sweeping stale ones exclude each other.
 func (p *Provider) claimLinuxToken(ctx context.Context, name string) (*guestClaim, error) {
-	held, err := lockPath(ctx, p.billetPath(slotsLock), syscall.LOCK_EX, slotsLockHold)
+	held, err := p.lockStoreFile(ctx, p.billetPath(slotsLock), syscall.LOCK_EX, slotsLockHold)
 	if err != nil {
 		return nil, fmt.Errorf("lock the guest slots: %w", err)
 	}
@@ -165,7 +192,7 @@ func (p *Provider) claimLinuxToken(ctx context.Context, name string) (*guestClai
 
 	p.sweepTokens()
 
-	f, err := openLockFile(p.billetPath(tokenPrefix + name))
+	f, err := p.openStoreFile(p.billetPath(tokenPrefix + name))
 	if err != nil {
 		return nil, fmt.Errorf("create the guest's token: %w", err)
 	}
@@ -187,7 +214,7 @@ func (p *Provider) claimLinuxToken(ctx context.Context, name string) (*guestClai
 // sweepTokens removes the tokens of guests whose processes have ended. The caller holds
 // the slot lock. Best effort: a token left behind costs a small file.
 func (p *Provider) sweepTokens() {
-	names, err := filepath.Glob(p.billetPath(tokenPrefix + "*"))
+	names, err := p.billetFiles(tokenPrefix)
 	if err != nil {
 		return
 	}
@@ -280,7 +307,7 @@ func (p *Provider) writeYieldRequest(path, name string) error {
 // gives it. A file that cannot be read says nothing, since a probe that kept running
 // past one is what happens with no request at all, and a launch then fails as any does.
 func (p *Provider) yieldRequested() bool {
-	names, err := filepath.Glob(p.billetPath(yieldPrefix + "*"))
+	names, err := p.billetFiles(yieldPrefix)
 	if err != nil {
 		return false
 	}
@@ -320,7 +347,7 @@ func (p *Provider) admitMacOS(ctx context.Context, name string, limit int) (*os.
 		return nil, nil, fmt.Errorf("this node's macOS limit is %d, so it runs no macOS guest", limit)
 	}
 
-	held, err := lockPath(ctx, p.billetPath(slotsLock), syscall.LOCK_EX, slotsLockHold)
+	held, err := p.lockStoreFile(ctx, p.billetPath(slotsLock), syscall.LOCK_EX, slotsLockHold)
 	if err != nil {
 		return nil, nil, fmt.Errorf("lock the guest slots: %w", err)
 	}
@@ -434,7 +461,7 @@ func (p *Provider) settleSlotCount(limit int) (int, error) {
 // deploymentLimits reads what every deployment on this store names. One that cannot be
 // read refuses, since it may name another limit.
 func (p *Provider) deploymentLimits() (map[string]int, error) {
-	names, err := filepath.Glob(p.billetPath(limitPrefix + "*"))
+	names, err := p.billetFiles(limitPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +499,7 @@ func writeSmallFile(path, value string) error {
 
 func (p *Provider) anySlotHeld(count int) (bool, error) {
 	for i := 1; i <= count; i++ {
-		f, err := openLockFile(p.slotPath(i))
+		f, err := p.openStoreFile(p.slotPath(i))
 		if err != nil {
 			return false, fmt.Errorf("open a macOS slot: %w", err)
 		}
@@ -516,7 +543,7 @@ func (p *Provider) readCensus(ctx context.Context, recorded int) (*slotCensus, e
 		path := p.slotPath(i)
 		slots = append(slots, path)
 
-		f, err := openLockFile(path)
+		f, err := p.openStoreFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("open a macOS slot: %w", err)
 		}
@@ -663,7 +690,7 @@ func (p *Provider) uncountedGuests(ctx context.Context, slots []string) ([]strin
 		return nil, nil
 	}
 
-	tokens, err := filepath.Glob(p.billetPath(tokenPrefix + "*"))
+	tokens, err := p.billetFiles(tokenPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("list the guest tokens: %w", err)
 	}
@@ -731,7 +758,7 @@ type SlotReport struct {
 func (p *Provider) Slots(ctx context.Context) (SlotReport, error) {
 	var report SlotReport
 
-	held, err := lockPath(ctx, p.billetPath(slotsLock), syscall.LOCK_EX, slotsLockHold)
+	held, err := p.lockStoreFile(ctx, p.billetPath(slotsLock), syscall.LOCK_EX, slotsLockHold)
 	if err != nil {
 		return report, fmt.Errorf("lock the guest slots: %w", err)
 	}

@@ -606,9 +606,15 @@ func (p *Provider) Pull(ctx context.Context, ref string, progress io.Writer) err
 		return errors.New("tart: pull: no image reference given")
 	}
 
+	// INTO THE STORE THE NODE STARTED WITH (#1460), never a volume that took its place.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	// #nosec G204 -- the binary is operator configuration and the reference comes
 	// from this deployment's own tier catalogue. There is no shell.
 	cmd := exec.CommandContext(ctx, p.tart, "pull", ref)
+	cmd.Env = storeEnv(p.home)
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Stdout = progress
 	cmd.Stderr = progress
@@ -1435,6 +1441,11 @@ const startGatePoll = 50 * time.Millisecond
 
 // startRun starts `tart run` detached, and returns a channel closed when it exits.
 func (p *Provider) startRun(name string, held []*os.File, netFlags ...string) (<-chan struct{}, error) {
+	// THE GUEST STARTS FROM THE STORE THE NODE STARTED WITH (#1460), its run log there too.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	logPath := p.runLogPath(name)
 
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -1466,6 +1477,7 @@ func (p *Provider) startRun(name string, held []*os.File, netFlags ...string) (<
 	// every guest's lifetime to one billet invocation — the exact coupling the
 	// detachment above exists to remove.
 	cmd := exec.Command(p.tart, args...)
+	cmd.Env = storeEnv(p.home)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.ExtraFiles = held
@@ -2380,11 +2392,17 @@ func provedAnswer(last string) string {
 // execStdin runs `tart exec -i` with the given stdin. The stdin is a credential
 // on the delivery path, so it is never logged and never in argv.
 func (p *Provider) execStdin(ctx context.Context, name, stdin string, argv ...string) error {
+	// A GUEST IN THE STORE THE NODE STARTED WITH (#1460), never one of a volume that took its place.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	args := append([]string{"exec", "-i", name}, argv...)
 
 	// #nosec G204 -- operator-configured binary, billet-built arguments, no shell
 	// on the host side.
 	cmd := exec.CommandContext(ctx, p.tart, args...)
+	cmd.Env = storeEnv(p.home)
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Stdin = strings.NewReader(stdin)
 
@@ -2439,6 +2457,12 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 	unlock := p.lockName(id)
 	defer unlock()
 
+	// AGAIN UNDER THE NAME'S LOCK, which it may have waited for (#1460): a VM absent from a store that is not the
+	// one the node started with proves nothing of the guest.
+	if err := p.checkStore(); err != nil {
+		return provider.TeardownRequested, err
+	}
+
 	if _, err := os.Stat(p.vmDir(id)); errors.Is(err, os.ErrNotExist) {
 		// No directory is no VM — tart's local store is a directory — but only
 		// once tart AGREES. Billet's TART_HOME and the binary's must be the same
@@ -2459,6 +2483,12 @@ func (p *Provider) Destroy(ctx context.Context, id string) (provider.Teardown, e
 					"VM directory but `tart list` still reports one; billet's TART_HOME and "+
 					"tart's disagree about where VMs live", id)
 			}
+		}
+
+		// THE STORE STILL THE ONE THE NODE STARTED WITH after the directory was missed and the listing agreed, or
+		// the absence is no proof (#1460).
+		if err := p.checkStore(); err != nil {
+			return provider.TeardownRequested, err
 		}
 
 		// A DELETE INTERRUPTED BEFORE ITS LOG WENT, or a VM an operator removed, leaves
@@ -2754,6 +2784,12 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 		})
 	}
 
+	// AND AFTER THE LISTING, which may have waited on the start gate and read the markers since (#1460): a list is
+	// answered only for the store the node started with, whatever came of it meanwhile.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	return instances, nil
 }
 
@@ -3025,6 +3061,11 @@ func (p *Provider) reportCorpse(name string) {
 // when it decides whose compute a VM is, and the rename that exposes the VM
 // under its lease name must not become durable before the marker does.
 func (p *Provider) writeOwner(name string) error {
+	// A MARKER IN THE STORE THE NODE STARTED WITH (#1460), never one written beside a guest of another volume.
+	if err := p.checkStore(); err != nil {
+		return err
+	}
+
 	path := filepath.Join(p.vmDir(name), ownerMarker)
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -3122,9 +3163,16 @@ func (p *Provider) discardStaging(ctx context.Context, staging string) {
 // come back on stdout, narration on stderr, and a combined buffer corrupts any
 // value the first time narration appears.
 func (p *Provider) run(ctx context.Context, args ...string) (string, error) {
+	// EVERY TART COMMAND AGAINST THE STORE THE NODE STARTED WITH (#1460), its volume read again first, and the
+	// store named in its environment.
+	if err := p.checkStore(); err != nil {
+		return "", err
+	}
+
 	// #nosec G204 -- the binary is operator configuration and every argument is
 	// built here from typed config, never from job or workflow input. No shell.
 	cmd := exec.CommandContext(ctx, p.tart, args...)
+	cmd.Env = storeEnv(p.home)
 
 	// A CANCELLED COMMAND MUST ACTUALLY RETURN. CommandContext kills the process
 	// it started, and Wait then blocks until the output pipes close — which a

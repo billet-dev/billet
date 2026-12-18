@@ -205,7 +205,7 @@ func (p *Provider) verify(ctx context.Context, opts VerifyOptions, attempted *st
 
 	hash := hashName(key)
 
-	verification, err := openLockFile(p.verificationLockPath(hash))
+	verification, err := p.openStoreFile(p.verificationLockPath(hash))
 	if err != nil {
 		return nil, fmt.Errorf("tart: verify %s: %w", key, err)
 	}
@@ -637,7 +637,7 @@ func (p *Provider) runProbe(
 ) (string, error) {
 	probe := p.probeName(rec.Image)
 
-	custody, err := openLockFile(p.custodyPath(probe))
+	custody, err := p.openStoreFile(p.custodyPath(probe))
 	if err != nil {
 		return "", fmt.Errorf("open the probe's custody file: %w", err)
 	}
@@ -866,11 +866,15 @@ func (p *Provider) retryGuest(ctx context.Context, probe string, check probeChec
 // is discarded and a failure quotes nothing: a guest's output is never quoted into a
 // billet error, and a third party built this image.
 func (p *Provider) guestAnswer(ctx context.Context, name, script string) (string, error) {
+	if err := p.checkStore(); err != nil {
+		return "", err
+	}
+
 	// #nosec G204 -- operator-configured binary, billet-built arguments, no shell on the
 	// host side.
 	cmd := exec.CommandContext(ctx, p.tart, "exec", name, "/bin/sh", "-c", script)
 	cmd.WaitDelay = commandWaitDelay
-	cmd.Env = append(os.Environ(), "TART_HOME="+p.home)
+	cmd.Env = storeEnv(p.home)
 	cmd.Stderr = io.Discard
 
 	out := &boundedBuffer{limit: answerLimit}
@@ -927,7 +931,7 @@ func (p *Provider) endProbe(ctx context.Context, probe string) error {
 		}
 	}
 
-	custody, err := openLockFile(path)
+	custody, err := p.openStoreFile(path)
 	if err != nil {
 		return fmt.Errorf("open the probe's custody file: %w", err)
 	}
@@ -1072,7 +1076,7 @@ func (p *Provider) removeOrphanProbe(ctx context.Context, probe string) (bool, e
 		return false, nil
 	}
 
-	lock, err := openLockFile(p.verificationLockPath(hash))
+	lock, err := p.openStoreFile(p.verificationLockPath(hash))
 	if err != nil {
 		return false, err
 	}
@@ -1120,7 +1124,7 @@ func (p *Provider) resolveVerified(ctx context.Context, key string) (VerifiedRec
 			// exclusively, a delete comes after the record is gone, and a record naming a
 			// base still being deleted is one a crash left. So what removes a record cannot
 			// slip between this answer and this lock.
-			f, err := openLockFile(p.baseLockPath(r.Base))
+			f, err := p.openStoreFile(p.baseLockPath(r.Base))
 			if err != nil {
 				return false, fmt.Errorf("lock base %s: %w", r.Base, err)
 			}
@@ -1293,6 +1297,11 @@ type VerifiedImage struct {
 
 // VerifiedImages reads what this node has recorded.
 func (p *Provider) VerifiedImages(ctx context.Context) ([]VerifiedImage, error) {
+	// A BASE SAID GONE ONLY OF THE STORE THE NODE STARTED WITH (#1460).
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	var images []VerifiedImage
 
 	err := p.withRecords(ctx, func(st *verifiedState) (bool, error) {
@@ -1365,6 +1374,12 @@ func (p *Provider) baseProblem(rec *VerifiedRecord) string {
 // until the image's next verification or a job needing a slot. A local VM's may never see
 // either, and a Linux one takes no slot and is reserved no CPU or memory.
 func (p *Provider) OrphanProbes(ctx context.Context) ([]string, error) {
+	// NONE ONLY OF THE STORE THE NODE STARTED WITH (#1460): a vms/ missing from a volume that took its place is no
+	// proof of none.
+	if err := p.checkStore(); err != nil {
+		return nil, err
+	}
+
 	entries, err := os.ReadDir(filepath.Join(p.home, "vms"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -1382,7 +1397,7 @@ func (p *Provider) OrphanProbes(ctx context.Context) ([]string, error) {
 			continue
 		}
 
-		lock, err := openLockFile(p.verificationLockPath(hash))
+		lock, err := p.openStoreFile(p.verificationLockPath(hash))
 		if err != nil {
 			return nil, err
 		}
@@ -1450,6 +1465,11 @@ func (p *Provider) RefreshDeadlines(ctx context.Context, window RunnerWindow) ([
 // StoreSpace is the room on tart's store and the size of the newest base's disk, which
 // a verification needs once more while its private store exists.
 func (p *Provider) StoreSpace(rec VerifiedRecord) (uint64, int64, error) {
+	// THE ROOM OF THE STORE THE NODE STARTED WITH (#1460), never of a volume that took its place.
+	if err := p.checkStore(); err != nil {
+		return 0, 0, err
+	}
+
 	var st unix.Statfs_t
 
 	if err := unix.Statfs(p.home, &st); err != nil {
