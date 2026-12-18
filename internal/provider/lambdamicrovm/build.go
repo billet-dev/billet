@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -152,7 +151,7 @@ func (b *build) check() error {
 }
 
 // builds is the node's golden build records, one file a build.
-type builds struct{ dir string }
+type builds struct{ dir, id string }
 
 func (bs builds) path(name string) string { return filepath.Join(bs.dir, name+".json") }
 
@@ -182,19 +181,19 @@ func (bs builds) put(b *build) error {
 	return nil
 }
 
-// get reads name's build: found false only when no file is there in a directory that is.
+// get reads name's build: found false only when no file is there in the directory this node made.
 func (bs builds) get(name string) (*build, bool, error) {
 	if !recordRe.MatchString(name + ".json") {
 		return nil, false, fmt.Errorf("lambdamicrovm: %q names no instance billet makes", name)
 	}
 
-	f, err := os.OpenFile(bs.path(name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, absentIn(bs.dir)
-	}
-
+	f, found, err := records(bs).openFile(name + ".json")
 	if err != nil {
 		return nil, false, fmt.Errorf("lambdamicrovm: read %s's build record: %w", name, err)
+	}
+
+	if !found {
+		return nil, false, nil
 	}
 
 	defer func() { _ = f.Close() }()

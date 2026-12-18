@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/billet-dev/billet/internal/durablefile"
 	"github.com/billet-dev/billet/internal/microvmbridge"
 	"github.com/billet-dev/billet/internal/microvmegress"
@@ -140,83 +142,287 @@ func (r *record) credential() (microvmegress.Credential, error) {
 	return c, nil
 }
 
-// records is the node's run records, one file a run under dir.
+// records is the node's run records, one file a run under dir, which holds the identity id the
+// node gave it when it made it (#2263).
 type records struct {
 	dir string
+	id  string
 }
 
 func (rs records) path(name string) string { return filepath.Join(rs.dir, name+".json") }
 
-// ensure makes the records' directory, root's alone, and refuses one another account holds or
-// may change.
-func (rs records) ensure() error {
-	if err := (durablefile.Installer{}).MkdirAll(rs.dir, 0o700); err != nil {
-		return fmt.Errorf("lambdamicrovm: the run records' directory: %w", err)
-	}
+// storeIDName is the file in a records' directory that holds its identity: a directory without
+// it, or with another, is not the one this node made (a lost mount's empty one, another's), so
+// nothing absent from it is absent from what the node holds.
+const storeIDName = "store-id"
 
-	info, err := os.Lstat(rs.dir)
+// establishedName is the file under the node's state directory that names its run and build
+// records' directories' identities, written once both are made: a start that finds it with either
+// gone or another has lost what the node held, never found a node that held nothing (#2263).
+const establishedName = "lambda-microvm.established"
+
+// remedy is what an operator does with a records' directory this node made and lost.
+func remedy(marker string) string {
+	return "restore it from the node's backup, or reconcile it by hand: prove in Lambda that every MicroVM " +
+		"this node ran is TERMINATED and every image it asked has ended, then remove " + marker
+}
+
+// owned refuses dir unless it is a directory, never a link, this account's alone.
+func owned(dir string) error {
+	info, err := os.Lstat(dir)
 	if err != nil {
-		return fmt.Errorf("lambdamicrovm: the run records' directory: %w", err)
+		return fmt.Errorf("lambdamicrovm: the records' directory %s: %w", dir, err)
 	}
 
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("lambdamicrovm: %s is not this account's alone", rs.dir)
+		return fmt.Errorf("lambdamicrovm: %s is not this account's alone", dir)
 	}
 
 	return nil
 }
 
-// establishedName is the file under the node's state directory that says its run and build
-// records' directories were made, written once both are: a restart that finds it with either
-// gone has lost what the node held, never a node that held nothing (#2263).
-const establishedName = "lambda-microvm.established"
+// make makes the records' directory, root's alone, and gives it an identity, keeping one it holds
+// already; it answers the store with its identity.
+func (rs records) make() (records, error) {
+	if err := (durablefile.Installer{}).MkdirAll(rs.dir, 0o700); err != nil {
+		return rs, fmt.Errorf("lambdamicrovm: the records' directory: %w", err)
+	}
 
-// establish makes the records' directories under stateDir the first time, and then says so; once
-// said, a directory gone is an error at every start, never one made again empty, since its runs'
-// MicroVMs may still be running with nothing left to name them.
-func establish(stateDir string, stores ...records) error {
-	marker := filepath.Join(stateDir, establishedName)
+	if err := owned(rs.dir); err != nil {
+		return rs, err
+	}
 
-	switch _, err := os.Lstat(marker); {
+	switch id, err := readStoreID(rs.dir); {
 	case err == nil:
-		for _, rs := range stores {
-			if info, err := os.Lstat(rs.dir); err != nil || !info.IsDir() {
-				return fmt.Errorf("lambdamicrovm: %s is gone, though this node made it (%s says so): the runs "+
-					"and builds it held cannot be accounted for; restore it, or remove %s once Lambda answers "+
-					"none of this node's MicroVMs and images as in use", rs.dir, marker, marker)
-			}
-		}
+		rs.id = id
+
+		return rs, nil
 	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("lambdamicrovm: read %s: %w", marker, err)
+		return rs, err
 	}
 
-	for _, rs := range stores {
-		if err := rs.ensure(); err != nil {
-			return err
-		}
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return rs, fmt.Errorf("lambdamicrovm: an identity for %s: %w", rs.dir, err)
 	}
 
-	if _, err := (durablefile.Installer{}).Install(stateDir, establishedName, 0o600, func(w io.Writer) error {
-		_, err := io.WriteString(w, "the run and build records' directories were made here\n")
+	id := hex.EncodeToString(b[:])
+
+	if _, err := (durablefile.Installer{}).Install(rs.dir, storeIDName, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, id)
 
 		return err
 	}); err != nil {
-		return fmt.Errorf("lambdamicrovm: record that the records' directories were made: %w", err)
+		return rs, fmt.Errorf("lambdamicrovm: give %s an identity: %w", rs.dir, err)
+	}
+
+	rs.id = id
+
+	return rs, nil
+}
+
+// readStoreID reads dir's identity by its path, before the store is in use; fs.ErrNotExist only
+// when no file is there.
+func readStoreID(dir string) (string, error) {
+	f, err := os.OpenFile(filepath.Join(dir, storeIDName), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", err
+	}
+
+	defer func() { _ = f.Close() }()
+
+	return storeID(f)
+}
+
+// storeID reads one identity from f: 32 random bytes in lower-case hex, as make writes it.
+func storeID(f io.Reader) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(f, 65))
+	if err != nil {
+		return "", fmt.Errorf("lambdamicrovm: read a records' directory's identity: %w", err)
+	}
+
+	if d, err := hex.DecodeString(string(b)); err != nil || len(d) != 32 {
+		return "", errors.New("lambdamicrovm: a records' directory's identity is not one billet wrote")
+	}
+
+	return string(b), nil
+}
+
+// establish gives each store its identity. The first time it makes them and then names their
+// identities in the marker; once named, each is proved by its own at every start and never made
+// again, since its runs' MicroVMs may still be running with nothing left to name them. A node from
+// before the marker has both directories or neither; one alone is a store already lost.
+func establish(stateDir string, stores ...*records) error {
+	marker := filepath.Join(stateDir, establishedName)
+
+	ids, found, err := readMarker(marker)
+	if err != nil {
+		return err
+	}
+
+	if found {
+		for _, rs := range stores {
+			id, ok := ids[filepath.Base(rs.dir)]
+			if !ok {
+				return fmt.Errorf("lambdamicrovm: %s names no identity for %s", marker, rs.dir)
+			}
+
+			rs.id = id
+
+			// PROVED, NEVER MADE: what is missing or another's here was lost, and making it again would
+			// say the node held nothing.
+			dir, err := rs.open()
+			if err != nil {
+				return fmt.Errorf("%w; though this node made it (%s says so), so the runs and builds it held "+
+					"cannot be accounted for: %s", err, marker, remedy(marker))
+			}
+
+			_ = dir.Close()
+
+			if err := owned(rs.dir); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	var present []string
+
+	for _, rs := range stores {
+		switch _, err := os.Lstat(rs.dir); {
+		case err == nil:
+			present = append(present, rs.dir)
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("lambdamicrovm: the records' directory %s: %w", rs.dir, err)
+		}
+	}
+
+	if len(present) != 0 && len(present) != len(stores) {
+		return fmt.Errorf("lambdamicrovm: of the records' directories, only %s is there: a node from before %s "+
+			"has both or neither, so one is already lost and what it held cannot be accounted for: %s",
+			strings.Join(present, " and "), marker, remedy(marker))
+	}
+
+	named := map[string]string{}
+
+	for _, rs := range stores {
+		made, err := rs.make()
+		if err != nil {
+			return err
+		}
+
+		*rs = made
+		named[filepath.Base(rs.dir)] = made.id
+	}
+
+	body, err := json.Marshal(named)
+	if err != nil {
+		return err
+	}
+
+	if _, err := (durablefile.Installer{}).Install(stateDir, establishedName, 0o600, func(w io.Writer) error {
+		_, err := w.Write(append(body, '\n'))
+
+		return err
+	}); err != nil {
+		return fmt.Errorf("lambdamicrovm: name the records' directories' identities: %w", err)
 	}
 
 	return nil
 }
 
-// absentIn answers a file found absent under dir: absent only while dir itself is there, a
-// directory; dir gone is an error, never every file in it absent (#2263).
-func absentIn(dir string) error {
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		return fmt.Errorf("lambdamicrovm: the records' directory %s is gone, so what it held cannot be told", dir)
+// readMarker reads the marker's identities, each a store's directory's base name and its identity;
+// found false only when no file is there.
+func readMarker(marker string) (map[string]string, bool, error) {
+	f, err := os.OpenFile(marker, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
 	}
 
-	return nil
+	if err != nil {
+		return nil, false, fmt.Errorf("lambdamicrovm: read %s: %w", marker, err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return nil, false, fmt.Errorf("lambdamicrovm: read %s: %w", marker, err)
+	}
+
+	var ids map[string]string
+	if err := json.Unmarshal(body, &ids); err != nil || len(ids) == 0 {
+		return nil, false, fmt.Errorf("lambdamicrovm: %s is not one billet wrote", marker)
+	}
+
+	return ids, true, nil
+}
+
+// open opens the store's directory, never through a link, and proves it the one this node made by
+// its identity, read through the descriptor it answers, so every read made relative to that
+// descriptor is of that directory, whatever its path names meanwhile.
+func (rs records) open() (*os.File, error) {
+	if rs.id == "" {
+		return nil, fmt.Errorf("lambdamicrovm: %s was never given an identity", rs.dir)
+	}
+
+	fd, err := unix.Open(rs.dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		return nil, fmt.Errorf("lambdamicrovm: the records' directory %s is gone, so what it held cannot be told", rs.dir)
+	case errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR):
+		return nil, fmt.Errorf("lambdamicrovm: %s is not a directory, so not the records' directory this node made", rs.dir)
+	case err != nil:
+		return nil, fmt.Errorf("lambdamicrovm: open the records' directory %s: %w", rs.dir, err)
+	}
+
+	dir := os.NewFile(uintptr(fd), rs.dir)
+
+	idfd, err := unix.Openat(fd, storeIDName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		_ = dir.Close()
+
+		return nil, fmt.Errorf("lambdamicrovm: %s holds no identity this node gave it (a lost mount's, or "+
+			"another's), so what it held cannot be told: %w", rs.dir, err)
+	}
+
+	idf := os.NewFile(uintptr(idfd), storeIDName)
+	id, err := storeID(idf)
+	_ = idf.Close()
+
+	if err != nil || id != rs.id {
+		_ = dir.Close()
+
+		return nil, fmt.Errorf("lambdamicrovm: %s holds another identity than this node gave it (a lost "+
+			"mount's, or another's), so what it held cannot be told", rs.dir)
+	}
+
+	return dir, nil
+}
+
+// openFile opens name in the store's proved directory, never through a link: found false only
+// when that directory holds no such file.
+func (rs records) openFile(name string) (*os.File, bool, error) {
+	dir, err := rs.open()
+	if err != nil {
+		return nil, false, err
+	}
+
+	defer func() { _ = dir.Close() }()
+
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil, false, nil
+	}
+
+	if err != nil {
+		return nil, false, err
+	}
+
+	return os.NewFile(uintptr(fd), filepath.Join(rs.dir, name)), true, nil
 }
 
 // put writes r whole, replacing what was there, and syncs it before it answers.
@@ -248,20 +454,21 @@ func (rs records) put(r *record) error {
 	return nil
 }
 
-// get reads name's record: found false only when no file is there in a directory that is; any
-// other failure, a record not whole or another schema's among them, is an error, never absence.
+// get reads name's record: found false only when no file is there in the directory this node
+// made; any other failure, a record not whole or another schema's among them, is an error, never
+// absence.
 func (rs records) get(name string) (*record, bool, error) {
 	if !recordRe.MatchString(name + ".json") {
 		return nil, false, fmt.Errorf("lambdamicrovm: %q names no instance billet makes", name)
 	}
 
-	f, err := os.OpenFile(rs.path(name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, absentIn(rs.dir)
-	}
-
+	f, found, err := rs.openFile(name + ".json")
 	if err != nil {
 		return nil, false, fmt.Errorf("lambdamicrovm: read %s's run record: %w", name, err)
+	}
+
+	if !found {
+		return nil, false, nil
 	}
 
 	defer func() { _ = f.Close() }()
@@ -317,19 +524,26 @@ func (rs records) remove(name string) error {
 // directory unreadable or gone, is an error: a listing that left a run out would answer short,
 // and New makes the directory before anything lists it, so its absence is a loss (#2263).
 func (rs records) names() ([]string, error) {
-	entries, err := os.ReadDir(rs.dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("lambdamicrovm: the records' directory %s is gone, so what it held cannot be told", rs.dir)
+	// THE DIRECTORY THIS NODE MADE, proved by its identity: a lost mount's empty one, or a link to
+	// another, would list as holding nothing.
+	dir, err := rs.open()
+	if err != nil {
+		return nil, err
 	}
 
+	defer func() { _ = dir.Close() }()
+
+	entries, err := dir.ReadDir(-1)
 	if err != nil {
 		return nil, fmt.Errorf("lambdamicrovm: list the run records: %w", err)
 	}
 
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+
 	var names []string
 
 	for _, e := range entries {
-		if durablefile.IsStagingName(e.Name()) {
+		if durablefile.IsStagingName(e.Name()) || e.Name() == storeIDName {
 			continue
 		}
 
