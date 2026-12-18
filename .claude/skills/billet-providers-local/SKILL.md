@@ -91,6 +91,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **SIGKILL re-adopts; SIGTERM drains.**
 - **Every first exec waits for the guest agent, and a begun delete finishes.**
 - **A guest whose runner is older than the pin is given the pinned one before its registration, from an archive the node already holds (#972).**
+- **A configured store is proved a volume of its own when the provider is built, and read again before every list, launch and destroy (#1460).**
 
 ### Simulated: [references/simulated.md](references/simulated.md)
 
@@ -104,7 +105,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 
 ## Where the tests are
 
-- There is no shared contract suite; each backend carries its own tests of the contract points above (refusal of unknown and untrusted work, `List` erroring rather than answering short, an idempotent and proving `Destroy`, the name shape, identity scoping, the registration off argv and out of every log). `docker/realdocker_test.go`, `firecracker/realfirecracker_test.go` (`TestTheRealHostIdentityIsOneNewWillAccept`, launch and destroy leave nothing), `tart/realtart_test.go` (lifecycle, error phrasings, list shape, two deployments kept apart, the store lock ignored by tart), `tart/realguest_test.go` (Linux `setsid` and macOS perl, softnet resolver, Xcode).
+- Each backend carries its own tests of the contract, and the real ones prove it on a host: [references/contract.md](references/contract.md#where-the-contract-is-tested).
 - `internal/provider/firecracker/*_test.go`: `TestAPidFileThatIsNotAPidStopsTeardown` asserts the jail, the disk and the tap are still there, not merely that an error came back.
 
 ## Related skills

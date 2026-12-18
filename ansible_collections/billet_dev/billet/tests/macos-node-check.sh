@@ -36,6 +36,10 @@ done
 case "$1 ${2:-}" in
     "check "*)
         cp "$config" "$BILLET_FAKE_STATE/checked" 2>/dev/null || :
+        # WHETHER A CONFIGURED TART STORE'S DIRECTORY WAS THERE when the candidate was checked (#1460).
+        if [ -n "${BILLET_FAKE_STORE:-}" ] && [ -d "$BILLET_FAKE_STORE" ]; then
+            : >"$BILLET_FAKE_STATE/store-at-check"
+        fi
         echo "config   $config"
         [ "${BILLET_FAKE_CHECK_RC:-0}" = 0 ] || echo "node: tart: the tart binary is not installed"
         exit "${BILLET_FAKE_CHECK_RC:-0}"
@@ -142,7 +146,7 @@ run() {
     while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do envs="$envs $1"; shift; done
     [ "$#" -gt 0 ] && shift
     : >"$work/calls"
-    rm -f "$work/state/checked" "$work/state/at-down" "$work/state/at-up"
+    rm -f "$work/state/checked" "$work/state/at-down" "$work/state/at-up" "$work/state/store-at-check"
     status=0
     # shellcheck disable=SC2086
     env BILLET_FAKE_CALLS="$work/calls" BILLET_FAKE_STATE="$work/state" BILLET_FAKE_FIXTURES="$here/fixtures" \
@@ -319,5 +323,25 @@ for verdict in truncated empty failed-keep; do
     is_config "$conf" none
     no_candidate "a $verdict answer"
 done
+
+# 14. A configuration naming a tart store (#1460): its directory is made as the
+#     node account, 0700, before the candidate is checked, since the check
+#     proves the volume it is on; nothing else of the drive is touched.
+store="$work/root/Volumes/Builds/tart"
+cat >"$work/config-c.yml" <<EOF
+billet_config:
+  node:
+    name: mac-1
+    server_addr: 10.0.0.1:7717
+    provider: tart
+    tart:
+      storage_dir: $store
+EOF
+fresh
+run "a configured tart store's directory is made before the check" pass BILLET_FAKE_STORE="$store" -- -e "@$work/config-c.yml"
+[ -d "$store" ] || { echo "FAIL: the configured tart store's directory was not made" >&2; exit 1; }
+[ "$(stat -c %a "$store" 2>/dev/null || stat -f %Lp "$store")" = 700 ] || { echo "FAIL: the store's directory is not 0700" >&2; exit 1; }
+[ -e "$work/state/store-at-check" ] || { echo "FAIL: the store's directory was not there when the candidate was checked" >&2; exit 1; }
+no_candidate "a configured tart store"
 
 echo "macos-node-check: every case behaved as the role requires"

@@ -38,7 +38,8 @@ const (
 	// baseSuspended is what `tart run` would resume instead of booting cold.
 	baseSuspended = "state.vzvmsave"
 
-	// privateStores holds, under node.state_dir, the stores remote images are pulled in.
+	// privateStores holds the stores remote images are pulled in: under node.state_dir, or in billet's
+	// directory at the top of a configured store (privateStore).
 	privateStores = "tart-private"
 )
 
@@ -57,8 +58,16 @@ func (p *Provider) probeName(key string) string {
 	return probePrefix + p.owner + "-" + hashName(key)
 }
 
-// privateStore is where one image's verification pulls, this deployment's alone.
+// privateStore is where one image's verification pulls, this deployment's alone: under node.state_dir, or, where
+// the store is configured on a volume of its own (#1460), in billet's dot-directory at the top of that store, so the
+// base moves into tart's store by a rename on one filesystem while node.state_dir stays on the internal disk. tart
+// reads only vms/ and cache/ of its store, so a dot-directory at its top is not listed, where a dot-named one inside
+// vms/ is (measured on macos-01, tart 2.41.1, 2026-12-18).
 func (p *Provider) privateStore(key string) string {
+	if p.volume != nil {
+		return filepath.Join(p.home, storeStateDir, privateStores, p.owner+"-"+hashName(key))
+	}
+
 	return filepath.Join(p.stateDir, privateStores, p.owner+"-"+hashName(key))
 }
 

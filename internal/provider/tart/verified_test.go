@@ -3839,3 +3839,37 @@ func TestAVerificationThatReadTheRecordGoesOnToItsCleanup(t *testing.T) {
 		t.Fatal("it never reached its cleanup")
 	}
 }
+
+// A CONFIGURED STORE KEEPS ITS PRIVATE STORES AT ITS OWN TOP (#1460): a verification on a node whose store is on a
+// volume of its own pulls in billet's dot-directory at the top of that store, never under node.state_dir, which
+// stays on the internal disk, so the base moves into tart's store by a rename on one filesystem; the private store
+// is gone once the base is.
+func TestAConfiguredStoreKeepsItsPrivateStoresAtItsOwnTop(t *testing.T) {
+	t.Parallel()
+
+	s, p := verifiedStub(t)
+	v := externalVolume()
+	p.volume, p.readVolume = &v, func(string) (storeVolume, error) { return externalVolume(), nil }
+
+	store := p.privateStore(verifiedRef)
+	if !strings.HasPrefix(store, filepath.Join(p.home, storeStateDir)+string(filepath.Separator)) ||
+		strings.HasPrefix(store, p.stateDir) {
+		t.Fatalf("a configured store's private store is %s; want it under %s, not %s", store,
+			filepath.Join(p.home, storeStateDir), p.stateDir)
+	}
+
+	rec := mustVerify(t, p)
+
+	pulls := envLines(t, s, "pull")
+	if len(pulls) != 1 || !strings.HasPrefix(pulls[0], store+"|") {
+		t.Fatalf("pulls = %v; want one, in %s", pulls, store)
+	}
+
+	if _, err := os.Stat(store); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the private store is still there: %v", err)
+	}
+
+	if _, err := os.Stat(p.vmDir(rec.Base)); err != nil {
+		t.Fatalf("the base is not in the shared store: %v", err)
+	}
+}

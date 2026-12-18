@@ -183,6 +183,22 @@
     billet_macos_node_rendered: "{{ billet_macos_node_marker ~ '\n' ~ (billet_config | to_nice_yaml(indent=2, sort_keys=false)) }}"
     billet_macos_node_changes: "{{ (billet_macos_node_installed.content | b64decode) != (billet_macos_node_marker ~ '\n' ~ (billet_config | to_nice_yaml(indent=2, sort_keys=false))) }}"
 
+# THE TART STORE'S DIRECTORY (#1460), made as the node account where the
+# configuration names node.tart.storage_dir, so the candidate's check can prove
+# the volume it is on. Only the directory: the drive is the operator's to attach,
+# format as APFS and give ownership (`sudo diskutil enableOwnership <volume>`).
+# On a drive that is not mounted, /Volumes is root's and this fails, so the
+# store never lands on the internal disk.
+- name: Make the tart store's directory the configuration names
+  ansible.builtin.file:
+    path: "{{ billet_config.node.tart.storage_dir }}"
+    state: directory
+    mode: "0700"
+  when:
+    - billet_macos_node_changes | bool
+    - not ansible_check_mode
+    - billet_config.node.tart.storage_dir is defined
+
 # THE CANDIDATE IS CHECKED BEFORE ANYTHING STOPS: a configuration billet
 # refuses must not cost a drain. Written beside the configuration as the node
 # account under a name allocated for this run, and removed whatever the check

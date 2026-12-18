@@ -159,6 +159,19 @@ A Mac updates itself the way a Linux host does, with launchd's vocabulary. `bill
 
 The transaction is the one [Upgrading billet](../operating/upgrades.md) describes, with a bootout where Linux has a stop (the node drains for as long as its jobs take, and every pid launchd named is proved gone), a bootstrap where Linux has a start (the same pid proved to survive a settle window, which is all launchd can prove), the two plists preserved and restored beside the config, and the binary at `/usr/local/bin/billet`. The ledger steps run only when this Mac holds a control plane. `billet local status` reports both scheduled agents; `billet local uninstall` boots them out and removes them with the rest.
 
+## The store on a drive of its own
+
+A Mac's internal SSD is soldered, so its wear ends the machine, and a node's VMs write a great deal: the reference deployment's mini wrote 45.7 TB in 28 days (about 1.6 drive writes a day, measured from `ioreg`'s write counter on 2026-12-04). `node.tart.storage_dir` puts tart's whole store (every image, every clone and each job's disk) on an external drive instead, one you can replace ([#1460](https://github.com/billet-dev/billet/issues/1460)).
+
+1. **Format the drive as APFS** and mount it, for example at `/Volumes/Builds`.
+2. **Turn ownership on for it.** macOS mounts an external volume ignoring ownership by default (measured on the reference mini, 2026-12-18: `noowners` in its mount flags, and every file reads as owned by whoever looks), so any account on the Mac could write the store. billet refuses a store on such a volume. Run `sudo diskutil enableOwnership /Volumes/Builds` once; it stays on for that volume.
+3. **Make the store's directory as the node's account**, for example `mkdir /Volumes/Builds/tart`, and set `node.tart.storage_dir: /Volumes/Builds/tart`. The `macos_node` role makes the directory itself when its `billet_config` names it, and never formats, mounts or changes ownership of a drive.
+4. **Move an existing node:** drain it (`billet local down`), set `storage_dir`, run `billet images pull` and `billet images verify` again (a store that moved carries nothing they did not prove), and start it (`billet local up`). The old `~/.tart` is yours to delete; billet never deletes it.
+
+At its start, the node proves the store is a directory of its account's on a mounted APFS volume that is neither the boot volume nor its data volume and does not ignore ownership, and refuses to start otherwise, naming why. It never falls back to the internal disk. It records the volume's mount and device, and reads them again before every listing, launch and destroy: a drive unplugged, replugged (a volume mounted again gets another device number, measured), replaced by a directory of the same name on the boot volume, or remounted ignoring ownership makes those fail rather than report no guests, so no running job's capacity is freed because a drive went away. Restart the node once the drive is back as it should be.
+
+Every command that runs tart (the node, `billet images pull` and `verify`, `billet check`) uses the configured store, and a `TART_HOME` in the environment naming another is refused. A verified image's private store moves into billet's own directory at the top of the store (`.billet/`), which tart does not list, so its base reaches tart's store by a rename on one volume while `node.state_dir` stays on the internal disk. `billet check` reports the store's volume, and on a node without `storage_dir` whose store is on the boot volume it says so and names this setting.
+
 ## The config
 
 `images.accept` does not apply to a Mac. It names the licensed components billet installs into the Linux image it builds from GitHub's template, and billet publishes no macOS image: the tart image is the one you give it.

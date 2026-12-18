@@ -1135,6 +1135,17 @@ func checkTartHost(ctx context.Context, env cli.Env, cfg *config.Config, skipNet
 
 	fmt.Fprintf(env.Stdout, "tart     %s, %d local VMs\n", report.Version, report.VMs)
 
+	// WHERE THE STORE IS, AND WHAT IT WEARS (#1460): every image, clone and job's disk is written there.
+	switch {
+	case report.StoreMount != "":
+		fmt.Fprintf(env.Stdout, "         volume   %s on %s, an APFS volume of its own with ownership on "+
+			"(node.tart.storage_dir)\n", report.Store, report.StoreMount)
+	case report.StoreOnBootVolume:
+		fmt.Fprintf(env.Stdout, "         volume   %s is on the boot volume, whose disk cannot be replaced; "+
+			"node.tart.storage_dir puts the store on an external APFS volume, whose ownership is turned on first "+
+			"with `sudo diskutil enableOwnership <volume>`\n", report.Store)
+	}
+
 	// SAID EVERY TIME, like softnet's grant. Which billets serialize against each
 	// other is decided by TART_HOME, so two processes that disagree about the
 	// store take different locks and exclude nothing — printing the path is what
