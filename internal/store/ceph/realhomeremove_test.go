@@ -66,12 +66,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	revoked, kept := agentauth.Owner{Org: 1465, User: 1}, agentauth.Owner{Org: 1465, User: 2}
 	measureKey := expect == "present" && os.Getenv("BILLET_TEST_CEPHFS_MEASURE_KEY") == "1"
 
-	for _, o := range []agentauth.Owner{revoked, kept} {
-		if _, err := h.Ensure(ctx, o, realComputeA); err != nil {
-			t.Fatalf("Ensure %s: %v", o, err)
-		}
-	}
-
+	// CLEANUP FIRST, before anything is made, so a home or key an Ensure that failed partway left is seen to too.
 	t.Cleanup(func() {
 		for _, o := range []agentauth.Owner{revoked, kept} {
 			err := h.Revoke(context.WithoutCancel(ctx), o, realComputeA)
@@ -105,6 +100,12 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 			}
 		}
 	})
+
+	for _, o := range []agentauth.Owner{revoked, kept} {
+		if _, err := h.Ensure(ctx, o, realComputeA); err != nil {
+			t.Fatalf("Ensure %s: %v", o, err)
+		}
+	}
 
 	if err := h.Revoke(ctx, revoked, realComputeA); err != nil {
 		t.Fatalf("Revoke: %v", err)

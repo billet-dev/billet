@@ -90,7 +90,7 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 			ErrHomeRemovalUnavailable)
 	}
 
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+	deployment, err := homesDeployment(cfg.Server.IdentityDir)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
 	}
@@ -107,6 +107,24 @@ func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocat
 	}
 
 	return removeHomeOf(ctx, a, remover, org, user, by, removal, time.Now, sleepCtx)
+}
+
+// homesDeployment is the deployment identity a CephFS home's name is made from, read and never minted: an
+// identity directory that holds none names no home this deployment made, and one minted here would name another
+// subvolume, whose absence would prove nothing of the owner's home (#2278).
+func homesDeployment(identityDir string) (string, error) {
+	deployment, found, err := state.PeekDeploymentID(identityDir)
+
+	switch {
+	case err != nil:
+		return "", err
+	case !found:
+		return "", fmt.Errorf("%w: %s holds no deployment identity, which a home's name is made from, so no home of "+
+			"this deployment's can be named; restore it before a home is removed", ErrHomeRemovalUnavailable,
+			identityDir)
+	}
+
+	return deployment, nil
 }
 
 // removeHomeOf is RemoveHomeRemoval over a ledger, a cluster and a clock a test replaces.

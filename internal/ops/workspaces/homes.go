@@ -163,6 +163,11 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 	removal, err := app.RemoveHomeRemoval(ctx, cfg, a, *org, *user, operatorName(*by), *removalID)
 
 	switch {
+	case errors.Is(err, alloc.ErrHomeReadStale):
+		return fmt.Errorf("owner %d/%d's home was read before a removal of it was carried out, so what they have now "+
+			"is not known and nothing was begun. Read `billet workspaces homes removals --org %d --user %d` and go on "+
+			"with an open removal only by its id (--removal); run without one, this command begins a removal of "+
+			"whatever home the owner has by then: %w", *org, *user, *org, *user, err)
 	case errors.Is(err, app.ErrRemovalUnread) && removal.ID != "":
 		return fmt.Errorf("what became of removal %s of owner %d/%d's home could not be read: it may be done, "+
 			"abandoned or open. Read it with `billet workspaces homes removals --org %d --user %d`, and go on with it "+

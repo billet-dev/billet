@@ -18,6 +18,7 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 	"github.com/billet-dev/billet/internal/store/ceph"
 )
 
@@ -1919,12 +1920,16 @@ func TestAnOwnersCephFSRequestIsBoundToTheIncarnationTheClusterAnswers(t *testin
 	reader := &ownerHomeReader{place: "cephfs fsid homes/billet", homes: map[agentauth.Owner]string{
 		{Org: 9, User: 10}: homeFirst, {Org: 10, User: 9}: homeSince}}
 
-	edge := &edgeWorkspaces{a: f.a, now: f.clock.now,
-		homeTarget: func(ctx context.Context, owner agentauth.Owner) (string, string, string, string, error) {
-			place, incarnation, err := cephFSOwnerTarget(ctx, reader, owner)
+	// THE PRODUCTION RESOLVER, over a deployment with an identity, its cluster's client the reader.
+	dir := t.TempDir()
+	if _, err := state.DeploymentID(dir); err != nil {
+		t.Fatal(err)
+	}
 
-			return config.HomesCephFS, place, "", incarnation, err
-		}}
+	edge := &edgeWorkspaces{a: f.a, now: f.clock.now, homeTarget: ownerHomeTargetWith(cephFSHomesConfig(dir),
+		func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(), error) {
+			return reader, func() {}, nil
+		})}
 	owner := api.WorkspaceOwner{Login: "octocat", ID: 10}
 
 	reader.err = errors.New("signal: killed")
@@ -2194,6 +2199,15 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 	}
 
 	cluster.fail = nil
+
+	// LEFT DELETING by the run whose ask failed, bound to its incarnation: what the backup holds.
+	left, _, err := f.a.HomeRemoval(ctx, r.ID)
+	if err != nil || !left.Open || left.Phase != alloc.HomeRemovalDeleting || left.Run == "" ||
+		left.AttemptedUntil == "" || left.Target != homeFirst {
+		t.Fatalf("the failed run left %+v, %v; want it open, deleting, held by its run, bound to %s", left, err,
+			homeFirst)
+	}
+
 	restore := f.snapshot(t, r.ID)
 	f.past()
 
@@ -2205,7 +2219,24 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 	restore()
 	f.past()
 
-	done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, f.sleepFor)
+	if restored, _, err := f.a.HomeRemoval(ctx, r.ID); err != nil || restored != left {
+		t.Fatalf("the restored removal reads %+v, %v; want it as the backup held it, %+v", restored, err, left)
+	}
+
+	// A TAKEOVER OF ONE LEFT DELETING WAITS A STEP FIRST.
+	var waited []time.Duration
+
+	sleep := func(ctx context.Context, d time.Duration) error {
+		waited = append(waited, d)
+
+		return f.sleepFor(ctx, d)
+	}
+
+	done, err := removeHomeOf(ctx, f.a, cluster, 9, 10, "operator ana", r.ID, f.clock.now, sleep)
+	if !slices.Equal(waited, []time.Duration{removalStepFence}) {
+		t.Fatalf("the takeover waited %v; want one step, %v", waited, removalStepFence)
+	}
+
 	if err != nil || !done.Removed || done.Target != homeFirst || !slices.Equal(cluster.removed, []string{homeFirst}) {
 		t.Fatalf("the restored removal of a home gone: %+v, %v, removed %v; want it done under %s, nothing more "+
 			"removed", done, err, cluster.removed, homeFirst)
@@ -2226,5 +2257,45 @@ func TestARestoredBoundRemovalFinishesOnItsHomesAbsence(t *testing.T) {
 
 	if carried != 1 {
 		t.Fatalf("the restored trail carries the removal out %d times (%+v); want once", carried, events)
+	}
+}
+
+// cephFSHomesConfig is a deployment keeping CephFS homes, its identity directory dir.
+func cephFSHomesConfig(dir string) *config.Config {
+	return &config.Config{Server: &config.ServerConfig{IdentityDir: dir, Workspaces: &config.WorkspacesConfig{
+		Homes: &config.HomesConfig{Backend: config.HomesCephFS, CephFS: &config.CephFSHomesConfig{
+			ConfPath: "/etc/ceph/ceph.conf", FS: "homes", Group: "billet", User: "billet-homes-homes-billet",
+			KeyringPath: "/etc/ceph/ceph.client.billet-homes-homes-billet.keyring", Size: 100 * config.MiB}}}}}
+}
+
+// A CEPHFS HOME IS NEVER NAMED FROM AN IDENTITY MINTED TO ASK (#2278): a home's subvolume is named from the
+// deployment's identity, so an identity directory holding none names no home of this deployment's; a removal and
+// an owner's request are each refused, and no identity is made.
+func TestACephFSHomeIsNeverNamedFromAMintedIdentity(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := cephFSHomesConfig(dir)
+
+	if _, err := RemoveHomeRemoval(t.Context(), cfg, nil, 9, 10, "operator ana", ""); !errors.Is(err,
+		ErrHomeRemovalUnavailable) || !strings.Contains(err.Error(), "no deployment identity") {
+		t.Fatalf("a removal with no identity answered %v; want it refused for the identity", err)
+	}
+
+	opened := false
+
+	target := ownerHomeTargetWith(cfg, func(config.CephFSHomesConfig, string) (cephFSHomeReader, func(), error) {
+		opened = true
+
+		return &ownerHomeReader{}, func() {}, nil
+	})
+
+	if _, _, _, _, err := target(t.Context(), agentauth.Owner{Org: 9, User: 10}); err == nil || opened {
+		t.Fatalf("an owner's request with no identity answered %v (cluster opened %t); want it refused, unopened",
+			err, opened)
+	}
+
+	if _, found, err := state.PeekDeploymentID(dir); err != nil || found {
+		t.Fatalf("after both, the identity directory holds one (%t, %v); want none made", found, err)
 	}
 }

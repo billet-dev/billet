@@ -12,7 +12,6 @@ import (
 	"github.com/billet-dev/billet/internal/api"
 	"github.com/billet-dev/billet/internal/api/apiwire"
 	"github.com/billet-dev/billet/internal/config"
-	"github.com/billet-dev/billet/internal/state"
 )
 
 var _ api.HomeRemovals = (*edgeWorkspaces)(nil)
@@ -47,6 +46,23 @@ var refuseNoAccessPoint = &api.Refusal{Status: http.StatusConflict, Code: api.Co
 // named by its file system alone: its access point is the one the ledger records for the owner, read where
 // the request is admitted, never one listed or described, so a person's request asks nothing of EFS.
 func ownerHomeTarget(cfg *config.Config) homeTargetOf {
+	return ownerHomeTargetWith(cfg, func(cephfs config.CephFSHomesConfig, deployment string) (cephFSHomeReader,
+		func(), error,
+	) {
+		homes, err := NewCephFSHomes(cephfs, deployment)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return homes, homes.Close, nil
+	})
+}
+
+// ownerHomeTargetWith is ownerHomeTarget reading a CephFS home through the client open makes, which a test
+// replaces.
+func ownerHomeTargetWith(cfg *config.Config, open func(config.CephFSHomesConfig, string) (cephFSHomeReader,
+	func(), error),
+) homeTargetOf {
 	switch cfg.HomesBackend() {
 	case config.HomesEFS:
 		efs := *cfg.Server.Workspaces.Homes.EFS
@@ -56,16 +72,16 @@ func ownerHomeTarget(cfg *config.Config) homeTargetOf {
 		}
 	case config.HomesCephFS:
 		return func(ctx context.Context, owner agentauth.Owner) (string, string, string, string, error) {
-			deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
+			deployment, err := homesDeployment(cfg.Server.IdentityDir)
 			if err != nil {
 				return "", "", "", "", err
 			}
 
-			homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
+			homes, closeHomes, err := open(*cfg.Server.Workspaces.Homes.CephFS, deployment)
 			if err != nil {
 				return "", "", "", "", err
 			}
-			defer homes.Close()
+			defer closeHomes()
 
 			place, incarnation, err := cephFSOwnerTarget(ctx, homes, owner)
 
