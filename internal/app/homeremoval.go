@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/billet-dev/billet/internal/agentauth"
@@ -40,8 +39,10 @@ type homeRemoverClient interface {
 type homeRemovalLedger interface {
 	BeginHomeRemoval(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
 		error)
+	ResumeHomeRemoval(ctx context.Context, id string, org, user int64, backend, place, target, by string) (
+		alloc.HomeRemoval, error)
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
-	FinishHomeRemoval(ctx context.Context, id, detail string) error
+	FinishHomeRemoval(ctx context.Context, id, by, detail string) error
 	NoteHomeRemoval(ctx context.Context, id, detail string) error
 }
 
@@ -62,10 +63,18 @@ type homeRemovalLedger interface {
 // which this host's control plane asks for it (EmptyHomeThrough).
 func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
 ) (alloc.HomeRemoval, error) {
+	return RemoveHomeRemoval(ctx, cfg, a, org, user, by, "")
+}
+
+// RemoveHomeRemoval is RemoveHome held to removal, where it names one: that removal, open as it is
+// carried on, or nothing, never another admitted in its place (alloc.ResumeHomeRemoval).
+func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by,
+	removal string,
+) (alloc.HomeRemoval, error) {
 	switch cfg.HomesBackend() {
 	case config.HomesCephFS:
 	case config.HomesEFS:
-		return removeEFSHomeOf(ctx, cfg, a, org, user, by)
+		return removeEFSHomeOf(ctx, cfg, a, org, user, by, removal)
 	default:
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: server.workspaces.homes names no backend, so no home was made",
 			ErrHomeRemovalUnavailable)
@@ -87,16 +96,38 @@ func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: the homes client removes nothing", ErrHomeRemovalUnavailable)
 	}
 
-	return removeHome(ctx, a, remover, org, user, by)
+	return removeHomeOf(ctx, a, remover, org, user, by, removal)
 }
 
-// removeHome is RemoveHome over a ledger and a cluster a test replaces.
-func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by string,
+// removeHomeOf is RemoveHomeRemoval over a ledger and a cluster a test replaces.
+func removeHomeOf(ctx context.Context, a homeRemovalLedger, homes homeRemoverClient, org, user int64, by,
+	expect string,
 ) (alloc.HomeRemoval, error) {
+	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is removed.
+	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
 	if err := homes.RemovalAvailable(ctx); err != nil {
-		// AN OPEN REMOVAL IS NAMED, since starts wait on it while it stays open.
+		// AN OPEN REMOVAL IS NAMED, since starts wait on it while it stays open; one named, only as itself.
 		open, found, openErr := a.OpenHomeRemoval(ctx, org, user)
-		if openErr == nil && found {
+
+		switch {
+		case openErr != nil && expect != "":
+			// COULD-NOT-TELL WHETHER THE ONE NAMED IS OPEN, said as that beside the cluster's answer.
+			return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether removal %s is open could not be read: "+
+				"%w", expect, openErr))
+		case openErr != nil:
+			// COULD-NOT-TELL WHETHER ONE IS OPEN, which may be holding the owner's workspaces: never said as none.
+			return alloc.HomeRemoval{}, errors.Join(err, fmt.Errorf("whether a removal of the owner's home is open "+
+				"could not be read: %w", openErr))
+		case openErr == nil && !found && expect != "":
+			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; "+
+				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect)
+		case openErr == nil && found && expect != "" && open.ID != expect:
+			return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; "+
+				"none is begun in its place", alloc.ErrHomeRemovalRefused, expect, open.ID)
+		case openErr == nil && found:
 			err = fmt.Errorf("removal %s is open and waits for this: %w", open.ID, err)
 		}
 
@@ -112,7 +143,15 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 		return alloc.HomeRemoval{}, fmt.Errorf("where the home is reached could not be told: %w", err)
 	}
 
-	removal, err := a.BeginHomeRemoval(ctx, org, user, config.HomesCephFS, place, "", by)
+	begin := a.BeginHomeRemoval
+	if expect != "" {
+		begin = func(ctx context.Context, org, user int64, backend, place, target, by string) (alloc.HomeRemoval,
+			error) {
+			return a.ResumeHomeRemoval(ctx, expect, org, user, backend, place, target, by)
+		}
+	}
+
+	removal, err := begin(ctx, org, user, config.HomesCephFS, place, "", by)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
 	}
@@ -142,7 +181,7 @@ func removeHome(ctx context.Context, a homeRemovalLedger, homes homeRemoverClien
 
 	const done = "the home's subvolume is removed, which the cluster purges, and no longer read; every key to it " +
 		"was revoked before"
-	if err := a.FinishHomeRemoval(ctx, removal.ID, done); err != nil {
+	if err := a.FinishHomeRemoval(ctx, removal.ID, by, done); err != nil {
 		return removal, fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 	}
 
@@ -179,7 +218,7 @@ type efsRemovalLedger interface {
 	MarkHomeRemovalEmptied(ctx context.Context, id, target, run, detail string) error
 	ClaimHomeRemovalDeleting(ctx context.Context, id, target, run string, until time.Time) error
 	NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
-	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, detail string) error
+	FinishHomeRemovalOfRun(ctx context.Context, id, target, run, by, detail string) error
 }
 
 // efsRemovalHomes is what an EFS home's removal asks of the homes: EFSHomes, or a test's.
@@ -227,10 +266,14 @@ type efsRemoval struct {
 	empty  homeEmptier
 	now    func() time.Time
 	sleep  func(ctx context.Context, d time.Duration) error
+	// expect, where it names one, is the removal the operator carries on: that removal, open as it is read,
+	// or nothing, never one admitted in its place.
+	expect string
 }
 
 // removeEFSHomeOf is RemoveHome for EFS homes, which its operator's command carries out itself (#1465).
-func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
+func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by,
+	removal string,
 ) (alloc.HomeRemoval, error) {
 	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
 	if err != nil {
@@ -246,8 +289,8 @@ func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator
 		return EmptyHomeThrough(ctx, cfg, ask)
 	}
 
-	return efsRemoval{ledger: a, homes: homes, empty: empty, now: time.Now, sleep: sleepCtx}.remove(ctx, org,
-		user, by)
+	return efsRemoval{ledger: a, homes: homes, empty: empty, now: time.Now, sleep: sleepCtx,
+		expect: removal}.remove(ctx, org, user, by)
 }
 
 // ErrRemovalElsewhere is an owner's removal open on another backend or file system than this control
@@ -277,12 +320,29 @@ var ErrRemovalUnread = errors.New("app: what became of the removal could not be 
 // A RUN THAT DOES NOT FINISH leaves the removal open, saying what it could not tell, and this command
 // run again goes on from where it was.
 func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (alloc.HomeRemoval, error) {
+	// WHO CARRIES IT OUT IS ONE THE TRAIL CAN RECORD, asked before anything is claimed, tagged or removed: a
+	// run whose finish its record would refuse never begins.
+	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
 	open, found, err := e.ledger.OpenHomeRemoval(ctx, org, user)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
 	}
 
 	r := open
+
+	// THE REMOVAL NAMED, OPEN AS IT IS READ, OR NOTHING: its run's claim is by its id, so one closed since is
+	// refused there, and none is admitted in its place.
+	switch {
+	case e.expect != "" && !found:
+		return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner has no open removal; "+
+			"none is begun in its place", alloc.ErrHomeRemovalRefused, e.expect)
+	case e.expect != "" && open.ID != e.expect:
+		return alloc.HomeRemoval{}, fmt.Errorf("%w: removal %s is not open, and the owner's open removal is %s; "+
+			"none is begun in its place", alloc.ErrHomeRemovalRefused, e.expect, open.ID)
+	}
 
 	switch {
 	case found && (open.Backend != config.HomesEFS || open.Place != e.homes.Where()):
@@ -332,7 +392,7 @@ func (e efsRemoval) remove(ctx context.Context, org, user int64, by string) (all
 		return r, err
 	}
 
-	claimed, runErr := e.run(ctx, r, run)
+	claimed, runErr := e.run(ctx, r, run, by)
 
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -384,6 +444,8 @@ type efsRun struct {
 
 	id        string
 	authority string
+	// by is the operator whose command runs it, whom the removal's trail names for what it carries out.
+	by string
 }
 
 // run carries removal r forward as run until it is done, or a step could not tell, and answers whether
@@ -400,14 +462,32 @@ type efsRun struct {
 //     the next node where one did not answer, once its window has passed;
 //   - and only then the access point deleted, on a description that carries this run's tag, and proved
 //     gone by id.
-func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval, run string) (bool, error) {
+func (e efsRemoval) run(ctx context.Context, r alloc.HomeRemoval, run, by string) (bool, error) {
 	// A RECORD THIS LEDGER NEVER WROTE, an open removal bound to no access point among them, is said so
 	// before anything is claimed or sent.
 	if _, err := r.Window(); err != nil {
 		return false, err
 	}
 
-	x := efsRun{efsRemoval: e, id: run, authority: r.ID + "." + run}
+	// AN OWNER'S REQUEST BOUND THE ACCESS POINT THE LEDGER RECORDS, never one EFS was asked of: before
+	// anything of it is touched, EFS is asked as an operator's admission asks it, and the run goes on only
+	// where the owner's one access point is still the one bound. An operator's admission proved it so, and
+	// no access point is made while a removal is open.
+	if r.Phase == alloc.HomeRemovalAdmitted && r.RequestedBy == alloc.OwnerActor(r.User).String() {
+		found, err := e.homes.RemovalTarget(ctx, agentauth.Owner{Org: r.Org, User: r.User})
+
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("whether access point %s, which the owner's request bound, is still their only "+
+				"one could not be proved, so nothing is done; run the command again, or abandon the removal: %w",
+				r.Target, err)
+		case found != r.Target:
+			return false, fmt.Errorf("%w: the owner's request bound access point %s, and their access point is now "+
+				"%q; abandon the removal", alloc.ErrHomeRemovalRefused, r.Target, found)
+		}
+	}
+
+	x := efsRun{efsRemoval: e, id: run, authority: r.ID + "." + run, by: by}
 
 	// THE RUN'S WINDOW, AND THE TAG'S DEADLINE INSIDE IT, from before the instant it is recorded.
 	tagCtx, cancelTag := context.WithTimeout(ctx, removalTagBound)
@@ -705,7 +785,7 @@ func (x efsRun) finish(ctx context.Context, r alloc.HomeRemoval, byThisRun bool)
 			"point, whose delete this removal claimed, is proved gone by id", r.Target)
 	}
 
-	if err := x.ledger.FinishHomeRemovalOfRun(record, r.ID, r.Target, x.id, detail); err != nil {
+	if err := x.ledger.FinishHomeRemovalOfRun(record, r.ID, r.Target, x.id, x.by, detail); err != nil {
 		return fmt.Errorf("%w: %w", ErrHomeGoneUnrecorded, err)
 	}
 
@@ -795,8 +875,9 @@ var ErrRemovalTagLeft = errors.New("the removal's authority is on an access poin
 func abandonHomeRemoval(ctx context.Context, a homeAbandonLedger, homes efsRemovalRevoker, id, by string,
 	untaggedByHand bool, now func() time.Time, sleep func(context.Context, time.Duration) error,
 ) error {
-	if strings.TrimSpace(by) == "" {
-		return fmt.Errorf("%w: an abandonment names the operator", alloc.ErrHomeRemovalRefused)
+	// WHO ABANDONS IT IS ONE THE TRAIL CAN RECORD, asked before anything is claimed or taken off.
+	if err := alloc.CheckHomeRemovalOperator(by); err != nil {
+		return fmt.Errorf("an abandonment names the operator: %w", err)
 	}
 
 	r, found, err := a.HomeRemoval(ctx, id)

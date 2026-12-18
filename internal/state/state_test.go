@@ -1156,6 +1156,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 		for _, stmt := range []string{
 			`ALTER TABLE workspaces DROP COLUMN volume_bytes`,
 			`ALTER TABLE nodes DROP COLUMN workspace_volume_bytes`,
+			`DROP TABLE home_removal_events`,
 			`ALTER TABLE home_removals DROP COLUMN attempted_until`,
 			`ALTER TABLE home_removals DROP COLUMN phase`,
 			`ALTER TABLE home_removals DROP COLUMN target`,

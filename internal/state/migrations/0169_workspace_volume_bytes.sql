@@ -1,4 +1,4 @@
--- migration 168: workspace_volume_bytes
+-- migration 169: workspace_volume_bytes
 --
 -- A WORKSPACE'S CHECKOUT IS CHARGED AT THE SIZE IT IS CREATED AT (#516, ADR-017). Storage is
 -- admitted apart from compute: a suspension releases a workspace's compute and keeps its disks, so

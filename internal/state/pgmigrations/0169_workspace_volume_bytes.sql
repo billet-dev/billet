@@ -1,6 +1,6 @@
--- migration 168: workspace_volume_bytes
+-- migration 169: workspace_volume_bytes
 --
--- The twin of internal/state/migrations/0168_workspace_volume_bytes.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0169_workspace_volume_bytes.sql; the reasoning is there.
 
 -- +billet:statement
 ALTER TABLE nodes ADD COLUMN workspace_volume_bytes bigint NOT NULL DEFAULT 0 CHECK (workspace_volume_bytes >= 0);

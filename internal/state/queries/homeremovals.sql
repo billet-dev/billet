@@ -120,3 +120,49 @@ UPDATE home_removals
        attempted_until = CASE WHEN attempted_until > @attempted_until THEN attempted_until ELSE @attempted_until END
  WHERE id = @id AND state = 'removing' AND phase IN ('emptied', 'deleting') AND target = @target AND run = @run
    AND run <> '' AND attempted_until > @now;
+
+-- name: ListOpenHomeRemovals :many
+-- Every removal not yet proved done, oldest first, at most row_limit: what an operator reads to see the
+-- removals owners asked for and ones left open.
+SELECT id, org_id, user_id, backend, place, requested_by, requested_at, state, detail, finished_at, target, phase,
+       attempted_until, run
+  FROM home_removals
+ WHERE state = 'removing'
+ ORDER BY requested_at, id
+ LIMIT CAST(@row_limit AS BIGINT);
+
+-- name: InsertHomeRemovalEvent :exec
+-- Records one move of a removal in its trail (migration 168), in the transaction of the move.
+INSERT INTO home_removal_events (id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor,
+                                 detail)
+VALUES (@id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM home_removal_events), @at, @removal_id, @org_id, @user_id, @kind,
+        @actor_kind, @actor_id, @actor, @detail);
+
+-- name: ListHomeRemovalEvents :many
+-- The trail of every owner's removals, newest first, at most row_limit.
+SELECT id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+  FROM home_removal_events
+ ORDER BY seq DESC
+ LIMIT CAST(@row_limit AS BIGINT);
+
+-- name: ListHomeRemovalEventsOfOwner :many
+-- The trail of one owner's removals, newest first, at most row_limit.
+SELECT id, seq, at, removal_id, org_id, user_id, kind, actor_kind, actor_id, actor, detail
+  FROM home_removal_events
+ WHERE org_id = @org_id AND user_id = @user_id
+ ORDER BY seq DESC
+ LIMIT CAST(@row_limit AS BIGINT);
+
+-- name: CountHomeEvidenceOfOwner :one
+-- What says billet gave an owner a home in one organisation: their workspaces there, in any state, and an
+-- EFS uid given them, together.
+SELECT CAST((SELECT COUNT(*) FROM workspaces w WHERE w.organisation_id = @org_id AND w.owner_id = @user_id)
+          + (SELECT COUNT(*) FROM efs_home_owners e WHERE e.org_id = @org_id AND e.user_id = @user_id)
+       AS BIGINT);
+
+-- name: CountRemovedHomeRemovalsOfTarget :one
+-- How many of an owner's removals were carried out through one access point (#1465): a removal carried
+-- out deleted it, so no removal is bound to it again.
+SELECT CAST(COUNT(*) AS BIGINT)
+  FROM home_removals
+ WHERE org_id = @org_id AND user_id = @user_id AND state = 'removed' AND target = @target;
