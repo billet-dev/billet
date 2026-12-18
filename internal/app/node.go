@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/billet-dev/billet/deploy"
@@ -799,7 +801,10 @@ func NodeDeploymentID(cfg *config.Config, bundle *wirecert.Bundle) (string, erro
 	if cfg.Server != nil {
 		// Founding it here is correct if the server has not started yet: whichever
 		// role runs first mints the identity, and the other reads that same file.
-		return state.DeploymentID(cfg.Server.IdentityDir)
+		dir := cfg.Server.IdentityDir
+
+		return nodeDeploymentIDBeside(dir, func() (string, error) { return state.DeploymentID(dir) },
+			func() (string, bool, error) { return state.PeekDeploymentID(dir) }, nodeIdentityWait, nodeIdentityPoll)
 	}
 
 	// A node whose file says nothing about the control plane it dials. Its own
@@ -1371,4 +1376,51 @@ func NodeGuestContract(cfg *config.Config) string {
 	}
 
 	return firecracker.GuestContract
+}
+
+// nodeIdentityWait bounds how long a node waits for the control plane beside it to make the
+// deployment's identity, where the node cannot make it itself (#2286), and nodeIdentityPoll how
+// often it looks.
+const (
+	nodeIdentityWait = 60 * time.Second
+	nodeIdentityPoll = 250 * time.Millisecond
+)
+
+// nodeDeploymentIDBeside is the identity in the control plane's state directory beside this node:
+// minted where the node may write it, as either role started first does; and where it may not (the
+// packaged node unit writes only its own state directory), the one the control plane makes, waited
+// for within wait, since the two units may start together on a host whose control plane has never
+// run (#2286). Past wait it is an error saying so, never an identity of the node's own. mint and
+// peek are dir's, taking nothing, so nothing passes a path through a function value.
+func nodeDeploymentIDBeside(dir string, mint func() (string, error), peek func() (string, bool, error),
+	wait, poll time.Duration,
+) (string, error) {
+	id, err := mint()
+
+	// ONLY A CREATION REFUSED, nothing of an identity written: a failure after the file was made is
+	// the node's own write failing, never a reason to take what the file holds.
+	refused := errors.Is(err, state.ErrIdentityNotCreated) &&
+		(errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS))
+	if err == nil || !refused {
+		return id, err
+	}
+
+	for deadline := time.Now().Add(wait); ; time.Sleep(poll) {
+		// A FILE THE CONTROL PLANE IS STILL WRITING reads empty or short: looked at again, and only
+		// its last answer kept once the wait is spent.
+		id, found, perr := peek()
+		if perr == nil && found {
+			return id, nil
+		}
+
+		if !time.Now().Before(deadline) {
+			if perr != nil {
+				return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the one the "+
+					"control plane beside it holds could not be read within %s: %w", dir, err, wait, perr)
+			}
+
+			return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the control plane "+
+				"beside it made none within %s: start billet-server first (billet local up does)", dir, err, wait)
+		}
+	}
 }

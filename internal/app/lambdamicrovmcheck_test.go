@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billet-dev/billet/internal/browsergateway"
 	"github.com/billet-dev/billet/internal/config"
 )
 
@@ -229,5 +230,32 @@ func TestAMaintenanceProofAsksNoRemoteGateway(t *testing.T) {
 			proof.RemoteUnasked)
 	case proof.Gateway == nil || proof.RefusalsErr == nil || proof.Err() == nil:
 		t.Error("a gateway not asked is proved, or its refusals are")
+	}
+}
+
+// AN OPEN HOST ADDRESS NAMES ITS REMEDY (#2286): the gateway's unit's IPAddressDeny drop-in, which its
+// file's deny does not reach; another open refusal adds nothing.
+func TestAnOpenHostAddressNamesItsRemedy(t *testing.T) {
+	t.Parallel()
+
+	for what, want := range map[string]bool{
+		gatewayOwnAddressRefusal + " 1": true,
+		gatewayPublicRefusal + " 1":     true,
+		"loopback":                      false,
+	} {
+		refusals := []browsergateway.Refusal{
+			{What: "the instance metadata service", Verdict: browsergateway.RefusalNoAnswer},
+			{What: what, Verdict: browsergateway.RefusalOpen},
+		}
+
+		got := hostAddressRemedy(refusals)
+		if (got != "") != want || (want && !strings.Contains(got, "IPAddressDeny=")) {
+			t.Errorf("%s open: remedy %q, want one %v", what, got, want)
+		}
+	}
+
+	held := []browsergateway.Refusal{{What: gatewayOwnAddressRefusal + " 1", Verdict: browsergateway.RefusalNoAnswer}}
+	if got := hostAddressRemedy(held); got != "" {
+		t.Errorf("a host address held: remedy %q, want none", got)
 	}
 }
