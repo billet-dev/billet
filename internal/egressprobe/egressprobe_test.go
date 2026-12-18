@@ -26,6 +26,9 @@ type probeOrigin struct {
 	status  int
 	hang    chan struct{}
 	writing chan struct{}
+	// slowBody, if set, has the origin send its status at once and hold its body until its client
+	// goes.
+	slowBody bool
 }
 
 func newProbeOrigin(t *testing.T, status int) *probeOrigin {
@@ -37,7 +40,7 @@ func newProbeOrigin(t *testing.T, status int) *probeOrigin {
 
 		o.mu.Lock()
 		o.bodies = append(o.bodies, r.Method+" "+r.URL.Path+" "+string(body))
-		status, hang, writing := o.status, o.hang, o.writing
+		status, hang, writing, slowBody := o.status, o.hang, o.writing, o.slowBody
 		o.mu.Unlock()
 
 		if hang != nil {
@@ -54,6 +57,17 @@ func newProbeOrigin(t *testing.T, status int) *probeOrigin {
 
 		if status == http.StatusFound {
 			w.Header().Set("Location", "https://example.com/elsewhere")
+		}
+
+		if slowBody {
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(status)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+
+			return
 		}
 
 		w.WriteHeader(status)
@@ -349,5 +363,26 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 		if err := judge(within, now, status); (want == nil) != (err == nil) || (want != nil && !errors.Is(err, want)) {
 			t.Errorf("a %d within the bound: %v, want %v", status, err, want)
 		}
+	}
+}
+
+// AN ANSWER IS JUDGED AS ITS STATUS ARRIVES: a 409 given within the bound whose body never comes is
+// still the edge's mismatch, never a bound that passed while its body was drained.
+func TestAnAnswerIsJudgedAsItsStatusArrives(t *testing.T) {
+	t.Parallel()
+
+	o := newProbeOrigin(t, http.StatusConflict)
+
+	o.mu.Lock()
+	o.slowBody = true
+	o.mu.Unlock()
+
+	probe, resolve, dial, roots, _ := o.probeTo(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	if err := Present(ctx, probe, resolve, admitAll, dial, roots); !errors.Is(err, ErrMismatch) {
+		t.Errorf("a 409 within the bound whose body never came: %v, want the mismatch", err)
 	}
 }

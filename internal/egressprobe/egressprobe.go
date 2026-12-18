@@ -156,10 +156,14 @@ func Present(ctx context.Context, p Probe,
 	}
 	defer resp.Body.Close()
 
+	// JUDGED AS ITS STATUS ARRIVES, before its body is drained: a body that outlasts the bound does
+	// not turn an answer given within it into none.
+	verdict := judge(ctx, time.Now(), resp.StatusCode)
+
 	// NOTHING OF THE ANSWER IS READ OR QUOTED but its status.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // drained for the close alone
 
-	return judge(ctx, time.Now(), resp.StatusCode)
+	return verdict
 }
 
 // judge is what an answer of status, read at now, says of a probe bounded by ctx.
