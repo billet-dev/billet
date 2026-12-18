@@ -3,13 +3,23 @@ output "host_instance_id" {
   value       = aws_instance.host.id
 }
 
+output "gateway_instance_id" {
+  description = "The gateway's instance, where gateway_instance asks for one; null where the gateway is on the host."
+  value       = var.gateway_instance ? aws_instance.gateway[0].id : null
+}
+
+output "host_address" {
+  description = "The host's own public address: the egress address while the gateway is on the host, else its own Elastic IP, where its edge is."
+  value       = local.host_public_ip
+}
+
 output "egress_address" {
   description = "The deployment's fixed egress address: the Elastic IP every session's traffic leaves from."
   value       = aws_eip.host.public_ip
 }
 
 output "gateway_address" {
-  description = "The gateway's address, its host's private IP and port, which node.lambda_microvm.gateway.address names."
+  description = "The gateway's address, its instance's private IP (the host's, where it is on the host) and port, which node.lambda_microvm.gateway.address names."
   value       = "${local.gateway_ip}:${var.gateway_port}"
 }
 
@@ -80,7 +90,7 @@ output "billet_config" {
       lambda_microvm = {
         region           = local.region
         egress_connector = aws_lambdacore_network_connector.sessions.arn
-        gateway          = { address = "${local.gateway_ip}:${var.gateway_port}" }
+        gateway          = local.node_gateway_partial
         build = {
           base_image      = var.microvm_base_image != "" ? var.microvm_base_image : "arn:aws:lambda:${local.region}:aws:microvm-image:al2023-1"
           role            = aws_iam_role.build.arn
@@ -159,16 +169,10 @@ output "converge_inventory" {
     billet_ceph_enabled        = false
     billet_ledger_volume_id    = aws_ebs_volume.state.id
 
-    billet_gateway_config = {
-      listen         = "${local.gateway_ip}:${var.gateway_port}"
-      state_dir      = "/var/lib/billet-gateway"
-      control_socket = "/run/billet-gateway/control.sock"
-      node_uid       = 0
-      resolvers      = [for r in var.resolvers : "${r}:53"]
-      deny           = ["${aws_eip.host.public_ip}/32"]
-    }
-
-    billet_gateway_host_addresses = ["${local.gateway_ip}/32", "${aws_eip.host.public_ip}/32"]
+    # NOTHING OF A GATEWAY on a host whose gateway has an instance of its own: the host role renders
+    # none beside a node whose gateway names control.
+    billet_gateway_config         = { for k, v in local.local_gateway_config : k => v if !var.gateway_instance }
+    billet_gateway_host_addresses = [for a in ["${local.host_ip}/32", "${aws_eip.host.public_ip}/32"] : a if !var.gateway_instance]
 
     billet_config = merge(
       {
@@ -203,11 +207,7 @@ output "converge_inventory" {
             region           = local.region
             egress_connector = aws_lambdacore_network_connector.sessions.arn
 
-            gateway = {
-              address        = "${local.gateway_ip}:${var.gateway_port}"
-              control_socket = "/run/billet-gateway/control.sock"
-              account        = "billet-gateway"
-            }
+            gateway = local.node_gateway
 
             build = {
               base_image      = var.microvm_base_image != "" ? var.microvm_base_image : "arn:aws:lambda:${local.region}:aws:microvm-image:al2023-1"
@@ -226,4 +226,65 @@ output "converge_inventory" {
       local.converge_images
     )
   })
+}
+
+locals {
+  # THE GATEWAY BESIDE THE NODE, on the host.
+  local_gateway_config = {
+    listen         = "${local.gateway_ip}:${var.gateway_port}"
+    state_dir      = "/var/lib/billet-gateway"
+    control_socket = "/run/billet-gateway/control.sock"
+    node_uid       = 0
+    resolvers      = [for r in var.resolvers : "${r}:53"]
+    deny           = ["${aws_eip.host.public_ip}/32"]
+  }
+
+  # THE NODE'S GATEWAY: its socket beside it, or the instance's control channel and the key it pins.
+  # EACH BY A FILTER, never a conditional between two objects, whose types need not unify.
+  node_gateway = {
+    for k, v in {
+      address        = "${local.gateway_ip}:${var.gateway_port}"
+      control        = { address = "${local.gateway_ip}:${var.gateway_control_port}", identity = var.gateway_identity }
+      control_socket = "/run/billet-gateway/control.sock"
+      account        = "billet-gateway"
+    } : k => v if k == "address" || (var.gateway_instance ? k == "control" : k != "control")
+  }
+
+  # billet_config's fragment, where what the module cannot know (the socket and account beside the
+  # node) is the operator's to add.
+  node_gateway_partial = { for k, v in local.node_gateway : k => v if var.gateway_instance || k == "address" }
+
+  gateway_converge_connection = {
+    for k, v in {
+      ansible_connection          = "amazon.aws.aws_ssm"
+      ansible_aws_ssm_instance_id = var.gateway_instance ? aws_instance.gateway[0].id : ""
+      ansible_aws_ssm_region      = local.region
+    } : k => v if var.session_manager
+  }
+}
+
+# EVERYTHING A CONVERGE OF THE GATEWAY'S INSTANCE TAKES (#2200), as the browser_gateway role's
+# inventory: the connection, the release, and the gateway's file, its nodes those gateway_nodes
+# names; null where the gateway is on the host. NO SECRET. What it cannot know is the operator's to
+# merge over it: the converge module's transfer bucket, or a billet_binary_src in place of the release.
+output "gateway_converge_inventory" {
+  description = "The browser_gateway role's inventory for the gateway's instance, without the converge module's transfer bucket; null where the gateway is on the host. Holds no secret."
+  value = var.gateway_instance ? merge(local.gateway_converge_connection, {
+    billet_version = var.billet_version
+
+    billet_gateway_config = {
+      listen           = "${local.gateway_ip}:${var.gateway_port}"
+      state_dir        = "/var/lib/billet-gateway"
+      control_socket   = "/run/billet-gateway/control.sock"
+      node_uid         = 0
+      control_listen   = "${local.gateway_ip}:${var.gateway_control_port}"
+      nodes            = var.gateway_nodes
+      public_addresses = [aws_eip.host.public_ip]
+      resolvers        = [for r in var.resolvers : "${r}:53"]
+      # THE DEPLOYMENT'S OWN ADDRESSES: its egress address and the host's, where its edge is.
+      deny = ["${aws_eip.host.public_ip}/32", "${local.host_public_ip}/32"]
+    }
+
+    billet_gateway_host_addresses = ["${local.gateway_ip}/32", "${aws_eip.host.public_ip}/32"]
+  }) : null
 }
