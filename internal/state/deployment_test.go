@@ -272,7 +272,13 @@ func TestOnlyARefusedCreationIsMarkedNotCreated(t *testing.T) {
 		}
 	})
 
-	if _, err := DeploymentID(unreadable); err == nil || errors.Is(err, ErrIdentityNotCreated) {
-		t.Errorf("a directory whose file was made but not synced: %v, want an error not marked not created", err)
+	_, err := DeploymentID(unreadable)
+	if err == nil || errors.Is(err, ErrIdentityNotCreated) || !errors.Is(err, fs.ErrPermission) ||
+		!strings.Contains(err.Error(), "open state dir to sync it") {
+		t.Errorf("a directory whose file was made but not synced: %v, want the sync's refusal, not marked not created", err)
+	}
+
+	if _, err := os.Stat(DeploymentIDPath(unreadable)); err != nil {
+		t.Errorf("the identity a refused sync followed was not made: %v", err)
 	}
 }

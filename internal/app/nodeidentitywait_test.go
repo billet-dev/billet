@@ -95,24 +95,23 @@ func TestANodeThatCannotMakeTheIdentityWaitsForItsControlPlanes(t *testing.T) {
 		t.Errorf("an identity read mid-write answered %q, %v; want it once whole", got, err)
 	}
 
-	// AN IDENTITY THAT NEVER READS WHOLE ends at the bound, with the refusal and the read's error kept.
-	corrupt := errors.New("state: deployment-id: not a deployment id")
-	done := make(chan error, 1)
+	// AN IDENTITY THAT NEVER READS WHOLE is looked at until the bound and no longer, on a synctest
+	// bubble's clock, and ends with the refusal and the read's error kept.
+	synctest.Test(t, func(t *testing.T) {
+		corrupt := errors.New("state: deployment-id: not a deployment id")
+		began := time.Now()
 
-	go func() {
 		_, err := nodeDeploymentIDBeside("/srv/state", func() (string, error) { return "", refusedWrite() },
-			func() (string, bool, error) { return "", false, corrupt }, 20*time.Millisecond, time.Millisecond)
-		done <- err
-	}()
+			func() (string, bool, error) { return "", false, corrupt }, time.Minute, time.Second)
 
-	select {
-	case err := <-done:
+		if took := time.Since(began); took < time.Minute || took > time.Minute+time.Second {
+			t.Errorf("an identity never read whole was waited on for %v, want its minute and no more", took)
+		}
+
 		if !errors.Is(err, state.ErrIdentityNotCreated) || !errors.Is(err, corrupt) {
 			t.Errorf("an identity never read whole answered %v, want the refusal and the read's error", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("a node waited past its bound on an identity never read whole")
-	}
+	})
 
 	// ANOTHER ERROR IS NO WAIT: a disk that fails is answered at once.
 	broken := errors.New("state: read deployment id: input/output error")
