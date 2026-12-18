@@ -40,7 +40,15 @@ func New(logger *slog.Logger) (*Barrier, error) {
 		running:  func(ctx context.Context) ([]string, error) { return Units(ctx, "/") },
 		kill:     kill,
 		sleep:    time.Sleep,
-		logger:   logger,
+		monotonic: func() (time.Duration, error) {
+			var ts unix.Timespec
+			if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+				return 0, err
+			}
+
+			return time.Duration(ts.Nano()), nil
+		},
+		logger: logger,
 	}
 
 	if err := b.start(readKernelLog); err != nil {
