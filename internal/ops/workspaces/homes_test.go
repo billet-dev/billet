@@ -2,14 +2,17 @@ package workspaces
 
 import (
 	"bytes"
+	"database/sql"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/billet-dev/billet/internal/alloc"
 	"github.com/billet-dev/billet/internal/app"
 	"github.com/billet-dev/billet/internal/cli"
 	"github.com/billet-dev/billet/internal/config"
+	"github.com/billet-dev/billet/internal/state"
 )
 
 func runHomes(t *testing.T, args ...string) (string, error) {
@@ -134,10 +137,14 @@ func efsHomesHost(t *testing.T) string {
 func TestARemovalNamedOnTheCommandLineIsCarriedOnOrNothingIs(t *testing.T) {
 	cfgPath := efsHomesHost(t)
 
-	a, _, closeDB, err := app.OpenOperator(t.Context(), cfgPath)
+	a, db, closeDB, err := app.OpenOperator(t.Context(), cfgPath)
 	if err != nil {
 		t.Fatalf("OpenOperator: %v", err)
 	}
+
+	// THE LEDGER BOUND TO THIS HOST'S DEPLOYMENT, as its controller's claim binds it: a removal is refused on one
+	// bound to none (#2278).
+	bindLedger(t, cfgPath, db)
 
 	err = a.RecordEFSHomeAccessPoint(t.Context(), "fs-0123456789abcdef0", 9, 7, alloc.EFSHomeAccessPoint{
 		ID: "fsap-0123456789abcdef0", ARN: "arn:aws:elasticfilesystem:us-west-2:123456789012:access-point/" +
@@ -323,5 +330,29 @@ func TestTheRemovalListingsSayWhatTheLedgerHolds(t *testing.T) {
 	if err != nil || strings.Contains(out, open.ID) || !strings.Contains(out, moves[0]) ||
 		strings.Index(out, moves[1]) <= strings.Index(out, moves[0]) {
 		t.Fatalf("owner 9/8's history listed %q, %v; want their two moves, newest first, theirs alone", out, err)
+	}
+}
+
+// bindLedger binds db's ledger to the deployment cfgPath's identity directory holds, as a controller's claim does.
+func bindLedger(t *testing.T, cfgPath string, db *state.DB) {
+	t.Helper()
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deployment, found, err := state.PeekDeploymentID(cfg.Server.IdentityDir)
+	if err != nil || !found {
+		t.Fatalf("the host's deployment identity: %q, %t, %v", deployment, found, err)
+	}
+
+	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO deployment_binding (id, deployment_id, bound_at)
+			VALUES (1, $1, $2)`, deployment, time.Now().UTC().Format(time.RFC3339Nano))
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

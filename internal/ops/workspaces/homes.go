@@ -149,18 +149,18 @@ func removeHome(ctx context.Context, env cli.Env, args []string) error {
 
 	// ONLY A BACKEND WHOSE HOMES CAN BE REMOVED OPENS THE LEDGER.
 	if b := cfg.HomesBackend(); b != config.HomesCephFS && b != config.HomesEFS {
-		_, err := app.RemoveHomeRemoval(ctx, cfg, nil, *org, *user, operatorName(*by), *removalID)
+		_, err := app.RemoveHomeRemoval(ctx, cfg, nil, nil, *org, *user, operatorName(*by), *removalID)
 
 		return err
 	}
 
-	a, _, closeDB, err := app.OpenOperatorWith(ctx, cfg)
+	a, db, closeDB, err := app.OpenOperatorWith(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer closeDB()
 
-	removal, err := app.RemoveHomeRemoval(ctx, cfg, a, *org, *user, operatorName(*by), *removalID)
+	removal, err := app.RemoveHomeRemoval(ctx, cfg, a, db, *org, *user, operatorName(*by), *removalID)
 
 	switch {
 	case errors.Is(err, alloc.ErrHomeReadStale):

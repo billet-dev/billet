@@ -71,28 +71,44 @@ type homeRemovalLedger interface {
 // AN EFS HOME'S REMOVAL IS CARRIED OUT HERE TOO, by this command and nothing else: the home is
 // reached only through its owner's own access point, from a node in the file system's network,
 // which this host's control plane asks for it (EmptyHomeThrough).
-func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by string,
+func RemoveHome(ctx context.Context, cfg *config.Config, a *alloc.Allocator, ledger LedgerBinding, org,
+	user int64, by string,
 ) (alloc.HomeRemoval, error) {
-	return RemoveHomeRemoval(ctx, cfg, a, org, user, by, "")
+	return RemoveHomeRemoval(ctx, cfg, a, ledger, org, user, by, "")
+}
+
+// LedgerBinding is what a removal asks of the ledger's handle beside the allocator: the deployment the ledger is
+// bound to (state.DB).
+type LedgerBinding interface {
+	DeploymentBinding(ctx context.Context) (string, error)
 }
 
 // RemoveHomeRemoval is RemoveHome held to removal, where it names one: that removal, open as it is
 // carried on, or nothing, never another admitted in its place (alloc.ResumeHomeRemoval).
-func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by,
-	removal string,
+func RemoveHomeRemoval(ctx context.Context, cfg *config.Config, a *alloc.Allocator, ledger LedgerBinding, org,
+	user int64, by, removal string,
 ) (alloc.HomeRemoval, error) {
-	switch cfg.HomesBackend() {
-	case config.HomesCephFS:
-	case config.HomesEFS:
-		return removeEFSHomeOf(ctx, cfg, a, org, user, by, removal)
-	default:
+	backend := cfg.HomesBackend()
+	if backend != config.HomesCephFS && backend != config.HomesEFS {
 		return alloc.HomeRemoval{}, fmt.Errorf("%w: server.workspaces.homes names no backend, so no home was made",
 			ErrHomeRemovalUnavailable)
 	}
 
+	// ONE IDENTITY, READ ONCE, AND THE LEDGER PROVED ITS OWN (#2278): a removal decides from the ledger that nothing
+	// holds the home, so a ledger not proved this deployment's (one a wrong DSN reached, which an operator's open
+	// takes while it is bound to none) would let it remove a home another ledger's workspaces hold; and the home is
+	// named from this same identity, never one read again.
 	deployment, err := homesDeployment(cfg.Server.IdentityDir)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
+	}
+
+	if err := ledgerOf(ctx, ledger, deployment); err != nil {
+		return alloc.HomeRemoval{}, err
+	}
+
+	if backend == config.HomesEFS {
+		return removeEFSHomeOf(ctx, cfg, a, deployment, org, user, by, removal)
 	}
 
 	homes, err := NewCephFSHomes(*cfg.Server.Workspaces.Homes.CephFS, deployment)
@@ -125,6 +141,28 @@ func homesDeployment(identityDir string) (string, error) {
 	}
 
 	return deployment, nil
+}
+
+// ledgerOf is nil only on the ledger's own word that it is deployment's: bound to it, never to none or another.
+func ledgerOf(ctx context.Context, ledger LedgerBinding, deployment string) error {
+	if ledger == nil {
+		return fmt.Errorf("%w: no ledger was opened to remove a home against", ErrHomeRemovalUnavailable)
+	}
+
+	bound, err := ledger.DeploymentBinding(ctx)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("which deployment the ledger is bound to could not be read, so no home is removed: %w", err)
+	case bound == "":
+		return fmt.Errorf("%w: the ledger is bound to no deployment, which its controller records when it claims, so "+
+			"it is not proved this deployment's, and no home is removed from what it holds", ErrHomeRemovalUnavailable)
+	case bound != deployment:
+		return fmt.Errorf("%w: the ledger is bound to deployment %s and this host's identity is %s, so no home is "+
+			"removed from what it holds", ErrHomeRemovalUnavailable, bound, deployment)
+	}
+
+	return nil
 }
 
 // removeHomeOf is RemoveHomeRemoval over a ledger, a cluster and a clock a test replaces.
@@ -431,8 +469,8 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 
 	if err := homes.Remove(askCtx, agentauth.Owner{Org: org, User: user}, asked, ready); err != nil {
 		if read == "" && removal.Target != "" && errors.Is(err, ceph.ErrRemovalUnbound) {
-			return fmt.Errorf("the home was read absent when this run began, and one is there now, so nothing was "+
-				"asked; run the command again with --removal %s, which reads it afresh: %w", removal.ID, err)
+			return fmt.Errorf("%w, so nothing was asked; run the command again with --removal %s, which reads it "+
+				"afresh", ErrHomeAppeared, removal.ID)
 		}
 
 		if errors.Is(err, ceph.ErrHomeGivenSince) || errors.Is(err, ceph.ErrRemovalUnbound) {
@@ -556,14 +594,9 @@ type efsRemoval struct {
 }
 
 // removeEFSHomeOf is RemoveHome for EFS homes, which its operator's command carries out itself (#1465).
-func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator, org, user int64, by,
-	removal string,
+func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator, deployment string, org,
+	user int64, by, removal string,
 ) (alloc.HomeRemoval, error) {
-	deployment, err := state.DeploymentID(cfg.Server.IdentityDir)
-	if err != nil {
-		return alloc.HomeRemoval{}, err
-	}
-
 	homes, err := NewEFSHomes(*cfg.Server.Workspaces.Homes.EFS, deployment, a)
 	if err != nil {
 		return alloc.HomeRemoval{}, err
@@ -581,6 +614,10 @@ func removeEFSHomeOf(ctx context.Context, cfg *config.Config, a *alloc.Allocator
 // plane's homes: its operator abandons it before another is begun, and running the command again does
 // nothing else.
 var ErrRemovalElsewhere = errors.New("app: the owner's open removal was begun elsewhere")
+
+// ErrHomeAppeared is a run that read the owner's home absent when it began and found one there when it asked
+// (#2278): it proves absence alone, so it removes nothing, whatever the removal it went on with is bound to.
+var ErrHomeAppeared = errors.New("app: the home was read absent when this run began, and one is there now")
 
 // ErrRemovalUnread is a run of a removal after which what became of it could not be read: it may be
 // done, abandoned or open, and its operator reads it (`billet workspaces homes removals`) before running

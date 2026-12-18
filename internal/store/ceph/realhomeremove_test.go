@@ -66,18 +66,25 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	revoked, kept := agentauth.Owner{Org: 1465, User: 1}, agentauth.Owner{Org: 1465, User: 2}
 	measureKey := expect == "present" && os.Getenv("BILLET_TEST_CEPHFS_MEASURE_KEY") == "1"
 
+	// measured is set once the deliberate measurement below removed the kept home beside its key, after which that
+	// key's revocation is expected to fail.
+	measured := false
+
 	// CLEANUP FIRST, before anything is made, so a home or key an Ensure that failed partway left is seen to too.
 	t.Cleanup(func() {
 		for _, o := range []agentauth.Owner{revoked, kept} {
 			err := h.Revoke(context.WithoutCancel(ctx), o, realComputeA)
 
 			switch {
-			case err != nil && o == kept && measureKey:
+			case err != nil && o == kept && measured:
 				t.Logf("LEFT for the cluster's owner: client.%s, a key its removed home kept (%v)",
 					h.Entity(h.Name(o), realComputeA), err)
+
+				continue
 			case err != nil:
 				// A HOME WHOSE KEY IS STILL AUTHORIZED IS LEFT, never removed from under it.
-				t.Errorf("Revoke %s: %v; its home is left for the cluster's owner", o, err)
+				t.Errorf("Revoke %s: %v; its home is left for the cluster's owner: subvolume %s, client.%s", o, err,
+					h.Name(o), h.Entity(h.Name(o), realComputeA))
 
 				continue
 			}
@@ -210,6 +217,7 @@ func TestARealHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 	}
 
 	removeErr := h.Remove(ctx, kept, keptIncarnation, readyNow)
+	measured = removeErr == nil
 	_, authErr := h.cmd(ctx, "auth", "get", "client."+entity)
 	t.Logf("MEASURED: a removal with a key still authorized answered %v; its entity afterwards: %v "+
 		"(nil is still there)", removeErr, authErr)
