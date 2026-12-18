@@ -104,7 +104,7 @@ func TestANodeThatCannotMakeTheIdentityWaitsForItsControlPlanes(t *testing.T) {
 		_, err := nodeDeploymentIDBeside("/srv/state", func() (string, error) { return "", refusedWrite() },
 			func() (string, bool, error) { return "", false, corrupt }, time.Minute, time.Second)
 
-		if took := time.Since(began); took < time.Minute || took > time.Minute+time.Second {
+		if took := time.Since(began); took != time.Minute {
 			t.Errorf("an identity never read whole was waited on for %v, want its minute and no more", took)
 		}
 

@@ -1413,7 +1413,7 @@ func nodeDeploymentIDBeside(dir string, mint func() (string, error), peek func()
 			return id, nil
 		}
 
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			if perr != nil {
 				return "", fmt.Errorf("this node cannot make the deployment's identity in %s (%w), and the one the "+
 					"control plane beside it holds could not be read within %s: %w", dir, err, wait, perr)
