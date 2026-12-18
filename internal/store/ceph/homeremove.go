@@ -96,7 +96,7 @@ func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
 
 	// ITS PATH ALONE, read strictly: a removal is held to the incarnation it names, never to what else a home's
 	// info says, which a start converges.
-	at, err := infoPath(out)
+	at, err := oneString(out, "path")
 	if err != nil {
 		return "", fmt.Errorf("ceph: the home %s's info is not what `fs subvolume info` prints: %w", name, err)
 	}
@@ -122,8 +122,8 @@ func (h *Homes) incarnation(ctx context.Context, name string) (string, error) {
 // before it makes the home, and none is recorded while a removal is open (alloc.RecordComputeHome), nor a
 // removal admitted while one is owed. `rm` itself names no incarnation.
 //
-// READY IS ASKED LAST, after the incarnation is read and before `rm` is sent, and `rm` and its proof run under the
-// context it answers: a caller whose right to remove can lapse while the cluster is read (a run's claim, a host
+// READY IS ASKED LAST, after the incarnation is read and before `rm` is sent or the home's absence answered, and
+// `rm` and its proof run under the context it answers: a caller whose right to remove can lapse while the cluster is read (a run's claim, a host
 // that slept) checks it there, after every answer and before the one command that destroys, and nothing is asked
 // when it refuses.
 //
@@ -149,6 +149,15 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation s
 	case err != nil:
 		return err
 	case found == "":
+		// ITS ABSENCE ANSWERED ONLY ON READY'S WORD TOO: a caller whose right lapsed while the cluster was read
+		// records nothing of it.
+		_, done, err := ready(ctx)
+		if err != nil {
+			return err
+		}
+
+		done()
+
 		return nil
 	case incarnation == "":
 		return fmt.Errorf("%w: the home %s is there", ErrRemovalUnbound, name)
@@ -182,11 +191,11 @@ func (h *Homes) Remove(ctx context.Context, owner agentauth.Owner, incarnation s
 	return nil
 }
 
-// infoPath is the one path an `fs subvolume info` answer names: one JSON object whose members include exactly one
-// spelled `path`, a string, and no other spelling of it, with nothing after the object. Go's decoder takes the last
-// of two members of one name and matches names without regard to case, so an answer naming two paths would be
-// read as either; this reads it as neither.
-func infoPath(out []byte) (string, error) {
+// oneString is the one string member an answer names: one JSON object whose members include exactly one spelled
+// member, a string, and no other spelling of it, with nothing after the object. Go's decoder takes the last of two
+// members of one name and matches names without regard to case, so an answer naming two paths, or two fsids, would
+// be read as either; this reads it as neither.
+func oneString(out []byte, member string) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(out))
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -210,19 +219,19 @@ func infoPath(out []byte) (string, error) {
 		}
 
 		switch {
-		case key == "path" && found:
-			return "", errors.New("it names its path twice")
-		case key == "path":
+		case key == member && found:
+			return "", fmt.Errorf("it names its %s twice", member)
+		case key == member:
 			value, err := dec.Token()
 			if err != nil {
-				return "", errors.New("its path could not be read")
+				return "", fmt.Errorf("its %s could not be read", member)
 			}
 
 			if at, found = value.(string); !found {
-				return "", errors.New("its path is not a string")
+				return "", fmt.Errorf("its %s is not a string", member)
 			}
-		case strings.EqualFold(key, "path"):
-			return "", fmt.Errorf("it names a member %q beside its path", key)
+		case strings.EqualFold(key, member):
+			return "", fmt.Errorf("it names a member %q beside its %s", key, member)
 		default:
 			var skip json.RawMessage
 			if err := dec.Decode(&skip); err != nil {
@@ -240,7 +249,7 @@ func infoPath(out []byte) (string, error) {
 	}
 
 	if !found {
-		return "", errors.New("it names no path")
+		return "", fmt.Errorf("it names no %s", member)
 	}
 
 	return at, nil

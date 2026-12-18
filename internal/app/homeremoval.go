@@ -366,6 +366,8 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 	// READY IS ASKED BY THE CLUSTER'S CLIENT AFTER IT HAS READ THE HOME AND BEFORE ITS REMOVAL IS SENT, so what can
 	// lapse while the cluster is read (the run's claim, the wall clock's time) is checked after every answer and
 	// before the one command that destroys.
+	var removalDeadline time.Time
+
 	ready := func(ctx context.Context) (context.Context, context.CancelFunc, error) {
 		if err := stillHeld(ctx); err != nil {
 			return nil, nil, err
@@ -388,6 +390,8 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 				"remove it, so it was asked nothing; run the command again", removal.ID)
 		}
 
+		removalDeadline, _ = rmCtx.Deadline()
+
 		return rmCtx, cancelLeft, nil
 	}
 
@@ -402,9 +406,19 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 		return err
 	}
 
+	// A REMOVAL ANSWERED WITHOUT READY'S WORD proves nothing this run may record.
+	if removalDeadline.IsZero() {
+		return fmt.Errorf("the cluster's client answered removal %s without asking whether the run still held it, "+
+			"so its answer proves nothing", removal.ID)
+	}
+
 	// THE PROOF IS THE PLACE'S IT WAS ADMITTED AT: a cluster this control plane reached
-	// another way while it removed proves nothing of the home there.
-	return samePlace(askCtx, homes, removal.Place, "so its removal proves nothing")
+	// another way while it removed proves nothing of the home there. Read within the deadline ready answered,
+	// the shorter.
+	proofCtx, cancelProof := context.WithDeadline(askCtx, removalDeadline)
+	defer cancelProof()
+
+	return samePlace(proofCtx, homes, removal.Place, "so its removal proves nothing")
 }
 
 // samePlace is nil where the cluster is reached at place now; otherwise it says where it is reached, or that

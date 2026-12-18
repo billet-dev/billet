@@ -86,13 +86,28 @@ func TestAHomeIsRemovedOnlyOnProofItIsGone(t *testing.T) {
 		t.Fatalf("Remove ran %v; want %q, then the subvolume read absent", cmds, rm)
 	}
 
-	// ALREADY GONE IS REMOVED, on the same proof.
+	// GONE BETWEEN ITS READ AND ITS REMOVAL, which answers ENOENT, IS REMOVED, on the same proof.
 	gone := newHomesFake()
 	gone.answer[rm] = reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
-	gone.removed[name] = true
 
-	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner, homeIncarnation, readyNow); err != nil {
-		t.Fatalf("a home already gone answered %v", err)
+	if err := newTestHomes(t, gone).Remove(t.Context(), homeOwner, homeIncarnation,
+		func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+			gone.mu.Lock()
+			gone.removed[name] = true
+			gone.mu.Unlock()
+
+			return ctx, func() {}, nil
+		}); err != nil || !slices.Contains(gone.commands(), rm) {
+		t.Fatalf("a home gone before its removal was sent answered %v after %v; want it removed, its rm sent",
+			err, gone.commands())
+	}
+
+	// AND ONE GONE THEN, ITS RM ANSWERING ENOENT, THAT IS READ THERE AFTER IT, IS NOT PROVED GONE.
+	back := newHomesFake()
+	back.answer[rm] = reply{err: cacheExitError{code: exitENOENT, message: "Error ENOENT"}}
+
+	if err := newTestHomes(t, back).Remove(t.Context(), homeOwner, homeIncarnation, readyNow); err == nil {
+		t.Fatal("a removal answered ENOENT, the home read there after it, was reported removed")
 	}
 
 	for what, setup := range map[string]func(*homesFake){
@@ -274,6 +289,17 @@ func TestARemovalAsksReadyAfterItsReadAndBeforeItsRemoval(t *testing.T) {
 
 	if !slices.Contains(before, info) {
 		t.Fatalf("ready was asked after %v; want it after the home's info", before)
+	}
+
+	// A HOME READ ABSENT IS ANSWERED ABSENT ONLY ON READY'S WORD TOO.
+	absent := newHomesFake()
+	absent.removed[name] = true
+
+	if err := newTestHomes(t, absent).Remove(t.Context(), homeOwner, homeIncarnation,
+		func(context.Context) (context.Context, context.CancelFunc, error) {
+			return nil, nil, refused
+		}); !errors.Is(err, refused) {
+		t.Fatalf("an absent home whose ready refused answered %v; want the refusal", err)
 	}
 
 	// AND A READY THAT LETS IT GO HAS IT SENT UNDER THE CONTEXT IT ANSWERS.

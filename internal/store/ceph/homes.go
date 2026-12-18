@@ -333,15 +333,14 @@ func (h *Homes) Where(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("ceph: read the cluster's fsid: %w", err)
 	}
 
-	var dump struct {
-		FSID string `json:"fsid"`
-	}
-
-	if err := json.Unmarshal(out, &dump); err != nil || !fsidRe.MatchString(dump.FSID) {
+	// ONE FSID, read strictly (oneString): a removal is admitted and proved at the cluster it names, and an answer
+	// naming two would be read as either.
+	fsid, err := oneString(out, "fsid")
+	if err != nil || !fsidRe.MatchString(fsid) {
 		return "", errors.New("ceph: the monitor map names no fsid")
 	}
 
-	return h.WhereOf(dump.FSID), nil
+	return h.WhereOf(fsid), nil
 }
 
 // WhereOf is Where's answer for the cluster fsid names: what a home given there says of

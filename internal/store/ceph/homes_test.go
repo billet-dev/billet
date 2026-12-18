@@ -288,8 +288,14 @@ func TestWhereTheHomesAreIsTheClustersOwnIdentity(t *testing.T) {
 		t.Errorf("a cluster whose monitors did not answer is at %q", got)
 	}
 
-	// A MAP NAMING NO FSID IS NO PLACE, and two of them must never compare equal.
-	for _, dump := range []string{`{"mons": []}`, `{"fsid": "not-a-uuid", "mons": []}`} {
+	// A MAP NAMING NO FSID IS NO PLACE, and two of them must never compare equal; nor is one naming two, in one
+	// spelling or two, which would be read as either (#2278).
+	const fsid, other = `"3ca15a40-d93c-4e23-8289-ff75d0d39b85"`, `"0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"`
+
+	for _, dump := range []string{`{"mons": []}`, `{"fsid": "not-a-uuid", "mons": []}`,
+		`{"fsid": ` + other + `, "fsid": ` + fsid + `, "mons": []}`,
+		`{"fsid": ` + other + `, "FSID": ` + fsid + `, "mons": []}`,
+		`{"fsid": ` + fsid + `, "mons": []} {}`} {
 		f = newHomesFake()
 		f.answer["mon dump"] = reply{out: []byte(dump)}
 

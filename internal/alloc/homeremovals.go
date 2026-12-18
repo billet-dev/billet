@@ -601,6 +601,21 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 			target = ap.AccessPointID
 		}
 
+		// A CEPHFS INCARNATION A REMOVAL REMOVED IS A STALE READ (#2278), judged before it is compared with an open
+		// removal's: it was read before that removal carried it out, so it says nothing of the home there now, nor
+		// of a removal opened since. Could-not-tell, never a refusal: read the home again.
+		if backend == config.HomesCephFS && target != "" {
+			removed, err := q.CountRemovedHomeRemovalsOfTarget(ctx, ledgerdb.CountRemovedHomeRemovalsOfTargetParams{
+				OrgID: org, UserID: user, Target: target})
+
+			switch {
+			case err != nil:
+				return fmt.Errorf("alloc: read owner %d/%d's removals of incarnation %s: %w", org, user, target, err)
+			case removed > 0:
+				return fmt.Errorf("%w: incarnation %s", ErrHomeReadStale, target)
+			}
+		}
+
 		switch {
 		case resume && backend == config.HomesCephFS && open.Backend == backend && open.Place == place &&
 			target != "" && open.Target != target:
@@ -659,19 +674,15 @@ func (a *Allocator) beginHomeRemoval(ctx context.Context, expect string, org, us
 
 		// AN ACCESS POINT A REMOVAL DELETED IS NEVER BOUND AGAIN: the ledger's record of the owner's access
 		// point outlives its removal until a start gives them a new one, and a removal bound to the one deleted
-		// could only find it gone. NOR A CEPHFS INCARNATION A REMOVAL REMOVED (#2278), which was read before a
-		// removal carried it out, and says nothing of whether the owner has a home there now.
-		if target != "" {
+		// could only find it gone.
+		if backend == config.HomesEFS && target != "" {
 			removed, err := q.CountRemovedHomeRemovalsOfTarget(ctx, ledgerdb.CountRemovedHomeRemovalsOfTargetParams{
 				OrgID: org, UserID: user, Target: target})
 			if err != nil {
-				return fmt.Errorf("alloc: read owner %d/%d's removals of %s: %w", org, user, target, err)
+				return fmt.Errorf("alloc: read owner %d/%d's removals of access point %s: %w", org, user, target, err)
 			}
 
-			switch {
-			case removed > 0 && backend == config.HomesCephFS:
-				return fmt.Errorf("%w: %w: incarnation %s", ErrHomeRemovalRefused, ErrHomeReadStale, target)
-			case removed > 0:
+			if removed > 0 {
 				return fmt.Errorf("%w: %w: through access point %s", ErrHomeRemovalRefused, ErrHomeAlreadyRemoved,
 					target)
 			}

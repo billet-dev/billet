@@ -1404,16 +1404,19 @@ func TestACephFSRemovalIsNeverEmptied(t *testing.T) {
 	a, _ := newWorkspaceAllocator(t)
 	ctx := t.Context()
 
-	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	// BOUND TO AN INCARNATION, so the emptying's refusal is its backend's alone, never an empty target's.
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "630acf60-1373-4b66-97ea-36306f84bb09",
+		"operator ana")
 	if err == nil {
-		err = a.ClaimHomeRemovalRun(ctx, r.ID, "", "run1", time.Now().Add(time.Hour))
+		err = a.ClaimHomeRemovalRun(ctx, r.ID, r.Target, "run1", time.Now().Add(time.Hour))
 	}
 
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, "", "run1", "emptied"); !errors.Is(err, ErrHomeRemovalRefused) {
+	if err := a.MarkHomeRemovalEmptied(ctx, r.ID, r.Target, "run1", "emptied"); !errors.Is(err,
+		ErrHomeRemovalRefused) {
 		t.Errorf("an emptying of a CephFS removal answered %v; want it refused", err)
 	}
 
@@ -1855,8 +1858,28 @@ func TestARemovedIncarnationIsAStaleRead(t *testing.T) {
 			return err
 		},
 	} {
-		if err := begin(); !errors.Is(err, ErrHomeReadStale) || errors.Is(err, ErrHomeAlreadyRemoved) {
-			t.Errorf("a removal of an incarnation removed answered %v; want ErrHomeReadStale alone", err)
+		if err := begin(); !errors.Is(err, ErrHomeReadStale) || errors.Is(err, ErrHomeAlreadyRemoved) ||
+			errors.Is(err, ErrHomeRemovalRefused) {
+			t.Errorf("a removal of an incarnation removed answered %v; want ErrHomeReadStale alone, never a refusal",
+				err)
 		}
+	}
+
+	// A STALE READ BEFORE ANOTHER OPEN REMOVAL'S COMPARISON: a removal of the owner's next home opened since the
+	// first incarnation was read is never said to be a removal to abandon on its word.
+	const since = "0f7c3d1e-8a2b-4c5d-9e6f-a1b2c3d4e5f6"
+
+	next, err := a.BeginHomeRemoval(ctx, 62, 1, config.HomesCephFS, testPlace, since, "operator bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = a.ResumeHomeRemoval(ctx, next.ID, 62, 1, config.HomesCephFS, testPlace, first, "operator ana")
+	if !errors.Is(err, ErrHomeReadStale) || strings.Contains(err.Error(), "abandon") {
+		t.Errorf("a stale read resuming the next removal answered %v; want ErrHomeReadStale, never abandon", err)
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, next.ID); err != nil || !got.Open || got.Target != since {
+		t.Errorf("the next removal reads %+v, %v; want it open, bound to %s", got, err, since)
 	}
 }
