@@ -856,6 +856,55 @@ run "an_added_port_and_the_edge_on_its_own_port" {
   }
 }
 
+# A GATEWAY OF ITS OWN REACHES AN EDGE ON ANOTHER PORT, at the host's own address alone, where it
+# presents each session's egress probe; on 443 its rule anywhere already does.
+run "a_gateway_of_its_own_reaches_an_edge_on_8443_at_the_host_alone" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+    edge_port        = 8443
+  }
+
+  override_resource {
+    target          = aws_security_group.gateway[0]
+    override_during = plan
+    values          = { id = "sg-0gateway" }
+  }
+
+  override_resource {
+    target          = aws_eip.host_own[0]
+    override_during = plan
+    values          = { public_ip = "198.51.100.8" }
+  }
+
+  assert {
+    condition = length(aws_vpc_security_group_egress_rule.gateway_out_edge) == 1 && alltrue([for r in aws_vpc_security_group_egress_rule.gateway_out_edge :
+      r.ip_protocol == "tcp" && r.from_port == 8443 && r.to_port == 8443 && r.cidr_ipv4 == "198.51.100.8/32" && r.security_group_id == "sg-0gateway"
+    ])
+    error_message = "the gateway's instance is not let out to the edge on 8443 at the host's own address alone"
+  }
+
+  # IN EC2'S SET, as ec2_descriptions_are_in_ec2s_set holds every other: the rule exists only here.
+  assert {
+    condition     = alltrue([for r in aws_vpc_security_group_egress_rule.gateway_out_edge : can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$*\\[\\]-]*$", r.description))])
+    error_message = "the gateway's edge rule's description holds a character EC2 refuses"
+  }
+}
+
+run "a_gateway_of_its_own_needs_no_edge_rule_on_443" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_egress_rule.gateway_out_edge) == 0
+    error_message = "the edge on 443 has a rule of its own though the gateway's 443 is let out anywhere"
+  }
+}
+
 # AN EDGE PORT egress_tcp_ports ALREADY LETS OUT anywhere has no rule of its own.
 run "an_edge_port_already_let_out_has_no_rule_of_its_own" {
   command = plan
@@ -925,4 +974,310 @@ run "five_resolvers_are_refused" {
   }
 
   expect_failures = [var.resolvers]
+}
+
+# THE GATEWAY ON THE HOST, the default: no instance of its own, the host at .10 admitting the
+# sessions, the Elastic IP the host's.
+run "the_gateway_is_on_the_host_by_default" {
+  command = plan
+
+  assert {
+    condition = (length(aws_instance.gateway) == 0 && length(aws_security_group.gateway) == 0 && length(aws_eip.host_own) == 0 &&
+      length(aws_iam_role.gateway) == 0 && length(aws_vpc_security_group_egress_rule.host_out_control) == 0 &&
+    output.gateway_instance_id == null && output.gateway_converge_inventory == null)
+    error_message = "a gateway instance, or something of one, is planned though gateway_instance is off"
+  }
+
+  assert {
+    condition     = aws_instance.host.private_ip == "10.42.0.10" && aws_eip_association.host.instance_id == "i-0host" && output.host_address == "198.51.100.7"
+    error_message = "the host is not the gateway at .10 holding the Elastic IP"
+  }
+}
+
+# A GATEWAY OF ITS OWN (#2200): an instance at .11 holding the Elastic IP, the sessions' one rule
+# naming it, its group admitting them and the host's control channel alone, its role Session Manager
+# alone; the host kept at .10, given an address of its own and the way to the control port, and
+# rendered no gateway.
+run "a_gateway_of_its_own" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+    gateway_identity = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    gateway_nodes    = [{ name = "browsers-1", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] }]
+  }
+
+  override_resource {
+    target          = aws_instance.gateway[0]
+    override_during = plan
+    values          = { id = "i-0gateway" }
+  }
+
+  override_resource {
+    target          = aws_security_group.gateway[0]
+    override_during = plan
+    values          = { id = "sg-0gateway" }
+  }
+
+  override_resource {
+    target          = aws_eip.host_own[0]
+    override_during = plan
+    values          = { public_ip = "198.51.100.8" }
+  }
+
+  assert {
+    condition = (aws_instance.gateway[0].private_ip == "10.42.0.11" && aws_instance.host.private_ip == "10.42.0.10" &&
+      aws_instance.gateway[0].instance_type == "t4g.small" && aws_instance.gateway[0].iam_instance_profile == "browsers-test-gateway" &&
+      toset(aws_instance.gateway[0].vpc_security_group_ids) == toset(["sg-0gateway"]) &&
+      aws_iam_instance_profile.gateway[0].role == "browsers-test-gateway" && aws_iam_role.gateway[0].name == "browsers-test-gateway" &&
+      aws_iam_role_policy_attachment.gateway_session_manager[0].role == "browsers-test-gateway" &&
+    aws_instance.host.iam_instance_profile == "browsers-test-host")
+    error_message = "the gateway is not at .11 under a profile of its own, or the host moved off .10"
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_egress_rule.sessions_to_gateway.cidr_ipv4 == "10.42.0.11/32"
+    error_message = "the sessions' one egress rule does not name the gateway's instance"
+  }
+
+  assert {
+    condition = (aws_eip_association.host.instance_id == "i-0gateway" && aws_eip_association.host_own[0].instance_id == "i-0host" &&
+      aws_eip_association.host.allocation_id == aws_eip.host.id && aws_eip_association.host_own[0].allocation_id == aws_eip.host_own[0].id &&
+    output.egress_address == "198.51.100.7" && output.host_address == "198.51.100.8")
+    error_message = "the Elastic IP is not the gateway's, or the host has no address of its own"
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.host_gateway) == 0
+    error_message = "the host still admits the sessions, though the gateway is not on it"
+  }
+
+  assert {
+    condition = (aws_vpc_security_group_egress_rule.host_out_control[0].cidr_ipv4 == "10.42.0.11/32" &&
+      aws_vpc_security_group_egress_rule.host_out_control[0].from_port == 7443 && aws_vpc_security_group_egress_rule.host_out_control[0].to_port == 7443 &&
+      aws_vpc_security_group_egress_rule.host_out_control[0].ip_protocol == "tcp" &&
+    aws_vpc_security_group_egress_rule.host_out_control[0].security_group_id == "sg-0host")
+    error_message = "the host does not reach the gateway's control port at its address alone"
+  }
+
+  assert {
+    condition = (length(aws_vpc_security_group_ingress_rule.gateway_sessions) == 2 && alltrue([for i, r in aws_vpc_security_group_ingress_rule.gateway_sessions :
+      r.from_port == 3128 && r.to_port == 3128 && r.ip_protocol == "tcp" && r.cidr_ipv4 == ["10.42.1.0/24", "10.42.2.0/24"][i] && r.security_group_id == "sg-0gateway"
+      ]) &&
+      aws_vpc_security_group_ingress_rule.gateway_control[0].referenced_security_group_id == "sg-0host" &&
+      aws_vpc_security_group_ingress_rule.gateway_control[0].from_port == 7443 && aws_vpc_security_group_ingress_rule.gateway_control[0].to_port == 7443 &&
+      aws_vpc_security_group_ingress_rule.gateway_control[0].ip_protocol == "tcp" &&
+    aws_vpc_security_group_ingress_rule.gateway_control[0].security_group_id == "sg-0gateway")
+    error_message = "the gateway admits something besides the sessions on its port and the host on its control port"
+  }
+
+  assert {
+    condition = (toset(keys(aws_vpc_security_group_egress_rule.gateway_out_tcp)) == toset(["443", "80"]) &&
+      alltrue([for k, r in aws_vpc_security_group_egress_rule.gateway_out_tcp :
+      r.ip_protocol == "tcp" && r.from_port == tonumber(k) && r.to_port == tonumber(k) && r.cidr_ipv4 == "0.0.0.0/0" && r.security_group_id == "sg-0gateway"]) &&
+      toset(keys(aws_vpc_security_group_egress_rule.gateway_out_dns)) == toset(["udp/1.1.1.1", "tcp/1.1.1.1", "udp/8.8.8.8", "tcp/8.8.8.8"]) &&
+      alltrue([for k, r in aws_vpc_security_group_egress_rule.gateway_out_dns :
+      r.from_port == 53 && r.to_port == 53 && "${k}/32" == "${r.ip_protocol}/${r.cidr_ipv4}" && r.security_group_id == "sg-0gateway"]) &&
+      aws_vpc_security_group_egress_rule.gateway_out_ntp[0].from_port == 123 && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].to_port == 123 &&
+      aws_vpc_security_group_egress_rule.gateway_out_ntp[0].ip_protocol == "udp" && aws_vpc_security_group_egress_rule.gateway_out_ntp[0].cidr_ipv4 == "0.0.0.0/0" &&
+    aws_vpc_security_group_egress_rule.gateway_out_ntp[0].security_group_id == "sg-0gateway")
+    error_message = "the gateway does not let out what the sites its sessions reach need"
+  }
+
+  assert {
+    condition = (length(aws_iam_role_policy_attachment.gateway_session_manager) == 1 &&
+      aws_iam_role_policy_attachment.gateway_session_manager[0].policy_arn == "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" &&
+    aws_instance.gateway[0].metadata_options[0].http_tokens == "required" && aws_instance.gateway[0].root_block_device[0].encrypted)
+    error_message = "the gateway's instance is not Session Manager's alone, IMDSv2's and encrypted"
+  }
+
+  assert {
+    condition = (length(output.converge_inventory.billet_gateway_config) == 0 && length(output.converge_inventory.billet_gateway_host_addresses) == 0 &&
+      output.converge_inventory.billet_config.node.lambda_microvm.gateway.address == "10.42.0.11:3128" &&
+      output.converge_inventory.billet_config.node.lambda_microvm.gateway.control.address == "10.42.0.11:7443" &&
+      output.converge_inventory.billet_config.node.lambda_microvm.gateway.control.identity == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" &&
+    !contains(keys(output.converge_inventory.billet_config.node.lambda_microvm.gateway), "control_socket"))
+    error_message = "the host's inventory renders a gateway, or its node does not reach the instance's control channel by the key it pins"
+  }
+
+  assert {
+    condition = (output.gateway_converge_inventory.ansible_aws_ssm_instance_id == "i-0gateway" &&
+      output.gateway_converge_inventory.billet_gateway_config.listen == "10.42.0.11:3128" &&
+      output.gateway_converge_inventory.billet_gateway_config.control_listen == "10.42.0.11:7443" &&
+      output.gateway_converge_inventory.billet_gateway_config.node_uid == 0 &&
+      output.gateway_converge_inventory.billet_gateway_config.nodes[0].name == "browsers-1" &&
+      output.gateway_converge_inventory.billet_gateway_config.nodes[0].keys[0] == "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" &&
+      join(",", output.gateway_converge_inventory.billet_gateway_config.public_addresses) == "198.51.100.7" &&
+      join(",", output.gateway_converge_inventory.billet_gateway_config.deny) == "198.51.100.7/32,198.51.100.8/32" &&
+    join(",", output.gateway_converge_inventory.billet_gateway_host_addresses) == "10.42.0.11/32,198.51.100.7/32")
+    error_message = "the gateway's inventory is not its instance's, or does not deny the deployment's own addresses"
+  }
+
+  assert {
+    condition = alltrue([for d in concat(
+      [aws_security_group.gateway[0].description, aws_vpc_security_group_ingress_rule.gateway_control[0].description,
+      aws_vpc_security_group_egress_rule.host_out_control[0].description, aws_vpc_security_group_egress_rule.gateway_out_ntp[0].description],
+      [for r in aws_vpc_security_group_ingress_rule.gateway_sessions : r.description],
+      [for r in aws_vpc_security_group_egress_rule.gateway_out_tcp : r.description],
+      [for r in aws_vpc_security_group_egress_rule.gateway_out_dns : r.description],
+    ) : can(regex("^[a-zA-Z0-9. _:/()#,@+=&;{}!$*\\[\\]-]*$", d))])
+    error_message = "a gateway group's or rule's description holds a character EC2 refuses"
+  }
+}
+
+run "a_control_port_that_is_the_gateways_port_is_refused" {
+  command = plan
+
+  variables {
+    gateway_instance     = true
+    gateway_control_port = 3128
+  }
+
+  expect_failures = [var.gateway_control_port]
+}
+
+# THE HOST REACHES THE CONTROL PORT AT THE GATEWAY ALONE: a port let out everywhere, or to the
+# host's own edge, is refused as the control port.
+run "a_control_port_let_out_everywhere_is_refused" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+    egress_tcp_ports = [7443]
+  }
+
+  expect_failures = [var.gateway_control_port]
+}
+
+run "a_control_port_that_is_the_edges_port_is_refused" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+    edge_port        = 7443
+  }
+
+  expect_failures = [var.gateway_control_port]
+}
+
+# Without a gateway of its own, the same ports are the deployment's to let out.
+run "a_port_7443_let_out_stays_where_no_instance_listens_on_it" {
+  command = plan
+
+  variables {
+    egress_tcp_ports = [7443]
+    edge_port        = 7443
+  }
+}
+
+# A DEPLOYMENT WITHOUT A GATEWAY OF ITS OWN keeps any gateway port it had, its control port unused.
+run "a_gateway_port_of_7443_stays_where_no_instance_listens_on_it" {
+  command = plan
+
+  variables {
+    gateway_port = 7443
+  }
+
+  assert {
+    condition     = length(aws_instance.gateway) == 0
+    error_message = "a gateway instance is planned"
+  }
+}
+
+# THE FIRST APPLY OF THE MOVE: the instance made, no identity or node yet, the node's control block
+# naming none, which the host role refuses until the second apply names it.
+run "the_first_apply_of_the_move_names_no_identity" {
+  command = plan
+
+  variables {
+    gateway_instance = true
+  }
+
+  assert {
+    condition = (output.converge_inventory.billet_config.node.lambda_microvm.gateway.control.identity == "" &&
+    length(output.gateway_converge_inventory.billet_gateway_config.nodes) == 0)
+    error_message = "the first apply names an identity or a node it cannot know"
+  }
+}
+
+# AN amd64 HOST'S GATEWAY IS amd64 TOO, by default.
+run "an_amd64_gateway_by_default" {
+  command = plan
+
+  variables {
+    host_architecture  = "amd64"
+    host_instance_type = "t3.small"
+    gateway_instance   = true
+  }
+
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.gateway
+    values = { locations = ["eu-west-1b", "eu-west-1c"] }
+  }
+
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.host
+    values = { locations = ["eu-west-1b", "eu-west-1c"] }
+  }
+
+  assert {
+    condition     = aws_instance.gateway[0].instance_type == "t3.small"
+    error_message = "an amd64 host's gateway is not amd64's"
+  }
+}
+
+run "a_node_name_in_capitals_is_refused" {
+  command = plan
+
+  variables {
+    gateway_nodes = [{ name = "Browsers-1", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] }]
+  }
+
+  expect_failures = [var.gateway_nodes]
+}
+
+run "a_node_named_twice_is_refused" {
+  command = plan
+
+  variables {
+    gateway_nodes = [
+      { name = "browsers-1", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] },
+      { name = "browsers-1", keys = ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] },
+    ]
+  }
+
+  expect_failures = [var.gateway_nodes]
+}
+
+run "a_key_named_twice_is_refused" {
+  command = plan
+
+  variables {
+    gateway_nodes = [
+      { name = "browsers-1", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] },
+      { name = "browsers-2", keys = ["fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] },
+    ]
+  }
+
+  expect_failures = [var.gateway_nodes]
+}
+
+run "an_identity_that_is_not_a_digest_is_refused" {
+  command = plan
+
+  variables {
+    gateway_identity = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+  }
+
+  expect_failures = [var.gateway_identity]
+}
+
+run "a_node_key_that_is_not_a_digest_is_refused" {
+  command = plan
+
+  variables {
+    gateway_nodes = [{ name = "browsers-1", keys = ["not-a-digest"] }]
+  }
+
+  expect_failures = [var.gateway_nodes]
 }

@@ -51,9 +51,12 @@ locals {
   host_subnet_cidr      = cidrsubnet(var.vpc_cidr, 24 - tonumber(split("/", var.vpc_cidr)[1]), 0)
   connector_subnet_cidr = [for i in [1, 2] : cidrsubnet(var.vpc_cidr, 24 - tonumber(split("/", var.vpc_cidr)[1]), i)]
 
-  # THE GATEWAY'S ADDRESS IS FIXED, so the sessions' one egress rule can name it before the host
-  # exists, and a replaced host keeps it.
-  gateway_ip = cidrhost(local.host_subnet_cidr, 10)
+  # THE HOST'S ADDRESS AND THE GATEWAY'S ARE FIXED, so the sessions' one egress rule can name the
+  # gateway before it exists, and a replaced host keeps its own. The gateway is on the host, .10,
+  # unless gateway_instance gives it an instance of its own, at .11 (#2200): the host keeps .10,
+  # since a host given another address is a host replaced.
+  host_ip    = cidrhost(local.host_subnet_cidr, 10)
+  gateway_ip = var.gateway_instance ? cidrhost(local.host_subnet_cidr, 11) : local.host_ip
 
   tags = merge(var.tags, { "billet:deployment" = var.name })
 }
@@ -197,7 +200,7 @@ resource "aws_security_group" "host" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "host_gateway" {
-  count = 2
+  count = var.gateway_instance ? 0 : 2
 
   security_group_id = aws_security_group.host.id
   description       = "the browser gateway, from the sessions connector"
@@ -274,5 +277,5 @@ resource "aws_vpc_security_group_egress_rule" "host_out_edge" {
   ip_protocol       = "tcp"
   from_port         = var.edge_port
   to_port           = var.edge_port
-  cidr_ipv4         = "${aws_eip.host.public_ip}/32"
+  cidr_ipv4         = "${local.host_public_ip}/32"
 }
