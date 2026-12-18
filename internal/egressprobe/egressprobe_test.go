@@ -27,8 +27,8 @@ type probeOrigin struct {
 	hang    chan struct{}
 	writing chan struct{}
 	// slowBody, if set, has the origin send its status at once and hold its body until its client
-	// goes.
-	slowBody bool
+	// goes or slowBody is closed.
+	slowBody chan struct{}
 }
 
 func newProbeOrigin(t *testing.T, status int) *probeOrigin {
@@ -59,13 +59,17 @@ func newProbeOrigin(t *testing.T, status int) *probeOrigin {
 			w.Header().Set("Location", "https://example.com/elsewhere")
 		}
 
-		if slowBody {
+		if slowBody != nil {
 			w.Header().Set("Content-Length", "1")
 			w.WriteHeader(status)
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
-			<-r.Context().Done()
+
+			select {
+			case <-r.Context().Done():
+			case <-slowBody:
+			}
 
 			return
 		}
@@ -336,6 +340,16 @@ type passedDeadline struct{ context.Context }
 
 func (passedDeadline) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
 
+// toldLate is a context told its deadline passed, judged with an answer read before it: the
+// deadline's goroutine ran between the read and the judgement.
+type toldLate struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c toldLate) Deadline() (time.Time, bool) { return c.deadline, true }
+func (toldLate) Err() error                    { return context.DeadlineExceeded }
+
 // AN ANSWER IS JUDGED BY ITS BOUND BEFORE ITS STATUS (#2281): a 204 read once the probe's context
 // ended, or once its deadline passed before the context was told, records nothing; within the
 // bound each status says what it says.
@@ -355,6 +369,11 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 		t.Errorf("a 204 read past a deadline its context was not yet told of: %v, want the deadline", err)
 	}
 
+	// READ BEFORE ITS DEADLINE, judged after: the answer stands.
+	if err := judge(toldLate{t.Context(), now.Add(time.Second)}, now, http.StatusNoContent); err != nil {
+		t.Errorf("a 204 read before the deadline its context was told of later: %v, want it taken", err)
+	}
+
 	within, stop := context.WithDeadline(t.Context(), now.Add(time.Hour))
 	defer stop()
 
@@ -372,17 +391,29 @@ func TestAnAnswerIsJudgedAsItsStatusArrives(t *testing.T) {
 	t.Parallel()
 
 	o := newProbeOrigin(t, http.StatusConflict)
+	slow := make(chan struct{})
 
 	o.mu.Lock()
-	o.slowBody = true
+	o.slowBody = slow
 	o.mu.Unlock()
+
+	t.Cleanup(func() { close(slow) })
 
 	probe, resolve, dial, roots, _ := o.probeTo(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 
-	if err := Present(ctx, probe, resolve, admitAll, dial, roots); !errors.Is(err, ErrMismatch) {
-		t.Errorf("a 409 within the bound whose body never came: %v, want the mismatch", err)
+	answered := make(chan error, 1)
+
+	go func() { answered <- Present(ctx, probe, resolve, admitAll, dial, roots) }()
+
+	select {
+	case err := <-answered:
+		if !errors.Is(err, ErrMismatch) {
+			t.Errorf("a 409 within the bound whose body never came: %v, want the mismatch", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a probe whose answer's body never came outlived its context")
 	}
 }

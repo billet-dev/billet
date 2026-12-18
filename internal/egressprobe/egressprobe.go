@@ -170,14 +170,16 @@ func Present(ctx context.Context, p Probe,
 func judge(ctx context.Context, now time.Time, status int) error {
 	// AN ANSWER PAST THE BOUND IS NONE: net/http hands back a response that raced its context's end
 	// (measured: Go 1.26's persistConn.roundTrip, #2281), and a deadline's context is told it ended
-	// on a goroutine of its own, so the clock is asked too. A probe is recorded only where the edge
-	// answered within its bound.
-	if ctx.Err() != nil {
-		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.Cause(ctx))
+	// on a goroutine of its own. So a deadline is judged by the time the answer was read, and any
+	// other end of the context by the context: a probe is recorded only where the edge answered
+	// within its bound.
+	deadline, hasDeadline := ctx.Deadline()
+	if hasDeadline && !now.Before(deadline) {
+		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.DeadlineExceeded)
 	}
 
-	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) {
-		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.DeadlineExceeded)
+	if err := ctx.Err(); err != nil && (!hasDeadline || !errors.Is(err, context.DeadlineExceeded)) {
+		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.Cause(ctx))
 	}
 
 	switch status {
