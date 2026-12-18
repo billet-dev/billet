@@ -1393,3 +1393,31 @@ func TestACephFSRemovalIsNeverEmptied(t *testing.T) {
 		t.Errorf("the CephFS removal reads %+v, %v; want it open and admitted", got, err)
 	}
 }
+
+// NO WRITER BUT ITS RUN'S ENDS A REMOVAL A RUN HAS CLAIMED (#2274): the unguarded finish and note move only a
+// removal no run has claimed, so a claimed one stays open and held by its run.
+func TestNoWriterButItsRunsEndsAClaimedRemoval(t *testing.T) {
+	a, _ := newWorkspaceAllocator(t)
+	ctx := t.Context()
+
+	r, err := a.BeginHomeRemoval(ctx, 41, 42, config.HomesCephFS, testPlace, "", "operator ana")
+	if err == nil {
+		err = a.ClaimHomeRemovalRun(ctx, r.ID, "", "run1", time.Now().Add(time.Hour))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FinishHomeRemoval(ctx, r.ID, "operator bo", "removed"); err == nil {
+		t.Error("an unguarded finish of a claimed removal was taken")
+	}
+
+	if err := a.NoteHomeRemoval(ctx, r.ID, "a word"); err == nil {
+		t.Error("an unguarded note of a claimed removal was taken")
+	}
+
+	if got, _, err := a.HomeRemoval(ctx, r.ID); err != nil || !got.Open || got.Run != "run1" || got.Detail == "a word" {
+		t.Errorf("the claimed removal reads %+v, %v; want it open, held by its run, its detail as it was", got, err)
+	}
+}

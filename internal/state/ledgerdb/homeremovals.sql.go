@@ -282,7 +282,7 @@ func (q *Queries) CountRemovedHomeRemovalsOfTarget(ctx context.Context, arg Coun
 const finishHomeRemoval = `-- name: FinishHomeRemoval :execrows
 UPDATE home_removals
    SET state = 'removed', detail = $1, finished_at = $2
- WHERE id = $3 AND state = 'removing'
+ WHERE id = $3 AND state = 'removing' AND run = '' AND attempted_until = ''
 `
 
 type FinishHomeRemovalParams struct {
@@ -291,7 +291,8 @@ type FinishHomeRemovalParams struct {
 	ID         string
 }
 
-// Records an open removal proved done. Only an open row moves.
+// Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
+// held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps.
 func (q *Queries) FinishHomeRemoval(ctx context.Context, arg FinishHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishHomeRemoval, arg.Detail, arg.FinishedAt, arg.ID)
 	if err != nil {
@@ -628,7 +629,7 @@ func (q *Queries) MarkHomeRemovalEmptied(ctx context.Context, arg MarkHomeRemova
 const noteHomeRemoval = `-- name: NoteHomeRemoval :execrows
 UPDATE home_removals
    SET detail = $1
- WHERE id = $2 AND state = 'removing'
+ WHERE id = $2 AND state = 'removing' AND run = '' AND attempted_until = ''
 `
 
 type NoteHomeRemovalParams struct {
@@ -636,7 +637,8 @@ type NoteHomeRemovalParams struct {
 	ID     string
 }
 
-// Records what an open removal's last attempt could not tell, leaving it open.
+// Records what an open removal's last attempt could not tell, leaving it open. Only an open row no run has
+// claimed moves (#2274); a run notes its own (NoteHomeRemovalOfRun).
 func (q *Queries) NoteHomeRemoval(ctx context.Context, arg NoteHomeRemovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, noteHomeRemoval, arg.Detail, arg.ID)
 	if err != nil {

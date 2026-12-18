@@ -1017,3 +1017,90 @@ func TestARunWhoseClaimReadsBackDamagedAsksNothing(t *testing.T) {
 			"removed", err, homes.calls)
 	}
 }
+
+// A RUN WHOSE HOST SLEPT PAST ITS WINDOW ASKS NOTHING (#2274): the wall clock steps past the run's window after
+// its time left was read and before the cluster is asked, as a suspended host's would while its monotonic clock
+// stood still, and the final check, reading the wall clock again, refuses the ask.
+func TestARunWhoseHostSleptPastItsWindowAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	// THE RUN'S FOURTH READ OF THE CLOCK (after its claim's, its delete's and its time left's), its final
+	// check's, finds the wall clock a whole window on.
+	var reads int
+
+	clock := func() time.Time {
+		reads++
+		if reads == 4 {
+			f.clock.advance(removalStepFence)
+		}
+
+		return f.clock.now()
+	}
+
+	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+	if err == nil || homes.removed != 0 || !got.Open || reads < 4 {
+		t.Fatalf("a run whose host slept past its window: %+v, %v, %d asks, %d reads of the clock; want it refused, "+
+			"nothing asked, the removal open", got, err, homes.removed, reads)
+	}
+}
+
+// A RUN'S DELETE EXTENDS ITS WINDOW FROM ITS OWN TIME (#2274): a minute spent between the run's claim and its
+// delete's claim does not shorten what its delete is given; the window ends a step's fence past the delete's
+// own time, and the cluster's deadline fits inside it.
+func TestARunsDeleteExtendsItsWindowFromItsOwnTime(t *testing.T) {
+	t.Parallel()
+
+	f := newRunFixture(t)
+	ctx := t.Context()
+	homes := &heldRemover{}
+
+	// THE DELETE'S OWN TIME: the run reads the clock for its delete's window after the minute has passed.
+	var reads int
+
+	clock := func() time.Time {
+		reads++
+		if reads == 2 {
+			f.clock.advance(time.Minute)
+		}
+
+		return f.clock.now()
+	}
+
+	got, err := removeHomeOf(ctx, f.a, homes, 9, 10, "operator ana", "", clock, f.sleepFor)
+	if err != nil || !got.Removed || homes.removed != 1 {
+		t.Fatalf("the run: %+v, %v, %d asks; want it done", got, err, homes.removed)
+	}
+
+	want := f.clock.now().Add(removalStepFence).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	if got.AttemptedUntil != want || homes.left <= 0 || homes.left > removalStepBound {
+		t.Errorf("the run's window ends %s and the cluster was asked with %v left; want %s, a step's fence past the "+
+			"delete's own time, and at most %v left", got.AttemptedUntil, homes.left, want, removalStepBound)
+	}
+}
+
+// expiredContext is a context whose deadline has passed and whose cancellation has not been delivered, as a timer
+// that has not yet run leaves one.
+type expiredContext struct{ context.Context }
+
+func (expiredContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
+
+// A RUN READS ITS DEADLINE ITSELF BEFORE IT ASKS (#2274): a context whose deadline has passed, its cancellation
+// not yet delivered, with time still left by the wall clock, asks the cluster nothing.
+func TestARunReadsItsDeadlineItselfBeforeItAsks(t *testing.T) {
+	t.Parallel()
+
+	homes := &heldRemover{}
+	now := time.Now()
+	removal := alloc.HomeRemoval{ID: "r1", Place: "cephfs fsid homes/billet"}
+
+	err := askCephFSRemoval(expiredContext{t.Context()}, homes, removal, 9, 10,
+		now.Add(removalStepFence), func() time.Time { return now })
+	if err == nil || homes.removed != 0 {
+		t.Fatalf("an ask under a passed deadline not yet delivered: %v, %d asks; want it refused, nothing asked", err,
+			homes.removed)
+	}
+}

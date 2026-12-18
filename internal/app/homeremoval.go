@@ -42,8 +42,6 @@ type homeRemovalLedger interface {
 	ResumeHomeRemoval(ctx context.Context, id string, org, user int64, backend, place, target, by string) (
 		alloc.HomeRemoval, error)
 	OpenHomeRemoval(ctx context.Context, org, user int64) (alloc.HomeRemoval, bool, error)
-	FinishHomeRemoval(ctx context.Context, id, by, detail string) error
-	NoteHomeRemoval(ctx context.Context, id, detail string) error
 	ClaimHomeRemovalRun(ctx context.Context, id, target, run string, until time.Time) error
 	ClaimCephFSHomeRemovalDeleting(ctx context.Context, id, run string, until time.Time) error
 	NoteHomeRemovalOfRun(ctx context.Context, id, run, detail string) error
@@ -308,7 +306,10 @@ func askCephFSRemoval(ctx context.Context, homes homeRemoverClient, removal allo
 
 	// ITS DEADLINE READ HERE, never only its cancellation, which a timer delivers when it runs: a run that
 	// stalled past its deadline before this reads it passed.
-	if d, ok := askCtx.Deadline(); askCtx.Err() != nil || !ok || time.Until(d) <= 0 {
+	// AND THE WALL CLOCK READ AGAIN, which a suspended host's monotonic clock does not follow: a run whose host
+	// slept past its window by the wall clock, the one the ledger judges it by, asks nothing.
+	if d, ok := askCtx.Deadline(); askCtx.Err() != nil || !ok || time.Until(d) <= 0 ||
+		!now().Round(0).Before(stop.Round(0)) {
 		return fmt.Errorf("the run's claim of removal %s ran out before the cluster was asked, so it was asked "+
 			"nothing; run the command again", removal.ID)
 	}

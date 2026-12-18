@@ -36,10 +36,11 @@ INSERT INTO home_removals (id, org_id, user_id, backend, place, requested_by, re
 VALUES (@id, @org_id, @user_id, @backend, @place, @requested_by, @requested_at, 'removing', @target);
 
 -- name: FinishHomeRemoval :execrows
--- Records an open removal proved done. Only an open row moves.
+-- Records an open removal proved done. Only an open row no run has claimed moves (#2274): one a run holds, or
+-- held, is finished by its run alone (FinishHomeRemovalOfRun), so this never ends a hold a run still keeps.
 UPDATE home_removals
    SET state = 'removed', detail = @detail, finished_at = @finished_at
- WHERE id = @id AND state = 'removing';
+ WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '';
 
 -- name: AbandonHomeRemoval :execrows
 -- Records an open removal an operator gave up, saying who and why, in any phase, and only once no step
@@ -80,10 +81,11 @@ UPDATE home_removals
  WHERE id = @id AND state = 'removing' AND run = @run AND run <> '' AND phase = 'deleting' AND target = @target;
 
 -- name: NoteHomeRemoval :execrows
--- Records what an open removal's last attempt could not tell, leaving it open.
+-- Records what an open removal's last attempt could not tell, leaving it open. Only an open row no run has
+-- claimed moves (#2274); a run notes its own (NoteHomeRemovalOfRun).
 UPDATE home_removals
    SET detail = @detail
- WHERE id = @id AND state = 'removing';
+ WHERE id = @id AND state = 'removing' AND run = '' AND attempted_until = '';
 
 -- name: ListHomeRemovalsOfOwner :many
 -- An owner's removals, newest first.
