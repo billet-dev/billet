@@ -150,7 +150,6 @@ func (b *build) check() error {
 // builds is the node's golden build records, one file a build.
 type builds struct {
 	dir    string
-	id     string
 	opened func()
 }
 

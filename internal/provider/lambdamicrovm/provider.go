@@ -285,7 +285,7 @@ func New(cfg Config) (*Provider, error) {
 		ends: map[*mux.Session]context.CancelFunc{}, dialing: map[string]*sync.Mutex{}, said: map[string]string{},
 	}
 
-	if err := establish(cfg.StateDir, &p.rs, (*records)(&p.bs)); err != nil {
+	if err := establish(cfg.StateDir, p.rs, records(p.bs)); err != nil {
 		return nil, err
 	}
 
