@@ -1007,3 +1007,119 @@ func awaitAWaiterOnSchemaMigrations(t *testing.T, dsn DSN) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A VIEW'S READS ARE ONE SNAPSHOT WHATEVER THE SESSION'S DEFAULT (#1098).
+//
+// A View promises its caller one consistent snapshot. Under a READ COMMITTED default each
+// statement took its own, so a commit landing between two reads of one View was seen by the
+// second and not the first. Here a successor's claim commits, from a session of its own,
+// between two reads of the claim inside one View: the second read must answer what the first
+// did, while a read outside the View (the control) shows the commit landed, and a View begun
+// after it sees it. The View states its isolation and READ ONLY in its BEGIN, whatever the
+// default.
+func TestAPostgresViewIsOneSnapshotWhateverTheDefault(t *testing.T) {
+	for _, d := range append([]struct{ name, level string }{{"read_committed", "read committed"}},
+		isolationDefaults...) {
+		t.Run(d.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), scenarioBound)
+			t.Cleanup(cancel)
+
+			plane := openPostgresAtDefault(ctx, t, d.level)
+
+			successor, err := sql.Open("pgx", string(postgresDSNOf(t, plane)))
+			if err != nil {
+				t.Fatalf("open the successor's session: %v", err)
+			}
+
+			t.Cleanup(func() { _ = successor.Close() })
+
+			err = plane.View(ctx, func(q Querier) error {
+				var isolation, readOnly string
+				if err := q.QueryRowContext(ctx, `SHOW transaction_isolation`).Scan(&isolation); err != nil {
+					return fmt.Errorf("read the View's isolation: %w", err)
+				}
+
+				if err := q.QueryRowContext(ctx, `SHOW transaction_read_only`).Scan(&readOnly); err != nil {
+					return fmt.Errorf("read whether the View is read only: %w", err)
+				}
+
+				if isolation != "repeatable read" || readOnly != "on" {
+					t.Errorf("under a %s default a View ran at %q, read only %q; want repeatable read, on",
+						d.level, isolation, readOnly)
+				}
+
+				before, err := ReadQueries(q).ReadControllerClaim(ctx)
+				if err != nil {
+					return fmt.Errorf("the View's first read of the claim: %w", err)
+				}
+
+				// THE SUCCESSOR'S CLAIM COMMITS between the View's two reads, as ClaimController
+				// writes it: under the writer's lock, advancing the epoch.
+				claim, err := successor.BeginTx(ctx, nil)
+				if err != nil {
+					return fmt.Errorf("begin the successor's claim: %w", err)
+				}
+
+				defer func() { _ = claim.Rollback() }()
+
+				if err := plane.backend.beginWrite(ctx, claim); err != nil {
+					return fmt.Errorf("take the writer's lock for the successor: %w", err)
+				}
+
+				if _, err := WriteQueries(claim).ClaimController(ctx, ledgerdb.ClaimControllerParams{
+					Holder:    "host-b",
+					ClaimedAt: time.Now().UTC().Format(time.RFC3339Nano),
+				}); err != nil {
+					return fmt.Errorf("advance the epoch for the successor: %w", err)
+				}
+
+				if err := claim.Commit(); err != nil {
+					return fmt.Errorf("commit the successor's claim: %w", err)
+				}
+
+				// THE CONTROL: outside the View the commit has landed.
+				landed, err := ReadQueries(successor).ReadControllerClaim(ctx)
+				if err != nil {
+					return fmt.Errorf("read the claim outside the View: %w", err)
+				}
+
+				if landed.Epoch != before.Epoch+1 || landed.Holder != "host-b" {
+					t.Fatalf("outside the View the claim is %s at %d after the successor's commit, want host-b "+
+						"at %d; the test would prove nothing", landed.Holder, landed.Epoch, before.Epoch+1)
+				}
+
+				after, err := ReadQueries(q).ReadControllerClaim(ctx)
+				if err != nil {
+					return fmt.Errorf("the View's second read of the claim: %w", err)
+				}
+
+				if after.Epoch != before.Epoch || after.Holder != before.Holder {
+					t.Errorf("under a %s default one View read the claim as %s at %d, then as %s at %d: its "+
+						"reads straddled the successor's commit", d.level, before.Holder, before.Epoch, after.Holder,
+						after.Epoch)
+				}
+
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("View: %v", err)
+			}
+
+			// A VIEW BEGUN AFTER THE COMMIT SEES IT, so the snapshot is the View's, not a stale pool.
+			if err := plane.View(ctx, func(q Querier) error {
+				now, err := ReadQueries(q).ReadControllerClaim(ctx)
+				if err != nil {
+					return err
+				}
+
+				if now.Holder != "host-b" {
+					t.Errorf("a View begun after the successor's commit read the claim as %s, want host-b", now.Holder)
+				}
+
+				return nil
+			}); err != nil {
+				t.Fatalf("the View after the commit: %v", err)
+			}
+		})
+	}
+}
