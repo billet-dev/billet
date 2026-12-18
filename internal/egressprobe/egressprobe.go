@@ -112,6 +112,16 @@ func Kind(err error) string {
 	}
 }
 
+// ended is ctx's end, when: its bound passed, or it ended otherwise (a stop, never said as a timeout),
+// its cause kept, so the words and the kind agree.
+func ended(ctx context.Context, when string) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("egressprobe: the probe's bound passed %s: %w", when, context.Cause(ctx))
+	}
+
+	return fmt.Errorf("egressprobe: the probe ended %s: %w", when, context.Cause(ctx))
+}
+
 // dialFailure is the caller's dial's own error, marked as the transport's dial returned it, so a
 // failed request is told a dial's failure whatever type the dialer's error is.
 type dialFailure struct{ err error }
@@ -123,7 +133,7 @@ func (d dialFailure) Unwrap() error { return d.err }
 // dial with its error, and nothing else of what the far end sent or presented.
 func unanswered(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("egressprobe: the probe's bound passed before the edge answered: %w", context.Cause(ctx))
+		return ended(ctx, "before the edge answered")
 	}
 
 	if dial, ok := errors.AsType[dialFailure](err); ok {
@@ -297,7 +307,7 @@ func judge(ctx context.Context, now time.Time, status int) error {
 	}
 
 	if err := ctx.Err(); err != nil && (!hasDeadline || !errors.Is(err, context.DeadlineExceeded)) {
-		return fmt.Errorf("egressprobe: the probe's bound passed as the edge answered: %w", context.Cause(ctx))
+		return ended(ctx, "as the edge answered")
 	}
 
 	switch status {
@@ -329,8 +339,7 @@ func address(ctx context.Context, host string,
 	switch {
 	case ctx.Err() != nil:
 		// THE BOUND, never a name that did not resolve: a resolver cut short says nothing of the name.
-		return netip.Addr{}, fmt.Errorf("egressprobe: the probe's bound passed as its edge's name resolved: %w",
-			context.Cause(ctx))
+		return netip.Addr{}, ended(ctx, "as its edge's name resolved")
 	case err != nil:
 		return netip.Addr{}, fmt.Errorf("%w: %w", ErrUnresolved, err)
 	}

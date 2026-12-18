@@ -372,15 +372,19 @@ func TestEveryProbesOutcomeIsOneClosedWord(t *testing.T) {
 	past, cancelPast := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancelPast()
 
-	if err := Present(past, probe, cut, admitAll, dial, roots); Kind(err) != KindBound {
-		t.Errorf("a resolver cut short by the bound: %v (kind %q), want bound", err, Kind(err))
+	if err := Present(past, probe, cut, admitAll, dial, roots); Kind(err) != KindBound ||
+		!strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a resolver cut short by the bound: %v (kind %q), want bound, said so", err, Kind(err))
 	}
 
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if err := Present(ended, probe, cut, admitAll, dial, roots); Kind(err) != KindEnded {
-		t.Errorf("a resolver cut short by its context's end: %v (kind %q), want ended", err, Kind(err))
+	// ITS WORDS AGREE WITH ITS KIND: a stop is never said as a bound that passed.
+	if err := Present(ended, probe, cut, admitAll, dial, roots); Kind(err) != KindEnded ||
+		strings.Contains(err.Error(), "bound passed") {
+		t.Errorf("a resolver cut short by its context's end: %v (kind %q), want ended, never said a bound", err,
+			Kind(err))
 	}
 
 	if Kind(errors.New("a channel that failed")) != KindUnknown {
