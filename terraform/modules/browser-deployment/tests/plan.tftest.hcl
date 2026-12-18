@@ -915,3 +915,14 @@ run "a_fractional_port_is_refused" {
 
   expect_failures = [var.egress_tcp_ports]
 }
+
+# MORE RESOLVERS THAN A VPC'S DHCP OPTIONS NAME ARE REFUSED.
+run "five_resolvers_are_refused" {
+  command = plan
+
+  variables {
+    resolvers = ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"]
+  }
+
+  expect_failures = [var.resolvers]
+}

@@ -95,8 +95,8 @@ variable "resolvers" {
   default     = ["1.1.1.1", "8.8.8.8"]
 
   validation {
-    condition     = length(var.resolvers) > 0 && alltrue([for r in var.resolvers : can(cidrhost("${r}/32", 0))])
-    error_message = "resolvers are IPv4 addresses, at least one."
+    condition     = length(var.resolvers) > 0 && length(var.resolvers) <= 4 && alltrue([for r in var.resolvers : can(cidrhost("${r}/32", 0))])
+    error_message = "resolvers are IPv4 addresses, one to four, the most a VPC's DHCP options name."
   }
 }
 

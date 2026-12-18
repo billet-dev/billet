@@ -55,9 +55,19 @@ terraform apply \
   -target='module.<name>.aws_vpc_security_group_egress_rule.host_out_edge'
 ```
 
-then, once the host still answers through Session Manager and resolves names, a whole `terraform apply`, which deletes the old rule.
+then, once the host still answers through Session Manager and resolves names, a whole `terraform apply`, which deletes the old rule. The first plan touches none of the resources [the plan's gate](#every-plan-is-read-by-hand) holds, so that gate refuses it; read it with this check instead, which passes only a plan that creates egress rules and changes nothing else:
 
-The DNS rules follow `resolvers`, which the VPC's DHCP options and the gateway's `gateway.yaml` also name, and the host keeps the resolvers its last DHCP lease gave it until it renews. So change `resolvers` by adding the new ones first, converging the host and the gateway, and checking they resolve through them, and only then removing the old ones: replacing them in one apply takes away the way to the resolvers the host and the gateway are still using.
+```bash
+set -o pipefail
+rm -f plan
+terraform plan -out plan <the four -target flags above> && terraform show -json plan | jq -e '
+  [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $changed
+  | ($changed | length > 0) and ($changed | all(.change.actions == ["create"] and .type == "aws_vpc_security_group_egress_rule"))'
+```
+
+Then save and check the second, whole plan with the gate as always.
+
+The DNS rules follow `resolvers`, which the VPC's DHCP options (four at most) and the gateway's `gateway.yaml` also name, and the host keeps the resolvers its last DHCP lease gave it until it renews. Replacing them in one apply takes away the way to the resolvers the host and the gateway are still using, so change them in three steps: apply `resolvers` naming the old ones and the new ones together, four at most, which makes and associates the new DHCP options before deleting the old; converge the gateway onto the new resolvers alone (it spreads its queries across every resolver it names, so one it can no longer reach would cost the queries sent there their five seconds) and check that the host, once its lease renews, and the gateway resolve through them; then apply `resolvers` naming the new ones alone.
 
 ## After the apply
 

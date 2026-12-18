@@ -78,11 +78,17 @@ resource "aws_vpc" "this" {
 
 # THE HOST'S RESOLVERS, FROM ITS FIRST BOOT: the VPC answers no name, so its DHCP options name
 # public resolvers, which every instance in it is given before anything on it resolves one. This
-# leaves the VPC's DNS support off, which the node proves.
+# leaves the VPC's DNS support off, which the node proves. A change of resolvers replaces the set,
+# and the new one is made and associated before the old is deleted: deleting it first puts the VPC
+# on the default options, whose resolver the VPC does not answer.
 resource "aws_vpc_dhcp_options" "this" {
   domain_name_servers = var.resolvers
 
   tags = merge(local.tags, { Name = var.name })
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_vpc_dhcp_options_association" "this" {
