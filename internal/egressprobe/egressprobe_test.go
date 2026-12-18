@@ -521,10 +521,10 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 
 	now := time.Now()
 
-	ended, cancel := context.WithCancel(t.Context())
+	stoppedCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if err := judge(ended, now, http.StatusNoContent); !errors.Is(err, context.Canceled) ||
+	if err := judge(stoppedCtx, now, http.StatusNoContent); !errors.Is(err, context.Canceled) ||
 		strings.Contains(err.Error(), "bound passed") {
 		t.Errorf("a 204 read once the probe's context ended: %v, want its end, never said a bound", err)
 	}
@@ -538,6 +538,18 @@ func TestAnAnswerIsJudgedByItsBoundFirst(t *testing.T) {
 
 	if err := judge(cancelledWithin{cancelled, stopped}, now, http.StatusNoContent); Kind(err) != KindEnded {
 		t.Errorf("a probe cancelled before its deadline, read past it: %v (kind %q), want ended", err, Kind(err))
+	}
+
+	// A CANCELLATION WITH A CAUSE OF ITS OWN keeps its kind and its cause, whatever the cause says.
+	for name, why := range map[string]error{"a shutdown": errors.New("the gateway stops"),
+		"a deadline as its cause": context.DeadlineExceeded} {
+		caused, stopWith := context.WithCancelCause(t.Context())
+		stopWith(why)
+
+		if err := ended(caused, "as the edge answered"); Kind(err) != KindEnded || !errors.Is(err, why) ||
+			strings.Contains(err.Error(), "bound passed") {
+			t.Errorf("a cancellation with %s as its cause: %v (kind %q), want ended keeping it", name, err, Kind(err))
+		}
 	}
 
 	// A REQUEST THE CANCELLATION CUT SHORT says the stop too, never the bound.

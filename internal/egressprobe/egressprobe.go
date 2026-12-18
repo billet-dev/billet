@@ -103,10 +103,12 @@ func Kind(err error) string {
 		return KindUnread
 	case errors.Is(err, ErrUnusable):
 		return KindProbe
-	case errors.Is(err, context.DeadlineExceeded):
-		return KindBound
+	// A CANCELLATION BEFORE A DEADLINE: ended wraps a context's own error beside its cause, and a
+	// cancellation's cause may be anything, a deadline among them.
 	case errors.Is(err, context.Canceled):
 		return KindEnded
+	case errors.Is(err, context.DeadlineExceeded):
+		return KindBound
 	default:
 		return KindUnknown
 	}
@@ -115,11 +117,20 @@ func Kind(err error) string {
 // ended is ctx's end, when: its bound passed, or it ended otherwise (a stop, never said as a timeout),
 // its cause kept, so the words and the kind agree.
 func ended(ctx context.Context, when string) error {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("egressprobe: the probe's bound passed %s: %w", when, context.Cause(ctx))
+	// THE CONTEXT'S OWN ERROR, which its kind is read from, and its cause beside it where it has
+	// another: a cause a caller set never hides which of the two the end was.
+	end, cause := ctx.Err(), context.Cause(ctx)
+
+	words := "egressprobe: the probe ended " + when
+	if errors.Is(end, context.DeadlineExceeded) {
+		words = "egressprobe: the probe's bound passed " + when
 	}
 
-	return fmt.Errorf("egressprobe: the probe ended %s: %w", when, context.Cause(ctx))
+	if cause == nil || errors.Is(cause, end) {
+		return fmt.Errorf("%s: %w", words, end)
+	}
+
+	return fmt.Errorf("%s: %w (%w)", words, end, cause)
 }
 
 // dialFailure is the caller's dial's own error, marked as the transport's dial returned it, so a
